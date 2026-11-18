@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { loadEnv } from 'vite';
-import { expectBasemapLoaded } from './basemap';
+import { expectBasemapLoaded, expectCameraInUae, expectPinCount } from './basemap';
 
 // The dev server (and its MSW /v1/config mock) reads the key from the git-ignored repo-root .env.
 // This process reads ONLY VITE_DEV_ARCGIS_API_KEY from it (never the whole file), just to decide
@@ -88,9 +88,13 @@ test.describe('portfolio map with a real key', () => {
       ] as const) {
         await page.getByRole('radio', { name: label }).check({ force: true });
         await expect(map).toHaveAttribute('data-map-mode', mode);
-        await expect(surface).toHaveCount(1); // the old view was destroyed
-        await expect(surface).toBeVisible();
+        // Generous waits: CI and headless Chromium render WebGL in software, so a new view (3D
+        // above all) can take tens of seconds to appear and draw.
+        await expect(surface).toHaveCount(1, { timeout: 60_000 }); // the old view was destroyed
+        await expect(surface).toBeVisible({ timeout: 60_000 });
         await expectBasemapLoaded(map); // a blank map (refused basemap) must fail here
+        await expectCameraInUae(map); // 3D must not stay on the globe seen from space
+        await expectPinCount(map, 10); // the 10 sample projects, clusters included
         await expectWidgetsClear(page, map);
         await page.waitForTimeout(5000); // let basemap tiles and elevation draw
         await page.screenshot({ path: `e2e/screenshots/map-${mode}-${name}.png` });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MapAdapterProps } from '../adapter';
 import type { BasemapStatus } from './basemapStatus';
+import type { MapReport } from './camera';
 import { configureArcgis, createArcgisFactory, type SurfaceHandlers } from './factory';
 import { ViewManager } from './viewManager';
 
@@ -21,9 +22,19 @@ export default function ArcgisMap({
   const managerRef = useRef<ViewManager | undefined>(undefined);
   const handlers = useRef<SurfaceHandlers>({});
   const [basemap, setBasemap] = useState<BasemapStatus>('loading');
+  const [report, setReport] = useState<MapReport>({});
 
   useEffect(() => {
-    handlers.current = { onMarkerClick, onViewChange, onBasemapStatus: setBasemap };
+    handlers.current = {
+      onMarkerClick,
+      onViewChange,
+      onBasemapStatus: (status) => {
+        setBasemap(status);
+        // A new view starts with no camera or pin report.
+        if (status === 'loading') setReport({});
+      },
+      onReport: (next) => setReport((prev) => ({ ...prev, ...next })),
+    };
   }, [onMarkerClick, onViewChange]);
 
   useEffect(() => {
@@ -53,10 +64,15 @@ export default function ArcgisMap({
     managerRef.current?.setFocus(focus);
   }, [focus, apiKey]);
 
-  // data-basemap-status is the e2e hook: tests wait for "loaded". Pins and the list keep working
+  // data-basemap-status, data-camera-center (lng,lat) and data-pin-count are the e2e hooks. Pins and the list keep working
   // when the tiles fail; only a quiet notice is added.
   return (
-    <div className="relative size-full" data-basemap-status={basemap}>
+    <div
+      className="relative size-full"
+      data-basemap-status={basemap}
+      data-camera-center={report.center}
+      data-pin-count={report.pins}
+    >
       <div ref={containerRef} className="size-full" />
       {basemap === 'failed' ? (
         <p
