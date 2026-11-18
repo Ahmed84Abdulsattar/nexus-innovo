@@ -123,7 +123,7 @@ Where field names are needed, the worker works on `SourceSite` records that `pac
   - Linking does not change `project_access`, so it does not invalidate the access cache. Asset reassignment is covered by R-63's own rules.
 - **Equipment queries and views:** unchanged. No view reads `core.project.source_system` or `external_id`. `kind = 'physical'` filters (ADR 0009) are untouched.
 - **Events:** `events.event.project_id` is still written at ingest time from the asset's project, or from a site id resolved through rule 4.1.1. Events written before an asset moved stay with the old project, as today.
-- **Sample seed (S2 decision D1):** `db/seeds/dev-projects.sql` (local and dev only) inserts its own `core.source_system` row `sample`. Each sample project gets one link (`sample`, for example `sample-site-a`, `link_method = 'created'`, `feeds_fields = true`), **except one project with no link**, which stands in for an admin-created project awaiting a source. `sample` never appears in `db/schema.sql` or in prod.
+- **Sample seed (S2 decision D1):** `db/seeds/dev-sample-projects.sql` (local and dev only) inserts its own `core.source_system` row `sample`. Each sample project gets one link (`sample`, for example `sample-site-a`, `link_method = 'created'`, `feeds_fields = true`), **except one project with no link**, which stands in for an admin-created project awaiting a source (that link table and the unlinked sample come with S3-09; the S2-01 seed has no links and no source columns are read). `sample` never appears in `db/schema.sql` or in prod.
 - **BIM readiness: improved.**
   - In phase 3 a project can carry its BIM or GIS project identity (for example an Autodesk ACC/APS project id or an ArcGIS portal item) as another link row. That needs a new `core.source_system` row and no schema change. HSE, materials and weather systems (`13`) work the same way.
   - `bim_ref` and the building / level / zone identity columns are untouched.
@@ -140,7 +140,7 @@ Where field names are needed, the worker works on `SourceSite` records that `pac
   - Refuse (raise an exception with a clear message) if any project has no active link or more than one. Such data cannot be expressed in the old schema without inventing an identity.
   - Otherwise re-add the five columns, fill them from each project's single active link, restore `NOT NULL` and the unique constraint, and drop the settings, the table and the function.
   - The down is lossy for unlinked history rows. This is accepted and stated in the migration header.
-- **Same PR:** `db/roles.sql` grants (section 1), plus `nexus_api` `UPDATE (retired_at)` on `core.project` for the admin retire rule. Also: regenerated Kysely types (`db/src/types.ts`), the seeds and benches that insert projects (`db/seeds/dev-projects.sql` if S2-01 has merged, `db/seeds/scale-100-sites.ts`, `db/bench/01-load-projects-assets.sql`, `db/bench/screens.ts`), and the tests that insert projects with `source_system` / `external_id` (`db/test/*`, `apps/api/test/*`).
+- **Same PR:** `db/roles.sql` grants (section 1), plus `nexus_api` `UPDATE (retired_at)` on `core.project` for the admin retire rule. Also: regenerated Kysely types (`db/src/types.ts`), the seeds and benches that insert projects (`db/seeds/dev-sample-projects.sql` if S2-01 has merged, `db/seeds/scale-100-sites.ts`, `db/bench/01-load-projects-assets.sql`, `db/bench/screens.ts`), and the tests that insert projects with `source_system` / `external_id` (`db/test/*`, `apps/api/test/*`).
 
 ## Options considered
 | Option | Pros | Cons |

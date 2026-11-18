@@ -1,7 +1,7 @@
 // pnpm db:seed
 // Runs the seeds that belong to APP_ENV (see SEEDS in src/admin/seed.ts):
 //   every environment  datoms-parameters.sql
-//   local and dev      dev-roles.sql
+//   local and dev      dev-roles.sql, dev-sample-projects.sql
 //   local only         dev-login-roles.sql (passwordless nexus_api_local / nexus_worker_local)
 import { adminTarget, explainAdminError, runScript } from '../src/admin/cli.js';
 import { parseAppEnv, seed } from '../src/admin/seed.js';

@@ -52,6 +52,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ProjectsController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ProjectsController_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ProjectsController_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -105,6 +153,69 @@ export interface components {
             featureFlags: {
                 [key: string]: boolean;
             };
+        };
+        ProjectPageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                code: string | null;
+                state: string;
+                type: string | null;
+                districtId: string | null;
+                district: string | null;
+                emirate: string | null;
+                latitude: number | null;
+                longitude: number | null;
+                equipmentCount: number;
+            }[];
+            nextCursor: string | null;
+        };
+        ProjectSummaryDto_Output: {
+            total: number;
+            byState: {
+                state: string;
+                count: number;
+            }[];
+            byDistrict: {
+                /** Format: uuid */
+                districtId: string;
+                district: string;
+                emirate: string | null;
+                count: number;
+            }[];
+            withoutDistrict: number;
+            byType: {
+                type: string;
+                count: number;
+            }[];
+            withoutType: number;
+        };
+        ProjectDetailDto_Output: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            code: string | null;
+            state: string;
+            type: string | null;
+            districtId: string | null;
+            district: string | null;
+            emirate: string | null;
+            latitude: number | null;
+            longitude: number | null;
+            equipmentCount: number;
+            address: string | null;
+            timezone: string;
+            boundary: ({
+                type: string;
+            } & {
+                [key: string]: unknown;
+            }) | null;
+            clientName: string | null;
+            consultantName: string | null;
+            managerName: string | null;
+            /** Format: date-time */
+            updatedAt: string;
         };
         ProblemFieldError: {
             path: string;
@@ -220,6 +331,149 @@ export interface operations {
             };
             /** @description Valid token, but missing the access_as_user scope or the required permission. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ProjectsController_list: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. */
+                cursor?: string;
+                state?: string;
+                type?: string;
+                district?: string;
+                q?: string;
+                sort?: "name" | "-name" | "state" | "-state" | "updatedAt" | "-updatedAt";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Projects in scope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ProjectsController_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts of projects in scope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSummaryDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ProjectsController_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The project. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetailDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

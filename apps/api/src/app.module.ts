@@ -8,6 +8,7 @@ import { ConfigModule } from './config/config.module.js';
 import { AccessModule } from './modules/access/access.module.js';
 import { ClientConfigModule } from './modules/config/client-config.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { ProjectsModule } from './modules/projects/projects.module.js';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { HealthModule } from './modules/health/health.module.js';
     HealthModule,
     AccessModule,
     ClientConfigModule,
+    ProjectsModule,
   ],
   providers: [
     // Every body, query and param typed with a zod DTO from @nexus/shared is validated (422).
