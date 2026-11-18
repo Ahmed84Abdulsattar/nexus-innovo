@@ -4,6 +4,7 @@ import type { Database } from '@nexus/db';
 import { isPermissionKey, ROLE_CODES, type PermissionKey, type RoleCode } from '@nexus/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { AuditWriter } from '../audit/audit-writer.js';
 import { DB } from '../db/database.module.js';
 import {
   type AccessContext,
@@ -22,7 +23,11 @@ const uuid = z.uuid();
 export class PostgresAccessDirectory implements AccessDirectory {
   private readonly logger = new Logger(PostgresAccessDirectory.name);
 
-  constructor(@Inject(DB) private readonly db: Database) {}
+  private readonly audit: AuditWriter;
+
+  constructor(@Inject(DB) private readonly db: Database) {
+    this.audit = new AuditWriter(db);
+  }
 
   async upsertUser(identity: SignedInIdentity): Promise<{ userId: string; isActive: boolean }> {
     // Users are matched by oid only (never by email). A name or email that the token lacks keeps
@@ -109,7 +114,9 @@ export class PostgresAccessDirectory implements AccessDirectory {
   }
 
   /** How many sign-in audit writes failed since start (the log line has event=audit.write_failed). */
-  auditWriteFailures = 0;
+  get auditWriteFailures(): number {
+    return this.audit.writeFailures;
+  }
 
   private gapCache: { minutes: number; readAt: number } | undefined;
 
@@ -142,39 +149,30 @@ export class PostgresAccessDirectory implements AccessDirectory {
   }
 
   /**
-   * The sign-in audit row (docs/08 section 2, step 6; Q29 c). Written when the access cache misses and
-   * the user's previous last_seen_at is older than the gap setting, because a bearer-token API has no
-   * session of its own. A failed audit write does not lock everybody out (a missing partition is an
-   * operations problem for the maintenance job), but it is counted and logged as a structured event
-   * that an alert can match: event=audit.write_failed.
+   * The sign-in audit row (docs/08 section 2, step 6; Q29 c), written by the shared AuditWriter. Written
+   * when the access cache misses and the user's previous last_seen_at is older than the gap setting,
+   * because a bearer-token API has no session of its own. A failed audit write does not lock everybody
+   * out (a missing partition is an operations problem for the maintenance job), but it is counted and
+   * logged as a structured event that an alert can match: event=audit.write_failed.
    */
   private async auditSignIn(userId: string, identity: SignedInIdentity): Promise<void> {
     const req = identity.request;
-    try {
-      await this.db
-        .insertInto('audit.log')
-        .values({
-          user_id: userId,
-          action: 'auth.sign_in',
-          target_type: 'app_user',
-          target_id: userId,
-          details: { groupCount: identity.groupIds.length },
-          ip: req?.ip !== undefined && isIP(req.ip) !== 0 ? req.ip : null,
-          user_agent: req?.userAgent?.slice(0, 512) ?? null,
-          correlation_id: req?.correlationId ?? null,
-        })
-        .execute();
-    } catch (error) {
-      this.auditWriteFailures += 1;
-      this.logger.error(
-        JSON.stringify({
-          event: 'audit.write_failed',
-          action: 'auth.sign_in',
+    await this.audit.recordBestEffort(
+      {
+        action: 'auth.sign_in',
+        target: { type: 'app_user', id: userId },
+        details: { groupCount: identity.groupIds.length },
+      },
+      {
+        actor: {
           userId,
-          failures: this.auditWriteFailures,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
+          oid: identity.oid,
+          ...(identity.displayName ? { displayName: identity.displayName } : {}),
+        },
+        ...(req?.ip !== undefined && isIP(req.ip) !== 0 ? { ip: req.ip } : {}),
+        ...(req?.userAgent ? { userAgent: req.userAgent } : {}),
+        ...(req?.correlationId ? { requestId: req.correlationId } : {}),
+      },
+    );
   }
 }

@@ -186,7 +186,7 @@ function firstString(...values: unknown[]): string | undefined {
  * request id. Kept in step with common/http/problem-json.filter.ts (that folder is owned by S1-03), so
  * an audit row and an error response of one request carry the same id.
  */
-function correlationId(request: AuthRequest): string | undefined {
+export function correlationId(request: AuthRequest): string | undefined {
   const header = request.headers['x-correlation-id'];
   const value = Array.isArray(header) ? header[0] : header;
   if (value && /^[\w-]{1,64}$/.test(value)) return value;
