@@ -11,7 +11,7 @@ export const UAE_BOUNDS = { lonMin: 51, lonMax: 57, latMin: 22, latMax: 26.6 } a
 /** Waits for `data-camera-center` (lng,lat) and checks it is inside the UAE. */
 export async function expectCameraInUae(container: Locator): Promise<void> {
   const el = container.locator('[data-camera-center]');
-  await expect(el).toHaveAttribute('data-camera-center', /^-?\d/, { timeout: 30_000 });
+  await expect(el).toHaveAttribute('data-camera-center', /^-?\d/, { timeout: 90_000 });
   const [lng = NaN, lat = NaN] = (await el.getAttribute('data-camera-center'))!
     .split(',')
     .map(Number);
@@ -27,7 +27,7 @@ export async function expectPinCount(container: Locator, expected: number): Prom
   await expect(container.locator('[data-pin-count]')).toHaveAttribute(
     'data-pin-count',
     String(expected),
-    { timeout: 30_000 },
+    { timeout: 90_000 },
   );
 }
 
@@ -41,7 +41,7 @@ export async function expectBasemapLoaded(
 ): Promise<void> {
   const status = container.locator('[data-basemap-status]');
   await expect(status).toHaveAttribute('data-basemap-status', /^(loaded|failed)$/, {
-    timeout: 30_000,
+    timeout: 90_000,
   });
   const value = await status.getAttribute('data-basemap-status');
   expect(value, basemapFailureMessage(port)).toBe('loaded');

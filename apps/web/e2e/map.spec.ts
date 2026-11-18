@@ -88,8 +88,10 @@ test.describe('portfolio map with a real key', () => {
       ] as const) {
         await page.getByRole('radio', { name: label }).check({ force: true });
         await expect(map).toHaveAttribute('data-map-mode', mode);
-        await expect(surface).toHaveCount(1); // the old view was destroyed
-        await expect(surface).toBeVisible();
+        // Generous waits: CI and headless Chromium render WebGL in software, so a new view (3D
+        // above all) can take tens of seconds to appear and draw.
+        await expect(surface).toHaveCount(1, { timeout: 60_000 }); // the old view was destroyed
+        await expect(surface).toBeVisible({ timeout: 60_000 });
         await expectBasemapLoaded(map); // a blank map (refused basemap) must fail here
         await expectCameraInUae(map); // 3D must not stay on the globe seen from space
         await expectPinCount(map, 10); // the 10 sample projects, clusters included
