@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
-import { correlationId } from '../auth/entra-jwt.guard.js';
+import { clientCorrelationId, correlationId } from '../http/correlation.js';
 import type { AuthRequest } from '../auth/request.js';
 
 /** Who did it and from where: the part of an audit row that comes from the request. */
@@ -10,12 +10,16 @@ export interface AuditContext {
   /** The cleaned `request.ip` (the real client when TRUST_PROXY is set, docs/08 section 6). */
   ip?: string;
   userAgent?: string;
+  /** The server-generated request id, stored as `correlation_id` (the same as the error body's). */
   requestId?: string;
+  /** The caller's own X-Correlation-Id (checked), stored as `details.clientCorrelationId`. */
+  clientCorrelationId?: string;
 }
 
 export function auditContextFromRequest(request: AuthRequest): AuditContext {
   const userAgent = request.headers['user-agent'];
   const requestId = correlationId(request);
+  const client = clientCorrelationId(request.headers);
   const auth = request.auth;
   return {
     actor: auth
@@ -28,6 +32,7 @@ export function auditContextFromRequest(request: AuthRequest): AuditContext {
     ...(request.ip !== undefined && isIP(request.ip) !== 0 ? { ip: request.ip } : {}),
     ...(typeof userAgent === 'string' ? { userAgent } : {}),
     ...(requestId ? { requestId } : {}),
+    ...(client ? { clientCorrelationId: client } : {}),
   };
 }
 

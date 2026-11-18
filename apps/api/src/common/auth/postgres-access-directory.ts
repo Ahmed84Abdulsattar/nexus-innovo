@@ -23,11 +23,15 @@ const uuid = z.uuid();
 export class PostgresAccessDirectory implements AccessDirectory {
   private readonly logger = new Logger(PostgresAccessDirectory.name);
 
-  private readonly audit: AuditWriter;
-
-  constructor(@Inject(DB) private readonly db: Database) {
-    this.audit = new AuditWriter(db);
-  }
+  /**
+   * `audit` is the application's single AuditWriter (one writeFailures metric); tests may omit it.
+   * `authMode` 'dev' marks every sign-in row as a local development sign-in.
+   */
+  constructor(
+    @Inject(DB) private readonly db: Database,
+    private readonly audit: AuditWriter = new AuditWriter(db),
+    private readonly authMode: 'entra' | 'dev' = 'entra',
+  ) {}
 
   async upsertUser(identity: SignedInIdentity): Promise<{ userId: string; isActive: boolean }> {
     // Users are matched by oid only (never by email). A name or email that the token lacks keeps
@@ -157,11 +161,14 @@ export class PostgresAccessDirectory implements AccessDirectory {
    */
   private async auditSignIn(userId: string, identity: SignedInIdentity): Promise<void> {
     const req = identity.request;
-    await this.audit.recordBestEffort(
+    await this.audit.recordStandalone(
       {
         action: 'auth.sign_in',
         target: { type: 'app_user', id: userId },
-        details: { groupCount: identity.groupIds.length },
+        details: {
+          groupCount: identity.groupIds.length,
+          ...(this.authMode === 'dev' ? { authMode: 'dev' as const } : {}),
+        },
       },
       {
         actor: {
@@ -172,6 +179,7 @@ export class PostgresAccessDirectory implements AccessDirectory {
         ...(req?.ip !== undefined && isIP(req.ip) !== 0 ? { ip: req.ip } : {}),
         ...(req?.userAgent ? { userAgent: req.userAgent } : {}),
         ...(req?.correlationId ? { requestId: req.correlationId } : {}),
+        ...(req?.clientCorrelationId ? { clientCorrelationId: req.clientCorrelationId } : {}),
       },
     );
   }

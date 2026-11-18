@@ -13,7 +13,12 @@ export const AUDIT_ACTIONS = [
   'settings.changed',
   'access.group_role_changed',
   'access.project_assignment_changed',
+  'access.user_role_changed',
+  'access.user_active_changed',
   'admin.project_changed',
+  'admin.catalogue_changed',
+  /** Written only in local development (AUTH_MODE=dev) when the dev sign-in route issues a token. */
+  'dev.token_issued',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

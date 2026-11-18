@@ -11,7 +11,7 @@
 - **Filtering:** plain query params (`?state=active&district=…&q=text`). **Sorting:** `?sort=name` or `?sort=-updatedAt`.
 - **Time ranges:** `?from=ISO&to=ISO` in UTC. The server picks the resolution (raw / 5m / 1h / 1d) automatically, and the client can override it with `?resolution=1h`. 5m is available only within `retention.rollup_5m_days` (60). Older ranges fall back to 1h. The response always states the `resolution` it used.
 - **Coverage:** every rollup bucket returned carries `packets` (samples Nexus stored) and `expectedPackets` (bucket width × `telemetry.expected_packets_per_minute`, interim until Q12), so charts can show data coverage (ADR 0007). Nexus never fills a thin bucket.
-- **Errors:** RFC 9457 `application/problem+json` `{ type, title, status, detail, correlationId }`, plus `errors: [{ path, message }]` on 422. The shape is `problemDetailsSchema` in `packages/shared` and the `ProblemDetails` component in OpenAPI; every error response uses it, including unknown routes.
+- **Errors:** RFC 9457 `application/problem+json` `{ type, title, status, detail, correlationId }`, plus `errors: [{ path, message }]` on 422. The shape is `problemDetailsSchema` in `packages/shared` and the `ProblemDetails` component in OpenAPI; every error response uses it, including unknown routes. `correlationId` is the server-generated request id (a UUID), never a client header; the audit log stores the same value as `correlation_id` (`08` §2 step 6).
   - 401: bad or missing token.
   - 403: valid token, but missing the `access_as_user` scope or the required permission.
   - 404: not found or out of project scope.

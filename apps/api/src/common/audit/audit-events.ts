@@ -12,16 +12,26 @@ interface Change {
   after?: JsonObject | null;
 }
 
+type SpatialKind = 'building' | 'level' | 'zone';
+
 /**
  * Every event the API writes, with the shape of its `details`. Add an event here (and to
- * AUDIT_ACTIONS in @nexus/shared) before writing it; nobody calls the writer with a free-form name.
+ * AUDIT_ACTIONS in @nexus/shared) before writing it; the writer refuses an action that is not in
+ * AUDIT_ACTIONS.
  */
 export type AuditEvent =
   /** A sign-in: the access cache missed and the user was idle for audit.sign_in_gap_minutes (docs/08). */
   | {
       action: 'auth.sign_in';
       target: AuditTarget;
-      details: { groupCount: number };
+      /** `authMode: 'dev'` marks a local development sign-in, never a real Entra one. */
+      details: { groupCount: number; authMode?: 'dev' };
+    }
+  /** Local development only: the dev sign-in route issued a token for a demo user. */
+  | {
+      action: 'dev.token_issued';
+      target: AuditTarget;
+      details: { authMode: 'dev'; userKey: string; oid: string };
     }
   /** A CSV download (R-50). `rows` is what was streamed; the filter is what was asked for. */
   | {
@@ -48,6 +58,18 @@ export type AuditEvent =
       target: AuditTarget;
       details: Change & { change: 'added' | 'changed' | 'removed'; groupId: string };
     }
+  /** A role granted to or revoked from a single user (R-60). */
+  | {
+      action: 'access.user_role_changed';
+      target: AuditTarget;
+      details: Change & { change: 'granted' | 'revoked'; userId: string; role: string };
+    }
+  /** A user deactivated or reactivated (access.app_user.is_active, R-60). */
+  | {
+      action: 'access.user_active_changed';
+      target: AuditTarget;
+      details: Change & { userId: string };
+    }
   /** A project granted to or revoked from a user or group (R-60). */
   | {
       action: 'access.project_assignment_changed';
@@ -59,14 +81,48 @@ export type AuditEvent =
         projectId: string;
       };
     }
-  /** An admin edit of a project or its assets (R-63). */
+  /** An admin edit of a project, its spatial rows (building, level, zone) or its assets (R-63). */
   | {
       action: 'admin.project_changed';
       target: AuditTarget;
       details: Change & {
-        change: 'created' | 'updated' | 'assets_assigned';
+        change:
+          | 'created'
+          | 'updated'
+          | 'assets_assigned'
+          | `${SpatialKind}_${'created' | 'updated' | 'retired'}`;
+        projectId?: string;
         assetIds?: string[];
+      };
+    }
+  /** An admin edit of catalogue mappings: status labels, asset types, parameters, linking items (R-61, R-62). */
+  | {
+      action: 'admin.catalogue_changed';
+      target: AuditTarget;
+      details: Change & {
+        kind: 'status_map' | 'asset_type' | 'parameter' | 'link_todo';
+        change: 'created' | 'updated' | 'resolved' | 'ignored';
       };
     };
 
 export type AuditActionName = AuditEvent['action'];
+
+/**
+ * Top-level `details` keys that say what happened. When a document is too large, these are kept and
+ * everything else (before/after values first) is cut.
+ */
+export const IDENTIFYING_KEYS = [
+  'change',
+  'key',
+  'kind',
+  'groupId',
+  'userId',
+  'role',
+  'subjectType',
+  'subjectId',
+  'projectId',
+  'userKey',
+  'oid',
+  'authMode',
+  'groupCount',
+] as const;

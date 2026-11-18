@@ -64,7 +64,11 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA access, audit FROM nexus_worker;
 GRANT INSERT, UPDATE ON access.app_user TO nexus_api;
 GRANT INSERT, UPDATE, DELETE ON access.group_role, access.user_role, access.project_access TO nexus_api;
 GRANT INSERT, UPDATE, DELETE ON events.event_read, events.read_marker TO nexus_api;           -- R-41 read state (docs/06 section 3, item 11)
-GRANT INSERT ON audit.log TO nexus_api;
+-- Audit rows are insert-only, and the API fills only the columns a writer chooses: no `at` (no
+-- backdating) and no `id` (no OVERRIDING SYSTEM VALUE). Reads come from the schema-wide SELECT above.
+REVOKE INSERT ON audit.log FROM nexus_api;
+GRANT INSERT (user_id, action, target_type, target_id, details, ip, user_agent, correlation_id)
+  ON audit.log TO nexus_api;
 -- R-63 admin projects. New rows may be inserted (an admin-created project or spatial row carries its
 -- own identity), but UPDATE is limited to the admin-held columns: source identity (source_system,
 -- external_id, source_payload), *_seen_at, created_at and (for projects) retired_at belong to the

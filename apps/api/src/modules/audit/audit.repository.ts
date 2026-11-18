@@ -53,47 +53,51 @@ export class PostgresAuditRepository implements AuditRepository {
     limit: number,
     after: AuditKeyset | null,
   ): Promise<AuditPageResult> {
-    let query = this.db
-      .selectFrom('audit.log as l')
-      .leftJoin('access.app_user as u', 'u.id', 'l.user_id')
-      .where('l.at', '>=', filters.from)
-      .where('l.at', '<', filters.to);
-    if (filters.actor) query = query.where('l.user_id', '=', filters.actor);
-    if (filters.action !== undefined) {
-      if (filters.action.endsWith('*')) {
-        const prefix = `${escapeLike(filters.action.slice(0, -1))}%`;
-        query = query.where(sql<boolean>`l.action LIKE ${prefix} ESCAPE '\\'`);
-      } else {
-        query = query.where('l.action', '=', filters.action);
+    // The list is a read for an admin screen: it must never hold a connection for long.
+    const rows = await this.db.transaction().execute(async (trx) => {
+      await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
+      let query = trx
+        .selectFrom('audit.log as l')
+        .leftJoin('access.app_user as u', 'u.id', 'l.user_id')
+        .where('l.at', '>=', filters.from)
+        .where('l.at', '<', filters.to);
+      if (filters.actor) query = query.where('l.user_id', '=', filters.actor);
+      if (filters.action !== undefined) {
+        if (filters.action.endsWith('*')) {
+          const prefix = `${escapeLike(filters.action.slice(0, -1))}%`;
+          query = query.where(sql<boolean>`l.action LIKE ${prefix} ESCAPE '\\'`);
+        } else {
+          query = query.where('l.action', '=', filters.action);
+        }
       }
-    }
-    if (filters.targetType) query = query.where('l.target_type', '=', filters.targetType);
-    if (filters.targetId) query = query.where('l.target_id', '=', filters.targetId);
-    if (after) {
-      query = query.where(
-        sql<boolean>`(l.at, l.id) < (${after.at}::timestamptz, ${after.id}::bigint)`,
-      );
-    }
+      if (filters.targetType) query = query.where('l.target_type', '=', filters.targetType);
+      if (filters.targetId) query = query.where('l.target_id', '=', filters.targetId);
+      if (after) {
+        query = query.where(
+          sql<boolean>`(l.at, l.id) < (${after.at}::timestamptz, ${after.id}::bigint)`,
+        );
+      }
 
-    const rows = await query
-      .select([
-        sql<string>`l.id::text`.as('id'),
-        sql<string>`to_char(l.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('at'),
-        'l.user_id',
-        'u.display_name',
-        'u.email',
-        'l.action',
-        'l.target_type',
-        'l.target_id',
-        'l.details',
-        sql<string | null>`host(l.ip)`.as('ip'),
-        'l.user_agent',
-        'l.correlation_id',
-      ])
-      .orderBy('l.at', 'desc')
-      .orderBy('l.id', 'desc')
-      .limit(limit + 1)
-      .execute();
+      return query
+        .select([
+          sql<string>`l.id::text`.as('id'),
+          sql<string>`to_char(l.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('at'),
+          'l.user_id',
+          'u.display_name',
+          'u.email',
+          'l.action',
+          'l.target_type',
+          'l.target_id',
+          'l.details',
+          sql<string | null>`host(l.ip)`.as('ip'),
+          'l.user_agent',
+          'l.correlation_id',
+        ])
+        .orderBy('l.at', 'desc')
+        .orderBy('l.id', 'desc')
+        .limit(limit + 1)
+        .execute();
+    });
 
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];

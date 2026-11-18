@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PROBLEM_JSON, type ProblemDetails, type ProblemFieldError } from '@nexus/shared';
 import { ZodValidationException } from 'nestjs-zod';
+import { correlationId } from './correlation.js';
 import { TooManyRequestsException } from '../rate-limit/rate-limit.js';
 import type { ZodError } from 'zod';
 
@@ -112,12 +113,4 @@ function messageOf(exception: HttpException): string {
   const message = (body as { message?: unknown }).message;
   if (Array.isArray(message)) return message.join('; ');
   return typeof message === 'string' ? message : exception.message;
-}
-
-function correlationId(request: Req): string | undefined {
-  const header = request.headers['x-correlation-id'];
-  const value = Array.isArray(header) ? header[0] : header;
-  // Echo a caller-supplied id only if it is short and harmless.
-  if (value && /^[\w-]{1,64}$/.test(value)) return value;
-  return request.id;
 }

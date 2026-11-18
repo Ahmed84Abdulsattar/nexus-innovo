@@ -59,6 +59,8 @@ export interface RequestInfo {
   ip?: string;
   userAgent?: string;
   correlationId?: string;
+  /** The caller's own X-Correlation-Id when it is short and harmless (audit details only). */
+  clientCorrelationId?: string;
 }
 
 export interface SignedInIdentity {

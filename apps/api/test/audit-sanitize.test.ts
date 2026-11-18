@@ -47,7 +47,9 @@ describe('audit details sanitising (S1-04)', () => {
     });
     expect(value?.['a']).toBe('xy');
     expect((value?.['long'] as string).length).toBeLessThanOrEqual(501);
-    expect((value?.['arr'] as unknown[]).length).toBe(51);
+    expect(value?.['arr']).toMatchObject({ count: 200 }); // a long top-level list is counted and hashed
+    const nested = sanitizeDetails({ deep: { list: Array.from({ length: 100 }, (_, i) => i) } });
+    expect((nested.value?.['deep'] as { list: unknown[] }).list.length).toBe(51);
     expect(Object.keys(value?.['many'] as object).length).toBeLessThanOrEqual(51);
   });
 

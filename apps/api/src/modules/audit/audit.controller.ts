@@ -25,9 +25,15 @@ class AuditPageDto extends createDto(auditPageSchema) {}
 const DAY_MS = 86_400_000;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
+/** audit.log.id is a bigint: 19 digits can still be too big for it. */
+const MAX_BIGINT = 2n ** 63n - 1n;
+
 const cursorSchema = z.object({
   at: z.string().regex(TIMESTAMP),
-  id: z.string().regex(/^\d{1,18}$/),
+  id: z
+    .string()
+    .regex(/^\d{1,19}$/)
+    .refine((v) => BigInt(v) <= MAX_BIGINT, { message: 'Out of range.' }),
   /** The lower bound the first page resolved, so a default range does not slide between pages. */
   f: z.iso.datetime(),
 });
@@ -41,7 +47,13 @@ export function encodeAuditCursor(keyset: AuditKeyset, from: Date): string {
 export function decodeAuditCursor(cursor: string): { keyset: AuditKeyset; from: Date } {
   try {
     const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
-    if (Number.isFinite(Date.parse(parsed.at))) {
+    // `at` goes into a typed SQL comparison: it must be a real instant that reads back the same
+    // (2026-02-31 would silently become 3 March).
+    const instant = new Date(parsed.at);
+    if (
+      Number.isFinite(instant.getTime()) &&
+      instant.toISOString().slice(0, 19) === parsed.at.slice(0, 19)
+    ) {
       return { keyset: { at: parsed.at, id: parsed.id }, from: new Date(parsed.f) };
     }
   } catch {

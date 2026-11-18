@@ -4,11 +4,13 @@ import { Test } from '@nestjs/testing';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { auditPageSchema, DEV_USERS, type AuditItem } from '@nexus/shared';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAppModule } from '../src/app.module.js';
 import { AuditWriter } from '../src/common/audit/audit-writer.js';
 import type { AuditContext } from '../src/common/audit/audit-context.js';
+import type { AuditEvent } from '../src/common/audit/audit-events.js';
 import { PostgresAccessDirectory } from '../src/common/auth/postgres-access-directory.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
@@ -45,6 +47,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     expect(res.statusCode, res.body).toBe(200);
     return auditPageSchema.parse(res.json());
   };
+  const rec = (event: AuditEvent, context: AuditContext, executor: Database = apiDb) =>
+    writer.record(event, context, executor);
   const rows = async (where: string, ...args: unknown[]) =>
     (await admin.query(`SELECT * FROM audit.log WHERE ${where} ORDER BY id`, args)).rows;
 
@@ -91,7 +95,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
 
   describe('insert-only for the API role', () => {
     it('lets nexus_api insert and select, but not update, delete or truncate', async () => {
-      await writer.record(
+      await rec(
         { action: 'settings.changed', target: { type: 'setting', id: 'x' }, details: { key: 'x' } },
         ctx(),
       );
@@ -112,11 +116,213 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       ).rejects.toThrow(/permission denied/);
       expect((await rows(`id = $1`, row.id))[0].action).toBe('settings.changed');
     });
+
+    it('cannot backdate a row or choose its id: insert of at or id is 42501 (M1)', async () => {
+      const code = async (statement: ReturnType<typeof sql>): Promise<unknown> => {
+        try {
+          await statement.execute(apiDb);
+        } catch (error) {
+          return (error as { code?: string }).code;
+        }
+        return 'no error';
+      };
+      expect(
+        await code(
+          sql`INSERT INTO audit.log (at, action) VALUES ('2020-01-01T00:00:00Z', 'backdated')`,
+        ),
+      ).toBe('42501');
+      expect(
+        await code(
+          sql`INSERT INTO audit.log (id, action) OVERRIDING SYSTEM VALUE VALUES (1, 'chosen id')`,
+        ),
+      ).toBe('42501');
+      expect(await code(sql`INSERT INTO audit.log (action) VALUES ('allowed')`)).toBe('no error');
+      expect(await rows(`action IN ('backdated', 'chosen id')`)).toHaveLength(0);
+    });
+
+    it('has the indexes the list query uses, on the parent and its partitions (M3)', async () => {
+      for (const columns of [
+        '(at DESC, id DESC)',
+        '(action, at DESC)',
+        '(target_type, target_id, at DESC)',
+      ]) {
+        const { rows: r } = await admin.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = 'audit' AND indexdef LIKE $1`,
+          [`%${columns}`],
+        );
+        expect(r[0]!.n, columns).toBeGreaterThanOrEqual(2); // the parent and at least one monthly partition
+      }
+    });
+  });
+
+  describe('writer rules (L1, L2, M4, M5)', () => {
+    const NEW_EVENTS: AuditEvent[] = [
+      {
+        action: 'access.user_role_changed',
+        target: { type: 'app_user', id: ACTOR },
+        details: { change: 'granted', userId: ACTOR, role: 'viewer' },
+      },
+      {
+        action: 'access.user_active_changed',
+        target: { type: 'app_user', id: ACTOR },
+        details: { userId: ACTOR, before: { isActive: true }, after: { isActive: false } },
+      },
+      {
+        action: 'admin.catalogue_changed',
+        target: { type: 'status_map', id: 'sm-1' },
+        details: {
+          kind: 'status_map',
+          change: 'updated',
+          before: { display: 'A' },
+          after: { display: 'B' },
+        },
+      },
+      {
+        action: 'admin.project_changed',
+        target: { type: 'building', id: 'b-1' },
+        details: { change: 'building_created', projectId: 'p-9', after: { name: 'Block A' } },
+      },
+    ];
+
+    it('accepts the new access, catalogue and spatial events (L1)', async () => {
+      for (const event of NEW_EVENTS) await rec(event, ctx());
+      for (const event of NEW_EVENTS) {
+        expect(
+          await rows(
+            `action = $1 AND target_type = $2 AND target_id = $3`,
+            event.action,
+            event.target.type,
+            event.target.id,
+          ),
+        ).toHaveLength(1);
+      }
+    });
+
+    it('refuses an action that is not in AUDIT_ACTIONS (L2)', async () => {
+      const bogus = {
+        action: 'made.up',
+        target: { type: 't', id: 'i' },
+        details: {},
+      } as unknown as AuditEvent;
+      await expect(rec(bogus, ctx())).rejects.toThrow(/Unknown audit action/);
+      expect(await rows(`action = 'made.up'`)).toHaveLength(0);
+    });
+
+    it('recordStandalone is for sign-in only (L2)', async () => {
+      expect(
+        await writer.recordStandalone(
+          {
+            action: 'settings.changed',
+            target: { type: 'setting', id: 'standalone' },
+            details: { key: 'standalone' },
+          },
+          ctx(),
+        ),
+      ).toBe(false);
+      expect(await rows(`target_id = 'standalone'`)).toHaveLength(0);
+    });
+
+    it('rolls the change back when the audit insert fails (L2)', async () => {
+      const read = async () =>
+        (
+          await admin.query<{ value: string }>(
+            `SELECT value FROM core.setting WHERE key = 'retention.audit_days'`,
+          )
+        ).rows[0]!.value;
+      const before = await read();
+      await expect(
+        apiDb.transaction().execute(async (trx) => {
+          await trx
+            .updateTable('core.setting')
+            .set({ value: '1234' as never })
+            .where('key', '=', 'retention.audit_days')
+            .execute();
+          // A user id that is not a uuid: the audit insert fails, so the update above must not stay.
+          await rec(
+            {
+              action: 'settings.changed',
+              target: { type: 'setting', id: 'retention.audit_days' },
+              details: { key: 'retention.audit_days' },
+            },
+            { actor: { userId: 'not-a-uuid' } },
+            trx,
+          );
+        }),
+      ).rejects.toThrow();
+      expect(await read()).toBe(before);
+    });
+
+    it('stores text cut at an emoji and lone surrogates without failing (M4)', async () => {
+      await rec(
+        {
+          action: 'settings.changed',
+          target: { type: 'setting', id: `emoji-${'a'.repeat(499)}😀` },
+          details: { key: 'emoji', after: { note: 'b'.repeat(499) + '😀', lone: '\ud800' } },
+        },
+        { ...ctx(), userAgent: 'u'.repeat(511) + '😀\udc00' },
+      );
+      const [row] = await rows(`target_id LIKE 'emoji-%'`);
+      expect(row).toBeDefined();
+      expect(row.user_agent.isWellFormed()).toBe(true);
+      expect(JSON.stringify(row.details)).not.toMatch(/\\ud[89a-f]/i);
+    });
+
+    it('keeps the identifying fields and the actor when details are too big (M5)', async () => {
+      const wide = Object.fromEntries(
+        Array.from({ length: 30 }, (_, i) => [`k${i}`, 'v'.repeat(450)]),
+      );
+      await rec(
+        {
+          action: 'admin.project_changed',
+          target: { type: 'project', id: 'shrink' },
+          details: { change: 'updated', projectId: 'p-1', before: wide, after: wide },
+        },
+        ctx(),
+      );
+      const [row] = await rows(`target_id = 'shrink'`);
+      expect(row.details).toMatchObject({
+        change: 'updated',
+        projectId: 'p-1',
+        truncated: true,
+        actor: { oid: ACTOR },
+      });
+      expect(Buffer.byteLength(JSON.stringify(row.details))).toBeLessThanOrEqual(8192);
+    });
+
+    it('stores a long asset list as count, hash and the first ids (M5)', async () => {
+      const ids = Array.from({ length: 300 }, (_, i) => `asset-${i}`);
+      await rec(
+        {
+          action: 'admin.project_changed',
+          target: { type: 'project', id: 'many-assets' },
+          details: { change: 'assets_assigned', assetIds: ids },
+        },
+        ctx(),
+      );
+      const [row] = await rows(`target_id = 'many-assets'`);
+      expect(row.details.assetIds).toMatchObject({ count: 300 });
+      expect(row.details.assetIds.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.details.assetIds.first).toHaveLength(20);
+    });
+
+    it("stores the caller's own correlation id only as details.clientCorrelationId (M2)", async () => {
+      await rec(
+        {
+          action: 'settings.changed',
+          target: { type: 'setting', id: 'cid' },
+          details: { key: 'cid' },
+        },
+        { ...ctx(), requestId: 'server-uuid', clientCorrelationId: 'client-123' },
+      );
+      const [row] = await rows(`target_id = 'cid'`);
+      expect(row.correlation_id).toBe('server-uuid');
+      expect(row.details.clientCorrelationId).toBe('client-123');
+    });
   });
 
   describe('the writer', () => {
     it('stores who, when (UTC), what, target, before/after, ip, user agent and request id', async () => {
-      await writer.record(
+      await rec(
         {
           action: 'admin.project_changed',
           target: { type: 'project', id: 'p-1' },
@@ -141,7 +347,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     });
 
     it('stores a system row without a user', async () => {
-      await writer.record(
+      await rec(
         {
           action: 'settings.changed',
           target: { type: 'setting', id: 'sys' },
@@ -157,7 +363,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     it('rolls the audit row back with the change when the transaction fails, keeps it on commit', async () => {
       await expect(
         apiDb.transaction().execute(async (trx) => {
-          await writer.record(
+          await rec(
             {
               action: 'settings.changed',
               target: { type: 'setting', id: 'rolled' },
@@ -171,7 +377,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       ).rejects.toThrow('the change failed');
       expect(await rows(`target_id = 'rolled'`)).toHaveLength(0);
       await apiDb.transaction().execute(async (trx) => {
-        await writer.record(
+        await rec(
           {
             action: 'settings.changed',
             target: { type: 'setting', id: 'kept' },
@@ -185,7 +391,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     });
 
     it('never stores a token or secret, in details, target or user agent', async () => {
-      await writer.record(
+      await rec(
         {
           action: 'settings.changed',
           target: { type: 'setting', id: `t-${JWT}` },
@@ -197,7 +403,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
         },
         { ...ctx(), userAgent: `agent ${JWT}` },
       );
-      await writer.record(
+      await rec(
         {
           action: 'admin.project_changed',
           target: { type: 'project', id: 'secrets' },
@@ -221,7 +427,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     });
 
     it('bounds the size of details', async () => {
-      await writer.record(
+      await rec(
         {
           action: 'admin.project_changed',
           target: { type: 'project', id: 'big' },
@@ -240,7 +446,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     });
 
     it('routes a row of the current month to that month partition', async () => {
-      await writer.record(
+      await rec(
         {
           action: 'settings.changed',
           target: { type: 'setting', id: 'part' },
@@ -270,7 +476,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
         }),
       );
       expect(
-        await broken.recordBestEffort(
+        await broken.recordStandalone(
           {
             action: 'auth.sign_in',
             target: { type: 'app_user', id: 'u' },
@@ -322,6 +528,66 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       expect(row.user_agent).toBe('ua');
       expect(row.correlation_id).toBe('cid-1');
       expect(row.details).toMatchObject({ groupCount: 2, actor: { oid, displayName: 'Gap User' } });
+    });
+
+    it('still audits the sign-in when the display name is cut inside an emoji (M4)', async () => {
+      const directory = new PostgresAccessDirectory(apiDb);
+      const oid = 'cccccccc-0000-4000-8000-000000000002';
+      const { userId } = await directory.upsertUser({
+        ...identity(oid),
+        displayName: 'x'.repeat(199) + '😀' + '\ud800',
+      });
+      const [row] = await rows(`user_id = $1 AND action = 'auth.sign_in'`, userId);
+      expect(row).toBeDefined();
+      expect(row.details.actor.displayName).toBe('x'.repeat(199));
+    });
+  });
+
+  describe('requests: correlation id and dev mode (M2, L4)', () => {
+    it('gives the sign-in row and the error body of one request the same server-made id', async () => {
+      const leadership = DEV_USERS.find((u) => u.key === 'leadership')!;
+      const res = await app.inject({
+        method: 'GET',
+        url: '/v1/admin/audit',
+        headers: {
+          authorization: `Bearer ${tokens['leadership']}`,
+          'x-correlation-id': 'client-abc',
+        },
+      });
+      expect(res.statusCode).toBe(403);
+      const cid = res.json<{ correlationId: string }>().correlationId;
+      expect(cid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      const { rows: users } = await admin.query<{ id: string }>(
+        `SELECT id FROM access.app_user WHERE entra_oid = $1`,
+        [leadership.oid],
+      );
+      const [row] = await rows(`user_id = $1 AND action = 'auth.sign_in'`, users[0]!.id);
+      expect(row.correlation_id).toBe(cid);
+      expect(row.details.clientCorrelationId).toBe('client-abc');
+      expect(row.details.authMode).toBe('dev'); // L4: a local sign-in is marked
+    });
+
+    it('ignores an unsafe client correlation id', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/v1/admin/audit',
+        headers: { 'x-correlation-id': 'bad id with spaces' },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json<{ correlationId: string }>().correlationId).not.toContain('bad');
+    });
+
+    it('writes dev.token_issued when the dev route issues a token (L4)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/dev/token',
+        payload: { user: 'viewer' },
+      });
+      expect(res.statusCode).toBe(200);
+      const found = await rows(`action = 'dev.token_issued' AND target_id = 'viewer'`);
+      expect(found.length).toBeGreaterThanOrEqual(1);
+      expect(found.at(-1).details).toMatchObject({ authMode: 'dev', userKey: 'viewer' });
+      expect(JSON.stringify(found.at(-1).details)).not.toContain(tokens['viewer']);
     });
   });
 
@@ -426,6 +692,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       for (const q of [
         '?cursor=not-a-cursor',
         `?cursor=${Buffer.from('{"at":"x","id":"1","f":"y"}').toString('base64url')}`,
+        // L3: an `at` that does not read back as the same instant (31 February), and an id too big for bigint.
+        `?cursor=${Buffer.from('{"at":"2026-02-31T00:00:00.000000Z","id":"1","f":"2026-02-01T00:00:00.000Z"}').toString('base64url')}`,
+        `?cursor=${Buffer.from('{"at":"2026-02-03T00:00:00.000000Z","id":"9999999999999999999","f":"2026-02-01T00:00:00.000Z"}').toString('base64url')}`,
         `?from=${encodeURIComponent(at(0))}&to=${encodeURIComponent(at(10))}`,
         `?from=${encodeURIComponent(at(60 * 24 * 500))}`,
         '?actor=not-a-uuid',

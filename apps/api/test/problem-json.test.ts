@@ -56,13 +56,15 @@ describe('errors are application/problem+json matching problemDetailsSchema', ()
     expect(paths).toEqual(expect.arrayContaining(['name', 'count']));
   });
 
-  it('echoes a safe X-Correlation-Id', async () => {
+  it('returns the server-made request id and never echoes the client X-Correlation-Id', async () => {
     const res = await t.app.inject({
       method: 'GET',
       url: '/v1/test-auth/any',
       headers: { 'x-correlation-id': 'abc-123' },
     });
-    expect(problemDetailsSchema.parse(res.json()).correlationId).toBe('abc-123');
+    const cid = problemDetailsSchema.parse(res.json()).correlationId;
+    expect(cid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(cid).not.toBe('abc-123');
   });
 });
 
@@ -100,7 +102,7 @@ describe('error details do not leak', () => {
       const host = {
         switchToHttp: () => ({
           getResponse: () => reply,
-          getRequest: () => ({ headers: { 'x-correlation-id': 'cid-1' } }),
+          getRequest: () => ({ id: 'cid-1', headers: { 'x-correlation-id': 'ignored' } }),
         }),
       };
       filter.catch(new Error('db password is hunter2'), host as never);
