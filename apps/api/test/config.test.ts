@@ -6,6 +6,15 @@ import { ConfigError, loadConfig } from '../src/config/env.js';
 import { makeKeys, signToken, TEST_ENV, TENANT_ID } from './helpers/auth.js';
 
 describe('loadConfig', () => {
+  it('listens on PORT, 3000 by default, and refuses a bad port', () => {
+    expect(loadConfig({ ...TEST_ENV }).http.port).toBe(3000);
+    expect(loadConfig({ ...TEST_ENV, PORT: '' }).http.port).toBe(3000);
+    expect(loadConfig({ ...TEST_ENV, PORT: '3411' }).http.port).toBe(3411);
+    for (const bad of ['0', '65536', 'abc', '3000.5', '-1']) {
+      expect(() => loadConfig({ ...TEST_ENV, PORT: bad })).toThrow(ConfigError);
+    }
+  });
+
   it('derives issuer, audiences and the JWKS url from the environment', () => {
     const c = loadConfig({ ...TEST_ENV });
     expect(c.auth.issuer).toBe(`https://login.microsoftonline.com/${TENANT_ID}/v2.0`);

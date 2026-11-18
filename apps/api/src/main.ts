@@ -8,9 +8,6 @@ import { Logger } from '@nestjs/common';
 import { applySecurity, createHttpAdapter, describeTrustProxy } from './common/http/security.js';
 import { mountDocs } from './openapi/setup.js';
 
-// docs/04: the web app expects the API at http://localhost:3000.
-const PORT = 3000;
-
 async function bootstrap(): Promise<void> {
   // Body limit and trustProxy are fixed when the Fastify instance is created, so read the config first.
   const adapterConfig = loadConfig(process.env);
@@ -24,7 +21,7 @@ async function bootstrap(): Promise<void> {
   mountDocs(app, config.appEnv);
   Logger.log(describeTrustProxy(config.http.trustProxy), 'Bootstrap');
   // Local sign-in listens on this machine only; everything else on all interfaces (container).
-  await app.listen(PORT, config.auth.mode === 'dev' ? 'localhost' : '0.0.0.0');
+  await app.listen(config.http.port, config.auth.mode === 'dev' ? 'localhost' : '0.0.0.0');
 }
 
 void bootstrap();
