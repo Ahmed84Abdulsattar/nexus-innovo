@@ -64,6 +64,7 @@ nexus/
 │   ├── bench/                        # screens.ts: the main-screen queries and N-04 targets of the benchmark
 │   ├── seeds/
 │   │   ├── dev-roles.sql             # roles, permissions, demo group mappings
+│   │   ├── dev-sample-projects.sql   # ten fictional sample projects + demo project access (local, dev)
 │   │   ├── dev-login-roles.sql       # APP_ENV=local only: passwordless LOGIN users nexus_api_local / nexus_worker_local
 │   │   ├── dev-settings.sql          # dev only: poll.subset_external_ids, small budget.max_share (ADR 0005)
 │   │   ├── datoms-parameters.sql     # every env: DATOMS parameter list per source type + category → asset type names (ADR 0011)

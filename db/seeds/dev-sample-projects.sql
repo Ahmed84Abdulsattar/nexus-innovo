@@ -1,0 +1,72 @@
+-- =====================================================================
+-- Ten fictional sample projects, for APP_ENV=local and APP_ENV=dev ONLY (docs/sprints/S2.md D1)
+-- ---------------------------------------------------------------------
+-- Until DATOMS provides site fields (Q21, Q22) or an admin creates projects (R-63), the portfolio
+-- would be empty in local and dev, and the map would show nothing. These rows let the web and the
+-- API be built and tested against real tables. They mirror apps/web/src/test/sampleProjects.ts (the
+-- MSW mock): the same names, states and UAE locations. The names are not real sites. Production
+-- never runs this file: the runner skips it for APP_ENV=prod, and the file refuses any other
+-- environment (the runner sets `SET nexus.app_env = '<APP_ENV>'` first). Production starts empty.
+--
+-- Own source system 'sample' (disabled, so no connector ever syncs it). Fixed ids
+-- 00000000-0000-4000-8000-00000000e0NN, so project_access rows can name them and a re-run changes
+-- nothing. A row an admin later edits is never overwritten (ON CONFLICT DO NOTHING).
+--
+-- Scope for the demo roles of dev-roles.sql (admin and leadership see everything without grants):
+--   Demo: Nexus-ProjectManagers  (a003)  ->  samples 01, 02, 03, 04
+--   Demo: Nexus-SiteUsers        (a004)  ->  samples 02, 05
+--   Demo: Nexus-Viewers          (a005)  ->  none (a user with no project sees nothing)
+-- Sample 10 has no code, type or district on purpose: the UI must show "—" for missing data.
+-- Safe to run again.
+-- =====================================================================
+DO $$
+BEGIN
+  IF current_setting('nexus.app_env', true) IS NULL
+     OR current_setting('nexus.app_env', true) NOT IN ('local', 'dev') THEN
+    RAISE EXCEPTION 'db/seeds/dev-sample-projects.sql is for APP_ENV=local or dev only (nexus.app_env is %)',
+      coalesce(current_setting('nexus.app_env', true), 'unset');
+  END IF;
+END $$;
+
+INSERT INTO core.source_system (code, name, enabled)
+VALUES ('sample', 'Sample data (local and dev only)', false)
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO core.district (name, emirate) VALUES
+  ('Abu Dhabi City',  'Abu Dhabi'),
+  ('Al Ain',          'Abu Dhabi'),
+  ('Al Dhafra',       'Abu Dhabi'),
+  ('Dubai',           'Dubai'),
+  ('Sharjah',         'Sharjah'),
+  ('Ajman',           'Ajman'),
+  ('Umm Al Quwain',   'Umm Al Quwain'),
+  ('Ras Al Khaimah',  'Ras Al Khaimah'),
+  ('Fujairah',        'Fujairah')
+ON CONFLICT (name, emirate) DO NOTHING;
+
+INSERT INTO core.project (id, name, code, state, state_origin, project_type, district_id,
+                          latitude, longitude, source_system, external_id)
+SELECT v.id::uuid, v.name, v.code, v.state, 'admin', v.project_type,
+       (SELECT d.id FROM core.district d WHERE d.name = v.district), v.lat, v.lon, 'sample', v.ext
+FROM (VALUES
+  ('00000000-0000-4000-8000-00000000e001', 'Sample project 01', 'SMP-01', 'active',        'residential',    'Abu Dhabi City', 24.45, 54.38, 'sample-01'),
+  ('00000000-0000-4000-8000-00000000e002', 'Sample project 02', 'SMP-02', 'active',        'commercial',     'Dubai',          25.20, 55.27, 'sample-02'),
+  ('00000000-0000-4000-8000-00000000e003', 'Sample project 03', 'SMP-03', 'active',        'infrastructure', 'Sharjah',        25.35, 55.40, 'sample-03'),
+  ('00000000-0000-4000-8000-00000000e004', 'Sample project 04', 'SMP-04', 'central_store', 'industrial',     'Ajman',          25.41, 55.44, 'sample-04'),
+  ('00000000-0000-4000-8000-00000000e005', 'Sample project 05', 'SMP-05', 'finished',      'residential',    'Ras Al Khaimah', 25.79, 55.95, 'sample-05'),
+  ('00000000-0000-4000-8000-00000000e006', 'Sample project 06', 'SMP-06', 'in_bid',        'commercial',     'Fujairah',       25.12, 56.33, 'sample-06'),
+  ('00000000-0000-4000-8000-00000000e007', 'Sample project 07', 'SMP-07', 'active',        'infrastructure', 'Al Ain',         24.21, 55.76, 'sample-07'),
+  ('00000000-0000-4000-8000-00000000e008', 'Sample project 08', 'SMP-08', 'central_store', 'industrial',     'Umm Al Quwain',  25.56, 55.55, 'sample-08'),
+  ('00000000-0000-4000-8000-00000000e009', 'Sample project 09', 'SMP-09', 'finished',      'residential',    'Al Dhafra',      24.11, 52.73, 'sample-09'),
+  ('00000000-0000-4000-8000-00000000e010', 'Sample project 10', NULL,     'unknown',       NULL,             NULL,             23.13, 53.77, 'sample-10')
+) AS v(id, name, code, state, project_type, district, lat, lon, ext)
+ON CONFLICT (source_system, external_id) DO NOTHING;
+
+INSERT INTO access.project_access (project_id, entra_group_id) VALUES
+  ('00000000-0000-4000-8000-00000000e001', '00000000-0000-4000-8000-00000000a003'),
+  ('00000000-0000-4000-8000-00000000e002', '00000000-0000-4000-8000-00000000a003'),
+  ('00000000-0000-4000-8000-00000000e003', '00000000-0000-4000-8000-00000000a003'),
+  ('00000000-0000-4000-8000-00000000e004', '00000000-0000-4000-8000-00000000a003'),
+  ('00000000-0000-4000-8000-00000000e002', '00000000-0000-4000-8000-00000000a004'),
+  ('00000000-0000-4000-8000-00000000e005', '00000000-0000-4000-8000-00000000a004')
+ON CONFLICT DO NOTHING;

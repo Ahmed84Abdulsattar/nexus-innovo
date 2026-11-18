@@ -45,6 +45,12 @@ export const SEEDS: readonly SeedFile[] = [
     why: 'demo Entra group to role mappings',
   },
   {
+    file: 'dev-sample-projects.sql',
+    envs: ['local', 'dev'],
+    asAdmin: false,
+    why: 'ten fictional sample projects, districts and demo project access, own sample source system (S2 D1)',
+  },
+  {
     file: 'dev-login-roles.sql',
     envs: ['local'],
     asAdmin: true,
