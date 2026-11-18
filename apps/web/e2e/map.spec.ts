@@ -37,11 +37,11 @@ async function expectWidgetsClear(page: Page, map: Locator) {
 }
 
 test.describe('lazy loading (no key needed)', () => {
-  test('/admin/users loads no ArcGIS code', async ({ page }) => {
+  test('/nope (a non-map page) loads no ArcGIS code', async ({ page }) => {
     const urls: string[] = [];
     page.on('request', (r) => urls.push(r.url()));
-    await page.goto('/admin/users');
-    await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
+    await page.goto('/nope');
+    await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
     await page.waitForLoadState('networkidle');
     expect(urls.filter((u) => /arcgis/i.test(u))).toEqual([]);
   });

@@ -7,11 +7,18 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { meResponseSchema } from '@nexus/shared';
+import { meResponseSchema, type PermissionKey } from '@nexus/shared';
 import { ApiError } from '../api/client';
 import { createPendingClient } from '../api/queries/pendingClient';
 import { DevSignInItems } from './DevSignInItems';
-import { devAuthStore, devSignOut, devUsers, restoreDevSession, signInAs } from './devAuth';
+import {
+  DEV_AUTH_STORAGE_KEY,
+  devAuthStore,
+  devSignOut,
+  devUsers,
+  restoreDevSession,
+  signInAs,
+} from './devAuth';
 
 /** The signed-in person, as the API reports it (`GET /v1/me`, docs/10). Display only: the UI never decides access. */
 export type CurrentUser = {
@@ -24,6 +31,13 @@ export type CurrentSession = {
   signOut: (() => void) | null;
   /** Extra user-menu items. Set only by the local dev sign-in (VITE_AUTH_MODE=dev), never in a build. */
   devMenu?: ReactNode;
+  /**
+   * Permission keys from `GET /v1/me`. Absent until they are known (signed out, or still loading).
+   * Navigation and route guards read this, never a role name (docs/08).
+   */
+  permissions?: readonly PermissionKey[];
+  /** True while who the user is, and so what they may open, is not known yet. */
+  loading?: boolean;
 };
 
 const NO_SESSION: CurrentSession = { user: null, signOut: null };
@@ -84,6 +98,10 @@ export function useDevSession(): CurrentSession {
   return {
     user: name ? { name } : null,
     signOut: state.token ? signOut : null,
+    permissions: me.data?.permissions,
+    // A remembered demo user is signed in again after a reload; until then access is unknown.
+    loading:
+      state.token !== null ? me.isPending : sessionStorage.getItem(DEV_AUTH_STORAGE_KEY) !== null,
     devMenu: createElement(DevSignInItems, {
       devSignIn: { users: devUsers, current: state.userKey, signIn, error },
     }),

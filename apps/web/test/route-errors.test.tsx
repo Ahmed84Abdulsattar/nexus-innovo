@@ -33,11 +33,6 @@ it('shows the route error page when a page throws while rendering', async () => 
   expect(await screen.findByRole('alert')).toHaveTextContent('boom');
 });
 
-it('deep links work: nested admin path', async () => {
-  render(<RouterProvider router={createTestRouter('/admin/users/42/edit')} />);
-  expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument();
-});
-
 it('decodes the project id from the URL', async () => {
   render(<RouterProvider router={createTestRouter('/projects/a%20b')} />);
   expect(await screen.findByText('a b')).toBeInTheDocument();
