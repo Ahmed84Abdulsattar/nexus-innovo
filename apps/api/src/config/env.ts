@@ -124,6 +124,8 @@ const envSchema = z
       blankToUndefined,
       z.coerce.number().int().min(1).max(1_000_000).default(3000),
     ),
+    /** TCP port the API listens on. docs/04: the web app expects http://localhost:3000 by default. */
+    PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65_535).default(3000)),
     /** Largest accepted request body in bytes. */
     BODY_LIMIT_BYTES: z.preprocess(
       blankToUndefined,
@@ -232,6 +234,8 @@ export interface AppConfig {
     poolMax: number;
   };
   http: {
+    /** TCP port to listen on (`PORT`, default 3000). */
+    port: number;
     /** Exact origins CORS answers for. Empty means no cross-origin browser access. */
     corsOrigins: string[];
     bodyLimitBytes: number;
@@ -291,6 +295,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     },
     database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
     http: {
+      port: e.PORT,
       corsOrigins:
         e.CORS_ALLOWED_ORIGINS === undefined
           ? e.APP_ENV === 'local'
