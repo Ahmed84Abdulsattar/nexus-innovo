@@ -46,7 +46,7 @@ export class DatomsConnector implements SourceConnector {
   ): AsyncGenerator<SourceReadingBatch> {
     const { signal } = options;
     if (scope.mode === 'fleet') {
-      for await (const page of this.api.walkFleet(signal)) {
+      for await (const page of this.api.walkFleet(signal, scope.expectedCount)) {
         yield {
           readings: page.readings,
           noData: page.noData,

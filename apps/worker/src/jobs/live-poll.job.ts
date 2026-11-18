@@ -10,12 +10,11 @@ import { LivePoller, isAuthFailure } from '../poll/live-poller.js';
 import { DEFAULT_POLL_SECONDS } from '../poll/poll-settings.js';
 import { PollStore } from '../poll/poll-store.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
+import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
 import { WorkerConnector } from './worker-connector.js';
 
 export const LIVE_POLL_JOB_NAME = 'live-poll';
-/** After a 401/403 the poll waits this long before trying again (config problem: alert, do not hammer). */
-export const AUTH_FAILURE_RETRY_MS = 15 * 60_000;
 
 /**
  * The live poll job (S3-03): every `poll.interval_seconds` (60 s) times the budget slow-down, leader
@@ -26,7 +25,6 @@ export const AUTH_FAILURE_RETRY_MS = 15 * 60_000;
 export class LivePollJob implements OnModuleInit {
   private readonly logger = new Logger('LivePoll');
   readonly poller: LivePoller;
-  private authFailed = false;
   private firstPollQueued = false;
 
   constructor(
@@ -38,6 +36,7 @@ export class LivePollJob implements OnModuleInit {
     @Inject(WORKER_CONFIG) config: WorkerConfig,
     private readonly calls: ApiCallLog,
     @Optional() @Inject(SOURCE_MODE) mode: DatomsMode = datomsMode(process.env),
+    @Optional() private readonly authGate?: DatomsAuthGate,
   ) {
     this.poller = new LivePoller({
       db,
@@ -46,6 +45,7 @@ export class LivePollJob implements OnModuleInit {
       mode,
       appEnv: config.appEnv,
       slowdown: () => connector.slowdownFactor(),
+      fleetSize: (n) => connector.setFleetSize(n),
       usage: () => {
         const u = this.calls.drain();
         return { bulkCalls: u.bulkCalls, bulkCredits: u.bulkCredits };
@@ -78,11 +78,12 @@ export class LivePollJob implements OnModuleInit {
   }
 
   async run(signal: AbortSignal): Promise<void> {
+    if (this.authGate?.paused) return; // another DATOMS job was refused: shared pause (L7)
     // budget.max_share is re-read at the start of EVERY tick (ADR 0005, L4).
     await this.connector.refreshBudgetShare('live_poll');
     try {
       const result = await this.poller.run(signal);
-      this.authFailed = false;
+      this.authGate?.clear();
       const d = result.details;
       this.logger.log(
         `poll ${result.status}: mode ${d.requestMode}, requested ${d.requested}, rows ${d.rows}, ` +
@@ -91,7 +92,7 @@ export class LivePollJob implements OnModuleInit {
       );
     } catch (error) {
       if (isAuthFailure(error)) {
-        this.authFailed = true;
+        this.authGate?.trip();
         this.logger.error(
           'DATOMS refused the credentials (401/403): polling pauses for 15 minutes; fix the key',
         );
@@ -103,7 +104,7 @@ export class LivePollJob implements OnModuleInit {
   }
 
   private async intervalMs(): Promise<number> {
-    if (this.authFailed) return AUTH_FAILURE_RETRY_MS;
+    if (this.authGate?.paused) return Math.max(this.authGate.remainingMs, 1_000);
     try {
       return (await this.poller.nextIntervalSeconds()) * 1000;
     } catch {

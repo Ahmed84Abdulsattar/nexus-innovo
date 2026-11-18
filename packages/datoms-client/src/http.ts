@@ -206,7 +206,10 @@ export class DatomsHttp {
       return { status: res.status, ok: true, body: parsed as T, rateLimit, durationMs };
     }
     const env = parsed as { error?: DatomsErrorBody } | undefined;
-    const error: DatomsErrorBody = env?.error ?? {};
+    // Only a short upper-case code is kept; the upstream message is never copied (L2).
+    const rawCode = env?.error?.code;
+    const error: DatomsErrorBody =
+      typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? { code: rawCode } : {};
     return { status: res.status, ok: false, error, rateLimit, durationMs };
   }
 }

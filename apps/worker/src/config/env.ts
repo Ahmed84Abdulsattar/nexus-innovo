@@ -68,6 +68,12 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
       throw new WorkerConfigError(`Invalid environment:\n  ${error.message}`);
     throw error;
   }
+  // Fixtures must never be written as current data in prod (L4): prod only runs against the real DATOMS API.
+  if (parsed.data.APP_ENV === 'prod' && env['DATOMS_LIVE'] !== 'true') {
+    throw new WorkerConfigError(
+      'Invalid environment:\n  DATOMS_LIVE: must be "true" when APP_ENV is prod (the worker never runs on fixtures in prod)',
+    );
+  }
   return {
     maxShareCeiling: ceiling ?? 1,
     appEnv: parsed.data.APP_ENV,

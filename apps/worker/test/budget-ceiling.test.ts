@@ -68,7 +68,11 @@ describe('DATOMS_MAX_SHARE_CEILING config (ADR 0005, S3-03 prep)', () => {
   });
 
   it('is optional in prod and then 1; a value set in prod is still range checked', () => {
-    const prod = { APP_ENV: 'prod', WORKER_DATABASE_URL: WORKER_URL + '?sslmode=verify-full' };
+    const prod = {
+      APP_ENV: 'prod',
+      DATOMS_LIVE: 'true',
+      WORKER_DATABASE_URL: WORKER_URL + '?sslmode=verify-full',
+    };
     expect(loadWorkerConfig(prod).maxShareCeiling).toBe(1);
     expect(loadWorkerConfig({ ...prod, DATOMS_MAX_SHARE_CEILING: '' }).maxShareCeiling).toBe(1);
     expect(loadWorkerConfig({ ...prod, DATOMS_MAX_SHARE_CEILING: '0.5' }).maxShareCeiling).toBe(
@@ -77,6 +81,18 @@ describe('DATOMS_MAX_SHARE_CEILING config (ADR 0005, S3-03 prep)', () => {
     expect(() => loadWorkerConfig({ ...prod, DATOMS_MAX_SHARE_CEILING: '3' })).toThrow(
       /DATOMS_MAX_SHARE_CEILING/,
     );
+  });
+
+  it('L4: prod refuses to start unless DATOMS_LIVE=true (fixtures are never current data in prod)', () => {
+    const prod = { APP_ENV: 'prod', WORKER_DATABASE_URL: WORKER_URL + '?sslmode=verify-full' };
+    expect(() => loadWorkerConfig(prod)).toThrow(/DATOMS_LIVE/);
+    expect(() => loadWorkerConfig({ ...prod, DATOMS_LIVE: 'false' })).toThrow(/DATOMS_LIVE/);
+    expect(() => loadWorkerConfig({ ...prod, DATOMS_LIVE: 'TRUE' })).toThrow(/DATOMS_LIVE/);
+    expect(loadWorkerConfig({ ...prod, DATOMS_LIVE: 'true' }).appEnv).toBe('prod');
+    // Outside prod fixtures are fine.
+    expect(
+      loadWorkerConfig({ ...dbOnly, APP_ENV: 'local', DATOMS_MAX_SHARE_CEILING: '0.1' }).appEnv,
+    ).toBe('local');
   });
 
   it('refuses DATOMS_LIVE=true outside prod without the ceiling', () => {

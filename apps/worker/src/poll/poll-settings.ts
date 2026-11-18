@@ -15,11 +15,35 @@ const subsetSchema = z
   .max(20_000)
   .nullable();
 
+/** `privacy.location_withheld_category_ids`: DATOMS category ids whose position is never stored (Q55). */
+const withheldSchema = z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(1_000);
+
+/**
+ * Reads the privacy setting. A missing or malformed value FAILS (the caller stops): guessing "nothing
+ * withheld" could store a position that must not be stored.
+ */
+export async function loadWithheldCategoryIds(db: Database): Promise<Set<string>> {
+  const row = await db
+    .selectFrom('core.setting')
+    .select('value')
+    .where('key', '=', 'privacy.location_withheld_category_ids')
+    .executeTakeFirst();
+  const parsed = withheldSchema.safeParse(row?.value);
+  if (!parsed.success) {
+    throw new PollSettingsError(
+      'privacy.location_withheld_category_ids is missing or invalid (a list of category ids): the job refuses to run',
+    );
+  }
+  return new Set(parsed.data);
+}
+
 export interface PollSettings {
   intervalSeconds: number;
   /** null = full fleet. */
   subset: string[] | null;
   closeGraceIntervals: number;
+  /** Category ids whose position is not stored. */
+  withheldCategoryIds: Set<string>;
   /** `core.asset_type.poll_interval_seconds` by asset type id (null = the default). */
   typeIntervals: Map<string, number | null>;
 }
@@ -65,8 +89,38 @@ export async function loadPollSettings(
     intervalSeconds: interval.success ? interval.data : DEFAULT_POLL_SECONDS,
     subset: subset.data,
     closeGraceIntervals: grace.success ? grace.data : DEFAULT_CLOSE_GRACE_INTERVALS,
+    withheldCategoryIds: await loadWithheldCategoryIds(db),
     typeIntervals: new Map(types.map((t) => [t.id, t.poll_interval_seconds])),
   };
+}
+
+/** The subset list only (null = full fleet). A missing or malformed value fails: never "everything" by accident. */
+export async function loadSubset(db: Database): Promise<string[] | null> {
+  const row = await db
+    .selectFrom('core.setting')
+    .select('value')
+    .where('key', '=', 'poll.subset_external_ids')
+    .executeTakeFirst();
+  const parsed = subsetSchema.safeParse(row?.value);
+  if (!parsed.success) {
+    throw new PollSettingsError(
+      'poll.subset_external_ids is missing or invalid (null or a list of ids): the job refuses to run',
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Outside prod a LIVE run writes only for the configured subset (L7, ADR 0005). Returns the list to
+ * filter by, or null when the run is not restricted (prod, fixtures, or no list).
+ */
+export async function subsetForWrites(
+  db: Database,
+  appEnv: 'local' | 'dev' | 'prod',
+  mode: 'live' | 'fixtures',
+): Promise<string[] | null> {
+  if (mode !== 'live' || appEnv === 'prod') return null;
+  return loadSubset(db);
 }
 
 /** The asset-list interval in seconds (default 300, minimum 60). */

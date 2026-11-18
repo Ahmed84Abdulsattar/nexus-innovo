@@ -7,6 +7,7 @@ import { createDatomsConnector } from '@nexus/connectors-datoms';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, type TestDatabase } from '@nexus/db/testing';
 import type { LivePollWarning } from '@nexus/shared';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { loadCatalogueSettings } from '../src/catalogue/catalogue-settings.js';
 import { KyselyCatalogueRepository } from '../src/catalogue/kysely-catalogue.repository.js';
@@ -55,6 +56,8 @@ export async function seedFixtureCatalogue(db: Database): Promise<void> {
     repo: new KyselyCatalogueRepository(db),
     settings: (await loadCatalogueSettings(db)).retire,
   });
+  // The asset-state job writes the DATOMS category id; tests use one that is not withheld (Q55).
+  await sql`UPDATE core.asset SET source_type_id = '1'`.execute(db);
 }
 
 export const reading = (

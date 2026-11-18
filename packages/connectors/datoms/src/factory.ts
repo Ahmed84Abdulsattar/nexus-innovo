@@ -49,6 +49,8 @@ export interface DatomsConnectorHandle {
   mode: DatomsMode;
   /** Applies a new `budget.max_share` to the running budget tracker (throws on a value outside (0, 1]); the ceiling still applies. */
   setMaxShare(share: number): void;
+  /** The number of known assets, so the credit unit F follows the fleet (M4, info). */
+  setFleetSize(n: number): void;
   /** Loads earlier calls from the call store so a restart does not reset the budget windows (L3). */
   restoreBudget(): Promise<void>;
   /** 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). */
@@ -90,6 +92,7 @@ export function createDatomsConnector(
     connector: new DatomsConnector(api),
     mode: live ? 'live' : 'fixtures',
     setMaxShare: (share) => budget.setMaxShare(share),
+    setFleetSize: (n) => budget.setFleetSize(n),
     restoreBudget: () => budget.restore(callStore),
     slowdownFactor: () => api.slowdownFactor(),
   };

@@ -158,9 +158,11 @@ export class DatomsApi {
     signal?: AbortSignal,
   ): Promise<DatomsResponse<T>> {
     signal?.throwIfAborted();
-    // Always checked, also for the catalogue (0 credits): the request window counts.
-    const d = this.o.budget.check(estimatedCredits, info.mode === 'assets' ? 'assets' : 'bulk');
-    if (!d.allowed) {
+    // Checked before EVERY attempt, also the retries (M4), and also for the catalogue (0 credits):
+    // the request window counts, and so does a Retry-After that is still running.
+    const gate = async (): Promise<void> => {
+      const d = this.o.budget.check(estimatedCredits, info.mode === 'assets' ? 'assets' : 'bulk');
+      if (d.allowed) return;
       const max = this.o.maxBudgetWaitMs ?? 10_000;
       // A non-finite wait means the call can never fit: always skip.
       if (!Number.isFinite(d.waitMs) || d.waitMs > max) {
@@ -168,11 +170,27 @@ export class DatomsApi {
       }
       this.log.warn('DATOMS budget wait', { waitMs: d.waitMs, reason: d.reason });
       await this.sleep(d.waitMs, signal);
-    }
+    };
     const correlationId = randomUUID();
     const result = await withRetry(
       async () => {
-        const res = await fn();
+        await gate();
+        let res: DatomsResponse<T>;
+        try {
+          res = await fn();
+        } catch (error) {
+          // A timeout or network error may still have been charged: count the estimate and log it
+          // as status 0 (M4). An abort by the caller is not a call result.
+          if (!signal?.aborted) {
+            this.account(
+              info,
+              { status: 0, ok: false, rateLimit: {}, durationMs: 0 },
+              Math.max(0, estimatedCredits),
+              correlationId,
+            );
+          }
+          throw error;
+        }
         // 422 is refunded, errors are not charged: only successful rows cost credits.
         const credits = res.ok ? creditsOf(res.body) : 0;
         this.account(info, res, credits, correlationId);
@@ -211,6 +229,12 @@ export class DatomsApi {
     const at = this.now();
     this.o.budget.record(at, credits, 1, info.mode === 'assets' ? 'assets' : 'bulk');
     this.o.budget.applyHeaders(rl);
+    // Every 429 starts a pause that lasts the whole Retry-After, even when this tick gives up (M4).
+    let retryAfterMs: number | undefined;
+    if (res.status === 429) {
+      retryAfterMs = Math.min(parseRetryAfter(rl.retryAfter) ?? DEFAULT_RETRY_AFTER_MS, DAY_MS);
+      this.o.budget.blockUntil(at + retryAfterMs);
+    }
     this.log.info('DATOMS call', {
       ...info,
       status: res.status,
@@ -231,6 +255,7 @@ export class DatomsApi {
       requests: 1,
       correlationId,
     };
+    if (retryAfterMs !== undefined) record.retryAfterMs = retryAfterMs;
     if (info.page !== undefined) record.page = info.page;
     if (rl.unit !== undefined) record.unit = rl.unit;
     const limit = num(rl.limit);
@@ -373,12 +398,20 @@ export class DatomsApi {
    * `new_limit = max(1, floor(old_limit / 2))`,
    * `resume_page = floor(((old_page - 1) * old_limit) / new_limit) + 1`.
    */
-  async *walkFleet(signal?: AbortSignal): AsyncGenerator<MappedBulkPage> {
+  async *walkFleet(signal?: AbortSignal, expectedCount?: number): AsyncGenerator<MappedBulkPage> {
     let limit = await this.startLimit();
     let page = 1;
-    let total: number | undefined;
+    // The first page is estimated from the fleet size the caller expects (capped by the page size), so a small
+    // fleet fits a small budget share; the server's pagination total replaces it after the first page.
+    let total: number | undefined =
+      expectedCount !== undefined && expectedCount > 0 ? Math.floor(expectedCount) : undefined;
     for (;;) {
       signal?.throwIfAborted();
+      // Hard stop for a server that reports absurd pagination (L6), as the catalogue walk does.
+      if (page > Math.ceil(MAX_CATALOGUE_ASSETS / limit) + 2) {
+        this.log.error('fleet walk hit the page cap', { page, limit });
+        return;
+      }
       const info: CallInfo = { endpoint: ENDPOINT_BULK, mode: 'fleet', page };
       const est =
         total === undefined ? limit : Math.max(0, Math.min(limit, total - (page - 1) * limit));
@@ -418,6 +451,8 @@ export class DatomsApi {
       }
       total = mapped.pagination?.total ?? total;
       yield mapped;
+      // An empty page ends the walk, whatever the pagination says (L6).
+      if (res.body && Array.isArray(res.body.data) && res.body.data.length === 0) return;
       // Pagination echoes the limit actually used; if the server changed it, follow it.
       const totalPages = mapped.pagination?.totalPages ?? page;
       if (page >= totalPages) return;

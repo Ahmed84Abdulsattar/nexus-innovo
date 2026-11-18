@@ -112,3 +112,31 @@ describe('L2: connectors-core sanitiser', () => {
     expect(sanitizeErrorText(new Error('x'.repeat(1000))).length).toBeLessThanOrEqual(310);
   });
 });
+
+describe('a small fleet polls at a small budget share (QA: ceiling 0.1 used by dev:local)', () => {
+  for (const share of [0.1, 0.2, 0.25, 1]) {
+    it(`fleet mode with expectedCount 22 reads all 22 assets at share ${share}`, async () => {
+      const { connector } = createDatomsConnector({
+        env: {},
+        maxShare: share,
+        maxShareCeiling: share,
+      });
+      const batches = await collect(connector.readLatest({ mode: 'fleet', expectedCount: 22 }));
+      expect(batches.flatMap((b) => b.readings)).toHaveLength(22);
+    });
+  }
+
+  it('id mode estimates by the id count, so 22 ids fit at 0.1', async () => {
+    const { connector } = createDatomsConnector({ env: {}, maxShare: 0.1, maxShareCeiling: 0.1 });
+    const ids = ['43512', '42426', '43644', '43514'];
+    const out = await collect(connector.readLatest({ mode: 'ids', externalIds: ids }));
+    expect(out[0]!.readings).toHaveLength(4);
+  });
+
+  it('without the expected count a fleet page is estimated at the full page size and refused at 0.1', async () => {
+    const { connector } = createDatomsConnector({ env: {}, maxShare: 0.1, maxShareCeiling: 0.1 });
+    await expect(collect(connector.readLatest({ mode: 'fleet' }))).rejects.toMatchObject({
+      name: 'BudgetSkippedError',
+    });
+  });
+});

@@ -119,5 +119,10 @@ export interface SourceCatalogue {
   capped?: boolean;
 }
 
-/** `fleet` = every asset in scope; `ids` = exactly these (DATOMS: id mode, max 500 per call). */
-export type ReadScope = { mode: 'fleet' } | { mode: 'ids'; externalIds: readonly string[] };
+/**
+ * `fleet` = every asset in scope; `ids` = exactly these (DATOMS: id mode, max 500 per call). `expectedCount` is how many the caller expects, so the first page's
+ * credit estimate is that count (capped by the page size), not the whole page: a small fleet must fit a
+ * small budget share.
+ */
+export type ReadScope =
+  { mode: 'fleet'; expectedCount?: number } | { mode: 'ids'; externalIds: readonly string[] };

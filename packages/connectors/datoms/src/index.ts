@@ -9,4 +9,7 @@ export type {
   BudgetStore,
   LearnedPageSize,
   PageSizeStore,
+  UsageBucket,
 } from '@nexus/datoms-client';
+// Location privacy helpers (Q55): the worker applies the setting privacy.location_withheld_category_ids.
+export { isLocationWithheld, redactReading } from '@nexus/datoms-client';

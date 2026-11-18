@@ -144,6 +144,8 @@ export const livePollWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('invalid_rows'), count: z.number().int().min(1) }),
   /** Packets older than the oldest partition: the latest value was written, the history row was not. */
   z.object({ code: z.literal('history_skipped'), count: z.number().int().min(1) }),
+  /** New parameter keys were not added to the dictionary because a growth limit was reached (count of keys). */
+  z.object({ code: z.literal('parameter_flood'), count: z.number().int().min(1) }),
   /** A poll tick slower than the interval (the next tick is skipped by the scheduler). */
   z.object({ code: z.literal('slow_poll'), durationMs: z.number().int().min(0) }),
 ]);
@@ -202,6 +204,8 @@ export const assetStateDetailsSchema = z.object({
   locationChanged: z.number().int().min(0),
   /** New status labels (each got a `link_todo` of type `status_value`). */
   newStatusLabels: z.number().int().min(0),
+  /** New status labels beyond the per-run to-do cap (not recorded this run). */
+  skippedStatusLabels: z.number().int().min(0).optional(),
   mode: z.enum(['live', 'fixtures']).optional(),
 });
 export type AssetStateDetails = z.infer<typeof assetStateDetailsSchema>;

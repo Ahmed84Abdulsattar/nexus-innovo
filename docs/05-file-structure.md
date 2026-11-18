@@ -159,10 +159,16 @@ nexus/
 │           ├── leader/               # pg advisory-lock leader election (dedicated connection, re-checked before each job)
 │           ├── scheduler/            # in-process scheduler: no overlap, leader check per run, early-run rule
 │           ├── catalogue/            # Kysely CatalogueRepository (batched), catalogue settings from core.setting
+│           ├── poll/                 # live poll (S3-03): live-poller (tick: scope, due groups, page loop), poll-rules (pure rules),
+│           │                         #   poll-settings (core.setting + guards), poll-store (writes, parameter dictionary caches)
+│           ├── state/                # asset-state sync (S3-03): status and location from the Asset List, on change only
+│           ├── budget/               # api-call-store: integration.api_call as the budget's memory, learned page size in integration.cursor
 │           ├── jobs/
 │           │   ├── catalogue-sync.job.ts   # hourly (+ early on unknown ids): assets, nameplate; safe retire
 │           │   ├── live-poll.job.ts        # 60 s default, per asset type: BULK endpoint only (ADR 0010) →
-│           │   │                           #   packets, latest, status, location, alerts (no separate events job)
+│           │   │                           #   packets, latest values, parameters (no separate events job)
+│           │   ├── asset-state.job.ts      # 300 s + after each catalogue sync: status and location from the Asset List
+│           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401/403
 │           │   ├── rollups.job.ts          # SQL once per CLOSED 5-min bucket (+2 poll intervals), then 1h, 1d (ADR 0007)
 │           │   └── maintenance.job.ts      # daily: create future partitions, drop old ones (archive deferred, ADR 0008)
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)

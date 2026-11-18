@@ -7,6 +7,7 @@ import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 import { DB } from '../db/database.module.js';
 import { LoggingMetrics, Metrics } from '../observability/metrics.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
+import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { AssetStateJob } from './asset-state.job.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
@@ -20,6 +21,7 @@ const connectorLogger = new Logger('DatomsClient');
   providers: [
     { provide: Metrics, useClass: LoggingMetrics },
     SchedulerService,
+    { provide: DatomsAuthGate, useFactory: (): DatomsAuthGate => new DatomsAuthGate() },
     { provide: SOURCE_MODE, useFactory: () => datomsMode(process.env) },
     // Every DATOMS call is written to integration.api_call and read back at start (L3).
     {

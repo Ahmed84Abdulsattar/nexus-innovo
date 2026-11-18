@@ -31,7 +31,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         db: rig.db,
         connector: {
           sourceSystem: 'datoms',
-          listAssets: () => Promise.resolve(walk(assets, complete)),
+          // A category id that is not withheld (Q55); without one the position is not stored (fail closed).
+          listAssets: () =>
+            Promise.resolve(
+              walk(
+                assets.map((a) => ({ sourceTypeId: '18', ...a })),
+                complete,
+              ),
+            ),
         },
         mode: 'fixtures',
         now: () => new Date(clock),

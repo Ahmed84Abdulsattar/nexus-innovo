@@ -12,6 +12,11 @@ import { loadCatalogueSettings } from '../catalogue/catalogue-settings.js';
 import { DB } from '../db/database.module.js';
 import { Metrics } from '../observability/metrics.js';
 import { WorkerConnector } from './worker-connector.js';
+import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
+import { subsetForWrites } from '../poll/poll-settings.js';
+import { DatomsAuthGate } from './datoms-auth-gate.js';
+import { isAuthFailure } from '../poll/live-poller.js';
+import { scopeConnector } from './scoped-connector.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 
 /** Injection token of the source connector (the worker only ever sees the interface). */
@@ -41,6 +46,8 @@ export class CatalogueSyncJob implements OnModuleInit {
     private readonly metrics: Metrics,
     private readonly scheduler: SchedulerService,
     @Optional() @Inject(SOURCE_MODE) private readonly mode: DatomsMode = datomsMode(process.env),
+    @Optional() @Inject(WORKER_CONFIG) private readonly config?: WorkerConfig,
+    @Optional() private readonly authGate?: DatomsAuthGate,
   ) {
     this.repo = new KyselyCatalogueRepository(db);
   }
@@ -72,16 +79,33 @@ export class CatalogueSyncJob implements OnModuleInit {
 
   async run(signal?: AbortSignal): Promise<CatalogueSyncDetails> {
     // budget.max_share is re-read at the start of EVERY job (ADR 0005).
+    if (this.authGate?.paused) {
+      this.logger.warn(
+        'catalogue sync skipped: DATOMS refused the credentials, waiting (shared pause)',
+      );
+      return Promise.reject(new Error('DATOMS credentials refused: all DATOMS jobs are paused'));
+    }
     await this.connector.refreshBudgetShare('catalogue_sync');
     const settings = await loadCatalogueSettings(this.db, (v) => this.warnInterval(v));
-    const { details } = await runCatalogueSync({
-      connector: this.connector,
-      repo: signal ? this.repo.withSignal(signal) : this.repo,
-      settings: settings.retire,
-      mode: this.mode,
-      ...(signal ? { signal } : {}),
-      onWarning: (w) => this.onWarning(w),
-    });
+    // Outside prod a live run only sees the subset (L7).
+    const subset = this.config
+      ? await subsetForWrites(this.db, this.config.appEnv, this.mode)
+      : null;
+    const connector = subset ? scopeConnector(this.connector, subset) : this.connector;
+    let details: CatalogueSyncDetails;
+    try {
+      ({ details } = await runCatalogueSync({
+        connector,
+        repo: signal ? this.repo.withSignal(signal) : this.repo,
+        settings: settings.retire,
+        mode: this.mode,
+        ...(signal ? { signal } : {}),
+        onWarning: (w) => this.onWarning(w),
+      }));
+    } catch (error) {
+      if (isAuthFailure(error)) this.authGate?.trip();
+      throw error;
+    }
     this.logger.log(
       `catalogue sync done: seen ${details.seen} of ${details.total ?? 'unknown'}, complete=${details.complete}, ` +
         `inserted ${details.inserted}, updated ${details.updated}, retired ${details.retired}, ` +

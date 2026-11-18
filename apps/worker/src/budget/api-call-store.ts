@@ -3,6 +3,7 @@ import type {
   BudgetStore,
   LearnedPageSize,
   PageSizeStore,
+  UsageBucket,
 } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import { sql } from 'kysely';
@@ -55,6 +56,7 @@ export class ApiCallLog implements BudgetStore {
       ...(record.reset !== undefined ? { reset: record.reset } : {}),
       mode: record.mode,
       ...(record.page !== undefined ? { page: record.page } : {}),
+      ...(record.retryAfterMs !== undefined ? { retryAfterMs: record.retryAfterMs } : {}),
     };
     await this.db
       .insertInto('integration.api_call')
@@ -69,6 +71,39 @@ export class ApiCallLog implements BudgetStore {
         correlation_id: record.correlationId,
       })
       .execute();
+  }
+
+  /**
+   * Usage per minute and group, summed in SQL (M5): at most 2 x 43,200 rows for 30 days, however many calls
+   * there were. `credits` is what was charged (or estimated for a timeout).
+   */
+  async loadBuckets(sinceMs: number): Promise<UsageBucket[]> {
+    const res = await sql<{ m: Date; g: string; n: number; credits: string }>`
+      SELECT date_trunc('minute', at) AS m,
+             CASE WHEN endpoint = 'assets.list' THEN 'assets' ELSE 'bulk' END AS g,
+             count(*)::int AS n,
+             coalesce(sum(credits), 0)::bigint AS credits
+      FROM integration.api_call
+      WHERE source_system = ${this.sourceSystem} AND at >= ${new Date(sinceMs)}
+      GROUP BY 1, 2
+      ORDER BY 1, 2`.execute(this.db);
+    return res.rows.map((r) => ({
+      minuteMs: r.m.getTime(),
+      group: r.g === 'assets' ? 'assets' : 'bulk',
+      requests: r.n,
+      credits: Number(r.credits),
+    }));
+  }
+
+  /** The latest 429 pause that is still running (a Retry-After longer than one tick must survive a restart). */
+  async loadBlockUntil(): Promise<number | undefined> {
+    const res = await sql<{ until: Date | null }>`
+      SELECT max(at + ((rate_limit->>'retryAfterMs')::bigint * interval '1 millisecond')) AS until
+      FROM integration.api_call
+      WHERE source_system = ${this.sourceSystem} AND http_status = 429
+        AND at >= now() - interval '1 day' AND rate_limit ? 'retryAfterMs'`.execute(this.db);
+    const until = res.rows[0]?.until;
+    return until && until.getTime() > Date.now() ? until.getTime() : undefined;
   }
 
   async loadSince(sinceMs: number): Promise<ApiCallRecord[]> {

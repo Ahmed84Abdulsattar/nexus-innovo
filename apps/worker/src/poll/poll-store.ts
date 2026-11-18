@@ -1,6 +1,7 @@
 import type { SourceReading } from '@nexus/connectors-core';
-import type { Database, DB } from '@nexus/db';
-import { sql, type Transaction } from 'kysely';
+import type { Database } from '@nexus/db';
+import { sql } from 'kysely';
+import { shortTx } from '../db/tx.js';
 import {
   TOUCH_INTERVAL_MS,
   dataTypeOf,
@@ -15,6 +16,13 @@ import {
  * held back by them. A steady poll has none.
  */
 export const MAX_NEW_PAIRS_PER_TICK = 50_000;
+/**
+ * Dictionary growth limits (M6): `telemetry.parameter` is keyed by what DATOMS sends, so a broken or
+ * hostile response must not be able to grow it without bound. Above a limit the key is skipped (its
+ * value is still in the packet) and the poll raises a `parameter_flood` warning.
+ */
+export const MAX_NEW_PARAMETERS_PER_TICK = 2_000;
+export const MAX_PARAMETERS_PER_SOURCE_TYPE = 2_000;
 
 /** Rows per statement for the daily refresh (the write path itself is one statement per 500-row page). */
 const TOUCH_BATCH = 5_000;
@@ -23,6 +31,8 @@ export interface KnownAsset {
   id: string;
   externalId: string;
   sourceTypeName: string | null;
+  /** The DATOMS category id (written by the asset-state job); null until it is known. */
+  sourceTypeId: string | null;
   assetTypeId: string | null;
 }
 
@@ -48,6 +58,8 @@ export interface BatchResult {
   historySkipped: number;
   newParameters: number;
   newAssetParameters: number;
+  /** Distinct keys not added to the dictionary because a growth limit was reached. */
+  parameterFlood: number;
 }
 
 interface ParamRow {
@@ -76,6 +88,8 @@ export class PollStore {
   private readonly touchPairs = new Set<string>();
   private lastTouchAt: number;
   private pairBudget = MAX_NEW_PAIRS_PER_TICK;
+  private parameterBudget = MAX_NEW_PARAMETERS_PER_TICK;
+  private readonly typeKeyCount = new Map<string, number>();
 
   constructor(
     private readonly db: Database,
@@ -88,20 +102,20 @@ export class PollStore {
   /** Called at the start of every poll tick. */
   beginTick(): void {
     this.pairBudget = MAX_NEW_PAIRS_PER_TICK;
-  }
-
-  private tx<T>(fn: (trx: Transaction<DB>) => Promise<T>): Promise<T> {
-    return this.db.transaction().execute(async (trx) => {
-      await sql`SET LOCAL lock_timeout = '5s'`.execute(trx);
-      await sql`SET LOCAL statement_timeout = '60s'`.execute(trx);
-      return fn(trx);
-    });
+    this.parameterBudget = MAX_NEW_PARAMETERS_PER_TICK;
   }
 
   async loadAssets(): Promise<LoadedAssets> {
     const rows = await this.db
       .selectFrom('core.asset')
-      .select(['id', 'external_id', 'source_type_name', 'asset_type_id', 'retired_at'])
+      .select([
+        'id',
+        'external_id',
+        'source_type_name',
+        'source_type_id',
+        'asset_type_id',
+        'retired_at',
+      ])
       .where('source_system', '=', this.sourceSystem)
       .execute();
     const active = new Map<string, KnownAsset>();
@@ -113,6 +127,7 @@ export class PollStore {
           id: r.id,
           externalId: r.external_id,
           sourceTypeName: r.source_type_name,
+          sourceTypeId: r.source_type_id,
           assetTypeId: r.asset_type_id,
         });
       }
@@ -162,6 +177,8 @@ export class PollStore {
         id: p.id,
         dataType: p.data_type as ParameterDataType,
       });
+      const tk = p.source_type_name ?? '';
+      this.typeKeyCount.set(tk, (this.typeKeyCount.get(tk) ?? 0) + 1);
     }
     const pairs = await this.db
       .selectFrom('telemetry.asset_parameter')
@@ -172,20 +189,35 @@ export class PollStore {
   }
 
   /** Writes one page of accepted readings. */
-  async writeBatch(accepted: Accepted[], range: PartitionRange | undefined): Promise<BatchResult> {
+  async writeBatch(
+    input: Accepted[],
+    range: PartitionRange | undefined,
+    signal?: AbortSignal,
+  ): Promise<BatchResult> {
+    // One row per asset: the newest ts wins (a duplicate id in one page would fail the upsert, M1).
+    const accepted = dedupeAccepted(input);
     if (accepted.length === 0) {
-      return { packets: 0, latest: 0, historySkipped: 0, newParameters: 0, newAssetParameters: 0 };
+      return {
+        packets: 0,
+        latest: 0,
+        historySkipped: 0,
+        newParameters: 0,
+        newAssetParameters: 0,
+        parameterFlood: 0,
+      };
     }
     await this.ensureLoaded();
 
     // 1. Which dictionary rows are missing, and which known ones get their type from this page.
     const missing = new Map<string, { t: string | null; k: string; dt: ParameterDataType }>();
     const retype = new Map<number, ParameterDataType>();
+    const flooded = new Set<string>();
+    const addedPerType = new Map<string, number>();
     const firstType = new Map<string, ParameterDataType>();
     for (const { asset, reading } of accepted) {
       for (const key of reading.seenKeys) {
         const pk = parameterKey(asset.sourceTypeName, key);
-        const dt = dataTypeOf(reading.values[key]);
+        const dt = dataTypeOf(Object.hasOwn(reading.values, key) ? reading.values[key] : undefined);
         if (dt !== undefined && !firstType.has(pk)) firstType.set(pk, dt);
       }
     }
@@ -194,7 +226,16 @@ export class PollStore {
         const pk = parameterKey(asset.sourceTypeName, key);
         const known = this.params.get(pk);
         if (!known) {
+          if (flooded.has(pk)) continue;
           if (!missing.has(pk)) {
+            // Growth limits (M6): per tick and per source type. The key is skipped, never half-added.
+            const tk = asset.sourceTypeName ?? '';
+            const perType = (this.typeKeyCount.get(tk) ?? 0) + (addedPerType.get(tk) ?? 0);
+            if (missing.size >= this.parameterBudget || perType >= MAX_PARAMETERS_PER_SOURCE_TYPE) {
+              flooded.add(pk);
+              continue;
+            }
+            addedPerType.set(tk, (addedPerType.get(tk) ?? 0) + 1);
             // A key seen only as null so far keeps the column default; the first value sets it later.
             missing.set(pk, {
               t: asset.sourceTypeName,
@@ -209,7 +250,7 @@ export class PollStore {
       }
     }
 
-    const result = await this.tx(async (trx) => {
+    const result = await shortTx(this.db, signal, async (trx) => {
       const newParams = new Map<string, ParamRow>();
       let inserted = 0;
       if (missing.size > 0) {
@@ -324,6 +365,9 @@ export class PollStore {
     });
 
     // Committed: now the caches.
+    this.parameterBudget -= missing.size;
+    for (const [tk, n] of addedPerType)
+      this.typeKeyCount.set(tk, (this.typeKeyCount.get(tk) ?? 0) + n);
     for (const [pk, row] of result.newParams) {
       this.params.set(pk, row);
       // Decided only when a value was seen: a key seen only as null keeps its default until then.
@@ -352,6 +396,7 @@ export class PollStore {
       historySkipped: result.historySkipped,
       newParameters: result.inserted,
       newAssetParameters: result.newAssetParameters,
+      parameterFlood: flooded.size,
     };
   }
 
@@ -359,8 +404,9 @@ export class PollStore {
    * The only UPDATE the poll ever makes on dictionary tables: `last_seen_at`, at most once a day
    * (docs/06 section 4). Returns the number of rows refreshed (0 when it is not time yet).
    */
-  async touchDaily(nowMs: number): Promise<number> {
+  async touchDaily(nowMs: number, signal?: AbortSignal): Promise<number> {
     if (nowMs - this.lastTouchAt < TOUCH_INTERVAL_MS) return 0;
+    signal?.throwIfAborted();
     this.lastTouchAt = nowMs;
     let n = 0;
     const ids = [...this.touchParams];
@@ -380,12 +426,25 @@ export class PollStore {
     this.touchPairs.clear();
     for (let i = 0; i < pairs.length; i += TOUCH_BATCH) {
       const payload = JSON.stringify(pairs.slice(i, i + TOUCH_BATCH));
-      const r = await sql`
+      const r = await shortTx(this.db, signal, (trx) =>
+        sql`
         UPDATE telemetry.asset_parameter ap SET last_seen_at = now()
         FROM jsonb_to_recordset(${payload}::jsonb) AS x(a uuid, p int)
-        WHERE ap.asset_id = x.a AND ap.parameter_id = x.p`.execute(this.db);
+        WHERE ap.asset_id = x.a AND ap.parameter_id = x.p`.execute(trx),
+      );
       n += Number(r.numAffectedRows ?? 0);
     }
     return n;
   }
+}
+
+/** One accepted reading per asset: the newest `ts` wins; an equal `ts` keeps the first (M1). */
+export function dedupeAccepted(items: readonly Accepted[]): Accepted[] {
+  const byAsset = new Map<string, Accepted>();
+  for (const item of items) {
+    const prev = byAsset.get(item.asset.id);
+    if (!prev || item.reading.ts.getTime() > prev.reading.ts.getTime())
+      byAsset.set(item.asset.id, item);
+  }
+  return [...byAsset.values()];
 }

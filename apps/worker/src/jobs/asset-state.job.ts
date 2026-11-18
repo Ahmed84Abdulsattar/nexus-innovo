@@ -2,7 +2,10 @@ import { Inject, Injectable, Logger, Optional, type OnModuleInit } from '@nestjs
 import { datomsMode, type DatomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import { DB } from '../db/database.module.js';
-import { loadAssetListSeconds } from '../poll/poll-settings.js';
+import { loadAssetListSeconds, subsetForWrites } from '../poll/poll-settings.js';
+import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
+import { isAuthFailure } from '../poll/live-poller.js';
+import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 import { runAssetStateSync } from '../state/asset-state.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
@@ -26,6 +29,8 @@ export class AssetStateJob implements OnModuleInit {
     private readonly scheduler: SchedulerService,
     catalogue: CatalogueSyncJob,
     @Optional() @Inject(SOURCE_MODE) private readonly mode: DatomsMode = datomsMode(process.env),
+    @Optional() @Inject(WORKER_CONFIG) private readonly config?: WorkerConfig,
+    @Optional() private readonly authGate?: DatomsAuthGate,
   ) {
     // Status and location are read once the catalogue knows the assets.
     catalogue.onCompleted(() => void this.scheduler.runNow(ASSET_STATE_JOB_NAME));
@@ -50,13 +55,39 @@ export class AssetStateJob implements OnModuleInit {
   }
 
   async run(signal?: AbortSignal): Promise<void> {
+    if (this.authGate?.paused) {
+      this.logger.warn(
+        'asset state skipped: DATOMS refused the credentials, waiting (shared pause)',
+      );
+      return;
+    }
     await this.connector.refreshBudgetShare('asset_state');
-    const r = await runAssetStateSync({
-      db: this.db,
-      connector: this.connector,
-      mode: this.mode,
-      ...(signal ? { signal } : {}),
-    });
+    // Outside prod a live run only writes for the subset (L7).
+    const subset = this.config
+      ? await subsetForWrites(this.db, this.config.appEnv, this.mode)
+      : null;
+    let r;
+    try {
+      r = await runAssetStateSync({
+        db: this.db,
+        connector: this.connector,
+        mode: this.mode,
+        subset,
+        onLabelsCapped: (n) =>
+          this.logger.warn(
+            JSON.stringify({
+              event: 'nexus.sync.warning',
+              job: 'asset_state',
+              code: 'status_labels_capped',
+              skipped: n,
+            }),
+          ),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      if (isAuthFailure(error)) this.authGate?.trip();
+      throw error;
+    }
     this.logger.log(
       `asset state: seen ${r.details.seen}, status changed ${r.details.statusChanged}, ` +
         `location changed ${r.details.locationChanged}, new labels ${r.details.newStatusLabels}, ` +

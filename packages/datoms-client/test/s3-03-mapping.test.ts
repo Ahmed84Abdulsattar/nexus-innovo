@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  LOCATION_WITHHELD_CATEGORIES,
+  isLocationWithheld,
+  redactReading,
+  safeErrorText,
   MAX_PARAMETER_KEYS,
   STATUS_MAX_CHARS,
   mapAsset,
@@ -179,18 +181,42 @@ describe('bulk rows are validated (zod and size)', () => {
   });
 });
 
-describe('vehicle positions are withheld (Q55) and fixtures are redacted (L6)', () => {
-  const pos = { latitude: 25.2, longitude: 55.3 };
-  it('Car, Bus and Truck get no location, whatever the case or spacing', () => {
-    expect(LOCATION_WITHHELD_CATEGORIES).toEqual(['car', 'bus', 'truck']);
-    for (const c of ['Car', 'BUS', ' truck ']) {
-      expect(mapAsset({ id: '1', category_name: c, ...pos }).location).toBeNull();
-    }
-    expect(mapAsset({ id: '1', category_name: 'DG Set', ...pos }).location).toEqual({
-      lat: 25.2,
-      lon: 55.3,
+describe('location privacy is a setting by category id (M3, Q55) and fixtures are redacted (L6)', () => {
+  const withheld = new Set(['67', '132', '98']);
+  const reading = {
+    externalAssetId: '1',
+    ts: new Date(),
+    values: { lat: 25.2, long: 55.3, rpm: 1500 },
+    seenKeys: ['lat', 'long', 'rpm', 'mc_st'],
+  };
+
+  it('mapAsset keeps the asset-list position; the worker decides by category id', () => {
+    const a = mapAsset({
+      id: '1',
+      category_id: 67,
+      category_name: 'Car',
+      latitude: 25.2,
+      longitude: 55.3,
     });
-    expect(mapAsset({ id: '1', ...pos }).location).toEqual({ lat: 25.2, lon: 55.3 });
+    expect(a.location).toEqual({ lat: 25.2, lon: 55.3 });
+    expect(a.sourceTypeId).toBe('67');
+    expect(isLocationWithheld(withheld, a.sourceTypeId)).toBe(true);
+    expect(isLocationWithheld(withheld, '18')).toBe(false);
+    expect(isLocationWithheld(new Set(), '67')).toBe(false); // an empty setting withholds nothing
+  });
+
+  it('redactReading drops lat and long from values AND seenKeys for a withheld category', () => {
+    const out = redactReading(withheld, '67', reading);
+    expect(out.values).toEqual({ rpm: 1500 });
+    expect(out.seenKeys).toEqual(['rpm', 'mc_st']);
+    expect(reading.values).toHaveProperty('lat'); // the input is not changed
+  });
+
+  it('other categories are untouched (same object); an unknown category fails closed', () => {
+    expect(redactReading(withheld, '18', reading)).toBe(reading);
+    expect(redactReading(new Set(), '67', reading)).toBe(reading);
+    expect(redactReading(withheld, null, reading).values).toEqual({ rpm: 1500 });
+    expect(redactReading(withheld, undefined, reading).seenKeys).not.toContain('lat');
   });
 
   it('redaction rounds to 3 decimals, removes vehicles and nulls an off-site outlier', () => {
@@ -202,7 +228,7 @@ describe('vehicle positions are withheld (Q55) and fixtures are redacted (L6)', 
         longitude: 55.310456,
       })),
       { id: 'far', category_name: 'AC Sub-Meter', latitude: 24.1029, longitude: 52.4603 },
-      { id: 'car', category_name: 'Car', latitude: 25.077, longitude: 55.31 },
+      { id: 'car', category_name: 'Car', category_id: 67, latitude: 25.077, longitude: 55.31 },
     ];
     const out = redactFixtureCoordinates({ data: rows });
     const byId = new Map(out.data.map((r) => [r.id, r]));
@@ -246,6 +272,56 @@ describe('vehicle positions are withheld (Q55) and fixtures are redacted (L6)', 
       for (const m of text.matchAll(/"(?:lat|long)":(-?\d+\.\d+)/g)) {
         expect((m[1]!.split('.')[1] ?? '').length).toBeLessThanOrEqual(3);
       }
+    }
+  });
+});
+
+describe('M2: lone surrogates, L5: own properties, M6: row bytes, L1: secrets', () => {
+  const LONE = String.fromCharCode(0xd800);
+  it('a lone surrogate in text or a value becomes U+FFFD; in an id or a key the row/key is rejected', () => {
+    expect(sanitizeText(`ab${LONE}cd`)).toBe('ab\uFFFDcd');
+    expect(sanitizeText('ok \u{1F600}')).toBe('ok \u{1F600}'); // a real pair is kept
+    expect(sanitizeJson({ a: `x${LONE}` })).toEqual({ a: 'x\uFFFD' });
+    const out = mapBulkRows([
+      row({ ok: 1, [`k${LONE}`]: 2, t: `v${LONE}` }),
+      { asset_id: `id${LONE}`, success: true },
+    ]);
+    expect(out.rejectedRows).toBe(1);
+    expect(out.readings[0]!.seenKeys).toEqual(['ok', 't']);
+    expect(out.readings[0]!.values['t']).toBe('v\uFFFD');
+  });
+
+  it('a key named __proto__ is an own property and does not change the prototype', () => {
+    const params = JSON.parse('{"__proto__": {"x": 1}, "a": 1}') as Record<string, unknown>;
+    const r = mapBulkRows([row(params)]).readings[0]!;
+    expect(Object.getPrototypeOf(r.values)).toBe(Object.prototype);
+    expect(Object.hasOwn(r.values, '__proto__')).toBe(true);
+    expect(({} as Record<string, unknown>)['x']).toBeUndefined();
+  });
+
+  it('M6: a row of parameters over 32 KB (UTF-8 bytes) is invalid', () => {
+    expect(mapBulkRows([row({ text: 'x'.repeat(20_000) })]).invalid).toEqual([]);
+    const half = '\u00e9'.repeat(9_000); // 18 KB each as UTF-8
+    expect(mapBulkRows([row({ a: half, b: half })]).invalid).toEqual(['1']);
+  });
+
+  it('the sanitiser redacts api_key, access_token, DATOMS_TOKEN, client_secret, apikey, quoted values and Authorization schemes', () => {
+    const msgs = [
+      'api_key=abc123def',
+      'access_token=tok999',
+      'DATOMS_TOKEN=tok888',
+      'client_secret: sec777',
+      'apikey=k666',
+      'password="two words here"',
+      "secret='quoted value'",
+      'Authorization: Basic dXNlcjpwdw==',
+      'Authorization: Token tkn555',
+    ];
+    for (const m of msgs) {
+      const out = safeErrorText(new Error(`failed ${m} done`));
+      expect(out).not.toMatch(
+        /abc123|tok999|tok888|sec777|k666|two words|quoted value|dXNlcjpwdw|tkn555/,
+      );
     }
   });
 });

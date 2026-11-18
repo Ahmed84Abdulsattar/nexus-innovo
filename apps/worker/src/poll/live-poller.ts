@@ -1,5 +1,6 @@
 import type { SourceConnector, SourceReadingBatch } from '@nexus/connectors-core';
 import { sanitizeErrorText } from '@nexus/connectors-core';
+import { redactReading } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import type { LivePollDetails, LivePollWarning } from '@nexus/shared';
 import {
@@ -10,6 +11,7 @@ import {
   isTooFarInFuture,
   typeIntervalMs,
 } from './poll-rules.js';
+import { shortTx } from '../db/tx.js';
 import { assertLiveScope, loadPollSettings } from './poll-settings.js';
 import type { Accepted, KnownAsset, PollStore } from './poll-store.js';
 
@@ -26,6 +28,8 @@ export interface LivePollerDeps {
   connector: Pick<SourceConnector, 'sourceSystem' | 'readLatest'>;
   mode: 'live' | 'fixtures';
   appEnv: 'local' | 'dev' | 'prod';
+  /** Called with the number of known assets every tick, so the credit unit follows the fleet. */
+  fleetSize?: (n: number) => void;
   /** The budget slow-down in force: 1, 2 or 5. */
   slowdown: () => Promise<1 | 2 | 5>;
   /** Bulk calls and credits since the last call (the `ApiCallLog`). */
@@ -95,6 +99,7 @@ const emptyDetails = (mode: 'live' | 'fixtures'): LivePollDetails => ({
 export class LivePoller {
   /** When each asset type group was last asked for (epoch ms); a group is due after its interval. */
   private readonly lastPolled = new Map<string, number>();
+  private parameterFlood = 0;
   private readonly now: () => number;
 
   constructor(private readonly deps: LivePollerDeps) {
@@ -132,23 +137,25 @@ export class LivePoller {
     result.details.durationMs = Math.max(0, this.now() - startedAt.getTime());
     const usage = this.deps.usage();
     try {
-      await this.deps.db
-        .insertInto('integration.sync_run')
-        .values({
-          source_system: this.deps.connector.sourceSystem,
-          job: 'live_poll',
-          started_at: startedAt,
-          finished_at: new Date(this.now()),
-          status: result.status,
-          items_read: result.itemsRead,
-          items_written: result.itemsWritten,
-          api_calls: usage.bulkCalls,
-          credits_used: usage.bulkCredits,
-          lag_seconds: result.lagSeconds,
-          details: JSON.stringify(result.details),
-          error: failure ? JSON.stringify({ message: sanitizeErrorText(failure) }) : null,
-        })
-        .execute();
+      await shortTx(this.deps.db, undefined, (trx) =>
+        trx
+          .insertInto('integration.sync_run')
+          .values({
+            source_system: this.deps.connector.sourceSystem,
+            job: 'live_poll',
+            started_at: startedAt,
+            finished_at: new Date(this.now()),
+            status: result.status,
+            items_read: result.itemsRead,
+            items_written: result.itemsWritten,
+            api_calls: usage.bulkCalls,
+            credits_used: usage.bulkCredits,
+            lag_seconds: result.lagSeconds,
+            details: JSON.stringify(result.details),
+            error: failure ? JSON.stringify({ message: sanitizeErrorText(failure) }) : null,
+          })
+          .execute(),
+      );
     } catch (error) {
       this.deps.log.error(`could not write the live_poll sync_run: ${sanitizeErrorText(error)}`);
     }
@@ -165,6 +172,7 @@ export class LivePoller {
     // L5: outside prod a live poll needs a subset list, checked in the database at every tick.
     assertLiveScope(this.deps.appEnv, this.deps.mode, settings.subset);
     store.beginTick();
+    this.parameterFlood = 0;
     const slowdown = await this.deps.slowdown();
     const details = emptyDetails(this.deps.mode);
     details.slowdown = slowdown;
@@ -182,6 +190,7 @@ export class LivePoller {
     });
 
     const { active, retired } = await store.loadAssets();
+    this.deps.fleetSize?.(active.size);
 
     // Scope: the configured subset (id mode, non-prod) or every known asset.
     let candidates: KnownAsset[];
@@ -239,13 +248,16 @@ export class LivePoller {
     let oldestTs: number | undefined;
     let newestTs: number | undefined;
     let rejectedFuture = 0;
+    const futureSamples: string[] = [];
+    let parameterFlood = 0;
 
     const scope = allDue
-      ? ({ mode: 'fleet' } as const)
+      ? ({ mode: 'fleet', expectedCount: active.size } as const)
       : ({ mode: 'ids', externalIds: due } as const);
     for await (const batch of connector.readLatest(scope, { signal })) {
       signal.throwIfAborted();
-      const accepted: Accepted[] = [];
+      // One reading per asset in a page: the newest ts wins (a duplicate id would fail the upsert, M1).
+      const best = new Map<string, Accepted>();
       this.countBatch(details, batch);
       for (const reading of batch.readings) {
         const asset = active.get(reading.externalAssetId);
@@ -259,23 +271,22 @@ export class LivePoller {
         newestTs = newestTs === undefined ? tsMs : Math.max(newestTs, tsMs);
         if (isTooFarInFuture(reading.ts, startedMs)) {
           rejectedFuture++;
-          log.warn(
-            JSON.stringify({
-              event: 'nexus.poll.future_ts',
-              externalId: reading.externalAssetId,
-              ts: reading.ts.toISOString(),
-            }),
-          );
+          if (futureSamples.length < 3) futureSamples.push(reading.externalAssetId);
           continue;
         }
         if (!isNewer(reading.ts, latest.get(asset.id))) {
           details.unchanged++;
           continue;
         }
-        accepted.push({ asset, reading });
+        // Location privacy (Q55): the position keys of withheld categories never reach the database.
+        const safe = redactReading(settings.withheldCategoryIds, asset.sourceTypeId, reading);
+        const prev = best.get(asset.id);
+        if (!prev || tsMs > prev.reading.ts.getTime()) best.set(asset.id, { asset, reading: safe });
       }
+      const accepted = [...best.values()];
       if (accepted.length === 0) continue;
-      const written = await store.writeBatch(accepted, range);
+      const written = await store.writeBatch(accepted, range, signal);
+      parameterFlood += written.parameterFlood;
       details.written += written.latest;
       details.historySkipped += written.historySkipped;
       details.newParameters += written.newParameters;
@@ -290,6 +301,17 @@ export class LivePoller {
     }
 
     details.rejectedFuture = rejectedFuture;
+    if (rejectedFuture > 0) {
+      // One summary line per tick, with a few sample ids (L10).
+      log.warn(
+        JSON.stringify({
+          event: 'nexus.poll.future_ts',
+          count: rejectedFuture,
+          sampleExternalIds: futureSamples,
+        }),
+      );
+    }
+    this.parameterFlood = parameterFlood;
     details.unknownIds = unknownIds + unknown.size;
     details.oldestTsWritten = oldestTs === undefined ? null : new Date(oldestTs).toISOString();
     details.lateBuckets = [...lateBuckets]
@@ -299,7 +321,7 @@ export class LivePoller {
     for (const key of dueGroup.keys()) if (dueGroup.get(key)) this.lastPolled.set(key, startedMs);
 
     // The only UPDATE of the bookkeeping tables, at most daily.
-    await store.touchDaily(this.now());
+    await store.touchDaily(this.now(), signal);
 
     this.finish(details, details.unknownIds);
     const duration = this.now() - startedMs;
@@ -332,6 +354,9 @@ export class LivePoller {
       details.warnings.push({ code: 'invalid_rows', count: details.invalid });
     if (details.historySkipped > 0) {
       details.warnings.push({ code: 'history_skipped', count: details.historySkipped });
+    }
+    if (this.parameterFlood > 0) {
+      details.warnings.push({ code: 'parameter_flood', count: this.parameterFlood });
     }
     if (unknownIds > 0) {
       details.warnings.push({ code: 'unknown_ids', count: unknownIds });

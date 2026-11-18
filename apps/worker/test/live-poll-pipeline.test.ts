@@ -367,7 +367,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const c = fakeConnector(() => [batch([])]);
       const r = makePoller(rig.db, c, {}, { t: base });
       await run(r);
-      expect(c.scopes[0]).toEqual({ mode: 'fleet' });
+      expect(c.scopes[0]).toEqual({ mode: 'fleet', expectedCount: 22 });
       r.clock.t += MIN;
       const second = await run(r);
       const scope = c.scopes[1] as { mode: string; externalIds: string[] };
@@ -378,7 +378,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(second.details.requestMode).toBe('ids');
       r.clock.t += 4 * MIN; // 5 min after the first tick: the DG Sets are due again, so everything is
       await run(r);
-      expect(c.scopes[2]).toEqual({ mode: 'fleet' });
+      expect(c.scopes[2]).toEqual({ mode: 'fleet', expectedCount: 22 });
     });
 
     it('the adaptive slow-down stretches every interval (x2: a 60 s type is not due after 60 s)', async () => {

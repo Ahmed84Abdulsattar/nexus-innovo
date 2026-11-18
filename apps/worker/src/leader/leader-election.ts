@@ -135,6 +135,7 @@ export class LeaderElection {
       connectionString: this.options.url,
       // TCP keep-alive: a silently dead connection (and so a lost lock) is noticed by the OS.
       keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
       application_name: this.options.applicationName ?? 'nexus-worker-leader',
       connectionTimeoutMillis: 10_000,
       query_timeout: 10_000,

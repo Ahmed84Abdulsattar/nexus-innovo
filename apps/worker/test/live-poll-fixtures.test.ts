@@ -69,7 +69,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     it('acceptance (S3-03): the connector in fixtures mode fills latest values; a second poll writes nothing; usage is persisted', async () => {
       await setSetting(rig.admin, 'poll.subset_external_ids', null);
       const calls = new ApiCallLog(rig.db);
-      // Fleet mode needs a share of 1 (prod): at 0.1 the 500-credit estimate of a fleet page can never fit (ADR 0005).
+      // Prod share: 1.
       const handle = createDatomsConnector({
         env: { DATOMS_LIVE: 'false' },
         maxShare: 1,
@@ -239,6 +239,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       expect(steady.details.written).toBe(22);
       expect(ms2).toBeLessThan(5_000);
+    });
+
+    it('QA: at the dev ceiling 0.1 and at 0.25 a fleet-mode poll of the 22 recorded assets runs (not skipped)', async () => {
+      await setSetting(rig.admin, 'poll.subset_external_ids', null);
+      for (const share of [0.1, 0.25]) {
+        await rig.admin.query(
+          'TRUNCATE telemetry.latest_packet, telemetry.packet, integration.sync_run',
+        );
+        const handle = createDatomsConnector({ env: {}, maxShare: share, maxShareCeiling: share });
+        const r = makePoller(rig.db, handle.connector, {
+          fleetSize: (n) => handle.setFleetSize(n),
+        });
+        const res = await r.poller.run(new AbortController().signal);
+        expect(res.details.skipped).toBeUndefined();
+        expect(res.details).toMatchObject({ requestMode: 'fleet', rows: 22, written: 22 });
+      }
     });
   },
 );

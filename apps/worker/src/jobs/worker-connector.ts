@@ -74,6 +74,14 @@ export class WorkerConnector implements SourceConnector {
     );
   }
 
+  private fleetSize = 0;
+
+  /** The number of known assets (the credit unit F follows the fleet). Applied now or when the connector is built. */
+  setFleetSize(n: number): void {
+    this.fleetSize = n;
+    void this.handle?.then((h) => h.setFleetSize(n)).catch(() => undefined);
+  }
+
   /** The budget slow-down in force (1, 2 or 5); 1 before the connector exists. */
   async slowdownFactor(): Promise<1 | 2 | 5> {
     return this.handle ? (await this.handle).slowdownFactor() : 1;
@@ -88,6 +96,7 @@ export class WorkerConnector implements SourceConnector {
     this.handle ??= Promise.resolve()
       .then(async () => {
         const handle = this.create(share);
+        if (this.fleetSize > 0) handle.setFleetSize(this.fleetSize);
         // L3: earlier calls come back from integration.api_call before the first request.
         await handle.restoreBudget();
         return handle;

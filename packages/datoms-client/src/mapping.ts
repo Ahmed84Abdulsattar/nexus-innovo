@@ -57,8 +57,26 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
 
 // eslint-disable-next-line no-control-regex
 const UNSAFE_CHARS_G = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CHARS = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/;
+// A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
+const LONE_SURROGATE_G = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_CHARS =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** Strips unsafe characters and turns a lone surrogate into U+FFFD. */
+function cleanString(v: string): string {
+  return v.replace(UNSAFE_CHARS_G, '').replace(LONE_SURROGATE_G, '\uFFFD');
+}
+
+/** Sets an OWN property, also for the key `__proto__` (a plain assignment would change the prototype; L5). */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
 
 /** Longest status label we store. A longer one is treated as absent, never cut (it is shown as reported). */
 export const STATUS_MAX_CHARS = 64;
@@ -68,7 +86,8 @@ export const SITE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 export const MAX_KEY_CHARS = 128;
 export const MAX_VALUE_CHARS = 4096;
 export const MAX_PARAMETER_KEYS = 1000;
-export const MAX_ROW_BYTES = 256 * 1024;
+/** Largest `parameters` object of one row, in UTF-8 bytes (the DG Set with 103 keys is about 3 KB). */
+export const MAX_ROW_BYTES = 32 * 1024;
 
 /**
  * Free text from DATOMS: control and bidi-override characters removed, trimmed. Null when it is
@@ -76,7 +95,7 @@ export const MAX_ROW_BYTES = 256 * 1024;
  */
 export function sanitizeText(v: unknown, max: number = MAX_TEXT_CHARS): string | null {
   if (typeof v !== 'string') return null;
-  const cleaned = v.replace(UNSAFE_CHARS_G, '').trim();
+  const cleaned = cleanString(v).trim();
   return cleaned !== '' && cleaned.length <= max ? cleaned : null;
 }
 
@@ -90,14 +109,13 @@ export function hasUnsafeChars(v: string): boolean {
  * booleans and nulls pass through unchanged. Depth is limited (deeper values become null).
  */
 export function sanitizeJson(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return value.replace(UNSAFE_CHARS_G, '');
+  if (typeof value === 'string') return cleanString(value);
   if (value === null || typeof value !== 'object') return value;
   if (depth >= 6) return null;
   if (Array.isArray(value)) return value.map((v) => sanitizeJson(v, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    out[k.replace(UNSAFE_CHARS_G, '')] = sanitizeJson(v, depth + 1);
-  }
+  for (const [k, v] of Object.entries(value))
+    setOwn(out, cleanString(k), sanitizeJson(v, depth + 1));
   return out;
 }
 
@@ -217,8 +235,9 @@ export interface MappedAsset {
   /** The source's site (`site_id`, `site_name`) or null. Nexus creates no project from it (ADR 0012). */
   sourceSite: { externalId: string; name: string | null } | null;
   /**
-   * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0, or when the
-   * category is a vehicle (Car, Bus, Truck: withheld, Q55).
+   * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. Whether a category's
+   * position may be stored is decided by the setting `privacy.location_withheld_category_ids` (the
+   * worker applies it with `sourceTypeId`; Q55), not here.
    */
   location: { lat: number; lon: number } | null;
   /** DATOMS's `status` string exactly as sent (never translated or defaulted), or null. */
@@ -237,20 +256,6 @@ export function mapLocation(lat: unknown, lon: unknown): { lat: number; lon: num
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
   if (lat === 0 && lon === 0) return null;
   return { lat, lon };
-}
-
-/**
- * Categories whose position is NOT stored or published (Q55: vehicle GPS is personal data under
- * the UAE PDPL until Innovo decides). Compared case-insensitively against `category_name`. This is
- * a privacy guard, not an asset-type list: it removes data and never decides a status or a count.
- */
-export const LOCATION_WITHHELD_CATEGORIES: readonly string[] = ['car', 'bus', 'truck'];
-
-function locationWithheld(category: string | null | undefined): boolean {
-  return (
-    typeof category === 'string' &&
-    LOCATION_WITHHELD_CATEGORIES.includes(category.trim().toLowerCase())
-  );
 }
 
 /** A site id: a trimmed string matching SITE_ID_PATTERN, or an integer; otherwise absent. */
@@ -281,7 +286,7 @@ export function mapAsset(raw: RawAsset): MappedAsset {
     siteExternalId: siteId,
     sourceSite:
       siteId === undefined ? null : { externalId: siteId, name: sanitizeText(raw.site_name) },
-    location: locationWithheld(category) ? null : mapLocation(raw.latitude, raw.longitude),
+    location: mapLocation(raw.latitude, raw.longitude),
     sourceStatus: sanitizeText(raw.status, STATUS_MAX_CHARS),
   };
 }
@@ -369,7 +374,7 @@ function cleanParameters(
     if (k === '' || k.length > MAX_KEY_CHARS || hasUnsafeChars(k)) continue;
     if (typeof v === 'string' && v.length > MAX_VALUE_CHARS) continue;
     seenKeys.push(k);
-    if (v !== null) values[k] = sanitizeJson(v);
+    if (v !== null) setOwn(values, k, sanitizeJson(v));
   }
   return { values, seenKeys };
 }
@@ -402,7 +407,7 @@ export function mapBulkRows(rows: readonly unknown[]): Omit<MappedBulkPage, 'pag
       !params ||
       typeof params !== 'object' ||
       Array.isArray(params) ||
-      JSON.stringify(params).length > MAX_ROW_BYTES
+      Buffer.byteLength(JSON.stringify(params), 'utf8') > MAX_ROW_BYTES
     ) {
       invalid.push(id);
       continue;
@@ -465,6 +470,11 @@ export function withoutRows<T extends { data: unknown[] }>(body: T): T {
 export const FIXTURE_COORDINATE_DECIMALS = 3;
 /** A coordinate this far (degrees, about 55 km) from the median of the file's points is off-site: set to null. */
 export const FIXTURE_OUTLIER_DEGREES = 0.5;
+/**
+ * DATOMS category ids whose position is never committed (Car 67, Bus 132, Truck 98 in the 2026-10-22
+ * recording). Mirrors the seed of `privacy.location_withheld_category_ids`; Q55.
+ */
+export const FIXTURE_WITHHELD_CATEGORY_IDS: ReadonlySet<string> = new Set(['67', '132', '98']);
 /** Fewer points than this and no median is meaningful, so no point is called an outlier. */
 const MIN_POINTS_FOR_OUTLIERS = 5;
 
@@ -488,7 +498,10 @@ function median(values: number[]): number {
  * Covers the Asset List (`latitude`/`longitude`) and the `lat`/`long` parameters of bulk rows and
  * single-asset latest bodies. Everything else is returned unchanged.
  */
-export function redactFixtureCoordinates<T>(body: T): T {
+export function redactFixtureCoordinates<T>(
+  body: T,
+  withheldIds: ReadonlySet<string> = FIXTURE_WITHHELD_CATEGORY_IDS,
+): T {
   const copy = JSON.parse(JSON.stringify(body)) as T;
   const refs: CoordinateRef[] = [];
   const root = (copy as { data?: unknown } | null)?.data;
@@ -497,7 +510,7 @@ export function redactFixtureCoordinates<T>(body: T): T {
     if (!row || typeof row !== 'object') continue;
     const r = row as Record<string, unknown>;
     if ('latitude' in r || 'longitude' in r) {
-      if (locationWithheld(typeof r['category_name'] === 'string' ? r['category_name'] : null)) {
+      if (withheldIds.has(String(r['category_id'] ?? ''))) {
         if ('latitude' in r) r['latitude'] = null;
         if ('longitude' in r) r['longitude'] = null;
       } else refs.push({ holder: r, latKey: 'latitude', lonKey: 'longitude' });
@@ -536,4 +549,44 @@ export function redactFixtureCoordinates<T>(body: T): T {
     }
   }
   return copy;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Location privacy for readings (M3, Q55)
+// ---------------------------------------------------------------------------------------------
+
+/** The bulk parameter keys that carry a position (ordinary parameters in the rows; not assumed to be "the" location, Q22). */
+export const LOCATION_PARAMETER_KEYS: readonly string[] = ['lat', 'long'];
+
+/**
+ * Drops the position keys from `values` and `seenKeys` of a reading when its asset's category is in
+ * `withheldCategoryIds` (the setting `privacy.location_withheld_category_ids`). When the category
+ * is unknown (`null`/`undefined`) and the set is not empty, the keys are dropped too: fail closed,
+ * until the category is known. The reading is returned unchanged when nothing applies.
+ */
+export function redactReading<T extends { values: Record<string, unknown>; seenKeys: string[] }>(
+  withheldCategoryIds: ReadonlySet<string>,
+  sourceCategoryId: string | null | undefined,
+  reading: T,
+): T {
+  if (withheldCategoryIds.size === 0) return reading;
+  if (sourceCategoryId != null && !withheldCategoryIds.has(sourceCategoryId)) return reading;
+  const values: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(reading.values)) {
+    if (!LOCATION_PARAMETER_KEYS.includes(k)) setOwn(values, k, v);
+  }
+  return {
+    ...reading,
+    values,
+    seenKeys: reading.seenKeys.filter((k) => !LOCATION_PARAMETER_KEYS.includes(k)),
+  };
+}
+
+/** Is the position of an asset of this category withheld? (The asset list position, same setting.) */
+export function isLocationWithheld(
+  withheldCategoryIds: ReadonlySet<string>,
+  sourceCategoryId: string | null | undefined,
+): boolean {
+  if (withheldCategoryIds.size === 0) return false;
+  return sourceCategoryId == null || withheldCategoryIds.has(sourceCategoryId);
 }
