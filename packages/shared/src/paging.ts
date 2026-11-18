@@ -7,7 +7,12 @@ export const DEFAULT_PAGE_LIMIT = 50;
 /** Query part of every list endpoint: `?limit=50&cursor=<opaque>`. */
 export const cursorPageQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_PAGE_LIMIT).default(DEFAULT_PAGE_LIMIT),
-  cursor: z.string().min(1).optional().describe('Opaque; copy `nextCursor` from the last page.'),
+  cursor: z
+    .string()
+    .min(1)
+    .max(512)
+    .optional()
+    .describe('Opaque; copy `nextCursor` from the last page.'),
 });
 export type CursorPageQuery = z.infer<typeof cursorPageQuerySchema>;
 

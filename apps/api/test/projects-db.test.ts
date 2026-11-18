@@ -124,6 +124,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
     });
   });
 
+  describe('summary totals', () => {
+    it.each(['admin', 'project_manager', 'site_user'])(
+      'add up for %s and match the list',
+      async (user) => {
+        const s = projectSummarySchema.parse((await get('/v1/projects/summary', user)).json());
+        const all = await list('?limit=500', user);
+        const sum = (rows: { count: number }[]): number => rows.reduce((t, r) => t + r.count, 0);
+        expect(s.total).toBe(all.items.length);
+        expect(sum(s.byState)).toBe(s.total);
+        expect(sum(s.byDistrict) + s.withoutDistrict).toBe(s.total);
+        expect(sum(s.byType) + s.withoutType).toBe(s.total);
+        expect(s.byState.map((x) => x.state)).toEqual([...s.byState.map((x) => x.state)].sort());
+      },
+    );
+  });
+
   describe('GET /v1/projects/:projectId', () => {
     it('returns an in-scope project exactly as stored, nulls kept as null', async () => {
       const res = await get(`/v1/projects/${sample(1)}`, 'project_manager');
@@ -303,6 +319,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
         'admin',
       );
       expect(other.statusCode).toBe(422);
+    });
+
+    it('refuses a tampered cursor with 422, never 500', async () => {
+      const forge = (sort: string, v: string, i = sample(1)): string =>
+        encodeURIComponent(Buffer.from(JSON.stringify({ s: sort, v, i })).toString('base64url'));
+      const cases: [string, string][] = [
+        ['updatedAt', 'not a timestamp'],
+        ['updatedAt', '2026-13-45T00:00:00.000000Z'],
+        ['updatedAt', '2026-01-01T00:00:00.000Z'],
+        ['-updatedAt', 'x\u0000y'],
+        ['name', 'a\u0000b'],
+        ['state', 'x'.repeat(501)],
+      ];
+      for (const [sort, v] of cases) {
+        const res = await get(`/v1/projects?sort=${sort}&cursor=${forge(sort, v)}`, 'admin');
+        expect(res.statusCode, `${sort} ${v}`).toBe(422);
+      }
+      const badId = await get(`/v1/projects?cursor=${forge('name', 'a', 'nope')}`, 'admin');
+      expect(badId.statusCode).toBe(422);
+      expect((await get('/v1/projects?q=%00', 'admin')).statusCode).toBe(422);
+    });
+
+    it('a genuine updatedAt cursor round-trips with microsecond precision', async () => {
+      await admin.query(
+        `UPDATE core.project SET updated_at = '2026-01-01 10:00:00.123456+00' WHERE id = $1`,
+        [sample(1)],
+      );
+      const first = await list('?sort=updatedAt&limit=1');
+      expect(first.items).toHaveLength(1);
+      const second = await list(
+        `?sort=updatedAt&limit=1&cursor=${encodeURIComponent(first.nextCursor as string)}`,
+      );
+      expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
     });
 
     it('a cursor never widens the scope', async () => {

@@ -7,8 +7,8 @@
 -- NOT real Entra groups. Real groups are mapped by an admin in the Admin screen (R-60).
 -- `pnpm db:seed` runs this file only when APP_ENV is local or dev, and the file refuses to run in
 -- any other environment: the runner sets `SET nexus.app_env = '<APP_ENV>'` first.
--- No project_access rows: projects arrive from the source (the catalogue sync) or from
--- db/seeds/scale-100-sites.ts, and an admin grants them.
+-- No project_access rows here: the sample projects and the demo project access for the project manager
+-- and site user groups are in dev-sample-projects.sql; real projects arrive from the source or an admin.
 -- Safe to run again.
 -- =====================================================================
 DO $$

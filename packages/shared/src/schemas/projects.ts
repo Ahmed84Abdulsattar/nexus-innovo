@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { cursorPageQuerySchema, pageSchema } from '../paging.js';
+import { safeText } from '../safe-text.js';
 
 /**
  * The minimal project list item the portfolio map needs (S0-09). A project without coordinates has
@@ -38,10 +39,10 @@ export type ProjectSort = (typeof PROJECT_SORTS)[number];
  * a district id from /v1/projects/summary. `q` matches name or code, case-insensitively, anywhere.
  */
 export const projectListQuerySchema = cursorPageQuerySchema.extend({
-  state: z.string().trim().min(1).max(40).optional(),
-  type: z.string().trim().min(1).max(100).optional(),
+  state: safeText(40).optional(),
+  type: safeText(100).optional(),
   district: z.uuid().optional(),
-  q: z.string().trim().min(1).max(100).optional(),
+  q: safeText(100).optional(),
   sort: z.enum(PROJECT_SORTS).default('name'),
 });
 export type ProjectListQuery = z.infer<typeof projectListQuerySchema>;

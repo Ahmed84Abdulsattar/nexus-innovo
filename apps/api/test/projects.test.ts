@@ -60,7 +60,17 @@ describe('projects routes (no database)', () => {
 
   it('answers 422 for invalid query parameters', async () => {
     const token = await t.token({ claims: { oid: SITE } });
-    for (const q of ['district=x', 'sort=bogus', 'limit=0', 'state=', 'q=']) {
+    for (const q of [
+      'district=x',
+      'sort=bogus',
+      'limit=0',
+      'state=',
+      'q=',
+      'q=%00',
+      'type=a%00b',
+      'state=%1f',
+      `cursor=${'a'.repeat(513)}`,
+    ]) {
       const res = await t.get(`/v1/projects?${q}`, token);
       expect(res.statusCode, q).toBe(422);
     }

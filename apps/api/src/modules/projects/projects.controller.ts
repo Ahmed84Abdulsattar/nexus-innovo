@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
+  hasNoControlCharacters,
   projectDetailSchema,
   projectListQuerySchema,
   projectPageSchema,
@@ -40,10 +41,22 @@ export function encodeCursor(sort: string, keyset: ProjectKeyset): string {
   );
 }
 
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+/** Whether `value` is a legal keyset value for the sort (it goes into a typed SQL comparison). */
+function validKeysetValue(sort: string, value: string): boolean {
+  if (sort.replace(/^-/, '') === 'updatedAt') {
+    return TIMESTAMP.test(value) && Number.isFinite(Date.parse(value));
+  }
+  return value.length <= 500 && hasNoControlCharacters(value);
+}
+
 export function decodeCursor(cursor: string, sort: string): ProjectKeyset {
   try {
     const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
-    if (parsed.s === sort) return { value: parsed.v, id: parsed.i };
+    if (parsed.s === sort && validKeysetValue(sort, parsed.v)) {
+      return { value: parsed.v, id: parsed.i };
+    }
   } catch {
     // falls through to the same error as a cursor for another sort
   }

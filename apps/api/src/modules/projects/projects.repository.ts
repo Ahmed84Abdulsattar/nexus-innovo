@@ -44,11 +44,16 @@ export function escapeLike(text: string): string {
   return text.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
-const SORT_COLUMNS = {
+const SORT_COLUMNS: Record<string, string | undefined> = {
   name: 'p.name',
   state: 'p.state',
   updatedAt: 'p.updated_at',
 } as const;
+
+/** Longest text a response field takes (the schema bound), so one over-long stored value cannot fail the whole list. */
+const MAX_TEXT = 500;
+const clip = (value: string | null): string | null =>
+  value === null ? null : value.slice(0, MAX_TEXT);
 
 const num = (value: string | null): number | null => (value === null ? null : Number(value));
 
@@ -81,7 +86,9 @@ export class PostgresProjectsRepository implements ProjectsRepository {
     after: ProjectKeyset | null,
   ): Promise<ProjectPageResult> {
     const descending = sort.startsWith('-');
-    const column = SORT_COLUMNS[(descending ? sort.slice(1) : sort) as keyof typeof SORT_COLUMNS];
+    const column = SORT_COLUMNS[descending ? sort.slice(1) : sort];
+    // sql.raw below: never let an unknown sort reach it.
+    if (column === undefined) throw new Error('Unknown sort.');
     const cmp = descending ? '<' : '>';
     const dir = descending ? 'desc' : 'asc';
     const castTo = column === 'p.updated_at' ? 'timestamptz' : 'text';
@@ -116,7 +123,10 @@ export class PostgresProjectsRepository implements ProjectsRepository {
         'd.emirate',
         'p.latitude',
         'p.longitude',
-        sql<string>`${sql.raw(column)}::text`.as('sort_value'),
+        (column === 'p.updated_at'
+          ? sql<string>`to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+          : sql<string>`${sql.raw(column)}::text`
+        ).as('sort_value'),
         EQUIPMENT_COUNT.as('equipment_count'),
       ])
       .orderBy(sql.raw(column), dir)
@@ -130,12 +140,12 @@ export class PostgresProjectsRepository implements ProjectsRepository {
       items: page.map((r) => ({
         id: r.id,
         name: r.name,
-        code: r.code,
+        code: clip(r.code),
         state: r.state,
-        type: r.project_type,
+        type: clip(r.project_type),
         districtId: r.district_id,
-        district: r.district_name,
-        emirate: r.emirate,
+        district: clip(r.district_name),
+        emirate: clip(r.emirate),
         latitude: num(r.latitude),
         longitude: num(r.longitude),
         equipmentCount: r.equipment_count,
@@ -174,12 +184,12 @@ export class PostgresProjectsRepository implements ProjectsRepository {
     return {
       id: r.id,
       name: r.name,
-      code: r.code,
+      code: clip(r.code),
       state: r.state,
-      type: r.project_type,
+      type: clip(r.project_type),
       districtId: r.district_id,
-      district: r.district_name,
-      emirate: r.emirate,
+      district: clip(r.district_name),
+      emirate: clip(r.emirate),
       latitude: num(r.latitude),
       longitude: num(r.longitude),
       equipmentCount: r.equipment_count,
@@ -194,53 +204,49 @@ export class PostgresProjectsRepository implements ProjectsRepository {
   }
 
   async summary(access: AccessContext): Promise<ProjectSummary> {
-    const [states, districts, types, noDistrict, noType] = await Promise.all([
-      this.scoped(access)
-        .select(['p.state', (eb) => eb.fn.countAll<string>().as('n')])
-        .groupBy('p.state')
-        .orderBy('p.state')
-        .execute(),
-      this.scoped(access)
-        .where('p.district_id', 'is not', null)
-        .select([
-          'p.district_id',
-          'd.name as district_name',
-          'd.emirate',
-          (eb) => eb.fn.countAll<string>().as('n'),
-        ])
-        .groupBy(['p.district_id', 'd.name', 'd.emirate'])
-        .orderBy('d.name')
-        .orderBy('p.district_id')
-        .execute(),
-      this.scoped(access)
-        .where('p.project_type', 'is not', null)
-        .select(['p.project_type', (eb) => eb.fn.countAll<string>().as('n')])
-        .groupBy('p.project_type')
-        .orderBy('p.project_type')
-        .execute(),
-      this.scoped(access)
-        .where('p.district_id', 'is', null)
-        .select((eb) => eb.fn.countAll<string>().as('n'))
-        .executeTakeFirst(),
-      this.scoped(access)
-        .where('p.project_type', 'is', null)
-        .select((eb) => eb.fn.countAll<string>().as('n'))
-        .executeTakeFirst(),
-    ]);
+    // One statement, so one connection and one snapshot: the totals always add up. `g` is the
+    // GROUPING() bitmask (state 16, district id 8, district name 4, emirate 2, type 1) that tells
+    // the grouping sets apart.
+    const rows = await this.scoped(access)
+      .select([
+        'p.state',
+        'p.district_id',
+        'd.name as district_name',
+        'd.emirate',
+        'p.project_type',
+        sql<number>`grouping(p.state, p.district_id, d.name, d.emirate, p.project_type)`.as('g'),
+        (eb) => eb.fn.countAll<string>().as('n'),
+      ])
+      .groupBy(
+        sql`grouping sets ((p.state), (p.district_id, d.name, d.emirate), (p.project_type), ())`,
+      )
+      .execute();
     // pg returns count(*) as a bigint string.
     const n = (v: unknown): number => Number(v ?? 0);
+    const set = (g: number) => rows.filter((r) => Number(r.g) === g);
+    const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    const districts = set(17);
+    const types = set(30);
     return {
-      total: states.reduce((sum, s) => sum + n(s.n), 0),
-      byState: states.map((s) => ({ state: s.state, count: n(s.n) })),
-      byDistrict: districts.map((d) => ({
-        districtId: d.district_id as string,
-        district: d.district_name as string,
-        emirate: d.emirate,
-        count: n(d.n),
-      })),
-      withoutDistrict: n(noDistrict?.n),
-      byType: types.map((t) => ({ type: t.project_type as string, count: n(t.n) })),
-      withoutType: n(noType?.n),
+      total: n(set(31)[0]?.n),
+      byState: set(15)
+        .map((s) => ({ state: s.state as string, count: n(s.n) }))
+        .sort((a, b) => byName(a.state, b.state)),
+      byDistrict: districts
+        .filter((d) => d.district_id !== null)
+        .map((d) => ({
+          districtId: d.district_id as string,
+          district: d.district_name as string,
+          emirate: d.emirate,
+          count: n(d.n),
+        }))
+        .sort((a, b) => byName(a.district, b.district) || byName(a.districtId, b.districtId)),
+      withoutDistrict: n(districts.find((d) => d.district_id === null)?.n),
+      byType: types
+        .filter((t) => t.project_type !== null)
+        .map((t) => ({ type: t.project_type as string, count: n(t.n) }))
+        .sort((a, b) => byName(a.type, b.type)),
+      withoutType: n(types.find((t) => t.project_type === null)?.n),
     };
   }
 }
