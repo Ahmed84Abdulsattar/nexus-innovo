@@ -31,8 +31,12 @@ export function setAccessTokenProvider(provider: AccessTokenProvider): void {
 }
 
 /**
- * Resolves the API base URL once. A relative value (`/v1`) is resolved against the page origin.
- * A production build must set VITE_API_BASE_URL; there is no silent fallback to the page origin.
+ * Resolves the API origin once. The generated paths in `schema.d.ts` already start with `/v1`
+ * (`/v1/projects`), so the typed client's base URL is the origin only; a base ending in `/v1`
+ * would call `/v1/v1/...`. VITE_API_BASE_URL is therefore read as an origin: any path on it (the
+ * older `https://host/v1` form) is ignored, so both forms work (docs/10 "OpenAPI and the typed
+ * client"). A relative value (`/v1`) is resolved against the page origin. A production build must
+ * set VITE_API_BASE_URL; there is no silent fallback to the page origin.
  */
 export function resolveApiBase(
   configured: string | undefined = import.meta.env.VITE_API_BASE_URL,
@@ -41,14 +45,14 @@ export function resolveApiBase(
 ): URL {
   if (!configured) {
     if (isProd) throw new Error('VITE_API_BASE_URL is required in a production build.');
-    return new URL('/v1', pageOrigin);
+    return new URL(pageOrigin);
   }
   const base = new URL(configured, pageOrigin);
   // The Entra bearer token is sent to this origin, so a production build only talks https.
   if (isProd && base.protocol !== 'https:') {
     throw new Error('VITE_API_BASE_URL must be an https URL in a production build.');
   }
-  return base;
+  return new URL(base.origin);
 }
 
 /**
@@ -94,20 +98,12 @@ function authMiddleware(apiOrigin: string): Middleware {
 }
 
 /**
- * Auth middleware for clients that cannot use `api` (endpoints not in schema.d.ts yet). The token
- * origin is always derived from the configured API base, so a caller cannot widen it.
- */
-export function apiAuthMiddleware(): Middleware {
-  return authMiddleware(resolveApiBase().origin);
-}
-
-/**
  * The typed API client. Every path, parameter and response type comes from `schema.d.ts`, which is
  * generated from apps/api/openapi.json (`pnpm openapi:generate`), so a contract change that breaks
  * a call site fails `pnpm typecheck`. Non-2xx responses throw `ApiError`. The bearer token is
  * attached only to requests for the API origin (not /health/*, not any other origin).
- * `baseUrl` defaults to VITE_API_BASE_URL (e.g. https://host/v1). `apiOrigin` is the only origin
- * that receives the token; it defaults to the origin of VITE_API_BASE_URL.
+ * `baseUrl` defaults to the origin of VITE_API_BASE_URL (the paths carry `/v1` themselves, so there
+ * is no `/v1/v1`). `apiOrigin` is the only origin that receives the token; it defaults to that origin.
  */
 export function createApiClient(
   options: { baseUrl?: string; apiOrigin?: string; fetch?: typeof fetch } = {},
@@ -116,7 +112,9 @@ export function createApiClient(
   const base = options.baseUrl ? new URL(options.baseUrl, configured.origin) : configured;
   const client = createClient<paths>({
     baseUrl: base.href.replace(/\/$/, ''),
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    // Resolve `fetch` per call, not once here: `api` is created when this module loads, and a later
+    // patch of globalThis.fetch (MSW in tests and in dev) must still apply.
+    fetch: options.fetch ?? ((request) => globalThis.fetch(request)),
   });
   client.use(authMiddleware(options.apiOrigin ?? configured.origin));
   return client;

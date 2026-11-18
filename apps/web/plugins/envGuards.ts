@@ -17,14 +17,17 @@ export const VITE_INTERNAL_VARS = ['VITE_USER_NODE_ENV'] as const;
 
 /**
  * Allowed in serve mode only, never in a build (a build fails when one is set, empty placeholders
- * excepted): the dev ArcGIS key for the MSW /v1/config mock, the local sign-in switch
- * (VITE_AUTH_MODE=dev) and the mock switch (VITE_USE_MOCKS=false).
+ * excepted): the local sign-in switch (VITE_AUTH_MODE=dev) and the mock switch
+ * (VITE_USE_MOCKS=false).
  */
-export const DEV_ONLY_VITE_VARS = [
-  'VITE_DEV_ARCGIS_API_KEY',
-  'VITE_AUTH_MODE',
-  'VITE_USE_MOCKS',
-] as const;
+export const DEV_ONLY_VITE_VARS = ['VITE_AUTH_MODE', 'VITE_USE_MOCKS'] as const;
+
+/**
+ * Removed in S1-11 and read by nothing: the map key now comes only from the API's /v1/config
+ * (`ARCGIS_API_KEY`). A developer's old `.env` may still hold it, so serve mode ignores it (it
+ * is never used), while a build with a value fails so that a key can never be bundled.
+ */
+export const REMOVED_VITE_VARS = ['VITE_DEV_ARCGIS_API_KEY'] as const;
 
 export interface EnvGuardInput {
   command: 'build' | 'serve';
@@ -37,7 +40,7 @@ export interface EnvGuardInput {
 /** Throws when the environment could put a secret or a dev-only value into a build. Never prints values. */
 export function assertWebEnv({ command, nodeEnv, env }: EnvGuardInput): void {
   // A build with NODE_ENV=development keeps `import.meta.env.DEV` true, which would pull the MSW
-  // mock (and the dev key reader) into dist/.
+  // mock and the local sign-in code into dist/.
   if (command === 'build' && nodeEnv === 'development') {
     throw new Error(
       'A build must not run with NODE_ENV=development (it would bundle the dev mocks).',
@@ -52,6 +55,13 @@ export function assertWebEnv({ command, nodeEnv, env }: EnvGuardInput): void {
       );
     }
     if (allowed.has(name)) continue;
+    if ((REMOVED_VITE_VARS as readonly string[]).includes(name)) {
+      if (command === 'serve' || !env[name]) continue;
+      throw new Error(
+        `${name} was removed and must not be set in a build (it would put a key in the bundle). ` +
+          'Rename it to ARCGIS_API_KEY in your git-ignored .env; the API serves it through /v1/config.',
+      );
+    }
     if (command === 'serve' && (DEV_ONLY_VITE_VARS as readonly string[]).includes(name)) continue;
     if ((DEV_ONLY_VITE_VARS as readonly string[]).includes(name) && !env[name]) continue; // empty placeholder from .env.example
     throw new Error(

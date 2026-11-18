@@ -37,7 +37,7 @@ describe('portfolio placeholder (MSW)', () => {
     const markers = last.props!.layers[0]!.markers;
     expect(markers).toHaveLength(10);
     expect(markers.every((m) => m.kind === 'project')).toBe(true);
-    expect(markers.find((m) => m.id === 'sample-04')?.colorKey).toBe('central_store');
+    expect(markers.find((m) => m.id === SAMPLE_PROJECTS[3]!.id)?.colorKey).toBe('central_store');
     expect(last.props!.layers[0]!.cluster).toBe(true);
   });
 
@@ -68,13 +68,22 @@ describe('portfolio placeholder (MSW)', () => {
       configHandler(() => 'test-key'),
       projectsHandler([
         ...SAMPLE_PROJECTS.slice(0, 2),
-        { id: 'x', name: 'No position', state: 'active', latitude: null, longitude: null },
+        {
+          ...SAMPLE_PROJECTS[0]!,
+          id: '00000000-0000-4000-8000-0000000009ff',
+          name: 'No position',
+          latitude: null,
+          longitude: null,
+        },
       ]),
     );
     renderPage();
     await screen.findByText(/Not on map/);
     expect(screen.getByText(/No position/, { selector: 'p' })).toBeInTheDocument();
-    expect(last.props!.layers[0]!.markers.map((m) => m.id)).toEqual(['sample-01', 'sample-02']);
+    expect(last.props!.layers[0]!.markers.map((m) => m.id)).toEqual([
+      SAMPLE_PROJECTS[0]!.id,
+      SAMPLE_PROJECTS[1]!.id,
+    ]);
   });
 
   it('shows the "Map key not configured" state but keeps the project list when there is no key', async () => {

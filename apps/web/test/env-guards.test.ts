@@ -25,14 +25,14 @@ describe('assertWebEnv', () => {
       assertWebEnv({ command: 'build', nodeEnv: 'production', env: prod }),
     ).not.toThrow();
   });
-  it('allows the dev ArcGIS key in serve mode only', () => {
+  it('ignores the removed dev ArcGIS key variable in serve mode and refuses a value in a build', () => {
     const env = { ...ok, VITE_DEV_ARCGIS_API_KEY: 'set' };
     expect(() => assertWebEnv({ command: 'serve', nodeEnv: undefined, env })).not.toThrow();
     expect(() => assertWebEnv({ command: 'build', nodeEnv: 'production', env })).toThrow(
-      /VITE_DEV_ARCGIS_API_KEY/,
+      /VITE_DEV_ARCGIS_API_KEY was removed/,
     );
   });
-  it('tolerates an empty dev-key placeholder in a build, and never prints a value', () => {
+  it('tolerates an empty removed-key placeholder in a build, and never prints a value', () => {
     expect(() =>
       assertWebEnv({
         command: 'build',

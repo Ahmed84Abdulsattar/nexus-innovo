@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { configResponseSchema, type ConfigResponse } from '@nexus/shared';
-import { createPendingClient } from './pendingClient';
+import { configResponseSchema } from '@nexus/shared';
+import { api } from '../client';
 
 export const configQueryKey = ['config'] as const;
 
-export async function fetchConfig(): Promise<ConfigResponse> {
-  const { data } = await createPendingClient().GET('/config');
+export async function fetchConfig() {
+  const { data } = await api.GET('/v1/config');
+  if (!data) throw new Error('GET /v1/config returned no body.');
+  // The shared zod schema re-checks the body at run time (a malformed answer is an error, not a guess).
   return configResponseSchema.parse(data);
 }
 

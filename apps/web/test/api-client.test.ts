@@ -1,4 +1,9 @@
-import { afterEach, expect, it } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { afterEach, describe, expect, it } from 'vitest';
+import { fetchConfig, fetchProject, fetchProjects, fetchProjectsSummary } from '../src/api/queries';
+import { configBody } from '../src/test/handlers';
+import { SAMPLE_PROJECTS, summarize } from '../src/test/sampleProjects';
+import { server } from '../src/test/server';
 import {
   ApiError,
   createApiClient,
@@ -73,14 +78,16 @@ it('does not send the token to a client built for another origin', async () => {
   expect(seen[0]?.headers.get('authorization')).toBeNull();
 });
 
-it('resolves a relative base against the page origin and requires it in prod', () => {
-  expect(resolveApiBase('/v1', true, 'https://app.test').href).toBe('https://app.test/v1');
+it('resolves the API origin: a trailing /v1 is ignored, a relative value uses the page origin', () => {
+  expect(resolveApiBase('/v1', true, 'https://app.test').href).toBe('https://app.test/');
+  expect(resolveApiBase('http://api.test/v1', false).href).toBe('http://api.test/');
+  expect(resolveApiBase('http://api.test', false).href).toBe('http://api.test/');
   expect(resolveApiBase('https://api.test/v1', true, 'https://app.test').origin).toBe(
     'https://api.test',
   );
   expect(() => resolveApiBase(undefined, true, 'https://app.test')).toThrow(/VITE_API_BASE_URL/);
   expect(resolveApiBase(undefined, false, 'http://localhost:5173').href).toBe(
-    'http://localhost:5173/v1',
+    'http://localhost:5173/',
   );
 });
 
@@ -92,4 +99,74 @@ it('throws ApiError carrying the problem+json body on a non-2xx response', async
   expect(error).toBeInstanceOf(ApiError);
   expect((error as ApiError).status).toBe(404);
   expect((error as ApiError).problem).toEqual(problem);
+});
+
+describe('the app-wide client uses the generated /v1 paths exactly once (S1-11)', () => {
+  it.each(['http://localhost:3999', 'http://localhost:3999/v1'])(
+    'requests /v1/config, never /v1/v1/config, when VITE_API_BASE_URL is %s',
+    async (configured) => {
+      const seen: string[] = [];
+      const client = createApiClient({
+        baseUrl: resolveApiBase(configured, false).origin,
+        fetch: ((input: Request) => {
+          seen.push(input.url);
+          return Promise.resolve(json({}, 200));
+        }) as typeof fetch,
+      });
+      await client.GET('/v1/config');
+      await client.GET('/v1/projects/{projectId}', { params: { path: { projectId: 'p1' } } });
+      await client.GET('/health/live');
+      expect(seen).toEqual([
+        'http://localhost:3999/v1/config',
+        'http://localhost:3999/v1/projects/p1',
+        'http://localhost:3999/health/live',
+      ]);
+    },
+  );
+});
+
+it('the query functions call the generated paths through the typed client and carry the token', async () => {
+  setAccessTokenProvider(() => Promise.resolve('tok'));
+  const seen: { path: string; auth: string | null }[] = [];
+  const note = (request: Request) =>
+    seen.push({ path: new URL(request.url).pathname, auth: request.headers.get('authorization') });
+  const first = SAMPLE_PROJECTS[0]!;
+  server.use(
+    http.get('*/v1/config', ({ request }) => (note(request), HttpResponse.json(configBody('')))),
+    http.get(
+      '*/v1/projects/summary',
+      ({ request }) => (note(request), HttpResponse.json(summarize(SAMPLE_PROJECTS))),
+    ),
+    http.get(
+      '*/v1/projects/:id',
+      ({ request }) => (
+        note(request),
+        HttpResponse.json({
+          ...first,
+          address: null,
+          timezone: 'Asia/Dubai',
+          boundary: null,
+          clientName: null,
+          consultantName: null,
+          managerName: null,
+          updatedAt: '2026-11-01T00:00:00.000Z',
+        })
+      ),
+    ),
+    http.get(
+      '*/v1/projects',
+      ({ request }) => (note(request), HttpResponse.json({ items: [first], nextCursor: null })),
+    ),
+  );
+  await fetchConfig();
+  await fetchProjects();
+  await fetchProjectsSummary();
+  await fetchProject(first.id);
+  expect(seen.map((s) => s.path)).toEqual([
+    '/v1/config',
+    '/v1/projects',
+    '/v1/projects/summary',
+    '/v1/projects/' + first.id,
+  ]);
+  expect(seen.every((s) => s.auth === 'Bearer tok')).toBe(true);
 });

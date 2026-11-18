@@ -1,2 +1,10 @@
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
-export { fetchProjects, projectsQueryKey, useProjects } from './useProjects';
+export {
+  fetchProject,
+  fetchProjects,
+  fetchProjectsSummary,
+  projectsQueryKey,
+  useProject,
+  useProjects,
+  useProjectsSummary,
+} from './useProjects';

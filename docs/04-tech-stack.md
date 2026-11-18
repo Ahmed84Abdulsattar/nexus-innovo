@@ -104,10 +104,9 @@ Versions: use the current stable major at project start and pin exact versions i
 | `DATOMS_MONTHLY_CREDIT_ALLOWANCE` | worker | From the contract (Q5) |
 | `WEB_PUBSUB_ENDPOINT` / `WEB_PUBSUB_HUB` | api, worker | `https://wps-nexus-dev.webpubsub.azure.com` / `nexus` |
 | `LIVE_MODE` | api, worker, web | `pubsub` (default) or `poll`. Locally, `poll` turns off push and the web app refetches every 60 s. |
-| `ARCGIS_API_KEY` | api (served via `/v1/config`) | Referrer-restricted; Key Vault in Azure. One key per environment. |
-| `VITE_DEV_ARCGIS_API_KEY` | web, **local only** | Only for running the web app **without the API** locally. The real path is `GET /v1/config` (S1-10), which serves `ARCGIS_API_KEY`. Read only by the MSW `/v1/config` mock in Vite dev mode, from the developer's git-ignored `.env`. Never set in CI or Azure: the web build fails if it is set. Remove once the web uses the typed `/v1/config` client (follow-up to S1-10). |
+| `ARCGIS_API_KEY` | api (served via `/v1/config`) | Referrer-restricted; Key Vault in Azure. One key per environment. Locally it is your own key in the git-ignored `.env`; `pnpm dev:local` passes it to the API (the web app never reads it from the environment; with the MSW mocks only, the map says "Map key not configured"). |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | all | |
-| `VITE_API_BASE_URL` | web | `http://localhost:3000/v1` |
+| `VITE_API_BASE_URL` | web | The API **origin**, `http://localhost:3000` locally. The typed client adds the `/v1` of each path itself; a trailing `/v1` on this value is accepted and ignored (`docs/10`). |
 | `VITE_AUTH_MODE` | web, **local only** | `dev` shows the "Sign in as ..." picker in the user menu (needs the API with `AUTH_MODE=dev`). Honoured only by the Vite dev server; the production build fails if it is set (an empty placeholder is tolerated) and `check-dist` finds none of the code in `dist/`. |
 | `VITE_USE_MOCKS` | web, **local only** | `false` turns the MSW mocks off so `/v1/*` goes to the real local API. Unset (default) keeps MSW, for working without an API. Same build rules as `VITE_AUTH_MODE`. |
 | `LOG_LEVEL` | api, worker | `info` |
