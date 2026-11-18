@@ -9,6 +9,14 @@ import type EsriMapView from '@arcgis/core/views/MapView';
 import type EsriSceneView from '@arcgis/core/views/SceneView';
 import { STATE_STATUS_TOKENS } from '../../../styles/tokens';
 import { UAE_EXTENT, UAE_VIEW } from '../defaults';
+import {
+  UAE_FIT_EXTENT,
+  countPins,
+  fitPadding,
+  formatCenter,
+  type DrawnFeature,
+  type MapReport,
+} from './camera';
 import { readTokenColor } from '../colors';
 import type { MapExtent, MapFocus, MapLayerSpec, MapMarker } from '../types';
 import { diffMarkers, toFeatureSpec } from './features';
@@ -19,6 +27,7 @@ import {
   CLUSTER_RADIUS,
   GROUND_3D,
   LABEL_HALO_SIZE,
+  LABEL_MIN_SCALE,
   LABEL_HALO_TOKEN,
   TILT_3D,
   WIDGET_CORNER,
@@ -40,6 +49,8 @@ export interface SurfaceHandlers {
   onViewChange?: ((extent: MapExtent) => void) | undefined;
   /** Whether the basemap tiles loaded. Reported once per view. */
   onBasemapStatus?: ((status: BasemapStatus) => void) | undefined;
+  /** Camera centre and drawn pin count, for the e2e hooks. Each call carries one or both. */
+  onReport?: ((report: MapReport) => void) | undefined;
 }
 
 /** Sets the browser key once. It is never logged, put in a URL by us, or stored. */
@@ -99,15 +110,21 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
       if (is3d) {
         const { SceneView } = viewModule as { SceneView: EsriSceneViewClass };
         const SceneLayer = sceneLayerModule!.default;
-        map.add(new SceneLayer({ url: BUILDINGS_3D_URL, popupEnabled: false }));
         view = new SceneView({
           container: element,
           map,
           center: [UAE_VIEW.lng, UAE_VIEW.lat],
           zoom: UAE_VIEW.zoom,
+          padding: fitPadding(container.clientWidth),
           popupEnabled: false,
         });
-        void view.when(() => goTo({ tilt: TILT_3D }, { animate: false })).catch(ignoreAbort);
+        // Buildings are added once the globe is up, so a slow or refused 3D layer cannot hold back
+        // the imagery, the elevation or the camera.
+        void view
+          .when(() => {
+            if (!destroyed) map.add(new SceneLayer({ url: BUILDINGS_3D_URL, popupEnabled: false }));
+          })
+          .catch(ignoreAbort);
       } else {
         const { MapView } = viewModule as { MapView: EsriMapViewClass };
         view = new MapView({
@@ -115,6 +132,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           map,
           center: [UAE_VIEW.lng, UAE_VIEW.lat],
           zoom: UAE_VIEW.zoom,
+          padding: fitPadding(container.clientWidth),
           popupEnabled: false,
           constraints: {
             geometry: new Extent({ ...UAE_EXTENT, spatialReference: { wkid: 4326 } }),
@@ -128,6 +146,63 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           target,
           options,
         );
+
+      // Every mode opens on the whole UAE, kept clear of the overlays by the view padding; 3D also
+      // takes the tilt from settings. Done after when(), so the view has its real size. A focus
+      // from the page (setFocus) runs later and overrides it.
+      const uaeExtent = new Extent({ ...UAE_FIT_EXTENT, spatialReference: { wkid: 4326 } });
+      const fitUae = () =>
+        goTo(is3d ? { target: uaeExtent, tilt: TILT_3D } : { target: uaeExtent }, {
+          animate: false,
+        });
+      void view
+        .when(async () => {
+          if (destroyed || isStale?.()) return;
+          await fitUae();
+        })
+        .catch(ignoreAbort);
+
+      // Test hooks (data-camera-center, data-pin-count). Pins are counted from what the layer views
+      // report once they stop updating, so it is what is drawn, not what was sent.
+      const report = (r: MapReport) => {
+        if (!destroyed) getHandlers().onReport?.(r);
+      };
+      const reportCenter = () => {
+        const c = view.center;
+        if (c?.longitude != null && c.latitude != null) {
+          report({ center: formatCenter(c.longitude, c.latitude) });
+        }
+      };
+      const layerViews = new Map<
+        string,
+        { updating: boolean; queryFeatures(): Promise<unknown> }
+      >();
+      const reportPins = async () => {
+        const lvs = [...layerViews.values()];
+        if (destroyed || lvs.length === 0 || lvs.some((lv) => lv.updating)) return;
+        const results = (await Promise.all(lvs.map((lv) => lv.queryFeatures()))) as {
+          features: DrawnFeature[];
+        }[];
+        report({ pins: countPins(results.flatMap((r) => r.features)) });
+      };
+      const handles: { remove(): void }[] = [];
+      // A phone and a desktop need different padding; follow the container, not the first guess.
+      handles.push(
+        reactiveUtils.watch(
+          () => view.width,
+          (width) => {
+            if (width > 0) view.padding = fitPadding(width);
+          },
+        ),
+        reactiveUtils.watch(
+          () => view.stationary,
+          (stationary) => {
+            if (!stationary) return;
+            reportCenter();
+            void reportPins().catch(ignoreAbort);
+          },
+        ),
+      );
 
       // The mode switch sits top-left, so the zoom (and in 3D the navigation and compass widgets)
       // go to another corner. move() ignores components the view does not have.
@@ -258,6 +333,8 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
                     font: { size: 11 },
                   },
                   labelPlacement: 'above-center',
+                  // Names clash with basemap labels at country scale: show them from city scale.
+                  minScale: LABEL_MIN_SCALE,
                   // Hide a label that would overlap another pin label instead of stacking them.
                   deconflictionStrategy: 'static' as const,
                 },
@@ -266,6 +343,22 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           popupEnabled: false,
         });
         map.add(layer);
+        void view
+          .whenLayerView(layer)
+          .then((lv) => {
+            if (destroyed) return;
+            layerViews.set(spec.id, lv as never);
+            handles.push(
+              reactiveUtils.watch(
+                () => lv.updating,
+                (updating) => {
+                  if (!updating) void reportPins().catch(ignoreAbort);
+                },
+                { initial: true },
+              ),
+            );
+          })
+          .catch(ignoreAbort);
         return {
           layer,
           markers: new Map(),
@@ -348,6 +441,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           const wanted = new Set(specs.map((s) => s.id));
           for (const [id, state] of layers) {
             if (!wanted.has(id)) {
+              layerViews.delete(id);
               map.remove(state.layer);
               state.layer.destroy();
               layers.delete(id);
@@ -381,6 +475,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           destroyed = true;
           clickHandle.remove();
           watchHandle.remove();
+          for (const handle of handles) handle.remove();
           view.destroy();
           element.remove();
         },

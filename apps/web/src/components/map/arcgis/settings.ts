@@ -32,3 +32,6 @@ export const WIDGET_CORNER = 'top-right';
 /** Pin label halo: a brand surface token and width, so labels stay readable over basemap text. */
 export const LABEL_HALO_TOKEN = 'surface-raised';
 export const LABEL_HALO_SIZE = 2;
+
+/** Pin labels show only when zoomed in past this scale (about city level), to clear basemap text. */
+export const LABEL_MIN_SCALE = 1_000_000;
