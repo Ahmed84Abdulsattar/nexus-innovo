@@ -51,7 +51,7 @@ export function decodeAuditCursor(cursor: string): { keyset: AuditKeyset; from: 
 }
 
 @ApiTags('audit')
-@Controller('audit')
+@Controller('admin/audit')
 export class AuditController {
   constructor(@Inject(AUDIT_REPOSITORY) private readonly repository: AuditRepository) {}
 

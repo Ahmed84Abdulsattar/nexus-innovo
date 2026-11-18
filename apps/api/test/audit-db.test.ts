@@ -41,7 +41,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
   const list = async (
     query: string,
   ): Promise<{ items: AuditItem[]; nextCursor: string | null }> => {
-    const res = await get(`/v1/audit${query}`, 'admin');
+    const res = await get(`/v1/admin/audit${query}`, 'admin');
     expect(res.statusCode, res.body).toBe(200);
     return auditPageSchema.parse(res.json());
   };
@@ -325,12 +325,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     });
   });
 
-  describe('GET /v1/audit', () => {
+  describe('GET /v1/admin/audit', () => {
     const base = Date.now();
     const at = (minutesAgo: number): string => new Date(base - minutesAgo * 60_000).toISOString();
 
     beforeAll(async () => {
-      await get('/v1/audit', 'admin'); // the admin's own first request writes a sign-in row; do it first
+      await get('/v1/admin/audit', 'admin'); // the admin's own first request writes a sign-in row; do it first
       await admin.query(`DELETE FROM audit.log`);
       // Partitions exist from the current month on; the 30-day-old row needs the earlier ones.
       await admin.query(
@@ -434,15 +434,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
         '?from=yesterday',
         `?action=${encodeURIComponent('a\u0000b')}`,
       ]) {
-        const res = await get(`/v1/audit${q}`, 'admin');
+        const res = await get(`/v1/admin/audit${q}`, 'admin');
         expect(res.statusCode, q).toBe(422);
       }
     });
 
     it('is 401 without a token and 403 for every role without audit.read', async () => {
-      expect((await get('/v1/audit')).statusCode).toBe(401);
+      expect((await get('/v1/admin/audit')).statusCode).toBe(401);
       for (const user of DEV_USERS.map((u) => u.key).filter((k) => k !== 'admin')) {
-        const res = await get('/v1/audit', user);
+        const res = await get('/v1/admin/audit', user);
         expect(res.statusCode, user).toBe(403);
         expect(res.headers['content-type']).toContain('application/problem+json');
         expect(res.body).not.toContain('auth.sign_in'); // no row leaks
@@ -450,7 +450,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
     });
 
     it('sends no-store', async () => {
-      expect((await get('/v1/audit', 'admin')).headers['cache-control']).toBe('no-store');
+      expect((await get('/v1/admin/audit', 'admin')).headers['cache-control']).toBe('no-store');
     });
   });
 });

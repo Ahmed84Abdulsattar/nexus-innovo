@@ -100,7 +100,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/audit": {
+    "/v1/admin/audit": {
         parameters: {
             query?: never;
             header?: never;

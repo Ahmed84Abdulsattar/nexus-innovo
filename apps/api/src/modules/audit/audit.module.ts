@@ -3,7 +3,7 @@ import { AuditWriterModule } from '../../common/audit/audit-writer.module.js';
 import { AuditController } from './audit.controller.js';
 import { AUDIT_REPOSITORY, PostgresAuditRepository } from './audit.repository.js';
 
-/** GET /v1/audit (S1-04). The writer lives in common/audit and is global (AuditWriterModule). */
+/** GET /v1/admin/audit (S1-04). The writer lives in common/audit and is global (AuditWriterModule). */
 @Module({
   imports: [AuditWriterModule],
   controllers: [AuditController],

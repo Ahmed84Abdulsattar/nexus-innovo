@@ -22,7 +22,7 @@ export const AUDIT_MAX_RANGE_DAYS = 400;
 export const AUDIT_DEFAULT_RANGE_DAYS = 7;
 
 /**
- * Query of GET /v1/audit. Always time-bounded (the table is partitioned by month): without `from`
+ * Query of GET /v1/admin/audit. Always time-bounded (the table is partitioned by month): without `from`
  * the range starts 7 days before `to`, without `to` it ends now. `action` is an exact event name, or
  * a prefix when it ends with `*` (for example `export.*`). Newest first.
  */

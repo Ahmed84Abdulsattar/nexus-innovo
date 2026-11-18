@@ -361,7 +361,7 @@
         ]
       }
     },
-    "/v1/audit": {
+    "/v1/admin/audit": {
       "get": {
         "operationId": "AuditController_list",
         "parameters": [
