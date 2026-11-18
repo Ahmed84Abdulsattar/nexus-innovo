@@ -23,10 +23,14 @@ it('renders the project placeholder with the project id', async () => {
   expect(screen.getByText('abc')).toBeInTheDocument();
 });
 
-it.each(['/admin', '/admin/users'])('renders the admin placeholder at %s', async (path) => {
-  visit(path);
-  expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument();
-});
+// Signed in, the admin pages open (test/nav-by-role.test.tsx); with nobody signed in they do not.
+it.each(['/admin', '/admin/users'])(
+  'shows not-found at %s when nobody is signed in',
+  async (path) => {
+    visit(path);
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  },
+);
 
 it.each(['/nope', '/projects', '/projects/abc/extra'])('shows not-found at %s', async (path) => {
   visit(path);

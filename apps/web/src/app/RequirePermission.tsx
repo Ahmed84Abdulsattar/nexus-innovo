@@ -1,0 +1,24 @@
+import { Outlet } from 'react-router';
+import type { PermissionKey } from '@nexus/shared';
+import { hasAnyPermission, useAccess } from '../auth';
+import { NotFound, PageLoading } from '../components/feedback';
+
+/**
+ * Route guard. Without the permission the page is the not-found page, the same as the API's
+ * "out of scope gives 404", so a deep link reveals nothing. While `/v1/me` loads it shows the
+ * loading state, so the page never flashes and is never hidden by mistake.
+ * `allowSignedOut`: with nobody signed in there is no permission list to check, and the page
+ * renders as before (its own API calls then fail with 401). Admin and other gated pages never do.
+ */
+export function RequirePermission({
+  anyOf,
+  allowSignedOut = false,
+}: {
+  anyOf: readonly PermissionKey[];
+  allowSignedOut?: boolean;
+}) {
+  const access = useAccess();
+  if (access.status === 'loading') return <PageLoading />;
+  if (access.status === 'signed-out' && allowSignedOut) return <Outlet />;
+  return hasAnyPermission(access, anyOf) ? <Outlet /> : <NotFound />;
+}

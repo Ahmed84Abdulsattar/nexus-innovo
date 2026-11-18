@@ -1,9 +1,12 @@
 import { type RouteObject } from 'react-router';
 
-/** Routes of this feature. The page is a lazy chunk. */
-export const adminRoutes: RouteObject[] = [
-  {
-    path: 'admin/*',
-    lazy: async () => ({ Component: (await import('./AdminPage')).AdminPage }),
-  },
-];
+/**
+ * The admin placeholder page (a lazy chunk). router.tsx mounts it at `/admin` and at each admin
+ * screen path, behind the permission guards, until S8 builds the real screens.
+ */
+const lazyPage: Pick<RouteObject, 'lazy'> = {
+  lazy: async () => ({ Component: (await import('./AdminPage')).AdminPage }),
+};
+
+/** `path` as a screen root: it also matches nested paths (`admin/users/42/edit`), all guarded. */
+export const adminPageRoute = (path: string): RouteObject => ({ path: `${path}/*`, ...lazyPage });

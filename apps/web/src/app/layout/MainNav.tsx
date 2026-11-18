@@ -1,0 +1,102 @@
+import * as Menu from '@radix-ui/react-dropdown-menu';
+import { NavLink, useLocation, useMatch } from 'react-router';
+import { useAccess } from '../../auth';
+import {
+  ADMIN_DESTINATIONS,
+  EXPLORER,
+  NOTIFICATIONS,
+  PORTFOLIO,
+  canOpenAdmin,
+  projectDestinations,
+  visible,
+  type NavDestination,
+} from '../navigation';
+
+const linkClass =
+  'inline-flex min-h-11 shrink-0 items-center rounded-md px-3 text-sm font-medium whitespace-nowrap text-fg hover:bg-surface aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-8';
+
+function Link({ item }: { item: NavDestination }) {
+  return (
+    <NavLink to={item.to} end className={linkClass}>
+      {item.label}
+    </NavLink>
+  );
+}
+
+/**
+ * Destinations the signed-in user may open, from their permission keys.
+ * Loading: nothing (no admin link can appear before `/v1/me` answers).
+ * Signed out: only Portfolio. Phones scroll the row sideways; every target is 44 px high.
+ * The current page is marked with `aria-current` and an underline, not by colour alone.
+ */
+export function MainNav() {
+  const access = useAccess();
+  const { pathname } = useLocation();
+  const project = useMatch('/projects/:projectId/*');
+  if (access.status === 'loading') return null;
+
+  const main =
+    access.status === 'signed-out'
+      ? [PORTFOLIO]
+      : visible(access, [PORTFOLIO, NOTIFICATIONS, EXPLORER]);
+  const projectItems = project?.params.projectId
+    ? visible(access, projectDestinations(project.params.projectId))
+    : [];
+  const admin = visible(access, ADMIN_DESTINATIONS);
+  const inAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
+  if (main.length + projectItems.length + admin.length === 0) return null;
+
+  return (
+    <nav
+      aria-label="Main"
+      className="flex min-h-12 items-center gap-1 overflow-x-auto border-b border-border bg-surface-raised px-3 md:px-6"
+    >
+      {main.slice(0, 1).map((item) => (
+        <Link key={item.to} item={item} />
+      ))}
+      {projectItems.map((item) => (
+        <Link key={item.to} item={item} />
+      ))}
+      {main.slice(1).map((item) => (
+        <Link key={item.to} item={item} />
+      ))}
+      {canOpenAdmin(access) && (
+        <Menu.Root>
+          <Menu.Trigger
+            className={`${linkClass} gap-1`}
+            aria-current={inAdmin ? 'page' : undefined}
+          >
+            Admin
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="size-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Content
+              align="start"
+              sideOffset={4}
+              className="z-50 min-w-48 rounded-lg border border-border bg-surface-raised p-1 text-fg shadow-pop"
+            >
+              {admin.map((item) => (
+                <Menu.Item
+                  key={item.to}
+                  asChild
+                  className="flex min-h-11 cursor-default items-center rounded-sm px-3 text-sm outline-none data-[highlighted]:bg-selected"
+                >
+                  <NavLink to={item.to}>{item.label}</NavLink>
+                </Menu.Item>
+              ))}
+            </Menu.Content>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+    </nav>
+  );
+}

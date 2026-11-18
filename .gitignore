@@ -31,3 +31,4 @@ test-results/
 *.local
 .vite/
 apps/web/e2e-api/results/
+apps/web/e2e-nav/results/

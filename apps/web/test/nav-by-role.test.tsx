@@ -1,0 +1,230 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { RouterProvider } from 'react-router';
+import { PERMISSION_KEYS, ROLE_CODES, type PermissionKey, type RoleCode } from '@nexus/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { server } from '../src/test/server';
+
+/**
+ * S1-08: navigation and route guards by permission key. The permission sets are read from the
+ * role_permission seed in db/schema.sql (the same rows the real API returns on GET /v1/me), so a
+ * change to the seed fails here instead of drifting.
+ */
+function seededPermissions(): Record<RoleCode, PermissionKey[]> {
+  const sql = readFileSync(join(process.cwd(), '../../db/schema.sql'), 'utf8');
+  const out = Object.fromEntries(ROLE_CODES.map((r) => [r, [] as PermissionKey[]])) as Record<
+    RoleCode,
+    PermissionKey[]
+  >;
+  out.admin = [...PERMISSION_KEYS]; // INSERT ... SELECT 'admin', key FROM access.permission
+  for (const [, role, key] of sql.matchAll(
+    /\('(leadership|project_manager|site_user|viewer)','([a-z.]+)'\)/g,
+  )) {
+    out[role as RoleCode].push(key as PermissionKey);
+  }
+  return out;
+}
+
+const SEEDED = seededPermissions();
+
+it('uses the seed counts from the task: admin 15, leadership 7, project_manager 7, site_user 5, viewer 3', () => {
+  expect(Object.fromEntries(ROLE_CODES.map((r) => [r, SEEDED[r].length]))).toEqual({
+    admin: 15,
+    leadership: 7,
+    project_manager: 7,
+    site_user: 5,
+    viewer: 3,
+  });
+});
+
+const NAMES: Record<RoleCode, string> = {
+  admin: 'Demo Admin',
+  leadership: 'Demo Leadership',
+  project_manager: 'Demo Project manager',
+  site_user: 'Demo Site user',
+  viewer: 'Demo Viewer',
+};
+
+function mockApi(options: { meDelayMs?: number; meStatus?: number } = {}) {
+  server.use(
+    http.post('*/v1/dev/token', async ({ request }) => {
+      const { user } = (await request.json()) as { user: RoleCode };
+      return HttpResponse.json({
+        tokenType: 'Bearer',
+        accessToken: `token-for-${user}`,
+        expiresIn: 3600,
+        user: { key: user, name: NAMES[user] },
+      });
+    }),
+    http.get('*/v1/me', async ({ request }) => {
+      if (options.meDelayMs) await new Promise((r) => setTimeout(r, options.meDelayMs));
+      if (options.meStatus)
+        return HttpResponse.json({ title: 'Error' }, { status: options.meStatus });
+      const role = request.headers
+        .get('authorization')
+        ?.replace('Bearer token-for-', '') as RoleCode;
+      return HttpResponse.json({
+        id: '00000000-0000-4000-8000-000000000001',
+        name: NAMES[role],
+        email: null,
+        roles: [role],
+        permissions: SEEDED[role],
+        projectScope: { all: true, projectIds: [] },
+      });
+    }),
+  );
+}
+
+/** Fresh modules so `useCurrentUser` binds to the dev session (a per-build constant). */
+async function renderApp(path: string, role: RoleCode | null) {
+  vi.stubEnv('VITE_AUTH_MODE', 'dev');
+  vi.resetModules();
+  const [{ createTestRouter }, { createQueryClient }, devAuth] = await Promise.all([
+    import('../src/app/router'),
+    import('../src/app/queryClient'),
+    import('../src/auth/devAuth'),
+  ]);
+  if (role) await devAuth.signInAs(role);
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <RouterProvider router={createTestRouter(path)} />
+    </QueryClientProvider>,
+  );
+  return devAuth;
+}
+
+const mainNav = () => screen.queryByRole('navigation', { name: 'Main' });
+const navLinks = (nav: HTMLElement) =>
+  within(nav)
+    .queryAllByRole('link')
+    .map((a) => a.textContent);
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+});
+afterEach(async () => {
+  const devAuth = await import('../src/auth/devAuth');
+  devAuth.resetDevAuthForTests();
+  sessionStorage.clear();
+  vi.unstubAllEnvs();
+});
+
+const EXPECTED_LINKS: Record<RoleCode, string[]> = {
+  admin: ['Portfolio', 'Notifications', 'Data explorer'],
+  leadership: ['Portfolio', 'Notifications', 'Data explorer'],
+  project_manager: ['Portfolio', 'Notifications', 'Data explorer'],
+  site_user: ['Portfolio', 'Notifications'],
+  viewer: ['Portfolio'],
+};
+const EXPECTED_ADMIN: Record<RoleCode, string[]> = {
+  admin: ['Users', 'Projects', 'Linking', 'Integration health'],
+  leadership: [],
+  project_manager: [],
+  site_user: [],
+  viewer: [],
+};
+
+describe('what each role sees in the main nav', () => {
+  it.each(ROLE_CODES)('%s', async (role) => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderApp('/', role);
+    const nav = await screen.findByRole('navigation', { name: 'Main' });
+    await waitFor(() => expect(navLinks(nav)).toEqual(EXPECTED_LINKS[role]));
+
+    const adminButton = within(nav).queryByRole('button', { name: 'Admin' });
+    if (EXPECTED_ADMIN[role].length === 0) {
+      expect(adminButton).toBeNull();
+      return;
+    }
+    await user.click(adminButton!);
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map((i) => i.textContent)).toEqual(EXPECTED_ADMIN[role]);
+  });
+});
+
+describe('project pages', () => {
+  it('a viewer sees Project, Equipment and Energy on an open project', async () => {
+    mockApi();
+    await renderApp('/projects/abc', 'viewer');
+    const nav = await screen.findByRole('navigation', { name: 'Main' });
+    await waitFor(() =>
+      expect(navLinks(nav)).toEqual(['Portfolio', 'Project', 'Equipment', 'Energy']),
+    );
+  });
+});
+
+describe('route guards', () => {
+  it.each([
+    ['viewer', '/admin'],
+    ['viewer', '/admin/users'],
+    ['viewer', '/notifications'],
+    ['viewer', '/explorer'],
+    ['site_user', '/explorer'],
+    ['leadership', '/admin/integrations'],
+    ['project_manager', '/admin'],
+  ] as [RoleCode, string][])('%s opening %s sees the not-found page', async (role, path) => {
+    mockApi();
+    await renderApp(path, role);
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Admin' })).toBeNull();
+  });
+
+  it.each([
+    ['admin', '/admin/users', 'Admin'],
+    ['admin', '/admin', 'Admin'],
+    ['admin', '/admin/integrations', 'Admin'],
+    ['admin', '/admin/users/42/edit', 'Admin'],
+    ['leadership', '/explorer', 'Data explorer'],
+    ['site_user', '/notifications', 'Notifications'],
+    ['viewer', '/projects/abc/equipment', 'Equipment'],
+  ] as [RoleCode, string, string][])('%s can open %s', async (role, path, heading) => {
+    mockApi();
+    await renderApp(path, role);
+    expect(await screen.findByRole('heading', { name: heading, level: 1 })).toBeInTheDocument();
+  });
+
+  it('shows the loading state, no admin link and no 404 flash while /v1/me loads', async () => {
+    mockApi({ meDelayMs: 300 });
+    await renderApp('/admin/users', 'admin');
+    expect(screen.queryByRole('heading', { name: 'Page not found' })).toBeNull();
+    expect(mainNav()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Admin' })).toBeInTheDocument();
+  });
+
+  it('a reload with a remembered demo user also waits instead of showing not-found', async () => {
+    mockApi({ meDelayMs: 100 });
+    sessionStorage.setItem('nexus.devAuth.user', 'admin');
+    await renderApp('/admin/users', null);
+    expect(screen.queryByRole('heading', { name: 'Page not found' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument();
+  });
+});
+
+describe('signed out', () => {
+  it('shows a minimal nav (Portfolio only) and no admin link', async () => {
+    mockApi();
+    await renderApp('/', null);
+    const nav = await screen.findByRole('navigation', { name: 'Main' });
+    expect(navLinks(nav)).toEqual(['Portfolio']);
+    expect(within(nav).queryByRole('button', { name: 'Admin' })).toBeNull();
+  });
+
+  it('gated pages are the not-found page', async () => {
+    mockApi();
+    await renderApp('/admin', null);
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+
+  it('a /v1/me failure leaves the minimal nav and hides gated pages', async () => {
+    mockApi({ meStatus: 500 });
+    await renderApp('/notifications', 'viewer');
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+});

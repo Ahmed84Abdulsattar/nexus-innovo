@@ -143,13 +143,10 @@ it('Value shows the date when the update is not today (Asia/Dubai)', () => {
   expect(container).toHaveTextContent('updated 04 Mar, 12:30');
 });
 
-it('owned pages use the states: project, admin and not-found', async () => {
+it('owned pages use the states: project and not-found', async () => {
   const { unmount } = render(<RouterProvider router={createTestRouter('/projects/p1')} />);
   expect((await screen.findAllByText('No data yet')).length).toBeGreaterThan(0);
   unmount();
-  const admin = render(<RouterProvider router={createTestRouter('/admin')} />);
-  expect(await screen.findByText('Coming later.')).toBeInTheDocument();
-  admin.unmount();
   render(<RouterProvider router={createTestRouter('/nope')} />);
   await waitFor(() =>
     expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument(),
