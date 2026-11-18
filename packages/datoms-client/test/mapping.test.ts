@@ -112,7 +112,7 @@ describe('bulk mapping', () => {
       expect(k in dg).toBe(false);
     }
     // lat/long/mc_st/under_maintenance are plain parameter values (Q22: not assumed).
-    expect(dg.values['lat']).toBe(25.0774);
+    expect(dg.values['lat']).toBe(25.077);
     expect(dg.values['long']).toBe(55.31);
   });
 

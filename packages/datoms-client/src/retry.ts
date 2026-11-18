@@ -3,7 +3,9 @@ import { DatomsNetworkError, type DatomsResponse } from './http.js';
 export interface RetryOptions {
   /** Maximum tries in total, including the first. Default 5. */
   maxTries?: number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: Sleep;
+  /** Aborts the retries and any wait between them. */
+  signal?: AbortSignal;
   /** Returns [0, 1). Injected so tests are deterministic. */
   random?: () => number;
   /** Called before each wait (for logging). */
@@ -19,10 +21,28 @@ export const MAX_RETRY_AFTER_MS = 120_000;
 /** setTimeout overflows above 2^31-1 ms and then fires at once. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
-export const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) =>
-    setTimeout(resolve, Number.isNaN(ms) ? 0 : Math.min(Math.max(ms, 0), MAX_TIMER_MS)),
-  );
+/** A wait that ends early, by rejecting with the signal's reason, when `signal` aborts (L1). */
+export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+export const defaultSleep: Sleep = (ms, signal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('aborted', 'AbortError'));
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('aborted', 'AbortError'));
+    };
+    const timer = setTimeout(
+      () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      Number.isNaN(ms) ? 0 : Math.min(Math.max(ms, 0), MAX_TIMER_MS),
+    );
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 
 /** Retry-After in seconds (the form DATOMS sends); an HTTP date is also accepted. */
 export function parseRetryAfter(value: string | undefined, nowMs = Date.now()): number | undefined {
@@ -54,6 +74,7 @@ export async function withRetry<T>(
   const sleep = opts.sleep ?? defaultSleep;
   const random = opts.random ?? Math.random;
   for (let attempt = 1; ; attempt++) {
+    opts.signal?.throwIfAborted();
     let res: DatomsResponse<T>;
     try {
       res = await fn();
@@ -61,7 +82,7 @@ export async function withRetry<T>(
       if (!(err instanceof DatomsNetworkError) || attempt >= maxTries) throw err;
       const waitMs = backoffMs(attempt, random);
       opts.onWait?.({ attempt, waitMs, why: 'network error' });
-      await sleep(waitMs);
+      await sleep(waitMs, opts.signal);
       continue;
     }
     const retryable = res.status === 429 || [500, 502, 503, 504].includes(res.status);
@@ -73,6 +94,6 @@ export async function withRetry<T>(
     // A Retry-After above the cap: do not wait, hand the 429 back (the poll skips this tick).
     if (res.status === 429 && waitMs > MAX_RETRY_AFTER_MS) return res;
     opts.onWait?.({ attempt, waitMs, why: `HTTP ${res.status}` });
-    await sleep(waitMs);
+    await sleep(waitMs, opts.signal);
   }
 }

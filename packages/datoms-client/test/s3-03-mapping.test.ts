@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'vitest';
+import {
+  LOCATION_WITHHELD_CATEGORIES,
+  MAX_PARAMETER_KEYS,
+  STATUS_MAX_CHARS,
+  mapAsset,
+  mapAssetListPage,
+  mapBulkPage,
+  mapBulkRows,
+  mapSiteId,
+  redactFixtureCoordinates,
+  sanitizeJson,
+  sanitizeText,
+  type RawAsset,
+} from '../src/index.js';
+import { fixture } from './helpers.js';
+
+const NUL = String.fromCharCode(0);
+const RLO = String.fromCharCode(0x202e);
+const LRI = String.fromCharCode(0x2066);
+const row = (parameters: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+  asset_id: '1',
+  success: true,
+  data: { time: '2026-10-22T10:00:00Z', parameters },
+  ...extra,
+});
+
+describe('L7: one sanitiser for DATOMS strings', () => {
+  it('strips control and bidi characters, trims, and never cuts', () => {
+    expect(sanitizeText(`  Gen${NUL}erator${RLO} 1\n`)).toBe('Generator 1');
+    expect(sanitizeText(`${NUL}${RLO}  `)).toBeNull();
+    expect(sanitizeText('x'.repeat(600))).toBeNull();
+    expect(sanitizeText(42)).toBeNull();
+    expect(sanitizeText('a'.repeat(STATUS_MAX_CHARS), STATUS_MAX_CHARS)).toHaveLength(64);
+    expect(sanitizeText('a'.repeat(STATUS_MAX_CHARS + 1), STATUS_MAX_CHARS)).toBeNull();
+  });
+
+  it('sanitizeJson cleans every string and nested key, and leaves numbers and booleans alone', () => {
+    const out = sanitizeJson({ [`k${NUL}`]: [`a${LRI}b`, 1, false, null], n: { s: `x${NUL}` } });
+    expect(out).toEqual({ k: ['ab', 1, false, null], n: { s: 'x' } });
+  });
+
+  it('asset names, category, lifecycle, site name and nameplate are cleaned; a NUL never reaches the database', () => {
+    const a = mapAsset({
+      id: '7',
+      name: `Crane${NUL} 7${RLO}`,
+      category_name: `Tower${NUL} Crane`,
+      lifecycle_status: `act${NUL}ive`,
+      site_id: '1270',
+      site_name: `GHAF${NUL}WOODS`,
+      asset_info: { make: `Li${NUL}ebherr`, kva: null },
+    });
+    expect(a.name).toBe('Crane 7');
+    expect(a.sourceTypeName).toBe('Tower Crane');
+    expect(a.lifecycleStatus).toBe('active');
+    expect(a.sourceSite).toEqual({ externalId: '1270', name: 'GHAFWOODS' });
+    expect(a.nameplate).toEqual({ make: 'Liebherr', kva: null });
+    expect(JSON.stringify(a)).not.toContain('\\u0000');
+  });
+
+  it('a site id is trimmed and must match ^[A-Za-z0-9_-]{1,128}$; otherwise it is absent', () => {
+    expect(mapSiteId('  1270 ')).toBe('1270');
+    expect(mapSiteId('SITE_a-1')).toBe('SITE_a-1');
+    expect(mapSiteId(1270)).toBe('1270');
+    for (const bad of [
+      '',
+      '   ',
+      'a b',
+      'a/b',
+      `1${NUL}`,
+      'é',
+      'x'.repeat(129),
+      null,
+      undefined,
+      {},
+      -1,
+      1.5,
+    ]) {
+      expect(mapSiteId(bad)).toBeUndefined();
+    }
+    const a = mapAsset({ id: '1', site_id: 'bad id!', site_name: 'S' });
+    expect(a.sourceSite).toBeNull();
+    expect(a.siteExternalId).toBeUndefined();
+  });
+
+  it('a status label longer than 64 characters is absent, a normal one is stored exactly as sent', () => {
+    expect(mapAsset({ id: '1', status: 'running' }).sourceStatus).toBe('running');
+    expect(mapAsset({ id: '1', status: 'Under Maintenance' }).sourceStatus).toBe(
+      'Under Maintenance',
+    );
+    expect(mapAsset({ id: '1', status: 'x'.repeat(65) }).sourceStatus).toBeNull();
+    expect(mapAsset({ id: '1', status: `run${NUL}ning` }).sourceStatus).toBe('running');
+  });
+
+  it('an asset row whose id has a control character is rejected and counted', () => {
+    const page = mapAssetListPage({
+      data: [{ id: `1${NUL}` }, { id: '2', name: 'ok' }] as RawAsset[],
+      pagination: { total: 2, page: 1, limit: 1000, total_pages: 1 },
+    });
+    expect(page.assets.map((a) => a.externalId)).toEqual(['2']);
+    expect(page.invalidRows).toBe(1);
+  });
+});
+
+describe('bulk rows are validated (zod and size)', () => {
+  it('a row without a usable asset id or success flag is rejected and counted', () => {
+    const out = mapBulkRows([
+      { success: true },
+      { asset_id: '', success: true },
+      { asset_id: `a${NUL}`, success: true },
+      { asset_id: 'x'.repeat(200), success: true },
+      { asset_id: '9', success: 'yes' },
+      null,
+      'text',
+      row({ a: 1 }),
+    ]);
+    expect(out.rejectedRows).toBe(7);
+    expect(out.readings.map((r) => r.externalAssetId)).toEqual(['1']);
+  });
+
+  it('bad or missing time, non-object parameters and absurd years make the row invalid', () => {
+    const bad = [
+      { asset_id: '1', success: true, data: { time: 'not a time', parameters: {} } },
+      { asset_id: '2', success: true, data: { time: '2026-10-22T10:00:00Z' } },
+      { asset_id: '3', success: true, data: { time: '2026-10-22T10:00:00Z', parameters: [1] } },
+      { asset_id: '4', success: true, data: { time: '0001-01-01T00:00:00Z', parameters: {} } },
+      { asset_id: '5', success: true },
+      { asset_id: '6', success: true, data: { time: 5, parameters: {} } },
+    ];
+    const out = mapBulkRows(bad);
+    expect(out.invalid).toEqual(['1', '2', '3', '4', '5', '6']);
+    expect(out.readings).toEqual([]);
+  });
+
+  it('size limits: too many keys or a huge row make the row invalid', () => {
+    const many = Object.fromEntries(
+      Array.from({ length: MAX_PARAMETER_KEYS + 1 }, (_, i) => [`k${i}`, i]),
+    );
+    expect(mapBulkRows([row(many)]).invalid).toEqual(['1']);
+    const huge = {
+      blob: { a: 'x'.repeat(5_000), b: Array.from({ length: 300 }, () => 'y'.repeat(1_000)) },
+    };
+    expect(mapBulkRows([row(huge)]).invalid).toEqual(['1']);
+  });
+
+  it('keys with control characters, empty or over 128 characters are dropped; long strings are dropped', () => {
+    const out = mapBulkRows([
+      row({
+        ok: 1,
+        [`bad${NUL}`]: 2,
+        [`bidi${RLO}`]: 3,
+        '': 4,
+        ['k'.repeat(129)]: 5,
+        long: 'z'.repeat(5_000),
+        text: `a${NUL}b`,
+        nulled: null,
+      }),
+    ]);
+    const r = out.readings[0]!;
+    expect(r.seenKeys).toEqual(['ok', 'text', 'nulled']);
+    expect(r.values).toEqual({ ok: 1, text: 'ab' });
+  });
+
+  it('values pass through unchanged: 0, false, empty string and nested numbers are kept', () => {
+    const r = mapBulkRows([row({ a: 0, b: false, c: '', d: { x: 1.5 }, e: [1, 2] })]).readings[0]!;
+    expect(r.values).toEqual({ a: 0, b: false, c: '', d: { x: 1.5 }, e: [1, 2] });
+  });
+
+  it('a body whose data is not an array maps to nothing instead of throwing', () => {
+    expect(mapBulkPage({ data: 'nope' as never }).readings).toEqual([]);
+  });
+
+  it('every recorded real row is accepted (the fixtures still satisfy the schema)', () => {
+    const body = fixture<{ data: unknown[] }>('bulk-fleet-page1-run1.json').body;
+    const out = mapBulkRows(body.data);
+    expect(out.rejectedRows).toBe(0);
+    expect(out.invalid).toEqual([]);
+    expect(out.readings).toHaveLength(22);
+  });
+});
+
+describe('vehicle positions are withheld (Q55) and fixtures are redacted (L6)', () => {
+  const pos = { latitude: 25.2, longitude: 55.3 };
+  it('Car, Bus and Truck get no location, whatever the case or spacing', () => {
+    expect(LOCATION_WITHHELD_CATEGORIES).toEqual(['car', 'bus', 'truck']);
+    for (const c of ['Car', 'BUS', ' truck ']) {
+      expect(mapAsset({ id: '1', category_name: c, ...pos }).location).toBeNull();
+    }
+    expect(mapAsset({ id: '1', category_name: 'DG Set', ...pos }).location).toEqual({
+      lat: 25.2,
+      lon: 55.3,
+    });
+    expect(mapAsset({ id: '1', ...pos }).location).toEqual({ lat: 25.2, lon: 55.3 });
+  });
+
+  it('redaction rounds to 3 decimals, removes vehicles and nulls an off-site outlier', () => {
+    const rows = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: String(i),
+        category_name: 'DG Set',
+        latitude: 25.077123 + i / 10_000,
+        longitude: 55.310456,
+      })),
+      { id: 'far', category_name: 'AC Sub-Meter', latitude: 24.1029, longitude: 52.4603 },
+      { id: 'car', category_name: 'Car', latitude: 25.077, longitude: 55.31 },
+    ];
+    const out = redactFixtureCoordinates({ data: rows });
+    const byId = new Map(out.data.map((r) => [r.id, r]));
+    expect(byId.get('0')).toMatchObject({ latitude: 25.077, longitude: 55.31 });
+    expect(byId.get('far')).toMatchObject({ latitude: null, longitude: null });
+    expect(byId.get('car')).toMatchObject({ latitude: null, longitude: null });
+    // The input is not changed.
+    expect(rows[0]!.latitude).toBe(25.077123);
+  });
+
+  it('bulk rows and single-asset bodies: lat/long parameters are rounded', () => {
+    const bulk = redactFixtureCoordinates({
+      data: [
+        { asset_id: '1', success: true, data: { parameters: { lat: 25.07749, long: 55.31021 } } },
+      ],
+    });
+    expect(bulk.data[0]!.data.parameters).toEqual({ lat: 25.077, long: 55.31 });
+    const one = redactFixtureCoordinates({
+      data: { time: 't', parameters: { lat: 25.07749, long: 55.31021, rpm: 1500.1234 } },
+    });
+    expect(one.data.parameters).toEqual({ lat: 25.077, long: 55.31, rpm: 1500.1234 });
+  });
+
+  it('the committed fixtures carry no coordinate finer than 3 decimals and no outlier', () => {
+    const list = fixture<{ data: RawAsset[] }>('assets-list-page1.json').body.data;
+    const decimals = (v: number): number => (String(v).split('.')[1] ?? '').length;
+    for (const a of list) {
+      if (typeof a.latitude === 'number') expect(decimals(a.latitude)).toBeLessThanOrEqual(3);
+      if (typeof a.longitude === 'number') expect(decimals(a.longitude)).toBeLessThanOrEqual(3);
+    }
+    const located = list.filter((a) => a.latitude != null);
+    expect(located).toHaveLength(20);
+    expect(list.find((a) => a.id === '33902')).toMatchObject({ latitude: null, longitude: null });
+    expect(list.find((a) => a.id === '33852')).toMatchObject({ latitude: null, longitude: null });
+    for (const name of [
+      'bulk-fleet-page1-run1.json',
+      'bulk-latest-id-mode.json',
+      'asset-latest-42485.json',
+    ]) {
+      const text = JSON.stringify(fixture(name).body);
+      for (const m of text.matchAll(/"(?:lat|long)":(-?\d+\.\d+)/g)) {
+        expect((m[1]!.split('.')[1] ?? '').length).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+});

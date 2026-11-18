@@ -5,7 +5,7 @@ import {
   MAX_CATALOGUE_ASSETS,
   type RawAsset,
 } from '../src/index.js';
-import { DatomsHttp, readCappedText } from '../src/http.js';
+import { DatomsHttp, DatomsResponseTooLargeError, readCappedText } from '../src/http.js';
 import { fakeFetch, rig, syntheticAssets, testConfig } from './helpers.js';
 
 const page = (data: unknown[], total: number, limit = 1000) => ({
@@ -117,10 +117,12 @@ describe('M5: response size cap', () => {
     expect(await readCappedText(bodyOf(50), 100)).toHaveLength(50);
   });
 
-  it('DatomsHttp turns it into a network error without the token', async () => {
+  it('DatomsHttp raises the distinct too-large error (not a network error, so never retried)', async () => {
     const big = (async () => bodyOf(500, {})) as unknown as typeof fetch;
     const http = new DatomsHttp(testConfig, big, 5_000, { maxResponseBytes: 100 });
-    await expect(http.request('GET', '/assets')).rejects.toThrow(/failed: DatomsNetworkError/);
+    await expect(http.request('GET', '/assets')).rejects.toBeInstanceOf(
+      DatomsResponseTooLargeError,
+    );
   });
 });
 

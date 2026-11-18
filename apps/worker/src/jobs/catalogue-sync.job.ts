@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common';
-import { runCatalogueSync, type SourceConnector } from '@nexus/connectors-core';
+import { runCatalogueSync } from '@nexus/connectors-core';
 import { datomsMode, type DatomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import {
@@ -11,15 +11,11 @@ import { KyselyCatalogueRepository } from '../catalogue/kysely-catalogue.reposit
 import { loadCatalogueSettings } from '../catalogue/catalogue-settings.js';
 import { DB } from '../db/database.module.js';
 import { Metrics } from '../observability/metrics.js';
+import { WorkerConnector } from './worker-connector.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 
 /** Injection token of the source connector (the worker only ever sees the interface). */
 export const SOURCE_CONNECTOR = Symbol('SOURCE_CONNECTOR');
-
-/** A connector that can re-read `budget.max_share` (the worker's wrapper does). */
-export interface BudgetAwareConnector extends SourceConnector {
-  refreshBudgetShare?(): Promise<void>;
-}
 
 export const SOURCE_MODE = Symbol('SOURCE_MODE');
 
@@ -41,7 +37,7 @@ export class CatalogueSyncJob implements OnModuleInit {
 
   constructor(
     @Inject(DB) private readonly db: Database,
-    @Inject(SOURCE_CONNECTOR) private readonly connector: SourceConnector,
+    @Inject(SOURCE_CONNECTOR) private readonly connector: WorkerConnector,
     private readonly metrics: Metrics,
     private readonly scheduler: SchedulerService,
     @Optional() @Inject(SOURCE_MODE) private readonly mode: DatomsMode = datomsMode(process.env),
@@ -61,6 +57,13 @@ export class CatalogueSyncJob implements OnModuleInit {
     });
   }
 
+  private readonly completed: (() => void)[] = [];
+
+  /** Called after every successful run (the asset-state job reads status and location right after the catalogue). */
+  onCompleted(listener: () => void): void {
+    this.completed.push(listener);
+  }
+
   /** For the live poll (S3-03): call when bulk rows named assets that are not in the catalogue. */
   requestEarlyRun(unknownIds: number): void {
     const result = this.scheduler.requestEarly(CATALOGUE_JOB_NAME);
@@ -69,7 +72,7 @@ export class CatalogueSyncJob implements OnModuleInit {
 
   async run(signal?: AbortSignal): Promise<CatalogueSyncDetails> {
     // budget.max_share is re-read at the start of EVERY job (ADR 0005).
-    await (this.connector as BudgetAwareConnector).refreshBudgetShare?.();
+    await this.connector.refreshBudgetShare('catalogue_sync');
     const settings = await loadCatalogueSettings(this.db, (v) => this.warnInterval(v));
     const { details } = await runCatalogueSync({
       connector: this.connector,
@@ -84,6 +87,7 @@ export class CatalogueSyncJob implements OnModuleInit {
         `inserted ${details.inserted}, updated ${details.updated}, retired ${details.retired}, ` +
         `warnings ${details.warnings.length}`,
     );
+    for (const listener of this.completed) listener();
     return details;
   }
 

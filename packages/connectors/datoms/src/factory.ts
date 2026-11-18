@@ -4,6 +4,8 @@ import {
   DatomsClient,
   InMemoryBudgetStore,
   InMemoryPageSizeStore,
+  type BudgetStore,
+  type PageSizeStore,
   assertLive,
   createFixtureConfig,
   createFixtureFetch,
@@ -21,6 +23,15 @@ export interface CreateDatomsConnectorOptions {
    * "use everything". Change it later with `handle.setMaxShare`.
    */
   maxShare: number;
+  /**
+   * Hard upper bound on the share (ADR 0005, `DATOMS_MAX_SHARE_CEILING`). REQUIRED: the share in use
+   * is always `min(maxShare, maxShareCeiling)`, here and in every later `setMaxShare`.
+   */
+  maxShareCeiling: number;
+  /** Where every call is recorded (`integration.api_call`); restored at start. Default: memory only. */
+  callStore?: BudgetStore;
+  /** Where the learned bulk page size is kept (`integration.cursor`). Default: memory only. */
+  pageSizes?: PageSizeStore;
   /** Number of assets in the fleet, for the credit caps. Default 500. */
   fleetSize?: number;
   log?: Logger;
@@ -36,38 +47,50 @@ export function datomsMode(env: NodeJS.ProcessEnv): DatomsMode {
 export interface DatomsConnectorHandle {
   connector: SourceConnector;
   mode: DatomsMode;
-  /** Applies a new `budget.max_share` to the running budget tracker (throws on a value outside (0, 1]). */
+  /** Applies a new `budget.max_share` to the running budget tracker (throws on a value outside (0, 1]); the ceiling still applies. */
   setMaxShare(share: number): void;
+  /** Loads earlier calls from the call store so a restart does not reset the budget windows (L3). */
+  restoreBudget(): Promise<void>;
+  /** 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). */
+  slowdownFactor(): 1 | 2 | 5;
 }
 
 /**
  * The worker's only way to get DATOMS: a `SourceConnector`. With `DATOMS_LIVE=true` it talks to
  * DATOMS (and throws if the org id or token is missing); otherwise it answers from `fixtures/`
  * through the same client, budget and mapping code, with no network and no secret.
- *
- * TODO(S3-03): persist the budget calls and the learned page size in integration.api_call and
- * integration.cursor (they are in memory here; the catalogue job spends no credits).
+
+ * The worker passes DB-backed `callStore` and `pageSizes` (integration.api_call and
+ * integration.cursor), so a restart keeps the budget windows and the learned page size.
  */
 export function createDatomsConnector(
   options: CreateDatomsConnectorOptions,
 ): DatomsConnectorHandle {
+  // Fail closed: a forgotten ceiling must never mean "no limit" (ADR 0005).
+  if (!(options.maxShareCeiling > 0 && options.maxShareCeiling <= 1)) {
+    throw new RangeError('maxShareCeiling is required and must be in (0, 1]');
+  }
   const live = datomsMode(options.env) === 'live';
   const config = live ? loadDatomsConfig(options.env) : createFixtureConfig();
   if (live) assertLive(config);
+  const callStore = options.callStore ?? new InMemoryBudgetStore();
   const budget = new BudgetTracker({
     fleetSize: options.fleetSize ?? 500,
     maxShare: options.maxShare,
+    maxShareCeiling: options.maxShareCeiling,
   });
   const api = new DatomsApi({
     client: new DatomsClient(config, live ? undefined : createFixtureFetch()),
     budget,
-    callStore: new InMemoryBudgetStore(),
-    pageSizes: new InMemoryPageSizeStore(),
+    callStore,
+    pageSizes: options.pageSizes ?? new InMemoryPageSizeStore(),
     ...(options.log ? { log: options.log } : {}),
   });
   return {
     connector: new DatomsConnector(api),
     mode: live ? 'live' : 'fixtures',
     setMaxShare: (share) => budget.setMaxShare(share),
+    restoreBudget: () => budget.restore(callStore),
+    slowdownFactor: () => api.slowdownFactor(),
   };
 }

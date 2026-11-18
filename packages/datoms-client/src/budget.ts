@@ -92,6 +92,11 @@ export interface BudgetOptions {
   fleetSize: number;
   /** `budget.max_share`: prod 1.0, dev small. Multiplies every cap. */
   maxShare: number;
+  /**
+   * Hard upper bound from the worker environment (ADR 0005, DATOMS_MAX_SHARE_CEILING). The share in
+   * use is always `min(maxShare, maxShareCeiling)`, whatever `setMaxShare` is given. Default 1.
+   */
+  maxShareCeiling?: number;
   /** Contract allowance per month (credits), from config. Optional. */
   monthlyAllowance?: number;
   now?: () => number;
@@ -135,8 +140,9 @@ export class BudgetTracker {
     this.opts.maxShare = maxShare;
   }
 
+  /** The share in use: the requested share, never above the ceiling. */
   get maxShare(): number {
-    return this.opts.maxShare;
+    return Math.min(this.opts.maxShare, this.opts.maxShareCeiling ?? 1);
   }
 
   constructor(private readonly opts: BudgetOptions) {
@@ -146,6 +152,14 @@ export class BudgetTracker {
     }
     if (!Number.isFinite(opts.maxShare) || opts.maxShare <= 0 || opts.maxShare > 1) {
       throw new RangeError('budget: maxShare must be in (0, 1]');
+    }
+    if (
+      opts.maxShareCeiling !== undefined &&
+      (!Number.isFinite(opts.maxShareCeiling) ||
+        opts.maxShareCeiling <= 0 ||
+        opts.maxShareCeiling > 1)
+    ) {
+      throw new RangeError('budget: maxShareCeiling must be in (0, 1]');
     }
     if (
       opts.monthlyAllowance !== undefined &&
@@ -196,7 +210,7 @@ export class BudgetTracker {
   }
 
   private cap(spec: WindowSpec): number {
-    return spec.perF * this.f * this.opts.maxShare;
+    return spec.perF * this.f * this.maxShare;
   }
 
   private usedIn(ms: number, kind: 'credits' | 'requests', group?: CallGroup): number {
@@ -215,14 +229,14 @@ export class BudgetTracker {
       return { name: w.name, cap, used, fraction: used / cap };
     });
     if (this.opts.monthlyAllowance !== undefined) {
-      const cap = this.opts.monthlyAllowance * this.opts.maxShare;
+      const cap = this.opts.monthlyAllowance * this.maxShare;
       const used = this.usedIn(30 * DAY, 'credits');
       out.push({ name: 'monthly-allowance', cap, used, fraction: used / cap });
     }
-    const reqCap = REQUESTS_PER_MINUTE * this.opts.maxShare;
+    const reqCap = REQUESTS_PER_MINUTE * this.maxShare;
     const reqUsed = this.usedIn(MIN, 'requests', 'bulk');
     out.push({ name: 'requests-1m', cap: reqCap, used: reqUsed, fraction: reqUsed / reqCap });
-    const listCap = ASSET_LIST_REQUESTS_PER_MINUTE * this.opts.maxShare;
+    const listCap = ASSET_LIST_REQUESTS_PER_MINUTE * this.maxShare;
     const listUsed = this.usedIn(MIN, 'requests', 'assets');
     out.push({
       name: 'assets-requests-1m',
@@ -272,7 +286,7 @@ export class BudgetTracker {
       windows.push({
         name: 'monthly-allowance',
         ms: 30 * DAY,
-        cap: this.opts.monthlyAllowance * this.opts.maxShare,
+        cap: this.opts.monthlyAllowance * this.maxShare,
         kind: 'credits',
       });
     }
@@ -281,14 +295,14 @@ export class BudgetTracker {
         ? {
             name: 'assets-requests-1m',
             ms: MIN,
-            cap: ASSET_LIST_REQUESTS_PER_MINUTE * this.opts.maxShare,
+            cap: ASSET_LIST_REQUESTS_PER_MINUTE * this.maxShare,
             kind: 'requests',
             group,
           }
         : {
             name: 'requests-1m',
             ms: MIN,
-            cap: REQUESTS_PER_MINUTE * this.opts.maxShare,
+            cap: REQUESTS_PER_MINUTE * this.maxShare,
             kind: 'requests',
             group,
           },

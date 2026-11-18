@@ -5,7 +5,15 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 /** A DATOMS response bigger than this is refused (content-length first, then counted while streaming). */
 export const MAX_RESPONSE_BYTES = 50 * 1024 * 1024;
 
-/** Reads a body as text, refusing more than `max` bytes. Throws DatomsNetworkError. */
+/**
+ * The response is bigger than we accept. A distinct class on purpose: it is NOT a DatomsNetworkError,
+ * so `withRetry` never repeats the request (the same answer would be just as big).
+ */
+export class DatomsResponseTooLargeError extends Error {
+  override name = 'DatomsResponseTooLargeError';
+}
+
+/** Reads a body as text, refusing more than `max` bytes. Throws DatomsResponseTooLargeError. */
 export async function readCappedText(
   res: Response,
   max: number = MAX_RESPONSE_BYTES,
@@ -13,7 +21,7 @@ export async function readCappedText(
   const declared = Number(res.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > max) {
     await res.body?.cancel().catch(() => undefined);
-    throw new DatomsNetworkError('response too large (content-length)');
+    throw new DatomsResponseTooLargeError('response too large (content-length)');
   }
   if (!res.body) return '';
   const reader = res.body.getReader();
@@ -26,7 +34,7 @@ export async function readCappedText(
     bytes += value.byteLength;
     if (bytes > max) {
       await reader.cancel().catch(() => undefined);
-      throw new DatomsNetworkError('response too large (streamed)');
+      throw new DatomsResponseTooLargeError('response too large (streamed)');
     }
     text += decoder.decode(value, { stream: true });
   }
@@ -138,7 +146,9 @@ export class DatomsHttp {
     method: 'GET' | 'POST',
     path: string,
     json?: unknown,
+    signal?: AbortSignal,
   ): Promise<DatomsResponse<T>> {
+    signal?.throwIfAborted();
     assertLive(this.#config);
     if (!this.options.allowPerAssetLatest && PER_ASSET_LATEST.test(path)) {
       throw new Error('Per-asset latest is CLI-only (ADR 0010).');
@@ -157,13 +167,19 @@ export class DatomsHttp {
           ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         redirect: 'error', // the bearer token must never follow a redirect
-        signal: AbortSignal.timeout(this.timeoutMs),
+        // The caller's signal (leader term lost, shutdown) ends the request too (L1).
+        signal: signal
+          ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), signal])
+          : AbortSignal.timeout(this.timeoutMs),
       };
       if (json !== undefined) init.body = JSON.stringify(json);
       res = await this.fetchImpl(url, init);
       // The body phase is inside the try: a timeout or stream error here is a network error too.
       text = await readCappedText(res, this.options.maxResponseBytes);
     } catch (err) {
+      // Aborted by the caller: not a network error, never retried.
+      if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError');
+      if (err instanceof DatomsResponseTooLargeError) throw err;
       if (isRedirectError(err)) {
         // Unexpected redirect: not retryable, surfaces as an unexpected DatomsApiError.
         return {

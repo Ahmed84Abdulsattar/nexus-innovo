@@ -176,33 +176,34 @@ describe('M4: budget.max_share is applied at run time', () => {
       () => Promise.resolve(values[Math.min(i++, values.length - 1)]),
       (maxShare) => {
         shares.push(maxShare);
-        return createDatomsConnector({ env: {}, maxShare });
+        return createDatomsConnector({ env: {}, maxShare, maxShareCeiling: 1 });
       },
       { warn: (m) => warnings.push(m) },
+      1,
     );
     return { c, warnings, shares };
   }
 
   it('builds the connector with the share from the setting and never with a default', async () => {
     const { c, shares } = rig([0.1]);
-    await c.refreshBudgetShare();
+    await c.refreshBudgetShare('test');
     await c.listAssets();
     expect(shares).toEqual([0.1]);
   });
 
   it('refuses to run before a valid share has been read', async () => {
     const { c } = rig(['nope']);
-    await expect(c.refreshBudgetShare()).rejects.toThrow(/no earlier valid value/);
+    await expect(c.refreshBudgetShare('test')).rejects.toThrow(/no earlier valid value/);
     await expect(c.listAssets()).rejects.toThrow(/refreshBudgetShare/);
   });
 
   it('applies a changed share, and keeps the last valid one when a later value is invalid', async () => {
     const { c, warnings } = rig([0.1, 0.3, 5, null, 0]);
-    await c.refreshBudgetShare();
+    await c.refreshBudgetShare('test');
     await c.listAssets();
-    await c.refreshBudgetShare();
+    await c.refreshBudgetShare('test');
     expect(c.currentShare).toBe(0.3);
-    for (let k = 0; k < 3; k++) await c.refreshBudgetShare(); // 5, null, 0: all invalid
+    for (let k = 0; k < 3; k++) await c.refreshBudgetShare('test'); // 5, null, 0: all invalid
     expect(c.currentShare).toBe(0.3); // never 1
     expect(warnings).toHaveLength(3);
     expect((await c.listAssets()).total).toBe(22); // still works

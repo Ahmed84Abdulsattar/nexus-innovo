@@ -920,6 +920,7 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
   ('poll.subset_external_ids',    'null','null = poll the full fleet (prod). A JSON array of DATOMS ids = poll only these in id mode (non-prod; ADR 0005). Set per environment in db/seeds.'),
+  ('poll.asset_list_interval_seconds', '300', 'How often the Asset List is read to write asset status and location (on change only). Minimum 60. The Asset List allows 60 requests per 60 s per IP (docs/07 section 5, Q54).'),
   ('budget.max_share',            '1.0', 'Share of every DATOMS credit/request cap this environment may use (ADR 0005). Prod 1.0; dev seed sets a small share.'),
   ('rollup.close_grace_intervals','2',   'A 5-minute bucket is rolled up once, this many poll intervals after it ends (ADR 0007).'),
   ('telemetry.expected_packets_per_minute','1','Used only to show data coverage on charts (packets / expected). INTERIM from the DATOMS PDF ("typically once per minute") until Q12.'),

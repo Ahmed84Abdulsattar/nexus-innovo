@@ -65,7 +65,7 @@ function connectorFor(listBody: unknown, status = 200) {
   }) as typeof fetch;
   const api = new DatomsApi({
     client: new DatomsClient(config, fetchImpl),
-    budget: new BudgetTracker({ fleetSize: 500, maxShare: 1 }),
+    budget: new BudgetTracker({ fleetSize: 500, maxShare: 1, maxShareCeiling: 1 }),
     pageSizes: new InMemoryPageSizeStore(),
   });
   return { connector: new DatomsConnector(api), calls };
@@ -131,6 +131,7 @@ describe('DatomsConnector', () => {
     const { connector, mode } = createDatomsConnector({
       env: { DATOMS_LIVE: 'false' },
       maxShare: 1,
+      maxShareCeiling: 1,
     });
     expect(mode).toBe('fixtures');
     const cat = await connector.listAssets();
@@ -141,7 +142,7 @@ describe('DatomsConnector', () => {
   });
 
   it('passes seenKeys through: nulls are dropped from values but every key is listed', async () => {
-    const { connector } = createDatomsConnector({ env: {}, maxShare: 1 });
+    const { connector } = createDatomsConnector({ env: {}, maxShare: 1, maxShareCeiling: 1 });
     const out = [];
     for await (const b of connector.readLatest({ mode: 'fleet' })) out.push(...b.readings);
     const withNull = out.find((r) => r.seenKeys.length > Object.keys(r.values).length);
@@ -152,8 +153,8 @@ describe('DatomsConnector', () => {
   });
 
   it('live mode refuses to start without an org id and token', () => {
-    expect(() => createDatomsConnector({ env: { DATOMS_LIVE: 'true' }, maxShare: 0.1 })).toThrow(
-      /DATOMS_ORG_ID/,
-    );
+    expect(() =>
+      createDatomsConnector({ env: { DATOMS_LIVE: 'true' }, maxShare: 0.1, maxShareCeiling: 0.1 }),
+    ).toThrow(/DATOMS_ORG_ID/);
   });
 });

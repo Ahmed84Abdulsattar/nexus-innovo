@@ -41,11 +41,11 @@ describe('asset list fields (2026-10-22 recording)', () => {
     }
   });
 
-  it('22 assets have a location and a status; the rest are null, never 0', () => {
-    expect(page.assets.filter((a) => a.location !== null)).toHaveLength(22);
+  it('20 assets have a location (2 off-site ones were redacted) and 22 a status; the rest are null, never 0', () => {
+    expect(page.assets.filter((a) => a.location !== null)).toHaveLength(20);
     expect(page.assets.filter((a) => a.sourceStatus !== null)).toHaveLength(22);
     const a = page.assets.find((x) => x.externalId === '43514')!;
-    expect(a.location).toEqual({ lat: 25.077390670776367, lon: 55.3101577758789 });
+    expect(a.location).toEqual({ lat: 25.077, lon: 55.31 });
     const none = page.assets.find((x) => x.externalId === '46568')!;
     expect(none.location).toBeNull();
     expect(none.sourceStatus).toBeNull();

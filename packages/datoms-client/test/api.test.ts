@@ -345,7 +345,7 @@ describe('errors, retries and the budget around real calls', () => {
     const r = rig(s.impl);
     await r.api.bulkByIds(['1000', '1001']);
     const line = r.lines.find((l) => l.includes('DATOMS call'))!;
-    expect(line).toContain('/assets/telemetry/latest/query');
+    expect(line).toContain('telemetry.bulk');
     expect(line).toContain('"mode":"id"');
     expect(line).toContain('"status":200');
     expect(line).toContain('"credits":2');

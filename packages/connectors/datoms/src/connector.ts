@@ -1,5 +1,6 @@
 import type {
   ListAssetsOptions,
+  ReadLatestOptions,
   ReadScope,
   SourceAsset,
   SourceCatalogue,
@@ -17,6 +18,8 @@ export type MappedReadingMatchesSource = Assert<MappedReading extends SourceRead
 
 /** Page size of `GET /assets` (docs/07 section 2.1: limit up to 1000). */
 const CATALOGUE_PAGE_LIMIT = 1000;
+/** Ids per id-mode call (docs/07 section 2.3: at most 500). */
+const ID_CHUNK = 500;
 
 /**
  * DATOMS as a SourceConnector. No field names here: mapping is done in datoms-client
@@ -37,13 +40,28 @@ export class DatomsConnector implements SourceConnector {
     return { assets, total, complete, invalidRows, capped };
   }
 
-  async *readLatest(scope: ReadScope): AsyncGenerator<SourceReadingBatch> {
+  async *readLatest(
+    scope: ReadScope,
+    options: ReadLatestOptions = {},
+  ): AsyncGenerator<SourceReadingBatch> {
+    const { signal } = options;
     if (scope.mode === 'fleet') {
-      for await (const page of this.api.walkFleet()) {
-        yield { readings: page.readings, noData: page.noData, invalid: page.invalid };
+      for await (const page of this.api.walkFleet(signal)) {
+        yield {
+          readings: page.readings,
+          noData: page.noData,
+          invalid: page.invalid,
+          rejectedRows: page.rejectedRows,
+        };
       }
       return;
     }
-    yield await this.api.bulkByIds(scope.externalIds);
+    // One batch per call of up to 500 ids, so the caller writes and releases each.
+    const ids = [...new Set(scope.externalIds)];
+    for (let i = 0; i < ids.length; i += ID_CHUNK) {
+      signal?.throwIfAborted();
+      const part = await this.api.bulkByIds(ids.slice(i, i + ID_CHUNK), signal);
+      yield part;
+    }
   }
 }

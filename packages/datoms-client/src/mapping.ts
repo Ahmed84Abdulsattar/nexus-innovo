@@ -49,6 +49,61 @@ export interface RawAsset {
 export const MAX_TEXT_CHARS = 512;
 export const MAX_ASSET_INFO_BYTES = 64 * 1024;
 
+// ---------------------------------------------------------------------------------------------
+// One sanitiser for every DATOMS string Nexus writes (L7). PostgreSQL rejects U+0000 in text and
+// jsonb, so one bad row would fail a whole batch; control characters and the bidi overrides can
+// also hide or reorder text on screen. They are STRIPPED from free text and REJECT ids and keys.
+// ---------------------------------------------------------------------------------------------
+
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CHARS_G = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CHARS = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/;
+
+/** Longest status label we store. A longer one is treated as absent, never cut (it is shown as reported). */
+export const STATUS_MAX_CHARS = 64;
+/** A site id: letters, digits, `_`, `-`; after trimming. Anything else is absent. */
+export const SITE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+/** Longest parameter key, string value and whole row of parameters we accept. */
+export const MAX_KEY_CHARS = 128;
+export const MAX_VALUE_CHARS = 4096;
+export const MAX_PARAMETER_KEYS = 1000;
+export const MAX_ROW_BYTES = 256 * 1024;
+
+/**
+ * Free text from DATOMS: control and bidi-override characters removed, trimmed. Null when it is
+ * not a string, is empty after cleaning, or is longer than `max` (never silently cut).
+ */
+export function sanitizeText(v: unknown, max: number = MAX_TEXT_CHARS): string | null {
+  if (typeof v !== 'string') return null;
+  const cleaned = v.replace(UNSAFE_CHARS_G, '').trim();
+  return cleaned !== '' && cleaned.length <= max ? cleaned : null;
+}
+
+/** True when the text has a control or bidi-override character. */
+export function hasUnsafeChars(v: string): boolean {
+  return UNSAFE_CHARS.test(v);
+}
+
+/**
+ * A JSON value with unsafe characters stripped from every string (and from nested keys). Numbers,
+ * booleans and nulls pass through unchanged. Depth is limited (deeper values become null).
+ */
+export function sanitizeJson(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return value.replace(UNSAFE_CHARS_G, '');
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 6) return null;
+  if (Array.isArray(value)) return value.map((v) => sanitizeJson(v, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k.replace(UNSAFE_CHARS_G, '')] = sanitizeJson(v, depth + 1);
+  }
+  return out;
+}
+
+/** An id: no control or bidi characters (a row with one is rejected as invalid). */
+const safeId = (s: z.ZodString) => s.refine((v) => !UNSAFE_CHARS.test(v));
+
 const text = z.string().max(MAX_TEXT_CHARS);
 // The site, location and status fields never fail a row: a value of the wrong type or size
 // becomes "absent" (catch), the rest of the row is kept. Range checks are in `mapAsset`.
@@ -58,7 +113,7 @@ const optionalText = text.nullish().catch(undefined);
  * Fields the code does not read are allowed (DATOMS may add some).
  */
 export const rawAssetRowSchema = z.looseObject({
-  id: z.union([z.string().min(1).max(128), z.number().int()]),
+  id: z.union([safeId(z.string().min(1).max(128)), z.number().int()]),
   name: text.nullish(),
   created_at: z.string().max(64).nullish(),
   lifecycle_status: text.nullish(),
@@ -85,6 +140,12 @@ export interface RawAssetList {
   data: RawAsset[];
   pagination: RawPagination;
 }
+
+/** The id of a bulk row. A row without a usable id is rejected (counted), never guessed. */
+export const rawBulkRowIdSchema = z.looseObject({
+  asset_id: z.union([safeId(z.string().min(1).max(128)), z.number().int()]),
+  success: z.boolean(),
+});
 
 export interface RawBulkRow {
   asset_id: string;
@@ -155,15 +216,14 @@ export interface MappedAsset {
   siteExternalId: string | undefined;
   /** The source's site (`site_id`, `site_name`) or null. Nexus creates no project from it (ADR 0012). */
   sourceSite: { externalId: string; name: string | null } | null;
-  /** `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. */
+  /**
+   * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0, or when the
+   * category is a vehicle (Car, Bus, Truck: withheld, Q55).
+   */
   location: { lat: number; lon: number } | null;
   /** DATOMS's `status` string exactly as sent (never translated or defaulted), or null. */
   sourceStatus: string | null;
   kind?: never;
-}
-
-function cleanText(v: unknown): string | null {
-  return typeof v === 'string' && v.trim() !== '' && v.length <= MAX_TEXT_CHARS ? v : null;
 }
 
 /**
@@ -179,28 +239,50 @@ export function mapLocation(lat: unknown, lon: unknown): { lat: number; lon: num
   return { lat, lon };
 }
 
+/**
+ * Categories whose position is NOT stored or published (Q55: vehicle GPS is personal data under
+ * the UAE PDPL until Innovo decides). Compared case-insensitively against `category_name`. This is
+ * a privacy guard, not an asset-type list: it removes data and never decides a status or a count.
+ */
+export const LOCATION_WITHHELD_CATEGORIES: readonly string[] = ['car', 'bus', 'truck'];
+
+function locationWithheld(category: string | null | undefined): boolean {
+  return (
+    typeof category === 'string' &&
+    LOCATION_WITHHELD_CATEGORIES.includes(category.trim().toLowerCase())
+  );
+}
+
+/** A site id: a trimmed string matching SITE_ID_PATTERN, or an integer; otherwise absent. */
+export function mapSiteId(v: unknown): string | undefined {
+  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? String(v) : undefined;
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return SITE_ID_PATTERN.test(t) ? t : undefined;
+}
+
 export function mapAsset(raw: RawAsset): MappedAsset {
   const created = raw.created_at ? new Date(raw.created_at) : undefined;
-  const siteId =
-    typeof raw.site_id === 'number' || (typeof raw.site_id === 'string' && raw.site_id !== '')
-      ? String(raw.site_id)
-      : undefined;
+  const siteId = mapSiteId(raw.site_id);
+  const category = sanitizeText(raw.category_name);
   return {
     externalId: String(raw.id),
-    name: raw.name ?? undefined,
+    name: sanitizeText(raw.name) ?? undefined,
     createdAt: created && !Number.isNaN(created.getTime()) ? created : undefined,
-    sourceTypeName: raw.category_name ?? undefined,
+    sourceTypeName: category ?? undefined,
     sourceTypeId:
       raw.category_id === null || raw.category_id === undefined
         ? undefined
         : String(raw.category_id),
-    lifecycleStatus: raw.lifecycle_status ?? undefined,
-    nameplate: raw.asset_info ?? undefined,
+    lifecycleStatus: sanitizeText(raw.lifecycle_status) ?? undefined,
+    nameplate: raw.asset_info
+      ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)
+      : undefined,
     siteExternalId: siteId,
     sourceSite:
-      siteId === undefined ? null : { externalId: siteId, name: cleanText(raw.site_name) },
-    location: mapLocation(raw.latitude, raw.longitude),
-    sourceStatus: cleanText(raw.status),
+      siteId === undefined ? null : { externalId: siteId, name: sanitizeText(raw.site_name) },
+    location: locationWithheld(category) ? null : mapLocation(raw.latitude, raw.longitude),
+    sourceStatus: sanitizeText(raw.status, STATUS_MAX_CHARS),
   };
 }
 
@@ -268,41 +350,83 @@ export interface MappedBulkPage {
   noData: string[];
   /** Ids whose row was `success: true` but had no usable `data.time` or `data.parameters`. */
   invalid: string[];
+  /** Rows with no usable asset id or success flag (count only; nothing of them is kept). */
+  rejectedRows: number;
   pagination: Pagination | undefined;
 }
 
-export function mapBulkRows(rows: readonly RawBulkRow[]): Omit<MappedBulkPage, 'pagination'> {
+const MIN_PACKET_YEAR = 2000;
+
+/** Parameters of one row: unsafe keys and oversize values are dropped; strings are sanitised. */
+function cleanParameters(
+  params: Record<string, unknown>,
+): { values: Record<string, unknown>; seenKeys: string[] } | undefined {
+  const entries = Object.entries(params);
+  if (entries.length > MAX_PARAMETER_KEYS) return undefined;
+  const values: Record<string, unknown> = {};
+  const seenKeys: string[] = [];
+  for (const [k, v] of entries) {
+    if (k === '' || k.length > MAX_KEY_CHARS || hasUnsafeChars(k)) continue;
+    if (typeof v === 'string' && v.length > MAX_VALUE_CHARS) continue;
+    seenKeys.push(k);
+    if (v !== null) values[k] = sanitizeJson(v);
+  }
+  return { values, seenKeys };
+}
+
+export function mapBulkRows(rows: readonly unknown[]): Omit<MappedBulkPage, 'pagination'> {
   const readings: MappedReading[] = [];
   const noData: string[] = [];
   const invalid: string[] = [];
-  for (const row of rows) {
+  let rejectedRows = 0;
+  for (const rawRow of rows) {
+    const head = rawBulkRowIdSchema.safeParse(rawRow);
+    if (!head.success) {
+      rejectedRows++;
+      continue;
+    }
+    const row = head.data as unknown as RawBulkRow;
     const id = String(row.asset_id);
     if (!row.success) {
       noData.push(id);
       continue;
     }
-    const ts = row.data?.time ? new Date(row.data.time) : undefined;
-    const values = row.data?.parameters;
-    if (!ts || Number.isNaN(ts.getTime()) || !values || typeof values !== 'object') {
+    const data = row.data as { time?: unknown; parameters?: unknown } | null | undefined;
+    const ts =
+      typeof data?.time === 'string' && data.time.length <= 64 ? new Date(data.time) : undefined;
+    const params = data?.parameters;
+    if (
+      !ts ||
+      Number.isNaN(ts.getTime()) ||
+      ts.getUTCFullYear() < MIN_PACKET_YEAR ||
+      !params ||
+      typeof params !== 'object' ||
+      Array.isArray(params) ||
+      JSON.stringify(params).length > MAX_ROW_BYTES
+    ) {
       invalid.push(id);
       continue;
     }
-    const kept: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(values)) {
-      if (v !== null) kept[k] = v;
+    const cleaned = cleanParameters(params as Record<string, unknown>);
+    if (!cleaned) {
+      invalid.push(id);
+      continue;
     }
-    readings.push({ externalAssetId: id, ts, values: kept, seenKeys: Object.keys(values) });
+    readings.push({ externalAssetId: id, ts, values: cleaned.values, seenKeys: cleaned.seenKeys });
   }
-  return { readings, noData, invalid };
+  return { readings, noData, invalid, rejectedRows };
 }
 
 /** Rows in a bulk response; each in-fleet row costs one credit (docs/07 section 2.3). */
 export function bulkRowCount(body: RawBulkResponse | undefined): number {
-  return body?.data?.length ?? 0;
+  return Array.isArray(body?.data) ? body.data.length : 0;
 }
 
 export function mapBulkPage(body: RawBulkResponse): MappedBulkPage {
-  return { ...mapBulkRows(body.data ?? []), pagination: mapPagination(body.pagination) };
+  return {
+    ...mapBulkRows(Array.isArray(body.data) ? body.data : []),
+    pagination: mapPagination(body.pagination),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -330,4 +454,86 @@ export function noDataRow(id: string): RawBulkRow {
 /** The same response with no rows (a page past the end). */
 export function withoutRows<T extends { data: unknown[] }>(body: T): T {
   return { ...body, data: [] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fixture redaction (L6). Recordings go into git, so positions are made coarse before they are saved.
+// Used by scripts/record.ts for every future recording and by scripts/redact-fixtures.ts.
+// ---------------------------------------------------------------------------------------------
+
+/** Coordinates are rounded to this many decimals (3 = about 110 m). */
+export const FIXTURE_COORDINATE_DECIMALS = 3;
+/** A coordinate this far (degrees, about 55 km) from the median of the file's points is off-site: set to null. */
+export const FIXTURE_OUTLIER_DEGREES = 0.5;
+/** Fewer points than this and no median is meaningful, so no point is called an outlier. */
+const MIN_POINTS_FOR_OUTLIERS = 5;
+
+interface CoordinateRef {
+  holder: Record<string, unknown>;
+  latKey: string;
+  lonKey: string;
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * A copy of a recorded response body with positions made safe to commit:
+ * - the position of a vehicle category (Car, Bus, Truck) is always removed (set to null);
+ * - every other position is rounded to 3 decimals;
+ * - a position far from the others in the same file (an asset away from the site) is set to null.
+ * Covers the Asset List (`latitude`/`longitude`) and the `lat`/`long` parameters of bulk rows and
+ * single-asset latest bodies. Everything else is returned unchanged.
+ */
+export function redactFixtureCoordinates<T>(body: T): T {
+  const copy = JSON.parse(JSON.stringify(body)) as T;
+  const refs: CoordinateRef[] = [];
+  const root = (copy as { data?: unknown } | null)?.data;
+  const rows: unknown[] = Array.isArray(root) ? root : root ? [root] : [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    if ('latitude' in r || 'longitude' in r) {
+      if (locationWithheld(typeof r['category_name'] === 'string' ? r['category_name'] : null)) {
+        if ('latitude' in r) r['latitude'] = null;
+        if ('longitude' in r) r['longitude'] = null;
+      } else refs.push({ holder: r, latKey: 'latitude', lonKey: 'longitude' });
+      continue;
+    }
+    const inner =
+      r['data'] && typeof r['data'] === 'object' ? (r['data'] as Record<string, unknown>) : r;
+    const params = inner['parameters'];
+    if (params && typeof params === 'object') {
+      refs.push({ holder: params as Record<string, unknown>, latKey: 'lat', lonKey: 'long' });
+    }
+  }
+  const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
+  const round = (v: number): number => Math.round(v * factor) / factor;
+  const points: { ref: CoordinateRef; lat: number; lon: number }[] = [];
+  for (const ref of refs) {
+    const lat = ref.holder[ref.latKey];
+    const lon = ref.holder[ref.lonKey];
+    if (typeof lat === 'number') ref.holder[ref.latKey] = round(lat);
+    if (typeof lon === 'number') ref.holder[ref.lonKey] = round(lon);
+    if (typeof lat === 'number' && typeof lon === 'number' && !(lat === 0 && lon === 0)) {
+      points.push({ ref, lat: round(lat), lon: round(lon) });
+    }
+  }
+  if (points.length >= MIN_POINTS_FOR_OUTLIERS) {
+    const mLat = median(points.map((p) => p.lat));
+    const mLon = median(points.map((p) => p.lon));
+    for (const p of points) {
+      if (
+        Math.abs(p.lat - mLat) > FIXTURE_OUTLIER_DEGREES ||
+        Math.abs(p.lon - mLon) > FIXTURE_OUTLIER_DEGREES
+      ) {
+        p.ref.holder[p.ref.latKey] = null;
+        p.ref.holder[p.ref.lonKey] = null;
+      }
+    }
+  }
+  return copy;
 }

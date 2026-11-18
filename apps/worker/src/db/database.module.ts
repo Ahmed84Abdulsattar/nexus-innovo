@@ -1,4 +1,5 @@
 import { Global, Inject, Injectable, Logger, Module, type OnApplicationShutdown } from '@nestjs/common';
+import { sanitizeErrorText } from '@nexus/connectors-core';
 import { createDatabase, describeDatabaseUrl, type Database } from '@nexus/db';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 
@@ -31,7 +32,7 @@ class DatabaseLifecycle implements OnApplicationShutdown {
           url: config.database.url,
           poolMax: config.database.poolMax,
           applicationName: 'nexus-worker',
-          onPoolError: (error) => logger.error(`idle connection error: ${error.message}`),
+          onPoolError: (error) => logger.error(`idle connection error: ${sanitizeErrorText(error)}`),
         });
       },
     },

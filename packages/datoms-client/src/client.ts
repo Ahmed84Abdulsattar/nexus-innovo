@@ -22,17 +22,24 @@ export class DatomsClient {
   }
 
   /** Catalogue only (limit 1-1000; 60 requests per 60 s per IP). */
-  listAssets(page = 1, limit = 1000): Promise<DatomsResponse<RawAssetList>> {
-    return this.http.request('GET', assetListQuery(page, limit));
+  listAssets(page = 1, limit = 1000, signal?: AbortSignal): Promise<DatomsResponse<RawAssetList>> {
+    return this.http.request('GET', assetListQuery(page, limit), undefined, signal);
   }
 
   /** Fleet mode (limit up to 500): every asset in scope, in a fixed order, with pagination. */
-  bulkLatestFleet(page: number, limit: number): Promise<DatomsResponse<RawBulkResponse>> {
-    return this.http.request('POST', BULK_LATEST_PATH, bulkFleetRequest(page, limit));
+  bulkLatestFleet(
+    page: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<DatomsResponse<RawBulkResponse>> {
+    return this.http.request('POST', BULK_LATEST_PATH, bulkFleetRequest(page, limit), signal);
   }
 
   /** Id mode (1-500 unique ids), one row per id in request order, no pagination. */
-  bulkLatestById(ids: readonly string[]): Promise<DatomsResponse<RawBulkResponse>> {
-    return this.http.request('POST', BULK_LATEST_PATH, bulkIdRequest(ids));
+  bulkLatestById(
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<DatomsResponse<RawBulkResponse>> {
+    return this.http.request('POST', BULK_LATEST_PATH, bulkIdRequest(ids), signal);
   }
 }

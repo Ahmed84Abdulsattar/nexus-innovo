@@ -1,3 +1,4 @@
+import { sanitizeErrorText } from '@nexus/connectors-core';
 import type { Database } from '@nexus/db';
 import type { MaintenanceDetails, MaintenanceWarning } from '@nexus/shared';
 import { BUDGET_RESTORE_DAYS } from '@nexus/connectors-datoms';
@@ -489,14 +490,6 @@ export function safeError(error: unknown): string {
     const known = KNOWN_SQLSTATE[code];
     return `${error.name} ${code}${known ? `: ${known}` : ''}`;
   }
-  // Node network errors (ECONNREFUSED, ENOTFOUND, ETIMEDOUT...) carry hosts and IPs in the message.
-  if (typeof code === 'string' && /^E[A-Z]+$/.test(code)) return `${error.name} ${code}`;
-  const redacted = error.message
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
-    .replace(
-      /\b(password|passwd|pwd|token|secret|key|authorization)["']?\s*[=:]\s*["']?[^\s"',;]+/gi,
-      '$1=[redacted]',
-    )
-    .replace(/\s+/g, ' ');
-  return `${error.name}: ${redacted}`.slice(0, 200);
+  // Everything else (network codes, URLs, secrets, control characters): the one shared sanitiser.
+  return sanitizeErrorText(error).slice(0, 200);
 }

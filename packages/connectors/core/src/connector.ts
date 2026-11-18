@@ -9,6 +9,11 @@ export interface ListAssetsOptions {
   signal?: AbortSignal;
 }
 
+/** `signal` aborts the read between and during calls (the leader lock was lost, or shutdown). */
+export interface ReadLatestOptions {
+  signal?: AbortSignal;
+}
+
 export interface SourceConnector {
   /** `core.source_system.code`, for example 'datoms'. */
   readonly sourceSystem: string;
@@ -20,7 +25,7 @@ export interface SourceConnector {
    * Latest readings, one batch per page or chunk, so the caller can process and release each.
    * For DATOMS this is the bulk endpoint only (ADR 0010).
    */
-  readLatest(scope: ReadScope): AsyncIterable<SourceReadingBatch>;
+  readLatest(scope: ReadScope, options?: ReadLatestOptions): AsyncIterable<SourceReadingBatch>;
 
   /** Only for sources with a separate site list. DATOMS has none: sites come in the bulk rows. */
   listSites?(): Promise<SourceSite[]>;

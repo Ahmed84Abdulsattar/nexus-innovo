@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { redact, type DatomsResponse } from '../src/index.js';
+import { redact, redactFixtureCoordinates, type DatomsResponse } from '../src/index.js';
 
 // Works from scripts/ (source) and from .cli-build/scripts/ (compiled): walk up to the package root.
 function packageRoot(): string {
@@ -57,7 +57,10 @@ export function serializeFixture(
       rateLimit: res.rateLimit,
     },
     // Success: the body. Failure: the DATOMS error envelope only.
-    body: res.ok ? res.body : { success: false, status: 'failure', error: res.error },
+    // Positions are made coarse before anything is saved (L6): rounded, vehicles removed, outliers null.
+    body: res.ok
+      ? redactFixtureCoordinates(res.body)
+      : { success: false, status: 'failure', error: res.error },
   };
   const text = redact(JSON.stringify(file, null, 2), token) + '\n';
   if (SECRET_SHAPE.test(text)) {
