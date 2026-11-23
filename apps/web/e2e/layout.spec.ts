@@ -8,7 +8,7 @@ const widths = [
 ] as const;
 const pages = [
   { name: 'project', path: '/projects/abc' },
-  { name: 'admin', path: '/admin/users' },
+  { name: 'portfolio', path: '/' },
   { name: 'components', path: '/dev/components' },
 ] as const;
 

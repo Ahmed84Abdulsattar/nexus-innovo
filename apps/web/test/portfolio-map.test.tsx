@@ -44,9 +44,10 @@ describe('portfolio placeholder (MSW)', () => {
   it('lists every project with its state as text (not colour alone)', async () => {
     server.use(configHandler(() => 'test-key'));
     renderPage();
-    const list = await screen.findByRole('list');
+    const list = await screen.findByRole('list', { name: 'Projects' });
     await within(list).findByText('Sample project 10');
     expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+    // Within the list (not the summary tiles or the filter chips).
     expect(within(list).getAllByText('Active')).toHaveLength(4);
     expect(within(list).getAllByText('Central store')).toHaveLength(2);
   });
@@ -78,8 +79,9 @@ describe('portfolio placeholder (MSW)', () => {
       ]),
     );
     renderPage();
-    await screen.findByText(/Not on map/);
-    expect(screen.getByText(/No position/, { selector: 'p' })).toBeInTheDocument();
+    const row = (await screen.findByText('No position')).closest('button')!;
+    expect(within(row).getByText('Not on map')).toBeInTheDocument();
+    expect(screen.getByText('3 projects, 2 on the map')).toBeInTheDocument();
     expect(last.props!.layers[0]!.markers.map((m) => m.id)).toEqual([
       SAMPLE_PROJECTS[0]!.id,
       SAMPLE_PROJECTS[1]!.id,

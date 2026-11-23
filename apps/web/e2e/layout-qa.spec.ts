@@ -2,7 +2,8 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const themes = ['light', 'dark'] as const;
-const paths = ['/projects/abc', '/admin/users'] as const;
+// Signed-out routes only: a gated admin page would show the not-found page (S1-08 QA).
+const paths = ['/projects/abc', '/'] as const;
 
 async function open(page: Page, path: string, width: number, height: number, theme?: string) {
   await page.setViewportSize({ width, height });

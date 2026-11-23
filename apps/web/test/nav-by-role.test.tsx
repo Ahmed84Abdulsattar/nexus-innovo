@@ -129,22 +129,27 @@ const EXPECTED_ADMIN: Record<RoleCode, string[]> = {
 };
 
 describe('what each role sees in the main nav', () => {
-  it.each(ROLE_CODES)('%s', async (role) => {
-    mockApi();
-    const user = userEvent.setup();
-    await renderApp('/', role);
-    const nav = await screen.findByRole('navigation', { name: 'Main' });
-    await waitFor(() => expect(navLinks(nav)).toEqual(EXPECTED_LINKS[role]));
+  it.each(ROLE_CODES)(
+    '%s',
+    async (role) => {
+      mockApi();
+      const user = userEvent.setup();
+      await renderApp('/', role);
+      const nav = await screen.findByRole('navigation', { name: 'Main' });
+      await waitFor(() => expect(navLinks(nav)).toEqual(EXPECTED_LINKS[role]));
 
-    const adminButton = within(nav).queryByRole('button', { name: 'Admin' });
-    if (EXPECTED_ADMIN[role].length === 0) {
-      expect(adminButton).toBeNull();
-      return;
-    }
-    await user.click(adminButton!);
-    const items = await screen.findAllByRole('menuitem');
-    expect(items.map((i) => i.textContent)).toEqual(EXPECTED_ADMIN[role]);
-  });
+      const adminButton = within(nav).queryByRole('button', { name: 'Admin' });
+      if (EXPECTED_ADMIN[role].length === 0) {
+        expect(adminButton).toBeNull();
+        return;
+      }
+      await user.click(adminButton!);
+      const items = await screen.findAllByRole('menuitem');
+      expect(items.map((i) => i.textContent)).toEqual(EXPECTED_ADMIN[role]);
+      // The first test also pays for the lazy route chunks; under a loaded machine 20 s was not enough.
+    },
+    60_000,
+  );
 });
 
 describe('project pages', () => {
