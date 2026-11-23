@@ -18,6 +18,8 @@ const localEnv = {
   WORKER_DATABASE_URL: 'postgres://nexus_worker_local@localhost:5432/nexus',
   CORS_ALLOWED_ORIGINS: origin,
   PORT: String(apiPort),
+  // Present but empty blocks a value from the git-ignored .env: this run checks "Map key not configured".
+  ARCGIS_API_KEY: '',
 };
 
 /** Migrate and seed the local database once, before the servers start (idempotent). */
@@ -33,6 +35,10 @@ process.env['E2E_DB_READY'] = dbReady ? '1' : '0';
 export default defineConfig({
   testDir: './e2e-api',
   outputDir: './e2e-api/results',
+  // The first page load compiles the app in a cold Vite dev server, which is slow on a loaded machine.
+  timeout: 180_000,
+  workers: 1,
+  expect: { timeout: 60_000 },
   use: { baseURL: origin, trace: 'off', video: 'off' },
   webServer: dbReady
     ? [
@@ -41,7 +47,7 @@ export default defineConfig({
           env: localEnv,
           url: `http://localhost:${apiPort}/health/live`,
           reuseExistingServer: false,
-          timeout: 180_000,
+          timeout: 300_000,
         },
         {
           command: `pnpm exec vite --port ${port}`,
@@ -52,7 +58,7 @@ export default defineConfig({
           },
           url: origin,
           reuseExistingServer: false,
-          timeout: 180_000,
+          timeout: 300_000,
         },
       ]
     : [],

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { useConfig, useProjectList, NO_PROJECT_FILTERS } from '../../api/queries';
+import { useConfig, useProjectList, useProjectsSummary } from '../../api/queries';
 import { MapView, ModeSwitch } from '../../components/map';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { PageHeading } from '../../components/ui';
+import { FilterBar } from './components/FilterBar';
 import { ProjectList } from './components/ProjectList';
+import { SearchBox } from './components/SearchBox';
 import { StateTag } from './components/StateTag';
 import { SummaryTiles } from './components/SummaryTiles';
 import { panelId, tabId, ViewTabs, type PortfolioView } from './components/ViewTabs';
+import { hasActiveFilters, usePortfolioFilters } from './filters';
 
 /**
  * Portfolio (R-10, R-13): the UAE map and a side panel with summary tiles, search, filters and the
@@ -17,7 +20,8 @@ import { panelId, tabId, ViewTabs, type PortfolioView } from './components/ViewT
  */
 export function PortfolioPage() {
   const config = useConfig();
-  const filters = NO_PROJECT_FILTERS;
+  const summary = useProjectsSummary();
+  const { filters, update, clear } = usePortfolioFilters();
   const list = useProjectList(filters);
   const [mode, setMode] = useState<MapMode>('2d');
   const [view, setView] = useState<PortfolioView>('map');
@@ -72,6 +76,7 @@ export function PortfolioPage() {
   useEffect(() => {
     if (settled && markers.length > 0 && fitted.current !== filterKey) {
       fitted.current = filterKey;
+      if (hasActiveFilters(filters)) setFocus({ fitTo: 'markers' });
     }
   }, [settled, markers.length, filterKey, filters]);
 
@@ -141,6 +146,14 @@ export function PortfolioPage() {
         >
           <h2 className="mb-3 text-lg font-semibold tracking-tight">Projects</h2>
           <div className="flex flex-col gap-3">
+            <SearchBox value={filters.q} onSearch={(q) => update({ q })} />
+            <FilterBar
+              filters={filters}
+              summary={summary.data}
+              states={config.data?.enums.projectStates ?? []}
+              onChange={update}
+              onClear={clear}
+            />
             {/* The previous result stays visible while a new search loads. */}
             <div
               aria-busy={list.isPlaceholderData}
@@ -150,8 +163,8 @@ export function PortfolioPage() {
                 query={list}
                 items={items}
                 onMapCount={markers.length}
-                filtered={false}
-                onClear={() => undefined}
+                filtered={hasActiveFilters(filters)}
+                onClear={clear}
                 selectedId={selectedId}
                 onSelect={select}
                 stateLabel={stateLabel}
