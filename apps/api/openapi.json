@@ -136,7 +136,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -383,7 +383,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -522,7 +522,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -931,7 +931,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -1174,7 +1174,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -1407,7 +1407,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -2273,7 +2273,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 512,
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -5433,8 +5433,7 @@
           },
           "externalId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 200
+            "pattern": "^[A-Za-z0-9._:-]{1,200}$"
           },
           "feedsFields": {
             "default": false,

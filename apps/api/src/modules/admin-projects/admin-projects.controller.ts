@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Header,
   NotFoundException,
@@ -78,15 +79,18 @@ export class AdminProjectsController {
     return { items, nextCursor: next };
   }
 
-  /** Create a project. 409 on a duplicate name or code; 422 for an unknown district or time zone, or bad fields. */
+  /** Create a project (all-projects admin only, else 403). 409 on a duplicate name or code; 422 for an unknown district or time zone, or bad fields. */
   @RequirePermission('admin.projects.manage')
   @Post()
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 201, description: 'The new project.', type: AdminProjectDto })
   async create(
+    @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
     @Body() body: AdminProjectCreateDto,
   ): Promise<AdminProjectDto> {
+    // Names and codes are global: the duplicate check would show a scoped admin projects outside the scope.
+    if (!auth.access.allProjects) throw new ForbiddenException('Needs a role with all projects.');
     return this.projects.create(body, audit);
   }
 
@@ -138,7 +142,7 @@ export class AdminProjectsController {
   }
 
   /**
-   * Link a source site id to the project, also before the source reports it. Resolves the site's linking to-do
+   * Link a source site id to the project (all-projects admin only, else 404), also before the source reports it. Resolves the site's linking to-do
    * item. 409 for a retired project, an id already linked (to any project) or a second feeding link; 422 for an
    * unknown or disabled source system.
    */
@@ -152,6 +156,8 @@ export class AdminProjectsController {
     @Param() params: AdminProjectParamsDto,
     @Body() body: AdminSourceCreateDto,
   ): Promise<AdminSourceDto> {
+    // A source id is global: the "already linked" answer would reveal projects outside the scope.
+    if (!auth.access.allProjects) throw new NotFoundException('Project not found.');
     return this.sources.link(params.projectId, body, auth.userId, audit);
   }
 

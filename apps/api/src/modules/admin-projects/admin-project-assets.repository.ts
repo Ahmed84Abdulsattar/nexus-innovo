@@ -12,6 +12,7 @@ import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { AccessChangedBus } from '../admin-access/access-changed.js';
 import { decodeCursor, encodeCursor, isUuid } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { assertNotRetired, lockProject } from './support.js';
@@ -32,6 +33,7 @@ export class AdminProjectAssetsRepository {
   constructor(
     @Inject(DB) private readonly db: Database,
     private readonly audit: AuditWriter,
+    private readonly bus: AccessChangedBus,
   ) {}
 
   async listAssets(
@@ -108,8 +110,17 @@ export class AdminProjectAssetsRepository {
     const rows = await withProjectScope(
       trx
         .selectFrom('core.asset as a')
-        .select(['a.id', 'a.project_id', sql<boolean>`(a.retired_at IS NOT NULL)`.as('retired')])
+        .select([
+          'a.id',
+          'a.project_id',
+          'a.building_id',
+          'a.level_id',
+          'a.zone_id',
+          sql<boolean>`(a.retired_at IS NOT NULL)`.as('retired'),
+        ])
         .where('a.id', 'in', assetIds)
+        // One lock order for every caller (by id), so two overlapping calls cannot deadlock on each other.
+        .orderBy('a.id')
         .forUpdate(),
       access,
       'a.project_id',
@@ -130,7 +141,7 @@ export class AdminProjectAssetsRepository {
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminProjectAssetsResult> {
-    return this.db.transaction().execute(async (trx) => {
+    const outcome = await this.inTransaction(async (trx) => {
       assertNotRetired(await lockProject(trx, projectId));
       const rows = await this.lockAssets(trx, access, assetIds);
       const toChange = rows.filter((r) => r.project_id !== projectId);
@@ -139,7 +150,7 @@ export class AdminProjectAssetsRepository {
       }
       const changed = toChange.map((r) => r.id);
       const unchanged = rows.filter((r) => r.project_id === projectId).map((r) => r.id);
-      if (changed.length === 0) return { changed, unchanged };
+      if (changed.length === 0) return { result: { changed, unchanged }, projects: [] };
 
       await trx
         .updateTable('core.asset')
@@ -169,6 +180,7 @@ export class AdminProjectAssetsRepository {
             before: {
               fromProjectIds: fromProjects,
               withoutProject: toChange.filter((r) => r.project_id === null).length,
+              placements: placementsOf(toChange),
             },
             after: { projectId, count: changed.length, resolvedLinkTodos: resolved.rows.length },
           },
@@ -176,8 +188,29 @@ export class AdminProjectAssetsRepository {
         ctx,
         trx,
       );
-      return { changed, unchanged };
+      return { result: { changed, unchanged }, projects: [projectId, ...fromProjects] };
     });
+    this.notify(outcome.projects);
+    return outcome.result;
+  }
+
+  /** Runs one change; a deadlock with another admin call is a 409 the client can retry (40P01). */
+  private async inTransaction<T>(work: (trx: Database) => Promise<T>): Promise<T> {
+    try {
+      return await this.db.transaction().execute(work);
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '40P01') {
+        throw new ConflictException('Another change is in progress. Try again.');
+      }
+      throw error;
+    }
+  }
+
+  /** After commit: the live groups of the projects an asset left or joined must be re-evaluated (docs/08 section 4). */
+  private notify(projectIds: string[]): void {
+    if (projectIds.length > 0) {
+      this.bus.emit({ action: 'admin.project_changed', userIds: [], projectIds });
+    }
   }
 
   /**
@@ -190,12 +223,12 @@ export class AdminProjectAssetsRepository {
     assetIds: string[],
     ctx: AuditContext,
   ): Promise<AdminProjectAssetsResult> {
-    return this.db.transaction().execute(async (trx) => {
+    const outcome = await this.inTransaction(async (trx) => {
       await lockProject(trx, projectId);
       const rows = await this.lockAssets(trx, access, assetIds);
       const changed = rows.filter((r) => r.project_id === projectId).map((r) => r.id);
       const unchanged = rows.filter((r) => r.project_id !== projectId).map((r) => r.id);
-      if (changed.length === 0) return { changed, unchanged };
+      if (changed.length === 0) return { result: { changed, unchanged }, projects: [] };
 
       await trx
         .updateTable('core.asset')
@@ -218,14 +251,39 @@ export class AdminProjectAssetsRepository {
             change: 'assets_unassigned',
             projectId,
             assetIds: changed,
-            before: { projectId, count: changed.length },
+            before: {
+              projectId,
+              count: changed.length,
+              placements: placementsOf(rows.filter((r) => r.project_id === projectId)),
+            },
             after: { projectId: null, reopenedLinkTodos: reopened.rows.length },
           },
         },
         ctx,
         trx,
       );
-      return { changed, unchanged };
+      return { result: { changed, unchanged }, projects: [projectId] };
     });
+    this.notify(outcome.projects);
+    return outcome.result;
   }
+}
+
+/** The building, level and zone the rows had: a move clears them by design (docs/06), so the audit keeps them. */
+function placementsOf(
+  rows: {
+    id: string;
+    building_id: string | null;
+    level_id: string | null;
+    zone_id: string | null;
+  }[],
+) {
+  return rows
+    .filter((r) => r.building_id || r.level_id || r.zone_id)
+    .map((r) => ({
+      assetId: r.id,
+      buildingId: r.building_id,
+      levelId: r.level_id,
+      zoneId: r.zone_id,
+    }));
 }

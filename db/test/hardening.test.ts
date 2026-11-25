@@ -367,7 +367,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     const rw = ['INSERT', 'SELECT', 'UPDATE'];
     const telemetryTables = ['asset_location_current','asset_location_history','asset_parameter','asset_status_current','asset_status_history','latest_packet','packet','parameter','rollup_1d','rollup_1h','rollup_5m'];
     const expected = new Map<string, string[]>([
-      ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw], ['core.project_source', ['INSERT', 'SELECT']],
+      ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw], ['core.project_source', ['SELECT']],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below

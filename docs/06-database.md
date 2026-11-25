@@ -267,3 +267,5 @@ A drop date is always now minus the retention in days, so it can never be in the
 - These roles are NOLOGIN. Locally only (`APP_ENV=local`), `db/seeds/dev-login-roles.sql` adds passwordless LOGIN users `nexus_api_local` and `nexus_worker_local`, each a member of one role and nothing else, so local runs hit the same permission errors as Azure. The seed refuses to run unless the session has `nexus.app_env = 'local'`.
 - The API never connects as the owner. Entra (managed identity) is used for database auth in Azure where possible.
 - Prod: private endpoint only, TLS required, PITR backups for 35 days, and a restore test every quarter (S8-02).
+
+**Asset placement on a move (S3-09).** `core.asset.building_id`, `level_id` and `zone_id` belong to the asset's project (composite foreign keys). When an admin assigns or unassigns an asset, the placement is cleared by design, and the audit row keeps the old values in `before.placements`. `core.project_source.retired_at` of a backfilled link carries the project's `retired_at`.

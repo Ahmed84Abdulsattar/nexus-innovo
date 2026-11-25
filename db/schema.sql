@@ -396,6 +396,20 @@ CREATE UNIQUE INDEX project_source_feeds_uq   ON core.project_source (project_id
 CREATE UNIQUE INDEX project_source_created_uq ON core.project_source (project_id) WHERE link_method = 'created';
 CREATE TRIGGER project_source_touch BEFORE UPDATE ON core.project_source
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+CREATE INDEX project_source_project_idx ON core.project_source (project_id) WHERE unlinked_at IS NULL;
+
+-- The API may only insert admin links (column grants in db/roles.sql limit the rest).
+CREATE FUNCTION core.project_source_api_insert_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = 'nexus_api' AND NEW.link_method <> 'admin' THEN
+    RAISE EXCEPTION 'nexus_api may only insert project links with link_method = admin'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER project_source_api_insert_guard BEFORE INSERT ON core.project_source
+  FOR EACH ROW EXECUTE FUNCTION core.project_source_api_insert_guard();
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer

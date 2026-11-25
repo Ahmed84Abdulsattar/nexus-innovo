@@ -85,7 +85,11 @@ GRANT UPDATE (name, code, state, state_origin, project_type, district_id, addres
 -- Source links (ADR 0012 section 1): the API inserts links (an admin links or registers a source id) and may
 -- change only feeds_fields and the unlink columns. Never project_id, source_system, external_id,
 -- link_method, linked_at or linked_by. Nobody has DELETE: unlinking keeps the row as history.
-GRANT INSERT ON core.project_source TO nexus_api;
+-- Column-limited INSERT: an admin link names its project, source id and (if the source had reported it) the
+-- to-do item's first_seen_at and payload; never the worker's bookkeeping. A trigger limits link_method to admin.
+REVOKE INSERT ON core.project_source FROM nexus_api, nexus_worker;
+GRANT INSERT (project_id, source_system, external_id, link_method, feeds_fields, linked_by, first_seen_at, source_payload)
+  ON core.project_source TO nexus_api;
 GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason) ON core.project_source TO nexus_api;
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
@@ -103,7 +107,8 @@ GRANT UPDATE ON integration.link_todo TO nexus_api;
 GRANT INSERT, UPDATE ON core.project, core.asset, core.asset_type TO nexus_worker;
 -- Source links: the worker inserts (it creates a project from a site, or links by exact name) and updates only
 -- what the source reports. It cannot move a link to another project or change who made it (ADR 0012).
-GRANT INSERT ON core.project_source TO nexus_worker;
+GRANT INSERT (project_id, source_system, external_id, link_method, feeds_fields, source_name, source_payload, first_seen_at, last_seen_at)
+  ON core.project_source TO nexus_worker;
 GRANT UPDATE (source_name, source_payload, first_seen_at, last_seen_at, retired_at) ON core.project_source TO nexus_worker;
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)

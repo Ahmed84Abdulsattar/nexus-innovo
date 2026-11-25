@@ -252,6 +252,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       },
     );
 
+    it('create is 403 and link is 404 for a scoped admin, and neither reveals other projects', async () => {
+      const before = [await projectCount(), await auditTotal()];
+      // Names, codes and source ids are global: a duplicate must not answer 409 to someone who cannot see the owner.
+      const create = await call('POST', '/admin/projects', 'project_manager', {
+        name: 'Sample project 05',
+        code: 'SMP-05',
+      });
+      expect(create.statusCode).toBe(403);
+      expect(create.body).not.toContain('Sample project 05');
+      await q(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, linked_by) VALUES ($1,'datoms','scope-taken','admin',$2)`,
+        SAMPLE(5),
+        adminUserId,
+      );
+      for (const project of [SAMPLE(1), SAMPLE(5)]) {
+        const link = await call('POST', `/admin/projects/${project}/sources`, 'project_manager', {
+          sourceSystem: 'datoms',
+          externalId: 'scope-taken',
+        });
+        expect(link.statusCode, project).toBe(404);
+      }
+      expect([await projectCount(), await auditTotal()]).toEqual(before);
+    });
+
     it('assets: only those of the projects in scope are listed or movable; unassigned ones are not visible', async () => {
       const mine = await makeAsset({ projectId: SAMPLE(2) });
       const theirs = await makeAsset({ projectId: SAMPLE(5) });
@@ -557,7 +581,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
           projectCode: 'AUD-1',
           state: 'in_bid',
           stateOrigin: 'admin',
-          boundary: 'Polygon, 5 positions',
+          boundary: expect.stringMatching(/^Polygon, 5 positions, sha256 [0-9a-f]{64}$/),
         },
       });
     });
@@ -631,6 +655,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect(same.json<AdminProject>().name).toBe('DUP TOWER');
     });
 
+    it('a name with a no-break space is the same name; a rename always re-checks for a duplicate', async () => {
+      await makeProject({ name: 'Space Tower' });
+      const res = await call('POST', '/admin/projects', 'admin', { name: 'Space\u00a0Tower' });
+      expect(res.statusCode).toBe(409);
+      const other = await makeProject({ name: 'Space Other' });
+      expect(
+        (await call('PATCH', `/admin/projects/${other.id}`, 'admin', { name: 'SPACE\u3000tower' }))
+          .statusCode,
+      ).toBe(409);
+    });
+
     it('PATCH changes only what was sent, audits only the changed fields, marks the state as admin-owned and can clear with null', async () => {
       const p = await makeProject({
         name: 'Edit me',
@@ -677,7 +712,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
           state: 'active',
           clientName: 'New client',
           projectType: null,
-          boundary: 'Polygon, 5 positions',
+          boundary: expect.stringMatching(/^Polygon, 5 positions, sha256 [0-9a-f]{64}$/),
         },
       });
       const details = (rows[0] as { details: { before: object; after: object } }).details;
@@ -881,6 +916,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json<AdminProject>().retiredAt).toBeNull();
       expect(await auditRows('unretired')).toHaveLength(1);
+      // The audit row keeps the real time the project was retired.
+      const retiredAt = (await auditRows('retired')).find(
+        (r) => (r as { target_id: string }).target_id === p.id,
+      ) as { details: { after: { retiredAt: string } } };
+      expect((await auditRows('unretired')).at(-1)).toMatchObject({
+        details: {
+          before: { retiredAt: retiredAt.details.after.retiredAt },
+          after: { retiredAt: null },
+        },
+      });
       expect((await call('GET', `/projects/${p.id}`, 'admin')).statusCode).toBe(200);
     });
 
@@ -933,7 +978,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
 
     it('links a source id, also before the source reports it, and audits it', async () => {
       const p = await makeProject({ name: 'Link target' });
-      const res = await link(p.id, { sourceSystem: 'datoms', externalId: ' site-7 ' });
+      const res = await link(p.id, { sourceSystem: 'datoms', externalId: 'site-7' });
       expect(res.statusCode, res.body).toBe(201);
       const s = adminProjectSourceSchema.parse(res.json());
       expect(s).toMatchObject({
@@ -1161,6 +1206,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       ).toBe(404);
     });
 
+    it('the API role may insert only admin links, and only the columns an admin link needs', async () => {
+      const p = await makeProject({ name: 'Insert guard' });
+      const api = new pg.Client({ connectionString: testDb.adminUrl });
+      await api.connect();
+      try {
+        await api.query('SET ROLE nexus_api');
+        const insert = (columns: string, values: string) =>
+          api.query(
+            `INSERT INTO core.project_source (project_id, source_system, external_id, ${columns}) VALUES ($1,'datoms',$2,${values})`,
+            [p.id, `guard-${++seq}`],
+          );
+        await expect(insert('link_method', "'created'")).rejects.toMatchObject({ code: '42501' });
+        await expect(insert('link_method', "'auto_name'")).rejects.toMatchObject({ code: '42501' });
+        await expect(insert('link_method, source_name', "'admin','x'")).rejects.toMatchObject({
+          code: '42501',
+        });
+        await expect(
+          insert('link_method, linked_by', `'admin','${adminUserId}'`),
+        ).resolves.toBeDefined();
+      } finally {
+        await api.end();
+      }
+    });
+
     it('the API role can neither delete a link nor move it', async () => {
       const p = await makeProject({ name: 'Grants' });
       const s = (
@@ -1249,6 +1318,57 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         equipmentCount: number;
       }>();
       expect(equipment.equipmentCount).toBe(2);
+    });
+
+    it('assign and unassign signal both projects after commit, and nothing when nothing changed', async () => {
+      const a = await makeProject({ name: 'Signal A' });
+      const b = await makeProject({ name: 'Signal B' });
+      const asset = await makeAsset({ projectId: a.id });
+      const events: AccessChanged[] = [];
+      const off = bus.subscribe((e) => void events.push(e));
+      try {
+        expect((await assign(b.id, [asset])).statusCode).toBe(200);
+        expect(events).toEqual([
+          { action: 'admin.project_changed', userIds: [], projectIds: [b.id, a.id] },
+        ]);
+        events.length = 0;
+        expect((await assign(b.id, [asset])).statusCode).toBe(200); // unchanged
+        expect(events).toEqual([]);
+        expect((await remove(b.id, [asset])).statusCode).toBe(200);
+        expect(events).toEqual([
+          { action: 'admin.project_changed', userIds: [], projectIds: [b.id] },
+        ]);
+      } finally {
+        off();
+      }
+    });
+
+    it('moving an asset keeps its old placement in the audit row (before.placements)', async () => {
+      const from = await makeProject({ name: 'Placement from' });
+      const to = await makeProject({ name: 'Placement to' });
+      const building = (
+        (
+          await q(
+            `INSERT INTO core.building (project_id, name) VALUES ($1,'B') RETURNING id`,
+            from.id,
+          )
+        )[0] as { id: string }
+      ).id;
+      const asset = await makeAsset({ projectId: from.id });
+      await q(`UPDATE core.asset SET building_id = $2 WHERE id = $1`, asset, building);
+      expect((await assign(to.id, [asset])).statusCode).toBe(200);
+      expect((await auditRows('assets_assigned')).at(-1)).toMatchObject({
+        details: {
+          before: {
+            placements: [{ assetId: asset, buildingId: building, levelId: null, zoneId: null }],
+          },
+        },
+      });
+      await q(`UPDATE core.asset SET building_id = NULL WHERE id = $1`, asset);
+      expect((await remove(to.id, [asset])).statusCode).toBe(200);
+      expect((await auditRows('assets_unassigned')).at(-1)).toMatchObject({
+        details: { before: { placements: [] } },
+      });
     });
 
     it('moving an asset from another project clears its building, level and zone and is audited with the old project', async () => {

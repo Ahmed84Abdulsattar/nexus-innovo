@@ -173,7 +173,7 @@ export type AdminProjectSources = z.infer<typeof adminProjectSourcesSchema>;
 /** Query of GET /v1/admin/projects, sorted by name then id. */
 export const adminProjectListQuerySchema = cursorPageQuerySchema.extend({
   /** Name or code, case-insensitive, anywhere in the text. */
-  q: safeText(100).optional(),
+  q: safeLabel(100).optional(),
   state: z.enum(PROJECT_STATES).optional(),
   /** `active` (default): not retired; `retired`: only retired; `all`. */
   status: z.enum(['active', 'retired', 'all']).default('active'),
@@ -280,7 +280,9 @@ export const sourceSystemCodeSchema = z
 export const adminProjectSourceCreateSchema = z.object({
   sourceSystem: sourceSystemCodeSchema,
   /** The site id exactly as the source gives it. */
-  externalId: safeText(200),
+  externalId: z
+    .string()
+    .regex(/^[A-Za-z0-9._:-]{1,200}$/, 'Letters, digits and . _ : - only, 1 to 200 characters.'),
   /** Let this source update the project's descriptive fields (ADR 0012 section 4.4). Default false. */
   feedsFields: z.boolean().default(false),
 });
@@ -291,7 +293,7 @@ export const adminProjectSourceUpdateSchema = z.object({ feedsFields: z.boolean(
 export type AdminProjectSourceUpdate = z.infer<typeof adminProjectSourceUpdateSchema>;
 
 /** POST /v1/admin/projects/{projectId}/sources/{linkId}/unlink. Send `{}` when there is no reason. */
-export const adminProjectSourceUnlinkSchema = z.object({ reason: safeText(500).optional() });
+export const adminProjectSourceUnlinkSchema = z.object({ reason: safeLabel(500).optional() });
 export type AdminProjectSourceUnlink = z.infer<typeof adminProjectSourceUnlinkSchema>;
 
 // ---- Assets ----
@@ -342,7 +344,7 @@ export const adminAssetListQuerySchema = cursorPageQuerySchema.extend({
   /** `true`: only assets with no project; `false`: only assigned ones. */
   unassigned: z.enum(['true', 'false']).optional(),
   /** Name, case-insensitive, anywhere in the text. */
-  q: safeText(100).optional(),
+  q: safeLabel(100).optional(),
   kind: z.enum(['physical', 'site_metric']).optional(),
   /** Retired assets are left out unless `true`. */
   includeRetired: z.enum(['true', 'false']).optional(),

@@ -14,6 +14,15 @@
 -- the old schema without inventing an identity). It is lossy for unlinked history rows.
 
 -- Up Migration
+SET LOCAL lock_timeout = '5s';
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM core.project WHERE external_id <> btrim(external_id) OR external_id = '') THEN
+    RAISE EXCEPTION 'Cannot apply 0008: a project has an empty external_id or one with surrounding spaces. Fix those rows first (the link table refuses them).';
+  END IF;
+END $$;
+
 CREATE FUNCTION core.normalise_name(text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT
 AS $$ SELECT lower(btrim(regexp_replace($1, '\s+', ' ', 'g'))) $$;
@@ -46,10 +55,24 @@ CREATE UNIQUE INDEX project_source_feeds_uq   ON core.project_source (project_id
 CREATE UNIQUE INDEX project_source_created_uq ON core.project_source (project_id) WHERE link_method = 'created';
 CREATE TRIGGER project_source_touch BEFORE UPDATE ON core.project_source
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+CREATE INDEX project_source_project_idx ON core.project_source (project_id) WHERE unlinked_at IS NULL;
+
+-- The API may only insert admin links (column grants in db/roles.sql limit the rest).
+CREATE FUNCTION core.project_source_api_insert_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = 'nexus_api' AND NEW.link_method <> 'admin' THEN
+    RAISE EXCEPTION 'nexus_api may only insert project links with link_method = admin'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER project_source_api_insert_guard BEFORE INSERT ON core.project_source
+  FOR EACH ROW EXECUTE FUNCTION core.project_source_api_insert_guard();
 
 INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields,
-                                 source_name, source_payload, first_seen_at, last_seen_at, linked_at)
-SELECT id, source_system, external_id, 'created', true, name, source_payload, first_seen_at, last_seen_at, created_at
+                                 source_name, source_payload, first_seen_at, last_seen_at, retired_at, linked_at)
+SELECT id, source_system, external_id, 'created', true, name, source_payload, first_seen_at, last_seen_at, retired_at, created_at
 FROM core.project;
 
 ALTER TABLE core.project
@@ -99,4 +122,5 @@ ALTER TABLE core.project
   ADD UNIQUE (source_system, external_id);
 
 DROP TABLE core.project_source;
+DROP FUNCTION core.project_source_api_insert_guard();
 DROP FUNCTION core.normalise_name(text);

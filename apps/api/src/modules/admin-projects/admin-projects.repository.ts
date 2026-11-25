@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import type {
@@ -142,7 +143,11 @@ function auditValue(field: Field, value: Values[Field]): JsonValue {
   if (field === 'boundary') {
     const polygon = value as GeoJsonPolygon | null;
     if (polygon === null) return null;
-    return `Polygon, ${polygon.coordinates.reduce((n, ring) => n + ring.length, 0)} positions`;
+    // The shape is fixed (type, coordinates), so the JSON text is canonical: the hash shows that two edits differ.
+    const hash = createHash('sha256')
+      .update(JSON.stringify({ type: polygon.type, coordinates: polygon.coordinates }))
+      .digest('hex');
+    return `Polygon, ${polygon.coordinates.reduce((n, ring) => n + ring.length, 0)} positions, sha256 ${hash}`;
   }
   return value as JsonValue;
 }
@@ -332,12 +337,7 @@ export class AdminProjectsRepository {
         await assertDistrictExists(trx, next.districtId as string);
       }
       if (changed.includes('timezone')) await assertTimeZoneKnown(trx, next.timezone as string);
-      if (
-        changed.includes('name') &&
-        nameKey(before.name as string) !== nameKey(next.name as string)
-      ) {
-        await assertNameFree(trx, next.name as string, projectId);
-      }
+      if (changed.includes('name')) await assertNameFree(trx, next.name as string, projectId);
       if (changed.includes('code') && next.code) {
         await assertCodeFree(trx, next.code as string, projectId);
       }
@@ -394,14 +394,12 @@ export class AdminProjectsRepository {
           'This project was created from a source site that is still linked. Unlink it first, or let the source retire it.',
         );
       }
-      if (!retired) {
-        const row = await trx
-          .selectFrom('core.project')
-          .select('name')
-          .where('id', '=', projectId)
-          .executeTakeFirstOrThrow();
-        await assertNameFree(trx, row.name, projectId);
-      }
+      const row = await trx
+        .selectFrom('core.project')
+        .select(['name', isoTs('retired_at').as('retired_at')])
+        .where('id', '=', projectId)
+        .executeTakeFirstOrThrow();
+      if (!retired) await assertNameFree(trx, row.name, projectId);
       const stamp = retired ? sql<Date>`now()` : null;
       const updated = await trx
         .updateTable('core.project')
@@ -417,7 +415,7 @@ export class AdminProjectsRepository {
           details: {
             change: retired ? 'retired' : 'unretired',
             projectId,
-            before: { retiredAt: retired ? null : 'set' },
+            before: { retiredAt: row.retired_at },
             after: { retiredAt: updated.retired_at },
           },
         },
@@ -432,9 +430,4 @@ export class AdminProjectsRepository {
     }
     return result.item;
   }
-}
-
-/** The exact-name key in JS (the same rule as core.normalise_name): a rename that keeps it needs no duplicate check. */
-function nameKey(name: string): string {
-  return name.replace(/\s+/g, ' ').trim().toLowerCase();
 }
