@@ -101,6 +101,7 @@ export class LivePoller {
   private readonly lastPolled = new Map<string, number>();
   private parameterFlood = 0;
   private readonly now: () => number;
+  private runningSince: number | undefined;
 
   constructor(private readonly deps: LivePollerDeps) {
     this.now = deps.now ?? Date.now;
@@ -112,8 +113,25 @@ export class LivePoller {
     return settings.intervalSeconds * (await this.deps.slowdown());
   }
 
+  /**
+   * When the tick that is running right now started (epoch ms), or undefined between ticks. The rollup job
+   * treats a 5-minute bucket as closed only for polls that started after it closed (ADR 0007).
+   */
+  get inFlightSince(): number | undefined {
+    return this.runningSince;
+  }
+
   /** Runs one tick and records it in `integration.sync_run`. Throws only on abort. */
   async run(signal: AbortSignal): Promise<PollResult> {
+    this.runningSince = this.now();
+    try {
+      return await this.runOnce(signal);
+    } finally {
+      this.runningSince = undefined;
+    }
+  }
+
+  private async runOnce(signal: AbortSignal): Promise<PollResult> {
     const startedAt = new Date(this.now());
     let result: PollResult;
     let failure: unknown;

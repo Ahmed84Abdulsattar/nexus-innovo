@@ -3,7 +3,7 @@ import { z } from 'zod';
 /**
  * `integration.sync_run.details` (the catalogue_sync_details migration): the typed summary of one job run, one shape per
  * `job`. The health API (R-61) reads it through `syncRunDetailsSchema`. `sync_run.error` stays for
- * failures only. Later jobs (rollups) add their own members to the union.
+ * failures only. Later jobs add their own members to the union.
  */
 
 /**
@@ -210,10 +210,66 @@ export const assetStateDetailsSchema = z.object({
 });
 export type AssetStateDetails = z.infer<typeof assetStateDetailsSchema>;
 
+/**
+ * Rollup job (S4-01, ADR 0007, docs/07 section 5). One row per tick that did work or hit a problem (an idle
+ * tick writes nothing). Counts and watermarks only: no values, no asset ids. Warnings are Nexus operational
+ * warnings (a log event and the `nexus.sync.warning` metric), like the other jobs.
+ */
+export const rollupWarningSchema = z.discriminatedUnion('code', [
+  /** Closed periods older than the surviving source rows were skipped, never recomputed (docs/06 section 6a, I6). */
+  z.object({
+    code: z.literal('retention_skipped'),
+    level: z.enum(['5m', '1h', '1d']),
+    count: z.number().int().min(1),
+  }),
+  /** More late buckets were queued than the pending limit; the oldest requests were dropped. Count of buckets. */
+  z.object({ code: z.literal('late_overflow'), count: z.number().int().min(1) }),
+  /** After this tick closed buckets still wait (a restart or a long outage). Catch-up continues next tick. */
+  z.object({ code: z.literal('backlog'), buckets: z.number().int().min(1) }),
+  /** One step failed (error name and SQLSTATE only); the next tick retries from the same watermark. */
+  z.object({
+    code: z.literal('step_failed'),
+    level: z.enum(['5m', '1h', '1d']),
+    message: z.string().max(200),
+  }),
+  /** The tick took longer than its budget allows. */
+  z.object({ code: z.literal('slow_tick'), durationMs: z.number().int().min(0) }),
+]);
+export type RollupWarning = z.infer<typeof rollupWarningSchema>;
+
+export const rollupDetailsSchema = z.object({
+  job: z.literal('rollup'),
+  /** Closed 5-minute buckets refreshed for the first time, and rollup_5m rows they wrote. */
+  buckets: z.number().int().min(0),
+  bucketRows: z.number().int().min(0),
+  /** Closed buckets refreshed again because they got a late packet, and the rows they wrote. */
+  lateBuckets: z.number().int().min(0),
+  lateRows: z.number().int().min(0),
+  /** Closed hours and Dubai days combined (first time or after a late packet), and the rows written. */
+  hours: z.number().int().min(0),
+  hourRows: z.number().int().min(0),
+  days: z.number().int().min(0),
+  dayRows: z.number().int().min(0),
+  /** Everything before these instants is done (5-minute: bucket end; hour: hour end; day: Dubai day end). Null before the first run. */
+  doneThrough: z.object({
+    fiveMin: z.string().nullable(),
+    hour: z.string().nullable(),
+    day: z.string().nullable(),
+  }),
+  /** Late buckets still waiting for the next tick. */
+  pendingLate: z.number().int().min(0),
+  /** The tick stopped starting new work because its time budget was used. */
+  budgetReached: z.boolean(),
+  durationMs: z.number().int().min(0),
+  warnings: z.array(rollupWarningSchema),
+});
+export type RollupDetails = z.infer<typeof rollupDetailsSchema>;
+
 export const syncRunDetailsSchema = z.discriminatedUnion('job', [
   catalogueSyncDetailsSchema,
   maintenanceDetailsSchema,
   livePollDetailsSchema,
   assetStateDetailsSchema,
+  rollupDetailsSchema,
 ]);
 export type SyncRunDetails = z.infer<typeof syncRunDetailsSchema>;

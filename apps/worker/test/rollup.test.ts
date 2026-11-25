@@ -1,0 +1,565 @@
+import 'reflect-metadata';
+import { testDatabaseAdminUrl } from '@nexus/db/testing';
+import { SYNC_WARNING_METRIC, syncRunDetailsSchema, type RollupDetails } from '@nexus/shared';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { RollupJob, ROLLUP_JOB_NAME } from '../src/jobs/rollup.job.js';
+import type { LivePollJob } from '../src/jobs/live-poll.job.js';
+import type { Metrics } from '../src/observability/metrics.js';
+import { runRollupTick, type RollupDeps } from '../src/rollup/rollup-runner.js';
+import { RollupStore } from '../src/rollup/rollup-store.js';
+import { ceilDayMs, dayStartMs, nextDayStartMs } from '../src/rollup/rollup-time.js';
+import type { ScheduledJob } from '../src/scheduler/scheduler.js';
+import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
+import { makeDbRig, type DbRig } from './poll-rig.js';
+
+const MIN = 60_000;
+const D10 = Date.parse('2031-03-10T00:00:00Z');
+const at = (hhmmss: string, day = '2031-03-10'): string => `${day}T${hhmmss}Z`;
+
+describe('rollup time rules (Dubai days)', () => {
+  it('midnight Dubai is 20:00 UTC the day before; days are 24 h and have no daylight saving', () => {
+    const noonUtc = Date.parse('2031-03-10T12:00:00Z');
+    expect(new Date(dayStartMs(noonUtc)).toISOString()).toBe('2031-03-09T20:00:00.000Z');
+    // 19:59 UTC is still 23:59 Dubai on the same local day; 20:00 UTC is the next local day.
+    expect(new Date(dayStartMs(Date.parse(at('19:59:59')))).toISOString()).toBe(
+      '2031-03-09T20:00:00.000Z',
+    );
+    expect(new Date(dayStartMs(Date.parse(at('20:00:00')))).toISOString()).toBe(
+      '2031-03-10T20:00:00.000Z',
+    );
+    expect(new Date(nextDayStartMs(Date.parse('2031-03-09T20:00:00Z'))).toISOString()).toBe(
+      '2031-03-10T20:00:00.000Z',
+    );
+    expect(new Date(ceilDayMs(Date.parse('2031-03-10T00:00:00Z'))).toISOString()).toBe(
+      '2031-03-10T20:00:00.000Z',
+    );
+    expect(ceilDayMs(Date.parse('2031-03-09T20:00:00Z'))).toBe(Date.parse('2031-03-09T20:00:00Z'));
+  });
+});
+
+describe('rollup job registration', () => {
+  it('registers once at start and then every poll interval, leader only (the scheduler decides)', async () => {
+    let registered: ScheduledJob | undefined;
+    const scheduler = {
+      register: (j: ScheduledJob) => void (registered = j),
+    } as unknown as SchedulerService;
+    const metrics: Metrics = { increment: () => undefined };
+    const job = new RollupJob({} as never, metrics, scheduler);
+    job.onModuleInit();
+    expect(registered).toMatchObject({ name: ROLLUP_JOB_NAME, runOnStart: true });
+    // No database here: the interval falls back to the default 60 s rather than failing the schedule.
+    expect(await registered!.intervalMs()).toBe(60_000);
+  });
+});
+
+describe.skipIf(testDatabaseAdminUrl === undefined)(
+  'rollups on PostgreSQL (S4-01)',
+  { timeout: 180_000 },
+  () => {
+    let rig: DbRig;
+    let a: string;
+    let b: string;
+    let c: string;
+    const clock = { t: 0 };
+    const tick = (over: Partial<RollupDeps> = {}, signal = new AbortController().signal) =>
+      runRollupTick({ db: rig.db, now: () => clock.t, ...over }, signal);
+
+    const q = async <T extends Record<string, unknown>>(text: string, params: unknown[] = []) =>
+      (await rig.admin.query<T>(text, params)).rows;
+    const insertPackets = async (asset: string, rows: [string, Record<string, unknown>][]) => {
+      for (const [ts, values] of rows) {
+        await rig.admin.query(
+          `INSERT INTO telemetry.packet (asset_id, ts, values) VALUES ($1, $2::timestamptz, $3::jsonb)`,
+          [asset, ts, JSON.stringify(values)],
+        );
+      }
+    };
+    /** Runs ticks until one does nothing; returns the sum of what they did. */
+    const drain = async (over: Partial<RollupDeps> = {}) => {
+      const total = { buckets: 0, lateBuckets: 0, hours: 0, days: 0, ticks: 0, rows: 0 };
+      let last: Awaited<ReturnType<typeof tick>> | undefined;
+      for (let i = 0; i < 200; i++) {
+        last = await tick(over);
+        total.ticks++;
+        total.buckets += last.details.buckets;
+        total.lateBuckets += last.details.lateBuckets;
+        total.hours += last.details.hours;
+        total.days += last.details.days;
+        total.rows += last.itemsWritten;
+        if (last.idle) break;
+      }
+      return { ...total, last: last! };
+    };
+    const stats = (table: string, asset: string) =>
+      q<{ bucket: Date; stats: Record<string, Record<string, number>>; packets: number }>(
+        `SELECT bucket, stats, packets FROM telemetry.${table} WHERE asset_id = $1 ORDER BY bucket`,
+        [asset],
+      );
+    const iso = (d: Date): string => d.toISOString();
+    const lateRun = (buckets: string[]) =>
+      rig.admin.query(
+        `INSERT INTO integration.sync_run (source_system, job, status, details)
+         VALUES ('datoms', 'live_poll', 'ok', $1::jsonb)`,
+        [JSON.stringify({ job: 'live_poll', lateBuckets: buckets })],
+      );
+
+    beforeAll(async () => {
+      rig = await makeDbRig();
+      // Only the partitions these tests use: as after retention dropped everything older.
+      for (const t of ['telemetry.rollup_5m', 'telemetry.rollup_1h']) {
+        const kids = await q<{ name: string }>(
+          `SELECT i.inhrelid::regclass::text AS name FROM pg_inherits i WHERE i.inhparent = $1::regclass`,
+          [t],
+        );
+        for (const k of kids) await rig.admin.query(`DROP TABLE ${k.name}`);
+      }
+      await rig.admin.query(
+        `SELECT core.create_range_partitions('telemetry.packet','day',DATE '2031-02-27',16)`,
+      );
+      await rig.admin.query(
+        `SELECT core.create_range_partitions('telemetry.rollup_5m','month',DATE '2031-03-01',1)`,
+      );
+      await rig.admin.query(
+        `SELECT core.create_range_partitions('telemetry.rollup_1h','month',DATE '2031-02-01',2)`,
+      );
+      const ids: string[] = [];
+      for (const n of ['a', 'b', 'c', 'd', 'e']) {
+        ids.push(
+          (
+            await q<{ id: string }>(
+              `INSERT INTO core.asset (name, source_system, external_id) VALUES ($1,'datoms',$2) RETURNING id`,
+              [`Rollup ${n}`, `rollup-${n}`],
+            )
+          )[0]!.id,
+        );
+      }
+      [a, b, c] = ids as [string, string, string];
+    });
+    afterAll(async () => {
+      await rig?.close();
+    });
+    beforeEach(async () => {
+      await rig.admin.query(
+        `TRUNCATE telemetry.packet, telemetry.rollup_5m, telemetry.rollup_1h, telemetry.rollup_1d,
+                  integration.cursor, integration.sync_run RESTART IDENTITY`,
+      );
+      clock.t = Date.parse(at('10:12:00'));
+    });
+
+    it('5-minute stats are correct: numeric keys only, closed buckets only, absent (not zero) when empty', async () => {
+      await insertPackets(a, [
+        [at('10:00:10'), { x: 2, s: 'on' }],
+        [at('10:01:10'), { x: 4, y: 10 }],
+        [at('10:03:00'), { x: 6 }],
+        [at('10:06:00'), { s: 'off' }], // only text: no numeric stats, no row
+        [at('10:11:00'), { x: 0 }], // the bucket 10:10 is still open at 10:12 (grace 2 x 60 s)
+      ]);
+      const r1 = await drain();
+      expect(r1.buckets).toBe(2); // 10:00 and 10:05 are closed; 10:05 has no numeric value, so no row
+      const rows = await stats('rollup_5m', a);
+      expect(r1.rows).toBe(1);
+      expect(rows).toHaveLength(1);
+      expect(iso(rows[0]!.bucket)).toBe('2031-03-10T10:00:00.000Z');
+      expect(rows[0]!.packets).toBe(3);
+      expect(rows[0]!.stats['x']).toEqual({ min: 2, max: 6, avg: 4, last: 6, n: 3 });
+      expect(rows[0]!.stats['y']).toEqual({ min: 10, max: 10, avg: 10, last: 10, n: 1 });
+      expect(rows[0]!.stats['s']).toBeUndefined(); // text values are not invented into numbers
+      // Later the 10:10 bucket closes: a real reported 0 is a value, not a missing one.
+      clock.t = Date.parse(at('10:18:00'));
+      await drain();
+      const after = await stats('rollup_5m', a);
+      expect(after.map((x) => iso(x.bucket))).toEqual([
+        '2031-03-10T10:00:00.000Z',
+        '2031-03-10T10:10:00.000Z',
+      ]);
+      expect(after[1]!.stats['x']).toEqual({ min: 0, max: 0, avg: 0, last: 0, n: 1 });
+    });
+
+    it('does not touch a bucket before its grace has passed, and waits for a poll that is still running', async () => {
+      await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('10:06:30')); // bucket ended 10:05; grace 2 min -> closes 10:07
+      expect((await tick()).idle).toBe(true);
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(0);
+      clock.t = Date.parse(at('10:07:00'));
+      // A poll that started before the bucket closed is still writing: it could add a packet after the refresh.
+      const blocked = await tick({ pollStartedAt: () => Date.parse(at('10:06:50')) });
+      expect(blocked.details.buckets).toBe(0);
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(0);
+      const open = await tick({ pollStartedAt: () => undefined });
+      expect(open.details.buckets).toBe(1);
+    });
+
+    it('a late packet re-refreshes its closed bucket, then the hour and the day built from it', async () => {
+      await insertPackets(a, [
+        [at('10:00:10'), { x: 2 }],
+        [at('10:03:00'), { x: 6 }],
+        [at('10:30:00'), { x: 10 }],
+      ]);
+      clock.t = Date.parse(at('11:05:00'));
+      await drain();
+      expect((await stats('rollup_1h', a)).map((x) => x.stats['x']!['max'])).toEqual([10]);
+      // The poll writes a late packet into the closed 10:00 bucket and records it (docs/07 section 5).
+      await insertPackets(a, [[at('10:04:00'), { x: 100 }]]);
+      await lateRun([new Date(at('10:00:00')).toISOString()]);
+      const late = await drain();
+      expect(late.lateBuckets).toBe(1);
+      const five = await stats('rollup_5m', a);
+      expect(five[0]!.stats['x']).toEqual({ min: 2, max: 100, avg: 36, last: 100, n: 3 });
+      expect(five[0]!.packets).toBe(3);
+      expect((await stats('rollup_1h', a))[0]!.stats['x']).toMatchObject({ max: 100, n: 4 });
+      // A late bucket that is not refreshed yet is left to the normal path (it is not a re-run).
+      await lateRun([new Date(at('11:00:00')).toISOString()]);
+      expect((await drain()).lateBuckets).toBe(0);
+
+      // Close the Dubai day (ends 20:00 UTC) and make another late packet: the day follows.
+      clock.t = Date.parse(at('20:30:00'));
+      await drain();
+      expect((await stats('rollup_1d', a))[0]!.stats['x']).toMatchObject({ max: 100, n: 4 });
+      await insertPackets(a, [[at('10:04:30'), { x: 500 }]]);
+      await lateRun([new Date(at('10:00:00')).toISOString()]);
+      const again = await drain();
+      expect(again.lateBuckets).toBe(1);
+      expect((await stats('rollup_1d', a))[0]!.stats['x']).toMatchObject({ max: 500, n: 5 });
+      const state = await new RollupStore(rig.db).loadState();
+      expect(state).toMatchObject({ late: [], lateHours: [], lateDays: [], cursor: null });
+    });
+
+    it('hours are UTC hours and days are Dubai days: midnight Dubai (20:00 UTC) starts a new day', async () => {
+      await insertPackets(a, [
+        [at('19:59:00'), { x: 1 }], // 23:59 Dubai on 10 March
+        [at('20:01:00'), { x: 3 }], // 00:01 Dubai on 11 March
+      ]);
+      clock.t = Date.parse('2031-03-12T00:00:00Z');
+      await drain();
+      expect((await stats('rollup_1h', a)).map((x) => iso(x.bucket))).toEqual([
+        '2031-03-10T19:00:00.000Z',
+        '2031-03-10T20:00:00.000Z',
+      ]);
+      const days = await stats('rollup_1d', a);
+      expect(days.map((x) => iso(x.bucket))).toEqual([
+        '2031-03-09T20:00:00.000Z',
+        '2031-03-10T20:00:00.000Z',
+      ]);
+      expect(days.map((x) => x.stats['x']!['max'])).toEqual([1, 3]);
+      expect(days.map((x) => x.packets)).toEqual([1, 1]);
+      // A Dubai day that is not over is not written yet.
+      await insertPackets(b, [[at('01:00:00', '2031-03-12'), { x: 7 }]]);
+      clock.t = Date.parse('2031-03-12T02:10:00Z');
+      await drain();
+      expect(await stats('rollup_1d', b)).toHaveLength(0); // the Dubai day of 12 March ends 20:00 UTC on the 12th
+      expect(await stats('rollup_1h', b)).toHaveLength(1);
+    });
+
+    it('never recomputes an hour or a day whose source rows were dropped by retention (I6)', async () => {
+      // A good hourly row from the time the 5-minute rows still existed. The February 5-minute partition
+      // is gone (only March exists), as after retention.
+      await rig.admin.query(
+        `INSERT INTO telemetry.rollup_1h (asset_id, bucket, stats, packets)
+         VALUES ($1, '2031-02-28T10:00:00Z', '{"x":{"min":1,"max":9,"avg":5,"last":9,"n":40}}', 40)`,
+        [a],
+      );
+      const before = await q(`SELECT stats, packets, refreshed_at FROM telemetry.rollup_1h`);
+      // The SQL function itself refuses to build a bucket from a source that may be incomplete.
+      const direct = await q<{ n: number }>(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour',
+                '2031-02-28T09:00Z','2031-02-28T12:00Z') AS n`,
+      );
+      expect(direct[0]!.n).toBe(0);
+      expect(await q(`SELECT stats, packets, refreshed_at FROM telemetry.rollup_1h`)).toEqual(
+        before,
+      );
+      // And the job skips those periods and says so.
+      const store = new RollupStore(rig.db);
+      await store.saveState(
+        {
+          v: 1,
+          fiveMin: '2031-02-28T10:00:00.000Z',
+          hour: '2031-02-28T10:00:00.000Z',
+          day: '2031-02-27T20:00:00.000Z',
+          lastPollRunId: 0,
+          late: ['2031-02-28T10:05:00.000Z'],
+          lateHours: ['2031-02-28T10:00:00.000Z'],
+          lateDays: [],
+          cursor: null,
+        },
+        undefined,
+      );
+      clock.t = Date.parse('2031-03-02T12:00:00Z');
+      const first0 = await tick();
+      expect(first0.details.warnings).toContainEqual(
+        expect.objectContaining({ code: 'retention_skipped', level: '5m' }),
+      );
+      expect(first0.details.warnings).toContainEqual(
+        expect.objectContaining({ code: 'retention_skipped', level: '1h' }),
+      );
+      await drain();
+      const first = await store.loadState();
+      expect(first!.fiveMin >= '2031-03-01T00:00:00.000Z').toBe(true);
+      expect(first!.hour >= '2031-03-01T00:00:00.000Z').toBe(true);
+      const hour = await q(
+        `SELECT stats, packets, refreshed_at FROM telemetry.rollup_1h WHERE asset_id = $1 AND bucket < '2031-03-01'`,
+        [a],
+      );
+      expect(hour).toEqual(before); // the good hourly row is untouched
+      // The day is built from hours that still exist (their partition is there), so it is correct.
+      const day = await stats('rollup_1d', a);
+      expect(day.map((x) => iso(x.bucket))).toEqual(['2031-02-27T20:00:00.000Z']);
+      expect(day[0]!.stats['x']).toEqual({ min: 1, max: 9, avg: 5, last: 9, n: 40 });
+    });
+
+    it('reports skipped periods as a retention_skipped warning (first tick)', async () => {
+      const store = new RollupStore(rig.db);
+      await store.saveState(
+        {
+          v: 1,
+          fiveMin: '2031-02-28T22:00:00.000Z',
+          hour: '2031-02-28T22:00:00.000Z',
+          day: '2031-02-28T20:00:00.000Z',
+          lastPollRunId: 0,
+          late: [],
+          lateHours: [],
+          lateDays: [],
+          cursor: null,
+        },
+        undefined,
+      );
+      clock.t = Date.parse('2031-03-02T12:00:00Z');
+      const first = await tick();
+      expect(first.details.warnings).toContainEqual({
+        code: 'retention_skipped',
+        level: '5m',
+        count: 24, // 22:00 to 24:00 UTC
+      });
+      expect(first.details.warnings).toContainEqual({
+        code: 'retention_skipped',
+        level: '1h',
+        count: 2,
+      });
+    });
+
+    it('catches up in bounded ticks: one unit per tick when the budget is used, same result as a full run', async () => {
+      for (let i = 0; i < 40; i++) {
+        await insertPackets(a, [
+          [new Date(Date.parse(at('10:00:10')) + i * 5 * MIN).toISOString(), { x: i }],
+        ]);
+      }
+      clock.t = Date.parse(at('14:00:00'));
+      const perTick: number[] = [];
+      let ticks = 0;
+      for (; ticks < 100; ticks++) {
+        const r = await tick({ budgetMs: 0 });
+        const d = r.details;
+        perTick.push(d.buckets + d.hours + d.days + d.lateBuckets);
+        if (r.idle) break;
+      }
+      expect(Math.max(...perTick)).toBe(1); // never more than one unit in a tick
+      expect(ticks).toBeGreaterThan(40);
+      const five = await stats('rollup_5m', a);
+      expect(five).toHaveLength(40);
+      expect(five.map((x) => x.stats['x']!['max'])).toEqual([...Array(40).keys()]);
+      const hours = await stats('rollup_1h', a);
+      expect(hours.length).toBeGreaterThanOrEqual(3);
+      // A tick that stops early says so, and a backlog is reported.
+      await rig.admin.query(
+        `TRUNCATE integration.cursor, telemetry.rollup_5m, telemetry.rollup_1h`,
+      );
+      const first = await tick({ budgetMs: 0 });
+      expect(first.details.budgetReached).toBe(true);
+      expect(first.details.warnings).toContainEqual({
+        code: 'backlog',
+        buckets: expect.any(Number),
+      });
+    });
+
+    it('resumes between asset batches: a stopped unit continues after the last finished asset', async () => {
+      const assets = (
+        await q<{ id: string }>(
+          `SELECT id FROM core.asset WHERE external_id LIKE 'rollup-%' ORDER BY id`,
+        )
+      ).map((x) => x.id);
+      for (const id of assets) await insertPackets(id, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('10:20:00'));
+      const t1 = await tick({ budgetMs: 0, batchSize: 2 });
+      expect(t1.details.budgetReached).toBe(true);
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(2);
+      const mid = await new RollupStore(rig.db).loadState();
+      expect(mid!.cursor).toMatchObject({ level: '5m', kind: 'normal' });
+      const t2 = await tick({ budgetMs: 0, batchSize: 2 });
+      expect(t2.details.budgetReached).toBe(true);
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(4);
+      const t3 = await tick({ budgetMs: 0, batchSize: 2 });
+      expect(t3.details.buckets).toBe(1); // the bucket counts as done in the tick that finishes it
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(5);
+      expect((await new RollupStore(rig.db).loadState())!.cursor).toBeNull();
+    });
+
+    it('stops when the leader lock is lost (abort mid-run) and a later run finishes the same work', async () => {
+      const assets = (
+        await q<{ id: string }>(
+          `SELECT id FROM core.asset WHERE external_id LIKE 'rollup-%' ORDER BY id`,
+        )
+      ).map((x) => x.id);
+      for (const id of assets) await insertPackets(id, [[at('10:01:00'), { x: 2 }]]);
+      clock.t = Date.parse(at('10:20:00'));
+      const controller = new AbortController();
+      class AbortingStore extends RollupStore {
+        override async refresh(...args: Parameters<RollupStore['refresh']>) {
+          const rows = await super.refresh(...args);
+          controller.abort(); // the lock is lost right after the first batch
+          return rows;
+        }
+      }
+      await expect(
+        tick({ store: new AbortingStore(rig.db), batchSize: 2 }, controller.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(2); // no write after the abort
+      expect(await q(`SELECT 1 FROM integration.cursor`)).toHaveLength(0);
+      const done = await drain({ batchSize: 2 });
+      expect(done.buckets).toBe(1);
+      const rows = await q<{ n: number }>(`SELECT count(*)::int AS n FROM telemetry.rollup_5m`);
+      expect(rows[0]!.n).toBe(5);
+    });
+
+    it('is idempotent: re-running everything (even with the progress lost) changes nothing', async () => {
+      await insertPackets(a, [
+        [at('19:59:00'), { x: 1.25, z: 7 }],
+        [at('20:01:00'), { x: 3.5 }],
+        [at('20:02:00'), { x: 4.75 }],
+      ]);
+      await insertPackets(b, [[at('12:00:00'), { x: 9 }]]);
+      clock.t = Date.parse('2031-03-12T00:00:00Z');
+      await drain();
+      const snap = async () => ({
+        five: await q(
+          `SELECT asset_id, bucket, stats, packets FROM telemetry.rollup_5m ORDER BY 1, 2`,
+        ),
+        hour: await q(
+          `SELECT asset_id, bucket, stats, packets FROM telemetry.rollup_1h ORDER BY 1, 2`,
+        ),
+        day: await q(
+          `SELECT asset_id, bucket, stats, packets FROM telemetry.rollup_1d ORDER BY 1, 2`,
+        ),
+      });
+      const first = await snap();
+      expect(first.five.length).toBeGreaterThan(0);
+      await rig.admin.query(`DELETE FROM integration.cursor`); // progress lost: everything is done again
+      await drain();
+      expect(await snap()).toEqual(first);
+      // And the SQL functions themselves, for the same windows, any number of times.
+      for (let i = 0; i < 2; i++) {
+        await q(`SELECT telemetry.refresh_rollup_5m('2031-03-10T19:00Z','2031-03-10T21:00Z')`);
+        await q(
+          `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-03-10T19:00Z','2031-03-10T21:00Z')`,
+        );
+      }
+      expect(await snap()).toEqual(first);
+    });
+
+    it('SQL functions: windows are widened to whole buckets and p_assets limits the work', async () => {
+      await insertPackets(a, [
+        [at('10:00:10'), { x: 1 }],
+        [at('10:04:50'), { x: 3 }],
+      ]);
+      await insertPackets(b, [[at('10:02:00'), { x: 5 }]]);
+      // An unaligned window (10:01 to 10:03) still builds the whole 10:00 bucket, never a partial one.
+      const n1 = await q<{ n: number }>(
+        `SELECT telemetry.refresh_rollup_5m('2031-03-10T10:01:00Z','2031-03-10T10:03:00Z', ARRAY[$1]::uuid[]) AS n`,
+        [a],
+      );
+      expect(n1[0]!.n).toBe(1);
+      expect((await stats('rollup_5m', a))[0]!.stats['x']).toEqual({
+        min: 1,
+        max: 3,
+        avg: 2,
+        last: 3,
+        n: 2,
+      });
+      expect(await stats('rollup_5m', b)).toHaveLength(0); // not in p_assets
+      await q(`SELECT telemetry.refresh_rollup_5m('2031-03-10T10:00:00Z','2031-03-10T10:05:00Z')`);
+      expect(await stats('rollup_5m', b)).toHaveLength(1);
+      // Hour from a window inside the hour, for one asset.
+      const n2 = await q<{ n: number }>(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour',
+                '2031-03-10T10:20Z','2031-03-10T10:40Z','UTC', ARRAY[$1]::uuid[]) AS n`,
+        [a],
+      );
+      expect(n2[0]!.n).toBe(1);
+      expect(await stats('rollup_1h', b)).toHaveLength(0);
+      expect(c).toBeDefined();
+    });
+
+    it('writes a typed sync_run row for work and none for an idle tick; warnings count a metric', async () => {
+      await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('10:20:00'));
+      let registered: ScheduledJob | undefined;
+      const scheduler = {
+        register: (j: ScheduledJob) => void (registered = j),
+      } as unknown as SchedulerService;
+      const counted: string[] = [];
+      const metrics: Metrics = {
+        increment: (name, attrs) => void counted.push(`${name}:${String(attrs?.['code'])}`),
+      };
+      const poll = { poller: { inFlightSince: undefined } } as unknown as LivePollJob;
+      const job = new RollupJob(rig.db, metrics, scheduler, poll);
+      job.onModuleInit();
+      expect(registered).toBeDefined();
+      const details = (await job.run(new AbortController().signal, () => clock.t)) as RollupDetails;
+      expect(details.buckets).toBe(1);
+      const rows = await q<{
+        status: string;
+        source_system: string;
+        details: unknown;
+        items_written: number;
+        lag_seconds: number | null;
+      }>(
+        `SELECT status, source_system, details, items_written, lag_seconds FROM integration.sync_run WHERE job = 'rollup'`,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: 'ok', source_system: 'nexus', items_written: 1 });
+      const parsed = syncRunDetailsSchema.parse(rows[0]!.details);
+      expect(parsed).toMatchObject({ job: 'rollup', buckets: 1, bucketRows: 1 });
+      // Nothing to do: no row.
+      expect(await job.run(new AbortController().signal, () => clock.t)).toBeNull();
+      expect(await q(`SELECT 1 FROM integration.sync_run WHERE job = 'rollup'`)).toHaveLength(1);
+      // A skipped period is a warning: the row is partial and the metric is counted.
+      await new RollupStore(rig.db).saveState(
+        {
+          v: 1,
+          fiveMin: '2031-02-28T23:00:00.000Z',
+          hour: '2031-02-28T23:00:00.000Z',
+          day: '2031-02-28T20:00:00.000Z',
+          lastPollRunId: 0,
+          late: [],
+          lateHours: [],
+          lateDays: [],
+          cursor: null,
+        },
+        undefined,
+      );
+      await job.run(new AbortController().signal, () => clock.t);
+      const partial = await q<{ status: string }>(
+        `SELECT status FROM integration.sync_run WHERE job = 'rollup' ORDER BY id DESC LIMIT 1`,
+      );
+      expect(partial[0]!.status).toBe('partial');
+      expect(counted).toContain(`${SYNC_WARNING_METRIC}:retention_skipped`);
+    });
+
+    it('the worker role can write the rollup tables and run the functions, and cannot delete from them', async () => {
+      await expect(rig.db.deleteFrom('telemetry.rollup_5m').execute()).rejects.toThrow(
+        /permission denied/,
+      );
+      await expect(rig.db.deleteFrom('telemetry.rollup_1d').execute()).rejects.toThrow(
+        /permission denied/,
+      );
+    });
+
+    it('a 5-minute bucket without any packet stays absent', async () => {
+      await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('11:00:00'));
+      await drain();
+      const buckets = await q<{ n: number }>(`SELECT count(*)::int AS n FROM telemetry.rollup_5m`);
+      expect(buckets[0]!.n).toBe(1); // 11 hours of nothing else, and no zero rows
+      expect(D10).toBeGreaterThan(0);
+    });
+  },
+);
