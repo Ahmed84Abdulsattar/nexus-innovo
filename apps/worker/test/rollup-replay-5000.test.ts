@@ -163,8 +163,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
       // The hour closes right after its last bucket: either in the same tick or in the next one.
       clock.t += MIN;
-      for (let i = 0; i < 5; i++)
-        if (!(await run(`after bucket ${BUCKETS - 1} #${i}`)).idle) continue;
+      // A slow machine may need more ticks (each stops at its budget): go on until a tick has nothing to do.
+      for (let i = 0; i < 30; i++) {
+        if ((await run(`after bucket ${BUCKETS - 1} #${i}`)).idle) break;
+      }
       expect(Number(await scalar(rig.admin, `SELECT count(*) FROM telemetry.rollup_5m`))).toBe(
         N * BUCKETS,
       );
