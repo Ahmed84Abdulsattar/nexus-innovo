@@ -1,6 +1,6 @@
 import { createBrowserRouter, createMemoryRouter, type RouteObject } from 'react-router';
 import { NotFound, PageLoading, RouteError } from '../components/feedback';
-import { adminPageRoute } from '../features/admin';
+import { adminPageRoute, adminUsersRoute } from '../features/admin';
 import { ComingLaterPage } from '../features/coming-later/ComingLaterPage';
 import { devRoutes } from '../features/dev';
 import { portfolioRoutes } from '../features/portfolio';
@@ -74,7 +74,9 @@ export const routes: RouteObject[] = [
           },
           ...ADMIN_DESTINATIONS.map((item): RouteObject => ({
             element: <RequirePermission anyOf={[item.permission]} />,
-            children: [adminPageRoute(item.to.slice(1))],
+            children: [
+              item.to === '/admin/users' ? adminUsersRoute : adminPageRoute(item.to.slice(1)),
+            ],
           })),
           ...(import.meta.env.DEV ? devRoutes : []),
           { path: '*', element: <NotFound /> },

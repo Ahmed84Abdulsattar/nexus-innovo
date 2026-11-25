@@ -180,10 +180,10 @@ describe('route guards', () => {
   });
 
   it.each([
-    ['admin', '/admin/users', 'Admin'],
+    ['admin', '/admin/users', 'Users and roles'],
     ['admin', '/admin', 'Admin'],
     ['admin', '/admin/integrations', 'Admin'],
-    ['admin', '/admin/users/42/edit', 'Admin'],
+    ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
     ['site_user', '/notifications', 'Notifications'],
     ['viewer', '/projects/abc/equipment', 'Equipment'],
@@ -199,7 +199,7 @@ describe('route guards', () => {
     expect(screen.queryByRole('heading', { name: 'Page not found' })).toBeNull();
     expect(mainNav()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
-    expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Users and roles' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Admin' })).toBeInTheDocument();
   });
 
@@ -208,7 +208,7 @@ describe('route guards', () => {
     sessionStorage.setItem('nexus.devAuth.user', 'admin');
     await renderApp('/admin/users', null);
     expect(screen.queryByRole('heading', { name: 'Page not found' })).toBeNull();
-    expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Users and roles' })).toBeInTheDocument();
   });
 });
 
