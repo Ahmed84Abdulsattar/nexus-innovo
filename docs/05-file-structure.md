@@ -128,6 +128,7 @@ nexus/
 │   │   │   │   ├── db/               # Nest DatabaseModule (DB token: the Kysely provider). The table types are generated into db/src/types.ts (@nexus/db), not here
 │   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), ProblemDetails DTO,
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
+│   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
 │   │   │   │   └── logging/
 │   │   │   └── modules/

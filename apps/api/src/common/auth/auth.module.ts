@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import type { Database } from '@nexus/db';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import { DB } from '../db/database.module.js';
 import { UserRateLimiter } from '../rate-limit/rate-limit.js';
 import { ProblemJsonFilter } from '../http/problem-json.filter.js';
 import { AccessChangeListener } from './access-change-listener.js';
@@ -33,7 +36,12 @@ import { ProjectScopeGuard } from './project-scope.guard.js';
         return createKeyResolver(new URL(config.auth.jwksUrl));
       },
     },
-    { provide: ACCESS_DIRECTORY, useClass: PostgresAccessDirectory },
+    {
+      provide: ACCESS_DIRECTORY,
+      inject: [DB, AuditWriter, APP_CONFIG],
+      useFactory: (db: Database, audit: AuditWriter, config: AppConfig) =>
+        new PostgresAccessDirectory(db, audit, config.auth.mode === 'dev' ? 'dev' : 'entra'),
+    },
     { provide: CLOCK, useValue: (): number => Date.now() },
     AccessContextService,
     // Clears the access cache on every instance when the database announces a change.

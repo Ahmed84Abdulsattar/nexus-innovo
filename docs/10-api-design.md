@@ -11,7 +11,7 @@
 - **Filtering:** plain query params (`?state=active&district=…&q=text`). **Sorting:** `?sort=name` or `?sort=-updatedAt`.
 - **Time ranges:** `?from=ISO&to=ISO` in UTC. The server picks the resolution (raw / 5m / 1h / 1d) automatically, and the client can override it with `?resolution=1h`. 5m is available only within `retention.rollup_5m_days` (60). Older ranges fall back to 1h. The response always states the `resolution` it used.
 - **Coverage:** every rollup bucket returned carries `packets` (samples Nexus stored) and `expectedPackets` (bucket width × `telemetry.expected_packets_per_minute`, interim until Q12), so charts can show data coverage (ADR 0007). Nexus never fills a thin bucket.
-- **Errors:** RFC 9457 `application/problem+json` `{ type, title, status, detail, correlationId }`, plus `errors: [{ path, message }]` on 422. The shape is `problemDetailsSchema` in `packages/shared` and the `ProblemDetails` component in OpenAPI; every error response uses it, including unknown routes.
+- **Errors:** RFC 9457 `application/problem+json` `{ type, title, status, detail, correlationId }`, plus `errors: [{ path, message }]` on 422. The shape is `problemDetailsSchema` in `packages/shared` and the `ProblemDetails` component in OpenAPI; every error response uses it, including unknown routes. `correlationId` is the server-generated request id (a UUID), never a client header; the audit log stores the same value as `correlation_id` (`08` §2 step 6).
   - 401: bad or missing token.
   - 403: valid token, but missing the `access_as_user` scope or the required permission.
   - 404: not found or out of project scope.
@@ -64,7 +64,7 @@
 | GET/POST `/admin/link-todo` | admin.integrations | List and resolve linking items (link to project, map type, map status label, ignore) | R-62 |
 | GET/POST/PATCH `/admin/projects`, `/admin/projects/{projectId}` | admin.projects.manage | Create a project (pilot / until Q1), edit admin-held fields (name, state, coordinates, district, boundary), assign assets `{ assetIds[] }` | R-63 |
 | GET/PUT `/admin/settings`, `/admin/feature-flags` | admin.settings | Settings and flags | — |
-| GET `/admin/audit` | audit.read | Audit log | R-05 |
+| GET `/admin/audit` | audit.read (admin only) | The audit log, newest first, paged. **Admin-wide, not project-scoped** (`audit.log` has no project column; the only roles that can call it see everything). Filters: `from`, `to` (ISO; default the last 7 days, at most 400 days, `from` < `to`, so only the monthly partitions in range are read), `actor` (user id), `action` (exact, or a prefix when it ends with `*`, e.g. `export.*`), `targetType`, `targetId`. Item: `{ id, at, actor: { userId, displayName, email } or null, action, targetType, targetId, details, ip, userAgent, requestId }`; `details` is JSON as stored (bounded to 8 KB and secret-free when written, before/after where a change has them, plus a snapshot of the actor). The cursor holds the keyset `(at, id)` and the resolved `from`; 422 for a bad cursor. `Cache-Control: no-store`. | R-05 |
 | GET `/health/live`, `/health/ready` | none | Probes (`ready` checks the DB) | — |
 
 ## Live push message format (Web PubSub, group `project:{id}`; slim, ADR 0008)

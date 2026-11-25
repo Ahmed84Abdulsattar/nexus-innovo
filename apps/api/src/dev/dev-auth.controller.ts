@@ -12,6 +12,8 @@ import { ApiExcludeController } from '@nestjs/swagger';
 import { DEV_USERS, devTokenRequestSchema, type DevTokenResponse } from '@nexus/shared';
 import type { IncomingHttpHeaders } from 'node:http';
 import { createZodDto } from 'nestjs-zod';
+import { auditContextFromRequest } from '../common/audit/audit-context.js';
+import { AuditWriter } from '../common/audit/audit-writer.js';
 import { DEV_KEY_SOURCE } from '../common/auth/dev-key-source.js';
 import { Public } from '../common/auth/decorators.js';
 import { APP_CONFIG, type AppConfig } from '../config/env.js';
@@ -31,6 +33,7 @@ export class DevAuthController {
   constructor(
     @Inject(DEV_KEY_SOURCE) private readonly keys: DevKeyService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
   ) {}
 
   @Public()
@@ -38,7 +41,13 @@ export class DevAuthController {
   @HttpCode(200)
   async token(
     @Body() body: DevTokenRequestDto,
-    @Req() request: { headers: IncomingHttpHeaders; raw: { socket: { remoteAddress?: string } } },
+    @Req()
+    request: {
+      id?: string;
+      ip?: string;
+      headers: IncomingHttpHeaders;
+      raw: { socket: { remoteAddress?: string } };
+    },
   ): Promise<DevTokenResponse> {
     // Also checked by LocalRequestHook on every route; repeated here so this route is safe alone.
     // The socket peer, never request.ip (a proxy header could set that).
@@ -71,6 +80,14 @@ export class DevAuthController {
       },
       auth.issuer,
       auth.audiences[0] as string,
+    );
+    await this.audit.recordStandalone(
+      {
+        action: 'dev.token_issued',
+        target: { type: 'dev_user', id: user.key },
+        details: { authMode: 'dev', userKey: user.key, oid: user.oid },
+      },
+      auditContextFromRequest(request),
     );
     return {
       tokenType: 'Bearer',

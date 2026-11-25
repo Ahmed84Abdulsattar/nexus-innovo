@@ -861,6 +861,9 @@ CREATE TABLE audit.log (
   PRIMARY KEY (id, at)
 ) PARTITION BY RANGE (at);
 CREATE INDEX audit_user_time_idx ON audit.log (user_id, at DESC);
+CREATE INDEX audit_at_id_idx ON audit.log (at DESC, id DESC);                       -- GET /admin/audit, newest first
+CREATE INDEX audit_action_time_idx ON audit.log (action, at DESC);                 -- filter by event
+CREATE INDEX audit_target_time_idx ON audit.log (target_type, target_id, at DESC); -- filter by target
 
 -- =====================================================================
 -- READ VIEWS (used by API modules that own no tables: equipment, energy, portfolio tiles)

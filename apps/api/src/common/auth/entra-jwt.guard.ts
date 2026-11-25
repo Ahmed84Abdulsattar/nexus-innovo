@@ -16,6 +16,7 @@ import {
   InactiveUserError,
   type SignedInIdentity,
 } from './access-context.js';
+import { clientCorrelationId, correlationId } from '../http/correlation.js';
 import { UserRateLimiter } from '../rate-limit/rate-limit.js';
 import { resolveAccessPolicy } from './access-policy.js';
 import type { AuthRequest } from './request.js';
@@ -161,6 +162,9 @@ export class EntraJwtGuard implements CanActivate {
         ...(request.ip ? { ip: request.ip } : {}),
         ...(typeof userAgent === 'string' ? { userAgent } : {}),
         ...(correlationId(request) ? { correlationId: correlationId(request) } : {}),
+        ...(clientCorrelationId(request.headers)
+          ? { clientCorrelationId: clientCorrelationId(request.headers) }
+          : {}),
       },
     };
   }
@@ -179,16 +183,4 @@ function bearerToken(request: AuthRequest): string {
 
 function firstString(...values: unknown[]): string | undefined {
   return values.find((v): v is string => typeof v === 'string' && v !== '');
-}
-
-/**
- * The id the error filter returns as correlationId: a short harmless x-correlation-id header, else the
- * request id. Kept in step with common/http/problem-json.filter.ts (that folder is owned by S1-03), so
- * an audit row and an error response of one request carry the same id.
- */
-function correlationId(request: AuthRequest): string | undefined {
-  const header = request.headers['x-correlation-id'];
-  const value = Array.isArray(header) ? header[0] : header;
-  if (value && /^[\w-]{1,64}$/.test(value)) return value;
-  return request.id === undefined ? undefined : String(request.id);
 }
