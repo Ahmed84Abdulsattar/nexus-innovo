@@ -136,8 +136,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
           sql`INSERT INTO audit.log (id, action) OVERRIDING SYSTEM VALUE VALUES (1, 'chosen id')`,
         ),
       ).toBe('42501');
+      // A plain insert of id fails earlier, on the identity column (428C9); either way it is rejected.
+      expect(['428C9', '42501']).toContain(
+        await code(sql`INSERT INTO audit.log (id, action) VALUES (2, 'chosen id plain')`),
+      );
       expect(await code(sql`INSERT INTO audit.log (action) VALUES ('allowed')`)).toBe('no error');
-      expect(await rows(`action IN ('backdated', 'chosen id')`)).toHaveLength(0);
+      expect(await rows(`action IN ('backdated', 'chosen id', 'chosen id plain')`)).toHaveLength(0);
     });
 
     it('has the indexes the list query uses, on the parent and its partitions (M3)', async () => {

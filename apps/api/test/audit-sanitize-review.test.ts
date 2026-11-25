@@ -142,6 +142,15 @@ describe('shrinking step by step and long lists (M5)', () => {
   });
 });
 
+describe('keys named code (QA N1)', () => {
+  it.each(['code', 'Code', 'auth_code', 'authorization_code'])('redacts %s', (key) => {
+    expect(stored({ [key]: SECRET })).not.toContain(SECRET);
+  });
+  it.each(['postcode', 'zipCode', 'countryCode', 'statusCode'])('keeps %s', (key) => {
+    expect(stored({ [key]: 'AE-123' })).toContain('AE-123');
+  });
+});
+
 describe('object keys (L5)', () => {
   it('keeps a __proto__ key as an ordinary key', () => {
     const { value } = sanitizeDetails(JSON.parse('{"__proto__":{"a":1},"x":2}'));

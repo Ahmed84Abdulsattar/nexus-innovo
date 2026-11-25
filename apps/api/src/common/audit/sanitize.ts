@@ -42,7 +42,9 @@ export function isSecretKey(key: string): boolean {
   const k = normalizeKey(key);
   // eslint-disable-next-line no-control-regex
   if (/[^\u0000-\u007f]/.test(k)) return true; // not ASCII after normalising: cannot be judged, redact
-  return !SAFE_KEYS.has(k) && SECRET_KEY.test(k);
+  if (SAFE_KEYS.has(k)) return false;
+  // A bare `code` is an auth code; keys that only contain it (postcode, countryCode) are not.
+  return k === 'code' || SECRET_KEY.test(k);
 }
 
 /** Text that looks like a secret wherever it appears. Each entry replaces matches itself. */
@@ -57,7 +59,8 @@ const SECRET_TEXT: ReadonlyArray<readonly [RegExp, string]> = [
     '$1[redacted]',
   ],
   // Authorization header values
-  [/\b(Basic|Bearer|SharedAccessSignature)\s+\S+/gi, '$1 [redacted]'],
+  // (invisible format characters between the word and the value, such as U+200B, count as spaces)
+  [/\b(Basic|Bearer|SharedAccessSignature)[\s\p{Cf}]+\S+/giu, '$1 [redacted]'],
   // connection strings: Password=...;  AccountKey=...
   [/(password|pwd|accountkey|sharedaccesskey)\s*=\s*[^;\s]+/gi, '$1=[redacted]'],
 ];
