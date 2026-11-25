@@ -32,9 +32,11 @@ export interface AccessAppUser {
   display_name: string | null;
   email: string | null;
   entra_oid: string;
+  groups_seen_at: Timestamp | null;
   id: Generated<string>;
   is_active: Generated<boolean>;
   job_title: string | null;
+  last_group_ids: Generated<string[]>;
   last_seen_at: Timestamp | null;
   tenant_id: string;
 }

@@ -36,14 +36,20 @@ const env = {
   LIVE_MODE: 'poll',
   VITE_AUTH_MODE: 'dev',
   VITE_USE_MOCKS: 'false',
-  VITE_API_BASE_URL: 'http://localhost:3000/v1',
+  // The API origin: the typed client adds the /v1 of each path (docs/10).
+  VITE_API_BASE_URL: 'http://localhost:3000',
 };
 
-// The map: with the mocks off, /v1/config comes from the API and serves ARCGIS_API_KEY. If only the
-// developer key (VITE_DEV_ARCGIS_API_KEY, used by the mock) is set, hand it to the local API.
-if (!env.ARCGIS_API_KEY && env.VITE_DEV_ARCGIS_API_KEY) env.ARCGIS_API_KEY = env.VITE_DEV_ARCGIS_API_KEY;
+// The map: with the mocks off, /v1/config comes from the API and serves ARCGIS_API_KEY; the web app
+// has no key path of its own (S1-11). A developer's older .env may still name the key
+// VITE_DEV_ARCGIS_API_KEY: it is handed to the API as ARCGIS_API_KEY (by name only, never printed),
+// the web app never sees it (HIDE.web), and one line asks for the rename.
+if (!env.ARCGIS_API_KEY && env.VITE_DEV_ARCGIS_API_KEY) {
+  env.ARCGIS_API_KEY = env.VITE_DEV_ARCGIS_API_KEY;
+  console.warn('[dev:local] Using VITE_DEV_ARCGIS_API_KEY from .env as ARCGIS_API_KEY. Please rename it to ARCGIS_API_KEY in .env (the old name is removed).');
+}
 if (!env.ARCGIS_API_KEY) {
-  console.warn('[dev:local] No ARCGIS_API_KEY or VITE_DEV_ARCGIS_API_KEY in .env: the map will say "Map key not configured".');
+  console.warn('[dev:local] No ARCGIS_API_KEY in .env: the map will say "Map key not configured".');
 }
 
 /**
@@ -61,7 +67,7 @@ const HIDE = {
   db: [/^VITE_/, /^DATOMS_/, /^ARCGIS_API_KEY$/, /^WORKER_DATABASE_URL$/],
   api: [/^DATOMS_/, /^WORKER_DATABASE_URL$/, /^DATABASE_ADMIN_URL$/, /^VITE_/],
   worker: [/^VITE_/, /^ARCGIS_API_KEY$/, /^DATABASE_ADMIN_URL$/],
-  web: [/^DATOMS_/, /^DATABASE_/, /^WORKER_DATABASE_URL$/, /^ARCGIS_API_KEY$/],
+  web: [/^DATOMS_/, /^DATABASE_/, /^WORKER_DATABASE_URL$/, /^ARCGIS_API_KEY$/, /^VITE_DEV_ARCGIS_API_KEY$/],
 };
 
 /** True when something already listens on this port (IPv4 or IPv6 loopback). */

@@ -1,19 +1,21 @@
-import type { ConfigResponse, ProjectMapPage } from '@nexus/shared';
 import { http, HttpResponse } from 'msw';
-import { SAMPLE_PROJECTS, SAMPLE_STATE_LABELS } from './sampleProjects';
+import type { components } from '../api/schema';
+import {
+  SAMPLE_PROJECTS,
+  SAMPLE_STATE_LABELS,
+  summarize,
+  type SampleProject,
+} from './sampleProjects';
+
+type ConfigBody = components['schemas']['ConfigResponseDto_Output'];
 
 /**
- * The developer's own ArcGIS key for the local mock only (docs/sprints/S0.md section 5). It is read
- * in Vite dev mode and nowhere else; in a production build this file is not part of the bundle, and
- * the build fails if the variable is set. Empty means "not configured".
+ * Same shape and defaults as the API's GET /v1/config (apps/api/src/modules/config). The key is an
+ * argument: the mocks never read one from the environment (S1-11), so in mock mode the map says
+ * "Map key not configured". Use `pnpm dev:local` for the real key from the API.
  */
-function devKey(): string {
-  return import.meta.env.DEV ? (import.meta.env.VITE_DEV_ARCGIS_API_KEY ?? '') : '';
-}
-
-export function configBody(apiKey: string): ConfigResponse {
+export function configBody(apiKey = ''): ConfigBody {
   return {
-    // Same shape and defaults as the API's GET /v1/config (apps/api/src/modules/config).
     arcgis: {
       apiKey,
       basemaps: {
@@ -32,12 +34,47 @@ export function configBody(apiKey: string): ConfigResponse {
   };
 }
 
-export const configHandler = (apiKey: () => string = devKey) =>
+export const configHandler = (apiKey: () => string = () => '') =>
   http.get('*/v1/config', () => HttpResponse.json(configBody(apiKey())));
 
-export const projectsHandler = (items = SAMPLE_PROJECTS) =>
-  http.get('*/v1/projects', () =>
-    HttpResponse.json({ items, nextCursor: null } satisfies ProjectMapPage),
-  );
+const compare = (key: 'name' | 'state' | 'updatedAt') => (a: SampleProject, b: SampleProject) => {
+  // The sample data has no updatedAt; the name stands in for it.
+  const field = key === 'updatedAt' ? 'name' : key;
+  return a[field].localeCompare(b[field]) || a.id.localeCompare(b.id);
+};
 
-export const handlers = [configHandler(), projectsHandler()];
+/**
+ * GET /v1/projects as the API does it: filters `state`, `type`, `district`, `q`, a `sort`, and
+ * keyset-style paging (`limit`, `cursor`; here the cursor is just the offset). Tests can read the
+ * requests with `server.use` to assert the parameters.
+ */
+export const projectsHandler = (items: readonly SampleProject[] = SAMPLE_PROJECTS) =>
+  http.get('*/v1/projects', ({ request }) => {
+    const url = new URL(request.url);
+    const q = url.searchParams.get('q')?.toLowerCase();
+    const state = url.searchParams.get('state');
+    const type = url.searchParams.get('type')?.toLowerCase();
+    const district = url.searchParams.get('district');
+    const sort = url.searchParams.get('sort') ?? 'name';
+    const limit = Number(url.searchParams.get('limit') ?? 50);
+    const offset = Number(url.searchParams.get('cursor') ?? 0);
+    const key = sort.replace(/^-/, '') as 'name' | 'state' | 'updatedAt';
+    const sorted = items
+      .filter(
+        (p) =>
+          (!q || p.name.toLowerCase().includes(q) || (p.code ?? '').toLowerCase().includes(q)) &&
+          (!state || p.state === state) &&
+          (!type || p.type?.toLowerCase() === type) &&
+          (!district || p.districtId === district),
+      )
+      .sort(compare(key));
+    if (sort.startsWith('-')) sorted.reverse();
+    const page = sorted.slice(offset, offset + limit);
+    const next = offset + limit < sorted.length ? String(offset + limit) : null;
+    return HttpResponse.json({ items: page, nextCursor: next });
+  });
+
+export const projectsSummaryHandler = (items: readonly SampleProject[] = SAMPLE_PROJECTS) =>
+  http.get('*/v1/projects/summary', () => HttpResponse.json(summarize(items)));
+
+export const handlers = [configHandler(), projectsSummaryHandler(), projectsHandler()];

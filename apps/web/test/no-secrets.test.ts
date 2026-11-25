@@ -35,8 +35,8 @@ it('no tracked file contains an ArcGIS key', () => {
   expect(offenders).toEqual([]);
 });
 
-it('.env.example lists the dev key variable with no value', () => {
+it('.env.example lists the API key variable with no value and no removed dev variable', () => {
   const example = readFileSync(join(repoRoot, '.env.example'), 'utf8');
-  expect(example).toMatch(/^VITE_DEV_ARCGIS_API_KEY=$/m);
+  expect(example).not.toMatch(/VITE_DEV_ARCGIS_API_KEY/);
   expect(example).toMatch(/^ARCGIS_API_KEY=$/m);
 });

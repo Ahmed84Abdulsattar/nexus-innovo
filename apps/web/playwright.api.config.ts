@@ -3,9 +3,11 @@ import process from 'node:process';
 import { defineConfig } from '@playwright/test';
 
 // End-to-end against the REAL local API (AUTH_MODE=dev) and a local PostgreSQL, with the MSW mocks
-// off. Run: `pnpm --filter @nexus/web test:e2e:api` (set E2E_PORT to a free port for the web; the
-// API listens on 3000, which must be free). The spec skips itself when PostgreSQL does not answer.
-const port = Number(process.env['E2E_PORT'] ?? 5173);
+// off. Run: `E2E_PORT=<free> E2E_API_PORT=<free> pnpm --filter @nexus/web test:e2e:api`. Never use
+// 3000 or 5173 on a shared machine: both ports default to values that are likely to be free, and a
+// running server is never reused. The specs skip themselves when PostgreSQL does not answer.
+const port = Number(process.env['E2E_PORT'] ?? 5273);
+const apiPort = Number(process.env['E2E_API_PORT'] ?? 3300);
 const origin = `http://localhost:${port}`;
 
 const localEnv = {
@@ -15,6 +17,9 @@ const localEnv = {
   DATABASE_URL: 'postgres://nexus_api_local@localhost:5432/nexus',
   WORKER_DATABASE_URL: 'postgres://nexus_worker_local@localhost:5432/nexus',
   CORS_ALLOWED_ORIGINS: origin,
+  PORT: String(apiPort),
+  // Present but empty blocks a value from the git-ignored .env: this run checks "Map key not configured".
+  ARCGIS_API_KEY: '',
 };
 
 /** Migrate and seed the local database once, before the servers start (idempotent). */
@@ -30,26 +35,30 @@ process.env['E2E_DB_READY'] = dbReady ? '1' : '0';
 export default defineConfig({
   testDir: './e2e-api',
   outputDir: './e2e-api/results',
+  // The first page load compiles the app in a cold Vite dev server, which is slow on a loaded machine.
+  timeout: 180_000,
+  workers: 1,
+  expect: { timeout: 60_000 },
   use: { baseURL: origin, trace: 'off', video: 'off' },
   webServer: dbReady
     ? [
         {
           command: 'pnpm --filter @nexus/api dev',
           env: localEnv,
-          url: 'http://localhost:3000/health/live',
+          url: `http://localhost:${apiPort}/health/live`,
           reuseExistingServer: false,
-          timeout: 120_000,
+          timeout: 300_000,
         },
         {
           command: `pnpm exec vite --port ${port}`,
           env: {
             VITE_AUTH_MODE: 'dev',
             VITE_USE_MOCKS: 'false',
-            VITE_API_BASE_URL: 'http://localhost:3000/v1',
+            VITE_API_BASE_URL: `http://localhost:${apiPort}`,
           },
           url: origin,
           reuseExistingServer: false,
-          timeout: 120_000,
+          timeout: 300_000,
         },
       ]
     : [],

@@ -8,8 +8,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { meResponseSchema, type PermissionKey } from '@nexus/shared';
-import { ApiError } from '../api/client';
-import { createPendingClient } from '../api/queries/pendingClient';
+import { api, ApiError } from '../api/client';
 import { DevSignInItems } from './DevSignInItems';
 import {
   DEV_AUTH_STORAGE_KEY,
@@ -68,8 +67,11 @@ export function useDevSession(): CurrentSession {
     queryKey: ['me', state.userKey],
     enabled: state.token !== null,
     retry: false,
-    // GET /v1/me (S1-10). Typed through the pending client: the generated schema keeps the /v1 prefix in its paths.
-    queryFn: async () => meResponseSchema.parse((await createPendingClient().GET('/me')).data),
+    queryFn: async () => {
+      const { data } = await api.GET('/v1/me');
+      if (!data) throw new Error('GET /v1/me returned no body.');
+      return meResponseSchema.parse(data);
+    },
   });
 
   const signOut = useCallback(() => {

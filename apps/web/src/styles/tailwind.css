@@ -66,3 +66,29 @@
     outline-offset: 2px;
   }
 }
+
+/*
+ * Cue that a sideways-scrolling row has more to show (the main nav on a phone): a soft shadow on a
+ * side that has hidden content, gone at the ends. Pure CSS (the "local" cover technique), so it
+ * needs no script and costs nothing when the row fits. Used with `overflow-x-auto bg-surface-raised`.
+ */
+@utility scroll-fade-x {
+  --scroll-shadow: color-mix(in srgb, var(--fg) 28%, transparent);
+  background-image:
+    linear-gradient(to right, var(--surface-raised), var(--surface-raised)),
+    linear-gradient(to left, var(--surface-raised), var(--surface-raised)),
+    linear-gradient(to right, var(--scroll-shadow), transparent),
+    linear-gradient(to left, var(--scroll-shadow), transparent);
+  background-position:
+    left center,
+    right center,
+    left center,
+    right center;
+  background-repeat: no-repeat;
+  background-size:
+    1.5rem 100%,
+    1.5rem 100%,
+    0.75rem 100%,
+    0.75rem 100%;
+  background-attachment: local, local, scroll, scroll;
+}

@@ -40,7 +40,8 @@ export const devUsers = DEV_USERS.map((u) => ({ key: u.key, label: u.label }));
 
 /** Asks the local API for a token for a demo user. Rejects with the API's message on failure. */
 export async function requestDevToken(userKey: string): Promise<DevTokenResponse> {
-  const url = `${resolveApiBase().href.replace(/\/$/, '')}/dev/token`;
+  // Not in the OpenAPI document (local only), so the path is spelled out on the API origin.
+  const url = `${resolveApiBase().origin}/v1/dev/token`;
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

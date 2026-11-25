@@ -133,6 +133,7 @@ nexus/
 │   │   │   │   └── logging/
 │   │   │   └── modules/
 │   │   │       ├── access/           # me, users, roles, group mappings, project access
+│   │   │       ├── admin-access/     # admin users, group-role mappings, project assignment (S2-06), AccessChangedBus
 │   │   │       ├── audit/
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
 │   │   │       ├── spatial/          # buildings, levels, zones

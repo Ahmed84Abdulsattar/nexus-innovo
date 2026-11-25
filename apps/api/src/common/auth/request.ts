@@ -7,6 +7,8 @@ export interface AuthPrincipal {
   displayName?: string;
   email?: string;
   access: AccessContext;
+  /** The `groups` claim of this request's token (unchecked strings). The admin last-admin check needs them. */
+  groupIds?: string[];
 }
 
 /** The parts of the (Fastify) request the auth code touches. */

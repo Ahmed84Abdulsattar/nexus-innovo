@@ -56,7 +56,11 @@ export type AuditEvent =
   | {
       action: 'access.group_role_changed';
       target: AuditTarget;
-      details: Change & { change: 'added' | 'changed' | 'removed'; groupId: string };
+      details: Change & {
+        change: 'added' | 'changed' | 'removed';
+        groupId: string;
+        roleCode: string;
+      };
     }
   /** A role granted to or revoked from a single user (R-60). */
   | {
@@ -74,7 +78,7 @@ export type AuditEvent =
   | {
       action: 'access.project_assignment_changed';
       target: AuditTarget;
-      details: {
+      details: Change & {
         change: 'granted' | 'revoked';
         subjectType: 'user' | 'group';
         subjectId: string;
@@ -116,6 +120,7 @@ export const IDENTIFYING_KEYS = [
   'key',
   'kind',
   'groupId',
+  'roleCode',
   'userId',
   'role',
   'subjectType',
