@@ -228,6 +228,8 @@ export const rollupWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('late_overflow'), count: z.number().int().min(1) }),
   /** The saved progress could not be read (damaged value); the job started again from the retention floors. */
   z.object({ code: z.literal('cursor_invalid') }),
+  /** The retry list was full: the oldest parked period was dropped and will not be retried. Count of periods. */
+  z.object({ code: z.literal('retry_overflow'), count: z.number().int().min(1) }),
   /**
    * A unit failed with a permanent error (SQLSTATE 22, 23 or 42) five ticks in a row, or kept failing with a
    * transient one for more than 24 h. It is parked and retried about once an hour (`retrying`); S8-02 alerts on it.

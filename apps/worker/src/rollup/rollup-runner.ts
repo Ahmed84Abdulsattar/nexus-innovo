@@ -160,6 +160,7 @@ export async function runRollupTick(
   };
   const skipped: Record<RollupLevel, number> = { '5m': 0, '1h': 0, '1d': 0 };
   let lateOverflow = 0;
+  let retryOverflow = 0;
   let dirty = false;
 
   const finish = (state: RollupState | null): RollupTickResult => {
@@ -174,6 +175,7 @@ export async function runRollupTick(
       }
     }
     if (lateOverflow > 0) warnings.push({ code: 'late_overflow', count: lateOverflow });
+    if (retryOverflow > 0) warnings.push({ code: 'retry_overflow', count: retryOverflow });
     details.durationMs = Math.max(0, Math.round(mono() - monoStart));
     if (details.durationMs > 30_000) {
       warnings.push({ code: 'slow_tick', durationMs: details.durationMs });
@@ -242,6 +244,24 @@ export async function runRollupTick(
     dirty = true;
   }
   const st: RollupState = state;
+  // Retry entries: never in the future (a damaged lastTry would stop the retry for good), and never at or
+  // past the watermark of their level (a parked period is always behind it).
+  {
+    const before = st.retry.length;
+    st.retry = st.retry.filter(
+      (r) =>
+        ms(r.from) <
+        (r.level === '5m' ? ms(st.fiveMin) : r.level === '1h' ? ms(st.hour) : ms(st.day)),
+    );
+    let changed = st.retry.length !== before;
+    for (const r of st.retry) {
+      if (!(ms(r.lastTry) <= startedMs)) {
+        r.lastTry = iso(startedMs);
+        changed = true;
+      }
+    }
+    if (changed) dirty = true;
+  }
   // A saved place is never trusted beyond what is possible now (a damaged or tampered cursor): the
   // watermarks cannot be in the future, in the order, or before 2020, and the poll run id cannot be ahead.
   {
@@ -309,6 +329,8 @@ export async function runRollupTick(
     const known = retryIndex(u.level, from);
     if (known >= 0) {
       st.retry[known]!.lastTry = iso(startedMs); // already parked: try again in an hour
+      // The retry entry covers the period (its success runs complete()): a late copy must not block the queue.
+      if (u.kind === 'late') removeLate(u.level, from);
       st.cursor = null;
       return;
     }
@@ -336,7 +358,10 @@ export async function runRollupTick(
     else st.day = iso(u.from + width(u.level, u.from));
     st.cursor = null;
     st.retry.push({ level: u.level, kind: u.kind, from, lastTry: iso(startedMs) });
-    if (st.retry.length > MAX_PARKED) st.retry.shift();
+    if (st.retry.length > MAX_PARKED) {
+      st.retry.shift(); // the oldest parked period is no longer retried: counted and warned
+      retryOverflow++;
+    }
     st.parked.push({ level: u.level, kind: u.kind, from });
     if (st.parked.length > MAX_PARKED) st.parked.shift();
     details.parked++;
@@ -388,7 +413,7 @@ export async function runRollupTick(
     // --- 5 minutes
     while (st.late.length > 0) {
       const t = ms(st.late[0]!);
-      if (t < floor5 || t >= ms(st.fiveMin)) {
+      if (t < floor5 || t >= ms(st.fiveMin) || retryIndex('5m', st.late[0]!) >= 0) {
         if (t < floor5) skipped['5m']++;
         st.late.shift();
         dirty = true;
@@ -416,7 +441,7 @@ export async function runRollupTick(
     // --- 1 hour (an hour is complete when the 5-minute watermark has passed its end)
     while (st.lateHours.length > 0) {
       const t = ms(st.lateHours[0]!);
-      if (t < floorHour || t >= ms(st.hour)) {
+      if (t < floorHour || t >= ms(st.hour) || retryIndex('1h', st.lateHours[0]!) >= 0) {
         if (t < floorHour) skipped['1h']++;
         st.lateHours.shift();
         dirty = true;
@@ -439,7 +464,7 @@ export async function runRollupTick(
     // --- 1 Dubai day (complete when the hour watermark has passed its end)
     while (st.lateDays.length > 0) {
       const t = ms(st.lateDays[0]!);
-      if (t < floorDay || t >= ms(st.day)) {
+      if (t < floorDay || t >= ms(st.day) || retryIndex('1d', st.lateDays[0]!) >= 0) {
         if (t < floorDay) skipped['1d']++;
         st.lateDays.shift();
         dirty = true;

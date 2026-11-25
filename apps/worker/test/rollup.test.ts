@@ -96,6 +96,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         [asset],
       );
     const iso = (d: Date): string => d.toISOString();
+    const iso0 = (t: number): string => new Date(t).toISOString();
     const load = async () => {
       const s = await new RollupStore(rig.db).loadState();
       if (s === null || s === 'invalid') throw new Error('the rollup state is missing or damaged');
@@ -692,6 +693,57 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect((await stats('rollup_5m', a))[0]!.stats['x']).toMatchObject({ max: 1, n: 1 });
       expect(((await store.loadState()) as { retry: unknown[] }).retry).toEqual([]);
     });
+
+    for (const level of ['5m', '1h'] as const) {
+      it(`a period on the retry list does not block the queue: new ${level} periods keep being rolled up (B1)`, async () => {
+        await insertPackets(a, [
+          [at('10:01:00'), { x: 1 }],
+          [at('12:01:00'), { x: 5 }],
+        ]);
+        clock.t = Date.parse(at('11:30:00'));
+        await drain();
+        const store = new RollupStore(rig.db);
+        const stuck = Date.parse(at('10:00:00'));
+        class Stuck extends RollupStore {
+          override async refresh(...args: Parameters<RollupStore['refresh']>): Promise<number> {
+            if (args[0] === level && args[1] === stuck) {
+              throw Object.assign(new Error('permanent'), { code: '22003' });
+            }
+            return super.refresh(...args);
+          }
+        }
+        const failing = new Stuck(rig.db);
+        // 1. The normal unit at 10:00 is made current again and fails with a permanent error: parked.
+        const state = await load();
+        await store.saveState(
+          level === '5m' ? { ...state, fiveMin: iso0(stuck) } : { ...state, hour: iso0(stuck) },
+          undefined,
+        );
+        for (let i = 0; i < 5; i++) await tick({ store: failing });
+        const parked = await load();
+        expect(parked.retry.map((r) => r.level)).toEqual([level]);
+        // 2. A late packet in the parked period is recorded for the same period (and its hour), as the poll does.
+        await store.saveState(
+          {
+            ...parked,
+            late: ['2031-03-10T10:00:00.000Z'],
+            lateHours: level === '1h' ? ['2031-03-10T10:00:00.000Z'] : [],
+          },
+          undefined,
+        );
+        // 3. The queue keeps moving: a later period (12:00) is rolled up although 10:00 keeps failing.
+        clock.t = Date.parse(at('13:30:00'));
+        await drain({ store: failing });
+        const after = await load();
+        expect(after.late).toEqual([]);
+        expect(after.lateHours).toEqual([]);
+        expect(Date.parse(after.fiveMin)).toBeGreaterThanOrEqual(Date.parse(at('13:00:00')));
+        expect(Date.parse(after.hour)).toBeGreaterThanOrEqual(Date.parse(at('13:00:00')));
+        const hours = (await stats('rollup_1h', a)).map((r) => iso(r.bucket));
+        expect(hours).toContain('2031-03-10T12:00:00.000Z');
+        expect(after.retry.map((r) => r.from)).toEqual(['2031-03-10T10:00:00.000Z']); // still retried
+      });
+    }
 
     it('a transient error never parks a unit, however often it repeats (N1a)', async () => {
       await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
