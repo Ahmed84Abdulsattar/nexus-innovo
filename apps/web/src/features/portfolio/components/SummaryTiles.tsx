@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useProjectsSummary } from '../../../api/queries';
 import { ErrorState } from '../../../components/feedback';
 import { StateTag } from './StateTag';
@@ -53,6 +53,9 @@ export function SummaryTiles({
 }) {
   const summary = useProjectsSummary();
   const data = summary.data;
+  // Phones: one compact row that expands on tap, so the Map/List tabs and the map stay near the top.
+  const [expanded, setExpanded] = useState(false);
+  const dash = (value: number | undefined) => (value === undefined ? '—' : String(value));
 
   if (summary.isError) {
     return (
@@ -64,44 +67,65 @@ export function SummaryTiles({
     );
   }
   return (
-    <div
-      aria-label="Portfolio summary"
-      aria-busy={summary.isPending}
-      role="group"
-      className="grid grid-cols-2 gap-2 sm:grid-cols-4"
-    >
-      <Tile title="Projects" value={data?.total} />
-      <Tile
-        title="Districts"
-        value={data?.byDistrict.length}
-        note={data ? `${data.withoutDistrict} without district` : undefined}
-      />
-      <Tile
-        title="Types"
-        value={data?.byType.length}
-        note={data ? `${data.withoutType} without type` : undefined}
-      />
-      <Tile title="By state" className="col-span-2 sm:col-span-1">
-        {data ? (
-          data.byState.length === 0 ? (
-            <p className="mt-1 text-2xl font-semibold">—</p>
+    <>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls="portfolio-summary-tiles"
+        onClick={() => setExpanded((open) => !open)}
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised px-3 py-2 text-left text-sm shadow-card md:hidden"
+      >
+        <span>
+          <span className="font-semibold">{dash(data?.total)}</span> projects
+          <span aria-hidden="true"> · </span>
+          <span className="font-semibold">{dash(data?.byDistrict.length)}</span> districts
+          <span aria-hidden="true"> · </span>
+          <span className="font-semibold">{dash(data?.byType.length)}</span> types
+        </span>
+        <span className="shrink-0 text-xs font-medium text-fg-muted">
+          {expanded ? 'Hide details' : 'Details'}
+        </span>
+      </button>
+      <div
+        id="portfolio-summary-tiles"
+        aria-label="Portfolio summary"
+        aria-busy={summary.isPending}
+        role="group"
+        className={`mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 md:mt-0 ${expanded ? '' : 'max-md:hidden'}`}
+      >
+        <Tile title="Projects" value={data?.total} />
+        <Tile
+          title="Districts"
+          value={data?.byDistrict.length}
+          note={data ? `${data.withoutDistrict} without district` : undefined}
+        />
+        <Tile
+          title="Types"
+          value={data?.byType.length}
+          note={data ? `${data.withoutType} without type` : undefined}
+        />
+        <Tile title="By state" className="col-span-2 sm:col-span-1">
+          {data ? (
+            data.byState.length === 0 ? (
+              <p className="mt-1 text-2xl font-semibold">—</p>
+            ) : (
+              <ul className="mt-2 flex flex-col gap-1">
+                {data.byState.map((entry) => (
+                  <li key={entry.state} className="flex items-center justify-between gap-2 text-sm">
+                    <StateTag state={entry.state} label={stateLabel(entry.state)} />
+                    <span className="font-semibold">{entry.count}</span>
+                  </li>
+                ))}
+              </ul>
+            )
           ) : (
-            <ul className="mt-2 flex flex-col gap-1">
-              {data.byState.map((entry) => (
-                <li key={entry.state} className="flex items-center justify-between gap-2 text-sm">
-                  <StateTag state={entry.state} label={stateLabel(entry.state)} />
-                  <span className="font-semibold">{entry.count}</span>
-                </li>
-              ))}
-            </ul>
-          )
-        ) : (
-          <p className="mt-1 text-2xl font-semibold">
-            <span aria-hidden="true">—</span>
-            <span className="sr-only">No data yet</span>
-          </p>
-        )}
-      </Tile>
-    </div>
+            <p className="mt-1 text-2xl font-semibold">
+              <span aria-hidden="true">—</span>
+              <span className="sr-only">No data yet</span>
+            </p>
+          )}
+        </Tile>
+      </div>
+    </>
   );
 }
