@@ -438,31 +438,60 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
         )
       ).rows[0];
 
-    it('mirrors the web mock: ten projects with the same names, states and locations', async () => {
+    it('mirrors the web mock: ten projects with the same names, codes, states, types, districts and locations', async () => {
       const r = await admin.query<{
         name: string;
+        code: string | null;
         state: string;
+        type: string | null;
+        district: string | null;
+        emirate: string | null;
         latitude: string;
         longitude: string;
       }>(
-        `SELECT name, state, latitude, longitude FROM core.project WHERE source_system='sample' ORDER BY name`,
+        `SELECT p.name, p.code, p.state, p.project_type AS type, d.name AS district, d.emirate,
+                p.latitude, p.longitude
+           FROM core.project p LEFT JOIN core.district d ON d.id = p.district_id
+          WHERE p.source_system = 'sample' ORDER BY p.name`,
       );
+      // The web mock keeps its rows in a JSON file that this test reads, so the two cannot drift.
       const { readFileSync } = await import('node:fs');
       const { fileURLToPath } = await import('node:url');
-      const ts = readFileSync(
-        fileURLToPath(new URL('../../web/src/test/sampleProjects.ts', import.meta.url)),
-        'utf8',
-      );
-      const mock = [
-        ...ts.matchAll(
-          /name:\s*'([^']+)',\s*state:\s*'([^']+)',\s*latitude:\s*([\d.]+),\s*longitude:\s*([\d.]+)/g,
-        ),
-      ].map((m) => ({ name: m[1], state: m[2], latitude: Number(m[3]), longitude: Number(m[4]) }));
+      const mock = (
+        JSON.parse(
+          readFileSync(
+            fileURLToPath(new URL('../../web/src/test/sampleProjects.data.json', import.meta.url)),
+            'utf8',
+          ),
+        ) as {
+          name: string;
+          code: string | null;
+          state: string;
+          type: string | null;
+          district: string | null;
+          emirate: string | null;
+          latitude: number;
+          longitude: number;
+        }[]
+      ).map(({ name, code, state, type, district, emirate, latitude, longitude }) => ({
+        name,
+        code,
+        state,
+        type,
+        district,
+        emirate,
+        latitude,
+        longitude,
+      }));
       expect(mock).toHaveLength(10);
       expect(
         r.rows.map((x) => ({
           name: x.name,
+          code: x.code,
           state: x.state,
+          type: x.type,
+          district: x.district,
+          emirate: x.emirate,
           latitude: Number(x.latitude),
           longitude: Number(x.longitude),
         })),

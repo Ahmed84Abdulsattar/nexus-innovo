@@ -58,7 +58,9 @@ test.describe('portfolio without a key (MSW mock)', () => {
       await page.setViewportSize(viewport);
       await page.goto('/');
       await expect(page.getByText('Map key not configured')).toBeVisible();
-      await expect(page.getByRole('listitem')).toHaveCount(10);
+      await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toHaveCount(
+        10,
+      );
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
@@ -80,7 +82,9 @@ test.describe('portfolio map with a real key', () => {
       await page.setViewportSize(viewport);
       await page.goto('/');
       const map = page.getByRole('region', { name: 'Project map' });
-      await expect(page.getByRole('listitem')).toHaveCount(10);
+      await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toHaveCount(
+        10,
+      );
 
       const surface = map.locator('.esri-view-surface');
       for (const [mode, label] of [

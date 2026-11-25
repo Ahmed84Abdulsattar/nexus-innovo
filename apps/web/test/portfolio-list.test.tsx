@@ -9,7 +9,7 @@ import type { MapAdapterProps } from '../src/components/map/adapter';
 import { PortfolioPage } from '../src/features/portfolio/PortfolioPage';
 import { configHandler, projectsHandler, projectsSummaryHandler } from '../src/test/handlers';
 import {
-  SAMPLE_DISTRICTS,
+  SAMPLE_DISTRICT_IDS,
   SAMPLE_PROJECTS,
   summarize,
   type SampleProject,
@@ -66,10 +66,10 @@ describe('summary tiles (GET /v1/projects/summary)', () => {
     renderPage();
     const tiles = await screen.findByRole('group', { name: 'Portfolio summary' });
     await waitFor(() => expect(within(tiles).getByLabelText('Projects')).toHaveTextContent('10'));
-    expect(within(tiles).getByLabelText('Districts')).toHaveTextContent('2');
-    expect(within(tiles).getByLabelText('Districts')).toHaveTextContent('3 without district');
-    expect(within(tiles).getByLabelText('Types')).toHaveTextContent('3');
-    expect(within(tiles).getByLabelText('Types')).toHaveTextContent('2 without type');
+    expect(within(tiles).getByLabelText('Districts')).toHaveTextContent('9');
+    expect(within(tiles).getByLabelText('Districts')).toHaveTextContent('1 without district');
+    expect(within(tiles).getByLabelText('Types')).toHaveTextContent('4');
+    expect(within(tiles).getByLabelText('Types')).toHaveTextContent('1 without type');
     const states = within(tiles).getByLabelText('By state');
     expect(within(states).getByText('Active').closest('li')).toHaveTextContent('4');
     expect(within(states).getByText('Central store').closest('li')).toHaveTextContent('2');
@@ -104,14 +104,14 @@ describe('project list (GET /v1/projects)', () => {
     const rows = await list();
     const first = (await within(rows).findByText('Sample project 01')).closest('button')!;
     expect(first).toHaveTextContent('Active');
-    expect(first).toHaveTextContent('SP-01');
-    expect(first).toHaveTextContent('Sample district A, Abu Dhabi');
-    expect(first).toHaveTextContent('Type: Residential');
-    expect(first).toHaveTextContent('1 equipment');
+    expect(first).toHaveTextContent('SMP-01');
+    expect(first).toHaveTextContent('Abu Dhabi City, Abu Dhabi');
+    expect(first).toHaveTextContent('Type: residential');
+    expect(first).toHaveTextContent('0 equipment');
     // Sample 10 has no district and no type: dashes, not blanks or zeros.
     const tenth = within(rows).getByText('Sample project 10').closest('button')!;
     expect(tenth).toHaveTextContent('Type: —');
-    expect(tenth.textContent).toMatch(/SP-10District —/);
+    expect(tenth.textContent).toMatch(/Code —District —/);
   });
 
   it('loads every keyset page (limit 100, cursor from nextCursor) so the pins are the whole list', async () => {
@@ -222,23 +222,18 @@ describe('search and filters (S2-05)', () => {
     const user = userEvent.setup();
     renderPage();
     await screen.findByText('Sample project 10');
-    await waitFor(() => expect(screen.getByRole('option', { name: /Commercial/ })).toBeTruthy());
-    await user.selectOptions(screen.getByLabelText('Type'), 'Commercial');
-    await waitFor(() => expect(seen.at(-1)!.get('type')).toBe('Commercial'));
-    await user.selectOptions(
-      screen.getByLabelText('District'),
-      SAMPLE_DISTRICTS['Sample district A'].id,
-    );
-    await waitFor(() =>
-      expect(seen.at(-1)!.get('district')).toBe(SAMPLE_DISTRICTS['Sample district A'].id),
-    );
+    await waitFor(() => expect(screen.getByRole('option', { name: /commercial/ })).toBeTruthy());
+    await user.selectOptions(screen.getByLabelText('Type'), 'commercial');
+    await waitFor(() => expect(seen.at(-1)!.get('type')).toBe('commercial'));
+    await user.selectOptions(screen.getByLabelText('District'), SAMPLE_DISTRICT_IDS['Dubai']!);
+    await waitFor(() => expect(seen.at(-1)!.get('district')).toBe(SAMPLE_DISTRICT_IDS['Dubai']!));
     await user.selectOptions(screen.getByLabelText('Sort'), '-name');
     await waitFor(() => expect(seen.at(-1)!.get('sort')).toBe('-name'));
     const url = screen.getByTestId('url').textContent!;
-    expect(url).toContain('type=Commercial');
-    expect(url).toContain(`district=${SAMPLE_DISTRICTS['Sample district A'].id}`);
+    expect(url).toContain('type=commercial');
+    expect(url).toContain(`district=${SAMPLE_DISTRICT_IDS['Dubai']!}`);
     expect(url).toContain('sort=-name');
-    // One matching project: sample 09 (Commercial, district A).
+    // One matching project: sample 02 (commercial, Dubai).
     await waitFor(() => expect(screen.getByText(/^1 project/)).toBeInTheDocument());
   });
 
@@ -288,8 +283,8 @@ describe('search and filters (S2-05)', () => {
     renderPage();
     await screen.findByText('Sample project 10');
     const box = screen.getByRole('searchbox');
-    await user.type(box, 'SP-05{Enter}');
-    await waitFor(() => expect(seen.at(-1)!.get('q')).toBe('SP-05'));
+    await user.type(box, 'SMP-05{Enter}');
+    await waitFor(() => expect(seen.at(-1)!.get('q')).toBe('SMP-05'));
     await waitFor(() => expect(screen.getByText(/^1 project/)).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Clear search' }));
     await waitFor(() => expect(seen.at(-1)!.has('q')).toBe(false));
@@ -298,19 +293,19 @@ describe('search and filters (S2-05)', () => {
 
   it('a link reproduces the view: filters, search and sort are read from the URL', async () => {
     const seen = recordListRequests();
-    renderPage(`/?state=active&q=Sample&sort=-name&type=Residential`);
+    renderPage(`/?state=active&q=Sample&sort=-name&type=residential`);
     await waitFor(() => expect(seen.length).toBeGreaterThan(0));
     expect(Object.fromEntries(seen[0]!)).toMatchObject({
       state: 'active',
       q: 'Sample',
       sort: '-name',
-      type: 'Residential',
+      type: 'residential',
     });
     expect(screen.getByRole('searchbox')).toHaveValue('Sample');
     expect(screen.getByRole('button', { name: /^Active/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText('Sort')).toHaveValue('-name');
-    expect(screen.getByLabelText('Type')).toHaveValue('Residential');
-    await waitFor(() => expect(screen.getByText(/^3 projects/)).toBeInTheDocument());
+    expect(screen.getByLabelText('Type')).toHaveValue('residential');
+    await waitFor(() => expect(screen.getByText(/^1 project/)).toBeInTheDocument());
   });
 
   it('ignores a malformed link (bad district, bad sort, long text) instead of sending it', async () => {

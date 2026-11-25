@@ -1,72 +1,58 @@
 import type { components } from '../api/schema';
+import rows from './sampleProjects.data.json';
 
 export type SampleProject = components['schemas']['ProjectPageDto_Output']['items'][number];
 export type SampleSummary = components['schemas']['ProjectSummaryDto_Output'];
 
 /**
- * TEST DATA ONLY. Ten generic sample projects for the MSW mock (S0-09). The names are not real
- * sites (CLAUDE.md hard rule 3); the points are spread over the UAE to exercise clustering and
- * the state tokens. This file is imported only by src/test/ and the dev-only mock worker, and the
- * production build checks that none of it is in dist/. Shapes follow GET /v1/projects (S2-01).
+ * TEST DATA ONLY. The ten fictional sample projects of the MSW mock. The rows live in
+ * sampleProjects.data.json and mirror db/seeds/dev-sample-projects.sql exactly (name, code, state,
+ * type, district, emirate, location), so the mock looks like what the local API serves;
+ * apps/api/test/projects-db.test.ts reads the same JSON and compares it with the seeded rows.
+ * The names are not real sites (CLAUDE.md hard rule 3). This file is imported only by src/test/
+ * and the dev-only mock worker, and the production build checks that none of it is in dist/.
+ * District ids are made up here (the database generates its own); equipmentCount is 0 as in the seed.
  */
-export const SAMPLE_DISTRICTS = {
-  'Sample district A': {
-    id: '00000000-0000-4000-8000-00000000000a',
-    emirate: 'Abu Dhabi',
-  },
-  'Sample district B': {
-    id: '00000000-0000-4000-8000-00000000000b',
-    emirate: 'Dubai',
-  },
-} as const;
-
-function sample(
-  n: number,
-  state: string,
-  latitude: number | null,
-  longitude: number | null,
-  extra: Partial<SampleProject> = {},
-): SampleProject {
-  const id = String(n).padStart(2, '0');
-  return {
-    id: `00000000-0000-4000-8000-0000000001${id}`,
-    name: `Sample project ${id}`,
-    code: `SP-${id}`,
-    state,
-    type: null,
-    districtId: null,
-    district: null,
-    emirate: null,
-    latitude,
-    longitude,
-    equipmentCount: n,
-    ...extra,
-  };
+interface SampleRow {
+  n: number;
+  name: string;
+  code: string | null;
+  state: string;
+  type: string | null;
+  district: string | null;
+  emirate: string | null;
+  latitude: number;
+  longitude: number;
 }
 
-const A = {
-  districtId: SAMPLE_DISTRICTS['Sample district A'].id,
-  district: 'Sample district A',
-  emirate: 'Abu Dhabi',
-};
-const B = {
-  districtId: SAMPLE_DISTRICTS['Sample district B'].id,
-  district: 'Sample district B',
-  emirate: 'Dubai',
-};
+const districtId = (name: string) =>
+  '00000000-0000-4000-8000-' +
+  [...name]
+    .reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1e9, 7)
+    .toString()
+    .padStart(12, '0');
 
-export const SAMPLE_PROJECTS: SampleProject[] = [
-  sample(1, 'active', 24.45, 54.38, { type: 'Residential', ...A }),
-  sample(2, 'active', 25.2, 55.27, { type: 'Commercial', ...B }),
-  sample(3, 'active', 25.35, 55.4, { type: 'Residential', ...B }),
-  sample(4, 'central_store', 25.41, 55.44, { type: 'Infrastructure', ...B }),
-  sample(5, 'finished', 25.79, 55.95, { type: 'Commercial' }),
-  sample(6, 'in_bid', 25.12, 56.33, { ...A }),
-  sample(7, 'active', 24.21, 55.76, { type: 'Residential', ...A }),
-  sample(8, 'central_store', 25.56, 55.55, { type: 'Infrastructure' }),
-  sample(9, 'finished', 24.11, 52.73, { type: 'Commercial', ...A }),
-  sample(10, 'unknown', 23.13, 53.77),
-];
+/** Raw rows, as in the seed file. */
+export const SAMPLE_ROWS = rows as SampleRow[];
+
+export const SAMPLE_PROJECTS: SampleProject[] = SAMPLE_ROWS.map((row) => ({
+  id: '00000000-0000-4000-8000-00000000e0' + String(row.n).padStart(2, '0'),
+  name: row.name,
+  code: row.code,
+  state: row.state,
+  type: row.type,
+  districtId: row.district === null ? null : districtId(row.district),
+  district: row.district,
+  emirate: row.emirate,
+  latitude: row.latitude,
+  longitude: row.longitude,
+  equipmentCount: 0,
+}));
+
+/** The district ids of the mock, by name. */
+export const SAMPLE_DISTRICT_IDS = Object.fromEntries(
+  SAMPLE_PROJECTS.flatMap((p) => (p.district && p.districtId ? [[p.district, p.districtId]] : [])),
+) as Record<string, string>;
 
 /** State labels as the API would serve them in /v1/config enums. */
 export const SAMPLE_STATE_LABELS: Record<string, string> = {

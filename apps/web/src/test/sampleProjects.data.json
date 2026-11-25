@@ -1,0 +1,112 @@
+[
+  {
+    "n": 1,
+    "name": "Sample project 01",
+    "code": "SMP-01",
+    "state": "active",
+    "type": "residential",
+    "district": "Abu Dhabi City",
+    "emirate": "Abu Dhabi",
+    "latitude": 24.45,
+    "longitude": 54.38
+  },
+  {
+    "n": 2,
+    "name": "Sample project 02",
+    "code": "SMP-02",
+    "state": "active",
+    "type": "commercial",
+    "district": "Dubai",
+    "emirate": "Dubai",
+    "latitude": 25.2,
+    "longitude": 55.27
+  },
+  {
+    "n": 3,
+    "name": "Sample project 03",
+    "code": "SMP-03",
+    "state": "active",
+    "type": "infrastructure",
+    "district": "Sharjah",
+    "emirate": "Sharjah",
+    "latitude": 25.35,
+    "longitude": 55.4
+  },
+  {
+    "n": 4,
+    "name": "Sample project 04",
+    "code": "SMP-04",
+    "state": "central_store",
+    "type": "industrial",
+    "district": "Ajman",
+    "emirate": "Ajman",
+    "latitude": 25.41,
+    "longitude": 55.44
+  },
+  {
+    "n": 5,
+    "name": "Sample project 05",
+    "code": "SMP-05",
+    "state": "finished",
+    "type": "residential",
+    "district": "Ras Al Khaimah",
+    "emirate": "Ras Al Khaimah",
+    "latitude": 25.79,
+    "longitude": 55.95
+  },
+  {
+    "n": 6,
+    "name": "Sample project 06",
+    "code": "SMP-06",
+    "state": "in_bid",
+    "type": "commercial",
+    "district": "Fujairah",
+    "emirate": "Fujairah",
+    "latitude": 25.12,
+    "longitude": 56.33
+  },
+  {
+    "n": 7,
+    "name": "Sample project 07",
+    "code": "SMP-07",
+    "state": "active",
+    "type": "infrastructure",
+    "district": "Al Ain",
+    "emirate": "Abu Dhabi",
+    "latitude": 24.21,
+    "longitude": 55.76
+  },
+  {
+    "n": 8,
+    "name": "Sample project 08",
+    "code": "SMP-08",
+    "state": "central_store",
+    "type": "industrial",
+    "district": "Umm Al Quwain",
+    "emirate": "Umm Al Quwain",
+    "latitude": 25.56,
+    "longitude": 55.55
+  },
+  {
+    "n": 9,
+    "name": "Sample project 09",
+    "code": "SMP-09",
+    "state": "finished",
+    "type": "residential",
+    "district": "Al Dhafra",
+    "emirate": "Abu Dhabi",
+    "latitude": 24.11,
+    "longitude": 52.73
+  },
+  {
+    "n": 10,
+    "name": "Sample project 10",
+    "code": null,
+    "state": "unknown",
+    "type": null,
+    "district": null,
+    "emirate": null,
+    "latitude": 23.13,
+    "longitude": 53.77
+  }
+]
