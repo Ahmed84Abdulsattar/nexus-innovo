@@ -8,6 +8,8 @@ import {
   MAX_ATTEMPT_KEYS,
   MAX_PARKED,
   MAX_PENDING,
+  RETRY_EVERY_MS,
+  TRANSIENT_LIMIT_MS,
   type RollupLevel,
   type RollupState,
 } from './rollup-state.js';
@@ -150,6 +152,8 @@ export async function runRollupTick(
     dayRows: 0,
     doneThrough: { fiveMin: null, hour: null, day: null },
     pendingLate: 0,
+    parked: 0,
+    retrying: 0,
     budgetReached: false,
     durationMs: 0,
     warnings,
@@ -162,6 +166,7 @@ export async function runRollupTick(
     if (state) {
       details.doneThrough = { fiveMin: state.fiveMin, hour: state.hour, day: state.day };
       details.pendingLate = state.late.length + state.lateHours.length + state.lateDays.length;
+      details.retrying = state.retry.length;
     }
     for (const level of ['5m', '1h', '1d'] as const) {
       if (skipped[level] > 0) {
@@ -229,6 +234,8 @@ export async function runRollupTick(
       lateHours: [],
       lateDays: [],
       attempts: {},
+      transientSince: {},
+      retry: [],
       parked: [],
       cursor: null,
     };
@@ -284,32 +291,56 @@ export async function runRollupTick(
     else st.lateDays = st.lateDays.filter((x) => x !== from);
   };
 
+  const retryIndex = (level: RollupLevel, from: string): number =>
+    st.retry.findIndex((r) => r.level === level && r.from === from);
+
   /**
-   * A unit failed. After MAX_ATTEMPTS failed ticks in a row it is parked: a late unit leaves the queue, a
-   * normal one is passed by its watermark, so one bad period cannot stop all rollups for good. The operator
-   * sees it in `parked` (cursor) and as a `step_failed` warning.
+   * A unit failed. Only PERMANENT errors (SQLSTATE class 22, 23 or 42: the same call can never work) count
+   * toward parking, five ticks in a row; a transient error (connection, deadlock, lock or statement timeout,
+   * shutdown, or no code at all) never does, unless one unit keeps failing for more than 24 h. A parked
+   * unit is not lost: its period goes to the `retry` list and is tried again about once an hour until it
+   * works or falls below its retention floor. A normal unit is passed by its watermark so the queue moves
+   * (without the side effects of completing it); a late unit leaves the late queue. Counts are reset after
+   * every good batch, so a long unit with an occasional failure is never parked.
    */
-  const recordFailure = (u: Unit): void => {
-    const key = `${u.kind}:${u.level}:${iso(u.from)}`;
-    const n = (st.attempts[key] ?? 0) + 1;
+  const recordFailure = (u: Unit, error: unknown): void => {
     dirty = true;
-    if (n < MAX_ATTEMPTS) {
-      st.attempts[key] = n;
-      const keys = Object.keys(st.attempts);
-      if (keys.length > MAX_ATTEMPT_KEYS) delete st.attempts[keys[0]!];
+    const from = iso(u.from);
+    const known = retryIndex(u.level, from);
+    if (known >= 0) {
+      st.retry[known]!.lastTry = iso(startedMs); // already parked: try again in an hour
+      st.cursor = null;
       return;
     }
+    const key = `${u.kind}:${u.level}:${from}`;
+    let park = false;
+    if (isPermanentError(error)) {
+      const n = (st.attempts[key] ?? 0) + 1;
+      if (n >= MAX_ATTEMPTS) park = true;
+      else st.attempts[key] = n;
+    } else {
+      const since = st.transientSince[key] ?? iso(startedMs);
+      st.transientSince[key] = since;
+      if (startedMs - ms(since) > TRANSIENT_LIMIT_MS) park = true;
+    }
+    for (const map of [st.attempts, st.transientSince] as Record<string, unknown>[]) {
+      const keys = Object.keys(map);
+      if (keys.length > MAX_ATTEMPT_KEYS) delete map[keys[0]!];
+    }
+    if (!park) return;
     delete st.attempts[key];
-    if (u.kind === 'late') removeLate(u.level, iso(u.from));
-    else complete(u);
+    delete st.transientSince[key];
+    if (u.kind === 'late') removeLate(u.level, from);
+    else if (u.level === '5m') st.fiveMin = iso(u.from + width(u.level, u.from));
+    else if (u.level === '1h') st.hour = iso(u.from + width(u.level, u.from));
+    else st.day = iso(u.from + width(u.level, u.from));
     st.cursor = null;
-    st.parked.push({ level: u.level, kind: u.kind, from: iso(u.from) });
+    st.retry.push({ level: u.level, kind: u.kind, from, lastTry: iso(startedMs) });
+    if (st.retry.length > MAX_PARKED) st.retry.shift();
+    st.parked.push({ level: u.level, kind: u.kind, from });
     if (st.parked.length > MAX_PARKED) st.parked.shift();
-    warnings.push({
-      code: 'step_failed',
-      level: u.level,
-      message: `parked ${u.kind} unit after ${MAX_ATTEMPTS} failed ticks`,
-    });
+    details.parked++;
+    warnings.push({ code: 'unit_parked', level: u.level, kind: u.kind, from });
   };
 
   /** Reads the closed buckets the poll recorded as late (only periods already done once matter). */
@@ -346,9 +377,10 @@ export async function runRollupTick(
         if (c.kind === 'late') removeLate(c.level, c.from);
         st.cursor = null;
         dirty = true;
-      } else if (c.kind === 'late' || from === watermark) {
+      } else if (c.kind === 'late' ? from < watermark : from === watermark) {
         return { level: c.level, kind: c.kind, from, after: c.after };
       } else {
+        if (c.kind === 'late') removeLate(c.level, c.from); // at or after the watermark: the normal path covers it
         st.cursor = null; // stale: the watermark moved on
         dirty = true;
       }
@@ -425,6 +457,22 @@ export async function runRollupTick(
     if (ms(st.day) < dayLimit) {
       return { level: '1d', kind: 'normal', from: ms(st.day), after: null };
     }
+    // --- parked units: about once an hour, until they work or fall below their floor
+    for (let i = 0; i < st.retry.length; i++) {
+      const r = st.retry[i]!;
+      const t = ms(r.from);
+      const floor = r.level === '5m' ? floor5 : r.level === '1h' ? floorHour : floorDay;
+      if (t < floor) {
+        skipped[r.level]++;
+        st.retry.splice(i--, 1);
+        dirty = true;
+        continue;
+      }
+      if (startedMs - ms(r.lastTry) >= RETRY_EVERY_MS) {
+        // Tried as a late unit: done means "refreshed again", with the same follow-up to hour and day.
+        return { level: r.level, kind: 'late', from: t, after: null };
+      }
+    }
     return null;
   };
 
@@ -473,6 +521,10 @@ export async function runRollupTick(
       const ids = await store.assetBatch(u.level, u.from, to, after, batchSize);
       if (ids.length === 0) break;
       count(u, await store.refresh(u.level, u.from, to, ids, signal));
+      // A good batch: the unit is alive, so earlier failures no longer count against it.
+      delete st.attempts[`${u.kind}:${u.level}:${iso(u.from)}`];
+      delete st.transientSince[`${u.kind}:${u.level}:${iso(u.from)}`];
+      dirty = true;
       after = ids[ids.length - 1]!;
       if (ids.length < batchSize) break;
       st.cursor = { level: u.level, kind: u.kind, from: iso(u.from), after };
@@ -481,6 +533,9 @@ export async function runRollupTick(
     }
     st.cursor = null;
     delete st.attempts[`${u.kind}:${u.level}:${iso(u.from)}`];
+    delete st.transientSince[`${u.kind}:${u.level}:${iso(u.from)}`];
+    const wasParked = retryIndex(u.level, iso(u.from));
+    if (wasParked >= 0) st.retry.splice(wasParked, 1);
     complete(u);
     countDone(u);
     await save();
@@ -507,7 +562,7 @@ export async function runRollupTick(
     if (signal.aborted) throw error; // the leader lock was lost: no further write
     const level: RollupLevel = current?.level ?? '5m';
     warnings.push({ code: 'step_failed', level, message: safeRollupError(error) });
-    if (current) recordFailure(current);
+    if (current) recordFailure(current, error);
   }
   if (dirty && !signal.aborted) {
     try {
@@ -530,4 +585,13 @@ export function safeRollupError(error: unknown): string {
       : '';
   const name = error instanceof Error ? error.name : 'Error';
   return (code ? `${name} ${code}` : sanitizeErrorText(error)).slice(0, 200);
+}
+
+/** SQLSTATE class 22 (data), 23 (integrity) or 42 (syntax or access): repeating the call cannot help. */
+export function isPermanentError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? (error as { code: unknown }).code
+      : undefined;
+  return typeof code === 'string' && /^(22|23|42)/.test(code);
 }

@@ -10,7 +10,7 @@
 --     rollup_5m partition (they would have no partition to go to).
 --   * refresh_rollup_combine fixes p_width and p_tz per table pair (1 hour / UTC, 1 day / Asia/Dubai), refuses a
 --     window longer than 2 days, and locks the source table ACCESS SHARE before it reads the partition list.
---   * Both functions pin search_path = pg_catalog, pg_temp.
+--   * Both functions pin search_path = pg_catalog, pg_temp, refuse NULL arguments, and refuse a window over 2 days.
 -- Functions only: no table or data changes. db/roles.sql grants the new signatures (re-applied after every migration run).
 
 -- Up Migration
@@ -34,6 +34,12 @@ DECLARE
   v_oldest timestamptz;
   v_first timestamptz;
 BEGIN
+  IF p_from IS NULL OR p_to IS NULL THEN
+    RAISE EXCEPTION 'refresh_rollup_5m: p_from and p_to are required';
+  END IF;
+  IF p_to - p_from > interval '2 days' THEN
+    RAISE EXCEPTION 'refresh_rollup_5m: the window is longer than 2 days';
+  END IF;
   v_from := date_bin('5 minutes', p_from, v_origin);
   v_to := date_bin('5 minutes', p_to, v_origin);
   IF v_to < p_to THEN v_to := v_to + interval '5 minutes'; END IF;
@@ -99,6 +105,9 @@ DECLARE
   v_oldest timestamp;
   v_first timestamp;
 BEGIN
+  IF p_from IS NULL OR p_to IS NULL OR p_width IS NULL OR p_tz IS NULL THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: p_from, p_to, p_width and p_tz are required';
+  END IF;
   IF (p_source, p_target) NOT IN (
        ('telemetry.rollup_5m'::regclass, 'telemetry.rollup_1h'::regclass),
        ('telemetry.rollup_1h'::regclass, 'telemetry.rollup_1d'::regclass)) THEN

@@ -228,6 +228,16 @@ export const rollupWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('late_overflow'), count: z.number().int().min(1) }),
   /** The saved progress could not be read (damaged value); the job started again from the retention floors. */
   z.object({ code: z.literal('cursor_invalid') }),
+  /**
+   * A unit failed with a permanent error (SQLSTATE 22, 23 or 42) five ticks in a row, or kept failing with a
+   * transient one for more than 24 h. It is parked and retried about once an hour (`retrying`); S8-02 alerts on it.
+   */
+  z.object({
+    code: z.literal('unit_parked'),
+    level: z.enum(['5m', '1h', '1d']),
+    kind: z.enum(['normal', 'late']),
+    from: z.string(),
+  }),
   /** After this tick closed buckets still wait (a restart or a long outage). Catch-up continues next tick. */
   z.object({ code: z.literal('backlog'), buckets: z.number().int().min(1) }),
   /** One step failed (error name and SQLSTATE only); the next tick retries from the same watermark. */
@@ -262,6 +272,9 @@ export const rollupDetailsSchema = z.object({
   }),
   /** Late buckets still waiting for the next tick. */
   pendingLate: z.number().int().min(0),
+  /** Units parked in this tick, and units now waiting in the hourly retry list (older rows: 0). */
+  parked: z.number().int().min(0).default(0),
+  retrying: z.number().int().min(0).default(0),
   /** The tick stopped starting new work because its time budget was used. */
   budgetReached: z.boolean(),
   durationMs: z.number().int().min(0),

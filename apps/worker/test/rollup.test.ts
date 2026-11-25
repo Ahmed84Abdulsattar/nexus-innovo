@@ -286,6 +286,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           lateHours: ['2031-02-28T10:00:00.000Z'],
           lateDays: [],
           attempts: {},
+          transientSince: {},
+          retry: [],
           parked: [],
           cursor: null,
         },
@@ -327,6 +329,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           lateHours: [],
           lateDays: [],
           attempts: {},
+          transientSince: {},
+          retry: [],
           parked: [],
           cursor: null,
         },
@@ -542,6 +546,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           lateHours: [],
           lateDays: [],
           attempts: {},
+          transientSince: {},
+          retry: [],
           parked: [],
           cursor: null,
         },
@@ -633,7 +639,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       class FailingStore extends RollupStore {
         override async refresh(...args: Parameters<RollupStore['refresh']>) {
-          if (args[0] === '5m' && args[1] === Date.parse(bad)) throw new Error('boom');
+          // 23514 = check_violation (what a dropped partition gives): a permanent error
+          if (args[0] === '5m' && args[1] === Date.parse(bad)) {
+            throw Object.assign(new Error('boom'), { code: '23514' });
+          }
           return super.refresh(...args);
         }
       }
@@ -650,24 +659,99 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       for (let i = 0; i < 3; i++) await tick({ store: failing });
       expect(((await store.loadState()) as { late: string[] }).late).toEqual([bad, good]);
       const t5 = await tick({ store: failing });
-      expect(t5.details.warnings).toContainEqual(
-        expect.objectContaining({
-          code: 'step_failed',
-          message: expect.stringContaining('parked'),
-        }),
-      );
+      expect(t5.details.warnings).toContainEqual({
+        code: 'unit_parked',
+        level: '5m',
+        kind: 'late',
+        from: bad,
+      });
+      expect(t5.details.parked).toBe(1);
       const parked = (await store.loadState()) as {
         late: string[];
         parked: { from: string }[];
+        retry: { from: string }[];
         attempts: object;
       };
       expect(parked.late).toEqual([good]);
       expect(parked.parked.map((p) => p.from)).toEqual([bad]);
+      expect(parked.retry.map((p) => p.from)).toEqual([bad]);
       expect(parked.attempts).toEqual({});
       // The queue moves again: the good bucket is refreshed on the next tick.
       const t6 = await tick({ store: failing });
       expect(t6.details.lateBuckets).toBe(1);
+      expect(t6.details.retrying).toBe(1);
       expect((await stats('rollup_5m', a))[1]!.stats['x']).toMatchObject({ max: 2, n: 1 });
+      // Not tried again within the hour, even when the cause is fixed ...
+      expect((await tick({ store })).details.lateBuckets).toBe(0);
+      // ... and after the hour it is retried and succeeds: the data was never given up.
+      await rig.admin.query(`DELETE FROM telemetry.rollup_5m WHERE bucket = $1`, [bad]);
+      clock.t += 61 * MIN;
+      const retried = await tick({ store });
+      expect(retried.details.lateBuckets).toBe(1);
+      expect(retried.details.retrying).toBe(0);
+      expect((await stats('rollup_5m', a))[0]!.stats['x']).toMatchObject({ max: 1, n: 1 });
+      expect(((await store.loadState()) as { retry: unknown[] }).retry).toEqual([]);
+    });
+
+    it('a transient error never parks a unit, however often it repeats (N1a)', async () => {
+      await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('11:00:00'));
+      await drain();
+      const store = new RollupStore(rig.db);
+      const state = await load();
+      const bad = '2031-03-10T10:00:00.000Z';
+      await store.saveState({ ...state, late: [bad] }, undefined);
+      for (const code of ['40001', '57014', '55P03', undefined]) {
+        class Transient extends RollupStore {
+          override async refresh(...args: Parameters<RollupStore['refresh']>): Promise<number> {
+            void args;
+            throw Object.assign(new Error('transient'), code ? { code } : {});
+          }
+        }
+        for (let i = 0; i < 10; i++) await tick({ store: new Transient(rig.db) });
+      }
+      const after = await load();
+      expect(after.late).toEqual([bad]);
+      expect(after.parked).toEqual([]);
+      expect(after.retry).toEqual([]);
+      // Only a unit that has been failing for more than 24 h is parked.
+      clock.t += 25 * 60 * MIN;
+      class Always extends RollupStore {
+        override async refresh(...args: Parameters<RollupStore['refresh']>): Promise<number> {
+          void args;
+          throw Object.assign(new Error('transient'), { code: '40001' });
+        }
+      }
+      const t = await tick({ store: new Always(rig.db) });
+      expect(t.details.warnings).toContainEqual(expect.objectContaining({ code: 'unit_parked' }));
+    });
+
+    it('a long unit with an occasional failure is not parked, because every good batch resets the count (N1b)', async () => {
+      const assets = (
+        await q<{ id: string }>(
+          `SELECT id FROM core.asset WHERE external_id LIKE 'rollup-%' ORDER BY id`,
+        )
+      ).map((x) => x.id);
+      for (const id of assets) await insertPackets(id, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('10:20:00'));
+      let calls = 0;
+      class Flaky extends RollupStore {
+        override async refresh(...args: Parameters<RollupStore['refresh']>): Promise<number> {
+          calls++;
+          if (calls % 2 === 0) throw Object.assign(new Error('flaky'), { code: '23514' });
+          return super.refresh(...args);
+        }
+      }
+      const flaky = new Flaky(rig.db);
+      let parkedCount = 0;
+      for (let i = 0; i < 12; i++) {
+        const r = await tick({ store: flaky, batchSize: 1 });
+        parkedCount += r.details.parked;
+        if (r.idle) break;
+      }
+      expect(parkedCount).toBe(0);
+      expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(5);
+      expect((await load()).attempts).toEqual({});
     });
 
     it('the SQL functions refuse a wrong width or zone, a window over 2 days, and buckets with no partition (L1, M1d)', async () => {
@@ -686,6 +770,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       await bad(
         `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-03-10T00:00Z','2031-03-12T00:00:01Z')`,
+      );
+      // NULL arguments and a 5-minute window over 2 days are refused too (N2).
+      await bad(`SELECT telemetry.refresh_rollup_5m(NULL, '2031-03-10T02:00Z')`);
+      await bad(`SELECT telemetry.refresh_rollup_5m('2031-03-10T00:00Z', NULL)`);
+      await bad(`SELECT telemetry.refresh_rollup_5m('2031-03-10T00:00Z','2031-03-12T00:00:01Z')`);
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-03-10T00:00Z','2031-03-10T02:00Z',NULL)`,
+      );
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h',NULL,'2031-03-10T00:00Z','2031-03-10T02:00Z')`,
       );
       // The functions pin their search_path.
       const sp = await q<{ proconfig: string[] }>(

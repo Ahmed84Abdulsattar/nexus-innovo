@@ -19,6 +19,10 @@ export const MAX_PENDING = 1_000;
 export const MAX_ATTEMPTS = 5;
 export const MAX_PARKED = 100;
 export const MAX_ATTEMPT_KEYS = 200;
+/** A parked unit is tried again this often, until it succeeds or falls below its retention floor. */
+export const RETRY_EVERY_MS = 60 * 60_000;
+/** A unit that fails with transient errors for longer than this is parked as well. */
+export const TRANSIENT_LIMIT_MS = 24 * 60 * 60_000;
 
 export const rollupStateSchema = z.object({
   v: z.literal(1),
@@ -30,12 +34,29 @@ export const rollupStateSchema = z.object({
   late: z.array(iso).max(MAX_PENDING),
   lateHours: z.array(iso).max(MAX_PENDING),
   lateDays: z.array(iso).max(MAX_PENDING),
-  /** Failed ticks per unit (`kind:level:from`), removed on success. */
+  /** Failed ticks per unit (`kind:level:from`) with a PERMANENT error; reset after every good batch. */
   attempts: z
     .record(z.string().max(60), z.number().int().min(1).max(MAX_ATTEMPTS))
     .refine((r) => Object.keys(r).length <= MAX_ATTEMPT_KEYS)
     .default({}),
-  /** Units given up after MAX_ATTEMPTS failures, for the operator (newest last, at most MAX_PARKED). */
+  /** When a unit first failed with a TRANSIENT error (reset after every good batch); parked after 24 h. */
+  transientSince: z
+    .record(z.string().max(60), iso)
+    .refine((r) => Object.keys(r).length <= MAX_ATTEMPT_KEYS)
+    .default({}),
+  /** Parked units waiting to be tried again about once an hour (see `RETRY_EVERY_MS`). */
+  retry: z
+    .array(
+      z.object({
+        level: levelSchema,
+        kind: z.enum(['normal', 'late']),
+        from: iso,
+        lastTry: iso,
+      }),
+    )
+    .max(MAX_PARKED)
+    .default([]),
+  /** Units that were parked, for the operator (newest last, at most MAX_PARKED). */
   parked: z
     .array(z.object({ level: levelSchema, kind: z.enum(['normal', 'late']), from: iso }))
     .max(MAX_PARKED)

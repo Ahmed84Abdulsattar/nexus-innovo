@@ -151,6 +151,8 @@ export class LivePoller {
       const budget = isBudgetSkip(error);
       const details = emptyDetails(this.deps.mode);
       details.lateBuckets = this.lateList(details.warnings);
+      // The only warning a failed tick can carry (late_truncated): logged and counted like any other.
+      for (const w of details.warnings) this.deps.onWarning(w);
       if (budget) details.skipped = 'budget';
       else if (isAuthFailure(error)) details.skipped = 'auth';
       result = {

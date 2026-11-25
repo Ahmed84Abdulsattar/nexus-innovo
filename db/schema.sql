@@ -678,6 +678,12 @@ DECLARE
   v_oldest timestamptz;
   v_first timestamptz;
 BEGIN
+  IF p_from IS NULL OR p_to IS NULL THEN
+    RAISE EXCEPTION 'refresh_rollup_5m: p_from and p_to are required';
+  END IF;
+  IF p_to - p_from > interval '2 days' THEN
+    RAISE EXCEPTION 'refresh_rollup_5m: the window is longer than 2 days';
+  END IF;
   v_from := date_bin('5 minutes', p_from, v_origin);
   v_to := date_bin('5 minutes', p_to, v_origin);
   IF v_to < p_to THEN v_to := v_to + interval '5 minutes'; END IF;
@@ -743,6 +749,9 @@ DECLARE
   v_oldest timestamp;
   v_first timestamp;
 BEGIN
+  IF p_from IS NULL OR p_to IS NULL OR p_width IS NULL OR p_tz IS NULL THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: p_from, p_to, p_width and p_tz are required';
+  END IF;
   IF (p_source, p_target) NOT IN (
        ('telemetry.rollup_5m'::regclass, 'telemetry.rollup_1h'::regclass),
        ('telemetry.rollup_1h'::regclass, 'telemetry.rollup_1d'::regclass)) THEN
