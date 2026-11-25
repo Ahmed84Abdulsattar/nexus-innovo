@@ -13,7 +13,7 @@ import {
 } from '../navigation';
 
 const linkClass =
-  'inline-flex min-h-11 shrink-0 items-center rounded-md px-3 text-sm font-medium whitespace-nowrap text-fg hover:bg-surface aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-8';
+  'inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-sm md:px-3 font-medium whitespace-nowrap text-fg hover:bg-surface aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-8';
 
 function Link({ item }: { item: NavDestination }) {
   return (
@@ -49,7 +49,7 @@ export function MainNav() {
   return (
     <nav
       aria-label="Main"
-      className="flex min-h-12 items-center gap-1 overflow-x-auto border-b border-border bg-surface-raised px-3 md:px-6"
+      className="scroll-fade-x flex min-h-12 items-center gap-0 overflow-x-auto border-b border-border bg-surface-raised px-2 md:gap-1 md:px-6"
     >
       {main.slice(0, 1).map((item) => (
         <Link key={item.to} item={item} />

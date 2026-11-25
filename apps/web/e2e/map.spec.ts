@@ -2,13 +2,16 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { loadEnv } from 'vite';
 import { expectBasemapLoaded, expectCameraInUae, expectPinCount } from './basemap';
+import { mockPortfolioApi } from './mockApi';
 
-// The dev server (and its MSW /v1/config mock) reads the key from the git-ignored repo-root .env.
-// This process reads ONLY VITE_DEV_ARCGIS_API_KEY from it (never the whole file), just to decide
-// whether the real-map specs can run. Traces and videos stay off (playwright.config.ts) because
-// the SDK puts the key in tile URLs.
+// The real-map specs need an ArcGIS key. This process reads ONLY ARCGIS_API_KEY (or the removed
+// VITE_DEV_ARCGIS_API_KEY, so an old .env still works) from the git-ignored repo-root .env, by name,
+// and hands it to the page through mockPortfolioApi. Traces and videos stay off
+// (playwright.config.ts) because the SDK puts the key in tile URLs.
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const hasKey = Boolean(loadEnv('development', repoRoot, 'VITE_DEV_')['VITE_DEV_ARCGIS_API_KEY']);
+const fileEnv = loadEnv('development', repoRoot, ['ARCGIS_', 'VITE_DEV_ARCGIS_']);
+const apiKey = fileEnv['ARCGIS_API_KEY'] || fileEnv['VITE_DEV_ARCGIS_API_KEY'] || '';
+const hasKey = apiKey !== '';
 
 const viewports = {
   xl: { width: 1440, height: 900 },
@@ -48,8 +51,6 @@ test.describe('lazy loading (no key needed)', () => {
 });
 
 test.describe('portfolio without a key (MSW mock)', () => {
-  test.skip(hasKey, 'A key is set, so the map renders; see the real-key specs below.');
-
   for (const [name, viewport] of Object.entries(viewports)) {
     test(`shows "Map key not configured" and still lists the 10 projects at ${name}`, async ({
       page,
@@ -57,7 +58,12 @@ test.describe('portfolio without a key (MSW mock)', () => {
       await page.setViewportSize(viewport);
       await page.goto('/');
       await expect(page.getByText('Map key not configured')).toBeVisible();
-      await expect(page.getByRole('listitem')).toHaveCount(10);
+      // On a phone the list is its own tab (docs/11).
+      const listTab = page.getByRole('tab', { name: 'List' });
+      if (await listTab.isVisible()) await listTab.click();
+      await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toHaveCount(
+        10,
+      );
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
@@ -68,17 +74,20 @@ test.describe('portfolio without a key (MSW mock)', () => {
 
 // BLOCKED until an ArcGIS key exists (Q4, Q23): these need real basemap, elevation and 3D tiles.
 test.describe('portfolio map with a real key', () => {
-  test.skip(
-    !hasKey,
-    'BLOCKED: no ArcGIS key (VITE_DEV_ARCGIS_API_KEY empty; open questions Q4, Q23)',
-  );
+  test.skip(!hasKey, 'BLOCKED: no ArcGIS key (ARCGIS_API_KEY empty; open questions Q4, Q23)');
+  test.use({ serviceWorkers: 'block' });
+  test.beforeEach(async ({ page }) => {
+    await mockPortfolioApi(page, apiKey);
+  });
 
   for (const [name, viewport] of Object.entries(viewports)) {
     test(`UAE map switches 2D -> satellite -> 3D with one view at ${name}`, async ({ page }) => {
       await page.setViewportSize(viewport);
       await page.goto('/');
       const map = page.getByRole('region', { name: 'Project map' });
-      await expect(page.getByRole('listitem')).toHaveCount(10);
+      await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toHaveCount(
+        10,
+      );
 
       const surface = map.locator('.esri-view-surface');
       for (const [mode, label] of [

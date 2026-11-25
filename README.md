@@ -35,9 +35,11 @@ Notes:
 
 - Ports 3000 (API) and 5173 (web) must be free; `dev:local` checks and stops with a message if not.
 - The first open of http://localhost:5173 can take a minute (Vite's cold start).
-- **ArcGIS map:** set `VITE_DEV_ARCGIS_API_KEY` (or `ARCGIS_API_KEY`) in the git-ignored `.env`. `dev:local` passes it to the
-  local API, which serves it through `/v1/config`. Without a key the map says "Map key not configured". The key is never printed.
-- The Projects card showing an error ("Not found") is expected until S2-01 adds `GET /v1/projects`.
+- **ArcGIS map:** set `ARCGIS_API_KEY` in the git-ignored `.env` (your own key, limited to `http://localhost:5173/*`, `docs/runbooks/arcgis-key.md` §4). `dev:local` passes it to the
+  local API, which serves it through `/v1/config`; the web app has no key setting of its own. An old `VITE_DEV_ARCGIS_API_KEY` line in `.env` still works under `dev:local` (it prints one line asking you to rename it to `ARCGIS_API_KEY`).
+  Without a key the map says "Map key not configured". The key is never printed.
+- **Mocks only:** `pnpm --filter @nexus/web dev` (no API, MSW mocks on) serves sample projects and a config without a key, so the map there always says "Map key not configured". Use `pnpm dev:local` for the real map.
+- The project list shows what `GET /v1/projects` returns for the signed-in user. The seeded database has no projects until the catalogue sync has run, so the list is empty ("No projects assigned to you" for a viewer).
 - `pnpm dev` is the root `turbo run dev` (web, API and worker together, no local sign-in; the web app keeps its MSW mocks).
   Use `pnpm dev:local` for the real API with local sign-in.
 

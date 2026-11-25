@@ -37,16 +37,17 @@ describe('portfolio placeholder (MSW)', () => {
     const markers = last.props!.layers[0]!.markers;
     expect(markers).toHaveLength(10);
     expect(markers.every((m) => m.kind === 'project')).toBe(true);
-    expect(markers.find((m) => m.id === 'sample-04')?.colorKey).toBe('central_store');
+    expect(markers.find((m) => m.id === SAMPLE_PROJECTS[3]!.id)?.colorKey).toBe('central_store');
     expect(last.props!.layers[0]!.cluster).toBe(true);
   });
 
   it('lists every project with its state as text (not colour alone)', async () => {
     server.use(configHandler(() => 'test-key'));
     renderPage();
-    const list = await screen.findByRole('list');
+    const list = await screen.findByRole('list', { name: 'Projects' });
     await within(list).findByText('Sample project 10');
     expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+    // Within the list (not the summary tiles or the filter chips).
     expect(within(list).getAllByText('Active')).toHaveLength(4);
     expect(within(list).getAllByText('Central store')).toHaveLength(2);
   });
@@ -68,13 +69,23 @@ describe('portfolio placeholder (MSW)', () => {
       configHandler(() => 'test-key'),
       projectsHandler([
         ...SAMPLE_PROJECTS.slice(0, 2),
-        { id: 'x', name: 'No position', state: 'active', latitude: null, longitude: null },
+        {
+          ...SAMPLE_PROJECTS[0]!,
+          id: '00000000-0000-4000-8000-0000000009ff',
+          name: 'No position',
+          latitude: null,
+          longitude: null,
+        },
       ]),
     );
     renderPage();
-    await screen.findByText(/Not on map/);
-    expect(screen.getByText(/No position/, { selector: 'p' })).toBeInTheDocument();
-    expect(last.props!.layers[0]!.markers.map((m) => m.id)).toEqual(['sample-01', 'sample-02']);
+    const row = (await screen.findByText('No position')).closest('button')!;
+    expect(within(row).getByText('Not on map')).toBeInTheDocument();
+    expect(screen.getByText('3 projects, 2 on the map')).toBeInTheDocument();
+    expect(last.props!.layers[0]!.markers.map((m) => m.id)).toEqual([
+      SAMPLE_PROJECTS[0]!.id,
+      SAMPLE_PROJECTS[1]!.id,
+    ]);
   });
 
   it('shows the "Map key not configured" state but keeps the project list when there is no key', async () => {

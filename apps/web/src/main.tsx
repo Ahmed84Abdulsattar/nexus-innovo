@@ -10,7 +10,8 @@ const root = document.getElementById('root');
 if (!root) throw new Error('Missing #root element');
 
 async function start(rootElement: HTMLElement) {
-  // Dev only: MSW answers /v1/config and /v1/projects until the API serves them (S1-02, S1-04).
+  // Dev only: MSW answers /v1/config (always without a map key), /v1/projects and /v1/projects/summary
+  // with sample data, so the app runs with no API. The real map key comes only from the API's /v1/config.
   // `import.meta.env.DEV` is false in a build, so this branch, MSW and the sample data are dropped.
   // VITE_USE_MOCKS=false (dev only, docs/04) turns the mocks off so the real local API answers.
   if (import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS !== 'false') {
