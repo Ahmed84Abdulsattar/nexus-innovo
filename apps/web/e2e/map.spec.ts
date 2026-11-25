@@ -58,6 +58,9 @@ test.describe('portfolio without a key (MSW mock)', () => {
       await page.setViewportSize(viewport);
       await page.goto('/');
       await expect(page.getByText('Map key not configured')).toBeVisible();
+      // On a phone the list is its own tab (docs/11).
+      const listTab = page.getByRole('tab', { name: 'List' });
+      if (await listTab.isVisible()) await listTab.click();
       await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toHaveCount(
         10,
       );

@@ -1,5 +1,5 @@
 import type { components } from '../api/schema';
-import rows from './sampleProjects.data.json';
+import rows from './sampleProjects.data.json' with { type: 'json' };
 
 export type SampleProject = components['schemas']['ProjectPageDto_Output']['items'][number];
 export type SampleSummary = components['schemas']['ProjectSummaryDto_Output'];
