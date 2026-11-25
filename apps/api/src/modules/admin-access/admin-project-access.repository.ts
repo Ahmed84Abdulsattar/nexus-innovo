@@ -128,6 +128,8 @@ export class AdminProjectAccessRepository {
         .select('id')
         .where('id', '=', input.projectId)
         .where('retired_at', 'is', null)
+        // Shared lock: the project cannot be retired between this check and the insert.
+        .forShare()
         .executeTakeFirst();
       if (!project) throw new NotFoundException();
       if (input.userId) {

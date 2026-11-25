@@ -8,6 +8,7 @@ import { DB } from '../../common/db/database.module.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { AccessChangedBus } from './access-changed.js';
 import {
+  type AdminActor,
   assertAdminRemains,
   assertRoleExists,
   clip,
@@ -16,6 +17,7 @@ import {
   isAdminRole,
   isoTs,
   isUuid,
+  LOCKED_CHECK_ISOLATION,
   lockAdminGuard,
 } from './support.js';
 
@@ -165,45 +167,49 @@ export class AdminUsersRepository {
   async setActive(
     userId: string,
     isActive: boolean,
-    actorUserId: string,
+    actor: AdminActor,
     ctx: AuditContext,
   ): Promise<UserChange> {
-    const changed = await this.db.transaction().execute(async (trx) => {
-      await lockAdminGuard(trx);
-      const current = await trx
-        .selectFrom('access.app_user')
-        .select('is_active')
-        .where('id', '=', userId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!current) throw new NotFoundException();
-      if (current.is_active === isActive) return false;
-      if (!isActive && userId === actorUserId) {
-        throw new ConflictException('You cannot deactivate your own account.');
-      }
-      await trx
-        .updateTable('access.app_user')
-        .set({ is_active: isActive })
-        .where('id', '=', userId)
-        .execute();
-      if (!isActive && (await this.holdsAdminRoleDirectly(trx, userId))) {
-        await assertAdminRemains(trx, false);
-      }
-      await this.audit.record(
-        {
-          action: 'access.user_active_changed',
-          target: { type: 'app_user', id: userId },
-          details: {
-            userId,
-            before: { isActive: current.is_active },
-            after: { isActive },
+    const changed = await this.db
+      .transaction()
+      .setIsolationLevel(LOCKED_CHECK_ISOLATION)
+      .execute(async (trx) => {
+        await lockAdminGuard(trx);
+        const current = await trx
+          .selectFrom('access.app_user')
+          .select(['id', 'is_active'])
+          .where('id', '=', userId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!current) throw new NotFoundException();
+        if (current.is_active === isActive) return false;
+        // Compared with the id the database returned, not the string from the URL (case, format).
+        if (!isActive && current.id === actor.userId) {
+          throw new ConflictException('You cannot deactivate your own account.');
+        }
+        await trx
+          .updateTable('access.app_user')
+          .set({ is_active: isActive })
+          .where('id', '=', userId)
+          .execute();
+        if (!isActive && (await this.holdsAdminRoleDirectly(trx, userId))) {
+          await assertAdminRemains(trx, false, actor);
+        }
+        await this.audit.record(
+          {
+            action: 'access.user_active_changed',
+            target: { type: 'app_user', id: userId },
+            details: {
+              userId,
+              before: { isActive: current.is_active },
+              after: { isActive },
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      return true;
-    });
+          ctx,
+          trx,
+        );
+        return true;
+      });
     if (changed) {
       this.bus.emit({ action: 'access.user_active_changed', userIds: [userId], projectIds: [] });
     }
@@ -214,7 +220,7 @@ export class AdminUsersRepository {
   async grantRole(userId: string, roleCode: string, ctx: AuditContext): Promise<UserChange> {
     await this.db.transaction().execute(async (trx) => {
       await assertRoleExists(trx, roleCode);
-      await this.requireUserRow(trx, userId);
+      await this.requireUserRow(trx, userId); // locks the row: `before` cannot change under us
       const before = await this.directRoles(trx, userId);
       const inserted = await trx
         .insertInto('access.user_role')
@@ -244,34 +250,42 @@ export class AdminUsersRepository {
   }
 
   /** Revoke a direct role. 404 if the user does not hold it; 409 if it would leave no admin. */
-  async revokeRole(userId: string, roleCode: string, ctx: AuditContext): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
-      await lockAdminGuard(trx);
-      const before = await this.directRoles(trx, userId);
-      const deleted = await trx
-        .deleteFrom('access.user_role')
-        .where('user_id', '=', userId)
-        .where('role_code', '=', roleCode)
-        .returning('role_code')
-        .executeTakeFirst();
-      if (!deleted) throw new NotFoundException();
-      if (await isAdminRole(trx, roleCode)) await assertAdminRemains(trx, false);
-      await this.audit.record(
-        {
-          action: 'access.user_role_changed',
-          target: { type: 'app_user', id: userId },
-          details: {
-            change: 'revoked',
-            userId,
-            role: roleCode,
-            before: { directRoles: before },
-            after: { directRoles: before.filter((r) => r !== roleCode) },
+  async revokeRole(
+    userId: string,
+    roleCode: string,
+    ctx: AuditContext,
+    actor?: AdminActor,
+  ): Promise<void> {
+    await this.db
+      .transaction()
+      .setIsolationLevel(LOCKED_CHECK_ISOLATION)
+      .execute(async (trx) => {
+        await lockAdminGuard(trx);
+        const before = await this.directRoles(trx, userId);
+        const deleted = await trx
+          .deleteFrom('access.user_role')
+          .where('user_id', '=', userId)
+          .where('role_code', '=', roleCode)
+          .returning('role_code')
+          .executeTakeFirst();
+        if (!deleted) throw new NotFoundException();
+        if (await isAdminRole(trx, roleCode)) await assertAdminRemains(trx, false, actor);
+        await this.audit.record(
+          {
+            action: 'access.user_role_changed',
+            target: { type: 'app_user', id: userId },
+            details: {
+              change: 'revoked',
+              userId,
+              role: roleCode,
+              before: { directRoles: before },
+              after: { directRoles: before.filter((r) => r !== roleCode) },
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-    });
+          ctx,
+          trx,
+        );
+      });
     this.bus.emit({ action: 'access.user_role_changed', userIds: [userId], projectIds: [] });
   }
 
@@ -286,6 +300,7 @@ export class AdminUsersRepository {
       .selectFrom('access.app_user')
       .select('id')
       .where('id', '=', userId)
+      .forUpdate()
       .executeTakeFirst();
     if (!row) throw new NotFoundException();
   }

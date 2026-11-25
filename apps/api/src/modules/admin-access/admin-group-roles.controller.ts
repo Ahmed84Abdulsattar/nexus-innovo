@@ -23,6 +23,7 @@ import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminGroupRolesRepository } from './admin-group-roles.repository.js';
+import { actorOf } from './support.js';
 
 class GroupRoleListQueryDto extends createZodDto(adminGroupRoleListQuerySchema) {}
 class GroupRoleCreateDto extends createZodDto(adminGroupRoleCreateSchema) {}
@@ -65,9 +66,10 @@ export class AdminGroupRolesController {
   @HttpCode(204)
   @ApiResponse({ status: 204, description: 'The mapping was removed.' })
   async remove(
+    @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
     @Param() params: GroupRoleParamsDto,
   ): Promise<void> {
-    await this.groupRoles.remove(params.groupId, params.roleCode, audit);
+    await this.groupRoles.remove(params.groupId, params.roleCode, audit, actorOf(auth));
   }
 }

@@ -8,6 +8,7 @@ import { DB } from '../../common/db/database.module.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { AccessChangedBus } from './access-changed.js';
 import {
+  type AdminActor,
   assertAdminRemains,
   assertRoleExists,
   clip,
@@ -15,6 +16,7 @@ import {
   encodeCursor,
   isAdminRole,
   isoTs,
+  LOCKED_CHECK_ISOLATION,
   lockAdminGuard,
   usersSeenInGroup,
 } from './support.js';
@@ -156,6 +158,7 @@ export class AdminGroupRolesRepository {
           details: {
             change: 'added',
             groupId,
+            roleCode: input.roleCode,
             before: null,
             after: { roleCode: input.roleCode, groupName },
           },
@@ -172,34 +175,43 @@ export class AdminGroupRolesRepository {
   }
 
   /** 404 if there is no such mapping; 409 if it is the last mapping that gives an admin role. */
-  async remove(rawGroupId: string, roleCode: string, ctx: AuditContext): Promise<void> {
+  async remove(
+    rawGroupId: string,
+    roleCode: string,
+    ctx: AuditContext,
+    actor?: AdminActor,
+  ): Promise<void> {
     const groupId = rawGroupId.toLowerCase();
-    const userIds = await this.db.transaction().execute(async (trx) => {
-      await lockAdminGuard(trx);
-      const deleted = await trx
-        .deleteFrom('access.group_role')
-        .where('entra_group_id', '=', groupId)
-        .where('role_code', '=', roleCode)
-        .returning('group_name')
-        .executeTakeFirst();
-      if (!deleted) throw new NotFoundException();
-      if (await isAdminRole(trx, roleCode)) await assertAdminRemains(trx, true);
-      await this.audit.record(
-        {
-          action: 'access.group_role_changed',
-          target: { type: 'group', id: groupId },
-          details: {
-            change: 'removed',
-            groupId,
-            before: { roleCode, groupName: deleted.group_name },
-            after: null,
+    const userIds = await this.db
+      .transaction()
+      .setIsolationLevel(LOCKED_CHECK_ISOLATION)
+      .execute(async (trx) => {
+        await lockAdminGuard(trx);
+        const deleted = await trx
+          .deleteFrom('access.group_role')
+          .where('entra_group_id', '=', groupId)
+          .where('role_code', '=', roleCode)
+          .returning('group_name')
+          .executeTakeFirst();
+        if (!deleted) throw new NotFoundException();
+        if (await isAdminRole(trx, roleCode)) await assertAdminRemains(trx, true, actor);
+        await this.audit.record(
+          {
+            action: 'access.group_role_changed',
+            target: { type: 'group', id: groupId },
+            details: {
+              change: 'removed',
+              groupId,
+              roleCode,
+              before: { roleCode, groupName: deleted.group_name },
+              after: null,
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      return usersSeenInGroup(trx, groupId);
-    });
+          ctx,
+          trx,
+        );
+        return usersSeenInGroup(trx, groupId);
+      });
     this.bus.emit({ action: 'access.group_role_changed', userIds, projectIds: [], groupId });
   }
 }

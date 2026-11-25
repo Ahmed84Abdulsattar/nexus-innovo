@@ -2,6 +2,7 @@ import { ConflictException, UnprocessableEntityException } from '@nestjs/common'
 import type { Database } from '@nexus/db';
 import { hasNoControlCharacters } from '@nexus/shared';
 import { sql } from 'kysely';
+import { normalizeGroupIds } from '../../common/auth/postgres-access-directory.js';
 import { z } from 'zod';
 
 /** The permission that makes a role an admin role: no role code is hard-coded (CLAUDE.md rule 3). */
@@ -28,6 +29,14 @@ export async function lockAdminGuard(trx: Database): Promise<void> {
   await sql`SELECT pg_advisory_xact_lock(hashtextextended(${GUARD_LOCK_NAME}, 0))`.execute(trx);
 }
 
+/**
+ * Pins the isolation level of a lock-then-check transaction. The check after the lock relies on READ COMMITTED:
+ * each statement sees what the previous lock holder committed. Under REPEATABLE READ or SERIALIZABLE the
+ * snapshot would be taken before the lock was won and the check would be blind to it, so a changed database
+ * default must not silently break the guarantee.
+ */
+export const LOCKED_CHECK_ISOLATION = 'read committed' as const;
+
 /** True when `roleCode` is a role that holds the admin permission (data, from access.role_permission). */
 export async function isAdminRole(trx: Database, roleCode: string): Promise<boolean> {
   const row = await trx
@@ -39,31 +48,60 @@ export async function isAdminRole(trx: Database, roleCode: string): Promise<bool
   return row !== undefined;
 }
 
+/** The caller of an admin change: their id and the group ids of the token they called with. */
+export interface AdminActor {
+  userId: string;
+  groupIds: string[];
+}
+
+/** The caller as the last-admin check needs them (the token's groups come from the request). */
+export function actorOf(auth: { userId: string; groupIds?: string[] }): AdminActor {
+  return { userId: auth.userId, groupIds: auth.groupIds ?? [] };
+}
+
 /**
- * After a change inside the lock: is there still a way to be an admin?
- *  - `groupMappings`: mappings of an Entra group to an admin role (how admins normally sign in);
- *  - `directAdmins`: active users who hold an admin role directly (break-glass).
- * `needGroupMapping` is the D6 rule for removing a group mapping: the last admin group mapping is never
- * removed, even if a direct admin exists. Every other change only needs one source of either kind.
+ * After a change inside the lock: is there still an EFFECTIVE admin? A mapping row alone is not enough: an
+ * admin could map a made-up group GUID to the admin role (nobody holds it) and then remove the real one.
+ * At least one of these must hold:
+ *  (a) an active user holds an admin role directly;
+ *  (b) an active user's last token carried a group that is mapped to an admin role;
+ *  (c) the caller is still an admin by their own token (`access.user_roles(actor, token groups)`), so they
+ *      can repair things on their next request.
+ * `needGroupMapping` is the D6 rule for removing a group mapping, kept on top: at least one admin group
+ * mapping must remain, even when a direct admin exists.
+ * Run it inside the transaction after the change and after lockAdminGuard (see there), at READ COMMITTED.
  */
-export async function assertAdminRemains(trx: Database, needGroupMapping: boolean): Promise<void> {
-  const { rows } = await sql<{ group_mappings: number; direct_admins: number }>`
+export async function assertAdminRemains(
+  trx: Database,
+  needGroupMapping: boolean,
+  actor?: AdminActor,
+): Promise<void> {
+  const groups = actor ? normalizeGroupIds(actor.groupIds) : [];
+  const actorId = actor?.userId ?? null;
+  const { rows } = await sql<{ group_mappings: number; effective: boolean }>`
     WITH admin_roles AS (
       SELECT role_code FROM access.role_permission WHERE permission_key = ${ADMIN_PERMISSION}
     )
     SELECT
       (SELECT count(*) FROM access.group_role WHERE role_code IN (SELECT role_code FROM admin_roles))::int
         AS group_mappings,
-      (SELECT count(*) FROM access.user_role ur JOIN access.app_user u ON u.id = ur.user_id
-        WHERE u.is_active AND ur.role_code IN (SELECT role_code FROM admin_roles))::int
-        AS direct_admins`.execute(trx);
+      (
+        EXISTS (SELECT 1 FROM access.user_role ur JOIN access.app_user u ON u.id = ur.user_id
+                 WHERE u.is_active AND ur.role_code IN (SELECT role_code FROM admin_roles))
+        OR EXISTS (SELECT 1 FROM access.app_user u
+                    JOIN access.group_role gr ON gr.entra_group_id = ANY (u.last_group_ids)
+                   WHERE u.is_active AND gr.role_code IN (SELECT role_code FROM admin_roles))
+        OR (${actorId}::uuid IS NOT NULL AND EXISTS (
+              SELECT 1 FROM access.user_roles(${actorId}::uuid, ${groups}::uuid[]) AS r
+               WHERE r IN (SELECT role_code FROM admin_roles)))
+      ) AS effective`.execute(trx);
   const groupMappings = rows[0]?.group_mappings ?? 0;
-  const directAdmins = rows[0]?.direct_admins ?? 0;
-  if (needGroupMapping ? groupMappings === 0 : groupMappings + directAdmins === 0) {
+  const effective = rows[0]?.effective === true;
+  if (!effective || (needGroupMapping && groupMappings === 0)) {
     throw new ConflictException(
-      needGroupMapping
+      needGroupMapping && groupMappings === 0
         ? 'This is the last mapping that gives the admin role. Map another group to it first.'
-        : 'This would leave Nexus without an admin. Give the admin role to another user or group first.',
+        : 'This would leave Nexus without an admin that anyone holds. Give the admin role to a user or a group with members first.',
     );
   }
 }

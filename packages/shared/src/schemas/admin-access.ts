@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { cursorPageQuerySchema, pageSchema } from '../paging.js';
-import { safeText } from '../safe-text.js';
+import { safeLabel, safeText } from '../safe-text.js';
 
 // Admin users, group-to-role mapping and project assignment (S2-06, docs/10, docs/08). All of it needs
 // `admin.users.manage`. Roles and permissions themselves are reference data changed by migrations.
@@ -16,8 +16,15 @@ export const roleCodeSchema = z
   .string()
   .regex(/^[a-z][a-z0-9_]{0,49}$/, 'Must be a role code such as "viewer".');
 
+/**
+ * A UUID that is lower-cased on the way in. `z.uuid()` accepts upper-case hex, and the API compares ids as
+ * strings (self-deactivation check, audit targets, the access-changed signal), so every id that comes from
+ * a client is normalised at the boundary. Use it for inputs only; responses always hold lower-case ids.
+ */
+const lowerUuid = z.uuid().toLowerCase();
+
 /** An Entra object id (user or group): a GUID. Stored and compared in lower case. */
-export const entraIdSchema = z.uuid();
+export const entraIdSchema = lowerUuid;
 
 // ---- Users ----
 
@@ -83,8 +90,8 @@ export type AdminUserListQuery = z.infer<typeof adminUserListQuerySchema>;
 export const adminUserPageSchema = pageSchema(adminUserSchema);
 export type AdminUserPage = z.infer<typeof adminUserPageSchema>;
 
-export const adminUserParamsSchema = z.object({ userId: z.uuid() });
-export const adminUserRoleParamsSchema = z.object({ userId: z.uuid(), roleCode: roleCodeSchema });
+export const adminUserParamsSchema = z.object({ userId: lowerUuid });
+export const adminUserRoleParamsSchema = z.object({ userId: lowerUuid, roleCode: roleCodeSchema });
 
 /** PATCH /v1/admin/users/{userId}: activate or deactivate. Users are never deleted. */
 export const adminUserUpdateSchema = z.object({ isActive: z.boolean() });
@@ -127,7 +134,7 @@ export const adminGroupRoleCreateSchema = z.object({
   groupId: entraIdSchema,
   roleCode: roleCodeSchema,
   /** Optional label for the admin screen. Without it, the name of another mapping of the same group is reused. */
-  groupName: safeText(200).optional(),
+  groupName: safeLabel(200).optional(),
 });
 export type AdminGroupRoleCreate = z.infer<typeof adminGroupRoleCreateSchema>;
 
@@ -160,8 +167,8 @@ export type AdminProjectAccess = z.infer<typeof adminProjectAccessSchema>;
 
 /** Query of GET /v1/admin/project-access, newest grant first. */
 export const adminProjectAccessListQuerySchema = cursorPageQuerySchema.extend({
-  projectId: z.uuid().optional(),
-  userId: z.uuid().optional(),
+  projectId: lowerUuid.optional(),
+  userId: lowerUuid.optional(),
   groupId: entraIdSchema.optional(),
 });
 export type AdminProjectAccessListQuery = z.infer<typeof adminProjectAccessListQuerySchema>;
@@ -172,8 +179,8 @@ export type AdminProjectAccessPage = z.infer<typeof adminProjectAccessPageSchema
 /** POST /v1/admin/project-access: grant one project to a user (`userId`) or to a group (`groupId`), exactly one. */
 export const adminProjectAccessCreateSchema = z
   .object({
-    projectId: z.uuid(),
-    userId: z.uuid().optional(),
+    projectId: lowerUuid,
+    userId: lowerUuid.optional(),
     groupId: entraIdSchema.optional(),
   })
   .refine((v) => (v.userId === undefined) !== (v.groupId === undefined), {
@@ -182,4 +189,4 @@ export const adminProjectAccessCreateSchema = z
   });
 export type AdminProjectAccessCreate = z.infer<typeof adminProjectAccessCreateSchema>;
 
-export const adminProjectAccessParamsSchema = z.object({ id: z.uuid() });
+export const adminProjectAccessParamsSchema = z.object({ id: lowerUuid });

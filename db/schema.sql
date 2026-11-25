@@ -363,6 +363,8 @@ CREATE TABLE access.app_user (
   last_group_ids uuid[] NOT NULL DEFAULT '{}',
   groups_seen_at timestamptz
 );
+-- "Who was in this group when last seen" (admin group-role list, access-changed signal): last_group_ids @> ARRAY[g].
+CREATE INDEX app_user_last_groups_idx ON access.app_user USING gin (last_group_ids);
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer

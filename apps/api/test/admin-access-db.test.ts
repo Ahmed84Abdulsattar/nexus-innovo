@@ -13,12 +13,16 @@ import {
   DEV_USERS,
   type AdminUser,
 } from '@nexus/shared';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppModule } from '../src/app.module.js';
 import { AuditWriter } from '../src/common/audit/audit-writer.js';
 import { AccessChangeListener } from '../src/common/auth/access-change-listener.js';
-import { PostgresAccessDirectory } from '../src/common/auth/postgres-access-directory.js';
+import {
+  normalizeGroupIds,
+  PostgresAccessDirectory,
+} from '../src/common/auth/postgres-access-directory.js';
 import { DB } from '../src/common/db/database.module.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
@@ -207,6 +211,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         ],
         ['a missing role', 'POST', '/admin/group-roles', { groupId: FAKE_GROUP }],
         [
+          'a zero-width character in the group name',
+          'POST',
+          '/admin/group-roles',
+          { groupId: FAKE_GROUP, roleCode: 'viewer', groupName: 'Nexus\u200bAdmins' },
+        ],
+        [
+          'a bidi override in the group name',
+          'POST',
+          '/admin/group-roles',
+          { groupId: FAKE_GROUP, roleCode: 'viewer', groupName: 'abc\u202edef' },
+        ],
+        [
           'an unknown role',
           'POST',
           '/admin/group-roles',
@@ -308,6 +324,21 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             },
           ]);
         }
+      });
+
+      it('keeps at most 200 groups: lower-case, sorted, junk dropped', () => {
+        const ids = Array.from(
+          { length: 250 },
+          (_, i) => `ABCDEF00-0000-4000-8000-${String(250 - i).padStart(12, '0')}`,
+        );
+        const kept = normalizeGroupIds([...ids, 'not-a-guid']);
+        expect(kept).toHaveLength(200);
+        expect(kept).toEqual([...kept].sort());
+        expect(kept.every((g) => g === g.toLowerCase())).toBe(true);
+        expect(kept).not.toContain('not-a-guid');
+        // The first 200 of the sorted set are kept (001 .. 200), not the first 200 received.
+        expect(kept[0]).toBe('abcdef00-0000-4000-8000-000000000001');
+        expect(kept[199]).toBe('abcdef00-0000-4000-8000-000000000200');
       });
 
       it('stores the groups of the last token only when they change (D5)', async () => {
@@ -546,7 +577,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             await q(`SELECT 1 FROM access.user_role WHERE user_id = $1 AND role_code = 'admin'`, b),
           ).toHaveLength(1);
           await expect(
-            app.get(AdminUsersRepository).setActive(b, false, userIds['admin']!, { actor: null }),
+            app
+              .get(AdminUsersRepository)
+              .setActive(b, false, { userId: userIds['admin']!, groupIds: [] }, { actor: null }),
           ).rejects.toThrow(/without an admin/);
           expect((await q(`SELECT is_active FROM access.app_user WHERE id = $1`, b))[0]).toEqual({
             is_active: true,
@@ -578,7 +611,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
                     users.revokeRole(b, 'admin', { actor: null }),
                   ]
                 : [
-                    users.setActive(a, false, userIds['viewer']!, { actor: null }),
+                    users.setActive(
+                      a,
+                      false,
+                      { userId: userIds['viewer']!, groupIds: [] },
+                      { actor: null },
+                    ),
                     users.revokeRole(b, 'admin', { actor: null }),
                   ],
             );
@@ -690,6 +728,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(rows.at(-2).details).toMatchObject({
           change: 'added',
           groupId: FAKE_GROUP,
+          roleCode: 'viewer',
           before: null,
           after: { roleCode: 'viewer', groupName: 'Nexus-Contractors' },
         });
@@ -870,6 +909,179 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             ADMIN_GROUP,
           );
         }
+      });
+    });
+
+    describe('hardening from the security review', () => {
+      const restoreAdminMapping = async (): Promise<void> => {
+        await q(
+          `DELETE FROM access.group_role WHERE entra_group_id IN ($1, $2) AND role_code = 'admin'`,
+          FAKE_GROUP,
+          FAKE_GROUP_2,
+        );
+        await q(
+          `INSERT INTO access.group_role (entra_group_id, role_code, group_name) VALUES ($1, 'admin', 'Demo: Nexus-Admins') ON CONFLICT DO NOTHING`,
+          ADMIN_GROUP,
+        );
+        await q(`DELETE FROM access.user_role WHERE user_id = $1`, userIds['admin']);
+      };
+
+      it('an upper-case id of the caller cannot get around the self-deactivation check (409)', async () => {
+        const own = userIds['admin']!;
+        const res = await call('PATCH', `/admin/users/${own.toUpperCase()}`, 'admin', {
+          isActive: false,
+        });
+        expect(res.statusCode).toBe(409);
+        expect((await q(`SELECT is_active FROM access.app_user WHERE id = $1`, own))[0]).toEqual({
+          is_active: true,
+        });
+      });
+
+      it('ids typed in upper case come out lower-case in audit rows and in the signal', async () => {
+        const events: AccessChanged[] = [];
+        const off = bus.subscribe((e) => void events.push(e));
+        const viewer = userIds['viewer']!;
+        const res = await call('PATCH', `/admin/users/${viewer.toUpperCase()}`, 'admin', {
+          isActive: false,
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        await call('PATCH', `/admin/users/${viewer.toUpperCase()}`, 'admin', { isActive: true });
+        const grant = await call('POST', '/admin/project-access', 'admin', {
+          projectId: PROJECT(4).toUpperCase(),
+          userId: viewer.toUpperCase(),
+        });
+        expect(grant.statusCode, grant.body).toBe(201);
+        const id = grant.json<{ id: string }>().id;
+        expect(
+          (await call('DELETE', `/admin/project-access/${id.toUpperCase()}`, 'admin')).statusCode,
+        ).toBe(204);
+        expect(
+          await call('POST', `/admin/users/${viewer.toUpperCase()}/roles`, 'admin', {
+            roleCode: 'leadership',
+          }),
+        ).toMatchObject({ statusCode: 201 });
+        expect(
+          (await call('DELETE', `/admin/users/${viewer.toUpperCase()}/roles/leadership`, 'admin'))
+            .statusCode,
+        ).toBe(204);
+        off();
+
+        const rows = await q(
+          `SELECT target_id, details::text AS d FROM audit.log WHERE action LIKE 'access.%' AND target_id ILIKE $1 OR details::text ILIKE $2`,
+          `%${viewer}%`,
+          `%${viewer}%`,
+        );
+        expect(rows.length).toBeGreaterThanOrEqual(6);
+        for (const r of rows) {
+          expect(r.target_id).toBe((r.target_id as string).toLowerCase());
+          expect(r.d).not.toContain(viewer.toUpperCase());
+          expect(r.d).not.toContain(PROJECT(4).toUpperCase());
+        }
+        for (const e of events) {
+          expect(e.userIds).toEqual([viewer]);
+          expect(e.projectIds.every((p) => p === p.toLowerCase())).toBe(true);
+        }
+        expect(events).toHaveLength(6);
+      });
+
+      it('a mapping to a group nobody holds is not an admin: the phantom sequence is refused (409)', async () => {
+        const added = await call('POST', '/admin/group-roles', 'admin', {
+          groupId: FAKE_GROUP,
+          roleCode: 'admin',
+        });
+        expect(added.statusCode).toBe(201);
+        try {
+          const res = await call('DELETE', `/admin/group-roles/${ADMIN_GROUP}/admin`, 'admin');
+          expect(res.statusCode, res.body).toBe(409);
+          expect(
+            await q(
+              `SELECT 1 FROM access.group_role WHERE entra_group_id = $1 AND role_code = 'admin'`,
+              ADMIN_GROUP,
+            ),
+          ).toHaveLength(1);
+        } finally {
+          await restoreAdminMapping();
+        }
+      });
+
+      it('a mapping whose group a seen active user holds does count', async () => {
+        // The viewer's last token carries GROUP(5): map it to admin as well, then the demo admin group can go.
+        expect(
+          (
+            await call('POST', '/admin/group-roles', 'admin', {
+              groupId: GROUP(5),
+              roleCode: 'admin',
+            })
+          ).statusCode,
+        ).toBe(201);
+        // The caller (token group a001) loses admin by this; an effective admin remains (the viewer, via GROUP(5)).
+        expect(
+          (await call('DELETE', `/admin/group-roles/${ADMIN_GROUP}/admin`, 'admin')).statusCode,
+        ).toBe(204);
+        await q(
+          `DELETE FROM access.group_role WHERE entra_group_id = $1 AND role_code = 'admin'`,
+          GROUP(5),
+        );
+        await restoreAdminMapping();
+      });
+
+      it('self-revocation is refused while only a phantom mapping remains, and fine while a real admin does', async () => {
+        const own = userIds['admin']!;
+        // Positive control: with the real admin group mapped, the caller may grant and revoke their own direct role.
+        expect(
+          (await call('POST', `/admin/users/${own}/roles`, 'admin', { roleCode: 'admin' }))
+            .statusCode,
+        ).toBe(201);
+        expect((await call('DELETE', `/admin/users/${own}/roles/admin`, 'admin')).statusCode).toBe(
+          204,
+        );
+
+        // Now only the caller's direct role and a phantom mapping are left.
+        await q(
+          `DELETE FROM access.group_role WHERE entra_group_id = $1 AND role_code = 'admin'`,
+          ADMIN_GROUP,
+        );
+        await q(
+          `INSERT INTO access.group_role (entra_group_id, role_code) VALUES ($1, 'admin')`,
+          FAKE_GROUP,
+        );
+        await q(`INSERT INTO access.user_role (user_id, role_code) VALUES ($1, 'admin')`, own);
+        try {
+          const res = await call('DELETE', `/admin/users/${own}/roles/admin`, 'admin');
+          expect(res.statusCode, res.body).toBe(409);
+          expect(
+            await q(
+              `SELECT 1 FROM access.user_role WHERE user_id = $1 AND role_code = 'admin'`,
+              own,
+            ),
+          ).toHaveLength(1);
+        } finally {
+          await restoreAdminMapping();
+        }
+      });
+
+      it('nexus_api can update the columns it writes, but not the identity of a user', async () => {
+        const own = userIds['viewer']!;
+        await apiDb
+          .updateTable('access.app_user')
+          .set({ job_title: 'Tester' })
+          .where('id', '=', own)
+          .execute();
+        await apiDb
+          .updateTable('access.app_user')
+          .set({ job_title: null })
+          .where('id', '=', own)
+          .execute();
+        await expect(
+          sql`UPDATE access.app_user SET entra_oid = gen_random_uuid() WHERE id = ${own}::uuid`.execute(
+            apiDb,
+          ),
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          sql`UPDATE access.app_user SET tenant_id = gen_random_uuid() WHERE id = ${own}::uuid`.execute(
+            apiDb,
+          ),
+        ).rejects.toThrow(/permission denied/);
       });
     });
 

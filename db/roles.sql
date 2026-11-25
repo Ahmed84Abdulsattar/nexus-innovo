@@ -61,7 +61,11 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA access, audit FROM nexus_worker;
 -- ---------------------------------------------------------------------
 -- Users sign in (insert/update, never delete: deactivate with is_active). Roles, permissions and
 -- role_permission are reference data changed only by migrations, so the API cannot grant itself rights.
-GRANT INSERT, UPDATE ON access.app_user TO nexus_api;
+-- Users are inserted at sign-in and updated only in the columns the API changes (not entra_oid, tenant_id, id).
+REVOKE UPDATE ON access.app_user FROM nexus_api;
+GRANT INSERT ON access.app_user TO nexus_api;
+GRANT UPDATE (email, display_name, job_title, last_seen_at, is_active, last_group_ids, groups_seen_at)
+  ON access.app_user TO nexus_api;
 GRANT INSERT, UPDATE, DELETE ON access.group_role, access.user_role, access.project_access TO nexus_api;
 GRANT INSERT, UPDATE, DELETE ON events.event_read, events.read_marker TO nexus_api;           -- R-41 read state (docs/06 section 3, item 11)
 -- Audit rows are insert-only, and the API fills only the columns a writer chooses: no `at` (no

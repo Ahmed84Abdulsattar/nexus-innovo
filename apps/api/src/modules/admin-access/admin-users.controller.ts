@@ -27,6 +27,7 @@ import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminUsersRepository } from './admin-users.repository.js';
+import { actorOf } from './support.js';
 
 class UserListQueryDto extends createZodDto(adminUserListQuerySchema) {}
 class UserParamsDto extends createZodDto(adminUserParamsSchema) {}
@@ -77,7 +78,7 @@ export class AdminUsersController {
     @Param() params: UserParamsDto,
     @Body() body: UserUpdateDto,
   ): Promise<UserDetailDto> {
-    return (await this.users.setActive(params.userId, body.isActive, auth.userId, audit)).user;
+    return (await this.users.setActive(params.userId, body.isActive, actorOf(auth), audit)).user;
   }
 
   /** Grant a role directly. 409 if the user already has it, 422 for an unknown role. */
@@ -99,9 +100,10 @@ export class AdminUsersController {
   @HttpCode(204)
   @ApiResponse({ status: 204, description: 'The role was revoked.' })
   async revokeRole(
+    @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
     @Param() params: UserRoleParamsDto,
   ): Promise<void> {
-    await this.users.revokeRole(params.userId, params.roleCode, audit);
+    await this.users.revokeRole(params.userId, params.roleCode, audit, actorOf(auth));
   }
 }
