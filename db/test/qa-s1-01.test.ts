@@ -90,7 +90,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA S1-01 database', () => {
         `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-03-10T19:00Z','2031-03-10T21:00Z')`,
       );
       await worker.query(
-        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h','telemetry.rollup_1d','1 day','2031-03-09T00:00Z','2031-03-12T00:00Z','Asia/Dubai')`,
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h','telemetry.rollup_1d','1 day','2031-03-09T20:00Z','2031-03-11T20:00Z','Asia/Dubai')`,
       );
     } finally {
       await worker.end();

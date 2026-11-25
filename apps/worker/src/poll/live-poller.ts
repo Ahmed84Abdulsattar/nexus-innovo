@@ -101,6 +101,13 @@ export class LivePoller {
   private readonly lastPolled = new Map<string, number>();
   private parameterFlood = 0;
   private readonly now: () => number;
+  private runningSince: number | undefined;
+  /**
+   * Closed buckets that got a packet in the CURRENT tick so far. Kept on the instance so a tick that fails
+   * half way still records the buckets of the pages it already wrote (the rollup job needs them).
+   */
+  private lateAcc = new Set<number>();
+  private lateTruncated = 0;
 
   constructor(private readonly deps: LivePollerDeps) {
     this.now = deps.now ?? Date.now;
@@ -112,8 +119,27 @@ export class LivePoller {
     return settings.intervalSeconds * (await this.deps.slowdown());
   }
 
+  /**
+   * When the tick that is running right now started (epoch ms), or undefined between ticks. The rollup job
+   * treats a 5-minute bucket as closed only for polls that started after it closed (ADR 0007).
+   */
+  get inFlightSince(): number | undefined {
+    return this.runningSince;
+  }
+
   /** Runs one tick and records it in `integration.sync_run`. Throws only on abort. */
   async run(signal: AbortSignal): Promise<PollResult> {
+    this.runningSince = this.now();
+    this.lateAcc = new Set<number>();
+    this.lateTruncated = 0;
+    try {
+      return await this.runOnce(signal);
+    } finally {
+      this.runningSince = undefined;
+    }
+  }
+
+  private async runOnce(signal: AbortSignal): Promise<PollResult> {
     const startedAt = new Date(this.now());
     let result: PollResult;
     let failure: unknown;
@@ -124,6 +150,9 @@ export class LivePoller {
       failure = error;
       const budget = isBudgetSkip(error);
       const details = emptyDetails(this.deps.mode);
+      details.lateBuckets = this.lateList(details.warnings);
+      // The only warning a failed tick can carry (late_truncated): logged and counted like any other.
+      for (const w of details.warnings) this.deps.onWarning(w);
       if (budget) details.skipped = 'budget';
       else if (isAuthFailure(error)) details.skipped = 'auth';
       result = {
@@ -161,6 +190,16 @@ export class LivePoller {
     }
     if (failure !== undefined && result.status === 'failed') throw failure;
     return result;
+  }
+
+  /** The oldest 100 late buckets as ISO strings; the rest is counted in `lateTruncated`. */
+  private lateList(warnings?: LivePollWarning[]): string[] {
+    const sorted = [...this.lateAcc].sort((a, b) => a - b);
+    this.lateTruncated = Math.max(0, sorted.length - 100);
+    if (warnings && this.lateTruncated > 0) {
+      warnings.push({ code: 'late_truncated', count: this.lateTruncated });
+    }
+    return sorted.slice(0, 100).map((b) => new Date(b).toISOString());
   }
 
   private async tick(signal: AbortSignal): Promise<PollResult> {
@@ -243,7 +282,7 @@ export class LivePoller {
       store.loadPartitionRange(),
     ]);
     const graceMs = settings.closeGraceIntervals * settings.intervalSeconds * 1000;
-    const lateBuckets = new Set<number>();
+    const lateBuckets = this.lateAcc;
     const unknown = new Set<string>();
     let oldestTs: number | undefined;
     let newestTs: number | undefined;
@@ -314,10 +353,7 @@ export class LivePoller {
     this.parameterFlood = parameterFlood;
     details.unknownIds = unknownIds + unknown.size;
     details.oldestTsWritten = oldestTs === undefined ? null : new Date(oldestTs).toISOString();
-    details.lateBuckets = [...lateBuckets]
-      .sort((a, b) => a - b)
-      .slice(0, 100)
-      .map((b) => new Date(b).toISOString());
+    details.lateBuckets = this.lateList();
     for (const key of dueGroup.keys()) if (dueGroup.get(key)) this.lastPolled.set(key, startedMs);
 
     // The only UPDATE of the bookkeeping tables, at most daily.
@@ -352,6 +388,9 @@ export class LivePoller {
     }
     if (details.invalid > 0)
       details.warnings.push({ code: 'invalid_rows', count: details.invalid });
+    if (this.lateTruncated > 0) {
+      details.warnings.push({ code: 'late_truncated', count: this.lateTruncated });
+    }
     if (details.historySkipped > 0) {
       details.warnings.push({ code: 'history_skipped', count: details.historySkipped });
     }
