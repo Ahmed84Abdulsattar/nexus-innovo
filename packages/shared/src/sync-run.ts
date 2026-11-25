@@ -3,7 +3,7 @@ import { z } from 'zod';
 /**
  * `integration.sync_run.details` (the catalogue_sync_details migration): the typed summary of one job run, one shape per
  * `job`. The health API (R-61) reads it through `syncRunDetailsSchema`. `sync_run.error` stays for
- * failures only. Later jobs (live_poll, rollups, maintenance) add their own members to the union.
+ * failures only. Later jobs (rollups) add their own members to the union.
  */
 
 /**
@@ -130,8 +130,90 @@ export const maintenanceDetailsSchema = z.object({
 });
 export type MaintenanceDetails = z.infer<typeof maintenanceDetailsSchema>;
 
+/**
+ * Live poll (S3-03, docs/07 section 5). One row per poll tick. Counts only: no values, no ids of
+ * rows, nothing from the DATOMS response. Warnings are Nexus operational warnings (a log event and
+ * the `nexus.sync.warning` metric), like the catalogue ones.
+ */
+export const livePollWarningSchema = z.discriminatedUnion('code', [
+  /** Packets whose `data.time` is more than 10 minutes ahead of the server clock were rejected. */
+  z.object({ code: z.literal('future_ts'), count: z.number().int().min(1) }),
+  /** The bulk response named ids the catalogue does not know; an early catalogue sync was requested. */
+  z.object({ code: z.literal('unknown_ids'), count: z.number().int().min(1) }),
+  /** Rows that failed validation (no id, bad time, too many keys, row too large). */
+  z.object({ code: z.literal('invalid_rows'), count: z.number().int().min(1) }),
+  /** Packets older than the oldest partition: the latest value was written, the history row was not. */
+  z.object({ code: z.literal('history_skipped'), count: z.number().int().min(1) }),
+  /** New parameter keys were not added to the dictionary because a growth limit was reached (count of keys). */
+  z.object({ code: z.literal('parameter_flood'), count: z.number().int().min(1) }),
+  /** A poll tick slower than the interval (the next tick is skipped by the scheduler). */
+  z.object({ code: z.literal('slow_poll'), durationMs: z.number().int().min(0) }),
+]);
+export type LivePollWarning = z.infer<typeof livePollWarningSchema>;
+
+export const livePollDetailsSchema = z.object({
+  job: z.literal('live_poll'),
+  /** `fleet` = fleet-mode pages, `ids` = id mode, `none` = nothing was read (skipped). */
+  requestMode: z.enum(['fleet', 'ids', 'none']),
+  /** Set when nothing was read: why. */
+  skipped: z.enum(['budget', 'no_assets', 'nothing_due', 'auth']).optional(),
+  /** Assets asked for (id mode) or known and due (fleet mode). */
+  requested: z.number().int().min(0),
+  /** Rows with a usable packet. */
+  rows: z.number().int().min(0),
+  /** Packets written to `telemetry.packet` and `telemetry.latest_packet`. */
+  written: z.number().int().min(0),
+  /** Rows whose `data.time` was not newer than the stored one (not written). */
+  unchanged: z.number().int().min(0),
+  rejectedFuture: z.number().int().min(0),
+  /** Rows for ids the catalogue does not know (skipped). */
+  unknownIds: z.number().int().min(0),
+  /** Rows for retired assets (skipped). */
+  retiredSkipped: z.number().int().min(0),
+  /** Rows with `success: false`. */
+  noData: z.number().int().min(0),
+  invalid: z.number().int().min(0),
+  /** Written packets whose history row was skipped (older than the oldest partition). */
+  historySkipped: z.number().int().min(0),
+  newParameters: z.number().int().min(0),
+  newAssetParameters: z.number().int().min(0),
+  /** Oldest `ts` among the packets written, or null when none. */
+  oldestTsWritten: z.string().nullable(),
+  /** Starts of CLOSED 5-minute buckets that received a late packet (at most 100); the rollup job re-runs only these. */
+  lateBuckets: z.array(z.string()).max(100),
+  /** The interval multiplier in force (1, 2 or 5; docs/07 section 4 item 3). */
+  slowdown: z.union([z.literal(1), z.literal(2), z.literal(5)]),
+  durationMs: z.number().int().min(0),
+  warnings: z.array(livePollWarningSchema),
+  mode: z.enum(['live', 'fixtures']).optional(),
+});
+export type LivePollDetails = z.infer<typeof livePollDetailsSchema>;
+
+/**
+ * Asset state sync (S3-03): status and location from the DATOMS asset list, written on change only.
+ * Counts only.
+ */
+export const assetStateDetailsSchema = z.object({
+  job: z.literal('asset_state'),
+  /** Assets in the walk. */
+  seen: z.number().int().min(0),
+  complete: z.boolean(),
+  /** Assets in the walk that the catalogue does not know (skipped). */
+  unknown: z.number().int().min(0),
+  statusChanged: z.number().int().min(0),
+  locationChanged: z.number().int().min(0),
+  /** New status labels (each got a `link_todo` of type `status_value`). */
+  newStatusLabels: z.number().int().min(0),
+  /** New status labels beyond the per-run to-do cap (not recorded this run). */
+  skippedStatusLabels: z.number().int().min(0).optional(),
+  mode: z.enum(['live', 'fixtures']).optional(),
+});
+export type AssetStateDetails = z.infer<typeof assetStateDetailsSchema>;
+
 export const syncRunDetailsSchema = z.discriminatedUnion('job', [
   catalogueSyncDetailsSchema,
   maintenanceDetailsSchema,
+  livePollDetailsSchema,
+  assetStateDetailsSchema,
 ]);
 export type SyncRunDetails = z.infer<typeof syncRunDetailsSchema>;

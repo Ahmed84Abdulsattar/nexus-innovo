@@ -17,6 +17,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "fixtures:redact": "tsc -p tsconfig.scripts.json && node .cli-build/scripts/redact-fixtures.js",
     "live": "tsc -p tsconfig.scripts.json && node .cli-build/scripts/live.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

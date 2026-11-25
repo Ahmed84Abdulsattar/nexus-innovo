@@ -84,8 +84,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
               .where('key', '=', 'budget.max_share')
               .executeTakeFirst()
           )?.value,
-        (maxShare) => createDatomsConnector({ env: {}, maxShare }),
+        (maxShare) => createDatomsConnector({ env: {}, maxShare, maxShareCeiling: 1 }),
         { warn() {} },
+        1,
       );
       const job = new CatalogueSyncJob(
         db,

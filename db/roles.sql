@@ -96,6 +96,11 @@ GRANT UPDATE (project_id, asset_id, building_id, level_id, zone_id, category, se
               source_state, cleared_at, payload) ON events.event TO nexus_worker;
 -- (no access to the read-state tables events.event_read and its partitions, below)
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA integration TO nexus_worker;
+-- Least privilege (S3-03 security review): the call log is append-only for the worker, and the live poll
+-- changes only data_type and last_seen_at of the parameter dictionary (it inserts new rows).
+REVOKE UPDATE ON integration.api_call FROM nexus_worker;
+REVOKE UPDATE ON telemetry.parameter FROM nexus_worker;
+GRANT UPDATE (data_type, last_seen_at) ON telemetry.parameter TO nexus_worker;
 GRANT DELETE ON integration.sync_run TO nexus_worker;                  -- maintenance prunes old run history
 -- Per-user read state is API-only. The partitions of events.event_read are separate tables: the worker
 -- gets nothing on them, not even SELECT. (Partitions created later by core.create_range_partitions get

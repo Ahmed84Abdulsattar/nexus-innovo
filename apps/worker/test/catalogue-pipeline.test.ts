@@ -15,7 +15,12 @@ import { loadCatalogueSettings } from '../src/catalogue/catalogue-settings.js';
 import { KyselyCatalogueRepository } from '../src/catalogue/kysely-catalogue.repository.js';
 import { CatalogueSyncJob } from '../src/jobs/catalogue-sync.job.js';
 import { Metrics } from '../src/observability/metrics.js';
+import type { WorkerConnector } from '../src/jobs/worker-connector.js';
 import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
+
+/** The job needs the worker's wrapper (it re-reads the budget share first); a test double is enough here. */
+const asWorker = (c: SourceConnector): WorkerConnector =>
+  Object.assign(c, { refreshBudgetShare: () => Promise.resolve() }) as unknown as WorkerConnector;
 
 /**
  * S3-01 acceptance: the catalogue sync on a real PostgreSQL, writing as the nexus_worker role
@@ -81,7 +86,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         poolMax: 4,
       });
       repo = new KyselyCatalogueRepository(db);
-      const { connector } = createDatomsConnector({ env: { DATOMS_LIVE: 'false' }, maxShare: 0.1 });
+      const { connector } = createDatomsConnector({
+        env: { DATOMS_LIVE: 'false' },
+        maxShare: 0.1,
+        maxShareCeiling: 0.1,
+      });
       fixtureAssets = (await connector.listAssets()).assets;
     });
 
@@ -400,14 +409,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     it('the job class wires connector, repository and settings; warnings reach the metric', async () => {
-      const { connector } = createDatomsConnector({ env: {}, maxShare: 0.1 });
+      const { connector } = createDatomsConnector({ env: {}, maxShare: 0.1, maxShareCeiling: 0.1 });
       const incrementCalls: { name: string; attributes?: Record<string, string | number> }[] = [];
       const metrics = new (class extends Metrics {
         increment(name: string, attributes?: Record<string, string | number>): void {
           incrementCalls.push({ name, attributes: attributes as Record<string, string | number> });
         }
       })();
-      const job = new CatalogueSyncJob(db, connector, metrics, {
+      const job = new CatalogueSyncJob(db, asWorker(connector), metrics, {
         register() {},
         requestEarly: () => 'started',
       } as unknown as SchedulerService);
@@ -422,7 +431,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           Promise.resolve(walk(fixtureAssets.slice(0, 5), { total: 22, complete: false })),
         readLatest: connector.readLatest.bind(connector),
       };
-      const job2 = new CatalogueSyncJob(db, short, metrics, {
+      const job2 = new CatalogueSyncJob(db, asWorker(short), metrics, {
         register() {},
         requestEarly: () => 'started',
       } as unknown as SchedulerService);

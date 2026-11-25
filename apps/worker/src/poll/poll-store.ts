@@ -1,0 +1,450 @@
+import type { SourceReading } from '@nexus/connectors-core';
+import type { Database } from '@nexus/db';
+import { sql } from 'kysely';
+import { shortTx } from '../db/tx.js';
+import {
+  TOUCH_INTERVAL_MS,
+  dataTypeOf,
+  parameterKey,
+  type ParameterDataType,
+} from './poll-rules.js';
+
+/**
+ * New (asset, parameter) pairs written per poll tick. Only the very first poll of a large fleet has
+ * many (5,000 assets x about 55 keys = 275,000 rows, about 25 to 40 s of foreign-key checks); the
+ * rest are discovered on the next ticks, so the first poll's packets and latest values are never
+ * held back by them. A steady poll has none.
+ */
+export const MAX_NEW_PAIRS_PER_TICK = 50_000;
+/**
+ * Dictionary growth limits (M6): `telemetry.parameter` is keyed by what DATOMS sends, so a broken or
+ * hostile response must not be able to grow it without bound. Above a limit the key is skipped (its
+ * value is still in the packet) and the poll raises a `parameter_flood` warning.
+ */
+export const MAX_NEW_PARAMETERS_PER_TICK = 2_000;
+export const MAX_PARAMETERS_PER_SOURCE_TYPE = 2_000;
+
+/** Rows per statement for the daily refresh (the write path itself is one statement per 500-row page). */
+const TOUCH_BATCH = 5_000;
+
+export interface KnownAsset {
+  id: string;
+  externalId: string;
+  sourceTypeName: string | null;
+  /** The DATOMS category id (written by the asset-state job); null until it is known. */
+  sourceTypeId: string | null;
+  assetTypeId: string | null;
+}
+
+export interface LoadedAssets {
+  active: Map<string, KnownAsset>;
+  /** External ids of retired assets: skipped, and never a reason for an early catalogue sync. */
+  retired: Set<string>;
+}
+
+export interface Accepted {
+  asset: KnownAsset;
+  reading: SourceReading;
+}
+
+export interface PartitionRange {
+  fromMs: number;
+  toMs: number;
+}
+
+export interface BatchResult {
+  packets: number;
+  latest: number;
+  historySkipped: number;
+  newParameters: number;
+  newAssetParameters: number;
+  /** Distinct keys not added to the dictionary because a growth limit was reached. */
+  parameterFlood: number;
+}
+
+interface ParamRow {
+  id: number;
+  dataType: ParameterDataType;
+}
+
+/**
+ * The database side of the live poll (docs/06 section 4). Rules it keeps:
+ * - one short transaction per page of at most 500 readings, a handful of multi-row statements;
+ * - `telemetry.packet`: INSERT ... ON CONFLICT DO NOTHING;
+ * - `telemetry.latest_packet`: upsert only when `ts` is newer, `values` REPLACED (never merged);
+ * - `telemetry.parameter`: insert new (source type, key) pairs; `data_type` from the first value;
+ * - `telemetry.asset_parameter`: insert new pairs only. The known pairs live in memory, so a poll
+ *   does no bookkeeping UPDATE; `last_seen_at` of both tables is refreshed at most daily;
+ * - runs as `nexus_worker` (INSERT/UPDATE on telemetry.*).
+ * Caches are updated only AFTER the transaction commits.
+ */
+export class PollStore {
+  private loaded = false;
+  private readonly params = new Map<string, ParamRow>();
+  private readonly pairs = new Set<string>();
+  /** Parameter ids whose data type was already decided in this process (set once, ADR 0011). */
+  private readonly decided = new Set<number>();
+  private readonly touchParams = new Set<number>();
+  private readonly touchPairs = new Set<string>();
+  private lastTouchAt: number;
+  private pairBudget = MAX_NEW_PAIRS_PER_TICK;
+  private parameterBudget = MAX_NEW_PARAMETERS_PER_TICK;
+  private readonly typeKeyCount = new Map<string, number>();
+
+  constructor(
+    private readonly db: Database,
+    private readonly sourceSystem: string,
+    now: () => number = Date.now,
+  ) {
+    this.lastTouchAt = now();
+  }
+
+  /** Called at the start of every poll tick. */
+  beginTick(): void {
+    this.pairBudget = MAX_NEW_PAIRS_PER_TICK;
+    this.parameterBudget = MAX_NEW_PARAMETERS_PER_TICK;
+  }
+
+  async loadAssets(): Promise<LoadedAssets> {
+    const rows = await this.db
+      .selectFrom('core.asset')
+      .select([
+        'id',
+        'external_id',
+        'source_type_name',
+        'source_type_id',
+        'asset_type_id',
+        'retired_at',
+      ])
+      .where('source_system', '=', this.sourceSystem)
+      .execute();
+    const active = new Map<string, KnownAsset>();
+    const retired = new Set<string>();
+    for (const r of rows) {
+      if (r.retired_at !== null) retired.add(r.external_id);
+      else {
+        active.set(r.external_id, {
+          id: r.id,
+          externalId: r.external_id,
+          sourceTypeName: r.source_type_name,
+          sourceTypeId: r.source_type_id,
+          assetTypeId: r.asset_type_id,
+        });
+      }
+    }
+    return { active, retired };
+  }
+
+  /** `latest_packet.ts` per asset (epoch ms), for the "newer than stored" rule. */
+  async loadLatestTimes(): Promise<Map<string, number>> {
+    const rows = await this.db
+      .selectFrom('telemetry.latest_packet')
+      .select(['asset_id', 'ts'])
+      .execute();
+    return new Map(rows.map((r) => [r.asset_id, r.ts.getTime()]));
+  }
+
+  /**
+   * The time range the `telemetry.packet` partitions cover. A packet outside it (a frozen asset's
+   * first packet from weeks ago) cannot be stored as history: its latest value is still written.
+   */
+  async loadPartitionRange(): Promise<PartitionRange | undefined> {
+    const res = await sql<{ lo: string | null; hi: string | null }>`
+      SELECT min(lo) AS lo, max(hi) AS hi FROM (
+        SELECT extract(epoch FROM ((regexp_match(b, 'FROM \\(''([^'']+)''\\)'))[1])::timestamptz) AS lo,
+               extract(epoch FROM ((regexp_match(b, 'TO \\(''([^'']+)''\\)'))[1])::timestamptz) AS hi
+        FROM (
+          SELECT pg_get_expr(c.relpartbound, c.oid) AS b
+          FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+          WHERE i.inhparent = 'telemetry.packet'::regclass
+        ) x
+      ) y`.execute(this.db);
+    const row = res.rows[0];
+    if (!row || row.lo === null || row.hi === null) return undefined;
+    return { fromMs: Number(row.lo) * 1000, toMs: Number(row.hi) * 1000 };
+  }
+
+  /** Loads the parameter dictionary and the known pairs once per process. */
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded) return;
+    const params = await this.db
+      .selectFrom('telemetry.parameter')
+      .select(['id', 'source_type_name', 'key', 'data_type'])
+      .where('source_system', '=', this.sourceSystem)
+      .execute();
+    for (const p of params) {
+      this.params.set(parameterKey(p.source_type_name, p.key), {
+        id: p.id,
+        dataType: p.data_type as ParameterDataType,
+      });
+      const tk = p.source_type_name ?? '';
+      this.typeKeyCount.set(tk, (this.typeKeyCount.get(tk) ?? 0) + 1);
+    }
+    const pairs = await this.db
+      .selectFrom('telemetry.asset_parameter')
+      .select(['asset_id', 'parameter_id'])
+      .execute();
+    for (const p of pairs) this.pairs.add(`${p.asset_id}|${p.parameter_id}`);
+    this.loaded = true;
+  }
+
+  /** Writes one page of accepted readings. */
+  async writeBatch(
+    input: Accepted[],
+    range: PartitionRange | undefined,
+    signal?: AbortSignal,
+  ): Promise<BatchResult> {
+    // One row per asset: the newest ts wins (a duplicate id in one page would fail the upsert, M1).
+    const accepted = dedupeAccepted(input);
+    if (accepted.length === 0) {
+      return {
+        packets: 0,
+        latest: 0,
+        historySkipped: 0,
+        newParameters: 0,
+        newAssetParameters: 0,
+        parameterFlood: 0,
+      };
+    }
+    await this.ensureLoaded();
+
+    // 1. Which dictionary rows are missing, and which known ones get their type from this page.
+    const missing = new Map<string, { t: string | null; k: string; dt: ParameterDataType }>();
+    const retype = new Map<number, ParameterDataType>();
+    const flooded = new Set<string>();
+    const addedPerType = new Map<string, number>();
+    const firstType = new Map<string, ParameterDataType>();
+    for (const { asset, reading } of accepted) {
+      for (const key of reading.seenKeys) {
+        const pk = parameterKey(asset.sourceTypeName, key);
+        const dt = dataTypeOf(Object.hasOwn(reading.values, key) ? reading.values[key] : undefined);
+        if (dt !== undefined && !firstType.has(pk)) firstType.set(pk, dt);
+      }
+    }
+    for (const { asset, reading } of accepted) {
+      for (const key of reading.seenKeys) {
+        const pk = parameterKey(asset.sourceTypeName, key);
+        const known = this.params.get(pk);
+        if (!known) {
+          if (flooded.has(pk)) continue;
+          if (!missing.has(pk)) {
+            // Growth limits (M6): per tick and per source type. The key is skipped, never half-added.
+            const tk = asset.sourceTypeName ?? '';
+            const perType = (this.typeKeyCount.get(tk) ?? 0) + (addedPerType.get(tk) ?? 0);
+            if (missing.size >= this.parameterBudget || perType >= MAX_PARAMETERS_PER_SOURCE_TYPE) {
+              flooded.add(pk);
+              continue;
+            }
+            addedPerType.set(tk, (addedPerType.get(tk) ?? 0) + 1);
+            // A key seen only as null so far keeps the column default; the first value sets it later.
+            missing.set(pk, {
+              t: asset.sourceTypeName,
+              k: key,
+              dt: firstType.get(pk) ?? 'number',
+            });
+          }
+        } else if (!this.decided.has(known.id)) {
+          const dt = firstType.get(pk);
+          if (dt !== undefined && dt !== known.dataType) retype.set(known.id, dt);
+        }
+      }
+    }
+
+    const result = await shortTx(this.db, signal, async (trx) => {
+      const newParams = new Map<string, ParamRow>();
+      let inserted = 0;
+      if (missing.size > 0) {
+        const payload = JSON.stringify([...missing.values()]);
+        const ins = await sql<{ id: number }>`
+          INSERT INTO telemetry.parameter (source_system, source_type_name, key, data_type)
+          SELECT ${this.sourceSystem}, x.t, x.k, x.dt
+          FROM jsonb_to_recordset(${payload}::jsonb) AS x(t text, k text, dt text)
+          ON CONFLICT ON CONSTRAINT parameter_source_type_key_uq DO NOTHING
+          RETURNING id`.execute(trx);
+        inserted = ins.rows.length;
+        // Read back every missing pair (also rows another process inserted first).
+        const back = await sql<{
+          id: number;
+          source_type_name: string | null;
+          key: string;
+          data_type: string;
+        }>`
+          SELECT p.id, p.source_type_name, p.key, p.data_type
+          FROM telemetry.parameter p
+          JOIN jsonb_to_recordset(${payload}::jsonb) AS x(t text, k text, dt text)
+            ON p.source_type_name IS NOT DISTINCT FROM x.t AND p.key = x.k
+          WHERE p.source_system = ${this.sourceSystem}`.execute(trx);
+        for (const r of back.rows) {
+          newParams.set(parameterKey(r.source_type_name, r.key), {
+            id: r.id,
+            dataType: r.data_type as ParameterDataType,
+          });
+        }
+      }
+      if (retype.size > 0) {
+        const payload = JSON.stringify([...retype].map(([id, dt]) => ({ id, dt })));
+        await sql`
+          UPDATE telemetry.parameter p SET data_type = x.dt
+          FROM jsonb_to_recordset(${payload}::jsonb) AS x(id int, dt text)
+          WHERE p.id = x.id`.execute(trx);
+      }
+      const idOf = (assetType: string | null, key: string): number | undefined => {
+        const pk = parameterKey(assetType, key);
+        return (this.params.get(pk) ?? newParams.get(pk))?.id;
+      };
+
+      // 2. New (asset, parameter) pairs.
+      const newPairs: { a: string; p: number }[] = [];
+      const pairKeys: string[] = [];
+      for (const { asset, reading } of accepted) {
+        for (const key of reading.seenKeys) {
+          const pid = idOf(asset.sourceTypeName, key);
+          if (pid === undefined) continue;
+          const pairKey = `${asset.id}|${pid}`;
+          if (!this.pairs.has(pairKey)) {
+            newPairs.push({ a: asset.id, p: pid });
+            pairKeys.push(pairKey);
+          }
+        }
+      }
+      // Cold start only: at most `pairBudget` new pairs per tick; the rest follow on later ticks.
+      if (newPairs.length > this.pairBudget) {
+        newPairs.length = this.pairBudget;
+        pairKeys.length = this.pairBudget;
+      }
+      let newAssetParameters = 0;
+      if (newPairs.length > 0) {
+        const r = await sql<{ x: number }>`
+          INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
+          SELECT x.a, x.p FROM jsonb_to_recordset(${JSON.stringify(newPairs)}::jsonb) AS x(a uuid, p int)
+          ON CONFLICT DO NOTHING
+          RETURNING 1 AS x`.execute(trx);
+        newAssetParameters = r.rows.length;
+      }
+
+      // 3. History rows (only where a partition exists) and latest values.
+      const rows = accepted.map(({ asset, reading }) => ({
+        a: asset.id,
+        ts: reading.ts.toISOString(),
+        v: reading.values,
+      }));
+      const inRange = range
+        ? rows.filter((r) => {
+            const t = Date.parse(r.ts);
+            return t >= range.fromMs && t < range.toMs;
+          })
+        : [];
+      let packets = 0;
+      if (inRange.length > 0) {
+        const r = await sql<{ x: number }>`
+          INSERT INTO telemetry.packet (asset_id, ts, values)
+          SELECT x.a, x.ts, x.v
+          FROM jsonb_to_recordset(${JSON.stringify(inRange)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb)
+          ON CONFLICT DO NOTHING
+          RETURNING 1 AS x`.execute(trx);
+        packets = r.rows.length;
+      }
+      // Replace, never merge: the new object is stored as it is. Only when ts is newer.
+      const latest = await sql<{ x: number }>`
+        INSERT INTO telemetry.latest_packet AS lp (asset_id, ts, values)
+        SELECT x.a, x.ts, x.v
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb)
+        ON CONFLICT (asset_id) DO UPDATE
+          SET ts = EXCLUDED.ts, values = EXCLUDED.values, received_at = now()
+          WHERE EXCLUDED.ts > lp.ts
+        RETURNING 1 AS x`.execute(trx);
+      return {
+        newParams,
+        pairKeys,
+        packets,
+        latest: latest.rows.length,
+        inserted,
+        newAssetParameters,
+        historySkipped: rows.length - inRange.length,
+      };
+    });
+
+    // Committed: now the caches.
+    this.parameterBudget -= missing.size;
+    for (const [tk, n] of addedPerType)
+      this.typeKeyCount.set(tk, (this.typeKeyCount.get(tk) ?? 0) + n);
+    for (const [pk, row] of result.newParams) {
+      this.params.set(pk, row);
+      // Decided only when a value was seen: a key seen only as null keeps its default until then.
+      if (firstType.has(pk)) this.decided.add(row.id);
+    }
+    for (const [id, dt] of retype) {
+      this.decided.add(id);
+      for (const row of this.params.values()) if (row.id === id) row.dataType = dt;
+    }
+    for (const pairKey of result.pairKeys) this.pairs.add(pairKey);
+    this.pairBudget -= result.pairKeys.length;
+    for (const { asset, reading } of accepted) {
+      for (const key of reading.seenKeys) {
+        const row = this.params.get(parameterKey(asset.sourceTypeName, key));
+        if (row) {
+          this.touchParams.add(row.id);
+          this.touchPairs.add(`${asset.id}|${row.id}`);
+          // A known row whose type needed no change is decided by its first value too.
+          if (firstType.has(parameterKey(asset.sourceTypeName, key))) this.decided.add(row.id);
+        }
+      }
+    }
+    return {
+      packets: result.packets,
+      latest: result.latest,
+      historySkipped: result.historySkipped,
+      newParameters: result.inserted,
+      newAssetParameters: result.newAssetParameters,
+      parameterFlood: flooded.size,
+    };
+  }
+
+  /**
+   * The only UPDATE the poll ever makes on dictionary tables: `last_seen_at`, at most once a day
+   * (docs/06 section 4). Returns the number of rows refreshed (0 when it is not time yet).
+   */
+  async touchDaily(nowMs: number, signal?: AbortSignal): Promise<number> {
+    if (nowMs - this.lastTouchAt < TOUCH_INTERVAL_MS) return 0;
+    signal?.throwIfAborted();
+    this.lastTouchAt = nowMs;
+    let n = 0;
+    const ids = [...this.touchParams];
+    this.touchParams.clear();
+    for (let i = 0; i < ids.length; i += TOUCH_BATCH) {
+      const part = ids.slice(i, i + TOUCH_BATCH);
+      const r =
+        await sql`UPDATE telemetry.parameter SET last_seen_at = now() WHERE id = ANY(${part}::int[])`.execute(
+          this.db,
+        );
+      n += Number(r.numAffectedRows ?? 0);
+    }
+    const pairs = [...this.touchPairs].map((p) => {
+      const [a, id] = p.split('|');
+      return { a: a!, p: Number(id) };
+    });
+    this.touchPairs.clear();
+    for (let i = 0; i < pairs.length; i += TOUCH_BATCH) {
+      const payload = JSON.stringify(pairs.slice(i, i + TOUCH_BATCH));
+      const r = await shortTx(this.db, signal, (trx) =>
+        sql`
+        UPDATE telemetry.asset_parameter ap SET last_seen_at = now()
+        FROM jsonb_to_recordset(${payload}::jsonb) AS x(a uuid, p int)
+        WHERE ap.asset_id = x.a AND ap.parameter_id = x.p`.execute(trx),
+      );
+      n += Number(r.numAffectedRows ?? 0);
+    }
+    return n;
+  }
+}
+
+/** One accepted reading per asset: the newest `ts` wins; an equal `ts` keeps the first (M1). */
+export function dedupeAccepted(items: readonly Accepted[]): Accepted[] {
+  const byAsset = new Map<string, Accepted>();
+  for (const item of items) {
+    const prev = byAsset.get(item.asset.id);
+    if (!prev || item.reading.ts.getTime() > prev.reading.ts.getTime())
+      byAsset.set(item.asset.id, item);
+  }
+  return [...byAsset.values()];
+}

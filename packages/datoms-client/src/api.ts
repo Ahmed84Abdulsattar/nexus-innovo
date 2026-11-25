@@ -19,7 +19,9 @@ import {
   parseRetryAfter,
   withRetry,
   type RetryOptions,
+  type Sleep,
 } from './retry.js';
+import { safeErrorText } from './safe-text.js';
 
 export interface Logger {
   info(msg: string, fields?: Record<string, unknown>): void;
@@ -76,6 +78,10 @@ export class BudgetSkippedError extends Error {
   }
 }
 
+/** Logical endpoint names (what `integration.api_call.endpoint` stores); no URLs outside mapping.ts. */
+export const ENDPOINT_ASSETS = 'assets.list';
+export const ENDPOINT_BULK = 'telemetry.bulk';
+
 export const MAX_BULK_LIMIT = 500;
 export const MAX_CATALOGUE_ASSETS = 20_000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -88,7 +94,7 @@ export interface DatomsApiOptions {
   pageSizes: PageSizeStore;
   log?: Logger;
   retry?: Pick<RetryOptions, 'maxTries' | 'random'>;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: Sleep;
   now?: () => number;
   /** Longest budget wait we accept inside a poll; longer means skip the tick. Default 10 s. */
   maxBudgetWaitMs?: number;
@@ -114,7 +120,7 @@ function errorKind(status: number): ApiErrorKind {
  */
 export class DatomsApi {
   private readonly log: Logger;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: Sleep;
   private readonly now: () => number;
   private lastSlowdown = 1;
 
@@ -149,22 +155,42 @@ export class DatomsApi {
     estimatedCredits: number,
     fn: () => Promise<DatomsResponse<T>>,
     creditsOf: (body: T | undefined) => number,
+    signal?: AbortSignal,
   ): Promise<DatomsResponse<T>> {
-    // Always checked, also for the catalogue (0 credits): the request window counts.
-    const d = this.o.budget.check(estimatedCredits, info.mode === 'assets' ? 'assets' : 'bulk');
-    if (!d.allowed) {
+    signal?.throwIfAborted();
+    // Checked before EVERY attempt, also the retries (M4), and also for the catalogue (0 credits):
+    // the request window counts, and so does a Retry-After that is still running.
+    const gate = async (): Promise<void> => {
+      const d = this.o.budget.check(estimatedCredits, info.mode === 'assets' ? 'assets' : 'bulk');
+      if (d.allowed) return;
       const max = this.o.maxBudgetWaitMs ?? 10_000;
       // A non-finite wait means the call can never fit: always skip.
       if (!Number.isFinite(d.waitMs) || d.waitMs > max) {
         throw new BudgetSkippedError(d.waitMs, d.reason);
       }
       this.log.warn('DATOMS budget wait', { waitMs: d.waitMs, reason: d.reason });
-      await this.sleep(d.waitMs);
-    }
+      await this.sleep(d.waitMs, signal);
+    };
     const correlationId = randomUUID();
     const result = await withRetry(
       async () => {
-        const res = await fn();
+        await gate();
+        let res: DatomsResponse<T>;
+        try {
+          res = await fn();
+        } catch (error) {
+          // A timeout or network error may still have been charged: count the estimate and log it
+          // as status 0 (M4). An abort by the caller is not a call result.
+          if (!signal?.aborted) {
+            this.account(
+              info,
+              { status: 0, ok: false, rateLimit: {}, durationMs: 0 },
+              Math.max(0, estimatedCredits),
+              correlationId,
+            );
+          }
+          throw error;
+        }
         // 422 is refunded, errors are not charged: only successful rows cost credits.
         const credits = res.ok ? creditsOf(res.body) : 0;
         this.account(info, res, credits, correlationId);
@@ -173,6 +199,7 @@ export class DatomsApi {
       {
         ...this.o.retry,
         sleep: this.sleep,
+        ...(signal ? { signal } : {}),
         onWait: (w) => this.log.warn('DATOMS retry wait', { ...info, ...w, correlationId }),
       },
     );
@@ -202,6 +229,12 @@ export class DatomsApi {
     const at = this.now();
     this.o.budget.record(at, credits, 1, info.mode === 'assets' ? 'assets' : 'bulk');
     this.o.budget.applyHeaders(rl);
+    // Every 429 starts a pause that lasts the whole Retry-After, even when this tick gives up (M4).
+    let retryAfterMs: number | undefined;
+    if (res.status === 429) {
+      retryAfterMs = Math.min(parseRetryAfter(rl.retryAfter) ?? DEFAULT_RETRY_AFTER_MS, DAY_MS);
+      this.o.budget.blockUntil(at + retryAfterMs);
+    }
     this.log.info('DATOMS call', {
       ...info,
       status: res.status,
@@ -222,6 +255,7 @@ export class DatomsApi {
       requests: 1,
       correlationId,
     };
+    if (retryAfterMs !== undefined) record.retryAfterMs = retryAfterMs;
     if (info.page !== undefined) record.page = info.page;
     if (rl.unit !== undefined) record.unit = rl.unit;
     const limit = num(rl.limit);
@@ -233,7 +267,7 @@ export class DatomsApi {
     // Fire and forget: a failed audit write must not break a poll.
     void this.o.callStore?.append(record).catch((err: unknown) => {
       this.log.error('could not persist api_call', {
-        error: err instanceof Error ? err.message : 'unknown',
+        error: safeErrorText(err),
       });
     });
   }
@@ -267,12 +301,13 @@ export class DatomsApi {
         this.log.error('catalogue walk hit the page cap', { maxPages });
         return;
       }
-      const info: CallInfo = { endpoint: '/assets', mode: 'assets', page };
+      const info: CallInfo = { endpoint: ENDPOINT_ASSETS, mode: 'assets', page };
       const res = await this.call(
         info,
         0,
-        () => this.o.client.listAssets(page, limit),
+        () => this.o.client.listAssets(page, limit, signal),
         () => 0,
+        signal,
       );
       if (!res.ok || !res.body) this.fail(res, info);
       const mapped = mapAssetListPage(res.body, limit);
@@ -363,19 +398,29 @@ export class DatomsApi {
    * `new_limit = max(1, floor(old_limit / 2))`,
    * `resume_page = floor(((old_page - 1) * old_limit) / new_limit) + 1`.
    */
-  async *walkFleet(): AsyncGenerator<MappedBulkPage> {
+  async *walkFleet(signal?: AbortSignal, expectedCount?: number): AsyncGenerator<MappedBulkPage> {
     let limit = await this.startLimit();
     let page = 1;
-    let total: number | undefined;
+    // The first page is estimated from the fleet size the caller expects (capped by the page size), so a small
+    // fleet fits a small budget share; the server's pagination total replaces it after the first page.
+    let total: number | undefined =
+      expectedCount !== undefined && expectedCount > 0 ? Math.floor(expectedCount) : undefined;
     for (;;) {
-      const info: CallInfo = { endpoint: '/assets/telemetry/latest/query', mode: 'fleet', page };
+      signal?.throwIfAborted();
+      // Hard stop for a server that reports absurd pagination (L6), as the catalogue walk does.
+      if (page > Math.ceil(MAX_CATALOGUE_ASSETS / limit) + 2) {
+        this.log.error('fleet walk hit the page cap', { page, limit });
+        return;
+      }
+      const info: CallInfo = { endpoint: ENDPOINT_BULK, mode: 'fleet', page };
       const est =
         total === undefined ? limit : Math.max(0, Math.min(limit, total - (page - 1) * limit));
       const res = await this.call(
         info,
         Math.max(1, est),
-        () => this.o.client.bulkLatestFleet(page, limit),
+        () => this.o.client.bulkLatestFleet(page, limit, signal),
         bulkRowCount,
+        signal,
       );
       if (res.status === 422 && res.error?.code === CODE_PAGE_RESPONSE_TOO_LARGE) {
         if (limit <= 1) this.fail(res, info);
@@ -406,6 +451,8 @@ export class DatomsApi {
       }
       total = mapped.pagination?.total ?? total;
       yield mapped;
+      // An empty page ends the walk, whatever the pagination says (L6).
+      if (res.body && Array.isArray(res.body.data) && res.body.data.length === 0) return;
       // Pagination echoes the limit actually used; if the server changed it, follow it.
       const totalPages = mapped.pagination?.totalPages ?? page;
       if (page >= totalPages) return;
@@ -421,45 +468,56 @@ export class DatomsApi {
    * Id mode: unique ids, at most 500 per call, rows returned in request order. A 422 splits the
    * list in two. Mapped readings of all chunks are returned together.
    */
-  async bulkByIds(ids: readonly string[]): Promise<Omit<MappedBulkPage, 'pagination'>> {
+  async bulkByIds(
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Omit<MappedBulkPage, 'pagination'>> {
     const unique = [...new Set(ids)];
     const out = {
       readings: [] as MappedReading[],
       noData: [] as string[],
       invalid: [] as string[],
+      rejectedRows: 0,
     };
     for (let i = 0; i < unique.length; i += MAX_BULK_LIMIT) {
-      const part = await this.idChunk(unique.slice(i, i + MAX_BULK_LIMIT));
+      signal?.throwIfAborted();
+      const part = await this.idChunk(unique.slice(i, i + MAX_BULK_LIMIT), signal);
       out.readings.push(...part.readings);
       out.noData.push(...part.noData);
       out.invalid.push(...part.invalid);
+      out.rejectedRows += part.rejectedRows;
     }
     return out;
   }
 
-  private async idChunk(ids: string[]): Promise<Omit<MappedBulkPage, 'pagination'>> {
-    if (ids.length === 0) return { readings: [], noData: [], invalid: [] };
-    const info: CallInfo = { endpoint: '/assets/telemetry/latest/query', mode: 'id' };
+  private async idChunk(
+    ids: string[],
+    signal?: AbortSignal,
+  ): Promise<Omit<MappedBulkPage, 'pagination'>> {
+    if (ids.length === 0) return { readings: [], noData: [], invalid: [], rejectedRows: 0 };
+    const info: CallInfo = { endpoint: ENDPOINT_BULK, mode: 'id' };
     const res = await this.call(
       info,
       ids.length,
-      () => this.o.client.bulkLatestById(ids),
+      () => this.o.client.bulkLatestById(ids, signal),
       bulkRowCount,
+      signal,
     );
     if (res.status === 422 && res.error?.code === CODE_PAGE_RESPONSE_TOO_LARGE) {
       if (ids.length <= 1) this.fail(res, info);
       const mid = Math.floor(ids.length / 2);
       this.log.warn('DATOMS 422 page too large: splitting id list', { ids: ids.length });
-      const a = await this.idChunk(ids.slice(0, mid));
-      const b = await this.idChunk(ids.slice(mid));
+      const a = await this.idChunk(ids.slice(0, mid), signal);
+      const b = await this.idChunk(ids.slice(mid), signal);
       return {
         readings: [...a.readings, ...b.readings],
         noData: [...a.noData, ...b.noData],
         invalid: [...a.invalid, ...b.invalid],
+        rejectedRows: a.rejectedRows + b.rejectedRows,
       };
     }
     if (!res.ok || !res.body) this.fail(res, info);
-    const { readings, noData, invalid } = mapBulkPage(res.body);
-    return { readings, noData, invalid };
+    const { readings, noData, invalid, rejectedRows } = mapBulkPage(res.body);
+    return { readings, noData, invalid, rejectedRows };
   }
 }

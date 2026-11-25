@@ -55,6 +55,34 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
         expect(assets).toBe(22);
 
+        // S3-03: the first live poll and the asset-state sync follow the catalogue sync, on fixtures,
+        // and neither fails. The seeded dev scope is 4 ids (id mode, 4 credits).
+        const jobRun = (job: string) =>
+          admin.query(`SELECT status, details FROM integration.sync_run WHERE job = $1`, [job]);
+        let poll = await jobRun('live_poll');
+        let state = await jobRun('asset_state');
+        for (let i = 0; i < 300 && (poll.rows.length === 0 || state.rows.length === 0); i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          poll = await jobRun('live_poll');
+          state = await jobRun('asset_state');
+        }
+        // The recorded packets are weeks old, older than the packet partitions: values are written,
+        // the history rows are skipped and counted, so the first poll is `partial`, never `failed`.
+        expect(['ok', 'partial']).toContain(poll.rows[0].status);
+        expect(poll.rows[0]).toMatchObject({
+          details: { requestMode: 'ids', requested: 4, written: 4, mode: 'fixtures' },
+        });
+        expect(state.rows[0]).toMatchObject({ status: 'ok', details: { seen: 22, unknown: 0 } });
+        expect(
+          Number(
+            (await admin.query('SELECT count(*) AS n FROM telemetry.latest_packet')).rows[0].n,
+          ),
+        ).toBe(4);
+        expect(
+          (await admin.query(`SELECT 1 FROM integration.sync_run WHERE status = 'failed'`))
+            .rowCount,
+        ).toBe(0);
+
         // The lock is held by a session of this worker.
         const held = await admin.query(
           `SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND granted

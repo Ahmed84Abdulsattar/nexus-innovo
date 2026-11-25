@@ -49,6 +49,79 @@ export interface RawAsset {
 export const MAX_TEXT_CHARS = 512;
 export const MAX_ASSET_INFO_BYTES = 64 * 1024;
 
+// ---------------------------------------------------------------------------------------------
+// One sanitiser for every DATOMS string Nexus writes (L7). PostgreSQL rejects U+0000 in text and
+// jsonb, so one bad row would fail a whole batch; control characters and the bidi overrides can
+// also hide or reorder text on screen. They are STRIPPED from free text and REJECT ids and keys.
+// ---------------------------------------------------------------------------------------------
+
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CHARS_G = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+// A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
+const LONE_SURROGATE_G = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_CHARS =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** Strips unsafe characters and turns a lone surrogate into U+FFFD. */
+function cleanString(v: string): string {
+  return v.replace(UNSAFE_CHARS_G, '').replace(LONE_SURROGATE_G, '\uFFFD');
+}
+
+/** Sets an OWN property, also for the key `__proto__` (a plain assignment would change the prototype; L5). */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/** Longest status label we store. A longer one is treated as absent, never cut (it is shown as reported). */
+export const STATUS_MAX_CHARS = 64;
+/** A site id: letters, digits, `_`, `-`; after trimming. Anything else is absent. */
+export const SITE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+/** Longest parameter key, string value and whole row of parameters we accept. */
+export const MAX_KEY_CHARS = 128;
+export const MAX_VALUE_CHARS = 4096;
+export const MAX_PARAMETER_KEYS = 1000;
+/** Largest `parameters` object of one row, in UTF-8 bytes (the DG Set with 103 keys is about 3 KB). */
+export const MAX_ROW_BYTES = 32 * 1024;
+
+/**
+ * Free text from DATOMS: control and bidi-override characters removed, trimmed. Null when it is
+ * not a string, is empty after cleaning, or is longer than `max` (never silently cut).
+ */
+export function sanitizeText(v: unknown, max: number = MAX_TEXT_CHARS): string | null {
+  if (typeof v !== 'string') return null;
+  const cleaned = cleanString(v).trim();
+  return cleaned !== '' && cleaned.length <= max ? cleaned : null;
+}
+
+/** True when the text has a control or bidi-override character. */
+export function hasUnsafeChars(v: string): boolean {
+  return UNSAFE_CHARS.test(v);
+}
+
+/**
+ * A JSON value with unsafe characters stripped from every string (and from nested keys). Numbers,
+ * booleans and nulls pass through unchanged. Depth is limited (deeper values become null).
+ */
+export function sanitizeJson(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return cleanString(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 6) return null;
+  if (Array.isArray(value)) return value.map((v) => sanitizeJson(v, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value))
+    setOwn(out, cleanString(k), sanitizeJson(v, depth + 1));
+  return out;
+}
+
+/** An id: no control or bidi characters (a row with one is rejected as invalid). */
+const safeId = (s: z.ZodString) => s.refine((v) => !UNSAFE_CHARS.test(v));
+
 const text = z.string().max(MAX_TEXT_CHARS);
 // The site, location and status fields never fail a row: a value of the wrong type or size
 // becomes "absent" (catch), the rest of the row is kept. Range checks are in `mapAsset`.
@@ -58,7 +131,7 @@ const optionalText = text.nullish().catch(undefined);
  * Fields the code does not read are allowed (DATOMS may add some).
  */
 export const rawAssetRowSchema = z.looseObject({
-  id: z.union([z.string().min(1).max(128), z.number().int()]),
+  id: z.union([safeId(z.string().min(1).max(128)), z.number().int()]),
   name: text.nullish(),
   created_at: z.string().max(64).nullish(),
   lifecycle_status: text.nullish(),
@@ -85,6 +158,12 @@ export interface RawAssetList {
   data: RawAsset[];
   pagination: RawPagination;
 }
+
+/** The id of a bulk row. A row without a usable id is rejected (counted), never guessed. */
+export const rawBulkRowIdSchema = z.looseObject({
+  asset_id: z.union([safeId(z.string().min(1).max(128)), z.number().int()]),
+  success: z.boolean(),
+});
 
 export interface RawBulkRow {
   asset_id: string;
@@ -155,15 +234,15 @@ export interface MappedAsset {
   siteExternalId: string | undefined;
   /** The source's site (`site_id`, `site_name`) or null. Nexus creates no project from it (ADR 0012). */
   sourceSite: { externalId: string; name: string | null } | null;
-  /** `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. */
+  /**
+   * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. Whether a category's
+   * position may be stored is decided by the setting `privacy.location_withheld_category_ids` (the
+   * worker applies it with `sourceTypeId`; Q55), not here.
+   */
   location: { lat: number; lon: number } | null;
   /** DATOMS's `status` string exactly as sent (never translated or defaulted), or null. */
   sourceStatus: string | null;
   kind?: never;
-}
-
-function cleanText(v: unknown): string | null {
-  return typeof v === 'string' && v.trim() !== '' && v.length <= MAX_TEXT_CHARS ? v : null;
 }
 
 /**
@@ -179,28 +258,43 @@ export function mapLocation(lat: unknown, lon: unknown): { lat: number; lon: num
   return { lat, lon };
 }
 
+/**
+ * The DATOMS category id: an integer, or a string of letters, digits, `_` and `-` (1-64). Anything else
+ * is ABSENT, never cleaned: the id decides what is withheld (Q55), and an unknown id fails closed. It
+ * also goes into a jsonb payload, where a NUL or a lone surrogate would fail the whole transaction (N1).
+ */
+export function mapCategoryId(v: unknown): string | undefined {
+  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? String(v) : undefined;
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : undefined;
+}
+
+/** A site id: a trimmed string matching SITE_ID_PATTERN, or an integer; otherwise absent. */
+export function mapSiteId(v: unknown): string | undefined {
+  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? String(v) : undefined;
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return SITE_ID_PATTERN.test(t) ? t : undefined;
+}
+
 export function mapAsset(raw: RawAsset): MappedAsset {
   const created = raw.created_at ? new Date(raw.created_at) : undefined;
-  const siteId =
-    typeof raw.site_id === 'number' || (typeof raw.site_id === 'string' && raw.site_id !== '')
-      ? String(raw.site_id)
-      : undefined;
+  const siteId = mapSiteId(raw.site_id);
+  const category = sanitizeText(raw.category_name);
   return {
     externalId: String(raw.id),
-    name: raw.name ?? undefined,
+    name: sanitizeText(raw.name) ?? undefined,
     createdAt: created && !Number.isNaN(created.getTime()) ? created : undefined,
-    sourceTypeName: raw.category_name ?? undefined,
-    sourceTypeId:
-      raw.category_id === null || raw.category_id === undefined
-        ? undefined
-        : String(raw.category_id),
-    lifecycleStatus: raw.lifecycle_status ?? undefined,
-    nameplate: raw.asset_info ?? undefined,
+    sourceTypeName: category ?? undefined,
+    sourceTypeId: mapCategoryId(raw.category_id),
+    lifecycleStatus: sanitizeText(raw.lifecycle_status) ?? undefined,
+    nameplate: raw.asset_info
+      ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)
+      : undefined,
     siteExternalId: siteId,
     sourceSite:
-      siteId === undefined ? null : { externalId: siteId, name: cleanText(raw.site_name) },
+      siteId === undefined ? null : { externalId: siteId, name: sanitizeText(raw.site_name) },
     location: mapLocation(raw.latitude, raw.longitude),
-    sourceStatus: cleanText(raw.status),
+    sourceStatus: sanitizeText(raw.status, STATUS_MAX_CHARS),
   };
 }
 
@@ -268,41 +362,83 @@ export interface MappedBulkPage {
   noData: string[];
   /** Ids whose row was `success: true` but had no usable `data.time` or `data.parameters`. */
   invalid: string[];
+  /** Rows with no usable asset id or success flag (count only; nothing of them is kept). */
+  rejectedRows: number;
   pagination: Pagination | undefined;
 }
 
-export function mapBulkRows(rows: readonly RawBulkRow[]): Omit<MappedBulkPage, 'pagination'> {
+const MIN_PACKET_YEAR = 2000;
+
+/** Parameters of one row: unsafe keys and oversize values are dropped; strings are sanitised. */
+function cleanParameters(
+  params: Record<string, unknown>,
+): { values: Record<string, unknown>; seenKeys: string[] } | undefined {
+  const entries = Object.entries(params);
+  if (entries.length > MAX_PARAMETER_KEYS) return undefined;
+  const values: Record<string, unknown> = {};
+  const seenKeys: string[] = [];
+  for (const [k, v] of entries) {
+    if (k === '' || k.length > MAX_KEY_CHARS || hasUnsafeChars(k)) continue;
+    if (typeof v === 'string' && v.length > MAX_VALUE_CHARS) continue;
+    seenKeys.push(k);
+    if (v !== null) setOwn(values, k, sanitizeJson(v));
+  }
+  return { values, seenKeys };
+}
+
+export function mapBulkRows(rows: readonly unknown[]): Omit<MappedBulkPage, 'pagination'> {
   const readings: MappedReading[] = [];
   const noData: string[] = [];
   const invalid: string[] = [];
-  for (const row of rows) {
+  let rejectedRows = 0;
+  for (const rawRow of rows) {
+    const head = rawBulkRowIdSchema.safeParse(rawRow);
+    if (!head.success) {
+      rejectedRows++;
+      continue;
+    }
+    const row = head.data as unknown as RawBulkRow;
     const id = String(row.asset_id);
     if (!row.success) {
       noData.push(id);
       continue;
     }
-    const ts = row.data?.time ? new Date(row.data.time) : undefined;
-    const values = row.data?.parameters;
-    if (!ts || Number.isNaN(ts.getTime()) || !values || typeof values !== 'object') {
+    const data = row.data as { time?: unknown; parameters?: unknown } | null | undefined;
+    const ts =
+      typeof data?.time === 'string' && data.time.length <= 64 ? new Date(data.time) : undefined;
+    const params = data?.parameters;
+    if (
+      !ts ||
+      Number.isNaN(ts.getTime()) ||
+      ts.getUTCFullYear() < MIN_PACKET_YEAR ||
+      !params ||
+      typeof params !== 'object' ||
+      Array.isArray(params) ||
+      Buffer.byteLength(JSON.stringify(params), 'utf8') > MAX_ROW_BYTES
+    ) {
       invalid.push(id);
       continue;
     }
-    const kept: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(values)) {
-      if (v !== null) kept[k] = v;
+    const cleaned = cleanParameters(params as Record<string, unknown>);
+    if (!cleaned) {
+      invalid.push(id);
+      continue;
     }
-    readings.push({ externalAssetId: id, ts, values: kept, seenKeys: Object.keys(values) });
+    readings.push({ externalAssetId: id, ts, values: cleaned.values, seenKeys: cleaned.seenKeys });
   }
-  return { readings, noData, invalid };
+  return { readings, noData, invalid, rejectedRows };
 }
 
 /** Rows in a bulk response; each in-fleet row costs one credit (docs/07 section 2.3). */
 export function bulkRowCount(body: RawBulkResponse | undefined): number {
-  return body?.data?.length ?? 0;
+  return Array.isArray(body?.data) ? body.data.length : 0;
 }
 
 export function mapBulkPage(body: RawBulkResponse): MappedBulkPage {
-  return { ...mapBulkRows(body.data ?? []), pagination: mapPagination(body.pagination) };
+  return {
+    ...mapBulkRows(Array.isArray(body.data) ? body.data : []),
+    pagination: mapPagination(body.pagination),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -330,4 +466,171 @@ export function noDataRow(id: string): RawBulkRow {
 /** The same response with no rows (a page past the end). */
 export function withoutRows<T extends { data: unknown[] }>(body: T): T {
   return { ...body, data: [] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fixture redaction (L6). Recordings go into git, so positions are made coarse before they are saved.
+// Used by scripts/record.ts for every future recording and by scripts/redact-fixtures.ts.
+// ---------------------------------------------------------------------------------------------
+
+/** Coordinates are rounded to this many decimals (3 = about 110 m). */
+export const FIXTURE_COORDINATE_DECIMALS = 3;
+/** A coordinate this far (degrees, about 55 km) from the median of the file's points is off-site: set to null. */
+export const FIXTURE_OUTLIER_DEGREES = 0.5;
+/**
+ * DATOMS category ids whose position is never committed (Car 67, Bus 132, Truck 98 in the 2026-10-22
+ * recording). Mirrors the seed of `privacy.location_withheld_category_ids`; Q55.
+ */
+export const FIXTURE_WITHHELD_CATEGORY_IDS: ReadonlySet<string> = new Set(['67', '132', '98']);
+/** Fewer points than this and no median is meaningful, so no point is called an outlier. */
+const MIN_POINTS_FOR_OUTLIERS = 5;
+
+interface CoordinateRef {
+  holder: Record<string, unknown>;
+  latKey: string;
+  lonKey: string;
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * A copy of a recorded response body with positions made safe to commit:
+ * - the position of a vehicle category (Car, Bus, Truck) is always removed (set to null);
+ * - every other position is rounded to 3 decimals;
+ * - a position far from the others in the same file (an asset away from the site) is set to null.
+ * Covers the Asset List (`latitude`/`longitude`) and the `lat`/`long` parameters of bulk rows and
+ * single-asset latest bodies. Everything else is returned unchanged.
+ */
+export function redactFixtureCoordinates<T>(
+  body: T,
+  withheldIds: ReadonlySet<string> = FIXTURE_WITHHELD_CATEGORY_IDS,
+  /** Assets whose position parameters are removed (the withheld assets of the recorded asset list). */
+  withheldAssetIds: ReadonlySet<string> = new Set(),
+): T {
+  const copy = JSON.parse(JSON.stringify(body)) as T;
+  const refs: CoordinateRef[] = [];
+  const root = (copy as { data?: unknown } | null)?.data;
+  const rows: unknown[] = Array.isArray(root) ? root : root ? [root] : [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    if ('latitude' in r || 'longitude' in r) {
+      if (withheldIds.has(String(r['category_id'] ?? ''))) {
+        if ('latitude' in r) r['latitude'] = null;
+        if ('longitude' in r) r['longitude'] = null;
+      } else refs.push({ holder: r, latKey: 'latitude', lonKey: 'longitude' });
+      continue;
+    }
+    const inner =
+      r['data'] && typeof r['data'] === 'object' ? (r['data'] as Record<string, unknown>) : r;
+    const params = inner['parameters'];
+    if (params && typeof params === 'object') {
+      if (withheldAssetIds.has(String(r['asset_id'] ?? ''))) {
+        for (const k of Object.keys(params)) {
+          if (isLocationParameterKey(k)) (params as Record<string, unknown>)[k] = null;
+        }
+        continue;
+      }
+      refs.push({ holder: params as Record<string, unknown>, latKey: 'lat', lonKey: 'long' });
+    }
+  }
+  const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
+  const round = (v: number): number => Math.round(v * factor) / factor;
+  const points: { ref: CoordinateRef; lat: number; lon: number }[] = [];
+  for (const ref of refs) {
+    const lat = ref.holder[ref.latKey];
+    const lon = ref.holder[ref.lonKey];
+    if (typeof lat === 'number') ref.holder[ref.latKey] = round(lat);
+    if (typeof lon === 'number') ref.holder[ref.lonKey] = round(lon);
+    if (typeof lat === 'number' && typeof lon === 'number' && !(lat === 0 && lon === 0)) {
+      points.push({ ref, lat: round(lat), lon: round(lon) });
+    }
+  }
+  if (points.length >= MIN_POINTS_FOR_OUTLIERS) {
+    const mLat = median(points.map((p) => p.lat));
+    const mLon = median(points.map((p) => p.lon));
+    for (const p of points) {
+      if (
+        Math.abs(p.lat - mLat) > FIXTURE_OUTLIER_DEGREES ||
+        Math.abs(p.lon - mLon) > FIXTURE_OUTLIER_DEGREES
+      ) {
+        p.ref.holder[p.ref.latKey] = null;
+        p.ref.holder[p.ref.lonKey] = null;
+      }
+    }
+  }
+  return copy;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Location privacy for readings (M3, Q55)
+// ---------------------------------------------------------------------------------------------
+
+/** The bulk parameter keys that carry a position (ordinary parameters in the rows; not assumed to be "the" location, Q22). */
+export const LOCATION_PARAMETER_KEYS: readonly string[] = [
+  'lat',
+  'long',
+  'lng',
+  'lon',
+  'latitude',
+  'longitude',
+  'gps_lat',
+  'gps_long',
+  'gps_lon',
+  'gps_lng',
+];
+
+/** Case-insensitive; the one place that decides which bulk parameters carry a position (docs/07 section 3.6). */
+export function isLocationParameterKey(key: string): boolean {
+  return LOCATION_PARAMETER_KEYS.includes(key.toLowerCase());
+}
+
+/**
+ * Drops the position keys from `values` and `seenKeys` of a reading when its asset's category is in
+ * `withheldCategoryIds` (the setting `privacy.location_withheld_category_ids`). When the category
+ * is unknown (`null`/`undefined`) and the set is not empty, the keys are dropped too: fail closed,
+ * until the category is known. The reading is returned unchanged when nothing applies.
+ */
+export function redactReading<T extends { values: Record<string, unknown>; seenKeys: string[] }>(
+  withheldCategoryIds: ReadonlySet<string>,
+  sourceCategoryId: string | null | undefined,
+  reading: T,
+): T {
+  if (withheldCategoryIds.size === 0) return reading;
+  if (sourceCategoryId != null && !withheldCategoryIds.has(sourceCategoryId)) return reading;
+  const values: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(reading.values)) {
+    if (!isLocationParameterKey(k)) setOwn(values, k, v);
+  }
+  return {
+    ...reading,
+    values,
+    seenKeys: reading.seenKeys.filter((k) => !isLocationParameterKey(k)),
+  };
+}
+
+/** Is the position of an asset of this category withheld? (The asset list position, same setting.) */
+export function isLocationWithheld(
+  withheldCategoryIds: ReadonlySet<string>,
+  sourceCategoryId: string | null | undefined,
+): boolean {
+  if (withheldCategoryIds.size === 0) return false;
+  return sourceCategoryId == null || withheldCategoryIds.has(sourceCategoryId);
+}
+
+/** Asset ids that an Asset List body puts in a withheld category (for redacting bulk and single-asset bodies). */
+export function withheldAssetIdsOf(
+  body: unknown,
+  withheldIds: ReadonlySet<string> = FIXTURE_WITHHELD_CATEGORY_IDS,
+): string[] {
+  const rows = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is { id: unknown; category_id: unknown } => !!r && typeof r === 'object')
+    .filter((r) => withheldIds.has(String(r.category_id ?? '')))
+    .map((r) => String(r.id));
 }

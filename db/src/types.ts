@@ -116,6 +116,7 @@ export interface CoreAsset {
   source_created_at: Timestamp | null;
   source_lifecycle_status: string | null;
   source_system: string;
+  source_type_id: string | null;
   source_type_name: string | null;
   updated_at: Generated<Timestamp>;
   zone_id: string | null;

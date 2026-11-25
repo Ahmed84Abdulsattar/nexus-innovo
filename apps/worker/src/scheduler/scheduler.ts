@@ -24,6 +24,12 @@ export type RunOutcome = 'ran' | 'failed' | 'skipped_overlap' | 'skipped_not_lea
 export interface SchedulerOptions {
   /** Called before EVERY job run. False means another replica leads: the job does not run. */
   ensureLeader: () => Promise<boolean>;
+  /**
+   * Called every `heartbeatMs` (15 s) while a job runs. It proves the leader session is still alive (a failed
+   * check drops the lock and aborts the term signal), so a job never keeps writing after a failover.
+   */
+  heartbeat?: () => Promise<unknown>;
+  heartbeatMs?: number;
   /** The signal of the current leader term, read right after `ensureLeader()` said yes. */
   leaderSignal?: () => AbortSignal;
   logger?: SchedulerLogger;
@@ -140,12 +146,22 @@ export class Scheduler {
         outcome = 'skipped_not_leader';
       } else {
         state.lastStartedAt = this.now();
+        const beat = this.options.heartbeat;
+        const timer = beat
+          ? setInterval(() => {
+              void beat().catch((error: unknown) =>
+                this.log.error(`${name}: heartbeat failed: ${describe(error)}`),
+              );
+            }, this.options.heartbeatMs ?? 15_000)
+          : undefined;
         try {
           await state.job.run(this.options.leaderSignal?.() ?? new AbortController().signal);
           outcome = 'ran';
         } catch (error) {
           this.log.error(`${name}: run failed: ${describe(error)}`);
           outcome = 'failed';
+        } finally {
+          clearInterval(timer);
         }
       }
     } finally {

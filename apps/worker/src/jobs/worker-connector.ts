@@ -1,5 +1,6 @@
 import type {
   ListAssetsOptions,
+  ReadLatestOptions,
   ReadScope,
   SourceCatalogue,
   SourceConnector,
@@ -32,10 +33,10 @@ export class WorkerConnector implements SourceConnector {
     private readonly readShare: () => Promise<unknown>,
     private readonly create: (share: number) => DatomsConnectorHandle,
     private readonly log: ShareLogger,
-    /** Hard upper bound from the environment (DATOMS_MAX_SHARE_CEILING). 1 = no extra limit (prod default). */
-    private readonly ceiling = 1,
-    /** Called once per change of a setting that is above the ceiling. Carries numbers only. */
-    private readonly onClamp?: (setting: number, ceiling: number) => void,
+    /** Hard upper bound from the environment (DATOMS_MAX_SHARE_CEILING), REQUIRED: 1 only where the worker config says so (prod). */
+    private readonly ceiling: number,
+    /** Called once per change of a setting that is above the ceiling. Carries numbers and the job name only. */
+    private readonly onClamp?: (setting: number, ceiling: number, job: string) => void,
   ) {}
   private lastClamped: number | undefined;
 
@@ -43,7 +44,8 @@ export class WorkerConnector implements SourceConnector {
     return this.lastValid;
   }
 
-  async refreshBudgetShare(): Promise<void> {
+  /** `job` names the caller (for the clamp metric): `live_poll`, `catalogue_sync`, `asset_state`. */
+  async refreshBudgetShare(job: string): Promise<void> {
     const parsed = z
       .number()
       .gt(0)
@@ -55,7 +57,7 @@ export class WorkerConnector implements SourceConnector {
       if (parsed.data > this.ceiling) {
         if (this.lastClamped !== parsed.data) {
           this.lastClamped = parsed.data;
-          this.onClamp?.(parsed.data, this.ceiling);
+          this.onClamp?.(parsed.data, this.ceiling, job);
         }
       } else {
         this.lastClamped = undefined;
@@ -72,6 +74,19 @@ export class WorkerConnector implements SourceConnector {
     );
   }
 
+  private fleetSize = 0;
+
+  /** The number of known assets (the credit unit F follows the fleet). Applied now or when the connector is built. */
+  setFleetSize(n: number): void {
+    this.fleetSize = n;
+    void this.handle?.then((h) => h.setFleetSize(n)).catch(() => undefined);
+  }
+
+  /** The budget slow-down in force (1, 2 or 5); 1 before the connector exists. */
+  async slowdownFactor(): Promise<1 | 2 | 5> {
+    return this.handle ? (await this.handle).slowdownFactor() : 1;
+  }
+
   private connector(): Promise<DatomsConnectorHandle> {
     if (this.lastValid === undefined) {
       return Promise.reject(new Error('budget share not read yet: call refreshBudgetShare first'));
@@ -79,7 +94,13 @@ export class WorkerConnector implements SourceConnector {
     const share = this.lastValid;
     // A failed creation is not cached: the next run tries again.
     this.handle ??= Promise.resolve()
-      .then(() => this.create(share))
+      .then(async () => {
+        const handle = this.create(share);
+        if (this.fleetSize > 0) handle.setFleetSize(this.fleetSize);
+        // L3: earlier calls come back from integration.api_call before the first request.
+        await handle.restoreBudget();
+        return handle;
+      })
       .catch((error: unknown) => {
         this.handle = undefined;
         throw new Error(`could not create the DATOMS connector: ${sanitizeErrorText(error)}`);
@@ -91,8 +112,11 @@ export class WorkerConnector implements SourceConnector {
     return (await this.connector()).connector.listAssets(options);
   }
 
-  async *readLatest(scope: ReadScope): AsyncGenerator<SourceReadingBatch> {
-    yield* (await this.connector()).connector.readLatest(scope);
+  async *readLatest(
+    scope: ReadScope,
+    options?: ReadLatestOptions,
+  ): AsyncGenerator<SourceReadingBatch> {
+    yield* (await this.connector()).connector.readLatest(scope, options);
   }
 
   async listSites(): Promise<SourceSite[]> {

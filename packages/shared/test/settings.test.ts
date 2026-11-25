@@ -6,6 +6,8 @@ describe('isAdminEditableSettingKey', () => {
     for (const k of [
       'budget.max_share',
       'budget.anything',
+      'privacy.location_withheld_category_ids',
+      ' Privacy.Anything',
       ' Budget.Max_Share',
       'poll.subset_external_ids',
       '',

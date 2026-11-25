@@ -22,6 +22,8 @@ export class SchedulerService implements OnApplicationBootstrap, BeforeApplicati
     this.scheduler = new Scheduler({
       ensureLeader: () => this.leader.ensureLeader(),
       leaderSignal: () => this.leader.signal,
+      // While a job runs, prove every 15 s that the lock session is alive (L3).
+      heartbeat: () => this.leader.ensureLeader(),
       logger: {
         log: (m) => logger.log(m),
         warn: (m) => logger.warn(m),

@@ -1051,8 +1051,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.07737159729004,
-        "longitude": 55.31012725830078,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "connected"
       },
       {
@@ -1075,8 +1075,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.077390670776367,
-        "longitude": 55.3101577758789,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "connected"
       },
       {
@@ -1109,8 +1109,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.077430725097656,
-        "longitude": 55.31017303466797,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "running"
       },
       {
@@ -1143,8 +1143,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.077430725097656,
-        "longitude": 55.31017303466797,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "running"
       },
       {
@@ -1177,8 +1177,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.077430725097656,
-        "longitude": 55.31017303466797,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "running"
       },
       {
@@ -1211,8 +1211,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.077430725097656,
-        "longitude": 55.31017303466797,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "running"
       },
       {
@@ -1245,8 +1245,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.07738494873047,
-        "longitude": 55.309974670410156,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "offline"
       },
       {
@@ -1279,8 +1279,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.077247619628906,
-        "longitude": 55.310123443603516,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "offline"
       },
       {
@@ -1313,8 +1313,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.077482223510742,
-        "longitude": 55.31013488769531,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "stopped"
       },
       {
@@ -1347,8 +1347,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.077346801757812,
-        "longitude": 55.3101577758789,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "stopped"
       },
       {
@@ -1366,8 +1366,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.072057723999023,
-        "longitude": 55.316925048828125,
+        "latitude": 25.072,
+        "longitude": 55.317,
         "status": "connected"
       },
       {
@@ -1385,8 +1385,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.073345184326172,
-        "longitude": 55.31791305541992,
+        "latitude": 25.073,
+        "longitude": 55.318,
         "status": "connected"
       },
       {
@@ -1404,8 +1404,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.07180404663086,
-        "longitude": 55.31415557861328,
+        "latitude": 25.072,
+        "longitude": 55.314,
         "status": "connected"
       },
       {
@@ -1423,8 +1423,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 24.1029224395752,
-        "longitude": 52.460323333740234,
+        "latitude": null,
+        "longitude": null,
         "status": "connected"
       },
       {
@@ -1442,8 +1442,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.077533721923828,
-        "longitude": 55.31011962890625,
+        "latitude": 25.078,
+        "longitude": 55.31,
         "status": "connected"
       },
       {
@@ -1461,8 +1461,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.074438095092773,
-        "longitude": 55.31731414794922,
+        "latitude": 25.074,
+        "longitude": 55.317,
         "status": "connected"
       },
       {
@@ -1480,8 +1480,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.07464451071707,
-        "longitude": 55.313635819997586,
+        "latitude": 25.075,
+        "longitude": 55.314,
         "status": "connected"
       },
       {
@@ -1499,8 +1499,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.689193725585938,
-        "longitude": 55.7357177734375,
+        "latitude": null,
+        "longitude": null,
         "status": "connected"
       },
       {
@@ -1518,8 +1518,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.069900512695312,
-        "longitude": 55.31592559814453,
+        "latitude": 25.07,
+        "longitude": 55.316,
         "status": "connected"
       },
       {
@@ -1537,8 +1537,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.0728759765625,
-        "longitude": 55.318973541259766,
+        "latitude": 25.073,
+        "longitude": 55.319,
         "status": "connected"
       },
       {
@@ -1556,8 +1556,8 @@
         },
         "site_id": "1270",
         "site_name": "GHAFWOODS",
-        "latitude": 25.07734489440918,
-        "longitude": 55.3101921081543,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "offline"
       },
       {
@@ -1575,8 +1575,8 @@
         },
         "site_id": null,
         "site_name": null,
-        "latitude": 25.077377319335938,
-        "longitude": 55.31017303466797,
+        "latitude": 25.077,
+        "longitude": 55.31,
         "status": "connected"
       }
     ],

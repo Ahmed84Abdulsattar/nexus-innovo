@@ -359,10 +359,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
-      ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, rw]),
+      ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below
-      ['integration.api_call', rw], ['integration.cursor', rw], ['integration.link_todo', rw],
+      ['integration.api_call', ['INSERT', 'SELECT']], // append-only for the worker (S3-03 review L8)
+       ['integration.cursor', rw], ['integration.link_todo', rw],
       ['integration.sync_run', ['DELETE', 'INSERT', 'SELECT', 'UPDATE']],
     ]);
     expect(Object.fromEntries([...got].sort())).toEqual(Object.fromEntries([...expected].sort()));
@@ -372,6 +373,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     expect(cols.rows.map((x) => x.a)).toEqual(
       ['asset_id','building_id','category','cleared_at','level_id','message','payload','project_id','severity','source_state','title','zone_id'],
     );
+    const param = await admin.query<{ a: string }>(`
+      SELECT attname AS a FROM pg_attribute WHERE attrelid = 'telemetry.parameter'::regclass AND attnum > 0 AND NOT attisdropped
+        AND has_column_privilege('nexus_worker', 'telemetry.parameter', attname, 'UPDATE') ORDER BY 1`);
+    expect(param.rows.map((x) => x.a)).toEqual(['data_type', 'last_seen_at']);
   });
 
   it('L4: unlinked assets are not in the equipment views', async () => {

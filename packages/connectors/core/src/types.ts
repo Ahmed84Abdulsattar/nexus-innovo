@@ -36,12 +36,12 @@ export interface SourceAsset {
   lifecycleStatus?: string;
   /** Nameplate as the source sends it (nulls included). */
   nameplate?: Record<string, unknown>;
-  /** Absent until the source gives the asset-to-site link (DATOMS: Q21/Q22). */
+  /** The asset-to-site link as the source gives it (DATOMS: `site_id` of the asset list); absent when none. */
   siteExternalId?: string;
   /** The source's own site for this asset, or null. Nexus does not create projects from it (ADR 0012). */
   sourceSite?: { externalId: string; name: string | null } | null;
-  /** Position from the catalogue, or null when missing or invalid. Stored by S3-03, not by the catalogue sync. */
-  location?: { lat: number; lon: number } | null;
+  /** Position from the asset list, or null when missing, invalid or withheld. Stored by the asset-state job (S3-03), not by the catalogue sync. */
+  location?: SourceLocation | null;
   /** The source's status label exactly as reported (never translated), or null. */
   sourceStatus?: string | null;
   /** Absent means "not stated"; the database default (`physical`) applies only on insert. */
@@ -53,9 +53,14 @@ export interface SourceStatus {
   label: string;
 }
 
+/**
+ * The ONE location type: WGS84 degrees. A connector gives `null` (never 0,0, never a guess) when the
+ * source has no usable position, and for categories whose position Nexus does not store (vehicles,
+ * Q55).
+ */
 export interface SourceLocation {
-  latitude: number;
-  longitude: number;
+  lat: number;
+  lon: number;
 }
 
 export interface SourceAlert {
@@ -94,6 +99,8 @@ export interface SourceReadingBatch {
   noData: string[];
   /** Ids whose row had no usable time or values. */
   invalid: string[];
+  /** Rows with no usable id or success flag (count only). */
+  rejectedRows?: number;
 }
 
 /** The result of one complete catalogue walk. */
@@ -112,5 +119,10 @@ export interface SourceCatalogue {
   capped?: boolean;
 }
 
-/** `fleet` = every asset in scope; `ids` = exactly these (DATOMS: id mode, max 500 per call). */
-export type ReadScope = { mode: 'fleet' } | { mode: 'ids'; externalIds: readonly string[] };
+/**
+ * `fleet` = every asset in scope; `ids` = exactly these (DATOMS: id mode, max 500 per call). `expectedCount` is how many the caller expects, so the first page's
+ * credit estimate is that count (capped by the page size), not the whole page: a small fleet must fit a
+ * small budget share.
+ */
+export type ReadScope =
+  { mode: 'fleet'; expectedCount?: number } | { mode: 'ids'; externalIds: readonly string[] };

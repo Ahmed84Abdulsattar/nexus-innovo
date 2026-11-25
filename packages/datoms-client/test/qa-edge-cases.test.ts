@@ -13,6 +13,7 @@ import {
   InMemoryPageSizeStore,
   REQUEST_TIMEOUT_MS,
   mapBulkRows,
+  type RawBulkRow,
   parseRetryAfter,
   withRetry,
   type DatomsResponse,
@@ -551,9 +552,7 @@ describe('QA: hard rule 1 in the mapping', () => {
   });
 
   it('every recorded bulk row passes through unchanged, minus its null keys', () => {
-    const body = fixture<{ data: Parameters<typeof mapBulkRows>[0] }>(
-      'bulk-latest-id-mode.json',
-    ).body;
+    const body = fixture<{ data: RawBulkRow[] }>('bulk-latest-id-mode.json').body;
     const out = mapBulkRows(body.data);
     expect(out.readings.length).toBe(body.data.length);
     for (const row of body.data) {

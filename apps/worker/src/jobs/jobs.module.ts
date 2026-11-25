@@ -2,11 +2,15 @@ import { Logger, Module } from '@nestjs/common';
 import { createDatomsConnector, datomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import { SYNC_WARNING_METRIC } from '@nexus/shared';
+import { ApiCallLog, CursorPageSizeStore } from '../budget/api-call-store.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 import { DB } from '../db/database.module.js';
 import { LoggingMetrics, Metrics } from '../observability/metrics.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
+import { DatomsAuthGate } from './datoms-auth-gate.js';
+import { AssetStateJob } from './asset-state.job.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
+import { LivePollJob } from './live-poll.job.js';
 import { MaintenanceJob } from './maintenance.job.js';
 import { WorkerConnector } from './worker-connector.js';
 
@@ -17,11 +21,23 @@ const connectorLogger = new Logger('DatomsClient');
   providers: [
     { provide: Metrics, useClass: LoggingMetrics },
     SchedulerService,
+    { provide: DatomsAuthGate, useFactory: (): DatomsAuthGate => new DatomsAuthGate() },
     { provide: SOURCE_MODE, useFactory: () => datomsMode(process.env) },
+    // Every DATOMS call is written to integration.api_call and read back at start (L3).
+    {
+      provide: ApiCallLog,
+      inject: [DB],
+      useFactory: (db: Database): ApiCallLog => new ApiCallLog(db),
+    },
     {
       provide: SOURCE_CONNECTOR,
-      inject: [DB, Metrics, WORKER_CONFIG],
-      useFactory: (db: Database, metrics: Metrics, config: WorkerConfig): WorkerConnector =>
+      inject: [DB, Metrics, WORKER_CONFIG, ApiCallLog],
+      useFactory: (
+        db: Database,
+        metrics: Metrics,
+        config: WorkerConfig,
+        calls: ApiCallLog,
+      ): WorkerConnector =>
         // Built on first use, with the share read from core.setting at the start of each job (ADR 0005).
         new WorkerConnector(
           async () =>
@@ -36,6 +52,10 @@ const connectorLogger = new Logger('DatomsClient');
             const handle = createDatomsConnector({
               env: process.env,
               maxShare,
+              // The ceiling is applied inside the budget tracker too, not only when the setting is read.
+              maxShareCeiling: config.maxShareCeiling,
+              callStore: calls,
+              pageSizes: new CursorPageSizeStore(db),
               log: {
                 info: (m, f) => connectorLogger.log(f ? `${m} ${JSON.stringify(f)}` : m),
                 warn: (m, f) => connectorLogger.warn(f ? `${m} ${JSON.stringify(f)}` : m),
@@ -47,17 +67,19 @@ const connectorLogger = new Logger('DatomsClient');
           },
           new Logger('Connector'),
           config.maxShareCeiling,
-          (setting, ceiling) => {
+          (setting, ceiling, job) => {
             new Logger('Connector').warn(
-              JSON.stringify({ event: 'nexus.datoms.budget_share_clamped', setting, ceiling }),
+              JSON.stringify({ event: 'nexus.datoms.budget_share_clamped', setting, ceiling, job }),
             );
-            metrics.increment(SYNC_WARNING_METRIC, { code: 'budget_share_clamped', job: 'poll' });
+            metrics.increment(SYNC_WARNING_METRIC, { code: 'budget_share_clamped', job });
           },
         ),
     },
     CatalogueSyncJob,
+    LivePollJob,
+    AssetStateJob,
     MaintenanceJob,
   ],
-  exports: [CatalogueSyncJob, MaintenanceJob, SchedulerService],
+  exports: [CatalogueSyncJob, LivePollJob, AssetStateJob, MaintenanceJob, SchedulerService],
 })
 export class JobsModule {}

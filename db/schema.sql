@@ -326,6 +326,9 @@ CREATE TABLE core.asset (
   -- DATOMS lifecycle_status exactly as reported. Display only: never used for status, counts, poll scope or
   -- retirement. Added by the catalogue_sync_details migration, so it is the last column (pg_dump lists columns in creation order).
   source_lifecycle_status text,
+  -- The DATOMS category id as the Asset List gives it (S3-03, written by the asset-state job). Used with the setting
+  -- privacy.location_withheld_category_ids; the category NAME is source_type_name.
+  source_type_id text,
   UNIQUE (source_system, external_id),
   CONSTRAINT asset_spatial_needs_project_chk
     CHECK (project_id IS NOT NULL OR (building_id IS NULL AND level_id IS NULL AND zone_id IS NULL)),
@@ -920,6 +923,8 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
   ('poll.subset_external_ids',    'null','null = poll the full fleet (prod). A JSON array of DATOMS ids = poll only these in id mode (non-prod; ADR 0005). Set per environment in db/seeds.'),
+  ('poll.asset_list_interval_seconds', '300', 'How often the Asset List is read to write asset status and location (on change only). Minimum 60. The Asset List allows 60 requests per 60 s per IP (docs/07 section 5, Q54).'),
+  ('privacy.location_withheld_category_ids', '["67","132","98"]', 'DATOMS category ids (Car, Bus, Truck) whose position is never stored: the asset-list position and the lat/long parameters of the bulk rows are dropped. Empty list = nothing withheld. Q55.'),
   ('budget.max_share',            '1.0', 'Share of every DATOMS credit/request cap this environment may use (ADR 0005). Prod 1.0; dev seed sets a small share.'),
   ('rollup.close_grace_intervals','2',   'A 5-minute bucket is rolled up once, this many poll intervals after it ends (ADR 0007).'),
   ('telemetry.expected_packets_per_minute','1','Used only to show data coverage on charts (packets / expected). INTERIM from the DATOMS PDF ("typically once per minute") until Q12.'),
