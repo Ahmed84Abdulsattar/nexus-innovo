@@ -357,8 +357,14 @@ CREATE TABLE access.app_user (
   job_title     text,
   is_active     boolean NOT NULL DEFAULT true,
   last_seen_at  timestamptz,
-  created_at    timestamptz NOT NULL DEFAULT now()
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  -- Groups of the user's last token (ADR 0008, S2-06 D5): display only (admin users list, "mapped group never
+  -- seen" warning). Lower-case, sorted. groups_seen_at = when this set was first seen. Never used for access.
+  last_group_ids uuid[] NOT NULL DEFAULT '{}',
+  groups_seen_at timestamptz
 );
+-- "Who was in this group when last seen" (admin group-role list, access-changed signal): last_group_ids @> ARRAY[g].
+CREATE INDEX app_user_last_groups_idx ON access.app_user USING gin (last_group_ids);
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
@@ -940,6 +946,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('retention.api_call_days',     '30',  'External API call log kept (days)'),
   ('retention.sync_run_days',     '90',  'Job run history (integration.sync_run) kept (days). The newest catalogue.retire_after_misses complete catalogue runs are always kept, whatever their age.'),
   ('retention.audit_days',        '730', 'Audit log kept (days)'),
+  ('access.admin_check_recent_days', '7', 'A user counts as an effective admin in the last-admin check (docs/08 section 2a) only if they were seen in a token within this many days: there is no sync of departed Entra users, so old group lists are not trusted forever. Lower = refuses more. Default 7.'),
   ('audit.sign_in_gap_minutes',   '60',  'A sign-in is audited (auth.sign_in) when the access cache misses and the user previous last_seen_at is older than this many minutes (docs/08 section 2 step 6). TODO: switch to the Entra sid claim if S0-04 confirms tokens carry it (Q38).'),
   ('retention.event_days',        '730', 'Events kept (days)'),
   ('retention.status_history_days','730','Status change history kept (days)'),

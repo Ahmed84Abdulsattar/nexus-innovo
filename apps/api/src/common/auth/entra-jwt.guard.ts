@@ -78,6 +78,7 @@ export class EntraJwtGuard implements CanActivate {
       displayName: identity.displayName,
       email: identity.email,
       access,
+      groupIds: identity.groupIds,
     };
     return true;
   }

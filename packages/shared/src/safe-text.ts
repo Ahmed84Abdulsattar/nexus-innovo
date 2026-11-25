@@ -15,3 +15,17 @@ export const safeText = (max: number) =>
     .min(1)
     .max(max)
     .refine(hasNoControlCharacters, { message: 'Must not contain control characters.' });
+
+/**
+ * A label an admin types and the API stores and shows (a group name): trimmed, 1 to `max` characters, and no
+ * control or invisible format characters (zero-width, bidi overrides) that could spoof what an admin reads.
+ */
+export const safeLabel = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v), {
+      message: 'Must not contain control or invisible characters.',
+    });
