@@ -170,6 +170,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       expect(Number(await scalar(rig.admin, `SELECT count(*) FROM telemetry.rollup_1h`))).toBe(N);
 
+      // How the hourly close reads rollup_5m (docs/06 section 7): by asset id and bucket (the primary key), with
+      // the asset ids paged from core.asset. Logged as evidence for the "no bucket index" decision.
+      const plan = await rig.admin.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN SELECT s.asset_id FROM telemetry.rollup_5m s
+         WHERE s.bucket >= $1::timestamptz AND s.bucket < $2::timestamptz
+           AND s.asset_id = ANY (ARRAY(SELECT id FROM core.asset ORDER BY id LIMIT 1000))`,
+        [new Date(H0), new Date(H0 + HOUR_MS)],
+      );
+      console.info(
+        `[bench rollup] plan of the hourly read:\n${plan.rows.map((r) => r['QUERY PLAN']).join('\n')}`,
+      );
+
       // --- A Dubai day: fill the other 23 hours with copies of the hour rows, then close the day.
       for (let h = 0; h < 24; h++) {
         const hour = day + h * HOUR_MS;

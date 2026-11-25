@@ -96,6 +96,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         [asset],
       );
     const iso = (d: Date): string => d.toISOString();
+    const load = async () => {
+      const s = await new RollupStore(rig.db).loadState();
+      if (s === null || s === 'invalid') throw new Error('the rollup state is missing or damaged');
+      return s;
+    };
     const lateRun = (buckets: string[]) =>
       rig.admin.query(
         `INSERT INTO integration.sync_run (source_system, job, status, details)
@@ -280,6 +285,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           late: ['2031-02-28T10:05:00.000Z'],
           lateHours: ['2031-02-28T10:00:00.000Z'],
           lateDays: [],
+          attempts: {},
+          parked: [],
           cursor: null,
         },
         undefined,
@@ -293,9 +300,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect.objectContaining({ code: 'retention_skipped', level: '1h' }),
       );
       await drain();
-      const first = await store.loadState();
-      expect(first!.fiveMin >= '2031-03-01T00:00:00.000Z').toBe(true);
-      expect(first!.hour >= '2031-03-01T00:00:00.000Z').toBe(true);
+      const first = await load();
+      expect(first.fiveMin >= '2031-03-01T00:00:00.000Z').toBe(true);
+      expect(first.hour >= '2031-03-01T00:00:00.000Z').toBe(true);
       const hour = await q(
         `SELECT stats, packets, refreshed_at FROM telemetry.rollup_1h WHERE asset_id = $1 AND bucket < '2031-03-01'`,
         [a],
@@ -319,6 +326,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           late: [],
           lateHours: [],
           lateDays: [],
+          attempts: {},
+          parked: [],
           cursor: null,
         },
         undefined,
@@ -382,15 +391,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const t1 = await tick({ budgetMs: 0, batchSize: 2 });
       expect(t1.details.budgetReached).toBe(true);
       expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(2);
-      const mid = await new RollupStore(rig.db).loadState();
-      expect(mid!.cursor).toMatchObject({ level: '5m', kind: 'normal' });
+      const mid = await load();
+      expect(mid.cursor).toMatchObject({ level: '5m', kind: 'normal' });
       const t2 = await tick({ budgetMs: 0, batchSize: 2 });
       expect(t2.details.budgetReached).toBe(true);
       expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(4);
       const t3 = await tick({ budgetMs: 0, batchSize: 2 });
       expect(t3.details.buckets).toBe(1); // the bucket counts as done in the tick that finishes it
       expect(await q(`SELECT 1 FROM telemetry.rollup_5m`)).toHaveLength(5);
-      expect((await new RollupStore(rig.db).loadState())!.cursor).toBeNull();
+      expect((await load()).cursor).toBeNull();
     });
 
     it('stops when the leader lock is lost (abort mid-run) and a later run finishes the same work', async () => {
@@ -532,6 +541,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           late: [],
           lateHours: [],
           lateDays: [],
+          attempts: {},
+          parked: [],
           cursor: null,
         },
         undefined,
@@ -542,6 +553,175 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       expect(partial[0]!.status).toBe('partial');
       expect(counted).toContain(`${SYNC_WARNING_METRIC}:retention_skipped`);
+    });
+
+    it('a damaged cursor does not stop the job: it warns and starts again from the floors (M1c)', async () => {
+      await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('10:20:00'));
+      await rig.admin.query(
+        `INSERT INTO integration.cursor (source_system, job, value) VALUES ('nexus','rollup','{"v":1,"fiveMin":"not a date"}'::jsonb)`,
+      );
+      const first = await tick();
+      expect(first.details.warnings).toContainEqual({ code: 'cursor_invalid' });
+      expect(first.details.buckets).toBe(1);
+      expect(await stats('rollup_5m', a)).toHaveLength(1);
+      // The damaged value is replaced: the next tick is clean.
+      expect((await tick()).details.warnings).toEqual([]);
+      expect(await new RollupStore(rig.db).loadState()).not.toBe('invalid');
+    });
+
+    it('a cursor that points outside what is possible is pulled back (L3)', async () => {
+      await insertPackets(a, [[at('10:01:00'), { x: 1 }]]);
+      clock.t = Date.parse(at('10:20:00'));
+      await tick(); // creates the state
+      const store = new RollupStore(rig.db);
+      const state = (await store.loadState()) as Exclude<
+        Awaited<ReturnType<RollupStore['loadState']>>,
+        null | 'invalid'
+      >;
+      await store.saveState(
+        {
+          ...state,
+          fiveMin: '2099-01-01T00:00:00.000Z', // in the future
+          hour: '2099-01-01T00:00:00.000Z',
+          day: '1999-01-01T00:00:00.000Z', // before 2020
+          lastPollRunId: 999_999,
+        },
+        undefined,
+      );
+      await tick();
+      const fixed = (await store.loadState()) as {
+        fiveMin: string;
+        hour: string;
+        day: string;
+        lastPollRunId: number;
+      };
+      expect(Date.parse(fixed.fiveMin)).toBeLessThanOrEqual(clock.t);
+      expect(Date.parse(fixed.hour)).toBeLessThanOrEqual(Date.parse(fixed.fiveMin));
+      expect(Date.parse(fixed.day)).toBeLessThanOrEqual(Date.parse(fixed.hour));
+      expect(Date.parse(fixed.day)).toBeGreaterThan(Date.parse('2020-01-01'));
+      expect(fixed.lastPollRunId).toBe(0); // no poll run exists
+    });
+
+    it('a stopped unit below the retention floor is not resumed, and a failing late unit is parked so the queue moves (M1a, M1b)', async () => {
+      await insertPackets(a, [
+        [at('10:01:00'), { x: 1 }],
+        [at('10:11:00'), { x: 2 }],
+      ]);
+      clock.t = Date.parse(at('11:00:00'));
+      await drain(); // 10:00 and 10:10 are done
+      const store = new RollupStore(rig.db);
+      const state = (await store.loadState()) as Exclude<
+        Awaited<ReturnType<RollupStore['loadState']>>,
+        null | 'invalid'
+      >;
+      // The partition under an interrupted late unit is gone (below the floor); two other late buckets wait,
+      // one of which can never be refreshed.
+      const bad = '2031-03-10T10:00:00.000Z';
+      const good = '2031-03-10T10:10:00.000Z';
+      await store.saveState(
+        {
+          ...state,
+          late: [bad, good],
+          cursor: { level: '5m', kind: 'late', from: '2031-02-20T10:00:00.000Z', after: null },
+        },
+        undefined,
+      );
+      await rig.admin.query(
+        `UPDATE telemetry.rollup_5m SET stats = '{"x":{"min":0,"max":0,"avg":0,"last":0,"n":1}}' WHERE bucket = $1`,
+        [good],
+      );
+      class FailingStore extends RollupStore {
+        override async refresh(...args: Parameters<RollupStore['refresh']>) {
+          if (args[0] === '5m' && args[1] === Date.parse(bad)) throw new Error('boom');
+          return super.refresh(...args);
+        }
+      }
+      const failing = new FailingStore(rig.db);
+      const t1 = await tick({ store: failing });
+      expect(t1.details.warnings).toContainEqual({
+        code: 'retention_skipped',
+        level: '5m',
+        count: 1,
+      });
+      expect(t1.details.warnings).toContainEqual(expect.objectContaining({ code: 'step_failed' }));
+      expect(((await store.loadState()) as { cursor: unknown }).cursor).toBeNull();
+      // The bad unit blocks the front of the queue for four more ticks, then it is parked.
+      for (let i = 0; i < 3; i++) await tick({ store: failing });
+      expect(((await store.loadState()) as { late: string[] }).late).toEqual([bad, good]);
+      const t5 = await tick({ store: failing });
+      expect(t5.details.warnings).toContainEqual(
+        expect.objectContaining({
+          code: 'step_failed',
+          message: expect.stringContaining('parked'),
+        }),
+      );
+      const parked = (await store.loadState()) as {
+        late: string[];
+        parked: { from: string }[];
+        attempts: object;
+      };
+      expect(parked.late).toEqual([good]);
+      expect(parked.parked.map((p) => p.from)).toEqual([bad]);
+      expect(parked.attempts).toEqual({});
+      // The queue moves again: the good bucket is refreshed on the next tick.
+      const t6 = await tick({ store: failing });
+      expect(t6.details.lateBuckets).toBe(1);
+      expect((await stats('rollup_5m', a))[1]!.stats['x']).toMatchObject({ max: 2, n: 1 });
+    });
+
+    it('the SQL functions refuse a wrong width or zone, a window over 2 days, and buckets with no partition (L1, M1d)', async () => {
+      const bad = (text: string) => expect(rig.admin.query(text)).rejects.toThrow();
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 day','2031-03-10T00:00Z','2031-03-10T02:00Z')`,
+      );
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-03-10T00:00Z','2031-03-10T02:00Z','Asia/Dubai')`,
+      );
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h','telemetry.rollup_1d','1 hour','2031-03-10T00:00Z','2031-03-10T02:00Z','Asia/Dubai')`,
+      );
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h','telemetry.rollup_1d','1 day','2031-03-10T00:00Z','2031-03-10T02:00Z','UTC')`,
+      );
+      await bad(
+        `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-03-10T00:00Z','2031-03-12T00:00:01Z')`,
+      );
+      // The functions pin their search_path.
+      const sp = await q<{ proconfig: string[] }>(
+        `SELECT proconfig FROM pg_proc WHERE proname IN ('refresh_rollup_5m','refresh_rollup_combine')`,
+      );
+      expect(sp.every((r) => r.proconfig?.includes('search_path=pg_catalog, pg_temp'))).toBe(true);
+      // A bucket before the oldest rollup_5m partition (March 2031) has no partition: 0 rows, not an error.
+      await insertPackets(a, [[at('10:00:10', '2031-03-05'), { x: 1 }]]);
+      const n = await q<{ n: number }>(
+        `SELECT telemetry.refresh_rollup_5m('2031-02-28T10:00Z','2031-02-28T10:05Z') AS n`,
+      );
+      expect(n[0]!.n).toBe(0);
+      // The target case: 5-minute rows kept longer than the hourly partitions (January has a 5-minute
+      // partition but no hourly one): nothing is written and nothing fails.
+      await q(
+        `SELECT core.create_range_partitions('telemetry.rollup_5m','month',DATE '2031-01-01',1)`,
+      );
+      try {
+        await q(
+          `INSERT INTO telemetry.rollup_5m (asset_id, bucket, stats, packets)
+           VALUES ($1, '2031-01-15T10:00:00Z', '{"x":{"min":1,"max":1,"avg":1,"last":1,"n":1}}', 1)`,
+          [a],
+        );
+        const m = await q<{ n: number }>(
+          `SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m','telemetry.rollup_1h','1 hour','2031-01-15T09:00Z','2031-01-15T12:00Z') AS n`,
+        );
+        expect(m[0]!.n).toBe(0);
+        expect(await q(`SELECT 1 FROM telemetry.rollup_1h`)).toHaveLength(0);
+      } finally {
+        const kids = await q<{ name: string }>(
+          `SELECT i.inhrelid::regclass::text AS name FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+           WHERE i.inhparent = 'telemetry.rollup_5m'::regclass
+             AND pg_get_expr(c.relpartbound, c.oid) LIKE '%2031-01-01%'`,
+        );
+        for (const k of kids) await rig.admin.query(`DROP TABLE ${k.name}`);
+      }
     });
 
     it('the worker role can write the rollup tables and run the functions, and cannot delete from them', async () => {

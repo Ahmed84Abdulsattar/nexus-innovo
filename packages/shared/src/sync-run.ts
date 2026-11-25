@@ -148,6 +148,8 @@ export const livePollWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('parameter_flood'), count: z.number().int().min(1) }),
   /** A poll tick slower than the interval (the next tick is skipped by the scheduler). */
   z.object({ code: z.literal('slow_poll'), durationMs: z.number().int().min(0) }),
+  /** More than 100 closed buckets got late packets in one tick; only the oldest 100 are recorded in `lateBuckets`. Count of the rest. */
+  z.object({ code: z.literal('late_truncated'), count: z.number().int().min(1) }),
 ]);
 export type LivePollWarning = z.infer<typeof livePollWarningSchema>;
 
@@ -222,8 +224,10 @@ export const rollupWarningSchema = z.discriminatedUnion('code', [
     level: z.enum(['5m', '1h', '1d']),
     count: z.number().int().min(1),
   }),
-  /** More late buckets were queued than the pending limit; the oldest requests were dropped. Count of buckets. */
+  /** More late buckets were queued than the pending limit; the NEWEST requests were dropped (the queue was full). Count of buckets. */
   z.object({ code: z.literal('late_overflow'), count: z.number().int().min(1) }),
+  /** The saved progress could not be read (damaged value); the job started again from the retention floors. */
+  z.object({ code: z.literal('cursor_invalid') }),
   /** After this tick closed buckets still wait (a restart or a long outage). Catch-up continues next tick. */
   z.object({ code: z.literal('backlog'), buckets: z.number().int().min(1) }),
   /** One step failed (error name and SQLSTATE only); the next tick retries from the same watermark. */

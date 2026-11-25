@@ -191,12 +191,20 @@ await runScript(async () => {
         SELECT telemetry.refresh_rollup_5m(date_trunc('day', now()) - interval '${d} days',
                                            least(date_trunc('day', now()) - interval '${d - 1} days', date_trunc('minute', now())))`);
     }
-    await step(client, 'rollup_1h from 5m', `
-      SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m', 'telemetry.rollup_1h', '1 hour',
-             date_trunc('day', now()) - interval '${days} days', date_trunc('hour', now()))`);
-    await step(client, 'rollup_1d from 1h (Dubai days)', `
-      SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h', 'telemetry.rollup_1d', '1 day',
-             date_trunc('day', now()) - interval '${days} days', date_trunc('hour', now()), 'Asia/Dubai')`);
+    // The combine function refuses windows longer than 2 days: one UTC day at a time (a Dubai day is built
+    // from two such windows; re-running a bucket is idempotent).
+    for (let d = days; d >= 0; d--) {
+      const window = `date_trunc('day', now()) - interval '${d} days',
+             least(date_trunc('day', now()) - interval '${d - 1} days', date_trunc('hour', now()))`;
+      await step(client, `rollup_1h from 5m day -${d}`, `
+        SELECT telemetry.refresh_rollup_combine('telemetry.rollup_5m', 'telemetry.rollup_1h', '1 hour', ${window})`);
+    }
+    for (let d = days; d >= 0; d--) {
+      const window = `date_trunc('day', now()) - interval '${d} days',
+             least(date_trunc('day', now()) - interval '${d - 1} days', date_trunc('hour', now()))`;
+      await step(client, `rollup_1d from 1h (Dubai days) day -${d}`, `
+        SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h', 'telemetry.rollup_1d', '1 day', ${window}, 'Asia/Dubai')`);
+    }
 
     await client.query(`CREATE TEMP TABLE tpl AS SELECT DISTINCT ON (asset_id) asset_id, stats FROM telemetry.rollup_1h ORDER BY asset_id, bucket DESC`);
     if (options.historyDays > 0) {

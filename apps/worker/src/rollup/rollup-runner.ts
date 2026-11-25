@@ -3,7 +3,14 @@ import type { Database } from '@nexus/db';
 import type { RollupDetails, RollupWarning } from '@nexus/shared';
 import { RETENTION_LIMITS, RETENTION_MAX_DAYS } from '../maintenance/run-maintenance.js';
 import { DEFAULT_CLOSE_GRACE_INTERVALS, DEFAULT_POLL_SECONDS } from '../poll/poll-settings.js';
-import { MAX_PENDING, type RollupLevel, type RollupState } from './rollup-state.js';
+import {
+  MAX_ATTEMPTS,
+  MAX_ATTEMPT_KEYS,
+  MAX_PARKED,
+  MAX_PENDING,
+  type RollupLevel,
+  type RollupState,
+} from './rollup-state.js';
 import { RollupStore } from './rollup-store.js';
 import {
   FIVE_MIN_MS,
@@ -24,6 +31,8 @@ const LATE_RUNS_PER_TICK = 500;
 /** More closed 5-minute buckets than this still waiting after a tick is reported as a backlog. */
 const BACKLOG_WARN_BUCKETS = 12;
 const DAY = 86_400_000;
+/** No saved time can be older than this (a value before it is a damaged cursor, not history). */
+const EARLIEST_MS = Date.parse('2020-01-01T00:00:00Z');
 
 export interface RollupSettings {
   intervalSeconds: number;
@@ -201,25 +210,55 @@ export async function runRollupTick(
   const floorHour = ceilTo(Math.max(part5m, part1h), HOUR_MS);
   const floorDay = ceilDayMs(part1h);
 
-  let state = await store.loadState();
+  const loaded = await store.loadState();
+  let state: RollupState | null = loaded === 'invalid' ? null : loaded;
+  const newestRun = await store.newestPollRunId();
+  if (loaded === 'invalid') warnings.push({ code: 'cursor_invalid' });
   if (state === null) {
     const first = await store.firstPacketTime(floor5);
-    if (first === null) return finish(null); // nothing to roll up yet
-    const start = floorTo(first, FIVE_MIN_MS);
+    // No packet yet: nothing to roll up. A damaged cursor is still replaced, so the warning is not repeated.
+    if (first === null && loaded !== 'invalid') return finish(null);
+    const start = first === null ? closedEnd5 : floorTo(first, FIVE_MIN_MS);
     state = {
       v: 1,
       fiveMin: iso(start),
       hour: iso(floorTo(start, HOUR_MS)),
       day: iso(dayStartMs(start)),
-      lastPollRunId: await store.newestPollRunId(),
+      lastPollRunId: newestRun,
       late: [],
       lateHours: [],
       lateDays: [],
+      attempts: {},
+      parked: [],
       cursor: null,
     };
     dirty = true;
   }
   const st: RollupState = state;
+  // A saved place is never trusted beyond what is possible now (a damaged or tampered cursor): the
+  // watermarks cannot be in the future, in the order, or before 2020, and the poll run id cannot be ahead.
+  {
+    const f = ms(st.fiveMin);
+    const nf =
+      !Number.isFinite(f) || f < EARLIEST_MS ? floor5 : Math.min(f, Math.max(closedEnd5, floor5));
+    const h = ms(st.hour);
+    const nh =
+      !Number.isFinite(h) || h < EARLIEST_MS
+        ? Math.min(floorHour, floorTo(nf, HOUR_MS))
+        : Math.min(h, floorTo(nf, HOUR_MS));
+    const d = ms(st.day);
+    const nd =
+      !Number.isFinite(d) || d < EARLIEST_MS
+        ? Math.min(floorDay, dayStartMs(nh))
+        : Math.min(d, dayStartMs(nh));
+    if (nf !== f || nh !== h || nd !== d || st.lastPollRunId > newestRun) {
+      st.fiveMin = iso(nf);
+      st.hour = iso(nh);
+      st.day = iso(nd);
+      st.lastPollRunId = Math.min(st.lastPollRunId, newestRun);
+      dirty = true;
+    }
+  }
   const save = async (): Promise<void> => {
     await store.saveState(st, signal);
     dirty = false;
@@ -237,6 +276,40 @@ export async function runRollupTick(
     list.push(value);
     list.sort();
     return true;
+  };
+
+  const removeLate = (level: RollupLevel, from: string): void => {
+    if (level === '5m') st.late = st.late.filter((x) => x !== from);
+    else if (level === '1h') st.lateHours = st.lateHours.filter((x) => x !== from);
+    else st.lateDays = st.lateDays.filter((x) => x !== from);
+  };
+
+  /**
+   * A unit failed. After MAX_ATTEMPTS failed ticks in a row it is parked: a late unit leaves the queue, a
+   * normal one is passed by its watermark, so one bad period cannot stop all rollups for good. The operator
+   * sees it in `parked` (cursor) and as a `step_failed` warning.
+   */
+  const recordFailure = (u: Unit): void => {
+    const key = `${u.kind}:${u.level}:${iso(u.from)}`;
+    const n = (st.attempts[key] ?? 0) + 1;
+    dirty = true;
+    if (n < MAX_ATTEMPTS) {
+      st.attempts[key] = n;
+      const keys = Object.keys(st.attempts);
+      if (keys.length > MAX_ATTEMPT_KEYS) delete st.attempts[keys[0]!];
+      return;
+    }
+    delete st.attempts[key];
+    if (u.kind === 'late') removeLate(u.level, iso(u.from));
+    else complete(u);
+    st.cursor = null;
+    st.parked.push({ level: u.level, kind: u.kind, from: iso(u.from) });
+    if (st.parked.length > MAX_PARKED) st.parked.shift();
+    warnings.push({
+      code: 'step_failed',
+      level: u.level,
+      message: `parked ${u.kind} unit after ${MAX_ATTEMPTS} failed ticks`,
+    });
   };
 
   /** Reads the closed buckets the poll recorded as late (only periods already done once matter). */
@@ -266,11 +339,19 @@ export async function runRollupTick(
       const from = ms(c.from);
       const watermark =
         c.level === '5m' ? ms(st.fiveMin) : c.level === '1h' ? ms(st.hour) : ms(st.day);
-      if (c.kind === 'late' || from === watermark) {
+      const floor = c.level === '5m' ? floor5 : c.level === '1h' ? floorHour : floorDay;
+      if (from < floor) {
+        // A partition under the stopped unit may be gone by now: never resume below the floor.
+        skipped[c.level]++;
+        if (c.kind === 'late') removeLate(c.level, c.from);
+        st.cursor = null;
+        dirty = true;
+      } else if (c.kind === 'late' || from === watermark) {
         return { level: c.level, kind: c.kind, from, after: c.after };
+      } else {
+        st.cursor = null; // stale: the watermark moved on
+        dirty = true;
       }
-      st.cursor = null; // stale: the watermark moved on
-      dirty = true;
     }
     // --- 5 minutes
     while (st.late.length > 0) {
@@ -289,7 +370,7 @@ export async function runRollupTick(
       dirty = true;
     }
     if (ms(st.fiveMin) < closedEnd5) {
-      const first = await store.firstSourceTime('5m', ms(st.fiveMin), closedEnd5);
+      const first = await store.firstPacketIn(ms(st.fiveMin), closedEnd5);
       if (first === null) {
         st.fiveMin = iso(closedEnd5);
         dirty = true;
@@ -318,17 +399,10 @@ export async function runRollupTick(
       st.hour = iso(to);
       dirty = true;
     }
+    // Every hour up to the 5-minute watermark is combined; one with no 5-minute rows finishes in a few
+    // cheap batches (the rollup tables have no index on `bucket`, so there is no gap-skipping scan here).
     if (ms(st.hour) < hourLimit) {
-      const first = await store.firstSourceTime('1h', ms(st.hour), hourLimit);
-      if (first === null) {
-        st.hour = iso(hourLimit);
-        dirty = true;
-      } else {
-        const h = floorTo(first, HOUR_MS);
-        st.hour = iso(h);
-        dirty = true;
-        return { level: '1h', kind: 'normal', from: h, after: null };
-      }
+      return { level: '1h', kind: 'normal', from: ms(st.hour), after: null };
     }
     // --- 1 Dubai day (complete when the hour watermark has passed its end)
     while (st.lateDays.length > 0) {
@@ -344,23 +418,12 @@ export async function runRollupTick(
     const dayLimit = dayStartMs(ms(st.hour));
     if (ms(st.day) < Math.min(floorDay, dayLimit)) {
       const to = Math.min(floorDay, dayLimit);
-      let n = 0;
-      for (let d = ms(st.day); d < to; d = nextDayStartMs(d)) n++;
-      skipped['1d'] += n;
+      skipped['1d'] += Math.max(0, Math.round((to - ms(st.day)) / DAY));
       st.day = iso(to);
       dirty = true;
     }
     if (ms(st.day) < dayLimit) {
-      const first = await store.firstSourceTime('1d', ms(st.day), dayLimit);
-      if (first === null) {
-        st.day = iso(dayLimit);
-        dirty = true;
-      } else {
-        const d = dayStartMs(first);
-        st.day = iso(d);
-        dirty = true;
-        return { level: '1d', kind: 'normal', from: d, after: null };
-      }
+      return { level: '1d', kind: 'normal', from: ms(st.day), after: null };
     }
     return null;
   };
@@ -417,12 +480,14 @@ export async function runRollupTick(
       if (!canStart()) return false;
     }
     st.cursor = null;
+    delete st.attempts[`${u.kind}:${u.level}:${iso(u.from)}`];
     complete(u);
     countDone(u);
     await save();
     return true;
   };
 
+  let current: Unit | null = null;
   try {
     await readLate();
     for (let units = 0; units < 1_000; units++) {
@@ -430,17 +495,19 @@ export async function runRollupTick(
         details.budgetReached = true;
         break;
       }
-      const unit = await nextUnit();
-      if (!unit) break;
-      if (!(await runUnit(unit))) {
+      current = await nextUnit();
+      if (!current) break;
+      if (!(await runUnit(current))) {
         details.budgetReached = true;
         break;
       }
+      current = null;
     }
   } catch (error) {
     if (signal.aborted) throw error; // the leader lock was lost: no further write
-    const level: RollupLevel = st.cursor?.level ?? '5m';
+    const level: RollupLevel = current?.level ?? '5m';
     warnings.push({ code: 'step_failed', level, message: safeRollupError(error) });
+    if (current) recordFailure(current);
   }
   if (dirty && !signal.aborted) {
     try {

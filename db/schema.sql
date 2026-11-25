@@ -650,7 +650,7 @@ CREATE TABLE telemetry.asset_location_history (
 
 -- ---- Rollup functions (idempotent; safe to re-run for any window) ----
 -- PHASE 1 PATH (docs/adr/0007, amends 0003): SQL only, no in-memory accumulators.
---   refresh_rollup_5m(bucket_start, bucket_end) runs ONCE per CLOSED 5-minute bucket, at
+--   refresh_rollup_5m(bucket_start, bucket_end, p_assets) (window widened to whole buckets; p_assets = a batch of 1,000 assets, NULL = all) runs ONCE per CLOSED 5-minute bucket, at
 --   bucket end + rollup.close_grace_intervals x the current poll interval (default 2 x 60 s).
 --   Late packets: re-run for the affected closed buckets only. Never a sliding window, never every minute.
 -- refresh_rollup_combine() runs once per closed hour (1h, after the hour's last 5-min bucket) and once
@@ -658,18 +658,33 @@ CREATE TABLE telemetry.asset_location_history (
 -- Idempotent for any window. The window is widened to whole 5-minute buckets (a partial last bucket must
 -- never overwrite a good row with a smaller one). `p_assets` limits the work to some assets so the worker
 -- can run it in batches of 1,000 (docs/07 section 4); NULL = every asset. Only numeric values roll up and a
--- bucket without packets gets no row (absent, never zero).
+-- bucket without packets gets no row (absent, never zero). Buckets that begin before the oldest surviving
+-- rollup_5m partition are skipped (the insert would have no partition; docs/06 section 6a). The parent is
+-- locked ACCESS SHARE first, so a partition cannot be dropped between the check and the insert.
 CREATE OR REPLACE FUNCTION telemetry.refresh_rollup_5m(
   p_from timestamptz, p_to timestamptz, p_assets uuid[] DEFAULT NULL
-) RETURNS int LANGUAGE plpgsql AS $$
+) RETURNS int LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_rows int;
+  v_origin CONSTANT timestamptz := timestamptz '2000-01-01 00:00:00+00';
   v_from timestamptz;
   v_to timestamptz;
+  v_oldest timestamptz;
+  v_first timestamptz;
 BEGIN
-  v_from := date_bin('5 minutes', p_from, timestamptz '2000-01-01 00:00:00+00');
-  v_to := date_bin('5 minutes', p_to, timestamptz '2000-01-01 00:00:00+00');
+  v_from := date_bin('5 minutes', p_from, v_origin);
+  v_to := date_bin('5 minutes', p_to, v_origin);
   IF v_to < p_to THEN v_to := v_to + interval '5 minutes'; END IF;
+  LOCK TABLE telemetry.rollup_5m IN ACCESS SHARE MODE;
+  SELECT min((substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM \('([^']+)'\)$re$))::timestamptz)
+    INTO v_oldest
+    FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+   WHERE i.inhparent = 'telemetry.rollup_5m'::regclass;
+  IF v_oldest IS NULL THEN RETURN 0; END IF;
+  v_first := date_bin('5 minutes', v_oldest, v_origin);
+  IF v_first < v_oldest THEN v_first := v_first + interval '5 minutes'; END IF;
+  v_from := greatest(v_from, v_first);
+  IF v_from >= v_to THEN RETURN 0; END IF;
   INSERT INTO telemetry.rollup_5m AS r (asset_id, bucket, stats, packets)
   SELECT asset_id, bucket,
          jsonb_object_agg(k, jsonb_build_object('min', mn, 'max', mx, 'avg', av, 'last', lst, 'n', n)),
@@ -698,18 +713,22 @@ BEGIN
   RETURN v_rows;
 END $$;
 
--- Combine finer rollups into coarser ones (weighted average by n).
---   p_source 'telemetry.rollup_5m' -> p_target 'telemetry.rollup_1h', p_width '1 hour'
+-- Combine finer rollups into coarser ones (weighted average by n). Exactly two pairs, each with its own
+-- width and zone (anything else is refused):
+--   p_source 'telemetry.rollup_5m' -> p_target 'telemetry.rollup_1h', p_width '1 hour', p_tz 'UTC'
 --   p_source 'telemetry.rollup_1h' -> p_target 'telemetry.rollup_1d', p_width '1 day', p_tz 'Asia/Dubai'
--- The window is widened to whole target buckets in p_tz. Retention guard (docs/06 section 6a, review I6): target
--- buckets that begin before the oldest surviving partition of the source are skipped, because their source
--- rows may have been dropped and the result would overwrite a good row with a smaller one. `p_assets` as above.
+-- A window longer than 2 days is refused. The window is widened to whole target buckets in p_tz.
+-- Retention guard (docs/06 section 6a, review I6): target buckets that begin before the oldest surviving
+-- partition of the source are skipped, because their source rows may have been dropped and the result would
+-- overwrite a good row with a smaller one; so are buckets before the oldest partition of a partitioned target
+-- (rollup_1h), which would have nowhere to go. The source is locked ACCESS SHARE first, so a partition cannot
+-- be dropped between the check and the read. `p_assets` as above.
 -- SECURITY INVOKER (the caller needs INSERT on the target; only nexus_worker has it). The tables are
 -- regclass parameters checked against the two allowed pairs, so the dynamic SQL below can only touch them.
 CREATE OR REPLACE FUNCTION telemetry.refresh_rollup_combine(
   p_source regclass, p_target regclass, p_width interval,
   p_from timestamptz, p_to timestamptz, p_tz text DEFAULT 'UTC', p_assets uuid[] DEFAULT NULL
-) RETURNS int LANGUAGE plpgsql AS $$
+) RETURNS int LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_rows int;
   v_origin CONSTANT timestamp := timestamp '2000-01-01';
@@ -723,9 +742,20 @@ BEGIN
        ('telemetry.rollup_1h'::regclass, 'telemetry.rollup_1d'::regclass)) THEN
     RAISE EXCEPTION 'refresh_rollup_combine: only rollup_5m to rollup_1h and rollup_1h to rollup_1d are allowed';
   END IF;
+  IF p_source = 'telemetry.rollup_5m'::regclass THEN
+    IF p_width <> interval '1 hour' OR p_tz <> 'UTC' THEN
+      RAISE EXCEPTION 'refresh_rollup_combine: rollup_5m to rollup_1h needs p_width 1 hour and p_tz UTC';
+    END IF;
+  ELSIF p_width <> interval '1 day' OR p_tz <> 'Asia/Dubai' THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: rollup_1h to rollup_1d needs p_width 1 day and p_tz Asia/Dubai';
+  END IF;
+  IF p_to - p_from > interval '2 days' THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: the window is longer than 2 days';
+  END IF;
   v_from := date_bin(p_width, p_from AT TIME ZONE p_tz, v_origin);
   v_to := date_bin(p_width, p_to AT TIME ZONE p_tz, v_origin);
   IF v_to < (p_to AT TIME ZONE p_tz) THEN v_to := v_to + p_width; END IF;
+  EXECUTE format('LOCK TABLE %s IN ACCESS SHARE MODE', p_source);
   SELECT min((substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM \('([^']+)'\)$re$))::timestamptz AT TIME ZONE p_tz)
     INTO v_oldest
     FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
@@ -734,6 +764,17 @@ BEGIN
   v_first := date_bin(p_width, v_oldest, v_origin);
   IF v_first < v_oldest THEN v_first := v_first + p_width; END IF;
   v_from := greatest(v_from, v_first);
+  IF p_target = 'telemetry.rollup_1h'::regclass THEN
+    EXECUTE format('LOCK TABLE %s IN ACCESS SHARE MODE', p_target);
+    SELECT min((substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM \('([^']+)'\)$re$))::timestamptz AT TIME ZONE p_tz)
+      INTO v_oldest
+      FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+     WHERE i.inhparent = p_target;
+    IF v_oldest IS NULL THEN RETURN 0; END IF;
+    v_first := date_bin(p_width, v_oldest, v_origin);
+    IF v_first < v_oldest THEN v_first := v_first + p_width; END IF;
+    v_from := greatest(v_from, v_first);
+  END IF;
   IF v_from >= v_to THEN RETURN 0; END IF;
   EXECUTE format($f$
     INSERT INTO %s AS r (asset_id, bucket, stats, packets)
