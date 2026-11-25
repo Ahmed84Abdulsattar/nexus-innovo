@@ -180,21 +180,36 @@ export interface CoreProject {
   consultant_name: string | null;
   created_at: Generated<Timestamp>;
   district_id: string | null;
-  external_id: string;
-  first_seen_at: Generated<Timestamp>;
   id: Generated<string>;
-  last_seen_at: Generated<Timestamp>;
   latitude: Numeric | null;
   longitude: Numeric | null;
   manager_name: string | null;
   name: string;
   project_type: string | null;
   retired_at: Timestamp | null;
-  source_payload: Json | null;
-  source_system: string;
   state: Generated<string>;
   state_origin: Generated<string>;
   timezone: Generated<string>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface CoreProjectSource {
+  external_id: string;
+  feeds_fields: Generated<boolean>;
+  first_seen_at: Timestamp | null;
+  id: Generated<string>;
+  last_seen_at: Timestamp | null;
+  link_method: string;
+  linked_at: Generated<Timestamp>;
+  linked_by: string | null;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_name: string | null;
+  source_payload: Json | null;
+  source_system: string;
+  unlink_reason: string | null;
+  unlinked_at: Timestamp | null;
+  unlinked_by: string | null;
   updated_at: Generated<Timestamp>;
 }
 
@@ -460,6 +475,7 @@ export interface DB {
   "core.feature_flag": CoreFeatureFlag;
   "core.level": CoreLevel;
   "core.project": CoreProject;
+  "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;
   "core.source_system": CoreSourceSystem;
   "core.v_asset_live": CoreVAssetLive;

@@ -195,7 +195,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       }
     });
 
-    it('no function of the Nexus schemas is executable by PUBLIC, and the api has only the two lookups', async () => {
+    it('no function of the Nexus schemas is executable by PUBLIC, and the api has only the two lookups and the name key', async () => {
       const r = await admin.query<{ f: string; public_x: boolean; api_x: boolean; definer: boolean }>(`
         SELECT p.oid::regprocedure::text AS f,
                has_function_privilege('public', p.oid, 'EXECUTE') AS public_x,
@@ -208,6 +208,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       expect(r.rows.filter((x) => x.api_x).map((x) => x.f).sort()).toEqual([
         'access.user_project_ids(uuid,uuid[])',
         'access.user_roles(uuid,uuid[])',
+        'core.normalise_name(text)',
       ]);
       expect(r.rows.filter((x) => x.definer && x.api_x)).toEqual([]);
     });
@@ -267,23 +268,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     }
   });
 
-  it('L6: the api cannot rewrite source identity or seen-at columns of projects and spatial rows', async () => {
+  it('L6: the api cannot rewrite source identity, seen-at columns or link history of projects and spatial rows', async () => {
     const p = await admin.query<{ id: string }>(
-      `INSERT INTO core.project (name, source_system, external_id) VALUES ('P','datoms','x1') RETURNING id`,
+      `INSERT INTO core.project (name) VALUES ('P') RETURNING id`,
+    );
+    const link = await admin.query<{ id: string }>(
+      `INSERT INTO core.project_source (project_id, source_system, external_id, link_method) VALUES ($1,'datoms','x1','created') RETURNING id`,
+      [p.rows[0]!.id],
     );
     const b = await admin.query<{ id: string }>(
       `INSERT INTO core.building (project_id, name) VALUES ($1,'B') RETURNING id`, [p.rows[0]!.id]);
     const api = await connectAs(db.adminUrl, 'nexus_api');
     try {
-      await api.query(`UPDATE core.project SET name = 'Renamed', client_name = 'C', state = 'active' WHERE id = $1`, [p.rows[0]!.id]);
-      for (const col of ["external_id = 'y'", "source_system = 'datoms'", "last_seen_at = now()", "first_seen_at = now()", "retired_at = now()", "source_payload = '{}'", "created_at = now()"]) {
+      await api.query(`UPDATE core.project SET name = 'Renamed', client_name = 'C', state = 'active', retired_at = now() WHERE id = $1`, [p.rows[0]!.id]);
+      for (const col of ["created_at = now()", "id = gen_random_uuid()"]) {
         expect(await sqlState(api.query(`UPDATE core.project SET ${col} WHERE id = $1`, [p.rows[0]!.id])), col).toBe('42501');
       }
+      // Links: only feeds_fields and the unlink columns can change; never delete (ADR 0012).
+      for (const col of ["external_id = 'y'", "source_system = 'datoms'", "project_id = project_id", "link_method = 'admin'", "linked_at = now()", "linked_by = NULL", "last_seen_at = now()", "first_seen_at = now()", "retired_at = now()", "source_payload = '{}'", "source_name = 'n'"]) {
+        expect(await sqlState(api.query(`UPDATE core.project_source SET ${col} WHERE id = $1`, [link.rows[0]!.id])), col).toBe('42501');
+      }
+      await api.query(`UPDATE core.project_source SET feeds_fields = false, unlinked_at = now(), unlink_reason = 'r' WHERE id = $1`, [link.rows[0]!.id]);
+      expect(await sqlState(api.query(`DELETE FROM core.project_source WHERE id = $1`, [link.rows[0]!.id]))).toBe('42501');
       await api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]);
       expect(await sqlState(api.query(`UPDATE core.building SET external_id = 'q' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET project_id = project_id WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       // Admin-created rows can still be inserted.
-      await api.query(`INSERT INTO core.project (name, source_system, external_id) VALUES ('Admin P','datoms','adm-1')`);
+      await api.query(`INSERT INTO core.project (name) VALUES ('Admin P')`);
     } finally {
       await api.end();
     }
@@ -356,7 +367,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     const rw = ['INSERT', 'SELECT', 'UPDATE'];
     const telemetryTables = ['asset_location_current','asset_location_history','asset_parameter','asset_status_current','asset_status_history','latest_packet','packet','parameter','rollup_1d','rollup_1h','rollup_5m'];
     const expected = new Map<string, string[]>([
-      ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw],
+      ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw], ['core.project_source', ['INSERT', 'SELECT']],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below

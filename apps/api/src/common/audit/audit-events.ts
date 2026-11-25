@@ -85,7 +85,7 @@ export type AuditEvent =
         projectId: string;
       };
     }
-  /** An admin edit of a project, its spatial rows (building, level, zone) or its assets (R-63). */
+  /** An admin edit of a project, its source links, its spatial rows (building, level, zone) or its assets (R-63). */
   | {
       action: 'admin.project_changed';
       target: AuditTarget;
@@ -93,10 +93,22 @@ export type AuditEvent =
         change:
           | 'created'
           | 'updated'
+          /** The project's retired_at was set / cleared (never a delete, S3-09). */
+          | 'retired'
+          | 'unretired'
+          /** A source site id was linked to / unlinked from the project, or a link's feeds_fields changed (ADR 0012). */
+          | 'source_linked'
+          | 'source_unlinked'
+          | 'source_updated'
           | 'assets_assigned'
+          | 'assets_unassigned'
           | `${SpatialKind}_${'created' | 'updated' | 'retired'}`;
         projectId?: string;
         assetIds?: string[];
+        /** The source link a source_* change is about. */
+        linkId?: string;
+        sourceSystem?: string;
+        externalId?: string;
       };
     }
   /** An admin edit of catalogue mappings: status labels, asset types, parameters, linking items (R-61, R-62). */

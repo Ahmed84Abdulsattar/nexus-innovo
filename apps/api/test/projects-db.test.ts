@@ -431,7 +431,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
     const counts = async () =>
       (
         await admin.query<{ p: number; d: number; a: number; s: number }>(
-          `SELECT (SELECT count(*) FROM core.project WHERE source_system = 'sample')::int AS p,
+          `SELECT (SELECT count(*) FROM core.project WHERE id::text LIKE '00000000-0000-4000-8000-00000000e0%')::int AS p,
                   (SELECT count(*) FROM core.district)::int AS d,
                   (SELECT count(*) FROM access.project_access)::int AS a,
                   (SELECT count(*) FROM core.source_system WHERE code = 'sample')::int AS s`,
@@ -452,7 +452,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
         `SELECT p.name, p.code, p.state, p.project_type AS type, d.name AS district, d.emirate,
                 p.latitude, p.longitude
            FROM core.project p LEFT JOIN core.district d ON d.id = p.district_id
-          WHERE p.source_system = 'sample' ORDER BY p.name`,
+          WHERE p.name LIKE 'Sample project %' ORDER BY p.name`,
       );
       // The web mock keeps its rows in a JSON file that this test reads, so the two cannot drift.
       const { readFileSync } = await import('node:fs');

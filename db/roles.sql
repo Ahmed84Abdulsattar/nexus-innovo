@@ -35,6 +35,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry FROM PUBLIC, nexus_api, nexus_worker;
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
+-- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
+GRANT EXECUTE ON FUNCTION core.normalise_name(text) TO nexus_api, nexus_worker;
 -- Worker: rollups (SECURITY INVOKER: they write with the worker's own INSERT rights) and partition
 -- maintenance (SECURITY DEFINER with a pinned search_path, owned by nexus_migrator, see db/schema.sql).
 GRANT EXECUTE ON FUNCTION telemetry.refresh_rollup_5m(timestamptz, timestamptz),
@@ -74,12 +76,17 @@ REVOKE INSERT ON audit.log FROM nexus_api;
 GRANT INSERT (user_id, action, target_type, target_id, details, ip, user_agent, correlation_id)
   ON audit.log TO nexus_api;
 -- R-63 admin projects. New rows may be inserted (an admin-created project or spatial row carries its
--- own identity), but UPDATE is limited to the admin-held columns: source identity (source_system,
--- external_id, source_payload), *_seen_at, created_at and (for projects) retired_at belong to the
--- connector (CLAUDE.md rule 8).
+-- own identity), but UPDATE is limited to the admin-held columns: id and created_at are never changed.
+-- A project's source ids live in core.project_source (ADR 0012), whose grants are below. `retired_at` on
+-- a project is the admin's retire / restore (S3-09; never a delete, CLAUDE.md rule 8).
 GRANT INSERT ON core.project, core.district, core.building, core.level, core.zone TO nexus_api;
 GRANT UPDATE (name, code, state, state_origin, project_type, district_id, address, latitude, longitude,
-              boundary, timezone, client_name, consultant_name, manager_name) ON core.project TO nexus_api;
+              boundary, timezone, client_name, consultant_name, manager_name, retired_at) ON core.project TO nexus_api;
+-- Source links (ADR 0012 section 1): the API inserts links (an admin links or registers a source id) and may
+-- change only feeds_fields and the unlink columns. Never project_id, source_system, external_id,
+-- link_method, linked_at or linked_by. Nobody has DELETE: unlinking keeps the row as history.
+GRANT INSERT ON core.project_source TO nexus_api;
+GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason) ON core.project_source TO nexus_api;
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
@@ -94,6 +101,10 @@ GRANT UPDATE ON integration.link_todo TO nexus_api;
 -- Worker writes: synced data, telemetry, events, integration bookkeeping. No DELETE except where a job needs it.
 -- ---------------------------------------------------------------------
 GRANT INSERT, UPDATE ON core.project, core.asset, core.asset_type TO nexus_worker;
+-- Source links: the worker inserts (it creates a project from a site, or links by exact name) and updates only
+-- what the source reports. It cannot move a link to another project or change who made it (ADR 0012).
+GRANT INSERT ON core.project_source TO nexus_worker;
+GRANT UPDATE (source_name, source_payload, first_seen_at, last_seen_at, retired_at) ON core.project_source TO nexus_worker;
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
 -- events.event: INSERT, and UPDATE only on the columns a later alert update changes. Not id, occurred_at

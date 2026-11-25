@@ -84,7 +84,7 @@ await runScript(async () => {
   await client.connect();
   try {
     await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
-    const existing = await client.query(`SELECT count(*)::int AS n FROM core.project WHERE external_id LIKE 'scale-site-%'`);
+    const existing = await client.query(`SELECT count(*)::int AS n FROM core.project WHERE code LIKE 'SC-%'`);
     if (existing.rows[0].n > 0) throw new Error('This database already holds the scale dataset. Use a fresh one.');
 
     const days = options.days;
@@ -102,19 +102,22 @@ await runScript(async () => {
       SELECT 'District ' || g, (ARRAY['Dubai','Abu Dhabi','Sharjah','Ajman','Ras Al Khaimah','Fujairah','Umm Al Quwain'])[g]
       FROM generate_series(1, 7) g ON CONFLICT DO NOTHING`);
     await step(client, 'projects (100)', `
-      INSERT INTO core.project (name, code, state, state_origin, project_type, district_id, latitude, longitude, source_system, external_id)
+      INSERT INTO core.project (name, code, state, state_origin, project_type, district_id, latitude, longitude)
       SELECT 'Scale Project ' || lpad(g::text, 3, '0'), 'SC-' || lpad(g::text, 3, '0'),
              (ARRAY['active','active','active','active','central_store','finished','in_bid'])[1 + g % 7],
              'source', (ARRAY['residential','infrastructure','commercial'])[1 + g % 3],
              (SELECT id FROM core.district ORDER BY name OFFSET (g % 7) LIMIT 1),
-             round((22.6 + random() * 2.8)::numeric, 6), round((51.6 + random() * 4.8)::numeric, 6),
-             'datoms', 'scale-site-' || g
+             round((22.6 + random() * 2.8)::numeric, 6), round((51.6 + random() * 4.8)::numeric, 6)
       FROM generate_series(1, 100) g`);
+    await step(client, 'project source links (100)', `
+      INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+      SELECT id, 'datoms', 'scale-site-' || ltrim(substr(code, 4), '0'), 'created', true
+      FROM core.project WHERE code LIKE 'SC-%'`);
     await step(client, 'buildings, levels, zones', `
       WITH b AS (
         INSERT INTO core.building (project_id, name, code)
         SELECT p.id, n.name, n.code FROM core.project p CROSS JOIN (VALUES ('Tower A','A'), ('Block B','B')) n(name, code)
-        WHERE p.external_id LIKE 'scale-site-%' RETURNING id, project_id, name
+        WHERE p.code LIKE 'SC-%' RETURNING id, project_id, name
       ), l AS (
         INSERT INTO core.level (building_id, name, elevation_m, sort_order)
         SELECT b.id, 'L' || n, n * 3.5, n FROM b CROSS JOIN generate_series(0, 3) n RETURNING id, building_id, name
@@ -125,9 +128,9 @@ await runScript(async () => {
       FROM core.project p CROSS JOIN (VALUES
         ('Laydown yard', 'laydown', NULL, NULL), ('Main gate', 'gate', NULL, NULL),
         ('Tower A podium', 'room', 'Tower A', 'L0'), ('Block B roof', 'room', 'Block B', 'L3')) z(name, kind, building, level)
-      WHERE p.external_id LIKE 'scale-site-%'`);
+      WHERE p.code LIKE 'SC-%'`);
     await step(client, 'assets (5,000)', `
-      WITH proj AS (SELECT id, row_number() OVER (ORDER BY name) AS rn FROM core.project WHERE external_id LIKE 'scale-site-%'),
+      WITH proj AS (SELECT id, row_number() OVER (ORDER BY name) AS rn FROM core.project WHERE code LIKE 'SC-%'),
       cats(i, cat) AS (VALUES (0,'DG Set'),(1,'DG Set'),(2,'Fuel Tank'),(3,'AC Sub-Meter'),(4,'AC Sub-Meter'),(5,'AC Sub-Meter'),(6,'AC Sub-Meter'),(7,'Solar Inverter'),(8,'Solar Inverter'),(9,'Solar Inverter')),
       gen AS (SELECT g, ((g - 1) / 50) + 1 AS prn, (g - 1) % 50 AS k FROM generate_series(1, 5000) g)
       INSERT INTO core.asset (project_id, asset_type_id, building_id, level_id, zone_id, kind, name, source_type_name,
@@ -225,7 +228,7 @@ await runScript(async () => {
     }
     const group = '22222222-2222-4222-8222-222222222222';
     await client.query(`INSERT INTO access.app_user (entra_oid, tenant_id, email) VALUES (gen_random_uuid(), gen_random_uuid(), 'scale@example.invalid')`);
-    await client.query(`INSERT INTO access.project_access (project_id, entra_group_id) SELECT id, $1 FROM core.project WHERE external_id LIKE 'scale-site-%' ORDER BY name LIMIT 20`, [group]);
+    await client.query(`INSERT INTO access.project_access (project_id, entra_group_id) SELECT id, $1 FROM core.project WHERE code LIKE 'SC-%' ORDER BY name LIMIT 20`, [group]);
 
     // ---- vacuum, sizes ----------------------------------------------------------------------
     await client.query('RESET ROLE'); // VACUUM needs ownership; the superuser has it
@@ -297,7 +300,7 @@ await runScript(async () => {
     // ---- screens ------------------------------------------------------------------------------
     const ctx = await client.query(`
       SELECT (SELECT id FROM access.app_user WHERE email = 'scale@example.invalid') AS user_id,
-             (SELECT id FROM core.project WHERE external_id LIKE 'scale-site-%' ORDER BY name LIMIT 1) AS project_id,
+             (SELECT id FROM core.project WHERE code LIKE 'SC-%' ORDER BY name LIMIT 1) AS project_id,
              (SELECT pk.asset_id FROM pk ORDER BY (pk.source_type_name = 'DG Set') DESC, pk.asset_id LIMIT 1) AS asset_id,
              (SELECT pk.keys[1] FROM pk ORDER BY (pk.source_type_name = 'DG Set') DESC, pk.asset_id LIMIT 1) AS key,
              (SELECT name FROM core.asset WHERE name LIKE 'DG Set %' ORDER BY name LIMIT 1 OFFSET 40) AS name`);

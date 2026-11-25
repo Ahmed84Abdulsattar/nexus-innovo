@@ -186,6 +186,11 @@ CREATE TABLE core.district (
   UNIQUE (name, emirate)
 );
 
+-- Exact-name key (docs/adr/0012 section 4.1): trim, collapse whitespace runs, lower-case. Nothing fuzzy.
+CREATE FUNCTION core.normalise_name(text) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT
+AS $$ SELECT lower(btrim(regexp_replace($1, '\s+', ' ', 'g'))) $$;
+
 -- A project = an Innovo site (DATOMS "site"/"territory"; one per construction project or store)
 CREATE TABLE core.project (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -206,16 +211,10 @@ CREATE TABLE core.project (
   client_name     text,
   consultant_name text,
   manager_name    text,
-  -- source link
-  source_system   text NOT NULL REFERENCES core.source_system(code),
-  external_id     text NOT NULL,
-  source_payload  jsonb,                                  -- raw source record for traceability
-  first_seen_at   timestamptz NOT NULL DEFAULT now(),
-  last_seen_at    timestamptz NOT NULL DEFAULT now(),
+  -- No source identity here (docs/adr/0012): every source id of a project is a row of core.project_source.
   retired_at      timestamptz,
   created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (source_system, external_id)
+  updated_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX project_state_idx    ON core.project (state) WHERE retired_at IS NULL;
 CREATE INDEX project_district_idx ON core.project (district_id);
@@ -365,6 +364,38 @@ CREATE TABLE access.app_user (
 );
 -- "Who was in this group when last seen" (admin group-role list, access-changed signal): last_group_ids @> ARRAY[g].
 CREATE INDEX app_user_last_groups_idx ON access.app_user USING gin (last_group_ids);
+
+-- Source identities of a project (docs/adr/0012). A project has zero (admin-created, awaiting a source), one or
+-- many links. Never deleted: unlinking sets unlinked_at (Nexus side, an admin decision), a source that stops
+-- reporting sets retired_at (worker). Never used for project scope. Placed here because it references access.app_user.
+CREATE TABLE core.project_source (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id     uuid NOT NULL REFERENCES core.project(id),
+  source_system  text NOT NULL REFERENCES core.source_system(code),
+  external_id    text NOT NULL,
+  link_method    text NOT NULL CHECK (link_method IN ('created','auto_name','admin')),
+  feeds_fields   boolean NOT NULL DEFAULT false,
+  source_name    text,
+  source_payload jsonb,
+  first_seen_at  timestamptz,
+  last_seen_at   timestamptz,
+  retired_at     timestamptz,
+  linked_at      timestamptz NOT NULL DEFAULT now(),
+  linked_by      uuid REFERENCES access.app_user(id),
+  unlinked_at    timestamptz,
+  unlinked_by    uuid REFERENCES access.app_user(id),
+  unlink_reason  text,
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT project_source_external_id_chk CHECK (external_id = btrim(external_id) AND external_id <> ''),
+  CONSTRAINT project_source_admin_by_chk CHECK ((link_method = 'admin') = (linked_by IS NOT NULL)),
+  CONSTRAINT project_source_unlink_chk CHECK (unlinked_at IS NOT NULL OR (unlinked_by IS NULL AND unlink_reason IS NULL)),
+  CONSTRAINT project_source_feeds_chk CHECK (NOT (feeds_fields AND unlinked_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX project_source_active_uq  ON core.project_source (source_system, external_id) WHERE unlinked_at IS NULL;
+CREATE UNIQUE INDEX project_source_feeds_uq   ON core.project_source (project_id) WHERE feeds_fields;
+CREATE UNIQUE INDEX project_source_created_uq ON core.project_source (project_id) WHERE link_method = 'created';
+CREATE TRIGGER project_source_touch BEFORE UPDATE ON core.project_source
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
@@ -953,7 +984,9 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('retention.location_history_days','400','Location history kept (days)'),
   ('display.stale_after_seconds', '300', 'INTERIM stale rule until DATOMS states its offline rule (open question Q8)'),
   ('display.timezone',            '"Asia/Dubai"', 'Display timezone and local-day boundary'),
-  ('archive.enabled',             'false', 'Export partitions to Blob (Parquet) before dropping. Deferred (ADR 0008) until Q15 is answered.');
+  ('archive.enabled',             'false', 'Export partitions to Blob (Parquet) before dropping. Deferred (ADR 0008) until Q15 is answered.'),
+  ('linking.name_match', '"suggest"', 'How a DATOMS site is matched to an existing project by exact name (ADR 0012 section 4.1): off | suggest | auto. suggest (default): the worker only proposes the match in the linking to-do and an admin confirms it. auto: the worker links it (link_method auto_name, feeds_fields false); turn it on only after the existing projects were reviewed.'),
+  ('linking.create_projects_for_new_sites', 'false', 'When true, the worker creates a project for a source site that has no exact-name candidate. Default false: new sites wait in the linking to-do until an admin links or creates them (ADR 0012 section 4.1).');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),
