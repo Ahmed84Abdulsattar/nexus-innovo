@@ -85,9 +85,13 @@ test.describe('portfolio map with a real key', () => {
       await page.setViewportSize(viewport);
       await page.goto('/');
       const map = page.getByRole('region', { name: 'Project map' });
+      // On a phone the list and the map are separate tabs (docs/11): count the list, then go back.
+      const onPhone = viewport.width < 768;
+      if (onPhone) await page.getByRole('tab', { name: 'List' }).click();
       await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toHaveCount(
         10,
       );
+      if (onPhone) await page.getByRole('tab', { name: 'Map' }).click();
 
       const surface = map.locator('.esri-view-surface');
       for (const [mode, label] of [
