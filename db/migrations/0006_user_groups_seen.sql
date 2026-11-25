@@ -6,6 +6,8 @@
 --   * access.app_user.groups_seen_at: when that set of groups was first seen (it changes only when the set
 --     changes). Written by the API on an access-cache miss, only when the set changed. Display only: it is
 --     never used for an access decision, which always uses the groups of the current token.
+--   * core.setting access.admin_check_recent_days (default 7): how recently a user must have been seen for their
+--     stored groups to count in the last-admin check (S2-06 re-check N2).
 --   * A GIN index on last_group_ids for "which users carried this group" (admin group-role list, signal).
 --   * Least privilege (S2-06 security review L5): nexus_api could update every column of access.app_user,
 --     including entra_oid and tenant_id (the identity a token is matched on). It now has INSERT and an UPDATE
@@ -14,6 +16,10 @@
 -- notification changes. last_group_ids is kept for a deactivated user (display only, see docs/06).
 
 -- Up Migration
+INSERT INTO core.setting (key, value, description) VALUES
+  ('access.admin_check_recent_days', '7', 'A user counts as an effective admin in the last-admin check (docs/08 section 2a) only if they were seen in a token within this many days: there is no sync of departed Entra users, so old group lists are not trusted forever. Lower = refuses more. Default 7.')
+ON CONFLICT (key) DO NOTHING;
+
 ALTER TABLE access.app_user
   ADD COLUMN last_group_ids uuid[] NOT NULL DEFAULT '{}',
   ADD COLUMN groups_seen_at timestamptz;
@@ -31,6 +37,7 @@ BEGIN
 END $$;
 
 -- Down Migration
+DELETE FROM core.setting WHERE key = 'access.admin_check_recent_days';
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN

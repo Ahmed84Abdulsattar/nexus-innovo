@@ -261,6 +261,13 @@ export class AdminUsersRepository {
       .setIsolationLevel(LOCKED_CHECK_ISOLATION)
       .execute(async (trx) => {
         await lockAdminGuard(trx);
+        // Locks the user row (if there is one): `before` cannot change under us. A missing user gives 404 below.
+        await trx
+          .selectFrom('access.app_user')
+          .select('id')
+          .where('id', '=', userId)
+          .forUpdate()
+          .executeTakeFirst();
         const before = await this.directRoles(trx, userId);
         const deleted = await trx
           .deleteFrom('access.user_role')

@@ -1060,6 +1060,82 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       });
 
+      it('a caller who was deactivated meanwhile does not count as the remaining admin (N1)', async () => {
+        const savedMappings = await q(`SELECT * FROM access.group_role WHERE role_code = 'admin'`);
+        await q(`DELETE FROM access.group_role WHERE role_code = 'admin'`);
+        const ids: string[] = [];
+        for (const n of ['n1a', 'n1b']) {
+          const rows = await q(
+            `INSERT INTO access.app_user (entra_oid, tenant_id, display_name, last_seen_at)
+             VALUES (gen_random_uuid(), gen_random_uuid(), $1, now()) RETURNING id`,
+            `Race ${n}`,
+          );
+          ids.push(rows[0].id as string);
+        }
+        const [a, b] = ids as [string, string];
+        try {
+          for (const id of ids) {
+            await q(`INSERT INTO access.user_role (user_id, role_code) VALUES ($1, 'admin')`, id);
+          }
+          // B deactivated A; A's request, already in flight, revokes B's admin role.
+          await q(`UPDATE access.app_user SET is_active = false WHERE id = $1`, a);
+          await expect(
+            app
+              .get(AdminUsersRepository)
+              .revokeRole(b, 'admin', { actor: null }, { userId: a, groupIds: [] }),
+          ).rejects.toThrow(/without an admin/);
+          expect(
+            await q(`SELECT 1 FROM access.user_role WHERE user_id = $1 AND role_code = 'admin'`, b),
+          ).toHaveLength(1);
+          // Control: an active caller who is still an admin (a direct role of their own) may do it.
+          await q(`UPDATE access.app_user SET is_active = true WHERE id = $1`, a);
+          await app
+            .get(AdminUsersRepository)
+            .revokeRole(b, 'admin', { actor: null }, { userId: a, groupIds: [] });
+        } finally {
+          for (const m of savedMappings) {
+            await q(
+              `INSERT INTO access.group_role (entra_group_id, role_code, group_name) VALUES ($1, $2, $3)`,
+              m.entra_group_id,
+              m.role_code,
+              m.group_name,
+            );
+          }
+          await q(`DELETE FROM access.app_user WHERE id IN ($1, $2)`, a, b);
+        }
+      });
+
+      it('a user not seen for longer than access.admin_check_recent_days does not count (N2)', async () => {
+        const rows = await q(
+          `INSERT INTO access.app_user (entra_oid, tenant_id, display_name, last_seen_at, last_group_ids)
+           VALUES (gen_random_uuid(), gen_random_uuid(), 'Departed', now() - interval '30 days', ARRAY[$1]::uuid[])
+           RETURNING id`,
+          FAKE_GROUP,
+        );
+        const stale = rows[0].id as string;
+        expect(
+          (
+            await call('POST', '/admin/group-roles', 'admin', {
+              groupId: FAKE_GROUP,
+              roleCode: 'admin',
+            })
+          ).statusCode,
+        ).toBe(201);
+        try {
+          // The only holder of the remaining admin mapping was last seen 30 days ago: refused.
+          const res = await call('DELETE', `/admin/group-roles/${ADMIN_GROUP}/admin`, 'admin');
+          expect(res.statusCode, res.body).toBe(409);
+          // Seen today: the same removal is allowed.
+          await q(`UPDATE access.app_user SET last_seen_at = now() WHERE id = $1`, stale);
+          expect(
+            (await call('DELETE', `/admin/group-roles/${ADMIN_GROUP}/admin`, 'admin')).statusCode,
+          ).toBe(204);
+        } finally {
+          await restoreAdminMapping();
+          await q(`DELETE FROM access.app_user WHERE id = $1`, stale);
+        }
+      });
+
       it('nexus_api can update the columns it writes, but not the identity of a user', async () => {
         const own = userIds['viewer']!;
         await apiDb

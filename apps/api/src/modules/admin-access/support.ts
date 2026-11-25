@@ -64,9 +64,12 @@ export function actorOf(auth: { userId: string; groupIds?: string[] }): AdminAct
  * admin could map a made-up group GUID to the admin role (nobody holds it) and then remove the real one.
  * At least one of these must hold:
  *  (a) an active user holds an admin role directly;
- *  (b) an active user's last token carried a group that is mapped to an admin role;
- *  (c) the caller is still an admin by their own token (`access.user_roles(actor, token groups)`), so they
- *      can repair things on their next request.
+ *  (b) an active user, seen in a token within `access.admin_check_recent_days` (default 7), whose last token
+ *      carried a group that is mapped to an admin role (older group lists may be stale: nothing syncs
+ *      departed Entra users);
+ *  (c) the caller is still ACTIVE and still an admin by their own token (`access.user_roles(actor, token
+ *      groups)`), so they can repair things on their next request. A caller deactivated by a concurrent
+ *      request does not count.
  * `needGroupMapping` is the D6 rule for removing a group mapping, kept on top: at least one admin group
  * mapping must remain, even when a direct admin exists.
  * Run it inside the transaction after the change and after lockAdminGuard (see there), at READ COMMITTED.
@@ -81,6 +84,11 @@ export async function assertAdminRemains(
   const { rows } = await sql<{ group_mappings: number; effective: boolean }>`
     WITH admin_roles AS (
       SELECT role_code FROM access.role_permission WHERE permission_key = ${ADMIN_PERMISSION}
+    ), recent AS (
+      SELECT greatest(1, ceil(coalesce(
+        (SELECT (value #>> '{}')::numeric FROM core.setting
+          WHERE key = 'access.admin_check_recent_days' AND jsonb_typeof(value) = 'number'),
+        7)))::int AS days
     )
     SELECT
       (SELECT count(*) FROM access.group_role WHERE role_code IN (SELECT role_code FROM admin_roles))::int
@@ -90,8 +98,12 @@ export async function assertAdminRemains(
                  WHERE u.is_active AND ur.role_code IN (SELECT role_code FROM admin_roles))
         OR EXISTS (SELECT 1 FROM access.app_user u
                     JOIN access.group_role gr ON gr.entra_group_id = ANY (u.last_group_ids)
-                   WHERE u.is_active AND gr.role_code IN (SELECT role_code FROM admin_roles))
-        OR (${actorId}::uuid IS NOT NULL AND EXISTS (
+                   WHERE u.is_active
+                     AND u.last_seen_at > now() - make_interval(days => (SELECT days FROM recent))
+                     AND gr.role_code IN (SELECT role_code FROM admin_roles))
+        OR (${actorId}::uuid IS NOT NULL
+            AND EXISTS (SELECT 1 FROM access.app_user a WHERE a.id = ${actorId}::uuid AND a.is_active)
+            AND EXISTS (
               SELECT 1 FROM access.user_roles(${actorId}::uuid, ${groups}::uuid[]) AS r
                WHERE r IN (SELECT role_code FROM admin_roles)))
       ) AS effective`.execute(trx);
