@@ -15,6 +15,16 @@ import {
 
 const uuid = z.uuid();
 
+/** Most group ids stored per user (the token lists only the groups assigned to the application). */
+const MAX_STORED_GROUPS = 200;
+
+/** Valid, lower-case, sorted, without duplicates: the form stored in access.app_user.last_group_ids. */
+export function normalizeGroupIds(groupIds: string[]): string[] {
+  return [...new Set(groupIds.filter((g) => uuid.safeParse(g).success).map((g) => g.toLowerCase()))]
+    .sort()
+    .slice(0, MAX_STORED_GROUPS);
+}
+
 /**
  * The access schema in Postgres (docs/06, docs/08 section 2). Connects as the nexus_api role, which
  * may write access.app_user and audit.log but not roles or permissions.
@@ -37,17 +47,24 @@ export class PostgresAccessDirectory implements AccessDirectory {
     // Users are matched by oid only (never by email). A name or email that the token lacks keeps
     // its stored value. `new_session` is computed from the PREVIOUS last_seen_at, in the same statement.
     const gapMinutes = await this.signInGapMinutes();
+    const groups = normalizeGroupIds(identity.groupIds);
     const { rows } = await sql<{ id: string; is_active: boolean; new_session: boolean }>`
       WITH previous AS (
         SELECT last_seen_at FROM access.app_user WHERE entra_oid = ${identity.oid}::uuid
       )
-      INSERT INTO access.app_user (entra_oid, tenant_id, email, display_name, last_seen_at)
+      INSERT INTO access.app_user (entra_oid, tenant_id, email, display_name, last_seen_at,
+                                   last_group_ids, groups_seen_at)
       VALUES (${identity.oid}::uuid, ${identity.tenantId}::uuid, ${identity.email ?? null},
-              ${identity.displayName ?? null}, now())
+              ${identity.displayName ?? null}, now(), ${groups}::uuid[], now())
       ON CONFLICT (entra_oid) DO UPDATE SET
         email        = COALESCE(EXCLUDED.email, access.app_user.email),
         display_name = COALESCE(EXCLUDED.display_name, access.app_user.display_name),
-        last_seen_at = now()
+        last_seen_at = now(),
+        -- D5: the groups of the last token, for the admin users list only. groups_seen_at moves only
+        -- when the set changes. This row is already written on a cache miss, so it adds no write.
+        last_group_ids = EXCLUDED.last_group_ids,
+        groups_seen_at = CASE WHEN access.app_user.last_group_ids IS DISTINCT FROM EXCLUDED.last_group_ids
+                              THEN now() ELSE access.app_user.groups_seen_at END
       WHERE access.app_user.is_active
       RETURNING id, is_active,
         coalesce((SELECT last_seen_at FROM previous) < now() - make_interval(mins => ${gapMinutes}), true)

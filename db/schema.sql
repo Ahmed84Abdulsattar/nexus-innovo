@@ -357,7 +357,11 @@ CREATE TABLE access.app_user (
   job_title     text,
   is_active     boolean NOT NULL DEFAULT true,
   last_seen_at  timestamptz,
-  created_at    timestamptz NOT NULL DEFAULT now()
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  -- Groups of the user's last token (ADR 0008, S2-06 D5): display only (admin users list, "mapped group never
+  -- seen" warning). Lower-case, sorted. groups_seen_at = when this set was first seen. Never used for access.
+  last_group_ids uuid[] NOT NULL DEFAULT '{}',
+  groups_seen_at timestamptz
 );
 
 CREATE TABLE access.role (

@@ -74,7 +74,7 @@ export type AuditEvent =
   | {
       action: 'access.project_assignment_changed';
       target: AuditTarget;
-      details: {
+      details: Change & {
         change: 'granted' | 'revoked';
         subjectType: 'user' | 'group';
         subjectId: string;
