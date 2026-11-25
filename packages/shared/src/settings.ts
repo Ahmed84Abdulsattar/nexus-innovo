@@ -11,7 +11,7 @@
  * refused key with 403 (the key is known, the caller may not change it). Default deny: a future
  * endpoint should also keep its own allowlist of editable keys.
  */
-export const ADMIN_SETTING_DENY_PREFIXES = ['budget.'] as const;
+export const ADMIN_SETTING_DENY_PREFIXES = ['budget.', 'privacy.'] as const;
 export const ADMIN_SETTING_DENY_KEYS = ['poll.subset_external_ids'] as const;
 
 export function isAdminEditableSettingKey(key: string): boolean {

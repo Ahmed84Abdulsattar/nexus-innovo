@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isLocationParameterKey,
   isLocationWithheld,
+  mapCategoryId,
+  withheldAssetIdsOf,
   redactReading,
   safeErrorText,
   MAX_PARAMETER_KEYS,
@@ -323,5 +326,99 @@ describe('M2: lone surrogates, L5: own properties, M6: row bytes, L1: secrets', 
         /abc123|tok999|tok888|sec777|k666|two words|quoted value|dXNlcjpwdw|tkn555/,
       );
     }
+  });
+});
+
+describe('N1: the category id is validated, never cleaned', () => {
+  it('accepts an integer or a short safe string; anything else is absent (so the position stays withheld)', () => {
+    expect(mapCategoryId(67)).toBe('67');
+    expect(mapCategoryId('67')).toBe('67');
+    expect(mapCategoryId('cat_1-b')).toBe('cat_1-b');
+    for (const bad of [
+      '',
+      'x'.repeat(65),
+      `6${String.fromCharCode(0)}7`,
+      `6${String.fromCharCode(0xd800)}`,
+      'a b',
+      '6\u202e7',
+      -1,
+      1.5,
+      NaN,
+      null,
+      undefined,
+      {},
+      [],
+    ]) {
+      expect(mapCategoryId(bad)).toBeUndefined();
+    }
+  });
+
+  it('mapAsset gives sourceTypeId only for a valid id; the row itself is kept', () => {
+    expect(mapAsset({ id: '1', category_id: 67 }).sourceTypeId).toBe('67');
+    const a = mapAsset({ id: '1', category_id: `7${String.fromCharCode(0)}`, name: 'ok' });
+    expect(a.sourceTypeId).toBeUndefined();
+    expect(a.name).toBe('ok');
+    expect(isLocationWithheld(new Set(['67']), a.sourceTypeId)).toBe(true); // unknown: fail closed
+  });
+});
+
+describe('location parameter keys are matched case-insensitively, with common variants', () => {
+  it('matches lat, long, lng, lon, latitude, longitude and the gps_ forms in any case', () => {
+    for (const k of [
+      'lat',
+      'LAT',
+      'Long',
+      'lng',
+      'Lon',
+      'latitude',
+      'LONGITUDE',
+      'gps_lat',
+      'GPS_Long',
+      'gps_lon',
+      'gps_lng',
+    ]) {
+      expect(isLocationParameterKey(k)).toBe(true);
+    }
+    for (const k of ['rpm', 'platform', 'longevity', 'lat2', 'mc_st']) {
+      expect(isLocationParameterKey(k)).toBe(false);
+    }
+  });
+
+  it('redactReading drops every variant from values and seenKeys', () => {
+    const r = redactReading(new Set(['67']), '67', {
+      values: { LAT: 1, Lng: 2, gps_long: 3, rpm: 4 },
+      seenKeys: ['LAT', 'Lng', 'gps_long', 'rpm', 'Latitude'],
+    });
+    expect(r.values).toEqual({ rpm: 4 });
+    expect(r.seenKeys).toEqual(['rpm']);
+  });
+});
+
+describe('N5: redaction by asset id for bulk rows', () => {
+  it('withheldAssetIdsOf reads the withheld ids of an asset list', () => {
+    expect(
+      withheldAssetIdsOf({
+        data: [
+          { id: '9', category_id: 67 },
+          { id: '1', category_id: 18 },
+        ],
+      }),
+    ).toEqual(['9']);
+  });
+
+  it('bulk rows of withheld assets lose their position parameters, others are only rounded', () => {
+    const body = {
+      data: [
+        {
+          asset_id: '9',
+          success: true,
+          data: { parameters: { lat: 25.12345, LONG: 55.12345, rpm: 1 } },
+        },
+        { asset_id: '1', success: true, data: { parameters: { lat: 25.12345, long: 55.12345 } } },
+      ],
+    };
+    const out = redactFixtureCoordinates(body, undefined, new Set(['9']));
+    expect(out.data[0]!.data.parameters).toEqual({ lat: null, LONG: null, rpm: 1 });
+    expect(out.data[1]!.data.parameters).toEqual({ lat: 25.123, long: 55.123 });
   });
 });

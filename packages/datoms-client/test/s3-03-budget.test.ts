@@ -158,3 +158,14 @@ describe('M5: the tracker and its restore scale', () => {
     ]);
   });
 });
+
+describe('N2: the ring windows over-count a partial minute, never under-count', () => {
+  it('a call 59 min 50 s ago is inside the 1 h window even when the clock is mid-minute', () => {
+    const t = NOW + 30_000; // 12:00:30
+    const b = new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => t });
+    b.record(t - 3_590_000, 100); // 11:00:40: inside the last hour, in the minute that started 60 minutes ago
+    expect(b.usage().find((u) => u.name === '1h')!.used).toBe(100);
+    b.record(t - 3_700_000, 50); // 10:58:50: outside
+    expect(b.usage().find((u) => u.name === '1h')!.used).toBe(100);
+  });
+});

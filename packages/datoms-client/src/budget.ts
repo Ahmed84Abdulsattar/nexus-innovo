@@ -331,7 +331,8 @@ export class BudgetTracker {
   private ringSum(minutes: number): number {
     const nowMinute = Math.floor(this.now() / MIN);
     let total = 0;
-    for (let m = nowMinute - minutes + 1; m <= nowMinute; m++) {
+    // One minute more than the window: the partial minute at its start counts (an over-count, never an under-count, N2).
+    for (let m = nowMinute - minutes; m <= nowMinute; m++) {
       const slot = ((m % RING_MINUTES) + RING_MINUTES) % RING_MINUTES;
       if (this.ringStamp[slot] === m) total += this.ringCredits[slot] ?? 0;
     }
@@ -460,7 +461,7 @@ export class BudgetTracker {
       if (w.kind === 'credits' && w.ms > EXACT_MS) {
         const minutes = Math.round(w.ms / MIN);
         const nowMinute = Math.floor(now / MIN);
-        for (let m = nowMinute - minutes + 1; m <= nowMinute; m++) {
+        for (let m = nowMinute - minutes; m <= nowMinute; m++) {
           const slot = ((m % RING_MINUTES) + RING_MINUTES) % RING_MINUTES;
           if (this.ringStamp[slot] !== m) continue;
           used -= this.ringCredits[slot] ?? 0;
