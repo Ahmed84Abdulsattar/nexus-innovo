@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditWriterModule } from '../../common/audit/audit-writer.module.js';
+import { AdminProjectSourcesRepository } from '../admin-projects/admin-project-sources.repository.js';
 import { AdminLinkTodosController } from './admin-link-todos.controller.js';
 import { AdminLinkTodosRepository } from './admin-link-todos.repository.js';
 
@@ -7,6 +8,6 @@ import { AdminLinkTodosRepository } from './admin-link-todos.repository.js';
 @Module({
   imports: [AuditWriterModule],
   controllers: [AdminLinkTodosController],
-  providers: [AdminLinkTodosRepository],
+  providers: [AdminLinkTodosRepository, AdminProjectSourcesRepository],
 })
 export class AdminLinkTodosModule {}

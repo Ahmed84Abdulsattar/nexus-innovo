@@ -122,7 +122,26 @@ export class AdminProjectSourcesRepository {
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminProjectSource> {
-    return this.db.transaction().execute(async (trx) => {
+    return this.db
+      .transaction()
+      .execute((trx) => this.linkIn(trx, projectId, input, actorUserId, ctx));
+  }
+
+  /**
+   * The body of `link`, inside the caller's transaction, so the insert, the to-do resolution and the audit row
+   * live in one place. The linking to-do confirm (S3-02) calls it with `confirmedNameSuggestion`, which is
+   * recorded in the audit row. `link_method` is not named: the column default is 'admin' (nexus_api has no
+   * INSERT privilege on that column).
+   */
+  async linkIn(
+    trx: Database,
+    projectId: string,
+    input: AdminProjectSourceCreate,
+    actorUserId: string,
+    ctx: AuditContext,
+    options: { confirmedNameSuggestion?: boolean } = {},
+  ): Promise<AdminProjectSource> {
+    {
       const project = await lockProject(trx, projectId);
       assertNotRetired(project);
 
@@ -196,6 +215,7 @@ export class AdminProjectSourcesRepository {
               feedsFields: link.feedsFields,
               linkMethod: link.linkMethod,
               resolvedLinkTodo: resolvedTodo,
+              ...(options.confirmedNameSuggestion ? { confirmedNameSuggestion: true } : {}),
             },
           },
         },
@@ -203,7 +223,7 @@ export class AdminProjectSourcesRepository {
         trx,
       );
       return link;
-    });
+    }
   }
 
   /** 404 unknown project or link; 409 for an unlinked link or when another link of the project already feeds its fields. */

@@ -10,7 +10,6 @@ import type {
   AdminLinkTodo,
   AdminLinkTodoConfirmResult,
   AdminLinkTodoListQuery,
-  AdminProjectSource,
 } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AuditContext } from '../../common/audit/audit-context.js';
@@ -19,7 +18,7 @@ import { DB } from '../../common/db/database.module.js';
 import { decodeCursor, encodeCursor, isoTs } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { assertNotRetired, lockProject, lockProjectIdentity } from '../admin-projects/support.js';
-import { sourcesOfProject } from '../admin-projects/admin-project-sources.repository.js';
+import { AdminProjectSourcesRepository } from '../admin-projects/admin-project-sources.repository.js';
 
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -90,6 +89,7 @@ export class AdminLinkTodosRepository {
   constructor(
     @Inject(DB) private readonly db: Database,
     private readonly audit: AuditWriter,
+    private readonly sources: AdminProjectSourcesRepository,
   ) {}
 
   async list(
@@ -174,65 +174,16 @@ export class AdminLinkTodosRepository {
       assertNotRetired(project);
       await this.assertSuggestionUsable(trx, todo, projectId);
 
-      const system = await trx
-        .selectFrom('core.source_system')
-        .select(['code', 'enabled'])
-        .where('code', '=', todo.source_system)
-        .executeTakeFirst();
-      if (!system || !system.enabled) {
-        throw new UnprocessableEntityException(
-          `The source system "${todo.source_system.slice(0, 100)}" does not exist or is not enabled.`,
-        );
-      }
-
-      const inserted = await trx
-        .insertInto('core.project_source')
-        .values({
-          project_id: projectId,
-          source_system: todo.source_system,
-          external_id: todo.external_id,
-          link_method: 'admin',
-          // A confirmed name match joins an EXISTING project: its admin-entered fields are never overwritten.
-          feeds_fields: false,
-          linked_by: actorUserId,
-          first_seen_at: todo.created_at,
-          source_payload: JSON.stringify(todo.payload),
-        })
-        .onConflict((oc) => oc.doNothing())
-        .returning('id')
-        .executeTakeFirst();
-      if (!inserted) {
-        throw new ConflictException('This source id is already linked to a project.');
-      }
-      await trx
-        .updateTable('integration.link_todo')
-        .set({ status: 'linked', resolved_by: actorUserId, resolved_at: sql<Date>`now()` })
-        .where('id', '=', id)
-        .execute();
-
-      const links = await sourcesOfProject(trx, projectId, null);
-      const link = links.find((l) => l.id === inserted.id) as AdminProjectSource;
-      await this.audit.record(
-        {
-          action: 'admin.project_changed',
-          target: { type: 'project', id: projectId },
-          details: {
-            change: 'source_linked',
-            projectId,
-            linkId: link.id,
-            sourceSystem: link.sourceSystem,
-            externalId: link.externalId,
-            before: null,
-            after: {
-              feedsFields: link.feedsFields,
-              linkMethod: link.linkMethod,
-              resolvedLinkTodo: true,
-              confirmedNameSuggestion: true,
-            },
-          },
-        },
-        ctx,
+      // The same code path as POST /admin/projects/{id}/sources: system check, insert (link_method defaults to
+      // 'admin'; feeds_fields false: a confirmed name match never overwrites an admin's entries), to-do
+      // resolution and the source_linked audit row.
+      const link = await this.sources.linkIn(
         trx,
+        projectId,
+        { sourceSystem: todo.source_system, externalId: todo.external_id, feedsFields: false },
+        actorUserId,
+        ctx,
+        { confirmedNameSuggestion: true },
       );
       await this.audit.record(
         {
