@@ -77,4 +77,17 @@ describe('audit details sanitising (S1-04)', () => {
     expect(boundedText(undefined, 50)).toBeNull();
     expect(boundedText(JWT, 500)).toBe(REDACTED);
   });
+
+  it('a long list of objects is stored as JSON text, never as [object Object]', () => {
+    const placements = Array.from({ length: 25 }, (_, i) => ({
+      assetId: `a${i}`,
+      buildingId: `b${i}`,
+    }));
+    const { value } = sanitizeDetails({ before: { placements } });
+    const list = (value as { before: { placements: { count: number; first: string[] } } }).before
+      .placements;
+    expect(list.count).toBe(25);
+    expect(list.first.every((f) => f.startsWith('{"assetId"'))).toBe(true);
+    expect(JSON.stringify(value)).not.toContain('[object Object]');
+  });
 });

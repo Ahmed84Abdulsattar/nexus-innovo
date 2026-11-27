@@ -23,6 +23,9 @@ export const safeText = (max: number) =>
 export const safeLabel = (max: number) =>
   z
     .string()
+    // Every space-like separator (no-break space, ideographic space, ...) becomes a plain space, so two names that
+    // look the same are the same.
+    .overwrite((v) => v.replace(/\p{Zs}/gu, ' '))
     .trim()
     .min(1)
     .max(max)
