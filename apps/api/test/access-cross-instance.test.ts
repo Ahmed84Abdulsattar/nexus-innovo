@@ -53,7 +53,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('two directory instances (QA
       projects.push(
         (
           await admin.query<{ id: string }>(
-            `INSERT INTO core.project (name, source_system, external_id) VALUES ($1,'datoms',$1) RETURNING id`,
+            `INSERT INTO core.project (name) VALUES ($1) RETURNING id`,
             [`QA${i}`],
           )
         ).rows[0]!.id,

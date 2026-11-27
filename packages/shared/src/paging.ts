@@ -10,7 +10,7 @@ export const cursorPageQuerySchema = z.object({
   cursor: z
     .string()
     .min(1)
-    .max(512)
+    .max(2048)
     .optional()
     .describe('Opaque; copy `nextCursor` from the last page.'),
 });

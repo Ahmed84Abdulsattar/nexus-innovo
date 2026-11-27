@@ -36,13 +36,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       await admin.query(
-        `INSERT INTO core.project (name, code, state, project_type, district_id, latitude, longitude,
-                                   source_system, external_id)
+        `INSERT INTO core.project (name, code, state, project_type, district_id, latitude, longitude)
          SELECT 'Perf Tower ' || lpad(n::text, 4, '0'), 'PRF-' || lpad(n::text, 4, '0'),
                 (ARRAY['active','central_store','finished','in_bid','unknown'])[1 + n % 5],
                 (ARRAY['residential','commercial','infrastructure','industrial'])[1 + n % 4],
                 (SELECT id FROM core.district ORDER BY name OFFSET n % 9 LIMIT 1),
-                22.5 + (n % 40) * 0.1, 52 + (n % 50) * 0.09, 'sample', 'perf-' || n
+                22.5 + (n % 40) * 0.1, 52 + (n % 50) * 0.09
          FROM generate_series(1, $1::int) n`,
         [PROJECTS],
       );
@@ -51,14 +50,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
          SELECT p.id, CASE WHEN n % 20 = 0 THEN 'site_metric' ELSE 'physical' END,
                 'Asset ' || n, 'sample', 'perf-asset-' || n
          FROM generate_series(1, $1::int) n
-         JOIN LATERAL (SELECT id FROM core.project WHERE external_id = 'perf-' || (1 + n % $2::int)) p ON true`,
+         JOIN LATERAL (SELECT id FROM core.project WHERE name = 'Perf Tower ' || lpad((1 + n % $2::int)::text, 4, '0')) p ON true`,
         [ASSETS, PROJECTS],
       );
       // The project manager group sees 100 of the perf projects (plus the 4 sample ones).
       await admin.query(
         `INSERT INTO access.project_access (project_id, entra_group_id)
-         SELECT id, $1::uuid FROM core.project WHERE external_id ~ '^perf-[0-9]+$'
-           AND substr(external_id, 6)::int <= 100`,
+         SELECT id, $1::uuid FROM core.project WHERE name ~ '^Perf Tower [0-9]+$'
+           AND substr(name, 12)::int <= 100`,
         [PM_GROUP],
       );
       await admin.query('ANALYZE');

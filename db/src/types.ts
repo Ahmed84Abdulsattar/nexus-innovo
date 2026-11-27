@@ -124,6 +124,17 @@ export interface CoreAsset {
   zone_id: string | null;
 }
 
+export interface CoreAssetProjectPeriod {
+  asset_id: string;
+  building_id: string | null;
+  id: Generated<string>;
+  level_id: string | null;
+  project_id: string;
+  valid_from: Generated<Timestamp>;
+  valid_to: Timestamp | null;
+  zone_id: string | null;
+}
+
 export interface CoreAssetType {
   category: string;
   code: string;
@@ -180,21 +191,36 @@ export interface CoreProject {
   consultant_name: string | null;
   created_at: Generated<Timestamp>;
   district_id: string | null;
-  external_id: string;
-  first_seen_at: Generated<Timestamp>;
   id: Generated<string>;
-  last_seen_at: Generated<Timestamp>;
   latitude: Numeric | null;
   longitude: Numeric | null;
   manager_name: string | null;
   name: string;
   project_type: string | null;
   retired_at: Timestamp | null;
-  source_payload: Json | null;
-  source_system: string;
   state: Generated<string>;
   state_origin: Generated<string>;
   timezone: Generated<string>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface CoreProjectSource {
+  external_id: string;
+  feeds_fields: Generated<boolean>;
+  first_seen_at: Timestamp | null;
+  id: Generated<string>;
+  last_seen_at: Timestamp | null;
+  link_method: Generated<string>;
+  linked_at: Generated<Timestamp>;
+  linked_by: string | null;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_name: string | null;
+  source_payload: Json | null;
+  source_system: string;
+  unlink_reason: string | null;
+  unlinked_at: Timestamp | null;
+  unlinked_by: string | null;
   updated_at: Generated<Timestamp>;
 }
 
@@ -454,12 +480,14 @@ export interface DB {
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
   "core.asset": CoreAsset;
+  "core.asset_project_period": CoreAssetProjectPeriod;
   "core.asset_type": CoreAssetType;
   "core.building": CoreBuilding;
   "core.district": CoreDistrict;
   "core.feature_flag": CoreFeatureFlag;
   "core.level": CoreLevel;
   "core.project": CoreProject;
+  "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;
   "core.source_system": CoreSourceSystem;
   "core.v_asset_live": CoreVAssetLive;

@@ -1,16 +1,10 @@
-import type { ConfigResponse } from '@nexus/shared';
+import { PROJECT_STATES, type ConfigResponse } from '@nexus/shared';
 
 /**
  * Project states Nexus stores (CHECK constraint on core.project.state in db/schema.sql; a test
  * compares this list with the database). Labels are made from the key, never typed here.
  */
-export const PROJECT_STATE_KEYS = [
-  'active',
-  'central_store',
-  'finished',
-  'in_bid',
-  'unknown',
-] as const;
+export const PROJECT_STATE_KEYS = PROJECT_STATES;
 
 /** The bucket v_asset_live reports for a source value that status_map does not map. */
 export const UNMAPPED_DISPLAY_STATUS = 'unknown';
