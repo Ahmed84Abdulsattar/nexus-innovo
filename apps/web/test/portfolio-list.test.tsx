@@ -62,6 +62,20 @@ beforeEach(() => {
 });
 
 describe('summary tiles (GET /v1/projects/summary)', () => {
+  it('has a compact summary row for phones that expands and collapses the tiles (aria-expanded)', async () => {
+    renderPage();
+    const toggle = await screen.findByRole('button', { name: /projects.*districts.*types/ });
+    await waitFor(() => expect(toggle).toHaveTextContent('10 projects'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const tiles = screen.getByRole('group', { name: 'Portfolio summary' });
+    expect(toggle).toHaveAttribute('aria-controls', tiles.id);
+    // Collapsed on phones only: the `max-md:hidden` class, so desktop is unchanged.
+    expect(tiles).toHaveClass('max-md:hidden');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(tiles).not.toHaveClass('max-md:hidden');
+  });
+
   it('shows the totals, districts and types, and the state counts with their labels', async () => {
     renderPage();
     const tiles = await screen.findByRole('group', { name: 'Portfolio summary' });

@@ -1,4 +1,5 @@
 export { Button, type ButtonProps } from './Button';
+export { ConfirmDialog, type ConfirmDialogProps } from './ConfirmDialog';
 export { Card, CardTitle } from './Card';
 export { InfoBox, type InfoBoxProps } from './InfoBox';
 export { PageHeading } from './PageHeading';
