@@ -1,0 +1,115 @@
+import {
+  Controller,
+  Get,
+  Header,
+  Inject,
+  Query,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
+import {
+  RUNS_DEFAULT_RANGE_DAYS,
+  RUNS_MAX_RANGE_DAYS,
+  integrationHealthSchema,
+  integrationRunPageSchema,
+  integrationRunsQuerySchema,
+} from '@nexus/shared';
+import { createZodDto, ZodResponse } from 'nestjs-zod';
+import { z } from 'zod';
+import { RequirePermission } from '../../common/auth/decorators.js';
+import { createDto } from '../../common/http/dto.js';
+import {
+  ADMIN_INTEGRATIONS_REPOSITORY,
+  type AdminIntegrationsRepository,
+  type RunKeyset,
+} from './admin-integrations.repository.js';
+
+class IntegrationHealthDto extends createDto(integrationHealthSchema) {}
+class IntegrationRunsQueryDto extends createZodDto(integrationRunsQuerySchema) {}
+class IntegrationRunPageDto extends createDto(integrationRunPageSchema) {}
+
+const DAY_MS = 86_400_000;
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const MAX_BIGINT = 2n ** 63n - 1n;
+
+const cursorSchema = z.object({
+  at: z.string().regex(TIMESTAMP),
+  id: z
+    .string()
+    .regex(/^\d{1,19}$/)
+    .refine((v) => BigInt(v) <= MAX_BIGINT, { message: 'Out of range.' }),
+  /** The bounds the first page resolved, so a default range does not slide between pages. */
+  f: z.iso.datetime(),
+  t: z.iso.datetime(),
+});
+
+export function encodeRunCursor(keyset: RunKeyset, from: Date, to: Date): string {
+  return Buffer.from(
+    JSON.stringify({ at: keyset.at, id: keyset.id, f: from.toISOString(), t: to.toISOString() }),
+  ).toString('base64url');
+}
+
+export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date; to: Date } {
+  try {
+    const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
+    // `at` goes into a typed SQL comparison: it must be a real instant that reads back the same.
+    const instant = new Date(parsed.at);
+    if (
+      Number.isFinite(instant.getTime()) &&
+      instant.toISOString().slice(0, 19) === parsed.at.slice(0, 19)
+    ) {
+      return {
+        keyset: { at: parsed.at, id: parsed.id },
+        from: new Date(parsed.f),
+        to: new Date(parsed.t),
+      };
+    }
+  } catch {
+    // falls through to the same error
+  }
+  throw new UnprocessableEntityException('Invalid cursor.');
+}
+
+/** Integration health (S3-06, R-61). Admin-wide, `admin.integrations`; reads Nexus's database only. */
+@ApiTags('admin-integrations')
+@Controller('admin/integrations')
+export class AdminIntegrationsController {
+  constructor(
+    @Inject(ADMIN_INTEGRATIONS_REPOSITORY)
+    private readonly repository: AdminIntegrationsRepository,
+  ) {}
+
+  /** Per job: last run, last success, 24 h failures, lag, warnings; budget use per window; open link to-dos. */
+  @RequirePermission('admin.integrations')
+  @Get('health')
+  @Header('Cache-Control', 'no-store')
+  @ZodResponse({ status: 200, description: 'Integration health.', type: IntegrationHealthDto })
+  async health(): Promise<IntegrationHealthDto> {
+    return this.repository.health();
+  }
+
+  /** `sync_run` history of one job, newest first, with the typed details. Always time-bounded. */
+  @RequirePermission('admin.integrations')
+  @Get('runs')
+  @Header('Cache-Control', 'no-store')
+  @ZodResponse({ status: 200, description: 'Job runs, newest first.', type: IntegrationRunPageDto })
+  async runs(@Query() query: IntegrationRunsQueryDto): Promise<IntegrationRunPageDto> {
+    const decoded = query.cursor ? decodeRunCursor(query.cursor) : null;
+    const to = query.to ? new Date(query.to) : (decoded?.to ?? new Date());
+    const from = query.from
+      ? new Date(query.from)
+      : (decoded?.from ?? new Date(to.getTime() - RUNS_DEFAULT_RANGE_DAYS * DAY_MS));
+    if (!(from < to)) throw new UnprocessableEntityException('`from` must be before `to`.');
+    if (to.getTime() - from.getTime() > RUNS_MAX_RANGE_DAYS * DAY_MS) {
+      throw new UnprocessableEntityException(
+        `The time range is at most ${RUNS_MAX_RANGE_DAYS} days.`,
+      );
+    }
+    const { items, next } = await this.repository.runs(
+      { job: query.job, status: query.status, from, to },
+      query.limit,
+      decoded?.keyset ?? null,
+    );
+    return { items, nextCursor: next ? encodeRunCursor(next, from, to) : null };
+  }
+}
