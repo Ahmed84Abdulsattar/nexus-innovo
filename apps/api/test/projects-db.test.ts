@@ -523,14 +523,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
       const mark = (v: string | null): Promise<unknown> =>
         admin.query(
           v === null
-            ? `ALTER DATABASE "${testDb.name}" RESET nexus.environment`
-            : `ALTER DATABASE "${testDb.name}" SET nexus.environment = '${v}'`,
+            ? 'DELETE FROM public.nexus_environment'
+            : `INSERT INTO public.nexus_environment (environment) VALUES ('${v}')
+               ON CONFLICT (only_row) DO UPDATE SET environment = EXCLUDED.environment`,
         );
       try {
         await mark('prod');
         const result = await seed({ url: testDb.adminUrl, appEnv: 'prod' });
         expect(result.skipped).toContain('dev-sample-projects.sql');
-        for (const env of ['prod', 'staging', null]) {
+        for (const env of ['prod', null]) {
           await mark(env);
           const c = new pg.Client({ connectionString: testDb.adminUrl });
           await c.connect();

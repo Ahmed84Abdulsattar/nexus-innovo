@@ -293,7 +293,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database (PostgreSQL)', () 
     });
 
     it('create the passwordless local login users only for APP_ENV=local', async () => {
-      const mark = (env: string): Promise<unknown> => admin.query(`ALTER DATABASE "${db.name}" SET nexus.environment = '${env}'`);
+      const mark = (env: string): Promise<unknown> => admin.query('UPDATE public.nexus_environment SET environment = $1', [env]);
       try {
         await mark('dev');
         const dev = await seed({ url: db.adminUrl, appEnv: 'dev' });
