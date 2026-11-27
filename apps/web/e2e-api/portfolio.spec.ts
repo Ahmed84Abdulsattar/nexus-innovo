@@ -50,6 +50,13 @@ for (const viewport of [
       await expect(rows(page)).toHaveCount(10);
       await expect(page.getByText('10 projects, 10 on the map')).toBeVisible();
       const tiles = page.getByRole('group', { name: 'Portfolio summary' });
+      if (viewport.width < 768) {
+        // Phones: the tiles are collapsed into one row; open it to read the tile.
+        await expect(page.getByRole('button', { name: /projects.*districts.*types/ })).toHaveText(
+          /10 projects/,
+        );
+        await page.getByRole('button', { name: /projects.*districts.*types/ }).click();
+      }
       await expect(tiles.getByLabel('Projects')).toContainText('10');
       // Sample 10 has no code, type or district: dashes, never zeros.
       const tenth = rows(page).filter({ hasText: 'Sample project 10' });
@@ -101,6 +108,35 @@ for (const viewport of [
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
       expect(overflow).toBeLessThanOrEqual(0);
+    });
+
+    test('on a phone the summary tiles are one compact row, so the tabs and the map sit near the top', async ({
+      page,
+    }) => {
+      await page.goto('/');
+      await signInAs(page, 'Admin');
+      const toggle = page.getByRole('button', { name: /projects.*districts.*types/ });
+      const tiles = page.getByRole('group', { name: 'Portfolio summary' });
+      const mapTab = page.getByRole('tab', { name: 'Map' });
+      if (viewport.width >= 768) {
+        // Desktop is unchanged: the tiles show and there is no toggle.
+        await expect(toggle).toBeHidden();
+        await expect(tiles).toBeVisible();
+        return;
+      }
+      await expect(toggle).toHaveText(/10 projects/);
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(tiles).toBeHidden();
+      const tabs = await mapTab.boundingBox();
+      expect(tabs!.y).toBeLessThan(300);
+      const mapBox = await page.getByRole('region', { name: 'Project map' }).boundingBox();
+      expect(mapBox!.y).toBeLessThan(400);
+      expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await shot(page, 'portfolio-390-tiles-collapsed');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(tiles).toBeVisible();
+      await shot(page, 'portfolio-390-tiles-expanded');
     });
 
     test('a viewer with no project access sees the empty state, with no zero counts', async ({
