@@ -5,6 +5,7 @@ import {
   LINK_TODO_KINDS,
   SYNC_RUN_JOBS,
   livePollDetailsSchema,
+  redactSecrets,
   rollupDetailsSchema,
   syncRunDetailsSchema,
   type BudgetUsage,
@@ -22,6 +23,16 @@ type Trx = Transaction<DB>;
 
 /** Phase 1 has one source. The tables carry `source_system`, so a second connector adds a parameter here. */
 export const SOURCE_SYSTEM = 'datoms';
+
+/**
+ * The maintenance job is not tied to one source: the worker writes its rows with `source_system = 'nexus'`
+ * (apps/worker run-maintenance.ts writeMaintenanceRun). Every other job belongs to the source.
+ */
+const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = { maintenance: 'nexus' };
+export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
+
+/** Health answers are shared for this long (single flight). */
+export const HEALTH_TTL_MS = 20_000;
 
 /** A run whose typed details are larger than this (JSON characters) is not returned. The worker writes counts only. */
 const MAX_DETAILS_CHARS = 20_000;
@@ -45,8 +56,9 @@ export const ADMIN_INTEGRATIONS_REPOSITORY = Symbol('ADMIN_INTEGRATIONS_REPOSITO
 
 /**
  * Reads of `integration.*` for the health page. Admin-wide: these tables have no project column, so there is no
- * withProjectScope here and access is the `admin.integrations` permission alone. Every query has a time filter or
- * is a keyed lookup, and runs in a read transaction with a 5 s statement timeout.
+ * withProjectScope here and access is the `admin.integrations` permission alone. Every read is bounded in time (24 h,
+ * 30 d for `api_call`, 92 days for the "newest ..." reads, or the caller's range for the run list) or is keyed by job,
+ * and runs in a read-only transaction with a 5 s statement timeout. `health()` is shared for 20 s (single flight).
  */
 export interface AdminIntegrationsRepository {
   health(): Promise<IntegrationHealth>;
@@ -74,18 +86,19 @@ interface RunRow {
   started_key?: string;
 }
 
-/** Everything but control characters, cut to `max`. */
+/** Everything but control and invisible format characters, cut to `max`. */
 function clean(text: string, max: number): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, max);
 }
 
 function errorOf(error: unknown): { message: string | null } | null {
   if (error === null || error === undefined) return null;
-  if (typeof error === 'string') return { message: clean(error, MAX_ERROR_CHARS) };
+  if (typeof error === 'string') return { message: clean(redactSecrets(error), MAX_ERROR_CHARS) };
   if (typeof error === 'object' && !Array.isArray(error)) {
     const message = (error as { message?: unknown }).message;
-    return { message: typeof message === 'string' ? clean(message, MAX_ERROR_CHARS) : null };
+    return {
+      message: typeof message === 'string' ? clean(redactSecrets(message), MAX_ERROR_CHARS) : null,
+    };
   }
   return { message: null };
 }
@@ -137,47 +150,77 @@ const finiteOrNull = (v: unknown): number | null =>
 
 @Injectable()
 export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRepository {
+  /**
+   * How long one health answer is shared (M1). The data is admin-wide, so every admin gets the same one; the
+   * browser still gets `no-store`. Tests set 0.
+   */
+  ttlMs = HEALTH_TTL_MS;
+  private cached: { at: number; value: IntegrationHealth } | undefined;
+  private inflight: Promise<IntegrationHealth> | undefined;
+
   constructor(@Inject(DB_TOKEN) private readonly db: Database) {}
 
-  async health(): Promise<IntegrationHealth> {
+  /** Single flight: one read at a time, shared by concurrent callers, reused for `ttlMs`. A failure is not cached. */
+  health(): Promise<IntegrationHealth> {
+    const now = Date.now();
+    if (this.cached && now - this.cached.at < this.ttlMs) return Promise.resolve(this.cached.value);
+    if (this.inflight) return this.inflight;
+    const flight = this.readHealth()
+      .then((value) => {
+        this.cached = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => {
+        this.inflight = undefined;
+      });
+    this.inflight = flight;
+    return flight;
+  }
+
+  private async readHealth(): Promise<IntegrationHealth> {
     return this.db
       .transaction()
       .setAccessMode('read only')
       .execute(async (trx) => {
         await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
         const jobs = [...SYNC_RUN_JOBS];
-        const now = await sql<{ now: Date }>`SELECT now() AS now`.execute(trx);
-        const generatedAt = (now.rows[0]?.now ?? new Date()).toISOString();
+        const sources = jobs.map(sourceOf);
+        const jobSources = sql`unnest(${jobs}::text[], ${sources}::text[]) AS j(job, src)`;
 
-        const lateral = (extra: ReturnType<typeof sql>) => sql<RunRow>`
-        SELECT ${RUN_COLUMNS}
-        FROM unnest(${jobs}::text[]) AS j(job)
-        CROSS JOIN LATERAL (
-          SELECT * FROM integration.sync_run s
-          WHERE s.source_system = ${SOURCE_SYSTEM} AND s.job = j.job ${extra}
-          ORDER BY s.started_at DESC, s.id DESC LIMIT 1
-        ) r`;
-        const lastRuns = await lateral(sql``).execute(trx);
-        const lastOk = await sql<{ job: string; at: Date | null }>`
-        SELECT j.job, (SELECT s.finished_at FROM integration.sync_run s
-                       WHERE s.source_system = ${SOURCE_SYSTEM} AND s.job = j.job
-                         AND s.status = 'ok' AND s.finished_at IS NOT NULL
-                       ORDER BY s.started_at DESC, s.id DESC LIMIT 1) AS at
-        FROM unnest(${jobs}::text[]) AS j(job)`.execute(trx);
-        const lastDone = await sql<{ job: string; at: Date | null }>`
-        SELECT j.job, (SELECT s.finished_at FROM integration.sync_run s
-                       WHERE s.source_system = ${SOURCE_SYSTEM} AND s.job = j.job
-                         AND s.status IN ('ok', 'partial') AND s.finished_at IS NOT NULL
-                       ORDER BY s.started_at DESC, s.id DESC LIMIT 1) AS at
-        FROM unnest(${jobs}::text[]) AS j(job)`.execute(trx);
-        const lagRun = await sql<RunRow>`
-        SELECT ${RUN_COLUMNS} FROM integration.sync_run r
-        WHERE r.source_system = ${SOURCE_SYSTEM} AND r.job = 'live_poll' AND r.lag_seconds IS NOT NULL
-        ORDER BY r.started_at DESC, r.id DESC LIMIT 1`.execute(trx);
-        const rollupRun = await sql<RunRow>`
-        SELECT ${RUN_COLUMNS} FROM integration.sync_run r
-        WHERE r.source_system = ${SOURCE_SYSTEM} AND r.job = 'rollup' AND r.details IS NOT NULL
-        ORDER BY r.started_at DESC, r.id DESC LIMIT 1`.execute(trx);
+        // One statement for the per-job reads: newest run, newest ok, newest ok or partial, and the database clock.
+        // `sync_run` is kept 90 days, so the "newest ..." sub-reads look back 92 days at most.
+        const perJob = await sql<
+          RunRow & { job_key: string; ok_at: Date | null; done_at: Date | null; now: Date }
+        >`
+          SELECT j.job AS job_key, now() AS now,
+                 (SELECT s.finished_at FROM integration.sync_run s
+                   WHERE s.source_system = j.src AND s.job = j.job AND s.status = 'ok'
+                     AND s.finished_at IS NOT NULL AND s.started_at >= now() - interval '92 days'
+                   ORDER BY s.started_at DESC, s.id DESC LIMIT 1) AS ok_at,
+                 (SELECT s.finished_at FROM integration.sync_run s
+                   WHERE s.source_system = j.src AND s.job = j.job AND s.status IN ('ok', 'partial')
+                     AND s.finished_at IS NOT NULL AND s.started_at >= now() - interval '92 days'
+                   ORDER BY s.started_at DESC, s.id DESC LIMIT 1) AS done_at,
+                 ${RUN_COLUMNS}
+          FROM ${jobSources}
+          LEFT JOIN LATERAL (
+            SELECT * FROM integration.sync_run s
+            WHERE s.source_system = j.src AND s.job = j.job
+            ORDER BY s.started_at DESC, s.id DESC LIMIT 1
+          ) r ON true`.execute(trx);
+
+        // One statement for the two "newest run with ..." reads: poll lag and rollup progress.
+        const progress = await sql<RunRow>`
+          (SELECT ${RUN_COLUMNS} FROM integration.sync_run r
+            WHERE r.source_system = ${sourceOf('live_poll')} AND r.job = 'live_poll'
+              AND r.lag_seconds IS NOT NULL AND r.started_at >= now() - interval '92 days'
+            ORDER BY r.started_at DESC, r.id DESC LIMIT 1)
+          UNION ALL
+          (SELECT ${RUN_COLUMNS} FROM integration.sync_run r
+            WHERE r.source_system = ${sourceOf('rollup')} AND r.job = 'rollup'
+              AND r.details IS NOT NULL AND r.started_at >= now() - interval '92 days'
+            ORDER BY r.started_at DESC, r.id DESC LIMIT 1)`.execute(trx);
+
         const counts = await sql<{
           job: string;
           runs: number;
@@ -185,29 +228,30 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
           partial: number;
           skipped: number;
         }>`
-        SELECT job, count(*)::int AS runs,
-               (count(*) FILTER (WHERE status = 'failed'))::int AS failed,
-               (count(*) FILTER (WHERE status = 'partial'))::int AS partial,
-               (count(*) FILTER (WHERE status = 'skipped'))::int AS skipped
-        FROM integration.sync_run
-        WHERE source_system = ${SOURCE_SYSTEM} AND job = ANY(${jobs}::text[])
-          AND started_at >= now() - interval '24 hours'
-        GROUP BY job`.execute(trx);
+          SELECT r.job, count(*)::int AS runs,
+                 (count(*) FILTER (WHERE r.status = 'failed'))::int AS failed,
+                 (count(*) FILTER (WHERE r.status = 'partial'))::int AS partial,
+                 (count(*) FILTER (WHERE r.status = 'skipped'))::int AS skipped
+          FROM ${jobSources}
+          JOIN integration.sync_run r ON r.source_system = j.src AND r.job = j.job
+          WHERE r.started_at >= now() - interval '24 hours'
+          GROUP BY r.job`.execute(trx);
         const warnings = await sql<{ job: string; code: string; runs: number; last_seen: Date }>`
-        SELECT r.job, w.value->>'code' AS code, count(DISTINCT r.id)::int AS runs, max(r.started_at) AS last_seen
-        FROM integration.sync_run r
-        CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(r.details->'warnings') = 'array' THEN r.details->'warnings' ELSE '[]'::jsonb END
-        ) AS w(value)
-        WHERE r.source_system = ${SOURCE_SYSTEM} AND r.job = ANY(${jobs}::text[])
-          AND r.started_at >= now() - interval '24 hours'
-          AND jsonb_typeof(w.value) = 'object' AND jsonb_typeof(w.value->'code') = 'string'
-        GROUP BY r.job, w.value->>'code'
-        ORDER BY runs DESC, last_seen DESC`.execute(trx);
+          SELECT r.job, w.value->>'code' AS code, count(DISTINCT r.id)::int AS runs, max(r.started_at) AS last_seen
+          FROM ${jobSources}
+          JOIN integration.sync_run r ON r.source_system = j.src AND r.job = j.job
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(r.details->'warnings') = 'array' THEN r.details->'warnings' ELSE '[]'::jsonb END
+          ) AS w(value)
+          WHERE r.started_at >= now() - interval '24 hours'
+            AND jsonb_typeof(w.value) = 'object' AND jsonb_typeof(w.value->'code') = 'string'
+          GROUP BY r.job, w.value->>'code'
+          ORDER BY runs DESC, last_seen DESC`.execute(trx);
 
-        const lastRunOf = new Map(lastRuns.rows.map((r) => [r.job, r]));
-        const okOf = new Map(lastOk.rows.map((r) => [r.job, r.at]));
-        const doneOf = new Map(lastDone.rows.map((r) => [r.job, r.at]));
+        const generatedAt = (perJob.rows[0]?.now ?? new Date()).toISOString();
+        const lastOf = new Map(perJob.rows.map((r) => [r.job_key, r]));
+        const lagRun = progress.rows.find((r) => r.job === 'live_poll');
+        const rollupRun = progress.rows.find((r) => r.job === 'rollup');
         const countOf = new Map(counts.rows.map((r) => [r.job, r]));
         const warningsOf = new Map<string, JobHealth['warnings24h']>();
         for (const w of warnings.rows) {
@@ -218,22 +262,23 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
           }
           warningsOf.set(w.job, list);
         }
+        const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
         const jobHealth: JobHealth[] = jobs.map((job) => {
           const c = countOf.get(job);
-          const last = lastRunOf.get(job);
-          const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+          const last = lastOf.get(job);
           return {
             job,
-            lastRun: last ? toRun(last) : null,
-            lastSuccessAt: iso(okOf.get(job)),
-            lastCompletedAt: iso(doneOf.get(job)),
+            // A job that never ran still yields a row (LEFT JOIN) with an empty `id`.
+            lastRun: last && last.id !== null ? toRun(last) : null,
+            lastSuccessAt: iso(last?.ok_at),
+            lastCompletedAt: iso(last?.done_at),
             runs24h: c?.runs ?? 0,
             failed24h: c?.failed ?? 0,
             partial24h: c?.partial ?? 0,
             skipped24h: c?.skipped ?? 0,
-            lag: job === 'live_poll' ? pollLag(lagRun.rows[0]) : null,
-            rollup: job === 'rollup' ? rollupProgress(rollupRun.rows[0]) : null,
+            lag: job === 'live_poll' ? pollLag(lagRun) : null,
+            rollup: job === 'rollup' ? rollupProgress(rollupRun) : null,
             warnings24h: warningsOf.get(job) ?? [],
           };
         });
@@ -248,11 +293,12 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       });
   }
 
+  /** One statement: the window sums, the newest call and the share setting. */
   private async budget(trx: Trx): Promise<BudgetUsage> {
     const cols = BUDGET_WINDOWS.map((w) => {
-      // `w` and the interval come from fixed tables, never from a request.
-      const at = sql.raw(`at >= now() - interval '${WINDOW_INTERVAL[w]}'`);
-      const name = (suffix: string) => sql.raw(`w${w}_${suffix}`);
+      // The interval is a bound parameter; the alias names come from the fixed window list.
+      const at = sql`at >= now() - ${WINDOW_INTERVAL[w]}::interval`;
+      const name = (suffix: string) => sql.id(`w${w}_${suffix}`);
       return sql`
         (count(*) FILTER (WHERE ${at}))::int AS ${name('calls')},
         (count(*) FILTER (WHERE ${at} AND endpoint = 'assets.list'))::int AS ${name('list')},
@@ -260,10 +306,19 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         (count(*) FILTER (WHERE ${at} AND (http_status = 0 OR http_status >= 400 OR error_code IS NOT NULL)))::int AS ${name('errors')},
         (count(*) FILTER (WHERE ${at} AND http_status = 429))::int AS ${name('rl')}`;
     });
-    const res = await sql<Record<string, number | string>>`
-      SELECT ${sql.join(cols)}
-      FROM integration.api_call
-      WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'`.execute(trx);
+    const res = await sql<Record<string, unknown>>`
+      SELECT agg.*, latest.at AS latest_at, latest.endpoint AS latest_endpoint, latest.rate_limit AS latest_rate_limit,
+             (SELECT value FROM core.setting WHERE key = 'budget.max_share') AS share
+      FROM (
+        SELECT ${sql.join(cols)}
+        FROM integration.api_call
+        WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
+      ) agg
+      LEFT JOIN LATERAL (
+        SELECT at, endpoint, rate_limit FROM integration.api_call
+        WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
+        ORDER BY at DESC LIMIT 1
+      ) latest ON true`.execute(trx);
     const row = res.rows[0] ?? {};
     const num = (key: string): number => Number(row[key] ?? 0);
     const windows: BudgetWindow[] = BUDGET_WINDOWS.map((w) => ({
@@ -275,27 +330,17 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       errors: num(`w${w}_errors`),
       rateLimited: num(`w${w}_rl`),
     }));
-
-    const latest = await sql<{ at: Date; endpoint: string; rate_limit: unknown }>`
-      SELECT at, endpoint, rate_limit FROM integration.api_call
-      WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
-      ORDER BY at DESC LIMIT 1`.execute(trx);
-    const share = await sql<{ value: unknown }>`
-      SELECT value FROM core.setting WHERE key = 'budget.max_share'`.execute(trx);
-    const shareValue = share.rows[0]?.value;
-    const l = latest.rows[0];
-    const rl =
-      l && typeof l.rate_limit === 'object' && l.rate_limit !== null
-        ? (l.rate_limit as Record<string, unknown>)
-        : {};
+    const latestAt = row['latest_at'] instanceof Date ? row['latest_at'] : null;
+    const raw = row['latest_rate_limit'];
+    const rl = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
     return {
       windows,
-      configuredShare: finiteOrNull(shareValue),
-      lastCallAt: l ? l.at.toISOString() : null,
-      latestRateLimit: l
+      configuredShare: finiteOrNull(row['share']),
+      lastCallAt: latestAt ? latestAt.toISOString() : null,
+      latestRateLimit: latestAt
         ? {
-            at: l.at.toISOString(),
-            endpoint: clean(l.endpoint, 100),
+            at: latestAt.toISOString(),
+            endpoint: clean(String(row['latest_endpoint'] ?? ''), 100),
             unit: typeof rl['unit'] === 'string' ? clean(rl['unit'], 50) : null,
             limit: finiteOrNull(rl['limit']),
             remaining: finiteOrNull(rl['remaining']),
@@ -329,7 +374,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         SELECT ${RUN_COLUMNS},
                to_char(r.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_key
         FROM integration.sync_run r
-        WHERE r.source_system = ${SOURCE_SYSTEM} AND r.job = ${filters.job}
+        WHERE r.source_system = ${sourceOf(filters.job)} AND r.job = ${filters.job}
           AND r.started_at >= ${filters.from} AND r.started_at < ${filters.to}
           ${filters.status ? sql`AND r.status = ${filters.status}` : sql``}
           ${after ? sql`AND (r.started_at, r.id) < (${after.at}::timestamptz, ${after.id}::bigint)` : sql``}

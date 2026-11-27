@@ -22,6 +22,9 @@ const localEnv = {
   ARCGIS_API_KEY: '',
 };
 
+// The specs that seed rows read this; set it here so they never fall back to a value from the shell.
+process.env['DATABASE_ADMIN_URL'] = localEnv.DATABASE_ADMIN_URL;
+
 /** Migrate and seed the local database once, before the servers start (idempotent). */
 const dbReady = (() => {
   const env = { ...process.env, ...localEnv };

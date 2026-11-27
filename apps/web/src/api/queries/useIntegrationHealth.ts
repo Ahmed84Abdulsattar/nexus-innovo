@@ -50,7 +50,9 @@ export function useIntegrationRuns(job: SyncRunJob, filters: RunFilters, enabled
     queryKey: [...integrationKey, 'runs', job, filters],
     enabled,
     initialPageParam: undefined as string | undefined,
-    refetchInterval: INTEGRATION_REFRESH_MS,
+    // Stop the minute refresh once more than one page is loaded: refetching refetches every page.
+    refetchInterval: (query) =>
+      (query.state.data?.pages.length ?? 0) > 1 ? false : INTEGRATION_REFRESH_MS,
     placeholderData: keepPreviousData,
     queryFn: async ({ pageParam }) => {
       // The first page resolves the range from now; the cursor carries the bounds, so later pages do not slide.

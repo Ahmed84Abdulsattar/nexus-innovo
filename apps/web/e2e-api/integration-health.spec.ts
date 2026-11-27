@@ -24,6 +24,11 @@ const shot = (page: Page, name: string) =>
 async function withDb<T>(
   work: (query: (text: string, args?: unknown[]) => Promise<unknown>) => Promise<T>,
 ) {
+  // The spec writes and deletes rows: it only ever talks to a database on this machine.
+  const host = new URL(ADMIN_URL).hostname;
+  if (host !== 'localhost' && host !== '127.0.0.1') {
+    throw new Error(`Refusing to seed ${host}: the e2e database must be on localhost.`);
+  }
   const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
   const { Client } = requireFromApi('pg') as typeof PgModule;
   const client = new Client({ connectionString: ADMIN_URL });

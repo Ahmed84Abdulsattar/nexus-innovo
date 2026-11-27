@@ -21,6 +21,9 @@ export const FORBIDDEN: [RegExp, string][] = [
   [/VITE_DEV_ARCGIS_API_KEY/, 'the removed dev key variable name'],
   [/mockServiceWorker|setupWorker|Mock Service Worker/, 'MSW'],
   [/Sample project \d\d|sample-0\d/, 'sample markers'],
+  // Test seeds and connection strings never belong in a deployed bundle.
+  [/postgres(?:ql)?:\/\//, 'a database URL'],
+  [/e2e-s\d/, 'e2e seed tags'],
   // Local dev sign-in (docs/08): none of it may reach a deployed bundle.
   [
     /dev\/token|nexus\.devAuth|Local development sign-in|VITE_AUTH_MODE|VITE_USE_MOCKS/,

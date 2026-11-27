@@ -17,6 +17,9 @@ import {
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
+import { FixedWindowLimiter } from '../../common/rate-limit/fixed-window-limiter.js';
+import { TooManyRequestsException } from '../../common/rate-limit/rate-limit.js';
+import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { createDto } from '../../common/http/dto.js';
 import {
   ADMIN_INTEGRATIONS_REPOSITORY,
@@ -70,10 +73,20 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
   throw new UnprocessableEntityException('Invalid cursor.');
 }
 
+/**
+ * Per-route limit (M1): the existing per-user limiter has one budget for the whole API, so these two routes keep
+ * their own, per user. In memory and per instance, like the global one (docs/08 section 6). The page itself asks
+ * once a minute, so 30 leaves room for the refresh button and several open tabs.
+ */
+export const INTEGRATION_ROUTE_LIMIT_PER_MINUTE = 30;
+
 /** Integration health (S3-06, R-61). Admin-wide, `admin.integrations`; reads Nexus's database only. */
 @ApiTags('admin-integrations')
 @Controller('admin/integrations')
 export class AdminIntegrationsController {
+  private readonly healthLimit = new FixedWindowLimiter(INTEGRATION_ROUTE_LIMIT_PER_MINUTE);
+  private readonly runsLimit = new FixedWindowLimiter(INTEGRATION_ROUTE_LIMIT_PER_MINUTE);
+
   constructor(
     @Inject(ADMIN_INTEGRATIONS_REPOSITORY)
     private readonly repository: AdminIntegrationsRepository,
@@ -84,7 +97,8 @@ export class AdminIntegrationsController {
   @Get('health')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'Integration health.', type: IntegrationHealthDto })
-  async health(): Promise<IntegrationHealthDto> {
+  async health(@CurrentAuth() auth: CurrentAuthValue): Promise<IntegrationHealthDto> {
+    this.limit(this.healthLimit, auth.userId);
     return this.repository.health();
   }
 
@@ -93,7 +107,11 @@ export class AdminIntegrationsController {
   @Get('runs')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'Job runs, newest first.', type: IntegrationRunPageDto })
-  async runs(@Query() query: IntegrationRunsQueryDto): Promise<IntegrationRunPageDto> {
+  async runs(
+    @CurrentAuth() auth: CurrentAuthValue,
+    @Query() query: IntegrationRunsQueryDto,
+  ): Promise<IntegrationRunPageDto> {
+    this.limit(this.runsLimit, auth.userId);
     const decoded = query.cursor ? decodeRunCursor(query.cursor) : null;
     const to = query.to ? new Date(query.to) : (decoded?.to ?? new Date());
     const from = query.from
@@ -111,5 +129,10 @@ export class AdminIntegrationsController {
       decoded?.keyset ?? null,
     );
     return { items, nextCursor: next ? encodeRunCursor(next, from, to) : null };
+  }
+
+  private limit(limiter: FixedWindowLimiter, userId: string): void {
+    const result = limiter.hit(`user:${userId}`);
+    if (!result.allowed) throw new TooManyRequestsException(result.retryAfterSeconds);
   }
 }

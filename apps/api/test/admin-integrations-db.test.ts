@@ -16,7 +16,10 @@ import { createAppModule } from '../src/app.module.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../src/config/env.js';
-import { PostgresAdminIntegrationsRepository } from '../src/modules/admin-integrations/admin-integrations.repository.js';
+import {
+  ADMIN_INTEGRATIONS_REPOSITORY,
+  PostgresAdminIntegrationsRepository,
+} from '../src/modules/admin-integrations/admin-integrations.repository.js';
 
 const pollDetails = (over: Record<string, unknown> = {}) => ({
   job: 'live_poll',
@@ -111,7 +114,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       admin.query(
         `INSERT INTO integration.sync_run
            (source_system, job, started_at, finished_at, status, lag_seconds, details, error, api_calls, credits_used)
-         VALUES ('datoms', $1, now() - $2::interval,
+         VALUES (CASE WHEN $1 = 'maintenance' THEN 'nexus' ELSE 'datoms' END, $1, now() - $2::interval,
                  CASE WHEN $3::text IS NULL THEN NULL ELSE now() - ($3::text)::interval END,
                  $4, $5, $6::jsonb, $7::jsonb, $8, $9)`,
         [
@@ -179,6 +182,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         });
         tokens[u.key] = res.json<{ accessToken: string }>().accessToken;
       }
+      // Most tests read fresh data; the cache test sets its own lifetime.
+      app.get<PostgresAdminIntegrationsRepository>(ADMIN_INTEGRATIONS_REPOSITORY).ttlMs = 0;
       await admin.query('DELETE FROM integration.sync_run');
       await admin.query(
         `SELECT core.create_range_partitions('integration.api_call', 'day', current_date - 25, 24)`,
@@ -536,6 +541,92 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         it('answers an empty page for a job with no runs in range', async () => {
           const page = await runs('?job=catalogue_sync');
           expect(page).toEqual({ items: [], nextCursor: null });
+        });
+      });
+
+      describe('maintenance rows and the cache (S3-06 review M1, M2)', () => {
+        it('shows a run written by the real writeMaintenanceRun (source_system nexus)', async () => {
+          const { writeMaintenanceRun } =
+            await import('../../worker/src/maintenance/run-maintenance.js');
+          const workerDb = createDatabase({
+            url: testDb.adminUrl,
+            applicationName: 'test-worker',
+            poolMax: 1,
+          });
+          try {
+            await writeMaintenanceRun(workerDb, {
+              details: {
+                job: 'maintenance',
+                created: [{ table: 'telemetry.packet', count: 2 }],
+                dropped: [],
+                clamped: [],
+                syncRunsPruned: 0,
+                warnings: [],
+              },
+              startedAt: new Date(Date.now() - 5000),
+              finishedAt: new Date(),
+            });
+          } finally {
+            await workerDb.destroy();
+          }
+          const j = job(await health(), 'maintenance');
+          expect(j.lastRun?.status).toBe('ok');
+          expect(j.lastRun?.detailsState).toBe('ok');
+          expect(j.lastSuccessAt).not.toBeNull();
+          expect(j.runs24h).toBe(2);
+          const page = await runs('?job=maintenance');
+          expect(page.items).toHaveLength(2);
+          expect(page.items[0]?.status).toBe('ok');
+        });
+
+        it('shares one answer for the cache lifetime and reads fresh data afterwards', async () => {
+          const repo = app.get<PostgresAdminIntegrationsRepository>(ADMIN_INTEGRATIONS_REPOSITORY);
+          repo.ttlMs = 60_000;
+          try {
+            const first = await health();
+            await run('catalogue_sync', '1 minute', 'ok', { finishedAgo: '59 seconds' });
+            const again = await health();
+            expect(again.generatedAt).toBe(first.generatedAt);
+            expect(job(again, 'catalogue_sync').lastRun).toBeNull();
+            repo.ttlMs = 0;
+            expect(job(await health(), 'catalogue_sync').lastRun?.status).toBe('ok');
+          } finally {
+            repo.ttlMs = 0;
+          }
+        });
+
+        it('shares one read between concurrent callers', async () => {
+          const repo = app.get<PostgresAdminIntegrationsRepository>(ADMIN_INTEGRATIONS_REPOSITORY);
+          repo.ttlMs = 0;
+          const [a, b] = await Promise.all([repo.health(), repo.health()]);
+          expect(b).toBe(a);
+        });
+
+        it('removes secrets and invisible characters from a stored error message', async () => {
+          await run('asset_state', '1 minute', 'failed', {
+            finishedAgo: '59 seconds',
+            error: {
+              message:
+                'refused Bearer abc.def.ghi at https://api.example.test/x?token=1 ​hidden eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
+            },
+          });
+          const page = await runs('?job=asset_state&status=failed');
+          const message = page.items[0]?.error?.message ?? '';
+          expect(message).not.toContain('Bearer abc');
+          expect(message).not.toContain('api.example.test');
+          expect(message).not.toContain('eyJ');
+          expect(message).not.toContain('​');
+          expect(message).toContain('[url]');
+        });
+
+        it('limits each route to 30 requests a minute per user (429 with Retry-After)', async () => {
+          let limited: Awaited<ReturnType<typeof get>> | undefined;
+          for (let i = 0; i < 40 && !limited; i += 1) {
+            const res = await get('/v1/admin/integrations/health', 'admin');
+            if (res.statusCode === 429) limited = res;
+          }
+          expect(limited?.statusCode).toBe(429);
+          expect(limited?.headers['retry-after']).toBeDefined();
         });
       });
     });
