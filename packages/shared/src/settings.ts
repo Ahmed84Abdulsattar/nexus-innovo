@@ -20,10 +20,10 @@ import { z } from 'zod';
  * packages/shared/test/settings.test.ts parses db/schema.sql and fails on an unclassified key.
  */
 export const ADMIN_EDITABLE_SETTINGS = {
-  /** INTERIM stale rule (Q8). The API never shows less than twice the asset type's poll interval. */
-  'display.stale_after_seconds': z.number().int().min(120).max(86_400),
-  /** Flags an asset as offline when its newest packet is older than this (docs/10). Default 24 h. */
-  'display.offline_after_seconds': z.number().int().min(3_600).max(604_800),
+  /** Stale label (ADR 0013, Q8). 60 s to 1 h. The API never shows less than twice the asset type's poll interval (ADR 0006), whatever is stored here. */
+  'display.stale_after_seconds': z.number().int().min(60).max(3_600),
+  /** Offline label: newest packet older than this (ADR 0013, docs/10). 1 h to 30 days; default 24 h. */
+  'display.offline_after_seconds': z.number().int().min(3_600).max(2_592_000),
   /** Catalogue sync interval. The worker accepts 5 to 1440 and falls back to 60 otherwise. */
   'catalogue.interval_minutes': z.number().int().min(15).max(1_440),
   /** Minutes between audited sign-ins of one user (docs/08 section 2 step 6). */

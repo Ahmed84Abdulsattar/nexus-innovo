@@ -1069,7 +1069,8 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('retention.event_days',        '730', 'Events kept (days)'),
   ('retention.status_history_days','730','Status change history kept (days)'),
   ('retention.location_history_days','400','Location history kept (days)'),
-  ('display.stale_after_seconds', '300', 'INTERIM stale rule until DATOMS states its offline rule (open question Q8)'),
+  ('display.stale_after_seconds', '300', 'Asset stale label after this many seconds without a newer packet (ADR 0013). Never less than twice the asset type poll interval (ADR 0006). Freshness label only, never a status. Q8: follows DATOMS if it states its own rule.'),
+  ('display.offline_after_seconds', '86400', 'Asset offline label after this many seconds without a newer packet (ADR 0013). Freshness label only, never a status.'),
   ('display.timezone',            '"Asia/Dubai"', 'Display timezone and local-day boundary'),
   ('archive.enabled',             'false', 'Export partitions to Blob (Parquet) before dropping. Deferred (ADR 0008) until Q15 is answered.');
 

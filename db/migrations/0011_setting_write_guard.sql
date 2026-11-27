@@ -11,10 +11,18 @@
 --   * Both the old and the new key are checked, so a guarded key cannot be renamed into an editable one or
 --     the other way round.
 --   * Least privilege: UPDATE on core.setting is limited to the columns an edit changes (value, updated_at).
+--   * display.offline_after_seconds is seeded (86400, ADR 0013; S4-03 reads it) and the INTERIM wording of
+--     display.stale_after_seconds is dropped. Both are admin-editable (packages/shared/src/settings.ts).
 -- Self-contained: needs only the tables of 0001 and the roles db:migrate creates. db/roles.sql carries the
 -- same grants (re-applied after each run).
 
 -- Up Migration
+INSERT INTO core.setting (key, value, description) VALUES
+  ('display.offline_after_seconds', '86400', 'Asset offline label after this many seconds without a newer packet (ADR 0013). Freshness label only, never a status.')
+ON CONFLICT (key) DO NOTHING;
+UPDATE core.setting SET description = 'Asset stale label after this many seconds without a newer packet (ADR 0013). Never less than twice the asset type poll interval (ADR 0006). Freshness label only, never a status. Q8: follows DATOMS if it states its own rule.'
+ WHERE key = 'display.stale_after_seconds' AND description = 'INTERIM stale rule until DATOMS states its offline rule (open question Q8)';
+
 CREATE OR REPLACE FUNCTION core.guard_setting_write() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog
@@ -56,6 +64,9 @@ BEGIN
 END $$;
 
 -- Down Migration
+DELETE FROM core.setting WHERE key = 'display.offline_after_seconds';
+UPDATE core.setting SET description = 'INTERIM stale rule until DATOMS states its offline rule (open question Q8)'
+ WHERE key = 'display.stale_after_seconds';
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN

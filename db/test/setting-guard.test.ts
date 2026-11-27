@@ -174,6 +174,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('core.setting write guard', 
     });
   });
 
+  it('seeds display.offline_after_seconds = 86400, drops INTERIM from the stale text, and not the energy category (Q60)', async () => {
+    const r = await admin.query(
+      `SELECT key, value, description FROM core.setting WHERE key LIKE 'display.%'`,
+    );
+    const byKey = Object.fromEntries(r.rows.map((x) => [x.key, x]));
+    expect(byKey['display.offline_after_seconds'].value).toBe(86400);
+    expect(byKey['display.offline_after_seconds'].description).toMatch(/never a status/);
+    expect(byKey['display.stale_after_seconds'].description).not.toMatch(/INTERIM/);
+    expect(byKey['display.energy_parameter_category']).toBeUndefined();
+  });
+
   it('is installed as a BEFORE INSERT OR UPDATE row trigger on core.setting', async () => {
     const r = await admin.query(
       `SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgrelid = 'core.setting'::regclass AND NOT tgisinternal`,

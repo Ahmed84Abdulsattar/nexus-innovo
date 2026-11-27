@@ -93,9 +93,10 @@ describe('settings allowlist (Q53)', () => {
     });
 
     it.each([
-      ['display.stale_after_seconds', 119],
-      ['display.stale_after_seconds', 86_401],
-      ['display.offline_after_seconds', 60],
+      ['display.stale_after_seconds', 59],
+      ['display.stale_after_seconds', 3_601],
+      ['display.offline_after_seconds', 3_599],
+      ['display.offline_after_seconds', 2_592_001],
       ['catalogue.interval_minutes', 14],
       ['catalogue.interval_minutes', 1_441],
       ['audit.sign_in_gap_minutes', 0],
