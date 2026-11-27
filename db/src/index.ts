@@ -11,5 +11,12 @@ export {
   type ResolvedDatabaseUrl,
 } from './urls.js';
 export { isLocalHost } from './admin/guards.js';
+export {
+  RuntimeDatabaseError,
+  assertRuntimeDatabase,
+  evaluateRuntimeDatabase,
+  readRuntimeDatabaseFacts,
+  type RuntimeDatabaseFacts,
+} from './runtime-guard.js';
 export { createDatabase, type CreateDatabaseOptions, type Database } from './kysely.js';
 export type * from './types.js';
