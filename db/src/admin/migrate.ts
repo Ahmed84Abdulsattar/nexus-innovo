@@ -1,5 +1,6 @@
 import { runner } from 'node-pg-migrate';
 import pg from 'pg';
+import { markEnvironment, parseAppEnv } from './environment.js';
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
 
@@ -22,7 +23,10 @@ export interface MigrateOptions {
   count?: number;
   /** Needed for a revert outside APP_ENV=local or on a remote host: the exact database name (guards.ts). */
   confirmDatabase?: string;
-  /** Defaults to process.env.APP_ENV. */
+  /**
+   * Defaults to process.env.APP_ENV. Required for `up` (local, dev or prod): it is written to the
+   * database as `nexus.environment`, which the dev seeds check (docs/06 section 8).
+   */
   appEnv?: string | undefined;
   log?: (message: string) => void;
 }
@@ -51,6 +55,9 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-migrate' });
   await client.connect();
   try {
+    if (options.direction === 'up') {
+      await markEnvironment(client, parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV']));
+    }
     await bootstrapRoles(client);
     await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
 

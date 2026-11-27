@@ -513,31 +513,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
       expect(r.rows[0]?.name).toBe('Edited by an admin');
     });
 
-    it('is skipped for APP_ENV=prod, and the file itself refuses a prod or unset environment', async () => {
-      const result = await seed({ url: testDb.adminUrl, appEnv: 'prod' });
-      expect(result.skipped).toContain('dev-sample-projects.sql');
+    it('is skipped for APP_ENV=prod, and the file itself refuses a prod, unset or spoofed marker', async () => {
       const { readFileSync } = await import('node:fs');
       const { fileURLToPath } = await import('node:url');
       const sql = readFileSync(
         fileURLToPath(new URL('../../../db/seeds/dev-sample-projects.sql', import.meta.url)),
         'utf8',
       );
-      for (const env of ['prod', 'staging', '']) {
-        const c = new pg.Client({ connectionString: testDb.adminUrl });
-        await c.connect();
-        try {
-          await c.query(`SELECT set_config('nexus.app_env', $1, false)`, [env]);
-          await expect(c.query(sql)).rejects.toThrow(/for APP_ENV=local or dev only/);
-        } finally {
-          await c.end();
-        }
-      }
-      const c = new pg.Client({ connectionString: testDb.adminUrl });
-      await c.connect();
+      const mark = (v: string | null): Promise<unknown> =>
+        admin.query(
+          v === null
+            ? `ALTER DATABASE "${testDb.name}" RESET nexus.environment`
+            : `ALTER DATABASE "${testDb.name}" SET nexus.environment = '${v}'`,
+        );
       try {
-        await expect(c.query(sql)).rejects.toThrow(/for APP_ENV=local or dev only/);
+        await mark('prod');
+        const result = await seed({ url: testDb.adminUrl, appEnv: 'prod' });
+        expect(result.skipped).toContain('dev-sample-projects.sql');
+        for (const env of ['prod', 'staging', null]) {
+          await mark(env);
+          const c = new pg.Client({ connectionString: testDb.adminUrl });
+          await c.connect();
+          try {
+            // a session-level SET cannot fake the stored marker
+            await c.query(`SET nexus.environment = 'dev'`);
+            await expect(c.query(sql)).rejects.toThrow(/for APP_ENV=local or dev only/);
+          } finally {
+            await c.end();
+          }
+        }
       } finally {
-        await c.end();
+        await mark('local');
       }
     });
   });

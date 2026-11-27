@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
+import { ENVIRONMENT_SETTING } from './admin/environment.js';
 import { migrate } from './admin/migrate.js';
 import { MIGRATIONS_DIR, ROLES_FILE, SEEDS_DIR } from './admin/paths.js';
 import { seed } from './admin/seed.js';
@@ -82,13 +83,20 @@ async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, 
   await admin.query(`DROP DATABASE IF EXISTS "${building}" WITH (FORCE)`);
   if (withSeed) {
     await createFromTemplate(admin, building, await ensureTemplate(admin, url, false, hash));
+    // ALTER DATABASE settings are not copied by CREATE DATABASE ... TEMPLATE, so the marker is set again.
+    await setMarker(admin, building, 'dev');
     await seed({ url: withDatabaseName(url, building), appEnv: 'dev' });
   } else {
     await admin.query(`CREATE DATABASE "${building}"`);
-    await migrate({ url: withDatabaseName(url, building), direction: 'up' });
+    await migrate({ url: withDatabaseName(url, building), direction: 'up', appEnv: 'local' });
   }
   await admin.query(`ALTER DATABASE "${building}" RENAME TO "${template}"`);
   return template;
+}
+
+/** Test databases are 'local' ones (db:migrate writes the same marker); tests that need another flip it with ALTER DATABASE. */
+async function setMarker(admin: pg.Client, name: string, env: string): Promise<void> {
+  await admin.query(`ALTER DATABASE "${name}" SET ${ENVIRONMENT_SETTING} = '${env}'`);
 }
 
 async function cloneTemplate(name: string, withSeed: boolean): Promise<void> {
@@ -105,6 +113,7 @@ async function cloneTemplate(name: string, withSeed: boolean): Promise<void> {
       await admin.query('SELECT pg_advisory_unlock($1)', [TEMPLATE_LOCK.toString()]);
     }
     await createFromTemplate(admin, name, template);
+    await setMarker(admin, name, 'local');
   } finally {
     await admin.end();
   }

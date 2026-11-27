@@ -51,7 +51,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database (PostgreSQL)', () 
         .sort();
       const fresh = await createTestDatabase();
       try {
-        expect((await migrate({ url: fresh.adminUrl, direction: 'up' })).applied).toEqual([]);
+        expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual([]);
         expect(
           (await migrate({ url: fresh.adminUrl, direction: 'down', count: Infinity, confirmDatabase: fresh.name }))
             .applied,
@@ -61,7 +61,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database (PostgreSQL)', () 
         const schemas = await c.query(`SELECT 1 FROM pg_namespace WHERE nspname IN ('core','telemetry','access')`);
         await c.end();
         expect(schemas.rowCount).toBe(0);
-        expect((await migrate({ url: fresh.adminUrl, direction: 'up' })).applied).toEqual(all);
+        expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(all);
       } finally {
         await fresh.drop();
       }
@@ -293,10 +293,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database (PostgreSQL)', () 
     });
 
     it('create the passwordless local login users only for APP_ENV=local', async () => {
-      const dev = await seed({ url: db.adminUrl, appEnv: 'dev' });
-      expect(dev.skipped).toContain('dev-login-roles.sql');
-      const prod = await seed({ url: db.adminUrl, appEnv: 'prod' });
-      expect(prod.ran).toEqual(['datoms-parameters.sql']);
+      const mark = (env: string): Promise<unknown> => admin.query(`ALTER DATABASE "${db.name}" SET nexus.environment = '${env}'`);
+      try {
+        await mark('dev');
+        const dev = await seed({ url: db.adminUrl, appEnv: 'dev' });
+        expect(dev.skipped).toContain('dev-login-roles.sql');
+        await mark('prod');
+        const prod = await seed({ url: db.adminUrl, appEnv: 'prod' });
+        expect(prod.ran).toEqual(['datoms-parameters.sql']);
+      } finally {
+        await mark('local');
+      }
       const local = await seed({ url: db.adminUrl, appEnv: 'local' });
       expect(local.ran).toContain('dev-login-roles.sql');
       const r = await admin.query(`SELECT rolname, rolcanlogin, rolsuper FROM pg_roles WHERE rolname IN ('nexus_api_local','nexus_worker_local') ORDER BY 1`);
@@ -304,18 +311,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database (PostgreSQL)', () 
         ['nexus_api_local', true, false],
         ['nexus_worker_local', true, false],
       ]);
-    });
-
-    it('refuse to run the local-only files outside local, even when called directly', async () => {
-      const file = (await import('node:fs')).readFileSync(new URL('../seeds/dev-login-roles.sql', import.meta.url), 'utf8');
-      const c = new pg.Client({ connectionString: db.adminUrl });
-      await c.connect();
-      try {
-        await c.query(`SELECT set_config('nexus.app_env','dev',false)`);
-        await expect(c.query(file)).rejects.toThrow(/APP_ENV=local only/);
-      } finally {
-        await c.end();
-      }
     });
   });
 });

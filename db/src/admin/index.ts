@@ -11,6 +11,7 @@ export {
   type MigrateOptions,
   type MigrateResult,
 } from './migrate.js';
+export { ENVIRONMENT_SETTING, markEnvironment, readEnvironmentMarker } from './environment.js';
 export { DB_ROOT, MIGRATIONS_DIR, ROLES_FILE, SCHEMA_FILE, SEEDS_DIR } from './paths.js';
 export { findPgTool, pgDump, postgresEnvironment } from './pg-tools.js';
 export { parseAppEnv, seed, SEEDS, type AppEnv, type SeedResult } from './seed.js';

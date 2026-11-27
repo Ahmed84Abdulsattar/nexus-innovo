@@ -53,7 +53,7 @@ export async function checkSchema(options: {
     await admin.query(`CREATE DATABASE ${quoteIdent(schemaDb)}`);
 
     log('applying migrations to an empty database ...');
-    await migrate({ url: migratedUrl, direction: 'up', log });
+    await migrate({ url: migratedUrl, direction: 'up', appEnv: 'local', log });
 
     log('loading db/schema.sql into another empty database ...');
     const schemaClient = new pg.Client({ connectionString: schemaUrl });
