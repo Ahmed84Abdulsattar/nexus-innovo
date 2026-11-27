@@ -344,6 +344,78 @@ CREATE INDEX asset_name_trgm_idx ON core.asset USING gin (name gin_trgm_ops);   
 CREATE TRIGGER asset_touch BEFORE UPDATE ON core.asset
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
+-- Which project an asset belonged to, and when (S3-09, ADR 0012 "History stays with its project"). Readings taken
+-- while an asset belonged to project A stay visible only to A's users; after a move, B's users see only what came
+-- after. History reads scope by this table (core.asset_project_at), never by the current core.asset.project_id.
+-- Written only by the trigger below, so every writer (admin API, worker, manual SQL) keeps it true. Never deleted.
+CREATE TABLE core.asset_project_period (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  asset_id    uuid NOT NULL REFERENCES core.asset(id),
+  project_id  uuid NOT NULL REFERENCES core.project(id),
+  valid_from  timestamptz NOT NULL DEFAULT now(),
+  valid_to    timestamptz,
+  CONSTRAINT asset_project_period_range_chk CHECK (valid_to IS NULL OR valid_to >= valid_from)
+);
+CREATE UNIQUE INDEX asset_project_period_open_uq ON core.asset_project_period (asset_id) WHERE valid_to IS NULL;
+CREATE INDEX asset_project_period_asset_idx ON core.asset_project_period (asset_id, valid_from);
+CREATE INDEX asset_project_period_project_idx ON core.asset_project_period (project_id, valid_from);
+
+-- No two periods of one asset overlap (half-open [valid_from, valid_to)). A trigger, not an exclusion constraint,
+-- so no extension is needed (btree_gist). Writers of one asset are already serialised by its core.asset row lock
+-- (the tracking trigger below runs inside the update of that row), so no per-row advisory lock is taken: a bulk insert
+-- of 20,000 assets must not exhaust the lock table.
+CREATE FUNCTION core.asset_project_period_no_overlap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM core.asset_project_period p
+     WHERE p.asset_id = NEW.asset_id AND p.id <> NEW.id
+       AND tstzrange(p.valid_from, p.valid_to) && tstzrange(NEW.valid_from, NEW.valid_to)
+  ) THEN
+    RAISE EXCEPTION 'asset % already has a project period that overlaps this one', NEW.asset_id
+      USING ERRCODE = '23P01';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER asset_project_period_no_overlap BEFORE INSERT OR UPDATE ON core.asset_project_period
+  FOR EACH ROW EXECUTE FUNCTION core.asset_project_period_no_overlap();
+
+-- Keeps the periods true whenever core.asset.project_id is set or changed, in the same transaction as the change.
+-- SECURITY DEFINER with a pinned search_path: the roles that move assets need no write access to the periods.
+CREATE FUNCTION core.asset_project_period_track() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, core AS $$
+DECLARE
+  v_close timestamptz;
+  v_at timestamptz := clock_timestamp();  -- not now(): a move that waited for the asset lock must come after the one before it
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    UPDATE core.asset_project_period SET valid_to = greatest(v_at, valid_from)
+     WHERE asset_id = NEW.id AND valid_to IS NULL
+    RETURNING valid_to INTO v_close;
+    v_at := coalesce(v_close, v_at);
+  END IF;
+  IF NEW.project_id IS NOT NULL THEN
+    INSERT INTO core.asset_project_period (asset_id, project_id, valid_from)
+    VALUES (NEW.id, NEW.project_id,
+            CASE WHEN TG_OP = 'INSERT' THEN least(v_at, NEW.created_at, NEW.first_seen_at) ELSE v_at END);
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER asset_project_period_track_ins AFTER INSERT ON core.asset
+  FOR EACH ROW WHEN (NEW.project_id IS NOT NULL)
+  EXECUTE FUNCTION core.asset_project_period_track();
+CREATE TRIGGER asset_project_period_track_upd AFTER UPDATE OF project_id ON core.asset
+  FOR EACH ROW WHEN (OLD.project_id IS DISTINCT FROM NEW.project_id)
+  EXECUTE FUNCTION core.asset_project_period_track();
+
+-- The project an asset belonged to at time ts (null: none then). Scope history reads with this.
+CREATE FUNCTION core.asset_project_at(p_asset_id uuid, p_ts timestamptz) RETURNS uuid
+LANGUAGE sql STABLE AS $$
+  SELECT p.project_id FROM core.asset_project_period p
+   WHERE p.asset_id = p_asset_id AND p.valid_from <= p_ts AND (p.valid_to IS NULL OR p_ts < p.valid_to)
+   ORDER BY p.valid_from DESC LIMIT 1
+$$;
+
 -- =====================================================================
 -- ACCESS
 -- =====================================================================
