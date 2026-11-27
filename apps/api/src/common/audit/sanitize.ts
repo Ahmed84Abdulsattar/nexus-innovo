@@ -182,7 +182,10 @@ function clean(value: unknown, depth: number): JsonValue | undefined {
 /** `{ count, sha256, first }` for a long list: the hash of the full sorted list proves what it held. */
 function compactList(list: unknown[]): unknown {
   if (list.length <= MAX_LISTED_IDS) return list;
-  const sorted = list.map((v) => String(v)).sort();
+  // Objects (for example the placements of moved assets) are written as JSON, never as "[object Object]".
+  const sorted = list
+    .map((v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v)))
+    .sort();
   return {
     count: list.length,
     sha256: createHash('sha256').update(JSON.stringify(sorted)).digest('hex'),

@@ -13,7 +13,8 @@
 --   * Grants are in db/roles.sql (applied after every run): the API inserts links and updates only
 --     feeds_fields and the unlink columns; the worker inserts and updates only what the source reports.
 -- The down migration refuses when a project has no active link or more than one (it cannot be expressed in
--- the old schema without inventing an identity). It is lossy for unlinked history rows.
+-- the old schema without inventing an identity). It is lossy: unlinked link rows and the asset project periods
+-- (which project an asset belonged to, and when) are dropped, so the history scoping they carry is lost.
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -34,7 +35,7 @@ CREATE TABLE core.project_source (
   project_id     uuid NOT NULL REFERENCES core.project(id),
   source_system  text NOT NULL REFERENCES core.source_system(code),
   external_id    text NOT NULL,
-  link_method    text NOT NULL CHECK (link_method IN ('created','auto_name','admin')),
+  link_method    text NOT NULL DEFAULT 'admin' CHECK (link_method IN ('created','auto_name','admin')),
   feeds_fields   boolean NOT NULL DEFAULT false,
   source_name    text,
   source_payload jsonb,
@@ -59,19 +60,6 @@ CREATE TRIGGER project_source_touch BEFORE UPDATE ON core.project_source
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 CREATE INDEX project_source_project_idx ON core.project_source (project_id) WHERE unlinked_at IS NULL;
 
--- The API may only insert admin links (column grants in db/roles.sql limit the rest).
-CREATE FUNCTION core.project_source_api_insert_guard() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-  IF current_user = 'nexus_api' AND NEW.link_method <> 'admin' THEN
-    RAISE EXCEPTION 'nexus_api may only insert project links with link_method = admin'
-      USING ERRCODE = '42501';
-  END IF;
-  RETURN NEW;
-END $$;
-CREATE TRIGGER project_source_api_insert_guard BEFORE INSERT ON core.project_source
-  FOR EACH ROW EXECUTE FUNCTION core.project_source_api_insert_guard();
-
 INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields,
                                  source_name, source_payload, first_seen_at, last_seen_at, retired_at, linked_at)
 SELECT id, source_system, external_id, 'created', true, name, source_payload, first_seen_at, last_seen_at, retired_at, created_at
@@ -94,6 +82,10 @@ CREATE TABLE core.asset_project_period (
   project_id  uuid NOT NULL REFERENCES core.project(id),
   valid_from  timestamptz NOT NULL DEFAULT now(),
   valid_to    timestamptz,
+  -- The asset's placement when it left the project (a move clears it on core.asset). Filled when the period closes.
+  building_id uuid REFERENCES core.building(id),
+  level_id    uuid REFERENCES core.level(id),
+  zone_id     uuid REFERENCES core.zone(id),
   CONSTRAINT asset_project_period_range_chk CHECK (valid_to IS NULL OR valid_to >= valid_from)
 );
 CREATE UNIQUE INDEX asset_project_period_open_uq ON core.asset_project_period (asset_id) WHERE valid_to IS NULL;
@@ -105,7 +97,7 @@ CREATE INDEX asset_project_period_project_idx ON core.asset_project_period (proj
 -- (the tracking trigger below runs inside the update of that row), so no per-row advisory lock is taken: a bulk insert
 -- of 20,000 assets must not exhaust the lock table.
 CREATE FUNCTION core.asset_project_period_no_overlap() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM core.asset_project_period p
@@ -123,21 +115,35 @@ CREATE TRIGGER asset_project_period_no_overlap BEFORE INSERT OR UPDATE ON core.a
 -- Keeps the periods true whenever core.asset.project_id is set or changed, in the same transaction as the change.
 -- SECURITY DEFINER with a pinned search_path: the roles that move assets need no write access to the periods.
 CREATE FUNCTION core.asset_project_period_track() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, core AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_close timestamptz;
-  v_at timestamptz := clock_timestamp();  -- not now(): a move that waited for the asset lock must come after the one before it
+  -- clock_timestamp(), not now(): a move that waited for the asset lock must come after the one before it. Never
+  -- earlier than the end of the asset's last period, so a clock that stepped back cannot make periods overlap.
+  v_at timestamptz := greatest(
+    clock_timestamp(),
+    coalesce((SELECT max(valid_to) FROM core.asset_project_period WHERE asset_id = NEW.id), '-infinity'));
+  v_from timestamptz;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
-    UPDATE core.asset_project_period SET valid_to = greatest(v_at, valid_from)
+    -- The placement the asset had when it left the project is kept on the closed period (a move clears it on the asset).
+    UPDATE core.asset_project_period
+       SET valid_to = greatest(v_at, valid_from),
+           building_id = OLD.building_id, level_id = OLD.level_id, zone_id = OLD.zone_id
      WHERE asset_id = NEW.id AND valid_to IS NULL
     RETURNING valid_to INTO v_close;
     v_at := coalesce(v_close, v_at);
   END IF;
   IF NEW.project_id IS NOT NULL THEN
+    -- The first project of an asset also owns what the asset reported before it was assigned (Ahmed, 2026-11-27):
+    -- the first period starts when the asset was first seen, like the migration's backfill.
+    IF EXISTS (SELECT 1 FROM core.asset_project_period WHERE asset_id = NEW.id) THEN
+      v_from := v_at;
+    ELSE
+      v_from := least(v_at, NEW.created_at, NEW.first_seen_at);
+    END IF;
     INSERT INTO core.asset_project_period (asset_id, project_id, valid_from)
-    VALUES (NEW.id, NEW.project_id,
-            CASE WHEN TG_OP = 'INSERT' THEN least(v_at, NEW.created_at, NEW.first_seen_at) ELSE v_at END);
+    VALUES (NEW.id, NEW.project_id, v_from);
   END IF;
   RETURN NULL;
 END $$;
@@ -165,13 +171,6 @@ INSERT INTO core.setting (key, value, description) VALUES
 ON CONFLICT (key) DO NOTHING;
 
 -- Down Migration
-DROP TRIGGER asset_project_period_track_ins ON core.asset;
-DROP TRIGGER asset_project_period_track_upd ON core.asset;
-DROP FUNCTION core.asset_project_at(uuid, timestamptz);
-DROP TABLE core.asset_project_period;
-DROP FUNCTION core.asset_project_period_track();
-DROP FUNCTION core.asset_project_period_no_overlap();
-
 DO $$
 BEGIN
   IF EXISTS (
@@ -181,6 +180,13 @@ BEGIN
     RAISE EXCEPTION 'Cannot revert 0008: a project has no active source link or more than one, so the old single identity (source_system, external_id) cannot be restored without inventing one.';
   END IF;
 END $$;
+
+DROP TRIGGER asset_project_period_track_ins ON core.asset;
+DROP TRIGGER asset_project_period_track_upd ON core.asset;
+DROP FUNCTION core.asset_project_at(uuid, timestamptz);
+DROP TABLE core.asset_project_period;
+DROP FUNCTION core.asset_project_period_track();
+DROP FUNCTION core.asset_project_period_no_overlap();
 
 DELETE FROM core.setting WHERE key IN ('linking.name_match', 'linking.create_projects_for_new_sites');
 
@@ -206,5 +212,4 @@ ALTER TABLE core.project
   ADD UNIQUE (source_system, external_id);
 
 DROP TABLE core.project_source;
-DROP FUNCTION core.project_source_api_insert_guard();
 DROP FUNCTION core.normalise_name(text);
