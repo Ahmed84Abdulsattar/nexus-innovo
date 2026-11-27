@@ -67,8 +67,12 @@ describe('loadConfig', () => {
           /must use TLS/,
         );
         expect(
-          loadConfig({ ...TEST_ENV, APP_ENV: appEnv, DATABASE_URL: plain + '?sslmode=verify-full' })
-            .database.poolMax,
+          loadConfig({
+            ...TEST_ENV,
+            APP_ENV: appEnv,
+            CORS_ALLOWED_ORIGINS: 'https://nexus.example',
+            DATABASE_URL: plain + '?sslmode=verify-full',
+          }).database.poolMax,
         ).toBe(10);
       }
     });

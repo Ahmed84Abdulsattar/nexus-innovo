@@ -8,7 +8,11 @@ import { createTestApp, nullableKindsSchema, type TestApp } from './helpers/auth
 
 const apps: TestApp[] = [];
 async function appFor(appEnv: string, withTestRoutes = false): Promise<TestApp> {
-  const t = await createTestApp({ withTestRoutes, docs: true, env: { APP_ENV: appEnv } });
+  const t = await createTestApp({
+    withTestRoutes,
+    docs: true,
+    env: { APP_ENV: appEnv, CORS_ALLOWED_ORIGINS: 'https://nexus.example' },
+  });
   apps.push(t);
   return t;
 }

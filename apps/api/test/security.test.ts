@@ -191,10 +191,18 @@ describe('ENTRA_JWKS_URL is restricted outside local', () => {
   });
 
   it('accepts exactly the derived URL, or none, in prod', () => {
-    expect(loadConfig({ ...TEST_ENV, APP_ENV: 'prod', ENTRA_JWKS_URL: derived }).auth.jwksUrl).toBe(
-      derived,
-    );
-    expect(loadConfig({ ...TEST_ENV, APP_ENV: 'prod' }).auth.jwksUrl).toBe(derived);
+    expect(
+      loadConfig({
+        ...TEST_ENV,
+        APP_ENV: 'prod',
+        CORS_ALLOWED_ORIGINS: 'https://nexus.example',
+        ENTRA_JWKS_URL: derived,
+      }).auth.jwksUrl,
+    ).toBe(derived);
+    expect(
+      loadConfig({ ...TEST_ENV, APP_ENV: 'prod', CORS_ALLOWED_ORIGINS: 'https://nexus.example' })
+        .auth.jwksUrl,
+    ).toBe(derived);
   });
 
   it('accepts any URL when APP_ENV=local', () => {
@@ -204,7 +212,13 @@ describe('ENTRA_JWKS_URL is restricted outside local', () => {
   });
 
   it('treats empty strings as unset (cp .env.example .env)', () => {
-    const c = loadConfig({ ...TEST_ENV, APP_ENV: 'prod', AUTH_MODE: '', ENTRA_JWKS_URL: '' });
+    const c = loadConfig({
+      ...TEST_ENV,
+      APP_ENV: 'prod',
+      CORS_ALLOWED_ORIGINS: 'https://nexus.example',
+      AUTH_MODE: '',
+      ENTRA_JWKS_URL: '',
+    });
     expect(c.auth.mode).toBe('entra');
     expect(c.auth.jwksUrl).toBe(derived);
   });

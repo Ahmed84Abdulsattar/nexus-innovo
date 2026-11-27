@@ -157,8 +157,8 @@ describe('CORS_ALLOWED_ORIGINS validation', () => {
     ]);
   });
 
-  it('treats an empty value as unset', () => {
-    expect(load('prod', '').http.corsOrigins).toEqual([]);
+  it('treats an empty value as unset, which prod refuses', () => {
+    expect(() => load('prod', '')).toThrow(/CORS_ALLOWED_ORIGINS: required/);
   });
 });
 
