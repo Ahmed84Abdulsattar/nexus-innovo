@@ -19,9 +19,10 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 12 | `12-scalability.md` | Targets, triggers and actions for growth, load tests |
 | 13 | `13-roadmap-future.md` | Future phases, and the hooks phase 1 must leave |
 | 14 | `14-testing-quality.md` | Definition of done, test pyramid, review checklist |
+| — | `scope/api-availability.md` | What the DATOMS API can supply, item by item: which requirements and tasks are built, built in part, not built or waiting on a question (ADR 0014) |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API PDF, DATOMS parameter list, sprint sheet (inputs; read-only). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-parameters.md`, `backlog.md`. |
-| — | `open-questions.md` | Questions waiting on Innovo or DATOMS (Q1–Q53, including items DATOMS has promised). Never guess these into code. |
+| — | `open-questions.md` | Questions waiting on Innovo, DATOMS or Ahmed (Q1–Q66, including items DATOMS has promised). Never guess these into code. |
 
 ## Decision records (`adr/`)
 | ADR | Decision |
@@ -39,6 +40,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0011 | Parameter dictionary per source asset type (names and units per source type, not per key) |
 | 0012 | Project source identity: a link table (`core.project_source`) |
 | 0013 | Stale and offline: data-freshness display rules (5 min / 24 h settings; labels, never statuses) |
+| 0014 | API-only scope: show everything the DATOMS API supplies; build nothing it cannot (no placeholders, no derived values) |
 
 ## Which docs each agent must read
 | Agent | Must read |

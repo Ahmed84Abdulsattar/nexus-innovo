@@ -6,8 +6,9 @@
 3. **Always show freshness.** Every live value or box shows "updated hh:mm" (Asia/Dubai). Values with `stale: true` from the API show as stale (greyed, with a clock icon). The frontend never works out staleness itself. An asset the API flags as offline (no packet for 24 h, ADR 0013) shows the text "Offline" with its last packet time, next to its DATOMS status, never instead of it: it is a data-freshness label, not a status, and never changes a colour or a count. "No data" is shown as "—", never as 0. A field the DATOMS bulk response doesn't carry yet (`null` from the API) shows "no data yet" (ADR 0010).
 4. **Never colour alone.** Status always shows text or an icon next to the colour (accessibility).
 5. **Units and numbers.** Format with `Intl.NumberFormat('en-AE')`. Keep the source precision up to 2 decimals for display. Use the unit from the API exactly as given.
-6. **Label what Nexus observed.** The status timeline is labelled **"observed by Nexus"** (status changes seen in polls, accurate to about one poll interval; ADR 0007).
+6. **Label what Nexus observed.** The status timeline is labelled **"observed by Nexus"** (status changes seen in polls, accurate to about one poll interval; ADR 0007). The DATOMS status is read from the Asset List every `poll.asset_list_interval_seconds` (300 s by default, `07` §3.6, Q54), so the timeline is accurate to about that interval.
 7. **Equipment only.** Equipment tables, counts and map markers show only what the API returns (`kind = 'physical'`). Site-level records appear only in the energy box and ribbon (ADR 0009).
+8. **Only what the DATOMS API supplies (ADR 0014).** Build no placeholder, "coming later" slot, empty column, filter chip, legend entry or nav item for data the DATOMS API does not send (`docs/scope/api-availability.md`): no alerts or bell, no ownership column, no totals, ratios, shares or CO2, no idle column, no hoist row. Rows, columns, filter options and legend entries come from the data (the asset types, status labels and parameters present). A value missing inside a feature that exists still shows "—" with its time (rule 3).
 
 ## Status and state tokens (`styles/tokens.css`)
 | Token | Use | Colour |
@@ -23,7 +24,7 @@
 | `--status-unknown` | Unknown or unmapped | neutral outline |
 Check contrast in both light and dark themes (WCAG AA).
 
-**Project states are a fixed Nexus list (decided by Ahmed, 2026-10-22).** `active`, `central_store`, `finished` and `in_bid` (plus `unknown`) are Innovo's own project states from the structure sheet, not DATOMS data. They live in one place on each side: the `CHECK` list on `core.project.state` (`db/schema.sql`) and `PROJECT_STATE_KEYS` in `apps/api/src/modules/config/client-config.ts`, which a test compares with the database. The web reads the keys and labels from `GET /v1/config` (`enums.projectStates`) and never types them itself. Adding a state is a migration plus that constant. Asset statuses are different: they come from DATOMS through `telemetry.status_map` and are never a constant (hard rule 3).
+**Project states are a fixed Nexus list (decided by Ahmed, 2026-10-22).** `active`, `central_store`, `finished` and `in_bid` (plus `unknown`) are Innovo's own project states from the structure sheet, not DATOMS data. They live in one place on each side: the `CHECK` list on `core.project.state` (`db/schema.sql`) and `PROJECT_STATE_KEYS` in `apps/api/src/modules/config/client-config.ts`, which a test compares with the database. The web reads the keys and labels from `GET /v1/config` (`enums.projectStates`) and never types them itself. Adding a state is a migration plus that constant. Asset statuses are different: they come from DATOMS through `telemetry.status_map` and are never a constant (hard rule 3). Whether admin-held project fields such as the state stay on screen under ADR 0014 is Q62.
 
 ## Innovo brand (S0-06, Brand Guidelines 1.9)
 - **Palette** (all in `tokens.css` as `--brand-*`; the components page shows names and hex): primary Slate `#122023`, Aqua `#9EF3EE`, White `#FFFFFF`; secondary grey `#A2ACAB`, steel `#6F8695`, sky `#8BA8C8`; support (data only, never backgrounds or large text) `#FF6666`, `#157A6E`, `#91A6FF`, `#208AAE`, `#BAB1A0`, `#F5F2B8`.
@@ -61,11 +62,12 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   - Desktop: map on the left (≈ 65%), info boxes in a right column.
   - Tablet: map on top, boxes in a 2-column grid below.
   - Phone: map (50 vh) with the boxes stacked, and the asset side panel as a bottom sheet.
+  - Only the boxes with DATOMS data are shown (Box 2 equipment, Box 3 energy). No weather, manpower, materials or gallery slot (R-26 not built, ADR 0014); the grid must still take a box later without reshuffling.
 - **Tables:** on a phone they become card lists with the key columns. Full tables appear from `md` up.
 - Touch targets are at least 44 px. There is no hover-only information.
 
 ## States every screen must handle
-`loading` (skeletons), `empty` ("No projects assigned to you"), `error` (retry, with the correlation id shown), `stale` (data delayed banner from `sync.status`), `forbidden` (should not happen; route guard), `coming later` (feature-flag slots).
+`loading` (skeletons), `empty` ("No projects assigned to you"), `error` (retry, with the correlation id shown), `stale` (data delayed banner from `sync.status`), `forbidden` (should not happen; route guard), `coming later` (feature-flag slots; used only for a screen whose data DATOMS supplies but whose task has not shipped yet, never for a feature the DATOMS API cannot supply, ADR 0014).
 
 ## Live updates
 - `LiveProvider` connects to Web PubSub after sign-in, then calls `POST /v1/live/subscriptions` with its `connectionId` to join `portfolio` and, while a project page is open, `project:{id}`. It calls `DELETE` when the user leaves. The client never joins groups itself (ADR 0008).
@@ -90,6 +92,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
 ## Navigation and route guards (S1-08)
 - **One table, two readers.** `app/navigation.ts` lists every destination with the one permission key that opens it. The nav (`app/layout/MainNav.tsx`) and the route guards (`app/RequirePermission.tsx`, wired in `app/router.tsx`) both read it, so a link is shown exactly when its page opens. Keys come from `GET /v1/me` `permissions` (`useCurrentUser`), never from a role name.
 - **Destinations:** Portfolio (`portfolio.read`), Notifications (`events.read`), Data explorer (`explorer.use`), the open project's Project / Equipment / Energy (`project.read`, `asset.read`; shown only while a project is open, because a project id comes from the portfolio), and an Admin menu with Users (`admin.users.manage`), Projects and Linking (`admin.projects.manage`), Integration health (`admin.integrations`). The Admin menu shows only the items the user holds. Screens a later task builds are "coming later" placeholders behind the same guards.
+- **To change (ADR 0014, S6-08 step 3):** the Notifications destination, its route and the header bell are removed, because the DATOMS API supplies no alert data (`docs/scope/api-availability.md` section 8). The `events.read` key stays in `@nexus/shared` and the role seed. Portfolio, Data explorer, Project, Equipment, Energy and the Admin menu stay.
 - **Guard:** without the permission a deep link renders the not-found page (the API's "out of scope gives 404"). While `/v1/me` loads, the page shows the loading state, so nothing flashes and no gated link is shown (this includes a reload that is restoring the remembered dev user).
 - **Signed out** (no session, or `/v1/me` failed): the nav is Portfolio only; Portfolio and project pages still render (their API calls answer 401), every other gated page is not-found.
 - **Layout:** one row under the header on every size; at 390 px all four items fit, and narrower phones scroll it sideways with a soft edge shadow (`scroll-fade-x`) on the side that has more. Every target is 44 px high, the Admin menu is a keyboard-operable menu, and the current page is marked with `aria-current` plus an underline, not by colour alone.

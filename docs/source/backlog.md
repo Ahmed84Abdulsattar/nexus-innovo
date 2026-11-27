@@ -7,6 +7,7 @@
 > Changed on 2026-10-14 (decisions by Ahmed on the S1/S2 sprint plans): new tasks S1-10, S3-08 and S3-09 added below. `Nexus_Phase1_Sprint_Plan.xlsx` needs the same three rows added by hand.
 > Changed on 2026-10-12 (DATOMS provisional test key, docs/07 section 3): the S2 sprint dependency and S2-02 (Steps, External blocker, Acceptance check) now show S2-02 as unblocked.
 > Changed on 2026-10-22 (decisions by Ahmed, branch `S3-03-decisions-docs`): new task S1-11; new steps in S3-03 (DATOMS key file), S4-01 (rollups and retention, I6; replaces a hand-written note) and S7-02 (ArcGIS asset self-hosting, L6). Made in the spreadsheet, then regenerated with `scripts/gen-backlog.py`.
+> Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 
 ## Sprints
 
@@ -575,6 +576,7 @@
 - **Steps (how to do it):** 1. When the worker sees a status or location change, publish a slim message to Azure Web PubSub (per project group): no parameter values; values.updated hint; summary.updated; chunked well under 1 MB (docs/10, ADR 0008).
   2. API gives the browser a Web PubSub token with no group-join rights. POST /v1/live/subscriptions checks permission and scope, then joins the connection to project groups on the server.
   3. On any Nexus access change, close the affected live connections so clients re-subscribe through the scope check. Settle with the security-reviewer how the API confirms a connectionId belongs to the caller.
+  4. Scope (ADR 0014, Ahmed 2026-11-27): `asset.updated` comes from the asset-state job (status and position from the Asset List every 300 s, Q54), `values.updated` from the bulk poll. `event.created` is not sent: no alert data in the DATOMS API, not built in phase 1 (docs/scope/api-availability.md).
 - **Output when done:** Changes pushed to browsers live
 - **Now done by:** You (backend)
 - **Requirement:** Brief: real-time visibility
@@ -588,6 +590,7 @@
 - **Work package:** Project page
 - **Steps (how to do it):** 1. Endpoints GET /projects/{id}/equipment/summary (Box 2) and GET /projects/{id}/energy/summary (Box 3), as in docs/10.
   2. Fill them from the latest DATOMS values: equipment counts from kind = 'physical' assets; energy site totals from site_metric records when DATOMS provides them. Manpower and materials are not built (slots only).
+  3. Scope (ADR 0014, Ahmed 2026-11-27): Box 2 is counts per asset type present and per DATOMS status label, as reported; idle counts and the hoist row are not built (no DATOMS idle label, no hoist category). Box 3 is per-asset values from the approved energy list (Q60); site totals, total load, CO2 and the mains-to-solar ratio are not built. Boxes 1 and 4 are not shown (R-26 not built), so the "coming later" slots in the acceptance check no longer apply.
 - **Output when done:** The project page loads its boxes
 - **Now done by:** You (backend)
 - **Requirement:** Sheet: L1 Info boxes
@@ -602,6 +605,7 @@
 - **Steps (how to do it):** 1. Project page: site map in the centre, equipment and energy info boxes on the right (as structure sheet level 1); leave space for manpower and materials.
   2. Load data from S5-03.
   3. Back button returns to the portfolio map.
+  4. Scope (ADR 0014, Ahmed 2026-11-27): no space, slot or "coming later" box for manpower, materials, weather or gallery / CCTV (R-26: not available from DATOMS API, not built in phase 1). The layout must still let a box be added later without reshuffling (docs/13).
 - **Output when done:** Level 1 project page
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: Level 1
@@ -617,6 +621,7 @@
   2. Icon by type: tower crane, hoist, equipment, generator; unknown types use the generic icon.
   3. Colour by DATOMS status: Running green, Idle amber, Maintenance red, Off grey.
   4. Turn on clustering and a Map/Satellite switch. 3D uses the same icons with no callouts or pulse (ADR 0008).
+  5. Scope (ADR 0014, Ahmed 2026-11-27): no hoist icon (no hoist category in DATOMS: not built in phase 1). Assets without a reported position (today the five new categories, Q63) are listed as "Not on map". A colour appears only for a DATOMS label an admin has mapped in `status_map` (labels today: `connected`, `running`, `offline`, `stopped`; no idle or maintenance label), so the acceptance check covers the colours of the labels DATOMS reports.
 - **Output when done:** Live equipment pins on the site map
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L1 blinkers on map
@@ -644,6 +649,7 @@
 - **Work package:** Project page
 - **Steps (how to do it):** 1. Click a pin = side panel with the asset's latest readings, faults and last run.
   2. Link to the equipment detail page.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): "faults" are the DATOMS fault and warning flag parameters, shown as reported among the readings (Q65). There is no alert list (not available from DATOMS API, not built in phase 1). "Last run" comes from the stored DATOMS status history, labelled "observed by Nexus".
 - **Output when done:** Asset details on click
 - **Now done by:** Colleague (frontend)
 - **Requirement:** DATOMS parity
@@ -657,6 +663,7 @@
 - **Work package:** Energy
 - **Steps (how to do it):** 1. Endpoint returning per project: generators (running/total), solar generation, mains, total load, loads by area, site totals and CO2 exactly as DATOMS gives them in the bulk response. Site totals are read from site_metric records (ADR 0009); anything missing shows "no data yet".
   2. Compare with the DATOMS Site View for GHAFWOODS; numbers must match.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): built per asset, as reported: generators with their DATOMS status, solar inverter, mains and sub-meter values (the Q60 list), each sub-meter under its DATOMS name (for example "Laydown Area (sub-meter)"). Not available from DATOMS API, not built in phase 1: loads grouped by area (no area field), site totals, total load and CO2 (Nexus never sums or derives).
 - **Output when done:** Energy data for box 3 and the energy page
 - **Now done by:** You (backend)
 - **Requirement:** Brief: energy monitoring; Sheet: L2 Energy
@@ -671,6 +678,7 @@
 - **Work package:** Energy
 - **Steps (how to do it):** 1. Endpoint listing energy equipment: DG ID, description, type (DG/solar/mains), status, owned or hired.
   2. Ownership comes from a DATOMS field (R-31). If DATOMS lacks it, the column is hidden and reported (Q3). Nexus doesn't keep its own ownership register.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): owned / hired is not available from DATOMS API (no ownership key in `asset_info`): not built in phase 1, and the endpoint returns no ownership field. Return the nameplate keys DATOMS gives instead (for example `kva`, `capacity`, `system_capacity_kwp`), and include fuel tanks (Q36).
 - **Output when done:** Data for the energy table
 - **Now done by:** You (backend)
 - **Requirement:** Sheet: L2 Energy
@@ -709,6 +717,7 @@
 - **Work package:** Energy
 - **Steps (how to do it):** 1. Info box 3 on the project page: DGs running/total, total energy load, solar generation, main:solar ratio (structure sheet).
   2. Click = open energy detail.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): DGs show their count and each DG's DATOMS status label; load, energy and solar are per-asset values as reported. Total energy load and the main:solar ratio are not available from DATOMS API: not built in phase 1 (no computed totals or ratios, hard rule 1).
 - **Output when done:** Energy info box
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L1 Info box 3
@@ -722,6 +731,7 @@
 - **Work package:** Energy
 - **Steps (how to do it):** 1. Top ribbon on the energy page with the key energy numbers.
   2. Data from S6-01.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): the ribbon shows reported counts and per-asset values only; no totals, ratio or CO2 (not available from DATOMS API, not built in phase 1).
 - **Output when done:** Energy summary ribbon
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L2 Energy
@@ -735,6 +745,7 @@
 - **Work package:** Energy
 - **Steps (how to do it):** 1. Table: DG ID, description, status, ownership (owned/hired), running/off.
   2. Sort and filter.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): no ownership column (not available from DATOMS API, not built in phase 1). Status shows the DATOMS label; nameplate keys are optional columns.
 - **Output when done:** Energy equipment table
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L2 Energy
@@ -749,6 +760,7 @@
 - **Steps (how to do it):** 1. Charts: load trend, load distribution, solar trend.
   2. Range buttons: day, week, month, year.
   3. Data from S6-03.
+  4. Scope (ADR 0014, Ahmed 2026-11-27): load and solar trends are per asset, from Nexus rollups of reported values. Load distribution as computed shares is not built in phase 1 (it would be a calculated value).
 - **Output when done:** Energy charts
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L2 Energy
@@ -762,6 +774,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Endpoint listing equipment per project (kind = 'physical' only): ID, name, type, make/model, current status, plus extra nameplate fields as optional columns.
   2. Every parameter DATOMS sends for a device is available from GET /assets/{id} (device card). The list endpoint carries no live values (ADR 0008).
+  3. Scope (ADR 0014, Ahmed 2026-11-27): also return the Asset List fields no screen shows yet: DATOMS category name, site name, lifecycle status, created time and every `asset_info` key (docs/scope/api-availability.md section 7). Make and model are mostly `null` today and show "—".
 - **Output when done:** Data for the equipment table
 - **Now done by:** You (backend)
 - **Requirement:** Brief: crane utilisation, asset tracking; Sheet: L2 Equipment
@@ -775,6 +788,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Endpoint for one device: latest values of every parameter.
   2. Today's timeline of status changes (running, idle, off) as observed by Nexus in polls, labelled "observed by Nexus" (ADR 0007). DATOMS's own status history is used only if a later ADR adds it.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): the DATOMS status is read from the Asset List every 300 s (Q54), so the timeline is accurate to about that interval, not one bulk poll interval.
 - **Output when done:** Data for the device card
 - **Now done by:** You (backend)
 - **Requirement:** Sheet: L2 Equipment
@@ -788,6 +802,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Counts per project (kind = 'physical' only): tower cranes total/idle, hoists total/idle, all equipment total/idle, using DATOMS statuses.
   2. Add to the project summary (S5-03).
+  3. Scope (ADR 0014, Ahmed 2026-11-27): counts per asset type present in the project and per DATOMS status label, as reported. Idle counts and the hoist row are not available from DATOMS API: not built in phase 1. The five Tower Crane assets have no site link or status yet (Q63): they count in a project only once an admin assigns them, and their status shows "no data yet".
 - **Output when done:** Numbers for info box 2
 - **Now done by:** You (backend)
 - **Requirement:** Sheet: L1 Info box 2
@@ -802,12 +817,14 @@
 - **Steps (how to do it):** 1. In the live poll: take DATOMS alerts and faults from the bulk response (ADR 0010; no separate events job).
   2. Store them; endpoint to list with filters: site, asset, type, date. "Mark all read" moves a read marker (docs/06 section 3, item 11).
   3. Show them exactly as DATOMS sends them.
+  4. Scope (ADR 0014, Ahmed 2026-11-27): NOT BUILT IN PHASE 1. Neither the bulk rows nor the Asset List carry an alert, event or severity field (fixtures, docs/07 section 3.2), and the DG flag parameters are ordinary readings (Q65). Re-open as a new task when DATOMS supplies alert fields (Q22, Q47).
 - **Output when done:** Notifications in Nexus
 - **Now done by:** You (backend)
 - **Requirement:** Innovo: alerts as they come
 - **Depends on:** S3-03
-- **External blocker:** Alert field names in the bulk response (Q22)
+- **External blocker:** NOT BUILT IN PHASE 1 (ADR 0014, 2026-11-27): not available from DATOMS API. Alert field names in the bulk response (Q22)
 - **Estimate (days):** 2
+- **Status:** Blocked
 - **Acceptance check:** Same notifications as DATOMS, newest first
 
 ### S6-05 · Info box 2 component
@@ -816,6 +833,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Info box 2: tower cranes count/idle, hoists count/idle, total equipment/idle (structure sheet).
   2. Click = open equipment detail.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): rows come from the asset types present, with counts per DATOMS status label; no idle column and no hoist row (not available from DATOMS API, not built in phase 1).
 - **Output when done:** Equipment info box
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L1 Info box 2
@@ -829,6 +847,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Table with Equipment ID, Name, Type, Model/Make, Current Status + extra DATOMS fields.
   2. Filter by type and status; sort; search.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): the status filter offers only the labels present in the data; extra columns include the DATOMS category name, site name and lifecycle status (docs/scope/api-availability.md section 7).
 - **Output when done:** Equipment detail page
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L2 Equipment
@@ -842,6 +861,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Card opened from a table row or a map pin.
   2. Shows all latest values and today's timeline.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): no "recent DATOMS alerts" (not available from DATOMS API, not built in phase 1). Show the nameplate and the Asset List fields from S6-01 step 3.
 - **Output when done:** Device card
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L2 Equipment
@@ -855,12 +875,14 @@
 - **Work package:** Notifications
 - **Steps (how to do it):** 1. Bell in header shows unread count.
   2. Click = list of notifications, newest first, with filters.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): NOT BUILT IN PHASE 1 (no alert data in the DATOMS API). Instead this task removes the placeholder bell (S1-05) and the Notifications nav item and route (S1-08), and updates the nav tests and docs/11 (docs/scope/api-availability.md section 8). The `events.read` permission key stays.
 - **Output when done:** Notifications in the header
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Innovo: alerts as they come
 - **Depends on:** S6-04
+- **External blocker:** NOT BUILT IN PHASE 1 (ADR 0014, 2026-11-27): no alert data in the DATOMS API (Q22, Q47). Only step 3 is done.
 - **Estimate (days):** 2
-- **Acceptance check:** Unread count; filter by site and asset
+- **Acceptance check:** Unread count; filter by site and asset (ADR 0014: replaced by: no bell, no Notifications nav item or route; the nav tests pass.)
 
 ### S7-01 · Explorer API: any device, any parameter, time range, min / avg / max, compare
 - **Sprint:** S7
@@ -869,6 +891,7 @@
 - **Steps (how to do it):** 1. Endpoint: for any device, list its parameters.
   2. Endpoint: values for chosen parameters and time range, with min / average / max.
   3. Works for any new parameter without code changes.
+  4. Scope (ADR 0014, Ahmed 2026-11-27): the explorer is where every DATOMS value appears, including keys with no name yet (raw key, no unit). Whether all-projects roles may also pick assets that have no project yet (63 of 74 today) is Q66.
 - **Output when done:** Data for 'all DATOMS data'
 - **Now done by:** You (backend)
 - **Requirement:** Innovo: show all DATOMS data
@@ -1003,9 +1026,11 @@
 - **Work package:** Hardening
 - **Steps (how to do it):** 1. 'Report a data issue' link on data boxes.
   2. Sends the site, asset and description to the site/technical team contact.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): DATOMS holds no site or team contacts, so per-site routing is not built. Who receives the reports is Q64; build nothing until it is answered.
 - **Output when done:** Data problems reach the right team
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Risks: data quality
+- **External blocker:** Recipient of data-issue reports (Q64)
 - **Estimate (days):** 1
 - **Acceptance check:** Sends issue to site/technical team contact
 
