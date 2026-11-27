@@ -20,6 +20,7 @@
   - 413: the request body is larger than `BODY_LIMIT_BYTES` (default 1 MiB), also for chunked bodies.
   - 429: rate-limited, per client address (before authentication, for every request) or per user (the validated Entra `oid`, after authentication). Always carries `Retry-After` (seconds). The limits are in `08` §6; the counters are in memory and per API replica, not shared.
 - **Freshness:** every live value carries `ts` (the source time), `receivedAt` and `stale: boolean`. `stale` uses `display.stale_after_seconds` (300 s), but never less than twice the asset type's poll interval (ADR 0006). An asset whose newest packet is older than `display.offline_after_seconds` (24 h) is also flagged offline (proposed field `offline: boolean` next to `lastPacketAt`, added with the first live-value endpoint). Both are data-freshness labels, never statuses (ADR 0013); if DATOMS states its own rule (Q8), the settings follow it. Responses that hold live data include `X-Data-Lag-Seconds`. A field the DATOMS bulk response doesn't carry is returned as absent (`null`), and the UI shows "no data yet" (ADR 0010).
+- **API-only scope (ADR 0014):** an endpoint returns only what DATOMS reports (and Nexus's stored history of it). No endpoint returns a computed total, ratio or share, and no endpoint is built for data the DATOMS API does not supply (`docs/scope/api-availability.md`).
 - **Admin changes:** every write under `/admin/users`, `/admin/group-roles` and `/admin/project-access` runs in one transaction with its audit row (`access.*` events, `before`/`after` in `details`) and clears the access cache of every API instance (`08` §2a). They are admin-wide and not project-scoped: the only role that can call them sees every project.
 - **Equipment only:** every equipment list, count and marker endpoint returns `kind = 'physical'` assets only (ADR 0009).
 - **Versioning:** a breaking change goes to `/v2`. Additive fields are allowed in v1. The OpenAPI diff is checked in CI.
@@ -51,9 +52,9 @@
 | GET `/assets/{assetId}/timeline` | telemetry.history · scoped | Status changes for a day (`?date=YYYY-MM-DD`, local), with `origin: "observed"`. The UI labels it "observed by Nexus" (ADR 0007). | R-23 |
 | GET `/assets/{assetId}/history` | telemetry.history · scoped | `?parameter=&from=&to=&resolution=` returns `{ resolution, points: [{ t, avg, min, max, last, packets, expectedPackets }] }` | R-32 |
 | GET `/parameters` | asset.read | Parameter dictionary per source type: items `(sourceTypeName, key, displayName, unit, dataType)`, filter `?sourceTypeName=`. A key can appear once per source type with different names (ADR 0011); clients never look a name up by key alone. | R-23, R-50 |
-| GET `/events` | events.read · scoped | `?projectId=&assetId=&category=&from=&to=&unread=true`, paged | R-40, R-41 |
-| POST `/events/read` | events.read · scoped | `{ items: [{ eventId, occurredAt }] }` inserts `event_read` rows (occurredAt is needed because events and read state are partitioned by time). `{ all: true, projectId?, before: ISO }` moves the user's `read_marker` (global or per project) and inserts no per-event rows (`06` §3, item 11). | R-41 |
-| GET `/events/unread-count` | events.read · scoped | Bell badge | R-41 |
+| GET `/events` | events.read · scoped | **Not built in phase 1** (no alert data in the DATOMS API, ADR 0014). `?projectId=&assetId=&category=&from=&to=&unread=true`, paged | R-40, R-41 |
+| POST `/events/read` | events.read · scoped | **Not built in phase 1** (ADR 0014). `{ items: [{ eventId, occurredAt }] }` inserts `event_read` rows (occurredAt is needed because events and read state are partitioned by time). `{ all: true, projectId?, before: ISO }` moves the user's `read_marker` (global or per project) and inserts no per-event rows (`06` §3, item 11). | R-41 |
+| GET `/events/unread-count` | events.read · scoped | **Not built in phase 1** (ADR 0014). Bell badge | R-41 |
 | POST `/explorer/query` | explorer.use · scoped | `{ assetIds[], parameters[], from, to, resolution }` returns series + min/avg/max | R-50 |
 | POST `/explorer/export` | explorer.export · scoped | The same body, streamed as CSV; audit-logged | R-50 |
 | POST `/live/token` | (any signed-in) | Web PubSub client URL that identifies the user; **no** group-join rights (ADR 0008) | R-22 |
@@ -106,7 +107,7 @@ Messages carry **no parameter values**. A 250-asset site with full values would 
 - `asset.updated` lists only assets whose **status or location changed**, with at most 200 changes per message. Larger change sets are split into several messages.
 - `values.updated` `{ projectId, at }`: this poll wrote new packets for the project. An open asset panel or device card refetches `GET /assets/{id}`. Nothing else refetches.
 - `summary.updated` `{ projectId, at, equipment, energy }`: info box figures changed. The two objects have the same JSON shape as `GET …/equipment/summary` and `GET …/energy/summary`.
-- `event.created`: a new alert (ids, title, severity and time as reported).
+- ~~`event.created`: a new alert (ids, title, severity and time as reported).~~ **Not sent in phase 1** (no alert data in the DATOMS API, ADR 0014).
 - `sync.status`: data delayed or recovered. This is sent to group `portfolio` and to group `admins` (joined only by users with `admin.integrations`). It is the **only** type sent to `portfolio`, and nothing project-specific ever goes there.
 
 A client that misses messages refetches through REST (TanStack Query invalidation on reconnect). With `LIVE_MODE=poll`, the web app refetches every 60 s instead.
@@ -114,3 +115,4 @@ A client that misses messages refetches through REST (TanStack Query invalidatio
 ## Future (reserved, do not build)
 - `/v1/projects/{id}/manpower`, `/materials`, `/media`, `/weather`, `/bim`.
 - `/reporting/v1/*`: a read-only service-principal API for the reporting app.
+- `/v1/events*` and `event.created`, once DATOMS supplies alert fields (Q22, Q47; ADR 0014).

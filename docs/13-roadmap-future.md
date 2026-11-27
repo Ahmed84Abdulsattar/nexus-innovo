@@ -2,6 +2,8 @@
 
 Agents: **do not build anything in this file during phase 1.** Read it so that phase 1 code never blocks it. Each item lists what phase 1 must prepare (the "hook") and what will be built later.
 
+**Phase 1 shows none of these features (ADR 0014, 2026-11-27).** A hook below that says "a slot on the project page" or "room for an overlay button" means layout room only: the page must be able to take the box later without reshuffling, but phase 1 renders no slot, box, button or "coming later" text for it (R-26 is not built). The data-model hooks (tables, `kind = 'site_metric'`, permissions, `source_system`) stay as written. Items dropped from phase 1 because DATOMS does not supply their data (alerts, site totals, ownership, CO2, idle counts, hoists) are listed in `scope/api-availability.md` and are input to S10-04.
+
 ## Phase overview
 | Phase | Theme | Main content |
 |---|---|---|

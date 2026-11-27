@@ -38,6 +38,8 @@ nexus/
 │   ├── 01-product-vision.md … 14-testing-quality.md
 │   ├── adr/                          # NNNN-title.md decision records
 │   ├── sprints/                      # S0.md, S1.md … (task breakdowns by the architect agent)
+│   ├── scope/                        # api-availability.md: what the DATOMS API can supply, per requirement
+│   │                                 # and backlog task (Build / Build partly / Do not build / Ask; ADR 0014)
 │   ├── runbooks/                     # on-call: DATOMS down, poll lag, DB full, key rotation;
 │   │                                 # setup: entra-setup.md, ArcGIS key, Azure deploy (no secret values)
 │   └── source/                       # client docs, DATOMS PDF, DATOMS parameter list, sprint sheet (read-only inputs)
@@ -83,6 +85,7 @@ nexus/
 │   │       │   ├── router.tsx        # all routes (see table below)
 │   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme, LiveProvider
 │   │       │   └── layout/           # AppShell, Header, SideNav, UserMenu, NotificationBell
+│   │       │                         # (NotificationBell is removed by S6-08 step 3: no alert data, ADR 0014)
 │   │       ├── auth/                 # msal config, RequireAuth, usePermissions, Can component
 │   │       ├── api/
 │   │       │   ├── client.ts         # openapi-fetch instance + auth header + error mapping
@@ -104,7 +107,7 @@ nexus/
 │   │       │   ├── project/          # project page: site map, info boxes, asset side panel
 │   │       │   ├── equipment/        # equipment detail table, device card
 │   │       │   ├── energy/           # energy ribbon, table, charts
-│   │       │   ├── events/           # notifications list
+│   │       │   ├── events/           # notifications list: NOT BUILT in phase 1 (no alert data in the DATOMS API, ADR 0014)
 │   │       │   ├── explorer/         # data explorer
 │   │       │   ├── admin/            # users and roles, project access, integration health, linking to-do
 │   │       │   └── dev/              # components page (dev builds only, S0-06); never in the production bundle
@@ -142,7 +145,7 @@ nexus/
 │   │   │       ├── telemetry/        # latest, history (rollups), parameters
 │   │   │       ├── equipment/        # equipment list + counts (views over assets/telemetry)
 │   │   │       ├── energy/           # energy summary, table, trends
-│   │   │       ├── events/           # alerts/notifications + read state
+│   │   │       ├── events/           # alerts/notifications + read state: NOT BUILT in phase 1 (ADR 0014)
 │   │   │       ├── explorer/         # any asset/parameter/range + CSV export
 │   │   │       ├── integrations/     # health, sync runs, linking to-do
 │   │   │       ├── live/             # Web PubSub client token
@@ -232,7 +235,7 @@ nexus/
 | `/projects/:projectId/assets/:assetId` | Asset/device card (also opens as a side panel) | R-23, R-33 |
 | `/projects/:projectId/equipment` | Equipment detail | R-30 |
 | `/projects/:projectId/energy` | Energy detail | R-31, R-32 |
-| `/notifications` | Notifications | R-40, R-41 |
+| ~~`/notifications`~~ | ~~Notifications~~ **Not built in phase 1** (no alert data in the DATOMS API, ADR 0014); the placeholder route and nav item are removed by S6-08 step 3 | ~~R-40, R-41~~ |
 | `/explorer` | Data explorer | R-50 |
 | `/admin/users` · `/admin/access` · `/admin/integrations` · `/admin/linking` | Admin | R-60–R-62 |
 | reserved: `/projects/:id/manpower`, `/materials`, `/gallery`, `/bim` | Future | 13-roadmap |
