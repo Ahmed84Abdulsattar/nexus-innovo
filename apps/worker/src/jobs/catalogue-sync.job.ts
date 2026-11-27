@@ -86,7 +86,15 @@ export class CatalogueSyncJob implements OnModuleInit {
       return Promise.reject(new Error('DATOMS credentials refused: all DATOMS jobs are paused'));
     }
     await this.connector.refreshBudgetShare('catalogue_sync');
-    const settings = await loadCatalogueSettings(this.db, (v) => this.warnInterval(v));
+    const settings = await loadCatalogueSettings(
+      this.db,
+      (v) => this.warnInterval(v),
+      (keys) =>
+        this.logger.warn(
+          // Key names only: the stored value is not echoed. The safe default is used instead.
+          JSON.stringify({ event: 'nexus.linking.settings_invalid', keys }),
+        ),
+    );
     // Outside prod a live run only sees the subset (L7).
     const subset = this.config
       ? await subsetForWrites(this.db, this.config.appEnv, this.mode)

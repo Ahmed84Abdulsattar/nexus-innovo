@@ -1,3 +1,12 @@
+import type { LinkingSettings } from '@nexus/shared';
+import {
+  countDecision,
+  decideSite,
+  emptySiteLinkCounts,
+  type AssetPlacement,
+  type ReportedSite,
+  type SiteResolution,
+} from './linking.js';
 import type {
   AssetPatch,
   AssetTypeRef,
@@ -86,6 +95,91 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       if (a) a.retiredAt = at;
     }
     return Promise.resolve();
+  }
+
+  // ---- Site linking (same rules as the SQL implementation; the decision itself is `decideSite`) ----
+
+  /** Projects of the in-memory world (a test adds them). */
+  readonly projects: { id: string; name: string; retired: boolean }[] = [];
+  /** Active links by site external id. */
+  readonly links = new Map<string, { projectId: string; retired: boolean; method: string }>();
+  /** Site to-dos by site external id. */
+  readonly siteTodos = new Map<string, { reason: string; suggestedProjectId: string | null }>();
+  /** Opened periods: an asset is never placed twice, and never again after one was closed. */
+  readonly periods: { externalId: string; projectId: string }[] = [];
+
+  resolveSites(
+    _sys: string,
+    sites: readonly ReportedSite[],
+    settings: LinkingSettings,
+    _at: Date,
+  ): Promise<SiteResolution> {
+    const projectIdBySite = new Map<string, string>();
+    const counts = emptySiteLinkCounts();
+    const norm = (v: string): string => v.trim().replace(/\s+/g, ' ').toLowerCase();
+    for (const site of sites) {
+      const link = this.links.get(site.externalId);
+      const name = site.name?.trim() ? norm(site.name) : null;
+      const candidates = name
+        ? this.projects.filter((p) => !p.retired && norm(p.name) === name)
+        : [];
+      const decision = decideSite(
+        site,
+        {
+          ...(link
+            ? {
+                activeLink: {
+                  projectId: link.projectId,
+                  projectRetired:
+                    this.projects.find((p) => p.id === link.projectId)?.retired ?? false,
+                  linkRetired: link.retired,
+                },
+              }
+            : {}),
+          nameCandidates: candidates.map((c) => ({
+            projectId: c.id,
+            blockedBySameSource: [...this.links.values()].some((l) => l.projectId === c.id),
+          })),
+        },
+        settings,
+      );
+      countDecision(counts, decision);
+      if (decision.kind === 'identity') {
+        if (link) link.retired = false;
+        projectIdBySite.set(site.externalId, decision.projectId);
+      } else if (decision.kind === 'auto_link') {
+        this.links.set(site.externalId, {
+          projectId: decision.projectId,
+          retired: false,
+          method: 'auto_name',
+        });
+        projectIdBySite.set(site.externalId, decision.projectId);
+      } else if (decision.kind === 'create') {
+        const id = `project-${++this.seq}`;
+        this.projects.push({ id, name: site.name ?? site.externalId, retired: false });
+        this.links.set(site.externalId, { projectId: id, retired: false, method: 'created' });
+        projectIdBySite.set(site.externalId, id);
+      } else {
+        this.siteTodos.set(site.externalId, {
+          reason: decision.reason,
+          suggestedProjectId: decision.suggestedProjectId ?? null,
+        });
+      }
+    }
+    return Promise.resolve({ projectIdBySite, counts });
+  }
+
+  placeAssets(_sys: string, placements: readonly AssetPlacement[]): Promise<number> {
+    let placed = 0;
+    for (const p of placements) {
+      const a = this.assets.get(p.externalId);
+      if (!a || a.projectId !== null || a.retiredAt) continue;
+      if (this.periods.some((x) => x.externalId === p.externalId)) continue;
+      a.projectId = p.projectId;
+      this.periods.push(p);
+      placed++;
+    }
+    return Promise.resolve(placed);
   }
 
   addLinkTodos(_sys: string, rows: LinkTodoRow[]): Promise<void> {

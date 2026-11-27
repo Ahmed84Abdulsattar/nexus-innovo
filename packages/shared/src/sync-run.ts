@@ -56,6 +56,32 @@ export type CatalogueWarningCode = CatalogueWarning['code'];
 /** The metric / log event name for a warning (fixed: the S8-02 alert rules use it). */
 export const SYNC_WARNING_METRIC = 'nexus.sync.warning';
 
+/**
+ * What the site linking of one catalogue run did (S3-02, ADR 0012 section 4.1). Counts only: no names, no ids.
+ * Absent on runs written before S3-02.
+ */
+export const catalogueLinkingDetailsSchema = z.object({
+  /** Distinct sites the walk named. */
+  sites: z.number().int().min(0),
+  /** Sites that already had an active link (the identity rule). */
+  byIdentity: z.number().int().min(0),
+  /** Links made by the exact-name rule (`linking.name_match = auto`). */
+  autoLinked: z.number().int().min(0),
+  /** Projects created from a site (`linking.create_projects_for_new_sites`). */
+  created: z.number().int().min(0),
+  /** Sites put in the to-do list with a suggested project (an exact-name match an admin confirms). */
+  suggested: z.number().int().min(0),
+  /** Sites put in the to-do list without a suggestion (no match, several matches, or no name). */
+  unmatched: z.number().int().min(0),
+  /** Links of the source that came back after being retired (`retired_at` cleared). */
+  reappeared: z.number().int().min(0),
+  /** Assets placed on a project (`project_id` set and a period opened). */
+  assetsPlaced: z.number().int().min(0),
+  /** Assets whose project differs from the one their site resolves to: left alone (an admin set it). */
+  assetsKept: z.number().int().min(0),
+});
+export type CatalogueLinkingDetails = z.infer<typeof catalogueLinkingDetailsSchema>;
+
 export const catalogueSyncDetailsSchema = z.object({
   job: z.literal('catalogue_sync'),
   /** Assets the source returned (duplicates included). */
@@ -78,6 +104,8 @@ export const catalogueSyncDetailsSchema = z.object({
   /** Link to-do rows created or confirmed by this run. */
   linkTodos: z.number().int().min(0),
   warnings: z.array(catalogueWarningSchema),
+  /** Site and asset linking (S3-02). */
+  linking: catalogueLinkingDetailsSchema.optional(),
   /** Where the data came from. Absent on runs written before this field existed. */
   mode: z.enum(['live', 'fixtures']).optional(),
 });

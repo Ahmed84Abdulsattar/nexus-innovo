@@ -1,7 +1,12 @@
-import type { CatalogueSyncDetails, CatalogueWarning } from '@nexus/shared';
+import {
+  DEFAULT_LINKING_SETTINGS,
+  type CatalogueSyncDetails,
+  type CatalogueWarning,
+} from '@nexus/shared';
 import type { SourceConnector } from '../connector.js';
 import { sanitizeErrorText } from '../safe-error.js';
 import type { SourceAsset } from '../types.js';
+import { emptySiteLinkCounts, type AssetPlacement, type ReportedSite } from './linking.js';
 import type {
   AssetPatch,
   AssetTypeRef,
@@ -44,7 +49,10 @@ export interface CatalogueSyncResult {
  *
  * Rules:
  * - New asset: insert. Type from `asset_type.source_names`; unknown or absent type is `generic`
- *   plus a link_todo. `project_id` stays null plus a link_todo (linking is S3-02).
+ *   plus a link_todo. Its site is resolved first (ADR 0012 section 4.1, `repo.resolveSites`): an asset whose
+ *   site resolves to a project is placed on it (`repo.placeAssets`, which also opens the asset's project
+ *   period); otherwise it stays without a project plus a link_todo. An asset that already has a project is
+ *   never moved by the source (ADR 0012 section 4.2).
  * - Existing asset: update only fields the source states and that differ. An absent field never
  *   overwrites a stored value. `source_lifecycle_status` is stored as reported and used for nothing.
  * - Every asset in the walk gets `last_seen_at` = this sync's time.
@@ -94,6 +102,27 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     const storedBy = new Map(stored.map((s) => [s.externalId, s]));
     const at = now();
 
+    // ---- Sites first: an asset's project is the project its site resolves to (ADR 0012 section 4.1) ----
+    const sites = new Map<string, ReportedSite>();
+    for (const a of incoming.values()) {
+      const site = siteOf(a);
+      if (!site) continue;
+      const known = sites.get(site.externalId);
+      if (!known) sites.set(site.externalId, site);
+      else if (known.name === null && site.name !== null) known.name = site.name;
+    }
+    signal?.throwIfAborted();
+    const resolution = sites.size
+      ? await repo.resolveSites(
+          sys,
+          [...sites.values()],
+          settings.linking ?? DEFAULT_LINKING_SETTINGS,
+          at,
+        )
+      : { projectIdBySite: new Map<string, string>(), counts: emptySiteLinkCounts() };
+    const placements: AssetPlacement[] = [];
+    let assetsKept = 0;
+
     const inserts: NewAssetRow[] = [];
     const patches: AssetPatch[] = [];
     const todos = new Map<string, LinkTodoRow>();
@@ -123,11 +152,18 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
           seenAt: at,
         });
         typeTodo(a, type.known, addTodo);
-        siteTodo(a, addTodo);
+        const projectId = projectOf(a, resolution.projectIdBySite);
+        if (projectId) placements.push({ externalId: a.externalId, projectId });
+        else siteTodo(a, addTodo);
         continue;
       }
       seenIds.push(a.externalId);
       if (row.retiredAt) reappeared++;
+      const projectId = projectOf(a, resolution.projectIdBySite);
+      if (projectId && !row.retiredAt) {
+        if (row.projectId === null) placements.push({ externalId: a.externalId, projectId });
+        else if (row.projectId !== projectId) assetsKept++;
+      }
       const patch = diff(row, a, typeIndex, addTodo);
       if (patch) patches.push(patch);
       else unchanged++;
@@ -135,6 +171,8 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
 
     signal?.throwIfAborted();
     if (inserts.length) await repo.insertAssets(sys, inserts);
+    signal?.throwIfAborted();
+    const assetsPlaced = placements.length ? await repo.placeAssets(sys, placements, at) : 0;
     signal?.throwIfAborted();
     if (patches.length) await repo.updateAssets(patches, at);
     signal?.throwIfAborted();
@@ -194,6 +232,12 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       retired,
       linkTodos: todoRows.length,
       warnings,
+      linking: {
+        sites: sites.size,
+        ...resolution.counts,
+        assetsPlaced,
+        assetsKept,
+      },
       ...(deps.mode ? { mode: deps.mode } : {}),
     };
     await repo.writeSyncRun(sys, {
@@ -202,7 +246,7 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       finishedAt: now(),
       status: warnings.length === 0 ? 'ok' : 'partial',
       itemsRead: details.seen,
-      itemsWritten: inserts.length + patches.length + retired,
+      itemsWritten: inserts.length + patches.length + retired + assetsPlaced,
       details,
     });
     return { details };
@@ -273,9 +317,21 @@ function typeTodo(a: SourceAsset, known: boolean, add: (t: LinkTodoRow) => void)
   });
 }
 
-/** No project is ever invented (docs/07 section 6): a new asset starts unlinked. */
+/** The asset's site as the source gives it; the name may be absent (only the id is known). */
+function siteOf(a: SourceAsset): ReportedSite | undefined {
+  if (a.sourceSite) return { externalId: a.sourceSite.externalId, name: a.sourceSite.name };
+  if (a.siteExternalId !== undefined) return { externalId: a.siteExternalId, name: null };
+  return undefined;
+}
+
+function projectOf(a: SourceAsset, byId: ReadonlyMap<string, string>): string | undefined {
+  const site = siteOf(a);
+  return site ? byId.get(site.externalId) : undefined;
+}
+
+/** No project is ever invented (docs/07 section 6): a new asset whose site is not linked starts unlinked. */
 function siteTodo(a: SourceAsset, add: (t: LinkTodoRow) => void): void {
-  const reason = a.siteExternalId === undefined ? 'no_site' : 'site_not_linked';
+  const reason = siteOf(a) === undefined ? 'no_site' : 'site_not_linked';
   add({
     entityType: 'asset',
     externalId: a.externalId,
@@ -284,7 +340,8 @@ function siteTodo(a: SourceAsset, add: (t: LinkTodoRow) => void): void {
       reason,
       name: a.name ?? null,
       sourceTypeName: a.sourceTypeName ?? null,
-      siteExternalId: a.siteExternalId ?? null,
+      siteExternalId: siteOf(a)?.externalId ?? null,
+      siteName: siteOf(a)?.name ?? null,
     },
   });
 }
