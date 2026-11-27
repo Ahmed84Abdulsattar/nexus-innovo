@@ -55,7 +55,21 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let repo: KyselyCatalogueRepository;
     let clock = 0;
 
-    const sync = async (assets: SourceAsset[], linking: Partial<LinkingSettings> = {}) => {
+    /**
+     * One catalogue run. A site is never linked or created automatically the first time it is seen (its to-do item
+     * is written first), so a run with name_match = auto or creation on is preceded by one run with the defaults,
+     * unless `prime: false`.
+     */
+    const sync = async (
+      assets: SourceAsset[],
+      linking: Partial<LinkingSettings> = {},
+      opts: { prime?: boolean } = {},
+    ) => {
+      const automatic = linking.nameMatch === 'auto' || linking.createProjectsForNewSites === true;
+      if (automatic && opts.prime !== false) await runOnce(assets, {});
+      return runOnce(assets, linking);
+    };
+    const runOnce = async (assets: SourceAsset[], linking: Partial<LinkingSettings>) => {
       const catalogue: SourceCatalogue = { assets, total: assets.length, complete: true };
       const connector: Pick<SourceConnector, 'sourceSystem' | 'listAssets'> = {
         sourceSystem: 'datoms',
@@ -609,7 +623,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         for (let i = 0; i < 12; i++) {
           const linked = await links(`site-${i}`);
           const todo = await siteTodo(`site-${i}`);
-          expect(linked.length + (todo ? 1 : 0)).toBe(1);
+          expect(linked.length + (todo?.status === 'open' ? 1 : 0)).toBe(1);
         }
       });
     });
@@ -790,7 +804,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(run.details.linking).toMatchObject({ created: 2, unmatched: 1 });
         expect(run.details.warnings).toEqual([{ code: 'creation_capped', count: 1 }]);
         const waiting = await q(
-          `SELECT external_id FROM integration.link_todo WHERE entity_type = 'site' AND payload->>'reason' = 'site_not_linked'`,
+          `SELECT external_id FROM integration.link_todo WHERE entity_type = 'site' AND status = 'open' AND payload->>'reason' = 'site_not_linked'`,
         );
         expect(waiting).toHaveLength(1);
         // The next run creates the third (no cap hit).
@@ -843,6 +857,135 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await sql`UPDATE integration.link_todo SET status = 'open', payload = '{"a":1}'::jsonb, suggested_project_id = NULL, resolved_by = NULL, resolved_at = NULL WHERE external_id = 'zz'`.execute(
           db,
         );
+      });
+
+      it('N5: the first time a site is seen nothing is linked or created automatically; a later run links', async () => {
+        const project = await makeProject('GHAFWOODS');
+        const first = await sync([ghafAsset('a1')], AUTO, { prime: false });
+        expect(await links('1270')).toEqual([]);
+        expect(await assetProject('a1')).toBeNull();
+        expect(await siteTodo('1270')).toMatchObject({
+          suggested_project_id: project,
+          payload: { reason: 'name_match' },
+        });
+        expect(first.details.linking).toMatchObject({ autoLinked: 0, suggested: 1 });
+        const second = await sync([ghafAsset('a1')], AUTO, { prime: false });
+        expect(await links('1270')).toMatchObject([
+          { project_id: project, link_method: 'auto_name' },
+        ]);
+        expect(second.details.linking).toMatchObject({ autoLinked: 1, assetsPlaced: 1 });
+        // Creation is the same: first sight writes the to-do only.
+        await sync([siteAsset('n1', '77', 'New place')], AUTO_CREATE, { prime: false });
+        expect(await projectsNamed('New place')).toBe(0);
+        await sync([siteAsset('n1', '77', 'New place')], AUTO_CREATE, { prime: false });
+        expect(await projectsNamed('New place')).toBe(1);
+      });
+
+      it('N1: restoring a retired project of the same name gives a suggestion, never an auto-link', async () => {
+        const project = await makeProject('GHAFWOODS', true);
+        await sync([ghafAsset('a1')], { nameMatch: 'suggest' });
+        expect(await siteTodo('1270')).toMatchObject({ payload: { reason: 'site_not_linked' } });
+        await q(`UPDATE core.project SET retired_at = NULL WHERE id = $1`, project);
+        await sync([ghafAsset('a1')], AUTO, { prime: false });
+        expect(await links('1270')).toEqual([]);
+        expect(await siteTodo('1270')).toMatchObject({
+          suggested_project_id: project,
+          payload: { reason: 'name_match' },
+        });
+      });
+
+      it('N2: nobody can set name_changed_at: an insert with a backdated value is overridden, an update keeps it', async () => {
+        const rows = await q(
+          `INSERT INTO core.project (name, name_changed_at) VALUES ('Backdated', '2000-01-01') RETURNING id, name_changed_at`,
+        );
+        const row = rows[0] as { id: string; name_changed_at: Date };
+        expect(row.name_changed_at.getFullYear()).toBeGreaterThan(2020);
+        const before = row.name_changed_at;
+        await q(
+          `UPDATE core.project SET name_changed_at = '2000-01-01', state = 'active' WHERE id = $1`,
+          row.id,
+        );
+        const after = (
+          (await q(`SELECT name_changed_at FROM core.project WHERE id = $1`, row.id))[0] as {
+            name_changed_at: Date;
+          }
+        ).name_changed_at;
+        expect(after).toEqual(before);
+        await q(`UPDATE core.project SET name = 'Backdated 2' WHERE id = $1`, row.id);
+        const renamed = (
+          (await q(`SELECT name_changed_at FROM core.project WHERE id = $1`, row.id))[0] as {
+            name_changed_at: Date;
+          }
+        ).name_changed_at;
+        expect(renamed.getTime()).toBeGreaterThanOrEqual(before.getTime());
+      });
+
+      it('N2: the worker role cannot UPDATE core.project at all', async () => {
+        const project = await makeProject('Worker cannot touch');
+        await expect(
+          sql`UPDATE core.project SET state = 'active' WHERE id = ${project}::uuid`.execute(db),
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          sql`UPDATE core.project SET name_changed_at = '2000-01-01' WHERE id = ${project}::uuid`.execute(
+            db,
+          ),
+        ).rejects.toThrow(/permission denied/);
+      });
+
+      it('N3: the worker cannot set resolved_by to a user (it may clear it) and inserts only the linking columns', async () => {
+        const user = (
+          (await q(`SELECT id FROM access.app_user LIMIT 1`))[0] as { id: string } | undefined
+        )?.id;
+        await q(
+          `INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload, status, resolved_by)
+           VALUES ('datoms', 'site', 'rb', '{}'::jsonb, 'linked', $1)`,
+          user ?? null,
+        );
+        if (user) {
+          await expect(
+            sql`UPDATE integration.link_todo SET resolved_by = ${user}::uuid WHERE external_id = 'rb' AND resolved_by IS NULL`.execute(
+              db,
+            ),
+          ).resolves.toBeDefined();
+          // Same value or NULL is allowed; a different non-null value is refused.
+          await q(`UPDATE integration.link_todo SET resolved_by = NULL WHERE external_id = 'rb'`);
+          await expect(
+            sql`UPDATE integration.link_todo SET resolved_by = ${user}::uuid WHERE external_id = 'rb'`.execute(
+              db,
+            ),
+          ).rejects.toThrow(/may not set resolved_by/);
+          await sql`UPDATE integration.link_todo SET resolved_by = NULL WHERE external_id = 'rb'`.execute(
+            db,
+          );
+        }
+        await expect(
+          sql`INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload, status)
+              VALUES ('datoms', 'site', 'rb2', '{}'::jsonb, 'linked')`.execute(db),
+        ).rejects.toThrow(/permission denied/);
+        await sql`INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload)
+                  VALUES ('datoms', 'site', 'rb3', '{}'::jsonb)`.execute(db);
+      });
+
+      it('N4: a dismissed project_retired item is reopened once, and stays silenced after an admin dismisses it again', async () => {
+        const project = await makeProject('Closed', true);
+        await linkSite(project, '1270');
+        await q(
+          `INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload, status)
+           VALUES ('datoms', 'site', '1270', '{"reason":"site_not_linked"}'::jsonb, 'ignored')`,
+        );
+        await sync([ghafAsset('a1')]);
+        expect(await siteTodo('1270')).toMatchObject({
+          status: 'open',
+          payload: { reason: 'project_retired' },
+        });
+        // The admin dismisses it again: the reason stays project_retired, so later runs leave it alone.
+        await q(`UPDATE integration.link_todo SET status = 'ignored' WHERE external_id = '1270'`);
+        await sync([ghafAsset('a1')]);
+        await sync([ghafAsset('a1')]);
+        expect(await siteTodo('1270')).toMatchObject({
+          status: 'ignored',
+          payload: { reason: 'project_retired' },
+        });
       });
 
       it('normalise_name folds Unicode spaces and drops zero-width characters', async () => {

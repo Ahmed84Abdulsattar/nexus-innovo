@@ -370,14 +370,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     const rw = ['INSERT', 'SELECT', 'UPDATE'];
     const telemetryTables = ['asset_location_current','asset_location_history','asset_parameter','asset_status_current','asset_status_history','latest_packet','packet','parameter','rollup_1d','rollup_1h','rollup_5m'];
     const expected = new Map<string, string[]>([
-      ['core.asset', rw], ['core.asset_type', rw], ['core.project', ['SELECT', 'UPDATE']], ['core.project_source', ['SELECT']], ['core.asset_project_period', ['SELECT']],
+      ['core.asset', rw], ['core.asset_type', rw], ['core.project', ['SELECT']], ['core.project_source', ['SELECT']], ['core.asset_project_period', ['SELECT']],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below
       ['integration.api_call', ['INSERT', 'SELECT']], // append-only for the worker (S3-03 review L8)
-       ['integration.cursor', rw], ['integration.link_todo', ['INSERT', 'SELECT']],
+       ['integration.cursor', rw], ['integration.link_todo', ['SELECT']],
       ['integration.sync_run', ['DELETE', 'INSERT', 'SELECT', 'UPDATE']],
     ]);
     expect(Object.fromEntries([...got].sort())).toEqual(Object.fromEntries([...expected].sort()));
@@ -396,6 +396,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'core.project'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'core.project', attname, 'INSERT') ORDER BY 1`);
     expect(projectInsert.rows.map((x) => x.a)).toEqual(['name']);
+    const todoInsert = await admin.query<{ a: string }>(`
+       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'integration.link_todo'::regclass AND attnum > 0 AND NOT attisdropped
+         AND has_column_privilege('nexus_worker', 'integration.link_todo', attname, 'INSERT') ORDER BY 1`);
+    expect(todoInsert.rows.map((x) => x.a)).toEqual(['entity_type', 'external_id', 'payload', 'source_system', 'suggested_project_id']);
     const todoUpdate = await admin.query<{ a: string }>(`
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'integration.link_todo'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'integration.link_todo', attname, 'UPDATE') ORDER BY 1`);

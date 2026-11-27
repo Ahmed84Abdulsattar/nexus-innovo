@@ -175,6 +175,24 @@ describe('decideSite (ADR 0012 section 4.1)', () => {
     ).toBe('identity');
   });
 
+  it('a site seen for the first time is never auto-linked or created', () => {
+    const auto: LinkingSettings = {
+      ...suggest,
+      nameMatch: 'auto',
+      createProjectsForNewSites: true,
+    };
+    expect(decideSite(site, { ...one(), firstSighting: true }, auto)).toEqual({
+      kind: 'todo',
+      reason: 'name_match',
+      suggestedProjectId: 'p1',
+    });
+    expect(decideSite(site, { ...none, firstSighting: true }, auto)).toEqual({
+      kind: 'todo',
+      reason: 'site_not_linked',
+    });
+    expect(decideSite(site, { ...one(), firstSighting: false }, auto).kind).toBe('auto_link');
+  });
+
   it('a site without a name cannot be matched or created', () => {
     expect(
       decideSite({ externalId: '1', name: null }, none, {
@@ -259,11 +277,15 @@ describe('catalogue sync with site linking (in-memory)', () => {
       createProjectsForNewSites: false,
       maxProjectsCreatedPerRun: 10,
     };
+    // First sight: only the to-do item is written (a suggestion); nothing is linked.
     const first = await run(repo, [asset('1', withSite)], linking);
-    expect(first.details.linking).toMatchObject({ autoLinked: 1, assetsPlaced: 1 });
-    expect(repo.links.get('1270')).toMatchObject({ projectId: 'p1', method: 'auto_name' });
+    expect(first.details.linking).toMatchObject({ autoLinked: 0, suggested: 1, assetsPlaced: 0 });
+    expect(repo.links.size).toBe(0);
     const second = await run(repo, [asset('1', withSite)], linking);
-    expect(second.details.linking).toMatchObject({ byIdentity: 1, autoLinked: 0, assetsPlaced: 0 });
+    expect(second.details.linking).toMatchObject({ autoLinked: 1, assetsPlaced: 1 });
+    expect(repo.links.get('1270')).toMatchObject({ projectId: 'p1', method: 'auto_name' });
+    const third = await run(repo, [asset('1', withSite)], linking);
+    expect(third.details.linking).toMatchObject({ byIdentity: 1, autoLinked: 0, assetsPlaced: 0 });
   });
 
   it('creates a project for a new site only when asked', async () => {
@@ -272,11 +294,14 @@ describe('catalogue sync with site linking (in-memory)', () => {
     expect(off.projects).toHaveLength(0);
 
     const on = new InMemoryCatalogueRepository(types);
-    await run(on, [asset('1', withSite)], {
+    const create: LinkingSettings = {
       nameMatch: 'suggest',
       createProjectsForNewSites: true,
       maxProjectsCreatedPerRun: 10,
-    });
+    };
+    await run(on, [asset('1', withSite)], create);
+    expect(on.projects).toHaveLength(0); // first sight: the to-do item only
+    await run(on, [asset('1', withSite)], create);
     expect(on.projects).toHaveLength(1);
     expect(on.links.get('1270')).toMatchObject({ method: 'created' });
     expect(on.assets.get('1')!.projectId).toBe(on.projects[0]!.id);

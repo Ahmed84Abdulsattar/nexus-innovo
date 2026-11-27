@@ -228,15 +228,21 @@ CREATE INDEX project_district_idx ON core.project (district_id);
 CREATE INDEX project_name_trgm_idx ON core.project USING gin (name gin_trgm_ops);   -- search: name ILIKE '%text%'
 CREATE TRIGGER project_touch BEFORE UPDATE ON core.project
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+-- Nobody sets name_changed_at: a new project gets now(); an update keeps the old value unless the name changes
+-- or a retired project is restored (a restored project is "new" to a site that matched it by name).
 CREATE FUNCTION core.project_track_name_change() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.name IS DISTINCT FROM OLD.name THEN
+  IF TG_OP = 'INSERT' THEN
     NEW.name_changed_at := now();
+  ELSIF NEW.name IS DISTINCT FROM OLD.name OR (OLD.retired_at IS NOT NULL AND NEW.retired_at IS NULL) THEN
+    NEW.name_changed_at := now();
+  ELSE
+    NEW.name_changed_at := OLD.name_changed_at;
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER project_name_changed BEFORE UPDATE OF name ON core.project
+CREATE TRIGGER project_name_changed BEFORE INSERT OR UPDATE ON core.project
   FOR EACH ROW EXECUTE FUNCTION core.project_track_name_change();
 
 -- ---- Spatial hierarchy (BIM-ready). Nullable links on assets/events. ----
@@ -1077,6 +1083,20 @@ CREATE TABLE integration.link_todo (
   created_at            timestamptz NOT NULL DEFAULT now(),
   UNIQUE (source_system, entity_type, external_id)
 );
+-- The worker never sets who resolved an item (it may clear it when a retired project reopens an item).
+CREATE FUNCTION core.link_todo_worker_resolver() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.resolved_by IS NOT NULL AND NEW.resolved_by IS DISTINCT FROM OLD.resolved_by
+     AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+     AND pg_catalog.pg_has_role(current_user, 'nexus_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'the worker may not set resolved_by on a linking item'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER link_todo_worker_resolver BEFORE UPDATE OF resolved_by ON integration.link_todo
+  FOR EACH ROW EXECUTE FUNCTION core.link_todo_worker_resolver();
 
 -- Cursors / watermarks per job (e.g. last event time read)
 CREATE TABLE integration.cursor (

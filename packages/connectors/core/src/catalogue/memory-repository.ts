@@ -146,6 +146,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
                 },
               }
             : {}),
+          firstSighting: !this.siteTodos.has(site.externalId),
           duplicatePending: name !== null && (pendingNames.get(name) ?? 0) > 1,
           nameCandidates: candidates.map((c) => ({
             projectId: c.id,

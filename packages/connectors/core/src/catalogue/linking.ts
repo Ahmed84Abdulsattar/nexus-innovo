@@ -13,8 +13,9 @@ import type { LinkingSettings } from '@nexus/shared';
  *     name, is `ambiguous_name`: never linked, never created.
  *  5. Exact name (`linking.name_match`): the candidates are the ACTIVE projects whose `core.normalise_name`
  *     equals the site's. Only a single candidate without an active link from the same source is usable.
- *     `auto` links only when the site was never unlinked by an admin and the project was not renamed after the
- *     site was first seen (a rename could have pointed the name at the site); otherwise it suggests.
+ *     `auto` links only when the site was never unlinked by an admin, the project was not renamed after the
+ *     site was first seen (a rename could have pointed the name at the site) and this is not the first time the
+ *     site is seen (its to-do item is written first, a later run links); otherwise it suggests.
  *  6. Otherwise no guessing: create a project only when `linking.create_projects_for_new_sites` is on AND there
  *     is no name candidate at all AND the site was never unlinked; else a to-do item.
  */
@@ -44,6 +45,8 @@ export interface SiteFacts {
   duplicatePending?: boolean;
   /** Status of the site's to-do item, read under the lock. */
   todoStatus?: 'open' | 'linked' | 'ignored';
+  /** The site has no to-do item yet: this is the first time the worker sees it. Nothing is linked or created automatically then. */
+  firstSighting?: boolean;
   /** The source's site name is present but not a valid project name (`projectNameSchema`). */
   nameInvalid?: boolean;
 }
@@ -113,13 +116,16 @@ export function decideSite(
     }
     if (settings.nameMatch === 'auto') {
       if (facts.previouslyUnlinked) return { kind: 'todo', reason: 'previously_unlinked' };
-      if (!only.renamedAfterSiteSeen) return { kind: 'auto_link', projectId: only.projectId };
+      if (!only.renamedAfterSiteSeen && !facts.firstSighting) {
+        return { kind: 'auto_link', projectId: only.projectId };
+      }
     }
     return { kind: 'todo', reason: 'name_match', suggestedProjectId: only.projectId };
   }
 
   if (settings.createProjectsForNewSites) {
     if (facts.previouslyUnlinked) return { kind: 'todo', reason: 'previously_unlinked' };
+    if (facts.firstSighting) return { kind: 'todo', reason: 'site_not_linked' };
     return { kind: 'create' };
   }
   return { kind: 'todo', reason: 'site_not_linked' };

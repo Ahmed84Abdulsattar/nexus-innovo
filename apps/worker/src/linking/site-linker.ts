@@ -49,6 +49,14 @@ function prepare(site: ReportedSite): PendingSite {
     : { site, nameInvalid: true };
 }
 
+/**
+ * A resolved item that a retired project brings back: `linked` always; `ignored` only when it was not already about a
+ * retired project, so an admin who dismisses the `project_retired` item again silences it for good.
+ */
+const REOPENABLE = sql`(integration.link_todo.status = 'linked'
+  OR (integration.link_todo.status = 'ignored'
+      AND integration.link_todo.payload->>'reason' IS DISTINCT FROM 'project_retired'))`;
+
 interface LinkRow {
   external_id: string;
   project_id: string;
@@ -175,6 +183,7 @@ export class SiteLinker {
         previouslyUnlinked,
         duplicatePending,
         nameInvalid: item.nameInvalid,
+        firstSighting: todo === undefined,
         ...(todo ? { todoStatus: todo.status as 'open' | 'linked' | 'ignored' } : {}),
       },
       settings,
@@ -280,9 +289,11 @@ export class SiteLinker {
       .filter((p) => !p.nameInvalid && p.site.name?.trim())
       .map((p) => ({ externalId: p.site.externalId, name: p.site.name }));
     const out = new Set<string>();
-    for (const batch of chunks(named, READ_BATCH)) {
+    // One statement for the whole walk (a few hundred KB at most): names are compared by SQL only, so a
+    // collision across what would have been two batches is seen too.
+    if (named.length > 0) {
       this.signal?.throwIfAborted();
-      const payload = JSON.stringify(batch);
+      const payload = JSON.stringify(named);
       const { rows } = await sql<{ ext: string }>`
         WITH p AS (
           SELECT e->>'externalId' AS ext, core.normalise_name(e->>'name') AS n
@@ -298,18 +309,6 @@ export class SiteLinker {
          WHERE (SELECT count(*) FROM p p2 WHERE p2.n = p.n)
              + (SELECT count(*) FROM o WHERE o.n = p.n) > 1`.execute(this.db);
       for (const r of rows) out.add(r.ext);
-    }
-    // Names that only collide across read batches (more than 1,000 named pending sites): compare in memory too.
-    if (named.length > READ_BATCH) {
-      const seen = new Map<string, string>();
-      for (const n of named) {
-        const key = (n.name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-        const other = seen.get(key);
-        if (other !== undefined) {
-          out.add(other);
-          out.add(n.externalId);
-        } else seen.set(key, n.externalId);
-      }
     }
     return out;
   }
@@ -439,16 +438,13 @@ export class SiteLinker {
       ON CONFLICT (source_system, entity_type, external_id) DO UPDATE
          SET payload = EXCLUDED.payload,
              suggested_project_id = EXCLUDED.suggested_project_id,
-             status = CASE WHEN ${reopen} AND integration.link_todo.status IN ('linked', 'ignored')
-                           THEN 'open' ELSE integration.link_todo.status END,
-             resolved_by = CASE WHEN ${reopen} AND integration.link_todo.status IN ('linked', 'ignored')
-                                THEN NULL ELSE integration.link_todo.resolved_by END,
-             resolved_at = CASE WHEN ${reopen} AND integration.link_todo.status IN ('linked', 'ignored')
-                                THEN NULL ELSE integration.link_todo.resolved_at END
+             status = CASE WHEN ${reopen} AND ${REOPENABLE} THEN 'open' ELSE integration.link_todo.status END,
+             resolved_by = CASE WHEN ${reopen} AND ${REOPENABLE} THEN NULL ELSE integration.link_todo.resolved_by END,
+             resolved_at = CASE WHEN ${reopen} AND ${REOPENABLE} THEN NULL ELSE integration.link_todo.resolved_at END
        WHERE (integration.link_todo.status = 'open'
               AND (integration.link_todo.payload IS DISTINCT FROM EXCLUDED.payload
                    OR integration.link_todo.suggested_project_id IS DISTINCT FROM EXCLUDED.suggested_project_id))
-          OR (${reopen} AND integration.link_todo.status IN ('linked', 'ignored'))
+          OR (${reopen} AND ${REOPENABLE})
     `.execute(executor);
   }
 

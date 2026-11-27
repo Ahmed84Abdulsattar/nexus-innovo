@@ -239,8 +239,9 @@ export class AdminLinkTodosRepository {
   }
 
   /**
-   * Dismiss an item (status `ignored`): the worker never reopens it. 404 unknown; 409 when it was already linked;
-   * dismissing an ignored item again changes nothing.
+   * Dismiss an item (status `ignored`). It blocks automatic linking and creation for the site. The worker reopens
+   * it only when the site's link points at a project that was retired, and not again once it was dismissed with
+   * that reason. 404 unknown; 409 when it was already linked; dismissing an ignored item again changes nothing.
    */
   async dismiss(
     id: string,
