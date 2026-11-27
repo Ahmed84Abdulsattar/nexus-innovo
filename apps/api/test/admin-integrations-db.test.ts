@@ -114,7 +114,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       admin.query(
         `INSERT INTO integration.sync_run
            (source_system, job, started_at, finished_at, status, lag_seconds, details, error, api_calls, credits_used)
-         VALUES (CASE WHEN $1 = 'maintenance' THEN 'nexus' ELSE 'datoms' END, $1, now() - $2::interval,
+         VALUES (CASE WHEN $1 IN ('maintenance', 'rollup') THEN 'nexus' ELSE 'datoms' END, $1, now() - $2::interval,
                  CASE WHEN $3::text IS NULL THEN NULL ELSE now() - ($3::text)::interval END,
                  $4, $5, $6::jsonb, $7::jsonb, $8, $9)`,
         [

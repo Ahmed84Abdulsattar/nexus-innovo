@@ -10,12 +10,16 @@ const port = Number(process.env['E2E_PORT'] ?? 5273);
 const apiPort = Number(process.env['E2E_API_PORT'] ?? 3300);
 const origin = `http://localhost:${port}`;
 
+// A dedicated database, created on first use. The developer's own `nexus` database is never touched: a branch
+// with unmerged migrations must not change it (node-pg-migrate checks the order of applied migrations).
+const E2E_DB = 'nexus_e2e_api';
+
 const localEnv = {
   APP_ENV: 'local',
   AUTH_MODE: 'dev',
-  DATABASE_ADMIN_URL: 'postgres://nexus@localhost:5432/nexus',
-  DATABASE_URL: 'postgres://nexus_api_local@localhost:5432/nexus',
-  WORKER_DATABASE_URL: 'postgres://nexus_worker_local@localhost:5432/nexus',
+  DATABASE_ADMIN_URL: `postgres://nexus@localhost:5432/${E2E_DB}`,
+  DATABASE_URL: `postgres://nexus_api_local@localhost:5432/${E2E_DB}`,
+  WORKER_DATABASE_URL: `postgres://nexus_worker_local@localhost:5432/${E2E_DB}`,
   CORS_ALLOWED_ORIGINS: origin,
   PORT: String(apiPort),
   // Present but empty blocks a value from the git-ignored .env: this run checks "Map key not configured".
@@ -25,10 +29,14 @@ const localEnv = {
 // The specs that seed rows read this; set it here so they never fall back to a value from the shell.
 process.env['DATABASE_ADMIN_URL'] = localEnv.DATABASE_ADMIN_URL;
 
-/** Migrate and seed the local database once, before the servers start (idempotent). */
+/** Create, migrate and seed the e2e database once, before the servers start (idempotent). */
 const dbReady = (() => {
   const env = { ...process.env, ...localEnv };
-  for (const command of ['pnpm --workspace-root db:migrate', 'pnpm --workspace-root db:seed']) {
+  for (const command of [
+    'node scripts/e2e-api-db.mjs',
+    'pnpm --workspace-root db:migrate',
+    'pnpm --workspace-root db:seed',
+  ]) {
     if (spawnSync(command, { env, shell: true, stdio: 'ignore' }).status !== 0) return false;
   }
   return true;

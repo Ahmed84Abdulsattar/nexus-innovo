@@ -13,7 +13,8 @@ import type * as PgModule from 'pg';
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-s3-06';
-const ADMIN_URL = process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus';
+const ADMIN_URL =
+  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 
 const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
@@ -79,7 +80,7 @@ async function seed() {
       q(
         `INSERT INTO integration.sync_run
            (source_system, job, started_at, finished_at, status, lag_seconds, details, error, api_calls, credits_used)
-         VALUES ('datoms', $1, now() - $2::interval, now() - $2::interval + interval '1 second', $3, $4, $5::jsonb, $6::jsonb, 1, 22)`,
+         VALUES (CASE WHEN $1 IN ('maintenance', 'rollup') THEN 'nexus' ELSE 'datoms' END, $1, now() - $2::interval, now() - $2::interval + interval '1 second', $3, $4, $5::jsonb, $6::jsonb, 1, 22)`,
         [
           job,
           ago,

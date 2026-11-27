@@ -25,10 +25,11 @@ type Trx = Transaction<DB>;
 export const SOURCE_SYSTEM = 'datoms';
 
 /**
- * The maintenance job is not tied to one source: the worker writes its rows with `source_system = 'nexus'`
- * (apps/worker run-maintenance.ts writeMaintenanceRun). Every other job belongs to the source.
+ * The maintenance and rollup jobs are not tied to one source: the worker writes their rows with
+ * `source_system = 'nexus'` (run-maintenance.ts writeMaintenanceRun, jobs/rollup.job.ts). Every other job belongs to
+ * the source.
  */
-const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = { maintenance: 'nexus' };
+const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = { maintenance: 'nexus', rollup: 'nexus' };
 export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
 
 /** Health answers are shared for this long (single flight). */
