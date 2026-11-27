@@ -10,3 +10,6 @@
 **/*.test.ts
 **/*.spec.ts
 docs
+
+# Local sign-in code must never be in an image (Q50, docs/12 section 6)
+apps/api/src/dev
