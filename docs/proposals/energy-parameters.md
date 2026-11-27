@@ -1,6 +1,6 @@
 # Proposal: which DATOMS parameters feed the energy box (Q60)
 
-- **Status:** proposal, awaiting Ahmed. **Nothing is seeded.** Once Ahmed confirms or edits the list, a later migration sets `telemetry.parameter.category = 'energy'` for the listed `(category, key)` pairs and sets the setting `display.energy_parameter_category` to `"energy"` (it can also seed `display.offline_after_seconds`, Q60).
+- **Status:** approved by Ahmed (2026-11-27, as proposed; fuel tanks included, Q36); seeded by migration `0010_energy_parameters.sql`. The tables below are the approved list.
 - **Source:** `docs/source/datoms-parameters.md` (DATOMS list of 12 Oct 2026). Keys are matched per DATOMS category, because the same key means different things per category (ADR 0011). Fixtures in `packages/datoms-client/fixtures/` use the same keys.
 - **How it is used:** `GET /v1/projects/{id}/energy/summary` and `.../energy/assets` return, for each energy-category asset, the latest value of every parameter tagged here, exactly as reported, with `ts`. Nothing is summed, averaged or derived (hard rule 1, Q3). The tag only decides which reported values the box shows.
 - **Rule used to choose:** show the few headline values a site manager reads in the energy ribbon (R-25: DG state and load, energy produced or used, solar generation, mains figures, fuel). Everything else stays available in the device card and the data explorer; it is not hidden by being untagged.

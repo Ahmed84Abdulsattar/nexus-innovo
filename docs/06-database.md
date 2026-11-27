@@ -282,6 +282,8 @@ A drop date is always now minus the retention in days, so it can never be in the
 
 **Backlog note (worker, Q55):** position keys (`LOCATION_PARAMETER_KEYS`, `@nexus/shared`) of withheld categories were stored in `telemetry.latest_packet.values` and `telemetry.packet` before the poll redacted them (S3-03). A later worker task should remove them once (`values - keys` for assets whose `source_type_id` is withheld or unknown), as a one-off job and not a migration. Until then the API read path drops those keys (S4-03) and returns no position for such assets.
 
+**Energy parameters (migration 0010, S4-03):** `telemetry.parameter.category = 'energy'` marks the parameters the energy box returns (DG Set 15, AC Sub-Meter 7, Solar Inverter 5, Fuel Tank 3; list in `docs/proposals/energy-parameters.md`, approved by Ahmed 2026-11-27), and the setting `display.energy_parameter_category` (`"energy"`) names the category. The migration inserts a pair that is not in the dictionary yet and otherwise only sets its category. It survives discovery: the poll inserts new pairs with `ON CONFLICT DO NOTHING`, the `nexus_worker` role can update only `data_type` and `last_seen_at`, and the seed updates only `display_name` and `unit`. `lat` and `long` are never tagged. Fuel tanks are in the energy box because the box selects assets by `asset_type.category = 'energy'`, which `fuel_tank` already has.
+
 ## 9. Database security
 
 - App roles and exact grants are in `db/roles.sql`, which `pnpm db:migrate` re-applies after every migration run (a new table gets its grants there, and nothing is granted by default):

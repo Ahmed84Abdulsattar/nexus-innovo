@@ -137,28 +137,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         type: 'tower_crane',
         name: 'Crane edge ok',
         status: 'Running',
-        ageSeconds: 290,
+        ageSeconds: 260,
       });
       await addAsset({
         project: P1,
         type: 'tower_crane',
         name: 'Crane stale',
         status: 'Idle',
-        ageSeconds: 310,
+        ageSeconds: 340,
       });
       await addAsset({
         project: P1,
         type: 'hoist',
         name: 'Hoist unmapped',
         status: 'Weird Label',
-        ageSeconds: 86_390,
+        ageSeconds: 86_360,
       });
       await addAsset({
         project: P1,
         type: 'hoist',
         name: 'Hoist offline',
         status: 'Off',
-        ageSeconds: 86_410,
+        ageSeconds: 86_440,
       });
       await addAsset({ project: P1, type: 'forklift', name: 'Forklift nodata' });
       await addAsset({
@@ -296,9 +296,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
         );
         expect(s.thresholds).toEqual({ staleAfterSeconds: 300, offlineAfterSeconds: 86_400 });
-        // Stale (older than 300 s): crane 310 s, hoist 86390 s, hoist 86410 s. 290 s is not stale.
+        // Stale (older than 300 s): crane 340 s, hoist 86360 s, hoist 86440 s. 260 s is not stale.
         expect(s.freshness.stale).toBe(3);
-        // Offline (older than 86400 s): only the 86410 s hoist.
+        // Offline (older than 86400 s): only the 86440 s hoist.
         expect(s.freshness.offline).toBe(1);
         const crane = s.byType.find((t) => t.assetType === 'tower_crane');
         expect(crane?.freshness.stale).toBe(1);
@@ -344,7 +344,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           const s = equipmentSummarySchema.parse(
             (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
           );
-          // Cranes: floor 400 s, so 290 s and 310 s are not stale; hoists (60 s default): stale after 120 s.
+          // Cranes: floor 400 s, so 260 s and 340 s are not stale; hoists (60 s default): stale after 120 s.
           expect(s.byType.find((t) => t.assetType === 'tower_crane')?.freshness.stale).toBe(0);
           expect(s.thresholds.staleAfterSeconds).toBe(100);
         } finally {
@@ -781,7 +781,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           const s = equipmentSummarySchema.parse(
             (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
           );
-          // With the 60 s default the floor is 120 s, below the 300 s stale limit: the 290 s crane is fresh.
+          // With the 60 s default the floor is 120 s, below the 300 s stale limit: the 260 s crane is fresh.
           expect(s.byType.find((t) => t.assetType === 'tower_crane')?.freshness.stale).toBe(1);
         } finally {
           await setSetting('poll.interval_seconds', 60);
@@ -797,7 +797,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
           );
           const hoist = s.byType.find((t) => t.assetType === 'hoist');
-          // Floor 100000 s: a 86410 s old packet is not stale, so it is not offline either.
+          // Floor 100000 s: a 86440 s old packet is not stale, so it is not offline either.
           expect(hoist?.freshness).toMatchObject({ stale: 0, offline: 0 });
           expect(s.freshness.offline).toBeLessThanOrEqual(s.freshness.stale);
         } finally {

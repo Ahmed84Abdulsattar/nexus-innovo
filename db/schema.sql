@@ -1160,6 +1160,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('display.timezone',            '"Asia/Dubai"', 'Display timezone and local-day boundary'),
   ('archive.enabled',             'false', 'Export partitions to Blob (Parquet) before dropping. Deferred (ADR 0008) until Q15 is answered.'),
   ('linking.name_match', '"suggest"', 'How a DATOMS site is matched to an existing project by exact name (ADR 0012 section 4.1): off | suggest | auto. suggest (default): the worker only proposes the match in the linking to-do and an admin confirms it. auto: the worker links it (link_method auto_name, feeds_fields false); turn it on only after the existing projects were reviewed.'),
+  ('display.energy_parameter_category', '"energy"', 'telemetry.parameter.category value (a string or a list of strings) whose parameters the energy box returns (docs/10, Q60). Tagged by migration 0010 from docs/proposals/energy-parameters.md.'),
   ('linking.create_projects_for_new_sites', 'false', 'When true, the worker creates a project for a source site that has no exact-name candidate. Default false: new sites wait in the linking to-do until an admin links or creates them (ADR 0012 section 4.1).');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES
@@ -1169,6 +1170,38 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.gallery',     false, 'Gallery, drone library, CCTV overlay (phase 2)'),
   ('project.bim',         false, 'BIM digital twin (phase 3)'),
   ('explorer.csv_export', true,  'CSV export in data explorer');
+
+INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category) VALUES
+  ('datoms', 'DG Set', 'watt',              'Generator Total Active Power',  'kW',   'energy'),
+  ('datoms', 'DG Set', 'apow',              'Generator Total Apparent Power','kVA',  'energy'),
+  ('datoms', 'DG Set', 'load_percentage',   'Load Percentage',               '%',    'energy'),
+  ('datoms', 'DG Set', 'enrg',              'Generator Active Energy',       'kWh',  'energy'),
+  ('datoms', 'DG Set', 'calculated_energy', 'Energy Generation',             'kWh',  'energy'),
+  ('datoms', 'DG Set', 'pf',                'Generator Avg Power Factor',    NULL,   'energy'),
+  ('datoms', 'DG Set', 'hz',                'Generator Avg Frequency',       'Hz',   'energy'),
+  ('datoms', 'DG Set', 'volt',              'Generator Avg L-N Voltage',     'V',    'energy'),
+  ('datoms', 'DG Set', 'curr',              'Load Avg Current',              'A',    'energy'),
+  ('datoms', 'DG Set', 'fuel',              'Fuel Level',                    '%',    'energy'),
+  ('datoms', 'DG Set', 'fuel_rate',         'Fuel Rate',                     'L/h',  'energy'),
+  ('datoms', 'DG Set', 'fuel_consumption',  'Fuel Consumption',              'L',    'energy'),
+  ('datoms', 'DG Set', 'rnhr',              'Run Hour',                      'Hr',   'energy'),
+  ('datoms', 'DG Set', 'mt_power',          'Mains Total Active Power',      'kW',   'energy'),
+  ('datoms', 'DG Set', 'mt_energy',         'Mains Active Energy',           'kWh',  'energy'),
+  ('datoms', 'AC Sub-Meter', 'mt_power',    'Total Active Power',            'kW',   'energy'),
+  ('datoms', 'AC Sub-Meter', 'mt_energy',   'Active Energy',                 'kWh',  'energy'),
+  ('datoms', 'AC Sub-Meter', 'ma_power',    'Total Apparent Power',          'kVA',  'energy'),
+  ('datoms', 'AC Sub-Meter', 'mt_pf',       'Avg Power Factor',              NULL,   'energy'),
+  ('datoms', 'AC Sub-Meter', 'mfreq',       'Avg Frequency',                 'Hz',   'energy'),
+  ('datoms', 'AC Sub-Meter', 'mvol',        'Avg L-N Voltage',               'V',    'energy'),
+  ('datoms', 'AC Sub-Meter', 'mcurr',       'Average Phase Current',         'A',    'energy'),
+  ('datoms', 'Solar Inverter', 'inv_power',           'Inverter Total Power',        'kW',  'energy'),
+  ('datoms', 'Solar Inverter', 'sol_enrg',            'Solar Generation',            'kWh', 'energy'),
+  ('datoms', 'Solar Inverter', 'calculated_sol_enrg', 'Solar Energy',                'kWh', 'energy'),
+  ('datoms', 'Solar Inverter', 'freq',                'Inverter Frequency',          'Hz',  'energy'),
+  ('datoms', 'Solar Inverter', 'mt_pf',               'AC Average Power Factor',     NULL,  'energy'),
+  ('datoms', 'Fuel Tank', 'fuel',             'Fuel Level',                    '%',    'energy'),
+  ('datoms', 'Fuel Tank', 'fuel_litre',       'Fuel (Litre)',                  'L',    'energy'),
+  ('datoms', 'Fuel Tank', 'fuel_consumption', 'Fuel Consumption (Dispensed)',  'L',    'energy');
 
 INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('tower_crane',      'Tower crane',      'equipment', 'tower-crane'),
