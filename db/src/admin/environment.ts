@@ -16,12 +16,15 @@ export const ENVIRONMENT_TABLE = 'public.nexus_environment';
  *
  * It is a one-row table owned by nexus_migrator, not an `ALTER DATABASE ... SET` setting: setting a custom
  * parameter on a database needs a superuser, and the Azure Flexible Server administrator is not one. A
- * session `SET` cannot fake a table row either. A dump or restore carries the row, so a copy of a prod
+ * session `SET` cannot fake a table row either. A table not owned by nexus_migrator counts as no marker (fail closed). A dump or restore carries the row, so a copy of a prod
  * database stays marked prod. The SQL seeds read the same table (db/seeds/dev-*.sql).
  */
 export async function readEnvironmentMarker(client: pg.Client): Promise<string | null> {
-  const exists = await client.query<{ t: string | null }>(`SELECT to_regclass('${ENVIRONMENT_TABLE}') AS t`);
-  if (exists.rows[0]?.t == null) return null;
+  const exists = await client.query<{ ok: boolean | null }>(
+    `SELECT relowner = to_regrole('nexus_migrator') AS ok FROM pg_class WHERE oid = to_regclass('${ENVIRONMENT_TABLE}')`,
+  );
+  // No table, or a table nobody trusted (not owned by nexus_migrator): the marker is missing, which fails closed.
+  if (exists.rows[0]?.ok !== true) return null;
   const res = await client.query<{ environment: string }>(`SELECT environment FROM ${ENVIRONMENT_TABLE}`);
   return res.rows[0]?.environment ?? null;
 }

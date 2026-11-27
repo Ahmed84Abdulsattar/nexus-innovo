@@ -18,7 +18,9 @@ BEGIN
   -- The environment marker `pnpm db:migrate` wrote to public.nexus_environment (docs/06 section 8): a table
   -- row only nexus_migrator can change, not a session setting. It travels with a dump or restore, so a copy
   -- of prod stays prod. No table or no row reads as unset, which is refused.
-  IF to_regclass('public.nexus_environment') IS NOT NULL THEN
+  -- Only a table owned by nexus_migrator counts; anything else reads as unset (fails closed).
+  IF to_regclass('public.nexus_environment') IS NOT NULL
+     AND coalesce((SELECT relowner = to_regrole('nexus_migrator') FROM pg_class WHERE oid = to_regclass('public.nexus_environment')), false) THEN
     EXECUTE 'SELECT environment FROM public.nexus_environment' INTO env;
   END IF;
   IF env IS NULL OR env NOT IN ('local', 'dev') THEN

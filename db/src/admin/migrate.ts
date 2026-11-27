@@ -146,6 +146,8 @@ export async function bootstrapRoles(client: pg.Client): Promise<void> {
         EXECUTE format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
         EXECUTE format('GRANT CONNECT ON DATABASE %I TO nexus_migrator, nexus_api, nexus_worker', current_database());
       END $$;
+      -- Databases upgraded in place from PostgreSQL 14 or older still let every role create objects in public.
+      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
       GRANT USAGE, CREATE ON SCHEMA public TO nexus_migrator;`);
   } finally {
     await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);

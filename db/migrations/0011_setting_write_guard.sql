@@ -100,7 +100,7 @@ BEGIN
 END $$;
 
 -- Down Migration
-DROP TABLE public.nexus_environment;
+DROP TABLE IF EXISTS public.nexus_environment;
 DELETE FROM core.setting WHERE key = 'display.offline_after_seconds';
 UPDATE core.setting SET description = 'INTERIM stale rule until DATOMS states its offline rule (open question Q8)'
  WHERE key = 'display.stale_after_seconds';

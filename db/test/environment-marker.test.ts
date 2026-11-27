@@ -103,6 +103,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database environment marker
     }
   });
 
+  it('treats a marker table that nexus_migrator does not own as missing (fails closed)', async () => {
+    const fresh = await createTestDatabase();
+    const c = new pg.Client({ connectionString: fresh.adminUrl });
+    await c.connect();
+    try {
+      await c.query(`UPDATE public.nexus_environment SET environment = 'dev'`);
+      expect(await readEnvironmentMarker(c)).toBe('dev');
+      await c.query('ALTER TABLE public.nexus_environment OWNER TO nexus_api');
+      expect(await readEnvironmentMarker(c)).toBeNull();
+      for (const file of devSeeds) {
+        await expect(c.query(readFileSync(`${SEEDS_DIR}/${file}`, 'utf8'))).rejects.toThrow(/marker is unset/);
+      }
+      await expect(seed({ url: fresh.adminUrl, appEnv: 'dev' })).rejects.toThrow(/no environment marker/);
+    } finally {
+      await c.end();
+      await fresh.drop();
+    }
+  });
+
   it('refuses every dev seed file when there is no marker row or no table', async () => {
     await mark(null);
     try {
@@ -312,6 +331,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('migrate and seed as a non-s
       expect(owner.rows[0].o).toBe('nexus_migrator');
     } finally {
       await c.end();
+    }
+    // bootstrapRoles takes CREATE on schema public away from PUBLIC (a database upgraded from PostgreSQL 14 still grants it)
+    const c2 = new pg.Client({ connectionString: urlAs() });
+    await c2.connect();
+    try {
+      const acl = await c2.query(`SELECT coalesce(nspacl::text, '') AS acl FROM pg_namespace WHERE nspname = 'public'`);
+      expect(acl.rows[0].acl).not.toMatch(/(^\{|,)=[A-Za-z]*C/);
+    } finally {
+      await c2.end();
     }
     expect((await migrate({ url: urlAs(), direction: 'up', appEnv: 'dev' })).applied).toEqual([]);
     const seeded = await seed({ url: urlAs(), appEnv: 'dev' });

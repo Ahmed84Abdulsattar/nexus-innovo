@@ -7,6 +7,7 @@ import { configureApp } from './common/http/configure-app.js';
 import { Logger } from '@nestjs/common';
 import { assertRuntimeDatabase } from '@nexus/db';
 import { applySecurity, createHttpAdapter, describeTrustProxy } from './common/http/security.js';
+import { safeStartupError } from './config/startup-error.js';
 import { mountDocs } from './openapi/setup.js';
 
 async function bootstrap(): Promise<void> {
@@ -31,4 +32,8 @@ async function bootstrap(): Promise<void> {
   await app.listen(config.http.port, config.auth.mode === 'dev' ? 'localhost' : '0.0.0.0');
 }
 
-void bootstrap();
+bootstrap().catch((error: unknown) => {
+  // Not the default unhandled-rejection output: it prints the whole error, including the database host.
+  Logger.error(`API failed to start: ${safeStartupError(error)}`, 'Bootstrap');
+  process.exitCode = 1;
+});

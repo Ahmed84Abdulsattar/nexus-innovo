@@ -52,14 +52,14 @@ export function evaluateRuntimeDatabase(
 }
 
 export async function readRuntimeDatabaseFacts(client: pg.Client): Promise<RuntimeDatabaseFacts> {
-  const who = await client.query<{ session_user: string; su: boolean; mig: boolean; t: string | null }>(`
+  const who = await client.query<{ session_user: string; su: boolean; mig: boolean; t: boolean }>(`
     SELECT session_user AS session_user,
            coalesce((SELECT rolsuper FROM pg_roles WHERE rolname = session_user), false) AS su,
            (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')) AS mig,
-           to_regclass('public.nexus_environment') AS t`);
+           coalesce((SELECT relowner = to_regrole('nexus_migrator') FROM pg_class WHERE oid = to_regclass('public.nexus_environment')), false) AS t`);
   const row = who.rows[0];
   let marker: string | null = null;
-  if (row?.t != null) {
+  if (row?.t === true) {
     const m = await client.query<{ environment: string }>('SELECT environment FROM public.nexus_environment');
     marker = m.rows[0]?.environment ?? null;
   }
