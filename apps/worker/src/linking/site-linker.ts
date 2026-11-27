@@ -336,8 +336,8 @@ export class SiteLinker {
   }
 
   /**
-   * Puts unassigned assets on their site's project and opens their `core.asset_project_period` (ADR 0012
-   * section 4.2; S3-09). Only an asset that has no project and has NEVER had a period is placed: an asset
+   * Puts unassigned assets on their site's project and the trigger of S3-09 opens
+   * their `core.asset_project_period` (this code never writes the period table; ADR 0012 section 4.2). Only an asset that has no project and has NEVER had a period is placed: an asset
    * an admin took out of a project has a closed period and stays out, so the source never undoes an admin.
    * Also resolves the open `no_site` / `site_not_linked` to-do of each placed asset.
    */
@@ -364,11 +364,6 @@ export class SiteLinker {
                AND NOT EXISTS (SELECT 1 FROM core.asset_project_period ap WHERE ap.asset_id = a.id)
             RETURNING a.id, a.external_id, a.project_id
           ),
-          periods AS (
-            INSERT INTO core.asset_project_period (asset_id, project_id, valid_from)
-            SELECT id, project_id, ${at} FROM placed
-            RETURNING 1
-          ),
           todos AS (
             UPDATE integration.link_todo t SET status = 'linked', resolved_at = ${at}
               FROM placed
@@ -378,7 +373,6 @@ export class SiteLinker {
             RETURNING 1
           )
           SELECT (SELECT count(*) FROM placed) AS placed,
-                 (SELECT count(*) FROM periods) AS periods,
                  (SELECT count(*) FROM todos) AS todos`.execute(trx);
         return Number(rows[0]?.placed ?? 0);
       });

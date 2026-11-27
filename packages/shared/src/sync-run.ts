@@ -3,7 +3,7 @@ import { z } from 'zod';
 /**
  * `integration.sync_run.details` (the catalogue_sync_details migration): the typed summary of one job run, one shape per
  * `job`. The health API (R-61) reads it through `syncRunDetailsSchema`. `sync_run.error` stays for
- * failures only. Later jobs (rollups) add their own members to the union.
+ * failures only. Later jobs add their own members to the union.
  */
 
 /**
@@ -176,6 +176,8 @@ export const livePollWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('parameter_flood'), count: z.number().int().min(1) }),
   /** A poll tick slower than the interval (the next tick is skipped by the scheduler). */
   z.object({ code: z.literal('slow_poll'), durationMs: z.number().int().min(0) }),
+  /** More than 100 closed buckets got late packets in one tick; only the oldest 100 are recorded in `lateBuckets`. Count of the rest. */
+  z.object({ code: z.literal('late_truncated'), count: z.number().int().min(1) }),
 ]);
 export type LivePollWarning = z.infer<typeof livePollWarningSchema>;
 
@@ -238,10 +240,83 @@ export const assetStateDetailsSchema = z.object({
 });
 export type AssetStateDetails = z.infer<typeof assetStateDetailsSchema>;
 
+/**
+ * Rollup job (S4-01, ADR 0007, docs/07 section 5). One row per tick that did work or hit a problem (an idle
+ * tick writes nothing). Counts and watermarks only: no values, no asset ids. Warnings are Nexus operational
+ * warnings (a log event and the `nexus.sync.warning` metric), like the other jobs.
+ */
+export const rollupWarningSchema = z.discriminatedUnion('code', [
+  /** Closed periods older than the surviving source rows were skipped, never recomputed (docs/06 section 6a, I6). */
+  z.object({
+    code: z.literal('retention_skipped'),
+    level: z.enum(['5m', '1h', '1d']),
+    count: z.number().int().min(1),
+  }),
+  /** More late buckets were queued than the pending limit; the NEWEST requests were dropped (the queue was full). Count of buckets. */
+  z.object({ code: z.literal('late_overflow'), count: z.number().int().min(1) }),
+  /** The saved progress could not be read (damaged value); the job started again from the retention floors. */
+  z.object({ code: z.literal('cursor_invalid') }),
+  /** The retry list was full: the oldest parked period was dropped and will not be retried. Count of periods. */
+  z.object({ code: z.literal('retry_overflow'), count: z.number().int().min(1) }),
+  /**
+   * A unit failed with a permanent error (SQLSTATE 22, 23 or 42) five ticks in a row, or kept failing with a
+   * transient one for more than 24 h. It is parked and retried about once an hour (`retrying`); S8-02 alerts on it.
+   */
+  z.object({
+    code: z.literal('unit_parked'),
+    level: z.enum(['5m', '1h', '1d']),
+    kind: z.enum(['normal', 'late']),
+    from: z.string(),
+  }),
+  /** After this tick closed buckets still wait (a restart or a long outage). Catch-up continues next tick. */
+  z.object({ code: z.literal('backlog'), buckets: z.number().int().min(1) }),
+  /** One step failed (error name and SQLSTATE only); the next tick retries from the same watermark. */
+  z.object({
+    code: z.literal('step_failed'),
+    level: z.enum(['5m', '1h', '1d']),
+    message: z.string().max(200),
+  }),
+  /** The tick took longer than its budget allows. */
+  z.object({ code: z.literal('slow_tick'), durationMs: z.number().int().min(0) }),
+]);
+export type RollupWarning = z.infer<typeof rollupWarningSchema>;
+
+export const rollupDetailsSchema = z.object({
+  job: z.literal('rollup'),
+  /** Closed 5-minute buckets refreshed for the first time, and rollup_5m rows they wrote. */
+  buckets: z.number().int().min(0),
+  bucketRows: z.number().int().min(0),
+  /** Closed buckets refreshed again because they got a late packet, and the rows they wrote. */
+  lateBuckets: z.number().int().min(0),
+  lateRows: z.number().int().min(0),
+  /** Closed hours and Dubai days combined (first time or after a late packet), and the rows written. */
+  hours: z.number().int().min(0),
+  hourRows: z.number().int().min(0),
+  days: z.number().int().min(0),
+  dayRows: z.number().int().min(0),
+  /** Everything before these instants is done (5-minute: bucket end; hour: hour end; day: Dubai day end). Null before the first run. */
+  doneThrough: z.object({
+    fiveMin: z.string().nullable(),
+    hour: z.string().nullable(),
+    day: z.string().nullable(),
+  }),
+  /** Late buckets still waiting for the next tick. */
+  pendingLate: z.number().int().min(0),
+  /** Units parked in this tick, and units now waiting in the hourly retry list (older rows: 0). */
+  parked: z.number().int().min(0).default(0),
+  retrying: z.number().int().min(0).default(0),
+  /** The tick stopped starting new work because its time budget was used. */
+  budgetReached: z.boolean(),
+  durationMs: z.number().int().min(0),
+  warnings: z.array(rollupWarningSchema),
+});
+export type RollupDetails = z.infer<typeof rollupDetailsSchema>;
+
 export const syncRunDetailsSchema = z.discriminatedUnion('job', [
   catalogueSyncDetailsSchema,
   maintenanceDetailsSchema,
   livePollDetailsSchema,
   assetStateDetailsSchema,
+  rollupDetailsSchema,
 ]);
 export type SyncRunDetails = z.infer<typeof syncRunDetailsSchema>;

@@ -82,6 +82,8 @@ Permission keys live in `packages/shared/src/permissions.ts`, the single source 
 
 **Asset moves and events (S3-09).** An admin can move an asset to another project (`core.asset.project_id`). Events and history written earlier keep the project they were written with. So event endpoints must scope on `e.project_id` (the event's own project) and never join live asset state (`core.asset`, `v_asset_live`) unscoped, or a user could read events of an asset that has since moved to a project they cannot see. Assign and unassign signal AccessChangedBus with the old and the new project ids, so the `project:{id}` live groups are re-evaluated. Creating a project and linking a source id are for all-projects admins only (`/admin/projects` POST and `/sources` POST): names, codes and source ids are global.
 
+**History stays with its project (Ahmed, 2026-11-27).** Readings taken while an asset belonged to project A stay visible only to A's users. After a move, B's users see only the readings from after the move. So **history reads must scope by `core.asset_project_period` (use `core.asset_project_at(asset_id, ts)`), not by the current `core.asset.project_id`**: packets, rollups, status and location history, the explorer and CSV exports (S4-03, S5, S6). Live state (`v_asset_live`, `latest_packet`) follows the current project. The periods are kept by a database trigger, so every writer is covered.
+
 ## 5. Frontend
 - MSAL `PublicClientApplication`, redirect flow on mobile and popup or redirect on desktop. Tokens stay in memory; `sessionStorage` is the MSAL cache.
 - `GET /v1/me` returns the user, roles, permissions and `projectScope` (`all`, and `projectIds` when not `all`). The UI hides things based on it, but **the API is the real check**.

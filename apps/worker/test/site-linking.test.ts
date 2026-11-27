@@ -251,12 +251,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await linkSite(project, '1270');
         await sync([ghafAsset('a1'), ghafAsset('a2'), ghafAsset('a3')]);
         // a1: unassigned by an admin (the project goes, the period was closed). a2: moved to another project.
-        await q(
-          `UPDATE core.asset SET project_id = NULL WHERE external_id = 'a1';
-           UPDATE core.asset_project_period SET valid_to = now() WHERE asset_id = (SELECT id FROM core.asset WHERE external_id = 'a1');
-           UPDATE core.asset SET project_id = $1 WHERE external_id = 'a2'`,
-          other,
-        );
+        await q(`UPDATE core.asset SET project_id = NULL WHERE external_id = 'a1'`);
+        await q(`UPDATE core.asset SET project_id = $1 WHERE external_id = 'a2'`, other);
         const run = await sync([ghafAsset('a1'), ghafAsset('a2'), ghafAsset('a3')]);
         expect(await assetProject('a1')).toBeNull();
         expect(await assetProject('a2')).toBe(other);

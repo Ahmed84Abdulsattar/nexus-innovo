@@ -344,6 +344,78 @@ CREATE INDEX asset_name_trgm_idx ON core.asset USING gin (name gin_trgm_ops);   
 CREATE TRIGGER asset_touch BEFORE UPDATE ON core.asset
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
+-- Which project an asset belonged to, and when (S3-09, ADR 0012 "History stays with its project"). Readings taken
+-- while an asset belonged to project A stay visible only to A's users; after a move, B's users see only what came
+-- after. History reads scope by this table (core.asset_project_at), never by the current core.asset.project_id.
+-- Written only by the trigger below, so every writer (admin API, worker, manual SQL) keeps it true. Never deleted.
+CREATE TABLE core.asset_project_period (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  asset_id    uuid NOT NULL REFERENCES core.asset(id),
+  project_id  uuid NOT NULL REFERENCES core.project(id),
+  valid_from  timestamptz NOT NULL DEFAULT now(),
+  valid_to    timestamptz,
+  CONSTRAINT asset_project_period_range_chk CHECK (valid_to IS NULL OR valid_to >= valid_from)
+);
+CREATE UNIQUE INDEX asset_project_period_open_uq ON core.asset_project_period (asset_id) WHERE valid_to IS NULL;
+CREATE INDEX asset_project_period_asset_idx ON core.asset_project_period (asset_id, valid_from);
+CREATE INDEX asset_project_period_project_idx ON core.asset_project_period (project_id, valid_from);
+
+-- No two periods of one asset overlap (half-open [valid_from, valid_to)). A trigger, not an exclusion constraint,
+-- so no extension is needed (btree_gist). Writers of one asset are already serialised by its core.asset row lock
+-- (the tracking trigger below runs inside the update of that row), so no per-row advisory lock is taken: a bulk insert
+-- of 20,000 assets must not exhaust the lock table.
+CREATE FUNCTION core.asset_project_period_no_overlap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM core.asset_project_period p
+     WHERE p.asset_id = NEW.asset_id AND p.id <> NEW.id
+       AND tstzrange(p.valid_from, p.valid_to) && tstzrange(NEW.valid_from, NEW.valid_to)
+  ) THEN
+    RAISE EXCEPTION 'asset % already has a project period that overlaps this one', NEW.asset_id
+      USING ERRCODE = '23P01';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER asset_project_period_no_overlap BEFORE INSERT OR UPDATE ON core.asset_project_period
+  FOR EACH ROW EXECUTE FUNCTION core.asset_project_period_no_overlap();
+
+-- Keeps the periods true whenever core.asset.project_id is set or changed, in the same transaction as the change.
+-- SECURITY DEFINER with a pinned search_path: the roles that move assets need no write access to the periods.
+CREATE FUNCTION core.asset_project_period_track() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, core AS $$
+DECLARE
+  v_close timestamptz;
+  v_at timestamptz := clock_timestamp();  -- not now(): a move that waited for the asset lock must come after the one before it
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    UPDATE core.asset_project_period SET valid_to = greatest(v_at, valid_from)
+     WHERE asset_id = NEW.id AND valid_to IS NULL
+    RETURNING valid_to INTO v_close;
+    v_at := coalesce(v_close, v_at);
+  END IF;
+  IF NEW.project_id IS NOT NULL THEN
+    INSERT INTO core.asset_project_period (asset_id, project_id, valid_from)
+    VALUES (NEW.id, NEW.project_id,
+            CASE WHEN TG_OP = 'INSERT' THEN least(v_at, NEW.created_at, NEW.first_seen_at) ELSE v_at END);
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER asset_project_period_track_ins AFTER INSERT ON core.asset
+  FOR EACH ROW WHEN (NEW.project_id IS NOT NULL)
+  EXECUTE FUNCTION core.asset_project_period_track();
+CREATE TRIGGER asset_project_period_track_upd AFTER UPDATE OF project_id ON core.asset
+  FOR EACH ROW WHEN (OLD.project_id IS DISTINCT FROM NEW.project_id)
+  EXECUTE FUNCTION core.asset_project_period_track();
+
+-- The project an asset belonged to at time ts (null: none then). Scope history reads with this.
+CREATE FUNCTION core.asset_project_at(p_asset_id uuid, p_ts timestamptz) RETURNS uuid
+LANGUAGE sql STABLE AS $$
+  SELECT p.project_id FROM core.asset_project_period p
+   WHERE p.asset_id = p_asset_id AND p.valid_from <= p_ts AND (p.valid_to IS NULL OR p_ts < p.valid_to)
+   ORDER BY p.valid_from DESC LIMIT 1
+$$;
+
 -- =====================================================================
 -- ACCESS
 -- =====================================================================
@@ -701,16 +773,47 @@ CREATE TABLE telemetry.asset_location_history (
 
 -- ---- Rollup functions (idempotent; safe to re-run for any window) ----
 -- PHASE 1 PATH (docs/adr/0007, amends 0003): SQL only, no in-memory accumulators.
---   refresh_rollup_5m(bucket_start, bucket_end) runs ONCE per CLOSED 5-minute bucket, at
+--   refresh_rollup_5m(bucket_start, bucket_end, p_assets) (window widened to whole buckets; p_assets = a batch of 1,000 assets, NULL = all) runs ONCE per CLOSED 5-minute bucket, at
 --   bucket end + rollup.close_grace_intervals x the current poll interval (default 2 x 60 s).
 --   Late packets: re-run for the affected closed buckets only. Never a sliding window, never every minute.
 -- refresh_rollup_combine() runs once per closed hour (1h, after the hour's last 5-min bucket) and once
 -- per closed Dubai day (1d). In-memory rollups are a scale trigger in docs/12 section 2 (new ADR).
-CREATE OR REPLACE FUNCTION telemetry.refresh_rollup_5m(p_from timestamptz, p_to timestamptz)
-RETURNS int LANGUAGE plpgsql AS $$
-DECLARE v_rows int;
+-- Idempotent for any window. The window is widened to whole 5-minute buckets (a partial last bucket must
+-- never overwrite a good row with a smaller one). `p_assets` limits the work to some assets so the worker
+-- can run it in batches of 1,000 (docs/07 section 4); NULL = every asset. Only numeric values roll up and a
+-- bucket without packets gets no row (absent, never zero). Buckets that begin before the oldest surviving
+-- rollup_5m partition are skipped (the insert would have no partition; docs/06 section 6a). The parent is
+-- locked ACCESS SHARE first, so a partition cannot be dropped between the check and the insert.
+CREATE OR REPLACE FUNCTION telemetry.refresh_rollup_5m(
+  p_from timestamptz, p_to timestamptz, p_assets uuid[] DEFAULT NULL
+) RETURNS int LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_rows int;
+  v_origin CONSTANT timestamptz := timestamptz '2000-01-01 00:00:00+00';
+  v_from timestamptz;
+  v_to timestamptz;
+  v_oldest timestamptz;
+  v_first timestamptz;
 BEGIN
-  p_from := date_bin('5 minutes', p_from, timestamptz '2000-01-01 00:00:00+00');
+  IF p_from IS NULL OR p_to IS NULL THEN
+    RAISE EXCEPTION 'refresh_rollup_5m: p_from and p_to are required';
+  END IF;
+  IF p_to - p_from > interval '2 days' THEN
+    RAISE EXCEPTION 'refresh_rollup_5m: the window is longer than 2 days';
+  END IF;
+  v_from := date_bin('5 minutes', p_from, v_origin);
+  v_to := date_bin('5 minutes', p_to, v_origin);
+  IF v_to < p_to THEN v_to := v_to + interval '5 minutes'; END IF;
+  LOCK TABLE telemetry.rollup_5m IN ACCESS SHARE MODE;
+  SELECT min((substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM \('([^']+)'\)$re$))::timestamptz)
+    INTO v_oldest
+    FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+   WHERE i.inhparent = 'telemetry.rollup_5m'::regclass;
+  IF v_oldest IS NULL THEN RETURN 0; END IF;
+  v_first := date_bin('5 minutes', v_oldest, v_origin);
+  IF v_first < v_oldest THEN v_first := v_first + interval '5 minutes'; END IF;
+  v_from := greatest(v_from, v_first);
+  IF v_from >= v_to THEN RETURN 0; END IF;
   INSERT INTO telemetry.rollup_5m AS r (asset_id, bucket, stats, packets)
   SELECT asset_id, bucket,
          jsonb_object_agg(k, jsonb_build_object('min', mn, 'max', mx, 'avg', av, 'last', lst, 'n', n)),
@@ -727,7 +830,8 @@ BEGIN
            count(DISTINCT p.ts) AS pk
     FROM telemetry.packet p
     CROSS JOIN LATERAL jsonb_each(p.values) e
-    WHERE p.ts >= p_from AND p.ts < p_to
+    WHERE p.ts >= v_from AND p.ts < v_to
+      AND (p_assets IS NULL OR p.asset_id = ANY (p_assets))
       AND jsonb_typeof(e.value) = 'number'
     GROUP BY 1, 2, 3
   ) s
@@ -738,22 +842,72 @@ BEGIN
   RETURN v_rows;
 END $$;
 
--- Combine finer rollups into coarser ones (weighted average by n).
---   p_source 'telemetry.rollup_5m' -> p_target 'telemetry.rollup_1h', p_width '1 hour'
+-- Combine finer rollups into coarser ones (weighted average by n). Exactly two pairs, each with its own
+-- width and zone (anything else is refused):
+--   p_source 'telemetry.rollup_5m' -> p_target 'telemetry.rollup_1h', p_width '1 hour', p_tz 'UTC'
 --   p_source 'telemetry.rollup_1h' -> p_target 'telemetry.rollup_1d', p_width '1 day', p_tz 'Asia/Dubai'
+-- A window longer than 2 days is refused. The window is widened to whole target buckets in p_tz.
+-- Retention guard (docs/06 section 6a, review I6): target buckets that begin before the oldest surviving
+-- partition of the source are skipped, because their source rows may have been dropped and the result would
+-- overwrite a good row with a smaller one; so are buckets before the oldest partition of a partitioned target
+-- (rollup_1h), which would have nowhere to go. The source is locked ACCESS SHARE first, so a partition cannot
+-- be dropped between the check and the read. `p_assets` as above.
 -- SECURITY INVOKER (the caller needs INSERT on the target; only nexus_worker has it). The tables are
 -- regclass parameters checked against the two allowed pairs, so the dynamic SQL below can only touch them.
 CREATE OR REPLACE FUNCTION telemetry.refresh_rollup_combine(
   p_source regclass, p_target regclass, p_width interval,
-  p_from timestamptz, p_to timestamptz, p_tz text DEFAULT 'UTC'
-) RETURNS int LANGUAGE plpgsql AS $$
-DECLARE v_rows int;
+  p_from timestamptz, p_to timestamptz, p_tz text DEFAULT 'UTC', p_assets uuid[] DEFAULT NULL
+) RETURNS int LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_rows int;
+  v_origin CONSTANT timestamp := timestamp '2000-01-01';
+  v_from timestamp;
+  v_to timestamp;
+  v_oldest timestamp;
+  v_first timestamp;
 BEGIN
+  IF p_from IS NULL OR p_to IS NULL OR p_width IS NULL OR p_tz IS NULL THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: p_from, p_to, p_width and p_tz are required';
+  END IF;
   IF (p_source, p_target) NOT IN (
        ('telemetry.rollup_5m'::regclass, 'telemetry.rollup_1h'::regclass),
        ('telemetry.rollup_1h'::regclass, 'telemetry.rollup_1d'::regclass)) THEN
     RAISE EXCEPTION 'refresh_rollup_combine: only rollup_5m to rollup_1h and rollup_1h to rollup_1d are allowed';
   END IF;
+  IF p_source = 'telemetry.rollup_5m'::regclass THEN
+    IF p_width <> interval '1 hour' OR p_tz <> 'UTC' THEN
+      RAISE EXCEPTION 'refresh_rollup_combine: rollup_5m to rollup_1h needs p_width 1 hour and p_tz UTC';
+    END IF;
+  ELSIF p_width <> interval '1 day' OR p_tz <> 'Asia/Dubai' THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: rollup_1h to rollup_1d needs p_width 1 day and p_tz Asia/Dubai';
+  END IF;
+  IF p_to - p_from > interval '2 days' THEN
+    RAISE EXCEPTION 'refresh_rollup_combine: the window is longer than 2 days';
+  END IF;
+  v_from := date_bin(p_width, p_from AT TIME ZONE p_tz, v_origin);
+  v_to := date_bin(p_width, p_to AT TIME ZONE p_tz, v_origin);
+  IF v_to < (p_to AT TIME ZONE p_tz) THEN v_to := v_to + p_width; END IF;
+  EXECUTE format('LOCK TABLE %s IN ACCESS SHARE MODE', p_source);
+  SELECT min((substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM \('([^']+)'\)$re$))::timestamptz AT TIME ZONE p_tz)
+    INTO v_oldest
+    FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+   WHERE i.inhparent = p_source;
+  IF v_oldest IS NULL THEN RETURN 0; END IF;
+  v_first := date_bin(p_width, v_oldest, v_origin);
+  IF v_first < v_oldest THEN v_first := v_first + p_width; END IF;
+  v_from := greatest(v_from, v_first);
+  IF p_target = 'telemetry.rollup_1h'::regclass THEN
+    EXECUTE format('LOCK TABLE %s IN ACCESS SHARE MODE', p_target);
+    SELECT min((substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM \('([^']+)'\)$re$))::timestamptz AT TIME ZONE p_tz)
+      INTO v_oldest
+      FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+     WHERE i.inhparent = p_target;
+    IF v_oldest IS NULL THEN RETURN 0; END IF;
+    v_first := date_bin(p_width, v_oldest, v_origin);
+    IF v_first < v_oldest THEN v_first := v_first + p_width; END IF;
+    v_from := greatest(v_from, v_first);
+  END IF;
+  IF v_from >= v_to THEN RETURN 0; END IF;
   EXECUTE format($f$
     INSERT INTO %s AS r (asset_id, bucket, stats, packets)
     SELECT asset_id, bucket,
@@ -775,6 +929,7 @@ BEGIN
                     date_bin($1, s.bucket AT TIME ZONE $4, timestamp '2000-01-01')) AS sum_packets
         FROM %s s
         WHERE s.bucket >= $2 AND s.bucket < $3
+          AND ($5::uuid[] IS NULL OR s.asset_id = ANY ($5))
       ) x
       CROSS JOIN LATERAL jsonb_each(x.stats) e
       GROUP BY 1, 2, 3
@@ -783,7 +938,7 @@ BEGIN
     ON CONFLICT (asset_id, bucket) DO UPDATE
       SET stats = EXCLUDED.stats, packets = EXCLUDED.packets, refreshed_at = now()
   $f$, p_target, p_source)
-  USING p_width, p_from, p_to, p_tz;
+  USING p_width, (v_from AT TIME ZONE p_tz), (v_to AT TIME ZONE p_tz), p_tz, p_assets;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END $$;
@@ -843,7 +998,7 @@ CREATE TABLE events.event_read (
 CREATE TABLE integration.sync_run (
   id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   source_system  text NOT NULL,
-  job            text NOT NULL,                -- catalogue_sync, live_poll, events_sync, backfill, rollups, maintenance
+  job            text NOT NULL,                -- catalogue_sync, live_poll, asset_state, rollup, maintenance
   started_at     timestamptz NOT NULL DEFAULT now(),
   finished_at    timestamptz,
   status         text NOT NULL DEFAULT 'running' CHECK (status IN ('running','ok','partial','failed','skipped')),

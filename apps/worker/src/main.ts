@@ -13,7 +13,7 @@ async function bootstrap(): Promise<void> {
   // docs/04: DATOMS_LIVE=false (the default) means fixtures.
   const live = process.env['DATOMS_LIVE'] === 'true';
   new Logger('Worker').log(
-    `worker started, DATOMS_LIVE=${live}, jobs: catalogue-sync, asset-state, live-poll, maintenance`,
+    `worker started, DATOMS_LIVE=${live}, jobs: catalogue-sync, asset-state, live-poll, rollup, maintenance`,
   );
 }
 

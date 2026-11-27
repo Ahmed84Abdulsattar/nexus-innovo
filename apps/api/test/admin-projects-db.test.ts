@@ -1501,6 +1501,168 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
     });
   });
 
+  describe('asset project periods (history stays with its project)', () => {
+    interface Period {
+      project_id: string;
+      valid_from: Date;
+      valid_to: Date | null;
+    }
+    const periods = async (assetId: string): Promise<Period[]> =>
+      (await q(
+        `SELECT project_id, valid_from, valid_to FROM core.asset_project_period WHERE asset_id = $1 ORDER BY valid_from, valid_to NULLS LAST`,
+        assetId,
+      )) as Period[];
+    const at = async (assetId: string, ts: string): Promise<string | null> =>
+      (
+        (await q(`SELECT core.asset_project_at($1, $2::timestamptz) AS p`, assetId, ts))[0] as {
+          p: string | null;
+        }
+      ).p;
+    const move = (projectId: string, assetIds: string[]) =>
+      call('POST', `/admin/projects/${projectId}/assets`, 'admin', { assetIds });
+
+    it('assign A, then B: the periods are [A, t1) and [B, t1, open); the helper answers by time', async () => {
+      const a = await makeProject({ name: 'Period A' });
+      const b = await makeProject({ name: 'Period B' });
+      const asset = await makeAsset();
+      expect(await periods(asset)).toEqual([]); // no project, no period
+      expect((await move(a.id, [asset])).statusCode).toBe(200);
+      const [first] = await periods(asset);
+      expect(first).toMatchObject({ project_id: a.id, valid_to: null });
+      await new Promise((r) => setTimeout(r, 30));
+      expect((await move(b.id, [asset])).statusCode).toBe(200);
+      const rows = await periods(asset);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ project_id: a.id });
+      expect(rows[1]).toMatchObject({ project_id: b.id, valid_to: null });
+      const t0 = rows[0]!.valid_from;
+      const t1 = rows[1]!.valid_from;
+      expect(rows[0]!.valid_to).toEqual(t1); // closed at the moment of the move, no gap, no overlap
+      expect(t1.getTime()).toBeGreaterThan(t0.getTime());
+      const iso = (d: Date, ms = 0) => new Date(d.getTime() + ms).toISOString();
+      expect(await at(asset, iso(t0, -1))).toBeNull();
+      expect(await at(asset, iso(t0, 1))).toBe(a.id);
+      expect(await at(asset, iso(t1, -1))).toBe(a.id);
+      expect(await at(asset, iso(t1, 1))).toBe(b.id);
+      // Exactly at the move the new period is in force (half-open: valid_to is excluded), to the microsecond.
+      const edge = (
+        await q(
+          `SELECT core.asset_project_at($1, valid_from) AS p,
+                  core.asset_project_at($1, valid_from - interval '1 microsecond') AS before
+             FROM core.asset_project_period WHERE asset_id = $1 AND project_id = $2`,
+          asset,
+          b.id,
+        )
+      )[0];
+      expect(edge).toEqual({ p: b.id, before: a.id });
+      expect(await at(asset, new Date().toISOString())).toBe(b.id);
+      // The unassigned and unknown cases.
+      expect(await at(NOBODY, new Date().toISOString())).toBeNull();
+    });
+
+    it('unassign closes the open period and opens none; assigning again opens a new one', async () => {
+      const a = await makeProject({ name: 'Period unassign' });
+      const asset = await makeAsset({ projectId: a.id }); // inserted with a project: the trigger opens a period
+      expect(await periods(asset)).toMatchObject([{ project_id: a.id, valid_to: null }]);
+      expect(
+        (
+          await call('POST', `/admin/projects/${a.id}/assets/remove`, 'admin', {
+            assetIds: [asset],
+          })
+        ).statusCode,
+      ).toBe(200);
+      const closed = await periods(asset);
+      expect(closed).toHaveLength(1);
+      expect(closed[0]!.valid_to).not.toBeNull();
+      expect(await at(asset, new Date().toISOString())).toBeNull();
+      expect((await move(a.id, [asset])).statusCode).toBe(200);
+      const again = await periods(asset);
+      expect(again.map((r) => r.valid_to === null)).toEqual([false, true]);
+    });
+
+    it("concurrent moves never leave two open periods, and the open one is the asset's project", async () => {
+      const projects = await Promise.all(
+        [1, 2, 3, 4, 5, 6].map((i) => makeProject({ name: `Race period ${i}` })),
+      );
+      const asset = await makeAsset();
+      const results = await Promise.all(projects.map((p) => move(p.id, [asset])));
+      expect(results.map((r) => r.statusCode)).toEqual(results.map(() => 200));
+      const open = (await periods(asset)).filter((r) => r.valid_to === null);
+      expect(open).toHaveLength(1);
+      expect(
+        (
+          (await q(`SELECT project_id FROM core.asset WHERE id = $1`, asset))[0] as {
+            project_id: string;
+          }
+        ).project_id,
+      ).toBe(open[0]!.project_id);
+    });
+
+    it('periods follow every writer: a plain SQL move and the migration backfill rule', async () => {
+      const a = await makeProject({ name: 'Period sql A' });
+      const b = await makeProject({ name: 'Period sql B' });
+      const asset = await makeAsset({ projectId: a.id });
+      await q(`UPDATE core.asset SET project_id = $2 WHERE id = $1`, asset, b.id);
+      await q(`UPDATE core.asset SET name = 'renamed' WHERE id = $1`, asset); // no change of project: no period
+      expect((await periods(asset)).map((r) => r.project_id)).toEqual([a.id, b.id]);
+      // Every assigned asset has exactly one open period for its current project.
+      const bad = await q(`
+        SELECT a.id FROM core.asset a
+         WHERE a.project_id IS NOT NULL
+           AND (SELECT count(*) FROM core.asset_project_period p WHERE p.asset_id = a.id AND p.valid_to IS NULL AND p.project_id = a.project_id) <> 1`);
+      expect(bad).toEqual([]);
+    });
+
+    it('two periods of one asset cannot overlap', async () => {
+      const a = await makeProject({ name: 'Period overlap' });
+      const asset = await makeAsset({ projectId: a.id });
+      await expect(
+        admin.query(
+          `INSERT INTO core.asset_project_period (asset_id, project_id, valid_from, valid_to) VALUES ($1,$2, now() - interval '1 hour', now() + interval '1 hour')`,
+          [asset, a.id],
+        ),
+      ).rejects.toMatchObject({ code: '23P01' });
+      await expect(
+        admin.query(`INSERT INTO core.asset_project_period (asset_id, project_id) VALUES ($1,$2)`, [
+          asset,
+          a.id,
+        ]),
+      ).rejects.toMatchObject({ code: '23P01' }); // a second open period
+    });
+
+    it('no role can write a period: the API and the worker have SELECT only', async () => {
+      const a = await makeProject({ name: 'Period grants' });
+      const asset = await makeAsset({ projectId: a.id });
+      const period = (
+        (await q(`SELECT id FROM core.asset_project_period WHERE asset_id = $1`, asset))[0] as {
+          id: string;
+        }
+      ).id;
+      for (const role of ['nexus_api', 'nexus_worker']) {
+        const c = new pg.Client({ connectionString: testDb.adminUrl });
+        await c.connect();
+        try {
+          await c.query(`SET ROLE ${role}`);
+          for (const statement of [
+            `DELETE FROM core.asset_project_period WHERE id = '${period}'`,
+            `UPDATE core.asset_project_period SET project_id = project_id WHERE id = '${period}'`,
+            `UPDATE core.asset_project_period SET valid_to = now() WHERE id = '${period}'`,
+            `INSERT INTO core.asset_project_period (asset_id, project_id) VALUES ('${asset}','${a.id}')`,
+          ]) {
+            await expect(c.query(statement), `${role}: ${statement}`).rejects.toMatchObject({
+              code: '42501',
+            });
+          }
+          expect(
+            (await c.query(`SELECT core.asset_project_at('${asset}', now()) AS p`)).rows[0],
+          ).toEqual({ p: a.id });
+        } finally {
+          await c.end();
+        }
+      }
+    });
+  });
+
   describe('a failed audit write rolls the change back', () => {
     const failOnce = () =>
       vi

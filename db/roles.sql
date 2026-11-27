@@ -37,10 +37,13 @@ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry FROM PUBLIC, n
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
 GRANT EXECUTE ON FUNCTION core.normalise_name(text) TO nexus_api, nexus_worker;
+-- History reads scope by the project in force at a time (core.asset_project_period). The periods are written only by a
+-- SECURITY DEFINER trigger, so no role gets INSERT, UPDATE or DELETE on the table.
+GRANT EXECUTE ON FUNCTION core.asset_project_at(uuid, timestamptz) TO nexus_api, nexus_worker;
 -- Worker: rollups (SECURITY INVOKER: they write with the worker's own INSERT rights) and partition
 -- maintenance (SECURITY DEFINER with a pinned search_path, owned by nexus_migrator, see db/schema.sql).
-GRANT EXECUTE ON FUNCTION telemetry.refresh_rollup_5m(timestamptz, timestamptz),
-                          telemetry.refresh_rollup_combine(regclass, regclass, interval, timestamptz, timestamptz, text),
+GRANT EXECUTE ON FUNCTION telemetry.refresh_rollup_5m(timestamptz, timestamptz, uuid[]),
+                          telemetry.refresh_rollup_combine(regclass, regclass, interval, timestamptz, timestamptz, text, uuid[]),
                           core.create_range_partitions(text, text, date, int),
                           core.drop_partitions_before(text, timestamptz)
   TO nexus_worker;

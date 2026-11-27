@@ -124,6 +124,14 @@ export interface CoreAsset {
   zone_id: string | null;
 }
 
+export interface CoreAssetProjectPeriod {
+  asset_id: string;
+  id: Generated<string>;
+  project_id: string;
+  valid_from: Generated<Timestamp>;
+  valid_to: Timestamp | null;
+}
+
 export interface CoreAssetType {
   category: string;
   code: string;
@@ -469,6 +477,7 @@ export interface DB {
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
   "core.asset": CoreAsset;
+  "core.asset_project_period": CoreAssetProjectPeriod;
   "core.asset_type": CoreAssetType;
   "core.building": CoreBuilding;
   "core.district": CoreDistrict;

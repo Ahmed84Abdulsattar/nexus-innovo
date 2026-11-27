@@ -208,6 +208,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       expect(r.rows.filter((x) => x.api_x).map((x) => x.f).sort()).toEqual([
         'access.user_project_ids(uuid,uuid[])',
         'access.user_roles(uuid,uuid[])',
+        'core.asset_project_at(uuid,timestamp with time zone)',
         'core.normalise_name(text)',
       ]);
       expect(r.rows.filter((x) => x.definer && x.api_x)).toEqual([]);
@@ -236,7 +237,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       const api = await connectAs(db.adminUrl, 'nexus_api');
       try {
         const call = (src: string, dst: string): string =>
-          `SELECT telemetry.refresh_rollup_combine('${src}', '${dst}', '1 hour', now() - interval '1 day', now())`;
+          src === 'telemetry.rollup_1h'
+            ? `SELECT telemetry.refresh_rollup_combine('${src}', '${dst}', '1 day', now() - interval '1 day', now(), 'Asia/Dubai')`
+            : `SELECT telemetry.refresh_rollup_combine('${src}', '${dst}', '1 hour', now() - interval '1 day', now())`;
         await worker.query(call('telemetry.rollup_5m', 'telemetry.rollup_1h'));
         await worker.query(call('telemetry.rollup_1h', 'telemetry.rollup_1d'));
         for (const [s, d] of [
@@ -367,7 +370,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     const rw = ['INSERT', 'SELECT', 'UPDATE'];
     const telemetryTables = ['asset_location_current','asset_location_history','asset_parameter','asset_status_current','asset_status_history','latest_packet','packet','parameter','rollup_1d','rollup_1h','rollup_5m'];
     const expected = new Map<string, string[]>([
-      ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw], ['core.project_source', ['SELECT']],
+      ['core.asset', rw], ['core.asset_type', rw], ['core.project', rw], ['core.project_source', ['SELECT']], ['core.asset_project_period', ['SELECT']],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below
