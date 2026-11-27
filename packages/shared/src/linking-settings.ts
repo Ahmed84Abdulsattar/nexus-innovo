@@ -8,6 +8,10 @@ import { z } from 'zod';
  *   name match, because a wrong automatic link would show equipment to the wrong project's users.
  * - `linking.create_projects_for_new_sites`: boolean. Default and fallback `false`.
  *
+ * - `linking.max_projects_created_per_run`: integer 0 to 1000, default and fallback 10. At most this many projects
+ *   are created from sites in one catalogue run; the rest become to-do items and a warning (a wrong source
+ *   cannot flood the portfolio with projects).
+ *
  * A missing or invalid value never throws and never loosens anything: it falls back to the safe default and
  * is reported in `invalid`, so the caller can log it (the stored value itself is not echoed).
  */
@@ -17,6 +21,7 @@ export type LinkingNameMatchMode = (typeof LINKING_NAME_MATCH_MODES)[number];
 export const LINKING_SETTING_KEYS = [
   'linking.name_match',
   'linking.create_projects_for_new_sites',
+  'linking.max_projects_created_per_run',
 ] as const;
 
 export const linkingNameMatchSchema = z.enum(LINKING_NAME_MATCH_MODES);
@@ -24,11 +29,13 @@ export const linkingNameMatchSchema = z.enum(LINKING_NAME_MATCH_MODES);
 export interface LinkingSettings {
   nameMatch: LinkingNameMatchMode;
   createProjectsForNewSites: boolean;
+  maxProjectsCreatedPerRun: number;
 }
 
 export const DEFAULT_LINKING_SETTINGS: LinkingSettings = {
   nameMatch: 'suggest',
   createProjectsForNewSites: false,
+  maxProjectsCreatedPerRun: 10,
 };
 
 export interface ParsedLinkingSettings {
@@ -55,5 +62,14 @@ export function parseLinkingSettings(
     if (typeof rawCreate === 'boolean') createProjectsForNewSites = rawCreate;
     else invalid.push('linking.create_projects_for_new_sites');
   }
-  return { settings: { nameMatch, createProjectsForNewSites }, invalid };
+  let maxProjectsCreatedPerRun = DEFAULT_LINKING_SETTINGS.maxProjectsCreatedPerRun;
+  const rawMax = values['linking.max_projects_created_per_run'];
+  if (rawMax !== undefined) {
+    if (typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 0 && rawMax <= 1000) {
+      maxProjectsCreatedPerRun = rawMax;
+    } else {
+      invalid.push('linking.max_projects_created_per_run');
+    }
+  }
+  return { settings: { nameMatch, createProjectsForNewSites, maxProjectsCreatedPerRun }, invalid };
 }

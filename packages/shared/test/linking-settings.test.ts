@@ -7,6 +7,7 @@ describe('parseLinkingSettings', () => {
     expect(DEFAULT_LINKING_SETTINGS).toEqual({
       nameMatch: 'suggest',
       createProjectsForNewSites: false,
+      maxProjectsCreatedPerRun: 10,
     });
   });
 
@@ -30,5 +31,17 @@ describe('parseLinkingSettings', () => {
     expect(parseLinkingSettings({ 'linking.name_match': null }).invalid).toEqual([
       'linking.name_match',
     ]);
+  });
+});
+
+describe('linking.max_projects_created_per_run', () => {
+  it('accepts an integer from 0 to 1000 and falls back to 10 otherwise', () => {
+    const cap = (v: unknown) => parseLinkingSettings({ 'linking.max_projects_created_per_run': v });
+    expect(cap(0).settings.maxProjectsCreatedPerRun).toBe(0);
+    expect(cap(1000).settings.maxProjectsCreatedPerRun).toBe(1000);
+    for (const bad of [-1, 1001, 2.5, '5', null]) {
+      expect(cap(bad).settings.maxProjectsCreatedPerRun).toBe(10);
+      expect(cap(bad).invalid).toEqual(['linking.max_projects_created_per_run']);
+    }
   });
 });

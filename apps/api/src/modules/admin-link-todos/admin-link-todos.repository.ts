@@ -249,6 +249,8 @@ export class AdminLinkTodosRepository {
     ctx: AuditContext,
   ): Promise<AdminLinkTodo> {
     return this.db.transaction().execute(async (trx) => {
+      // The worker's lock first: a dismissal and a worker decision about the same site never interleave.
+      await lockProjectIdentity(trx);
       const todo = await trx
         .selectFrom('integration.link_todo')
         .select(['id', 'source_system', 'entity_type', 'external_id', 'status'])

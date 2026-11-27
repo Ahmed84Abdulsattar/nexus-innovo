@@ -8,6 +8,7 @@ import {
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { DEFAULT_LINKING_SETTINGS, type LinkingSettings } from '@nexus/shared';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadCatalogueSettings } from '../src/catalogue/catalogue-settings.js';
@@ -54,10 +55,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let repo: KyselyCatalogueRepository;
     let clock = 0;
 
-    const sync = async (
-      assets: SourceAsset[],
-      linking: LinkingSettings = DEFAULT_LINKING_SETTINGS,
-    ) => {
+    const sync = async (assets: SourceAsset[], linking: Partial<LinkingSettings> = {}) => {
       const catalogue: SourceCatalogue = { assets, total: assets.length, complete: true };
       const connector: Pick<SourceConnector, 'sourceSystem' | 'listAssets'> = {
         sourceSystem: 'datoms',
@@ -69,7 +67,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       return runCatalogueSync({
         connector,
         repo,
-        settings: { ...base, linking },
+        settings: { ...base, linking: { ...DEFAULT_LINKING_SETTINGS, ...linking } },
         now: () => new Date(clock + 1_000 * tick++),
       });
     };
@@ -392,8 +390,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await siteTodo('1270')).toMatchObject({ payload: { reason: 'site_not_linked' } });
       });
 
-      it('two DATOMS sites with one name never join one project: the second is blocked and keeps a suggestion', async () => {
-        const project = await makeProject('GHAFWOODS');
+      it('two DATOMS sites with one name never join one project (both wait as ambiguous)', async () => {
+        await makeProject('GHAFWOODS');
         const second = { externalId: '1999', name: 'GHAFWOODS' };
         await sync(
           [
@@ -402,11 +400,27 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           ],
           { nameMatch: 'auto', createProjectsForNewSites: false },
         );
-        const winners = [...(await links('1270')), ...(await links('1999'))];
-        expect(winners).toHaveLength(1);
-        expect(winners[0]).toMatchObject({ project_id: project, link_method: 'auto_name' });
-        const blocked = (await siteTodo('1270')) ?? (await siteTodo('1999'));
-        expect(blocked).toMatchObject({
+        expect([...(await links('1270')), ...(await links('1999'))]).toHaveLength(0);
+        expect(await siteTodo('1270')).toMatchObject({ payload: { reason: 'ambiguous_name' } });
+        expect(await siteTodo('1999')).toMatchObject({ payload: { reason: 'ambiguous_name' } });
+      });
+
+      it('a second site of the same source is blocked from a project another site already links', async () => {
+        const project = await makeProject('GHAFWOODS');
+        await linkSite(project, '1270', 'created');
+        await sync(
+          [
+            {
+              externalId: 'b1',
+              name: 'Gen b1',
+              siteExternalId: '1999',
+              sourceSite: { externalId: '1999', name: 'GHAFWOODS' },
+            },
+          ],
+          { nameMatch: 'auto', createProjectsForNewSites: false },
+        );
+        expect(await links('1999')).toEqual([]);
+        expect(await siteTodo('1999')).toMatchObject({
           suggested_project_id: project,
           payload: { reason: 'name_match_blocked' },
         });
@@ -608,10 +622,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
         const seen: string[][] = [];
         const loaded = await loadCatalogueSettings(db, undefined, (keys) => seen.push(keys));
-        expect(loaded.retire.linking).toEqual({
-          nameMatch: 'suggest',
-          createProjectsForNewSites: false,
-        });
+        expect(loaded.retire.linking).toEqual(DEFAULT_LINKING_SETTINGS);
         expect(seen).toEqual([['linking.name_match', 'linking.create_projects_for_new_sites']]);
         await q(
           `UPDATE core.setting SET value = '"suggest"' WHERE key = 'linking.name_match';
@@ -619,6 +630,230 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
         const ok = await loadCatalogueSettings(db, undefined, (keys) => seen.push(keys));
         expect(ok.retire.linking).toEqual(DEFAULT_LINKING_SETTINGS);
+      });
+    });
+
+    describe('hardening (S3-02 security review)', () => {
+      const AUTO = { nameMatch: 'auto', createProjectsForNewSites: false } as const;
+      const AUTO_CREATE = { nameMatch: 'auto', createProjectsForNewSites: true } as const;
+      const siteAsset = (id: string, siteId: string, siteName: string | null): SourceAsset => ({
+        externalId: id,
+        name: `Gen ${id}`,
+        siteExternalId: siteId,
+        sourceSite: { externalId: siteId, name: siteName },
+      });
+
+      it('M5: a site unlinked by an admin while a run is placing assets places nothing into the old project', async () => {
+        const project = await makeProject('Ghafwoods');
+        await linkSite(project, '1270', 'created');
+        const holder = await adminPool.connect();
+        try {
+          // The admin unlink takes FOR UPDATE on the link row and has not committed yet.
+          await holder.query('BEGIN');
+          await holder.query(
+            `UPDATE core.project_source SET unlinked_at = now() WHERE external_id = '1270'`,
+          );
+          const running = sync([ghafAsset('a1'), ghafAsset('a2')]);
+          // The run resolved the site by identity (the unlink is not committed) and now waits at the placement.
+          await new Promise((r) => setTimeout(r, 800));
+          await holder.query('COMMIT');
+          const { details } = await running;
+          expect(await assetProject('a1')).toBeNull();
+          expect(await assetProject('a2')).toBeNull();
+          expect(details.linking).toMatchObject({ assetsPlaced: 0 });
+          expect(
+            (await q(`SELECT count(*)::int AS n FROM core.asset_project_period`))[0],
+          ).toMatchObject({ n: 0 });
+        } finally {
+          holder.release();
+        }
+      });
+
+      it('M1: auto never undoes an admin unlink: the site goes to the to-do list as previously_unlinked', async () => {
+        const project = await makeProject('GHAFWOODS');
+        await linkSite(project, '1270', 'created');
+        await q(`UPDATE core.project_source SET unlinked_at = now() WHERE external_id = '1270'`);
+        const run = await sync([ghafAsset('a1')], AUTO);
+        expect(await links('1270')).toMatchObject([{ unlinked_at: expect.anything() }]);
+        expect(await assetProject('a1')).toBeNull();
+        expect(await siteTodo('1270')).toMatchObject({
+          payload: { reason: 'previously_unlinked' },
+        });
+        expect(run.details.linking).toMatchObject({ autoLinked: 0 });
+        // Creation does not bring it back either, with no project of that name.
+        await q(`DELETE FROM core.project_source`);
+        await q(`DELETE FROM core.project`);
+        const proj2 = await makeProject('Something else');
+        await linkSite(proj2, '1270', 'created');
+        await q(`UPDATE core.project_source SET unlinked_at = now() WHERE external_id = '1270'`);
+        await sync([ghafAsset('a1')], AUTO_CREATE);
+        expect(await projectsNamed('GHAFWOODS')).toBe(0);
+      });
+
+      it('M2: a project renamed after the site was first seen is only suggested, never auto-linked', async () => {
+        const project = await makeProject('Another name');
+        await sync([ghafAsset('a1')], { nameMatch: 'suggest' });
+        expect(await siteTodo('1270')).toMatchObject({ payload: { reason: 'site_not_linked' } });
+        // Somebody renames the project to the site's name, then the setting is switched to auto.
+        await q(`UPDATE core.project SET name = 'GHAFWOODS' WHERE id = $1`, project);
+        const run = await sync([ghafAsset('a1')], AUTO);
+        expect(await links('1270')).toEqual([]);
+        expect(await assetProject('a1')).toBeNull();
+        expect(await siteTodo('1270')).toMatchObject({
+          suggested_project_id: project,
+          payload: { reason: 'name_match' },
+        });
+        expect(run.details.linking).toMatchObject({ autoLinked: 0, suggested: 1 });
+      });
+
+      it('M2: a project renamed BEFORE the site was first seen is still auto-linked', async () => {
+        const project = await makeProject('Old name');
+        await q(`UPDATE core.project SET name = 'GHAFWOODS' WHERE id = $1`, project);
+        await sync([ghafAsset('a1')], AUTO);
+        expect(await links('1270')).toMatchObject([
+          { project_id: project, link_method: 'auto_name' },
+        ]);
+      });
+
+      it('M3: two pending sites with one name are ambiguous, never linked or created, even with auto and create on', async () => {
+        const run = await sync(
+          [siteAsset('a1', '1270', 'Twin Site'), siteAsset('b1', '1999', 'twin  site')],
+          AUTO_CREATE,
+        );
+        expect((await q(`SELECT count(*)::int AS n FROM core.project`))[0]).toMatchObject({ n: 0 });
+        expect(await siteTodo('1270')).toMatchObject({ payload: { reason: 'ambiguous_name' } });
+        expect(await siteTodo('1999')).toMatchObject({ payload: { reason: 'ambiguous_name' } });
+        expect(run.details.linking).toMatchObject({ created: 0, autoLinked: 0, unmatched: 2 });
+        // A site whose to-do item is open and that this walk does not name still counts as a twin.
+        const again = await sync([siteAsset('c1', '2000', 'Twin Site')], AUTO_CREATE);
+        expect(await siteTodo('2000')).toMatchObject({ payload: { reason: 'ambiguous_name' } });
+        expect(again.details.linking).toMatchObject({ created: 0 });
+      });
+
+      it('M3: a project that exists and two sites of its name: both wait, nothing links', async () => {
+        await makeProject('GHAFWOODS');
+        await sync([ghafAsset('a1'), siteAsset('b1', '1999', 'GHAFWOODS')], AUTO);
+        expect(await links('1270')).toEqual([]);
+        expect(await links('1999')).toEqual([]);
+      });
+
+      it('M4: a dismissed item blocks automatic linking and creation', async () => {
+        const project = await makeProject('GHAFWOODS');
+        await sync([ghafAsset('a1')]);
+        await q(`UPDATE integration.link_todo SET status = 'ignored' WHERE external_id = '1270'`);
+        await sync([ghafAsset('a1')], AUTO_CREATE);
+        expect(await links('1270')).toEqual([]);
+        expect(await assetProject('a1')).toBeNull();
+        expect(await siteTodo('1270')).toMatchObject({ status: 'ignored' });
+        // Creation too: the same dismissed site with no project of that name.
+        await q(`UPDATE integration.link_todo SET suggested_project_id = NULL`);
+        await q(`DELETE FROM core.project WHERE id = $1`, project);
+        await sync([ghafAsset('a1')], AUTO_CREATE);
+        expect(await projectsNamed('GHAFWOODS')).toBe(0);
+      });
+
+      it('M4: a link to a retired project reopens a dismissed item (the facts changed)', async () => {
+        const project = await makeProject('Closed', true);
+        await linkSite(project, '1270');
+        await q(
+          `INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload, status)
+           VALUES ('datoms', 'site', '1270', '{"reason":"site_not_linked"}'::jsonb, 'ignored')`,
+        );
+        await sync([ghafAsset('a1')]);
+        expect(await siteTodo('1270')).toMatchObject({
+          status: 'open',
+          payload: { reason: 'project_retired' },
+        });
+      });
+
+      it('L2: a site name that is not a valid project name is a to-do, never matched or created', async () => {
+        const bell = String.fromCharCode(7);
+        const run = await sync(
+          [
+            siteAsset('a1', '1', `Bad${bell}name`),
+            siteAsset('a2', '2', 'x'.repeat(201)),
+            siteAsset('a3', '3', '  Fine   name '),
+          ],
+          AUTO_CREATE,
+        );
+        expect(await siteTodo('1')).toMatchObject({ payload: { reason: 'invalid_site_name' } });
+        expect(await siteTodo('2')).toMatchObject({ payload: { reason: 'invalid_site_name' } });
+        // A valid one is cleaned (trimmed, spaces collapsed by the same schema an admin's name goes through).
+        expect(await projectsNamed('Fine name')).toBe(1);
+        expect(run.details.linking).toMatchObject({ created: 1 });
+      });
+
+      it('L3: at most linking.max_projects_created_per_run projects are created, the rest wait with a warning', async () => {
+        const assets = ['A', 'B', 'C'].map((n, i) => siteAsset(`a${i}`, `s${i}`, `Cap ${n}`));
+        const run = await sync(assets, { ...AUTO_CREATE, maxProjectsCreatedPerRun: 2 });
+        expect((await q(`SELECT count(*)::int AS n FROM core.project`))[0]).toMatchObject({ n: 2 });
+        expect(run.details.linking).toMatchObject({ created: 2, unmatched: 1 });
+        expect(run.details.warnings).toEqual([{ code: 'creation_capped', count: 1 }]);
+        const waiting = await q(
+          `SELECT external_id FROM integration.link_todo WHERE entity_type = 'site' AND payload->>'reason' = 'site_not_linked'`,
+        );
+        expect(waiting).toHaveLength(1);
+        // The next run creates the third (no cap hit).
+        await sync(assets, AUTO_CREATE);
+        expect((await q(`SELECT count(*)::int AS n FROM core.project`))[0]).toMatchObject({ n: 3 });
+      });
+
+      it('I4: the links made in a run are listed (site id, project id, method)', async () => {
+        const project = await makeProject('GHAFWOODS');
+        const run = await sync([ghafAsset('a1'), siteAsset('n1', '77', 'New place')], AUTO_CREATE);
+        expect(run.details.linking?.links).toEqual(
+          expect.arrayContaining([
+            { siteExternalId: '1270', projectId: project, method: 'auto_name' },
+            expect.objectContaining({ siteExternalId: '77', method: 'created' }),
+          ]),
+        );
+        expect(run.details.linking?.links).toHaveLength(2);
+      });
+
+      it('L4: the worker role cannot set other project columns, move an assigned asset, or rewrite a to-do identity', async () => {
+        const project = await makeProject('Granted');
+        await linkSite(project, '1270');
+        await sync([ghafAsset('a1')]);
+        expect(await assetProject('a1')).toBe(project);
+        const other = await makeProject('Other');
+        // INSERT on core.project is limited to name.
+        await expect(
+          sql`INSERT INTO core.project (name, state) VALUES ('x', 'active')`.execute(db),
+        ).rejects.toThrow(/permission denied/);
+        await sql`INSERT INTO core.project (name) VALUES ('only a name')`.execute(db);
+        // An asset that has a project is never moved by the worker.
+        await expect(
+          sql`UPDATE core.asset SET project_id = ${other}::uuid WHERE external_id = 'a1'`.execute(
+            db,
+          ),
+        ).rejects.toThrow(/may only place an asset that has no project/);
+        await expect(
+          sql`UPDATE core.asset SET project_id = NULL WHERE external_id = 'a1'`.execute(db),
+        ).rejects.toThrow(/may only place an asset that has no project/);
+        // link_todo: the identity columns are read-only, the linking columns are writable.
+        await q(
+          `INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload)
+           VALUES ('datoms', 'site', 'zz', '{}'::jsonb)`,
+        );
+        await expect(
+          sql`UPDATE integration.link_todo SET external_id = 'yy' WHERE external_id = 'zz'`.execute(
+            db,
+          ),
+        ).rejects.toThrow(/permission denied/);
+        await sql`UPDATE integration.link_todo SET status = 'open', payload = '{"a":1}'::jsonb, suggested_project_id = NULL, resolved_by = NULL, resolved_at = NULL WHERE external_id = 'zz'`.execute(
+          db,
+        );
+      });
+
+      it('normalise_name folds Unicode spaces and drops zero-width characters', async () => {
+        const nbsp = String.fromCharCode(0xa0);
+        const zw = String.fromCharCode(0x200b);
+        const ideographic = String.fromCharCode(0x3000);
+        const rows = await q(
+          `SELECT core.normalise_name($1) AS n`,
+          `  Gh${zw}af${nbsp}${nbsp}woods${ideographic}One `,
+        );
+        expect(rows[0]).toEqual({ n: 'ghaf woods one' });
       });
     });
   },

@@ -43,12 +43,19 @@ export const invalidRowsWarningSchema = z.object({
 /** A row, page or total cap was hit (the response is not trusted): the walk is incomplete. */
 export const cappedWarningSchema = z.object({ code: z.literal('capped') });
 
+/** Sites that would have created a project were left in the to-do list: `linking.max_projects_created_per_run` was reached. Count only. */
+export const creationCappedWarningSchema = z.object({
+  code: z.literal('creation_capped'),
+  count: z.number().int().min(1),
+});
+
 export const catalogueWarningSchema = z.discriminatedUnion('code', [
   retireBlockedWarningSchema,
   incompleteWalkWarningSchema,
   duplicateIdsWarningSchema,
   invalidRowsWarningSchema,
   cappedWarningSchema,
+  creationCappedWarningSchema,
 ]);
 export type CatalogueWarning = z.infer<typeof catalogueWarningSchema>;
 export type CatalogueWarningCode = CatalogueWarning['code'];
@@ -79,6 +86,17 @@ export const catalogueLinkingDetailsSchema = z.object({
   assetsPlaced: z.number().int().min(0),
   /** Assets whose project differs from the one their site resolves to: left alone (an admin set it). */
   assetsKept: z.number().int().min(0),
+  /** The links made in this run (at most 100): site id and project id, never names. */
+  links: z
+    .array(
+      z.object({
+        siteExternalId: z.string().max(300),
+        projectId: z.string().max(100),
+        method: z.enum(['auto_name', 'created']),
+      }),
+    )
+    .max(100)
+    .optional(),
 });
 export type CatalogueLinkingDetails = z.infer<typeof catalogueLinkingDetailsSchema>;
 

@@ -8,7 +8,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   adminLinkTodoConfirmResultSchema,
   adminLinkTodoDismissSchema,
@@ -79,8 +79,17 @@ export class AdminLinkTodosController {
     return this.todos.confirm(params.id, auth.userId, audit);
   }
 
-  /** Dismiss an item (the worker never reopens it). 404 unknown; 409 when it is already linked. */
+  /**
+   * Dismiss an item (status `ignored`). A dismissal blocks automatic linking: the worker never links or creates a
+   * project for that site on its own again (even with `linking.name_match = auto`), and never reopens the item,
+   * except when the site's link points at a project that was retired. 404 unknown; 409 when it is already linked.
+   */
   @RequirePermission('admin.integrations')
+  @ApiOperation({
+    summary: 'Dismiss a linking to-do item',
+    description:
+      'Sets the item to ignored. A dismissal blocks automatic linking: the worker never links the site or creates a project for it on its own, whatever linking.name_match says, and never reopens the item (except when the site is linked to a project that was retired).',
+  })
   @Post(':id/dismiss')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The item after the change.', type: AdminLinkTodoDto })

@@ -1070,7 +1070,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
             source_payload: unknown;
           }
         ).source_payload,
-      ).toEqual({ name: 'Reported' });
+      ).toEqual({ externalId: 'todo-site-1', name: 'Reported' });
       expect(
         ((await auditRows('source_linked')).at(-1) as { details: { after: object } }).details.after,
       ).toMatchObject({ resolvedLinkTodo: true });

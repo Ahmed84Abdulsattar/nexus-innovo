@@ -277,7 +277,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           feeds_fields: false,
           linked_by: adminUserId,
         });
-        expect(row?.reason).toBe('name_match');
+        expect(row?.reason).toBeNull();
 
         expect(await auditCount()).toBe(auditBefore + 2);
         const linked = await q(
@@ -305,6 +305,55 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           (await call('POST', `/admin/link-todo/${todo.id}/confirm`, 'admin')).statusCode,
         ).toBe(409);
         expect(await auditCount()).toBe(auditBefore + 2);
+      });
+
+      it('keeps only the site id and name of the to-do payload in source_payload (I1)', async () => {
+        const p = await makeProject('Payload site');
+        const todo = await makeTodo({
+          name: 'Payload site',
+          suggested: p,
+          extra: { candidateProjectIds: [p], internal: 'x' },
+        });
+        expect(
+          (await call('POST', `/admin/link-todo/${todo.id}/confirm`, 'admin')).statusCode,
+        ).toBe(201);
+        const [row] = (await q(
+          `SELECT source_payload FROM core.project_source WHERE project_id = $1`,
+          p,
+        )) as { source_payload: unknown }[];
+        expect(row?.source_payload).toEqual({ externalId: todo.externalId, name: 'Payload site' });
+      });
+
+      it('a confirm and a dismiss wait for the worker lock (the advisory lock of match-or-create) (L1, L5)', async () => {
+        const p = await makeProject('Locked site');
+        const a = await makeTodo({ name: 'Locked site', suggested: p });
+        const b = await makeTodo({ name: 'Locked dismiss' });
+        const holder = new pg.Client({ connectionString: testDb.adminUrl });
+        await holder.connect();
+        try {
+          await holder.query('BEGIN');
+          await holder.query(
+            `SELECT pg_advisory_xact_lock(hashtextextended('nexus.admin_projects.identity', 0))`,
+          );
+          let done = 0;
+          const confirming = call('POST', `/admin/link-todo/${a.id}/confirm`, 'admin').then((r) => {
+            done++;
+            return r;
+          });
+          const dismissing = call('POST', `/admin/link-todo/${b.id}/dismiss`, 'admin', {}).then(
+            (r) => {
+              done++;
+              return r;
+            },
+          );
+          await new Promise((r) => setTimeout(r, 700));
+          expect(done).toBe(0);
+          await holder.query('COMMIT');
+          expect((await confirming).statusCode).toBe(201);
+          expect((await dismissing).statusCode).toBe(200);
+        } finally {
+          await holder.end();
+        }
       });
 
       it('404 for an unknown item; 422 for an item that is not a site', async () => {

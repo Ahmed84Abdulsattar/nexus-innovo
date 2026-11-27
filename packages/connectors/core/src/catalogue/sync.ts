@@ -120,6 +120,8 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
           at,
         )
       : { projectIdBySite: new Map<string, string>(), counts: emptySiteLinkCounts() };
+    if (resolution.creationsCapped)
+      warn({ code: 'creation_capped', count: resolution.creationsCapped });
     const placements: AssetPlacement[] = [];
     let assetsKept = 0;
 
@@ -152,17 +154,17 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
           seenAt: at,
         });
         typeTodo(a, type.known, addTodo);
-        const projectId = projectOf(a, resolution.projectIdBySite);
-        if (projectId) placements.push({ externalId: a.externalId, projectId });
+        const placement = placementOf(a, resolution.projectIdBySite);
+        if (placement) placements.push(placement);
         else siteTodo(a, addTodo);
         continue;
       }
       seenIds.push(a.externalId);
       if (row.retiredAt) reappeared++;
-      const projectId = projectOf(a, resolution.projectIdBySite);
-      if (projectId && !row.retiredAt) {
-        if (row.projectId === null) placements.push({ externalId: a.externalId, projectId });
-        else if (row.projectId !== projectId) assetsKept++;
+      const placement = placementOf(a, resolution.projectIdBySite);
+      if (placement && !row.retiredAt) {
+        if (row.projectId === null) placements.push(placement);
+        else if (row.projectId !== placement.projectId) assetsKept++;
       }
       const patch = diff(row, a, typeIndex, addTodo);
       if (patch) patches.push(patch);
@@ -237,6 +239,7 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         ...resolution.counts,
         assetsPlaced,
         assetsKept,
+        links: (resolution.links ?? []).slice(0, 100),
       },
       ...(deps.mode ? { mode: deps.mode } : {}),
     };
@@ -324,9 +327,15 @@ function siteOf(a: SourceAsset): ReportedSite | undefined {
   return undefined;
 }
 
-function projectOf(a: SourceAsset, byId: ReadonlyMap<string, string>): string | undefined {
+function placementOf(
+  a: SourceAsset,
+  byId: ReadonlyMap<string, string>,
+): AssetPlacement | undefined {
   const site = siteOf(a);
-  return site ? byId.get(site.externalId) : undefined;
+  const projectId = site ? byId.get(site.externalId) : undefined;
+  return site && projectId
+    ? { externalId: a.externalId, projectId, siteExternalId: site.externalId }
+    : undefined;
 }
 
 /** No project is ever invented (docs/07 section 6): a new asset whose site is not linked starts unlinked. */

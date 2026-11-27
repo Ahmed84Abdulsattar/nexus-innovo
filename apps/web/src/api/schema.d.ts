@@ -429,6 +429,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Dismiss a linking to-do item
+         * @description Sets the item to ignored. A dismissal blocks automatic linking: the worker never links the site or creates a project for it on its own, whatever linking.name_match says, and never reopens the item (except when the site is linked to a project that was retired).
+         */
         post: operations["AdminLinkTodosController_dismiss"];
         delete?: never;
         options?: never;

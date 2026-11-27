@@ -3,13 +3,14 @@ import {
   decideSite,
   emptySiteLinkCounts,
   type AssetPlacement,
+  type MadeLink,
   type ReportedSite,
   type SiteDecision,
   type SiteFacts,
   type SiteResolution,
 } from '@nexus/connectors-core';
 import type { Database, DB } from '@nexus/db';
-import type { LinkingSettings } from '@nexus/shared';
+import { projectNameSchema, type LinkingSettings } from '@nexus/shared';
 import { sql, type Transaction } from 'kysely';
 import { shortTx } from '../db/tx.js';
 
@@ -31,6 +32,21 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/** A site waiting for a decision: its name already run through `projectNameSchema` (L2). */
+interface PendingSite {
+  site: ReportedSite;
+  /** The source sent a name, but it is not a valid project name. */
+  nameInvalid: boolean;
+}
+
+function prepare(site: ReportedSite): PendingSite {
+  if (site.name === null) return { site, nameInvalid: false };
+  const parsed = projectNameSchema.safeParse(site.name);
+  return parsed.success
+    ? { site: { externalId: site.externalId, name: parsed.data }, nameInvalid: false }
+    : { site, nameInvalid: true };
 }
 
 interface LinkRow {
@@ -69,16 +85,17 @@ export class SiteLinker {
   ): Promise<SiteResolution> {
     const projectIdBySite = new Map<string, string>();
     const counts = emptySiteLinkCounts();
-    const pending: ReportedSite[] = [];
+    const links: MadeLink[] = [];
+    const pending: PendingSite[] = [];
 
     for (const batch of chunks(sites, READ_BATCH)) {
       this.signal?.throwIfAborted();
-      const links = await this.activeLinks(this.db, sourceSystem, batch);
+      const active = await this.activeLinks(this.db, sourceSystem, batch);
       const refresh: { site: ReportedSite; row: LinkRow }[] = [];
       for (const site of batch) {
-        const row = links.get(site.externalId);
+        const row = active.get(site.externalId);
         if (!row) {
-          pending.push(site);
+          pending.push(prepare(site));
           continue;
         }
         const decision = decideSite(site, factsOf(row), settings);
@@ -87,44 +104,86 @@ export class SiteLinker {
           projectIdBySite.set(site.externalId, decision.projectId);
           refresh.push({ site, row });
         } else if (decision.kind === 'todo') {
-          // The site's project is retired: never un-retired by the worker; the admin sees it again.
+          // The site's project is retired: never un-retired by the worker; the admin sees it again, even if
+          // the item was dismissed (the facts changed).
           await this.upsertSiteTodo(this.db, sourceSystem, site, decision, true);
         }
       }
       await this.refreshLinks(sourceSystem, refresh, at);
     }
 
+    // Sites that share a normalised name with another pending site (this walk, or an open to-do item of a site
+    // this walk did not name) are ambiguous: none of them is linked or created automatically.
+    const duplicates = await this.duplicatePendingNames(sourceSystem, pending);
+    const run = { created: 0, capped: 0 };
     for (const batch of chunks(pending, SITES_PER_TRANSACTION)) {
       await shortTx(this.db, this.signal, async (trx) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended(${IDENTITY_LOCK_NAME}, 0))`.execute(
           trx,
         );
-        for (const site of batch) {
-          const outcome = await this.resolveOne(trx, sourceSystem, site, settings, at);
-          if (outcome.projectId) projectIdBySite.set(site.externalId, outcome.projectId);
+        for (const item of batch) {
+          const outcome = await this.resolveOne(
+            trx,
+            sourceSystem,
+            item,
+            duplicates.has(item.site.externalId),
+            settings,
+            run,
+            at,
+          );
+          if (outcome.projectId) projectIdBySite.set(item.site.externalId, outcome.projectId);
+          if (outcome.link) links.push(outcome.link);
           countDecision(counts, outcome.decision);
         }
       });
     }
-    return { projectIdBySite, counts };
+    return { projectIdBySite, counts, links, creationsCapped: run.capped };
   }
 
   /** Under the lock. */
   private async resolveOne(
     trx: Transaction<DB>,
     sourceSystem: string,
-    site: ReportedSite,
+    item: PendingSite,
+    duplicatePending: boolean,
     settings: LinkingSettings,
+    run: { created: number; capped: number },
     at: Date,
-  ): Promise<{ decision: SiteDecision; projectId?: string }> {
+  ): Promise<{ decision: SiteDecision; projectId?: string; link?: MadeLink }> {
+    const { site } = item;
     const link = (await this.activeLinks(trx, sourceSystem, [site])).get(site.externalId);
+    const todo = await trx
+      .selectFrom('integration.link_todo')
+      .select(['status', 'created_at'])
+      .where('source_system', '=', sourceSystem)
+      .where('entity_type', '=', 'site')
+      .where('external_id', '=', site.externalId)
+      .executeTakeFirst();
     const name = site.name?.trim() ?? '';
-    const candidates = link || !name ? [] : await this.nameCandidates(trx, sourceSystem, name);
-    const decision = decideSite(
+    const lookup = link || item.nameInvalid || !name || todo?.status === 'ignored';
+    const candidates = lookup
+      ? []
+      : await this.nameCandidates(trx, sourceSystem, name, todo?.created_at);
+    const previouslyUnlinked = link
+      ? false
+      : await this.hasUnlinkedHistory(trx, sourceSystem, site);
+    let decision = decideSite(
       site,
-      { ...(link ? factsOf(link) : { nameCandidates: [] }), nameCandidates: candidates },
+      {
+        ...(link ? factsOf(link) : {}),
+        nameCandidates: candidates,
+        previouslyUnlinked,
+        duplicatePending,
+        nameInvalid: item.nameInvalid,
+        ...(todo ? { todoStatus: todo.status as 'open' | 'linked' | 'ignored' } : {}),
+      },
       settings,
     );
+    // The creation cap of the run (linking.max_projects_created_per_run): the rest wait in the to-do list.
+    if (decision.kind === 'create' && run.created >= settings.maxProjectsCreatedPerRun) {
+      run.capped++;
+      decision = { kind: 'todo', reason: 'site_not_linked' };
+    }
 
     switch (decision.kind) {
       case 'identity':
@@ -139,27 +198,120 @@ export class SiteLinker {
           'auto_name',
           at,
         );
-        if (!linked) return { decision: { kind: 'todo', reason: 'site_not_linked' } };
+        if (!linked) return this.conflict(trx, sourceSystem, site);
         await this.resolveSiteTodo(trx, sourceSystem, site.externalId, at);
-        return { decision, projectId: decision.projectId };
+        return {
+          decision,
+          projectId: decision.projectId,
+          link: {
+            siteExternalId: site.externalId,
+            projectId: decision.projectId,
+            method: 'auto_name',
+          },
+        };
       }
       case 'create': {
+        // A savepoint: should the link conflict, the project row of this attempt goes away with it (the
+        // worker has no DELETE) and the site becomes a to-do item instead of failing the whole batch.
+        await sql`SAVEPOINT linker_create`.execute(trx);
         const project = await trx
           .insertInto('core.project')
-          // state 'unknown' / state_origin 'source' are the column defaults: the source states no state yet
-          // (07 section 6), and an admin's later choice sets state_origin = 'admin'.
-          .values({ name: name })
+          // Only the name: state 'unknown' / state_origin 'source' are the column defaults (07 section 6).
+          .values({ name })
           .returning('id')
           .executeTakeFirstOrThrow();
         const linked = await this.insertLink(trx, sourceSystem, site, project.id, 'created', at);
-        if (!linked) throw new Error('a new project cannot have an active link already');
+        if (!linked) {
+          await sql`ROLLBACK TO SAVEPOINT linker_create`.execute(trx);
+          return this.conflict(trx, sourceSystem, site);
+        }
+        await sql`RELEASE SAVEPOINT linker_create`.execute(trx);
+        run.created++;
         await this.resolveSiteTodo(trx, sourceSystem, site.externalId, at);
-        return { decision, projectId: project.id };
+        return {
+          decision,
+          projectId: project.id,
+          link: { siteExternalId: site.externalId, projectId: project.id, method: 'created' },
+        };
       }
       case 'todo':
         await this.upsertSiteTodo(trx, sourceSystem, site, decision, false);
         return { decision };
     }
+  }
+
+  /** The unique "one active link per site id" index said no: somebody linked the site first. It is a to-do item. */
+  private async conflict(
+    trx: Transaction<DB>,
+    sourceSystem: string,
+    site: ReportedSite,
+  ): Promise<{ decision: SiteDecision }> {
+    const decision: SiteDecision = { kind: 'todo', reason: 'site_not_linked' };
+    await this.upsertSiteTodo(trx, sourceSystem, site, decision, false);
+    return { decision };
+  }
+
+  /** An admin unlinked this exact site from a project at some time (the link row stays as history). */
+  private async hasUnlinkedHistory(
+    trx: Transaction<DB>,
+    sourceSystem: string,
+    site: ReportedSite,
+  ): Promise<boolean> {
+    const row = await trx
+      .selectFrom('core.project_source')
+      .select('id')
+      .where('source_system', '=', sourceSystem)
+      .where('external_id', '=', site.externalId)
+      .where('unlinked_at', 'is not', null)
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
+   * External ids of the pending sites that share their normalised name with another pending site, or with a site
+   * whose to-do item is open (a site this walk did not name). Read before the locked loop, in one statement.
+   */
+  private async duplicatePendingNames(
+    sourceSystem: string,
+    pending: readonly PendingSite[],
+  ): Promise<Set<string>> {
+    const named = pending
+      .filter((p) => !p.nameInvalid && p.site.name?.trim())
+      .map((p) => ({ externalId: p.site.externalId, name: p.site.name }));
+    const out = new Set<string>();
+    for (const batch of chunks(named, READ_BATCH)) {
+      this.signal?.throwIfAborted();
+      const payload = JSON.stringify(batch);
+      const { rows } = await sql<{ ext: string }>`
+        WITH p AS (
+          SELECT e->>'externalId' AS ext, core.normalise_name(e->>'name') AS n
+            FROM jsonb_array_elements(${payload}::jsonb) AS e
+        ), o AS (
+          SELECT t.external_id AS ext, core.normalise_name(t.payload->>'name') AS n
+            FROM integration.link_todo t
+           WHERE t.source_system = ${sourceSystem} AND t.entity_type = 'site' AND t.status = 'open'
+             AND t.payload->>'name' IS NOT NULL
+             AND t.external_id NOT IN (SELECT ext FROM p)
+        )
+        SELECT p.ext FROM p
+         WHERE (SELECT count(*) FROM p p2 WHERE p2.n = p.n)
+             + (SELECT count(*) FROM o WHERE o.n = p.n) > 1`.execute(this.db);
+      for (const r of rows) out.add(r.ext);
+    }
+    // Names that only collide across read batches (more than 1,000 named pending sites): compare in memory too.
+    if (named.length > READ_BATCH) {
+      const seen = new Map<string, string>();
+      for (const n of named) {
+        const key = (n.name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+        const other = seen.get(key);
+        if (other !== undefined) {
+          out.add(other);
+          out.add(n.externalId);
+        } else seen.set(key, n.externalId);
+      }
+    }
+    return out;
   }
 
   private async activeLinks(
@@ -193,17 +345,24 @@ export class SiteLinker {
     trx: Transaction<DB>,
     sourceSystem: string,
     name: string,
+    todoCreatedAt: Date | undefined,
   ): Promise<SiteFacts['nameCandidates']> {
-    const { rows } = await sql<{ id: string; blocked: boolean }>`
+    const since = todoCreatedAt ?? null;
+    const { rows } = await sql<{ id: string; blocked: boolean; renamed: boolean }>`
       SELECT p.id,
              EXISTS (SELECT 1 FROM core.project_source s
                       WHERE s.project_id = p.id AND s.source_system = ${sourceSystem}
-                        AND s.unlinked_at IS NULL) AS blocked
+                        AND s.unlinked_at IS NULL) AS blocked,
+             (${since}::timestamptz IS NOT NULL AND p.name_changed_at >= ${since}::timestamptz) AS renamed
         FROM core.project p
        WHERE p.retired_at IS NULL
          AND core.normalise_name(p.name) = core.normalise_name(${name})
        ORDER BY p.created_at, p.id`.execute(trx);
-    return rows.map((r) => ({ projectId: r.id, blockedBySameSource: r.blocked }));
+    return rows.map((r) => ({
+      projectId: r.id,
+      blockedBySameSource: r.blocked,
+      renamedAfterSiteSeen: r.renamed,
+    }));
   }
 
   private async insertLink(
@@ -280,16 +439,16 @@ export class SiteLinker {
       ON CONFLICT (source_system, entity_type, external_id) DO UPDATE
          SET payload = EXCLUDED.payload,
              suggested_project_id = EXCLUDED.suggested_project_id,
-             status = CASE WHEN ${reopen} AND integration.link_todo.status = 'linked'
+             status = CASE WHEN ${reopen} AND integration.link_todo.status IN ('linked', 'ignored')
                            THEN 'open' ELSE integration.link_todo.status END,
-             resolved_by = CASE WHEN ${reopen} AND integration.link_todo.status = 'linked'
+             resolved_by = CASE WHEN ${reopen} AND integration.link_todo.status IN ('linked', 'ignored')
                                 THEN NULL ELSE integration.link_todo.resolved_by END,
-             resolved_at = CASE WHEN ${reopen} AND integration.link_todo.status = 'linked'
+             resolved_at = CASE WHEN ${reopen} AND integration.link_todo.status IN ('linked', 'ignored')
                                 THEN NULL ELSE integration.link_todo.resolved_at END
        WHERE (integration.link_todo.status = 'open'
               AND (integration.link_todo.payload IS DISTINCT FROM EXCLUDED.payload
                    OR integration.link_todo.suggested_project_id IS DISTINCT FROM EXCLUDED.suggested_project_id))
-          OR (${reopen} AND integration.link_todo.status = 'linked')
+          OR (${reopen} AND integration.link_todo.status IN ('linked', 'ignored'))
     `.execute(executor);
   }
 
@@ -352,14 +511,25 @@ export class SiteLinker {
       placed += await shortTx(this.db, this.signal, async (trx) => {
         const { rows } = await sql<{ placed: string }>`
           WITH req AS (
-            SELECT e->>'externalId' AS external_id, (e->>'projectId')::uuid AS project_id
+            SELECT e->>'externalId' AS external_id, (e->>'projectId')::uuid AS project_id,
+                   e->>'siteExternalId' AS site_id
               FROM jsonb_array_elements(${payload}::jsonb) AS e
           ),
-          placed AS (
-            UPDATE core.asset a SET project_id = req.project_id
+          -- The site-to-project map of this run may be stale: lock the active link rows first. An admin
+          -- unlink takes FOR UPDATE on the same row, so the two serialise and an unlinked site places nothing.
+          locked AS (
+            SELECT req.external_id, req.project_id
               FROM req
-              JOIN core.project p ON p.id = req.project_id AND p.retired_at IS NULL
-             WHERE a.source_system = ${sourceSystem} AND a.external_id = req.external_id
+              JOIN core.project_source s
+                ON s.source_system = ${sourceSystem} AND s.external_id = req.site_id
+               AND s.project_id = req.project_id AND s.unlinked_at IS NULL
+               FOR SHARE OF s
+          ),
+          placed AS (
+            UPDATE core.asset a SET project_id = locked.project_id
+              FROM locked
+              JOIN core.project p ON p.id = locked.project_id AND p.retired_at IS NULL
+             WHERE a.source_system = ${sourceSystem} AND a.external_id = locked.external_id
                AND a.project_id IS NULL AND a.retired_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM core.asset_project_period ap WHERE ap.asset_id = a.id)
             RETURNING a.id, a.external_id, a.project_id

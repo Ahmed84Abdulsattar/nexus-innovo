@@ -2641,6 +2641,7 @@
     },
     "/v1/admin/link-todo/{id}/dismiss": {
       "post": {
+        "description": "Sets the item to ignored. A dismissal blocks automatic linking: the worker never links the site or creates a project for it on its own, whatever linking.name_match says, and never reopens the item (except when the site is linked to a project that was retired).",
         "operationId": "AdminLinkTodosController_dismiss",
         "parameters": [
           {
@@ -2721,6 +2722,7 @@
             "entra": []
           }
         ],
+        "summary": "Dismiss a linking to-do item",
         "tags": [
           "admin-link-todo"
         ]

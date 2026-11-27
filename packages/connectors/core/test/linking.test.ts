@@ -10,7 +10,11 @@ import {
 } from '../src/index.js';
 
 const site = { externalId: '1270', name: 'GHAFWOODS' };
-const suggest: LinkingSettings = { nameMatch: 'suggest', createProjectsForNewSites: false };
+const suggest: LinkingSettings = {
+  nameMatch: 'suggest',
+  createProjectsForNewSites: false,
+  maxProjectsCreatedPerRun: 10,
+};
 const none: SiteFacts = { nameCandidates: [] };
 const one = (blocked = false): SiteFacts => ({
   nameCandidates: [{ projectId: 'p1', blockedBySameSource: blocked }],
@@ -26,6 +30,7 @@ describe('decideSite (ADR 0012 section 4.1)', () => {
         {
           nameMatch: 'auto',
           createProjectsForNewSites: true,
+          maxProjectsCreatedPerRun: 10,
         },
       ),
     ).toEqual({ kind: 'identity', projectId: 'p9', reopenedLink: true });
@@ -76,7 +81,13 @@ describe('decideSite (ADR 0012 section 4.1)', () => {
       ],
     };
     for (const nameMatch of ['suggest', 'auto'] as const) {
-      expect(decideSite(site, two, { nameMatch, createProjectsForNewSites: true })).toEqual({
+      expect(
+        decideSite(site, two, {
+          nameMatch,
+          createProjectsForNewSites: true,
+          maxProjectsCreatedPerRun: 10,
+        }),
+      ).toEqual({
         kind: 'todo',
         reason: 'ambiguous_name',
         candidateProjectIds: ['p1', 'p2'],
@@ -86,13 +97,82 @@ describe('decideSite (ADR 0012 section 4.1)', () => {
 
   it('creates a project only with creation on and no name candidate at all', () => {
     expect(decideSite(site, none, suggest)).toEqual({ kind: 'todo', reason: 'site_not_linked' });
-    expect(decideSite(site, none, { ...suggest, createProjectsForNewSites: true })).toEqual({
+    expect(
+      decideSite(site, none, {
+        ...suggest,
+        createProjectsForNewSites: true,
+        maxProjectsCreatedPerRun: 10,
+      }),
+    ).toEqual({
       kind: 'create',
     });
     // A matching project exists (here blocked, or with matching off): no duplicate is created.
     expect(
-      decideSite(site, one(), { nameMatch: 'off', createProjectsForNewSites: true }).kind,
+      decideSite(site, one(), {
+        nameMatch: 'off',
+        createProjectsForNewSites: true,
+        maxProjectsCreatedPerRun: 10,
+      }).kind,
     ).toBe('todo');
+  });
+
+  it('hardening rules: unlink history, rename, twins, dismissal and invalid names block automatic linking', () => {
+    const auto: LinkingSettings = {
+      ...suggest,
+      nameMatch: 'auto',
+      createProjectsForNewSites: true,
+    };
+    // An admin unlinked the site before: neither auto nor create.
+    expect(decideSite(site, { ...one(), previouslyUnlinked: true }, auto)).toEqual({
+      kind: 'todo',
+      reason: 'previously_unlinked',
+    });
+    expect(decideSite(site, { ...none, previouslyUnlinked: true }, auto)).toEqual({
+      kind: 'todo',
+      reason: 'previously_unlinked',
+    });
+    // Suggest is still fine after an unlink (a person confirms).
+    expect(decideSite(site, { ...one(), previouslyUnlinked: true }, suggest).kind).toBe('todo');
+    // Renamed after the site was first seen: suggested, not linked.
+    expect(
+      decideSite(
+        site,
+        {
+          nameCandidates: [
+            { projectId: 'p1', blockedBySameSource: false, renamedAfterSiteSeen: true },
+          ],
+        },
+        auto,
+      ),
+    ).toEqual({ kind: 'todo', reason: 'name_match', suggestedProjectId: 'p1' });
+    // A twin site waits, even with exactly one project of that name or none at all.
+    for (const facts of [one(), none]) {
+      expect(decideSite(site, { ...facts, duplicatePending: true }, auto)).toEqual({
+        kind: 'todo',
+        reason: 'ambiguous_name',
+      });
+    }
+    // A dismissed item blocks everything automatic; an invalid name is a to-do.
+    expect(decideSite(site, { ...one(), todoStatus: 'ignored' }, auto)).toEqual({
+      kind: 'todo',
+      reason: 'dismissed',
+    });
+    expect(decideSite(site, { ...none, nameInvalid: true }, auto)).toEqual({
+      kind: 'todo',
+      reason: 'invalid_site_name',
+    });
+    // An active link still wins over a dismissal (identity).
+    expect(
+      decideSite(
+        site,
+        {
+          activeLink: { projectId: 'p9', projectRetired: false, linkRetired: false },
+          nameCandidates: [],
+          todoStatus: 'ignored',
+        },
+        auto,
+      ).kind,
+    ).toBe('identity');
   });
 
   it('a site without a name cannot be matched or created', () => {
@@ -100,6 +180,7 @@ describe('decideSite (ADR 0012 section 4.1)', () => {
       decideSite({ externalId: '1', name: null }, none, {
         nameMatch: 'auto',
         createProjectsForNewSites: true,
+        maxProjectsCreatedPerRun: 10,
       }),
     ).toEqual({ kind: 'todo', reason: 'no_site_name' });
     expect(decideSite({ externalId: '1', name: '   ' }, none, suggest).kind).toBe('todo');
@@ -173,7 +254,11 @@ describe('catalogue sync with site linking (in-memory)', () => {
   it('auto links an exact name and places the assets; a second run changes nothing', async () => {
     const repo = new InMemoryCatalogueRepository(types);
     repo.projects.push({ id: 'p1', name: 'GHAFWOODS', retired: false });
-    const linking: LinkingSettings = { nameMatch: 'auto', createProjectsForNewSites: false };
+    const linking: LinkingSettings = {
+      nameMatch: 'auto',
+      createProjectsForNewSites: false,
+      maxProjectsCreatedPerRun: 10,
+    };
     const first = await run(repo, [asset('1', withSite)], linking);
     expect(first.details.linking).toMatchObject({ autoLinked: 1, assetsPlaced: 1 });
     expect(repo.links.get('1270')).toMatchObject({ projectId: 'p1', method: 'auto_name' });
@@ -190,6 +275,7 @@ describe('catalogue sync with site linking (in-memory)', () => {
     await run(on, [asset('1', withSite)], {
       nameMatch: 'suggest',
       createProjectsForNewSites: true,
+      maxProjectsCreatedPerRun: 10,
     });
     expect(on.projects).toHaveLength(1);
     expect(on.links.get('1270')).toMatchObject({ method: 'created' });

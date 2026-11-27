@@ -4,6 +4,7 @@ import {
   decideSite,
   emptySiteLinkCounts,
   type AssetPlacement,
+  type MadeLink,
   type ReportedSite,
   type SiteResolution,
 } from './linking.js';
@@ -116,6 +117,15 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
   ): Promise<SiteResolution> {
     const projectIdBySite = new Map<string, string>();
     const counts = emptySiteLinkCounts();
+    const links: MadeLink[] = [];
+    const pendingNames = new Map<string, number>();
+    for (const site of sites) {
+      if (!site.name?.trim() || this.links.has(site.externalId)) continue;
+      const n = site.name.trim().toLowerCase();
+      pendingNames.set(n, (pendingNames.get(n) ?? 0) + 1);
+    }
+    let created = 0;
+    let capped = 0;
     const norm = (v: string): string => v.trim().replace(/\s+/g, ' ').toLowerCase();
     for (const site of sites) {
       const link = this.links.get(site.externalId);
@@ -123,7 +133,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       const candidates = name
         ? this.projects.filter((p) => !p.retired && norm(p.name) === name)
         : [];
-      const decision = decideSite(
+      let decision = decideSite(
         site,
         {
           ...(link
@@ -136,6 +146,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
                 },
               }
             : {}),
+          duplicatePending: name !== null && (pendingNames.get(name) ?? 0) > 1,
           nameCandidates: candidates.map((c) => ({
             projectId: c.id,
             blockedBySameSource: [...this.links.values()].some((l) => l.projectId === c.id),
@@ -143,6 +154,10 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         },
         settings,
       );
+      if (decision.kind === 'create' && created >= settings.maxProjectsCreatedPerRun) {
+        decision = { kind: 'todo', reason: 'site_not_linked' };
+        capped++;
+      }
       countDecision(counts, decision);
       if (decision.kind === 'identity') {
         if (link) link.retired = false;
@@ -153,11 +168,18 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
           retired: false,
           method: 'auto_name',
         });
+        links.push({
+          siteExternalId: site.externalId,
+          projectId: decision.projectId,
+          method: 'auto_name',
+        });
         projectIdBySite.set(site.externalId, decision.projectId);
       } else if (decision.kind === 'create') {
         const id = `project-${++this.seq}`;
         this.projects.push({ id, name: site.name ?? site.externalId, retired: false });
+        created++;
         this.links.set(site.externalId, { projectId: id, retired: false, method: 'created' });
+        links.push({ siteExternalId: site.externalId, projectId: id, method: 'created' });
         projectIdBySite.set(site.externalId, id);
       } else {
         this.siteTodos.set(site.externalId, {
@@ -166,7 +188,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         });
       }
     }
-    return Promise.resolve({ projectIdBySite, counts });
+    return Promise.resolve({ projectIdBySite, counts, links, creationsCapped: capped });
   }
 
   placeAssets(_sys: string, placements: readonly AssetPlacement[]): Promise<number> {
@@ -176,7 +198,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       if (!a || a.projectId !== null || a.retiredAt) continue;
       if (this.periods.some((x) => x.externalId === p.externalId)) continue;
       a.projectId = p.projectId;
-      this.periods.push(p);
+      this.periods.push({ externalId: p.externalId, projectId: p.projectId });
       placed++;
     }
     return Promise.resolve(placed);

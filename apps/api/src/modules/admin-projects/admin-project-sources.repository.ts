@@ -19,7 +19,14 @@ import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import { isoTs } from '../admin-access/support.js';
-import { assertNotRetired, lockProject } from './support.js';
+import { assertNotRetired, lockProject, lockProjectIdentity } from './support.js';
+
+/** The site name out of a to-do payload, or null. */
+function payloadName(payload: unknown): string | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const name = (payload as Record<string, unknown>)['name'];
+  return typeof name === 'string' ? name.slice(0, 200) : null;
+}
 
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
 
@@ -132,6 +139,10 @@ export class AdminProjectSourcesRepository {
    * live in one place. The linking to-do confirm (S3-02) calls it with `confirmedNameSuggestion`, which is
    * recorded in the audit row. `link_method` is not named: the column default is 'admin' (nexus_api has no
    * INSERT privilege on that column).
+   *
+   * The caller MUST pass validated input (`adminProjectSourceCreateSchema`, or values the worker wrote). It takes
+   * the same advisory lock as the worker's match-or-create (taking it twice in a transaction is harmless), so a
+   * link and a worker decision about one site never interleave.
    */
   async linkIn(
     trx: Database,
@@ -142,6 +153,7 @@ export class AdminProjectSourcesRepository {
     options: { confirmedNameSuggestion?: boolean } = {},
   ): Promise<AdminProjectSource> {
     {
+      await lockProjectIdentity(trx);
       const project = await lockProject(trx, projectId);
       assertNotRetired(project);
 
@@ -176,7 +188,14 @@ export class AdminProjectSourcesRepository {
           feeds_fields: input.feedsFields,
           linked_by: actorUserId,
           ...(todo
-            ? { first_seen_at: todo.created_at, source_payload: JSON.stringify(todo.payload) }
+            ? {
+                first_seen_at: todo.created_at,
+                // Only the site as the worker reported it: id and name, nothing else of the to-do payload.
+                source_payload: JSON.stringify({
+                  externalId: input.externalId,
+                  name: payloadName(todo.payload),
+                }),
+              }
             : {}),
         })
         // Only the "one active link per source id" index can conflict here (the feeding link was checked above).

@@ -196,6 +196,7 @@ export interface CoreProject {
   longitude: Numeric | null;
   manager_name: string | null;
   name: string;
+  name_changed_at: Generated<Timestamp>;
   project_type: string | null;
   retired_at: Timestamp | null;
   state: Generated<string>;
