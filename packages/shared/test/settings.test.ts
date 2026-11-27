@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ADMIN_EDITABLE_SETTINGS,
   classifySettingKey,
+  DEPLOY_ONLY_NOT_YET_SEEDED,
   DEPLOY_ONLY_SETTING_KEYS,
   isAdminEditableSettingKey,
   parseAdminSettingValue,
@@ -39,7 +40,12 @@ describe('settings allowlist (Q53)', () => {
       editable.filter((k) => (DEPLOY_ONLY_SETTING_KEYS as readonly string[]).includes(k)),
     ).toEqual([]);
     const seeded = seededSettingKeys();
-    expect(DEPLOY_ONLY_SETTING_KEYS.filter((k) => !seeded.includes(k))).toEqual([]);
+    expect(
+      DEPLOY_ONLY_SETTING_KEYS.filter(
+        (k) =>
+          !seeded.includes(k) && !(DEPLOY_ONLY_NOT_YET_SEEDED as readonly string[]).includes(k),
+      ),
+    ).toEqual([]);
   });
 
   it('allows only the listed keys, in any case or padding', () => {

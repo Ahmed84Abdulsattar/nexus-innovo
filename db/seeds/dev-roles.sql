@@ -6,7 +6,7 @@
 -- screens. The group ids are made-up demo GUIDs (obviously fake: 00000000-0000-4000-8000-00000000a00N),
 -- NOT real Entra groups. Real groups are mapped by an admin in the Admin screen (R-60).
 -- `pnpm db:seed` runs this file only when APP_ENV is local or dev, and the file refuses to run unless the
--- database's own environment marker (nexus.environment, written by db:migrate) says local or dev.
+-- database's own environment marker (public.nexus_environment, written by db:migrate) says local or dev.
 -- No project_access rows here: the sample projects and the demo project access for the project manager
 -- and site user groups are in dev-sample-projects.sql; real projects arrive from the source or an admin.
 -- Safe to run again.
@@ -15,14 +15,12 @@ DO $$
 DECLARE
   env text;
 BEGIN
-  -- The environment marker `pnpm db:migrate` wrote with ALTER DATABASE ... SET nexus.environment (docs/06
-  -- section 8). Read from the catalogue, NOT with current_setting(): a session can SET nexus.environment
-  -- to anything, but it cannot change what is stored for the database.
-  SELECT substr(s, length('nexus.environment=') + 1) INTO env
-    FROM pg_db_role_setting r, unnest(r.setconfig) AS s
-   WHERE r.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-     AND r.setrole = 0
-     AND s LIKE 'nexus.environment=%';
+  -- The environment marker `pnpm db:migrate` wrote to public.nexus_environment (docs/06 section 8): a table
+  -- row only nexus_migrator can change, not a session setting. It travels with a dump or restore, so a copy
+  -- of prod stays prod. No table or no row reads as unset, which is refused.
+  IF to_regclass('public.nexus_environment') IS NOT NULL THEN
+    EXECUTE 'SELECT environment FROM public.nexus_environment' INTO env;
+  END IF;
   IF env IS NULL OR env NOT IN ('local', 'dev') THEN
     RAISE EXCEPTION 'db/seeds/dev-roles.sql is for APP_ENV=local or dev only (the database environment marker is %)',
       coalesce(env, 'unset');

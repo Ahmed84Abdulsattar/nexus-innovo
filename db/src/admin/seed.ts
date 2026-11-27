@@ -81,12 +81,19 @@ export async function seed(options: {
     if (!roles.rows[0]?.ok) throw new Error('The Nexus roles do not exist. Run `pnpm db:migrate` first.');
     // The database's own marker, written by `db:migrate` (environment.ts), must agree with APP_ENV. A
     // missing marker is refused too: the dev seeds would refuse it, and nothing should run unmarked.
-    const marker = await readEnvironmentMarker(client);
+    // Read as the table owner: the administrator login of a managed server is not guaranteed to see it.
+    await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
+    let marker: string | null;
+    try {
+      marker = await readEnvironmentMarker(client);
+    } finally {
+      await client.query('RESET ROLE');
+    }
     if (marker !== options.appEnv) {
       throw new Error(
         marker === null
-          ? `This database has no environment marker (nexus.environment). Run \`pnpm db:migrate\` with APP_ENV=${options.appEnv} first.`
-          : `This database is marked nexus.environment = ${marker}, but APP_ENV is ${options.appEnv}. Refusing to seed.`,
+          ? `This database has no environment marker (public.nexus_environment). Run \`pnpm db:migrate\` with APP_ENV=${options.appEnv} first.`
+          : `This database is marked as ${marker} (public.nexus_environment), but APP_ENV is ${options.appEnv}. Refusing to seed.`,
       );
     }
 

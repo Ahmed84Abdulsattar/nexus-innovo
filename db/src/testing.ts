@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
-import { ENVIRONMENT_SETTING } from './admin/environment.js';
 import { migrate } from './admin/migrate.js';
 import { MIGRATIONS_DIR, ROLES_FILE, SEEDS_DIR } from './admin/paths.js';
 import { seed } from './admin/seed.js';
@@ -83,9 +82,10 @@ async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, 
   await admin.query(`DROP DATABASE IF EXISTS "${building}" WITH (FORCE)`);
   if (withSeed) {
     await createFromTemplate(admin, building, await ensureTemplate(admin, url, false, hash));
-    // ALTER DATABASE settings are not copied by CREATE DATABASE ... TEMPLATE, so the marker is set again.
-    await setMarker(admin, building, 'dev');
+    // The marker row is copied with the template ('local'); the dev seed run needs 'dev', then it goes back.
+    await setMarker(withDatabaseName(url, building), 'dev');
     await seed({ url: withDatabaseName(url, building), appEnv: 'dev' });
+    await setMarker(withDatabaseName(url, building), 'local');
   } else {
     await admin.query(`CREATE DATABASE "${building}"`);
     await migrate({ url: withDatabaseName(url, building), direction: 'up', appEnv: 'local' });
@@ -94,9 +94,15 @@ async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, 
   return template;
 }
 
-/** Test databases are 'local' ones (db:migrate writes the same marker); tests that need another flip it with ALTER DATABASE. */
-async function setMarker(admin: pg.Client, name: string, env: string): Promise<void> {
-  await admin.query(`ALTER DATABASE "${name}" SET ${ENVIRONMENT_SETTING} = '${env}'`);
+/** Test databases are 'local' ones (db:migrate writes the same marker row); tests that need another UPDATE it as the administrator. */
+async function setMarker(databaseUrl: string, env: string): Promise<void> {
+  const c = new pg.Client({ connectionString: databaseUrl });
+  await c.connect();
+  try {
+    await c.query('UPDATE public.nexus_environment SET environment = $1', [env]);
+  } finally {
+    await c.end();
+  }
 }
 
 async function cloneTemplate(name: string, withSeed: boolean): Promise<void> {
@@ -113,7 +119,6 @@ async function cloneTemplate(name: string, withSeed: boolean): Promise<void> {
       await admin.query('SELECT pg_advisory_unlock($1)', [TEMPLATE_LOCK.toString()]);
     }
     await createFromTemplate(admin, name, template);
-    await setMarker(admin, name, 'local');
   } finally {
     await admin.end();
   }

@@ -138,14 +138,73 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('core.setting write guard', 
     });
   });
 
-  it('lets a member of nexus_api write the editable keys', async () => {
+  it('refuses by default: any key that is not on the allowlist, seeded or not (L1)', async () => {
+    await as(entra, async (c) => {
+      for (const key of ['made.up_key', 'display.timezone', 'archive.enabled', 'rollup.close_grace_intervals', 'display.stale_after_seconds ']) {
+        expect(await sqlState(c.query(`INSERT INTO core.setting (key, value) VALUES ($1, '600')`, [key])), key).toBe('42501');
+      }
+      expect(await sqlState(c.query(`UPDATE core.setting SET value = '"UTC"' WHERE key = 'display.timezone'`))).toBe('42501');
+    });
+  });
+
+  it('lets a member of nexus_api write the editable keys, with a whole number inside the bounds', async () => {
+    const good: Record<string, string> = {
+      'display.stale_after_seconds': '600',
+      'display.offline_after_seconds': '7200',
+      'catalogue.interval_minutes': '30',
+      'audit.sign_in_gap_minutes': '45',
+    };
     await as(entra, async (c) => {
       for (const key of EDITABLE) {
-        await c.query(`INSERT INTO core.setting (key, value) VALUES ($1, '600') ON CONFLICT (key) DO UPDATE SET value = '600'`, [key]);
-        const r = await c.query(`UPDATE core.setting SET value = '777', updated_at = now() WHERE key = $1`, [key]);
+        await c.query(`INSERT INTO core.setting (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2`, [key, good[key]]);
+        const r = await c.query(`UPDATE core.setting SET value = $2, updated_at = now() WHERE key = $1`, [key, good[key]]);
         expect(r.rowCount, key).toBe(1);
       }
+      // wrong type or out of range: refused with 23514 (check_violation)
+      for (const [key, value] of [
+        ['display.stale_after_seconds', '"600"'],
+        ['display.stale_after_seconds', '59'],
+        ['display.stale_after_seconds', '3601'],
+        ['display.stale_after_seconds', '600.5'],
+        ['display.offline_after_seconds', 'null'],
+        ['display.offline_after_seconds', '3599'],
+        ['display.offline_after_seconds', '2592001'],
+        ['catalogue.interval_minutes', '14'],
+        ['catalogue.interval_minutes', 'true'],
+        ['audit.sign_in_gap_minutes', '4'],
+        ['audit.sign_in_gap_minutes', '[60]'],
+      ] as const) {
+        expect(await sqlState(c.query(`UPDATE core.setting SET value = $2 WHERE key = $1`, [key, value])), `${key} ${value}`).toBe('23514');
+      }
     });
+  });
+
+  it('refuses a guarded write that goes through a SECURITY DEFINER wrapper owned by nexus_migrator (L2: session_user)', async () => {
+    const fn = `public.test_write_${randomBytes(3).toString('hex')}`;
+    await as('nexus_migrator', async (c) => {
+      await c.query(
+        `CREATE FUNCTION ${fn}(k text, v jsonb) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$ UPDATE core.setting SET value = v WHERE key = k $f$`,
+      );
+    });
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${fn}(text, jsonb) TO "${entra}"`);
+    const url = new URL(db.adminUrl);
+    url.username = entra;
+    url.password = '';
+    const login = new pg.Client({ connectionString: url.toString() });
+    await login.connect();
+    try {
+      // current_user is nexus_migrator inside the wrapper, session_user is the API login
+      expect(await sqlState(login.query(`SELECT ${fn}('budget.max_share', '0.5')`))).toBe('42501');
+      expect(await sqlState(login.query(`SELECT ${fn}('retention.packet_days', '1')`))).toBe('42501');
+      expect(await sqlState(login.query(`SELECT ${fn}('display.stale_after_seconds', '59')`))).toBe('23514');
+      // an allowed key and value still goes through
+      await login.query(`SELECT ${fn}('display.stale_after_seconds', '900')`);
+    } finally {
+      await login.end();
+      await admin.query(`DROP FUNCTION ${fn}(text, jsonb)`);
+    }
+    const r = await admin.query(`SELECT value FROM core.setting WHERE key = 'budget.max_share'`);
+    expect(r.rows[0].value).toBe(1);
   });
 
   it('limits UPDATE to value and updated_at (no description, no key) by grant', async () => {

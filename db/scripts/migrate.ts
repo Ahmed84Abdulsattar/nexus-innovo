@@ -1,5 +1,7 @@
 // pnpm db:migrate [up | down [N|all] | redo] [--confirm-database=<name>]
-//   up        apply every pending migration, then db/roles.sql (default)
+//   up        apply every pending migration, then db/roles.sql (default). Needs APP_ENV; writes it as the database's
+//             environment marker. An existing database that has migrations but no marker (and is not local with
+//             APP_ENV=local) also needs --confirm-database=<name>.
 //   down      revert the last migration (down 3 = three, down all = everything)
 //   redo      down one, then up
 // down and redo drop tables: they run freely only when APP_ENV=local and the database is on this machine. Elsewhere add
@@ -15,7 +17,7 @@ await runScript(async () => {
   const log = (message: string): void => console.log(message);
   try {
     if (command === 'up') {
-      const { applied } = await migrate({ url: target.url, direction: 'up', log });
+      const { applied } = await migrate({ url: target.url, direction: 'up', confirmDatabase, log });
       console.log(applied.length > 0 ? `applied: ${applied.join(', ')}` : 'already up to date');
     } else if (command === 'down') {
       const count = arg === 'all' ? Infinity : arg === undefined ? 1 : Number(arg);
@@ -24,7 +26,7 @@ await runScript(async () => {
       console.log(applied.length > 0 ? `reverted: ${applied.join(', ')}` : 'nothing to revert');
     } else if (command === 'redo') {
       await migrate({ url: target.url, direction: 'down', count: 1, confirmDatabase, log });
-      await migrate({ url: target.url, direction: 'up', log });
+      await migrate({ url: target.url, direction: 'up', confirmDatabase, log });
       console.log('redone');
     } else {
       throw new Error(`unknown command "${command}". Use: up | down [N|all] | redo`);

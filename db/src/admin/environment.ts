@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { databaseName, isLocalHost } from './guards.js';
 
 export type AppEnv = 'local' | 'dev' | 'prod';
 
@@ -7,44 +8,83 @@ export function parseAppEnv(value: string | undefined): AppEnv {
   throw new Error(`APP_ENV must be local, dev or prod (it is ${value ?? 'unset'}).`);
 }
 
-/** The database-level setting that says which environment a database belongs to (docs/06 section 8). */
-export const ENVIRONMENT_SETTING = 'nexus.environment';
+/** The table that holds the environment marker (migration 0011, docs/06 section 8). */
+export const ENVIRONMENT_TABLE = 'public.nexus_environment';
 
 /**
- * The environment marker stored for the current database, or null when none is set.
+ * The environment marker of the current database, or null when there is none (no table yet, or no row).
  *
- * It is read from `pg_db_role_setting`, the catalogue behind `ALTER DATABASE ... SET`, and NOT with
- * `SHOW nexus.environment`: any session can `SET nexus.environment = 'dev'` and a SHOW would believe
- * it. What is stored for the database can only be changed by its owner or a superuser. The SQL seeds
- * read the marker the same way (db/seeds/dev-*.sql).
+ * It is a one-row table owned by nexus_migrator, not an `ALTER DATABASE ... SET` setting: setting a custom
+ * parameter on a database needs a superuser, and the Azure Flexible Server administrator is not one. A
+ * session `SET` cannot fake a table row either. A dump or restore carries the row, so a copy of a prod
+ * database stays marked prod. The SQL seeds read the same table (db/seeds/dev-*.sql).
  */
 export async function readEnvironmentMarker(client: pg.Client): Promise<string | null> {
-  const res = await client.query<{ value: string }>(
-    `SELECT substr(s, length($1::text) + 2) AS value
-       FROM pg_db_role_setting r, unnest(r.setconfig) AS s
-      WHERE r.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND r.setrole = 0
-        AND s LIKE $1::text || '=%'`,
-    [ENVIRONMENT_SETTING],
+  const exists = await client.query<{ t: string | null }>(`SELECT to_regclass('${ENVIRONMENT_TABLE}') AS t`);
+  if (exists.rows[0]?.t == null) return null;
+  const res = await client.query<{ environment: string }>(`SELECT environment FROM ${ENVIRONMENT_TABLE}`);
+  return res.rows[0]?.environment ?? null;
+}
+
+function mismatch(marker: string, env: AppEnv): Error {
+  return new Error(
+    `This database is marked as ${marker} (public.nexus_environment), but APP_ENV is ${env}. Refusing to continue. ` +
+      `Check DATABASE_ADMIN_URL and APP_ENV; if the marker is really wrong, the database owner corrects it by hand.`,
   );
-  return res.rows[0]?.value ?? null;
 }
 
 /**
- * Writes the marker with `ALTER DATABASE ... SET nexus.environment` (needs the database owner, which
- * the administrator connection is). A database that already carries a different marker is refused:
- * pointing a prod database at APP_ENV=dev must not quietly turn it into a dev database. Changing a
- * marker on purpose is a manual ALTER DATABASE by an administrator (docs/06 section 8).
+ * Checks done before the first migration of a run (S8-01 review M1, trust on first use), as nexus_migrator:
+ *  - a marker that differs from APP_ENV is refused;
+ *  - with no marker, APP_ENV=local is accepted only for a database on this machine;
+ *  - with no marker on a database that already has migrations (it was set up before the marker existed),
+ *    the database is claimed only on a local machine with APP_ENV=local, or when the caller repeats the
+ *    database name (`--confirm-database=<name>`). A new, empty database needs no confirmation.
+ * Returns the marker found (null when none).
  */
-export async function markEnvironment(client: pg.Client, env: AppEnv): Promise<void> {
-  const current = await readEnvironmentMarker(client);
-  if (current === env) return;
-  if (current !== null) {
+export async function assertMayMigrate(
+  client: pg.Client,
+  options: { env: AppEnv; url: string; confirmDatabase?: string | undefined },
+): Promise<string | null> {
+  const marker = await readEnvironmentMarker(client);
+  if (marker !== null) {
+    if (marker !== options.env) throw mismatch(marker, options.env);
+    return marker;
+  }
+  const local = isLocalHost(options.url);
+  if (options.env === 'local' && !local) {
     throw new Error(
-      `This database is marked ${ENVIRONMENT_SETTING} = ${current}, but APP_ENV is ${env}. Refusing to change the marker. ` +
-        `Check DATABASE_ADMIN_URL and APP_ENV; if the marker is really wrong, an administrator fixes it with ALTER DATABASE.`,
+      'APP_ENV=local is for a database on this machine, but DATABASE_ADMIN_URL points to another host and the database has no environment marker. ' +
+        'Use APP_ENV=dev or prod for a shared database.',
     );
   }
-  const name = (await client.query<{ n: string }>('SELECT current_database() AS n')).rows[0]?.n ?? '';
-  await client.query(`ALTER DATABASE "${name.replaceAll('"', '""')}" SET ${ENVIRONMENT_SETTING} = '${env}'`);
+  if (!(options.env === 'local' && local)) {
+    const applied = await client.query<{ t: string | null }>(`SELECT to_regclass('public.pgmigrations') AS t`);
+    if (applied.rows[0]?.t != null) {
+      const rows = await client.query<{ n: string }>('SELECT count(*) AS n FROM public.pgmigrations');
+      if (Number(rows.rows[0]?.n ?? 0) > 0 && options.confirmDatabase !== databaseName(options.url)) {
+        throw new Error(
+          `This database already has migrations but no environment marker, so Nexus cannot tell which environment it is. ` +
+            `To mark it as ${options.env}, repeat the database name: --confirm-database=${databaseName(options.url)}.`,
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Writes the marker, as nexus_migrator, once the migrations have created the table. The insert does
+ * nothing when a row exists, then the row is read back and compared, so two first runs with different
+ * APP_ENV cannot both win. A mismatch is refused.
+ */
+export async function markEnvironment(client: pg.Client, env: AppEnv): Promise<void> {
+  const exists = await client.query<{ t: string | null }>(`SELECT to_regclass('${ENVIRONMENT_TABLE}') AS t`);
+  if (exists.rows[0]?.t == null) return; // migrated only part of the way (count), the table is not there yet
+  await client.query(
+    `INSERT INTO ${ENVIRONMENT_TABLE} (environment) VALUES ($1) ON CONFLICT (only_row) DO NOTHING`,
+    [env],
+  );
+  const marker = await readEnvironmentMarker(client);
+  if (marker !== env) throw mismatch(marker ?? 'unset', env);
 }

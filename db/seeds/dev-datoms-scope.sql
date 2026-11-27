@@ -8,21 +8,19 @@
 --       43644 Fuel Tank, 43514 Solar Inverter, 43512 DG Set, 42426 AC Sub-Meter
 -- Each value is changed only while it still holds its production default, so an admin's later change
 -- is never overwritten by a repeated seed. Production never runs this file: the file refuses unless the
--- database's own environment marker (nexus.environment, set by db:migrate) says local or dev.
+-- database's own environment marker (public.nexus_environment, set by db:migrate) says local or dev.
 -- Safe to run again.
 -- =====================================================================
 DO $$
 DECLARE
   env text;
 BEGIN
-  -- The environment marker `pnpm db:migrate` wrote with ALTER DATABASE ... SET nexus.environment (docs/06
-  -- section 8). Read from the catalogue, NOT with current_setting(): a session can SET nexus.environment
-  -- to anything, but it cannot change what is stored for the database.
-  SELECT substr(s, length('nexus.environment=') + 1) INTO env
-    FROM pg_db_role_setting r, unnest(r.setconfig) AS s
-   WHERE r.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-     AND r.setrole = 0
-     AND s LIKE 'nexus.environment=%';
+  -- The environment marker `pnpm db:migrate` wrote to public.nexus_environment (docs/06 section 8): a table
+  -- row only nexus_migrator can change, not a session setting. It travels with a dump or restore, so a copy
+  -- of prod stays prod. No table or no row reads as unset, which is refused.
+  IF to_regclass('public.nexus_environment') IS NOT NULL THEN
+    EXECUTE 'SELECT environment FROM public.nexus_environment' INTO env;
+  END IF;
   IF env IS NULL OR env NOT IN ('local', 'dev') THEN
     RAISE EXCEPTION 'db/seeds/dev-datoms-scope.sql is for APP_ENV=local or dev only (the database environment marker is %)',
       coalesce(env, 'unset');

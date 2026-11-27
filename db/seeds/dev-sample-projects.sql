@@ -6,7 +6,7 @@
 -- API be built and tested against real tables. They mirror apps/web/src/test/sampleProjects.ts (the
 -- MSW mock): the same names, states and UAE locations. The names are not real sites. Production
 -- never runs this file: the runner skips it for APP_ENV=prod, and the file refuses any other
--- environment: it checks the database's own marker (nexus.environment, written by db:migrate). Production starts empty.
+-- environment: it checks the database's own marker (public.nexus_environment, written by db:migrate). Production starts empty.
 --
 -- Own source system 'sample' (disabled, so no connector ever syncs it); one link per project except sample 10. Fixed ids
 -- 00000000-0000-4000-8000-00000000e0NN, so project_access rows can name them and a re-run changes
@@ -23,14 +23,12 @@ DO $$
 DECLARE
   env text;
 BEGIN
-  -- The environment marker `pnpm db:migrate` wrote with ALTER DATABASE ... SET nexus.environment (docs/06
-  -- section 8). Read from the catalogue, NOT with current_setting(): a session can SET nexus.environment
-  -- to anything, but it cannot change what is stored for the database.
-  SELECT substr(s, length('nexus.environment=') + 1) INTO env
-    FROM pg_db_role_setting r, unnest(r.setconfig) AS s
-   WHERE r.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-     AND r.setrole = 0
-     AND s LIKE 'nexus.environment=%';
+  -- The environment marker `pnpm db:migrate` wrote to public.nexus_environment (docs/06 section 8): a table
+  -- row only nexus_migrator can change, not a session setting. It travels with a dump or restore, so a copy
+  -- of prod stays prod. No table or no row reads as unset, which is refused.
+  IF to_regclass('public.nexus_environment') IS NOT NULL THEN
+    EXECUTE 'SELECT environment FROM public.nexus_environment' INTO env;
+  END IF;
   IF env IS NULL OR env NOT IN ('local', 'dev') THEN
     RAISE EXCEPTION 'db/seeds/dev-sample-projects.sql is for APP_ENV=local or dev only (the database environment marker is %)',
       coalesce(env, 'unset');

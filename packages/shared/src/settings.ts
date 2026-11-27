@@ -35,8 +35,8 @@ export type AdminEditableSettingKey = keyof typeof ADMIN_EDITABLE_SETTINGS;
 /**
  * Keys that exist in `core.setting` (db/schema.sql) and are NOT editable through the API. Listed
  * exactly, so a new key cannot slip in unclassified (the test compares this with the seed).
- * The database trigger refuses `nexus_api` members on the prefixes `budget.`, `poll.`, `retention.`,
- * `catalogue.retire_`, `privacy.`, `linking.` and on `access.admin_check_recent_days`.
+ * The database trigger (migration 0011) goes further: it refuses a `nexus_api` member every key that is not
+ * in ADMIN_EDITABLE_SETTINGS, with the same type and bounds (a test compares the two).
  */
 export const DEPLOY_ONLY_SETTING_KEYS = [
   'poll.interval_seconds',
@@ -58,9 +58,18 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'retention.status_history_days',
   'retention.location_history_days',
   'access.admin_check_recent_days',
+  'linking.name_match',
+  'linking.create_projects_for_new_sites',
+  'linking.max_projects_created_per_run',
   'display.timezone',
   'archive.enabled',
 ] as const;
+
+/**
+ * Deploy-only keys that are listed ahead of the migration that seeds them (S3-02 adds the last one). The
+ * seed-classification test accepts these as not yet seeded; remove an entry here once its migration is merged.
+ */
+export const DEPLOY_ONLY_NOT_YET_SEEDED = ['linking.max_projects_created_per_run'] as const;
 
 const normalise = (key: string): string => key.trim().toLowerCase();
 

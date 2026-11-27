@@ -107,6 +107,9 @@ GRANT INSERT, UPDATE ON core.asset_type, core.feature_flag TO nexus_api;        
 GRANT INSERT ON core.setting TO nexus_api;
 REVOKE UPDATE ON core.setting FROM nexus_api;
 GRANT UPDATE (value, updated_at) ON core.setting TO nexus_api;
+-- The environment marker (migration 0011) is written by nexus_migrator only; the apps read it at boot (S8-01 L3).
+REVOKE ALL ON public.nexus_environment FROM PUBLIC, nexus_api, nexus_worker;
+GRANT SELECT ON public.nexus_environment TO nexus_api, nexus_worker;
 GRANT INSERT, UPDATE, DELETE ON telemetry.status_map TO nexus_api;
 GRANT UPDATE (display_name, unit, category, is_hidden) ON telemetry.parameter TO nexus_api;           -- fill gaps only
 GRANT UPDATE ON integration.link_todo TO nexus_api;
