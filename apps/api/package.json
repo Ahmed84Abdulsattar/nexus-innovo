@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=../../.env --watch --import @swc-node/register/esm-register src/main.ts",
-    "build": "tsc -p tsconfig.build.json && node dist/openapi/generate.js",
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/check-api-dist.mjs && node dist/openapi/generate.js",
     "openapi:generate": "node dist/openapi/generate.js",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",

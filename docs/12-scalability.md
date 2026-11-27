@@ -81,3 +81,11 @@ Add one row per run (k6 summary kept with the PR or release notes).
 | Postgres | General Purpose 2–4 vCores, 256 GB storage autogrow, HA in prod | Memory Optimised 8+ vCores + replica |
 | Web PubSub | Standard, 1 unit (1,000 connections) | N units |
 | Static Web Apps | Standard | — |
+
+## 6. Deployment assertions for the infra (S0-02, S8-01)
+The apps refuse unsafe settings at start-up, but the Bicep and the pipeline must also state these, so a mistake is caught at deploy time and not at 02:00:
+- **`APP_ENV` is `dev` or `prod`** on every Container App (never `local`, never unset), and **`AUTH_MODE` is unset** (never `dev`). The API image is built with `pnpm --filter @nexus/api build`, which runs `scripts/check-api-dist.mjs` and fails if `apps/api/dist/dev` exists: the local sign-in code is not in the image at all (Q50). With `AUTH_MODE=dev` set anyway, the API stops with "the local sign-in module (src/dev) is not in this build".
+- **`CORS_ALLOWED_ORIGINS`** is the exact web origin (the API refuses to start in dev or prod without it) and **`TRUST_PROXY`** is set (`1` behind the Container Apps ingress).
+- **`DATOMS_MAX_SHARE_CEILING`** is set on the worker in every environment: `0.1` in dev, `1` in prod, explicitly (the worker refuses to start without it).
+- **Database environment marker:** `pnpm db:migrate` runs with `APP_ENV=dev` or `prod` and writes it with `ALTER DATABASE ... SET nexus.environment` (`06` section 8). The `dev-*.sql` seeds refuse unless it says `local` or `dev`. The migration step needs a role that owns the database.
+- **API login:** an Entra principal that is a **member of `nexus_api`** (not the role itself). A database trigger keeps the sensitive `core.setting` keys closed to any member of it (`06` section 8).
