@@ -12,6 +12,7 @@ import { AssetStateJob } from './asset-state.job.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
 import { MaintenanceJob } from './maintenance.job.js';
+import { RollupJob } from './rollup.job.js';
 import { WorkerConnector } from './worker-connector.js';
 
 /** Messages from the DATOMS client go to the Nest logger (endpoint, status, credits; never the token). */
@@ -79,7 +80,15 @@ const connectorLogger = new Logger('DatomsClient');
     LivePollJob,
     AssetStateJob,
     MaintenanceJob,
+    RollupJob,
   ],
-  exports: [CatalogueSyncJob, LivePollJob, AssetStateJob, MaintenanceJob, SchedulerService],
+  exports: [
+    CatalogueSyncJob,
+    LivePollJob,
+    AssetStateJob,
+    MaintenanceJob,
+    RollupJob,
+    SchedulerService,
+  ],
 })
 export class JobsModule {}

@@ -236,7 +236,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       const api = await connectAs(db.adminUrl, 'nexus_api');
       try {
         const call = (src: string, dst: string): string =>
-          `SELECT telemetry.refresh_rollup_combine('${src}', '${dst}', '1 hour', now() - interval '1 day', now())`;
+          src === 'telemetry.rollup_1h'
+            ? `SELECT telemetry.refresh_rollup_combine('${src}', '${dst}', '1 day', now() - interval '1 day', now(), 'Asia/Dubai')`
+            : `SELECT telemetry.refresh_rollup_combine('${src}', '${dst}', '1 hour', now() - interval '1 day', now())`;
         await worker.query(call('telemetry.rollup_5m', 'telemetry.rollup_1h'));
         await worker.query(call('telemetry.rollup_1h', 'telemetry.rollup_1d'));
         for (const [s, d] of [

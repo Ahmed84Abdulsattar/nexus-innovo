@@ -317,6 +317,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(res.details.lateBuckets).toEqual([new Date(bucket).toISOString()]); // the open bucket is not listed
     });
 
+    it('counts the late buckets beyond 100 (late_truncated) and keeps the ones of pages already written when the tick fails (L5)', async () => {
+      const start = Math.floor((base - 12 * 60 * MIN) / 300_000) * 300_000;
+      const pages = Array.from({ length: 105 }, (_, i) =>
+        batch([reading(DG, new Date(start + i * 300_000 + 60_000), { a: i })]),
+      );
+      const many = makePoller(
+        rig.db,
+        fakeConnector(() => pages),
+        {},
+        { t: base },
+      );
+      const res = await run(many);
+      expect(res.details.lateBuckets).toHaveLength(100);
+      expect(res.details.lateBuckets[0]).toBe(new Date(start).toISOString()); // the oldest are kept
+      expect(res.details.warnings).toContainEqual({ code: 'late_truncated', count: 5 });
+
+      const failing = {
+        sourceSystem: 'datoms',
+        readLatest: () =>
+          (async function* () {
+            yield batch([reading(AC, new Date(start + 60_000), { a: 1 })]);
+            throw new Error('boom');
+          })(),
+      };
+      const r = makePoller(rig.db, failing as never, {}, { t: base });
+      await expect(run(r)).rejects.toThrow('boom');
+      const row = await lastRun(rig.admin);
+      expect(row.status).toBe('failed');
+      expect((row.details as { lateBuckets: string[] }).lateBuckets).toEqual([
+        new Date(start).toISOString(),
+      ]);
+    });
+
     it('only a closed bucket is rolled up: refresh_rollup_5m after the grace, and again only for a late packet', async () => {
       const bucket = Math.floor((base - 30 * MIN) / 300_000) * 300_000;
       const mk = (offsets: number[]) =>

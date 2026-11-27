@@ -39,8 +39,8 @@ GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_i
 GRANT EXECUTE ON FUNCTION core.normalise_name(text) TO nexus_api, nexus_worker;
 -- Worker: rollups (SECURITY INVOKER: they write with the worker's own INSERT rights) and partition
 -- maintenance (SECURITY DEFINER with a pinned search_path, owned by nexus_migrator, see db/schema.sql).
-GRANT EXECUTE ON FUNCTION telemetry.refresh_rollup_5m(timestamptz, timestamptz),
-                          telemetry.refresh_rollup_combine(regclass, regclass, interval, timestamptz, timestamptz, text),
+GRANT EXECUTE ON FUNCTION telemetry.refresh_rollup_5m(timestamptz, timestamptz, uuid[]),
+                          telemetry.refresh_rollup_combine(regclass, regclass, interval, timestamptz, timestamptz, text, uuid[]),
                           core.create_range_partitions(text, text, date, int),
                           core.drop_partitions_before(text, timestamptz)
   TO nexus_worker;
