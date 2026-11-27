@@ -100,6 +100,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/equipment/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ProjectSummaryController_equipment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/energy/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ProjectSummaryController_energy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ProjectSummaryController_assets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit": {
         parameters: {
             query?: never;
@@ -360,6 +408,151 @@ export interface components {
             managerName: string | null;
             /** Format: date-time */
             updatedAt: string;
+        };
+        EquipmentSummaryDto_Output: {
+            /** Format: uuid */
+            projectId: string;
+            total: number;
+            byType: {
+                assetType: string | null;
+                displayName: string | null;
+                category: string | null;
+                count: number;
+                byStatus: {
+                    sourceValue: string | null;
+                    /** @enum {string} */
+                    display: "running" | "idle" | "maintenance" | "off" | "unknown";
+                    count: number;
+                }[];
+                freshness: {
+                    newestPacketAt: string | null;
+                    noData: number;
+                    stale: number;
+                    offline: number;
+                };
+            }[];
+            byStatus: {
+                sourceValue: string | null;
+                /** @enum {string} */
+                display: "running" | "idle" | "maintenance" | "off" | "unknown";
+                count: number;
+            }[];
+            freshness: {
+                newestPacketAt: string | null;
+                noData: number;
+                stale: number;
+                offline: number;
+            };
+            thresholds: {
+                staleAfterSeconds: number;
+                offlineAfterSeconds: number;
+            };
+        };
+        EnergySummaryDto_Output: {
+            /** Format: uuid */
+            projectId: string;
+            equipment: {
+                total: number;
+                byType: {
+                    assetType: string | null;
+                    displayName: string | null;
+                    category: string | null;
+                    count: number;
+                    byStatus: {
+                        sourceValue: string | null;
+                        /** @enum {string} */
+                        display: "running" | "idle" | "maintenance" | "off" | "unknown";
+                        count: number;
+                    }[];
+                    freshness: {
+                        newestPacketAt: string | null;
+                        noData: number;
+                        stale: number;
+                        offline: number;
+                    };
+                }[];
+                byStatus: {
+                    sourceValue: string | null;
+                    /** @enum {string} */
+                    display: "running" | "idle" | "maintenance" | "off" | "unknown";
+                    count: number;
+                }[];
+                freshness: {
+                    newestPacketAt: string | null;
+                    noData: number;
+                    stale: number;
+                    offline: number;
+                };
+            };
+            parameterCategories: string[];
+            assets: {
+                /** Format: uuid */
+                assetId: string;
+                externalId: string;
+                name: string;
+                assetType: string | null;
+                statusSourceValue: string | null;
+                /** @enum {string} */
+                statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
+                ts: string | null;
+                receivedAt: string | null;
+                stale: boolean;
+                offline: boolean;
+                values: {
+                    key: string;
+                    displayName: string | null;
+                    unit: string | null;
+                    value: number | string | boolean;
+                }[];
+            }[];
+            siteMetrics: {
+                /** Format: uuid */
+                assetId: string;
+                externalId: string;
+                name: string;
+                assetType: string | null;
+                statusSourceValue: string | null;
+                /** @enum {string} */
+                statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
+                ts: string | null;
+                receivedAt: string | null;
+                stale: boolean;
+                offline: boolean;
+                values: {
+                    key: string;
+                    displayName: string | null;
+                    unit: string | null;
+                    value: number | string | boolean;
+                }[];
+            }[];
+            thresholds: {
+                staleAfterSeconds: number;
+                offlineAfterSeconds: number;
+            };
+        };
+        ProjectAssetPageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                externalId: string;
+                name: string;
+                assetType: string | null;
+                assetTypeName: string | null;
+                category: string | null;
+                make: string | null;
+                model: string | null;
+                statusSourceValue: string | null;
+                /** @enum {string} */
+                statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
+                statusSince: string | null;
+                lastPacketAt: string | null;
+                stale: boolean;
+                offline: boolean;
+                latitude: number | null;
+                longitude: number | null;
+                locationAt: string | null;
+            }[];
+            nextCursor: string | null;
         };
         AuditPageDto_Output: {
             items: {
@@ -793,6 +986,174 @@ export interface operations {
             };
             /** @description Not found, or out of the caller's project scope. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ProjectSummaryController_equipment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Equipment box. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EquipmentSummaryDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ProjectSummaryController_energy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Energy box. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnergySummaryDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ProjectSummaryController_assets: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. */
+                cursor?: string;
+                /** @description Asset type code (core.asset_type.code). */
+                type?: string;
+                /** @description Asset type category. */
+                category?: string;
+                /** @description DATOMS status label exactly as stored. */
+                status?: string;
+                /** @description Searches the asset name. */
+                q?: string;
+            };
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Assets of the project. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectAssetPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

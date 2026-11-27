@@ -10,6 +10,7 @@ import { AuditModule } from './modules/audit/audit.module.js';
 import { AccessModule } from './modules/access/access.module.js';
 import { ClientConfigModule } from './modules/config/client-config.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { ProjectSummaryModule } from './modules/project-summary/project-summary.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
 
 @Module({
@@ -21,6 +22,7 @@ import { ProjectsModule } from './modules/projects/projects.module.js';
     AccessModule,
     ClientConfigModule,
     ProjectsModule,
+    ProjectSummaryModule,
     AuditModule,
     AdminAccessModule,
   ],

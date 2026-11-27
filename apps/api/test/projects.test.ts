@@ -26,7 +26,7 @@ describe('projects routes (no database)', () => {
   });
 
   it('registers the three routes with the permissions docs/10 lists', () => {
-    const handlers = scanHandlers(t.app).filter((h) => h.path.startsWith('/projects'));
+    const handlers = scanHandlers(t.app).filter((h) => h.controller === 'ProjectsController');
     const byPath = Object.fromEntries(handlers.map((h) => [h.path, h.policy]));
     expect(byPath).toEqual({
       '/projects': { kind: 'permission', keys: ['portfolio.read'] },

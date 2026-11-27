@@ -135,6 +135,7 @@ nexus/
 │   │   │       ├── access/           # me, users, roles, group mappings, project access
 │   │   │       ├── admin-access/     # admin users, group-role mappings, project assignment (S2-06), AccessChangedBus
 │   │   │       ├── audit/
+│   │   │       ├── project-summary/  # live project state (S4-03): equipment and energy summaries, project asset list, freshness and location-privacy settings
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
 │   │   │       ├── spatial/          # buildings, levels, zones
 │   │   │       ├── assets/           # assets, asset types

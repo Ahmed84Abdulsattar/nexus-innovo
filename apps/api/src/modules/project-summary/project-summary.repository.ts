@@ -1,0 +1,443 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { Database } from '@nexus/db';
+import type {
+  DisplayStatus,
+  EnergySummary,
+  EnergyValues,
+  EquipmentSummary,
+  FreshnessCounts,
+  LiveValue,
+  ProjectAssetItem,
+  ProjectAssetsQuery,
+  StatusCount,
+  TypeSummary,
+} from '@nexus/shared';
+import { sql } from 'kysely';
+import type { AccessContext } from '../../common/auth/access-context.js';
+import { withProjectScope } from '../../common/auth/project-scope.js';
+import { DB } from '../../common/db/database.module.js';
+import { escapeLike } from '../projects/projects.repository.js';
+import { type LiveSettings, loadLiveSettings } from './live-settings.js';
+
+export const PROJECT_SUMMARY_REPOSITORY = Symbol('PROJECT_SUMMARY_REPOSITORY');
+
+export interface AssetKeyset {
+  name: string;
+  id: string;
+}
+
+export interface ProjectAssetPageResult {
+  items: ProjectAssetItem[];
+  next: AssetKeyset | null;
+}
+
+/**
+ * Live reads for the project page (S4-03). Every method returns null when the project does not exist,
+ * is retired or is out of the caller's scope. Every query goes through withProjectScope. Equipment
+ * is `kind = 'physical'`, not retired (ADR 0009); site-level values come from v_site_metric_live.
+ */
+export interface ProjectSummaryRepository {
+  equipmentSummary(access: AccessContext, projectId: string): Promise<EquipmentSummary | null>;
+  energySummary(access: AccessContext, projectId: string): Promise<EnergySummary | null>;
+  assets(
+    access: AccessContext,
+    projectId: string,
+    filters: Pick<ProjectAssetsQuery, 'type' | 'category' | 'status' | 'q'>,
+    limit: number,
+    after: AssetKeyset | null,
+  ): Promise<ProjectAssetPageResult | null>;
+}
+
+const MAX_TEXT = 500;
+const clip = (v: string | null): string | null => (v === null ? null : v.slice(0, MAX_TEXT));
+const iso = (v: Date | string | null): string | null =>
+  v === null ? null : new Date(v).toISOString();
+const DISPLAY: readonly string[] = ['running', 'idle', 'maintenance', 'off', 'unknown'];
+const asDisplay = (v: string | null): DisplayStatus =>
+  v !== null && DISPLAY.includes(v) ? (v as DisplayStatus) : 'unknown';
+
+/** Raw SQL fragments of the ADR 0013 freshness labels. `lp` = latest_packet, `t` = asset_type. */
+function freshnessSql(s: LiveSettings) {
+  const secs = (n: number) => sql`${n}::double precision`;
+  const stale = sql<boolean>`(lp.ts IS NOT NULL AND lp.ts < now() - make_interval(secs => greatest(${secs(s.staleAfterSeconds)}, 2 * coalesce(t.poll_interval_seconds, ${secs(s.pollIntervalSeconds)}))))`;
+  const offline = sql<boolean>`(lp.ts IS NOT NULL AND lp.ts < now() - make_interval(secs => ${secs(s.offlineAfterSeconds)}))`;
+  return { stale, offline };
+}
+
+interface GroupRow {
+  asset_type: string | null;
+  display_name: string | null;
+  category: string | null;
+  source_value: string | null;
+  display_status: string;
+  n: number;
+  no_data: number;
+  stale: number;
+  offline: number;
+  newest: Date | null;
+}
+
+function foldStatuses(rows: GroupRow[]): StatusCount[] {
+  const map = new Map<string, StatusCount>();
+  for (const r of rows) {
+    const key = `${r.source_value ?? '\u0000'}\u0001${r.display_status}`;
+    const e = map.get(key);
+    if (e) e.count += r.n;
+    else
+      map.set(key, {
+        sourceValue: clip(r.source_value),
+        display: asDisplay(r.display_status),
+        count: r.n,
+      });
+  }
+  return [...map.values()].sort(
+    (a, b) =>
+      (a.sourceValue ?? '￿').localeCompare(b.sourceValue ?? '￿') ||
+      a.display.localeCompare(b.display),
+  );
+}
+
+function foldFreshness(rows: GroupRow[]): FreshnessCounts {
+  let newest: Date | null = null;
+  for (const r of rows) if (r.newest && (!newest || r.newest > newest)) newest = r.newest;
+  return {
+    newestPacketAt: iso(newest),
+    noData: rows.reduce((t, r) => t + r.no_data, 0),
+    stale: rows.reduce((t, r) => t + r.stale, 0),
+    offline: rows.reduce((t, r) => t + r.offline, 0),
+  };
+}
+
+function foldGroups(rows: GroupRow[]): {
+  total: number;
+  byType: TypeSummary[];
+  byStatus: StatusCount[];
+  freshness: FreshnessCounts;
+} {
+  const types = new Map<string, GroupRow[]>();
+  for (const r of rows) {
+    const key = r.asset_type ?? '\u0000';
+    types.set(key, [...(types.get(key) ?? []), r]);
+  }
+  const byType = [...types.values()]
+    .map((group): TypeSummary => {
+      const first = group[0] as GroupRow;
+      return {
+        assetType: clip(first.asset_type),
+        displayName: clip(first.display_name),
+        category: clip(first.category),
+        count: group.reduce((t, r) => t + r.n, 0),
+        byStatus: foldStatuses(group),
+        freshness: foldFreshness(group),
+      };
+    })
+    .sort((a, b) => (a.assetType ?? '￿').localeCompare(b.assetType ?? '￿'));
+  return {
+    total: rows.reduce((t, r) => t + r.n, 0),
+    byType,
+    byStatus: foldStatuses(rows),
+    freshness: foldFreshness(rows),
+  };
+}
+
+@Injectable()
+export class PostgresProjectSummaryRepository implements ProjectSummaryRepository {
+  constructor(@Inject(DB) private readonly db: Database) {}
+
+  private async projectInScope(access: AccessContext, projectId: string): Promise<boolean> {
+    const row = await withProjectScope(
+      this.db
+        .selectFrom('core.project as p')
+        .select('p.id')
+        .where('p.id', '=', projectId)
+        .where('p.retired_at', 'is', null),
+      access,
+      'p.id',
+    ).executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /** The project's physical, non-retired assets with type, status, status map and latest packet. */
+  private liveAssets(access: AccessContext, projectId: string) {
+    return withProjectScope(
+      this.db
+        .selectFrom('core.asset as a')
+        .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
+        .leftJoin('telemetry.asset_status_current as s', 's.asset_id', 'a.id')
+        .leftJoin('telemetry.status_map as m', (j) =>
+          j
+            .onRef('m.source_system', '=', 'a.source_system')
+            .onRef('m.source_value', '=', 's.source_value'),
+        )
+        .leftJoin('telemetry.latest_packet as lp', 'lp.asset_id', 'a.id')
+        .where('a.kind', '=', 'physical')
+        .where('a.retired_at', 'is', null)
+        .where('a.project_id', '=', projectId),
+      access,
+      'a.project_id',
+    );
+  }
+
+  private async groups(
+    access: AccessContext,
+    projectId: string,
+    settings: LiveSettings,
+    energy: boolean,
+  ): Promise<GroupRow[]> {
+    const { stale, offline } = freshnessSql(settings);
+    const rows = await this.liveAssets(access, projectId)
+      .where(
+        energy
+          ? sql<boolean>`t.category = 'energy'`
+          : sql<boolean>`t.category IS DISTINCT FROM 'energy'`,
+      )
+      .select([
+        't.code as asset_type',
+        't.display_name',
+        't.category',
+        's.source_value',
+        sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
+        sql<number>`count(*)::int`.as('n'),
+        sql<number>`(count(*) - count(lp.ts))::int`.as('no_data'),
+        sql<number>`(count(*) FILTER (WHERE ${stale}))::int`.as('stale'),
+        sql<number>`(count(*) FILTER (WHERE ${offline}))::int`.as('offline'),
+        sql<Date | null>`max(lp.ts)`.as('newest'),
+      ])
+      .groupBy(['t.code', 't.display_name', 't.category', 's.source_value', 'm.display_status'])
+      .execute();
+    return rows;
+  }
+
+  async equipmentSummary(
+    access: AccessContext,
+    projectId: string,
+  ): Promise<EquipmentSummary | null> {
+    if (!(await this.projectInScope(access, projectId))) return null;
+    const settings = await loadLiveSettings(this.db);
+    const folded = foldGroups(await this.groups(access, projectId, settings, false));
+    return {
+      projectId,
+      ...folded,
+      thresholds: {
+        staleAfterSeconds: settings.staleAfterSeconds,
+        offlineAfterSeconds: settings.offlineAfterSeconds,
+      },
+    };
+  }
+
+  async energySummary(access: AccessContext, projectId: string): Promise<EnergySummary | null> {
+    if (!(await this.projectInScope(access, projectId))) return null;
+    const settings = await loadLiveSettings(this.db);
+    const folded = foldGroups(await this.groups(access, projectId, settings, true));
+    const { stale, offline } = freshnessSql(settings);
+    const cats = settings.energyParameterCategories;
+
+    // Per energy asset: the values of the parameters an admin categorised as energy, with metadata
+    // for the asset's own source type (ADR 0011). Filtered inside the database: only those keys leave.
+    const assetRows = await this.liveAssets(access, projectId)
+      .where(sql<boolean>`t.category = 'energy'`)
+      .select([
+        'a.id',
+        'a.external_id',
+        'a.name',
+        't.code as asset_type',
+        's.source_value',
+        sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
+        'lp.ts',
+        'lp.received_at',
+        sql<boolean>`${stale}`.as('is_stale'),
+        sql<boolean>`${offline}`.as('is_offline'),
+        cats.length === 0
+          ? sql<LiveValue[]>`'[]'::jsonb`.as('params')
+          : sql<LiveValue[]>`(
+              SELECT coalesce(jsonb_agg(jsonb_build_object('key', p.key, 'displayName', p.display_name,
+                                                           'unit', p.unit, 'value', e.value)
+                                        ORDER BY coalesce(p.display_name, p.key), p.key), '[]'::jsonb)
+                FROM jsonb_each(lp.values) e
+                JOIN telemetry.parameter p
+                  ON p.source_system = a.source_system
+                 AND p.source_type_name IS NOT DISTINCT FROM a.source_type_name
+                 AND p.key = e.key
+               WHERE p.category = ANY(${cats}::text[])
+                 AND NOT p.is_hidden
+                 AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
+      ])
+      .orderBy('a.name')
+      .orderBy('a.id')
+      .execute();
+
+    const siteRows = await withProjectScope(
+      this.db
+        .selectFrom('core.v_site_metric_live as v')
+        .select([
+          'v.asset_id',
+          'v.external_id',
+          'v.name',
+          'v.last_packet_at',
+          sql<LiveValue[]>`(
+            SELECT coalesce(jsonb_agg(jsonb_build_object('key', e.key, 'displayName', p.display_name,
+                                                         'unit', p.unit, 'value', e.value)
+                                      ORDER BY coalesce(p.display_name, e.key), e.key), '[]'::jsonb)
+              FROM jsonb_each(v.latest_values) e
+              LEFT JOIN telemetry.parameter p
+                ON p.source_system = v.source_system
+               AND p.source_type_name IS NOT DISTINCT FROM v.source_type_name
+               AND p.key = e.key
+             WHERE coalesce(p.is_hidden, false) = false
+               AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
+          sql<Date | null>`(SELECT received_at FROM telemetry.latest_packet WHERE asset_id = v.asset_id)`.as(
+            'received_at',
+          ),
+          sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => greatest(${settings.staleAfterSeconds}::double precision, 2 * ${settings.pollIntervalSeconds}::double precision)))`.as(
+            'is_stale',
+          ),
+          sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => ${settings.offlineAfterSeconds}::double precision))`.as(
+            'is_offline',
+          ),
+        ])
+        .where('v.project_id', '=', projectId),
+      access,
+      'v.project_id',
+    )
+      .orderBy('v.name')
+      .orderBy('v.asset_id')
+      .execute();
+
+    const values = (v: unknown): LiveValue[] =>
+      (Array.isArray(v) ? (v as LiveValue[]) : []).map((x) => ({
+        key: x.key.slice(0, 200),
+        displayName: clip(x.displayName),
+        unit: clip(x.unit),
+        value: typeof x.value === 'string' ? x.value.slice(0, MAX_TEXT) : x.value,
+      }));
+
+    const assets: EnergyValues[] = assetRows.map((r) => ({
+      assetId: r.id,
+      externalId: r.external_id.slice(0, MAX_TEXT),
+      name: r.name.slice(0, MAX_TEXT),
+      assetType: clip(r.asset_type),
+      statusSourceValue: clip(r.source_value),
+      statusDisplay: asDisplay(r.display_status),
+      ts: iso(r.ts),
+      receivedAt: iso(r.received_at),
+      stale: r.is_stale,
+      offline: r.is_offline,
+      values: values(r.params),
+    }));
+    const siteMetrics: EnergyValues[] = siteRows.map((r) => ({
+      assetId: r.asset_id as string,
+      externalId: (r.external_id as string).slice(0, MAX_TEXT),
+      name: (r.name as string).slice(0, MAX_TEXT),
+      assetType: null,
+      statusSourceValue: null,
+      statusDisplay: 'unknown',
+      ts: iso(r.last_packet_at),
+      receivedAt: iso(r.received_at),
+      stale: r.is_stale,
+      offline: r.is_offline,
+      values: values(r.params),
+    }));
+
+    return {
+      projectId,
+      equipment: {
+        total: folded.total,
+        byType: folded.byType,
+        byStatus: folded.byStatus,
+        freshness: folded.freshness,
+      },
+      parameterCategories: cats,
+      assets,
+      siteMetrics,
+      thresholds: {
+        staleAfterSeconds: settings.staleAfterSeconds,
+        offlineAfterSeconds: settings.offlineAfterSeconds,
+      },
+    };
+  }
+
+  async assets(
+    access: AccessContext,
+    projectId: string,
+    filters: Pick<ProjectAssetsQuery, 'type' | 'category' | 'status' | 'q'>,
+    limit: number,
+    after: AssetKeyset | null,
+  ): Promise<ProjectAssetPageResult | null> {
+    if (!(await this.projectInScope(access, projectId))) return null;
+    const settings = await loadLiveSettings(this.db);
+    const { stale, offline } = freshnessSql(settings);
+    // Positions of withheld categories are never returned, even if stored earlier (Q55). Fail closed:
+    // setting unreadable, or the asset's category id unknown, gives no position (like the worker).
+    const withheld = settings.withheldCategoryIds;
+    const locationShown =
+      withheld === null
+        ? sql<boolean>`false`
+        : sql<boolean>`(cardinality(${withheld}::text[]) = 0
+            OR (a.source_type_id IS NOT NULL AND NOT (a.source_type_id = ANY(${withheld}::text[]))))`;
+
+    let query = this.liveAssets(access, projectId).leftJoin(
+      'telemetry.asset_location_current as l',
+      'l.asset_id',
+      'a.id',
+    );
+    if (filters.type) query = query.where('t.code', '=', filters.type);
+    if (filters.category) query = query.where('t.category', '=', filters.category);
+    if (filters.status) query = query.where('s.source_value', '=', filters.status);
+    if (filters.q) {
+      query = query.where(sql<boolean>`a.name ILIKE ${`%${escapeLike(filters.q)}%`} ESCAPE '\\'`);
+    }
+    if (after) {
+      query = query.where(sql<boolean>`(a.name, a.id) > (${after.name}::text, ${after.id}::uuid)`);
+    }
+    const rows = await query
+      .select([
+        'a.id',
+        'a.external_id',
+        'a.name',
+        'a.make',
+        'a.model',
+        't.code as asset_type',
+        't.display_name as asset_type_name',
+        't.category',
+        's.source_value',
+        sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
+        's.since',
+        'lp.ts',
+        sql<boolean>`${stale}`.as('is_stale'),
+        sql<boolean>`${offline}`.as('is_offline'),
+        sql<string | null>`CASE WHEN ${locationShown} THEN l.latitude::text END`.as('latitude'),
+        sql<string | null>`CASE WHEN ${locationShown} THEN l.longitude::text END`.as('longitude'),
+        sql<Date | null>`CASE WHEN ${locationShown} THEN l.observed_at END`.as('location_at'),
+      ])
+      .orderBy('a.name')
+      .orderBy('a.id')
+      .limit(limit + 1)
+      .execute();
+
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    const num = (v: string | null): number | null => (v === null ? null : Number(v));
+    return {
+      items: page.map((r) => ({
+        id: r.id,
+        externalId: r.external_id.slice(0, MAX_TEXT),
+        name: r.name.slice(0, MAX_TEXT),
+        assetType: clip(r.asset_type),
+        assetTypeName: clip(r.asset_type_name),
+        category: clip(r.category),
+        make: clip(r.make),
+        model: clip(r.model),
+        statusSourceValue: clip(r.source_value),
+        statusDisplay: asDisplay(r.display_status),
+        statusSince: iso(r.since),
+        lastPacketAt: iso(r.ts),
+        stale: r.is_stale,
+        offline: r.is_offline,
+        latitude: num(r.latitude),
+        longitude: num(r.longitude),
+        locationAt: iso(r.location_at),
+      })),
+      next: rows.length > limit && last ? { name: last.name, id: last.id } : null,
+    };
+  }
+}
