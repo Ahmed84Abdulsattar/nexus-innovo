@@ -90,15 +90,15 @@ export type CatalogueSyncDetails = z.infer<typeof catalogueSyncDetailsSchema>;
 export const partitionMissingWarningSchema = z.object({
   code: z.literal('partition_missing'),
   /** For example 'telemetry.packet'. */
-  table: z.string(),
+  table: z.string().max(100),
   /** The partition that should exist after the run, for example 'packet_p20261020'. */
-  partition: z.string(),
+  partition: z.string().max(100),
 });
 
 export const maintenanceStepFailedWarningSchema = z.object({
   code: z.literal('step_failed'),
   step: z.enum(['create', 'drop', 'prune_sync_run', 'settings', 'health']),
-  table: z.string().optional(),
+  table: z.string().max(100).optional(),
   /** Error name and SQLSTATE (or a redacted, capped message); never connection details. */
   message: z.string().max(200),
 });
@@ -112,13 +112,16 @@ export type MaintenanceWarning = z.infer<typeof maintenanceWarningSchema>;
 export const maintenanceDetailsSchema = z.object({
   job: z.literal('maintenance'),
   /** Partitions created in this run, per table (only tables where something was created). */
-  created: z.array(z.object({ table: z.string(), count: z.number().int().min(1) })),
+  created: z.array(z.object({ table: z.string().max(100), count: z.number().int().min(1) })),
   /** Partitions dropped in this run, per table, by name. */
-  dropped: z.array(z.object({ table: z.string(), partitions: z.array(z.string()) })),
+  dropped: z.array(
+    z.object({ table: z.string().max(100), partitions: z.array(z.string().max(100)) }),
+  ),
   /** Retention settings whose configured value was unsafe or invalid; `used` is what was applied. */
   clamped: z.array(
     z.object({
-      setting: z.string(),
+      setting: z.string().max(100),
+      // Stays `unknown` until the worker bounds the value it stores (a worker change; see the S3-06 report). The health API caps the whole details object at 20,000 characters.
       configured: z.unknown(),
       used: z.number(),
       reason: z.enum(['below_minimum', 'invalid', 'rounded', 'above_maximum']),
@@ -182,7 +185,7 @@ export const livePollDetailsSchema = z.object({
   /** Oldest `ts` among the packets written, or null when none. */
   oldestTsWritten: z.string().nullable(),
   /** Starts of CLOSED 5-minute buckets that received a late packet (at most 100); the rollup job re-runs only these. */
-  lateBuckets: z.array(z.string()).max(100),
+  lateBuckets: z.array(z.string().max(100)).max(100),
   /** The interval multiplier in force (1, 2 or 5; docs/07 section 4 item 3). */
   slowdown: z.union([z.literal(1), z.literal(2), z.literal(5)]),
   durationMs: z.number().int().min(0),
@@ -238,7 +241,7 @@ export const rollupWarningSchema = z.discriminatedUnion('code', [
     code: z.literal('unit_parked'),
     level: z.enum(['5m', '1h', '1d']),
     kind: z.enum(['normal', 'late']),
-    from: z.string(),
+    from: z.string().max(100),
   }),
   /** After this tick closed buckets still wait (a restart or a long outage). Catch-up continues next tick. */
   z.object({ code: z.literal('backlog'), buckets: z.number().int().min(1) }),

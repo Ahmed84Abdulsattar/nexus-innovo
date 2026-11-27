@@ -182,7 +182,7 @@ describe('route guards', () => {
   it.each([
     ['admin', '/admin/users', 'Users and roles'],
     ['admin', '/admin', 'Admin'],
-    ['admin', '/admin/integrations', 'Admin'],
+    ['admin', '/admin/integrations', 'Integration health'],
     ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
     ['site_user', '/notifications', 'Notifications'],

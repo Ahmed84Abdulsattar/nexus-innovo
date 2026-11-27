@@ -8,3 +8,4 @@ export * from './safe-text.js';
 export * from './schemas/index.js';
 export * from './settings.js';
 export * from './sync-run.js';
+export * from './redact.js';

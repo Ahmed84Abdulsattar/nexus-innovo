@@ -104,7 +104,9 @@ for (const [name, viewport] of Object.entries(viewports)) {
       }
       await page.getByRole('menuitem', { name: 'Integration health' }).click();
       await expect(page).toHaveURL(/\/admin\/integrations$/);
-      await expect(page.getByRole('heading', { level: 1, name: 'Admin' })).toBeVisible();
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Integration health' }),
+      ).toBeVisible();
 
       // Switch to the viewer: the admin menu goes and the same deep link is the not-found page.
       await signInAs(page, 'Viewer');

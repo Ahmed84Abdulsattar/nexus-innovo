@@ -16,6 +16,16 @@ export {
 } from './useAdminAccess';
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
 export {
+  INTEGRATION_REFRESH_MS,
+  RUN_PAGE_SIZE,
+  RUN_RANGES,
+  integrationKey,
+  useIntegrationHealth,
+  useIntegrationRuns,
+  type RunFilters,
+  type RunRange,
+} from './useIntegrationHealth';
+export {
   NO_PROJECT_FILTERS,
   PROJECT_PAGE_SIZE,
   fetchProject,

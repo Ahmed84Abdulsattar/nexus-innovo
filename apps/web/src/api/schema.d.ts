@@ -244,6 +244,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/integrations/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AdminIntegrationsController_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/integrations/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AdminIntegrationsController_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/projects": {
         parameters: {
             query?: never;
@@ -679,6 +711,123 @@ export interface components {
             grantedBy: string | null;
             /** Format: date-time */
             grantedAt: string;
+        };
+        IntegrationHealthDto_Output: {
+            /** Format: date-time */
+            generatedAt: string;
+            sourceSystem: string;
+            jobs: {
+                /** @enum {string} */
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                lastRun: {
+                    id: string;
+                    /** @enum {string} */
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                    /** @enum {string} */
+                    status: "running" | "ok" | "partial" | "failed" | "skipped";
+                    /** Format: date-time */
+                    startedAt: string;
+                    finishedAt: string | null;
+                    durationMs: number | null;
+                    itemsRead: number;
+                    itemsWritten: number;
+                    apiCalls: number;
+                    creditsUsed: number;
+                    lagSeconds: number | null;
+                    error: {
+                        message: string | null;
+                    } | null;
+                    /** @enum {string} */
+                    detailsState: "ok" | "none" | "unreadable" | "too_large";
+                    details: {
+                        [key: string]: unknown;
+                    } | null;
+                } | null;
+                lastSuccessAt: string | null;
+                lastCompletedAt: string | null;
+                runs24h: number;
+                failed24h: number;
+                partial24h: number;
+                skipped24h: number;
+                lag: {
+                    lagSeconds: number | null;
+                    /** Format: date-time */
+                    measuredAt: string;
+                    oldestTsWritten: string | null;
+                } | null;
+                rollup: {
+                    /** Format: date-time */
+                    measuredAt: string;
+                    doneThroughFiveMin: string | null;
+                    doneThroughHour: string | null;
+                    doneThroughDay: string | null;
+                    pendingLate: number;
+                    retrying: number;
+                    budgetReached: boolean;
+                    backlogBuckets: number | null;
+                } | null;
+                warnings24h: {
+                    code: string;
+                    runs: number;
+                    /** Format: date-time */
+                    lastSeenAt: string;
+                }[];
+            }[];
+            budget: {
+                windows: {
+                    /** @enum {string} */
+                    window: "1h" | "24h" | "30d";
+                    calls: number;
+                    listCalls: number;
+                    bulkCalls: number;
+                    credits: number;
+                    errors: number;
+                    rateLimited: number;
+                }[];
+                configuredShare: number | null;
+                lastCallAt: string | null;
+                latestRateLimit: {
+                    /** Format: date-time */
+                    at: string;
+                    endpoint: string;
+                    unit: string | null;
+                    limit: number | null;
+                    remaining: number | null;
+                    reset: number | null;
+                } | null;
+            };
+            linkTodos: {
+                /** @enum {string} */
+                entityType: "site" | "asset" | "asset_type" | "status_value";
+                open: number;
+            }[];
+        };
+        IntegrationRunPageDto_Output: {
+            items: {
+                id: string;
+                /** @enum {string} */
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                /** @enum {string} */
+                status: "running" | "ok" | "partial" | "failed" | "skipped";
+                /** Format: date-time */
+                startedAt: string;
+                finishedAt: string | null;
+                durationMs: number | null;
+                itemsRead: number;
+                itemsWritten: number;
+                apiCalls: number;
+                creditsUsed: number;
+                lagSeconds: number | null;
+                error: {
+                    message: string | null;
+                } | null;
+                /** @enum {string} */
+                detailsState: "ok" | "none" | "unreadable" | "too_large";
+                details: {
+                    [key: string]: unknown;
+                } | null;
+            }[];
+            nextCursor: string | null;
         };
         AdminProjectPageDto_Output: {
             items: {
@@ -1792,6 +1941,99 @@ export interface operations {
             };
             /** @description Not found, or out of the caller's project scope. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminIntegrationsController_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Integration health. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationHealthDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminIntegrationsController_runs: {
+        parameters: {
+            query: {
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                status?: "running" | "ok" | "partial" | "failed" | "skipped";
+                from?: string;
+                to?: string;
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Job runs, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationRunPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

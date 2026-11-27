@@ -1,3 +1,5 @@
+import { redactSecrets } from '@nexus/shared';
+
 const MAX_CHARS = 300;
 
 /**
@@ -15,20 +17,15 @@ export function sanitizeErrorText(error: unknown): string {
   if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
     return `${clean(error.name)} (SQLSTATE ${code})`;
   }
-  if (typeof code === 'string' && /^E[A-Z]+$/.test(code)) return `${clean(error.name)} ${code}`;
+  // Node network errors and any other upper-case code (ECONNREFUSED, ERR_X, ...): name and code only.
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)) {
+    return `${clean(error.name)} ${code}`;
+  }
   return clean(`${error.name}: ${redactSecrets(error.message)}`);
 }
 
-/** URLs, Bearer tokens and key=value / "key":"value" secrets. */
-export function redactSecrets(text: string): string {
-  return text
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(
-      /(?<![A-Za-z0-9])[A-Za-z0-9_-]*(password|passwd|pwd|token|secret|key|authorization)["']?\s*[=:]\s*("[^"]*"|'[^']*'|(?:(?:Basic|Bearer|Token)\s+)?[^\s"',;]+)/gi,
-      '$1=[redacted]',
-    );
-}
+/** Moved to @nexus/shared (the health API uses it too); kept here as a re-export. */
+export { redactSecrets } from '@nexus/shared';
 
 function clean(text: string): string {
   // eslint-disable-next-line no-control-regex

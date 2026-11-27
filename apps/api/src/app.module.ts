@@ -6,6 +6,7 @@ import { AuthModule } from './common/auth/auth.module.js';
 import { DatabaseModule } from './common/db/database.module.js';
 import { ConfigModule } from './config/config.module.js';
 import { AdminAccessModule } from './modules/admin-access/admin-access.module.js';
+import { AdminIntegrationsModule } from './modules/admin-integrations/admin-integrations.module.js';
 import { AdminProjectsModule } from './modules/admin-projects/admin-projects.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AccessModule } from './modules/access/access.module.js';
@@ -24,6 +25,7 @@ import { ProjectsModule } from './modules/projects/projects.module.js';
     ProjectsModule,
     AuditModule,
     AdminAccessModule,
+    AdminIntegrationsModule,
     AdminProjectsModule,
   ],
   providers: [
