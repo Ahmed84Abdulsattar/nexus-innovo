@@ -44,6 +44,37 @@ BEGIN
   RETURN NEW;
 END $$;
 
+-- Settings write guard (migration 0011, Q53). `nexus_api` may write core.setting, but never the deploy-only
+-- keys: the check is by role MEMBERSHIP (in Azure the API logs in as an Entra principal that is a member of
+-- nexus_api), and anyone who is also a member of nexus_migrator (administrator, db:migrate, seeds) passes.
+CREATE OR REPLACE FUNCTION core.guard_setting_write() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  k text;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     OR (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')) THEN
+    RETURN NEW;
+  END IF;
+  FOREACH k IN ARRAY ARRAY[lower(btrim(NEW.key)), CASE WHEN TG_OP = 'UPDATE' THEN lower(btrim(OLD.key)) END] LOOP
+    IF k IS NULL THEN CONTINUE; END IF;
+    IF k LIKE 'budget.%'
+       OR k LIKE 'poll.%'
+       OR k LIKE 'retention.%'
+       OR k LIKE 'catalogue.retire\_%'
+       OR k LIKE 'privacy.%'
+       OR k LIKE 'linking.%'
+       OR k = 'access.admin_check_recent_days' THEN
+      RAISE EXCEPTION 'core.setting key "%" is deploy-only: the API role may not write it (docs/06 section 8, Q53)', k
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+
 -- Partition maintenance. SECURITY DEFINER: creating or dropping a partition needs ownership of the
 -- parent table, which the app roles (nexus_worker) do not have. The functions run as their owner
 -- (nexus_migrator, the owner of every table) and therefore:
@@ -162,6 +193,10 @@ CREATE TABLE core.setting (
   description  text,
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TRIGGER setting_guard_write
+  BEFORE INSERT OR UPDATE ON core.setting
+  FOR EACH ROW EXECUTE FUNCTION core.guard_setting_write();
 
 -- Feature flags for future slots (weather, manpower, materials, gallery, bim…)
 CREATE TABLE core.feature_flag (

@@ -1,22 +1,104 @@
-/**
- * Which `core.setting` keys an admin screen or API endpoint may write (S9 settings admin).
- *
- * `nexus_api` has INSERT and UPDATE on `core.setting`, and the DATOMS quota is shared by the whole
- * organisation (ADR 0005). So the keys that decide how much of that quota a worker may spend are
- * not editable through the API: `budget.*`, and `poll.subset_external_ids` (setting it to null makes
- * a non-prod worker poll the full fleet). They are set by migrations, seeds and deployment only.
- * The worker also enforces DATOMS_MAX_SHARE_CEILING on top (docs/07 section 4).
- *
- * A settings-write endpoint MUST call `isAdminEditableSettingKey` before writing, and answer a
- * refused key with 403 (the key is known, the caller may not change it). Default deny: a future
- * endpoint should also keep its own allowlist of editable keys.
- */
-export const ADMIN_SETTING_DENY_PREFIXES = ['budget.', 'privacy.'] as const;
-export const ADMIN_SETTING_DENY_KEYS = ['poll.subset_external_ids'] as const;
+import { z } from 'zod';
 
-export function isAdminEditableSettingKey(key: string): boolean {
-  const k = key.trim().toLowerCase();
-  if (k === '') return false;
-  if (ADMIN_SETTING_DENY_PREFIXES.some((p) => k.startsWith(p))) return false;
-  return !(ADMIN_SETTING_DENY_KEYS as readonly string[]).includes(k);
+/**
+ * Which `core.setting` keys an admin screen or API endpoint may write (S9 settings admin, Q53).
+ *
+ * Default deny. Only the keys in ADMIN_EDITABLE_SETTINGS can be written through the API, each with its
+ * own zod schema (type and bounds). Every other key is deploy-only: set by migrations, seeds and
+ * deployment, never by a user. That matters because `nexus_api` has INSERT and UPDATE on
+ * `core.setting`, and the DATOMS quota is shared by the whole organisation (ADR 0005): the keys that
+ * decide how much of it a worker spends (`budget.*`, `poll.*`) must not be reachable from a request.
+ * Retention, privacy, linking and the catalogue retire rules are closed for the same reason.
+ *
+ * Two layers, so a bug in one is not enough:
+ *   1. This allowlist, checked by the settings-write endpoint before it writes. A refused key is a 403
+ *      (the key is known, the caller may not change it); an unknown key is a 404; an invalid value is a 422.
+ *   2. A database trigger (`core.guard_setting_write`, migration 0011) that refuses writes by any member
+ *      of `nexus_api` to the sensitive prefixes, whatever the code does.
+ *
+ * Adding a key to `core.setting` means classifying it here: the test in
+ * packages/shared/test/settings.test.ts parses db/schema.sql and fails on an unclassified key.
+ */
+export const ADMIN_EDITABLE_SETTINGS = {
+  /** INTERIM stale rule (Q8). The API never shows less than twice the asset type's poll interval. */
+  'display.stale_after_seconds': z.number().int().min(120).max(86_400),
+  /** Flags an asset as offline when its newest packet is older than this (docs/10). Default 24 h. */
+  'display.offline_after_seconds': z.number().int().min(3_600).max(604_800),
+  /** Catalogue sync interval. The worker accepts 5 to 1440 and falls back to 60 otherwise. */
+  'catalogue.interval_minutes': z.number().int().min(15).max(1_440),
+  /** Minutes between audited sign-ins of one user (docs/08 section 2 step 6). */
+  'audit.sign_in_gap_minutes': z.number().int().min(5).max(1_440),
+} as const;
+
+export type AdminEditableSettingKey = keyof typeof ADMIN_EDITABLE_SETTINGS;
+
+/**
+ * Keys that exist in `core.setting` (db/schema.sql) and are NOT editable through the API. Listed
+ * exactly, so a new key cannot slip in unclassified (the test compares this with the seed).
+ * The database trigger refuses `nexus_api` members on the prefixes `budget.`, `poll.`, `retention.`,
+ * `catalogue.retire_`, `privacy.`, `linking.` and on `access.admin_check_recent_days`.
+ */
+export const DEPLOY_ONLY_SETTING_KEYS = [
+  'poll.interval_seconds',
+  'poll.subset_external_ids',
+  'poll.asset_list_interval_seconds',
+  'privacy.location_withheld_category_ids',
+  'budget.max_share',
+  'rollup.close_grace_intervals',
+  'telemetry.expected_packets_per_minute',
+  'catalogue.retire_after_misses',
+  'catalogue.retire_max_fraction',
+  'retention.packet_days',
+  'retention.rollup_5m_days',
+  'retention.rollup_1h_days',
+  'retention.api_call_days',
+  'retention.sync_run_days',
+  'retention.audit_days',
+  'retention.event_days',
+  'retention.status_history_days',
+  'retention.location_history_days',
+  'access.admin_check_recent_days',
+  'display.timezone',
+  'archive.enabled',
+] as const;
+
+const normalise = (key: string): string => key.trim().toLowerCase();
+
+export type SettingClass = 'editable' | 'deploy_only' | 'unknown';
+
+/** Exact (case-insensitive, trimmed) match only: `display.stale_after_seconds.x` is not editable. */
+export function classifySettingKey(key: string): SettingClass {
+  const k = normalise(key);
+  if (Object.hasOwn(ADMIN_EDITABLE_SETTINGS, k)) return 'editable';
+  return (DEPLOY_ONLY_SETTING_KEYS as readonly string[]).includes(k) ? 'deploy_only' : 'unknown';
+}
+
+/** True only for a key on the allowlist. Deploy-only and unknown keys are refused (default deny). */
+export function isAdminEditableSettingKey(key: string): key is AdminEditableSettingKey {
+  return Object.hasOwn(ADMIN_EDITABLE_SETTINGS, normalise(key));
+}
+
+export type SettingValueResult =
+  | { ok: true; key: AdminEditableSettingKey; value: number }
+  | { ok: false; reason: 'not_editable' | 'invalid_value'; message: string };
+
+/** Checks `value` against the schema of `key`. Use before writing; the key is normalised. */
+export function parseAdminSettingValue(key: string, value: unknown): SettingValueResult {
+  const k = normalise(key);
+  if (!isAdminEditableSettingKey(k)) {
+    return {
+      ok: false,
+      reason: 'not_editable',
+      message: `The setting "${key}" cannot be changed here.`,
+    };
+  }
+  const parsed = ADMIN_EDITABLE_SETTINGS[k].safeParse(value);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      reason: 'invalid_value',
+      message: parsed.error.issues.map((i) => i.message).join('; '),
+    };
+  }
+  return { ok: true, key: k, value: parsed.data };
 }
