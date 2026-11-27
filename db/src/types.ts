@@ -126,10 +126,13 @@ export interface CoreAsset {
 
 export interface CoreAssetProjectPeriod {
   asset_id: string;
+  building_id: string | null;
   id: Generated<string>;
+  level_id: string | null;
   project_id: string;
   valid_from: Generated<Timestamp>;
   valid_to: Timestamp | null;
+  zone_id: string | null;
 }
 
 export interface CoreAssetType {
@@ -207,7 +210,7 @@ export interface CoreProjectSource {
   first_seen_at: Timestamp | null;
   id: Generated<string>;
   last_seen_at: Timestamp | null;
-  link_method: string;
+  link_method: Generated<string>;
   linked_at: Generated<Timestamp>;
   linked_by: string | null;
   project_id: string;

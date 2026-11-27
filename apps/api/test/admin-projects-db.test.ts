@@ -1222,9 +1222,21 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         await expect(insert('link_method, source_name', "'admin','x'")).rejects.toMatchObject({
           code: '42501',
         });
+        // Even 'admin' cannot be named: link_method is not a column the API may write; it defaults to 'admin'.
         await expect(
           insert('link_method, linked_by', `'admin','${adminUserId}'`),
-        ).resolves.toBeDefined();
+        ).rejects.toMatchObject({ code: '42501' });
+        await expect(insert('linked_by', `'${adminUserId}'`)).resolves.toBeDefined();
+        expect(
+          (
+            await q(
+              `SELECT link_method FROM core.project_source WHERE project_id = $1 AND external_id LIKE 'guard-%'`,
+              p.id,
+            )
+          )[0],
+        ).toEqual({ link_method: 'admin' });
+        // Without linked_by the admin-link check fails: an API link always says who made it.
+        await expect(insert('feeds_fields', 'false')).rejects.toMatchObject({ code: '23514' });
       } finally {
         await api.end();
       }
@@ -1611,6 +1623,78 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
          WHERE a.project_id IS NOT NULL
            AND (SELECT count(*) FROM core.asset_project_period p WHERE p.asset_id = a.id AND p.valid_to IS NULL AND p.project_id = a.project_id) <> 1`);
       expect(bad).toEqual([]);
+    });
+
+    it('the closed period keeps the placement the asset had', async () => {
+      const a = await makeProject({ name: 'Placement period A' });
+      const b = await makeProject({ name: 'Placement period B' });
+      const building = (
+        (
+          await q(`INSERT INTO core.building (project_id, name) VALUES ($1,'B') RETURNING id`, a.id)
+        )[0] as { id: string }
+      ).id;
+      const asset = await makeAsset({ projectId: a.id });
+      await q(`UPDATE core.asset SET building_id = $2 WHERE id = $1`, asset, building);
+      expect((await move(b.id, [asset])).statusCode).toBe(200);
+      const rows = (await q(
+        `SELECT project_id, building_id, level_id, zone_id FROM core.asset_project_period WHERE asset_id = $1 ORDER BY valid_from`,
+        asset,
+      )) as { project_id: string; building_id: string | null }[];
+      expect(rows[0]).toMatchObject({
+        project_id: a.id,
+        building_id: building,
+        level_id: null,
+        zone_id: null,
+      });
+      expect(rows[1]).toMatchObject({ project_id: b.id, building_id: null }); // the open period has none yet
+    });
+
+    it('an asset first seen at t0 and first assigned at t1: the first project owns what came before', async () => {
+      const a = await makeProject({ name: 'First project' });
+      const asset = await makeAsset();
+      const created = (
+        (
+          await q(
+            `SELECT least(created_at, first_seen_at) AS t0 FROM core.asset WHERE id = $1`,
+            asset,
+          )
+        )[0] as { t0: Date }
+      ).t0;
+      await new Promise((r) => setTimeout(r, 30));
+      expect((await move(a.id, [asset])).statusCode).toBe(200);
+      const [first] = await periods(asset);
+      expect(first!.valid_from).toEqual(created); // not the time of the assignment
+      expect(await at(asset, new Date(created.getTime() + 1).toISOString())).toBe(a.id);
+      expect(await at(asset, new Date(created.getTime() - 5).toISOString())).toBeNull();
+    });
+
+    it('a clock that stepped back cannot make a re-assignment overlap the earlier period', async () => {
+      const a = await makeProject({ name: 'Clock A' });
+      const b = await makeProject({ name: 'Clock B' });
+      const asset = await makeAsset();
+      expect((await move(a.id, [asset])).statusCode).toBe(200);
+      expect((await move(b.id, [asset])).statusCode).toBe(200);
+      // Simulate a clock that was ahead: every period of the asset sits an hour in the future.
+      // (The overlap trigger is paused for this one statement: a shift moves rows one at a time.)
+      await q(
+        `ALTER TABLE core.asset_project_period DISABLE TRIGGER asset_project_period_no_overlap`,
+      );
+      await q(
+        `UPDATE core.asset_project_period SET valid_from = valid_from + interval '1 hour', valid_to = valid_to + interval '1 hour' WHERE asset_id = $1`,
+        asset,
+      );
+      await q(
+        `ALTER TABLE core.asset_project_period ENABLE TRIGGER asset_project_period_no_overlap`,
+      );
+      expect((await move(a.id, [asset])).statusCode).toBe(200);
+      const rows = await periods(asset);
+      expect(rows.map((r) => r.project_id)).toEqual([a.id, b.id, a.id]);
+      expect(rows.filter((r) => r.valid_to === null)).toHaveLength(1);
+      for (let i = 1; i < rows.length; i += 1) {
+        expect(rows[i]!.valid_from.getTime()).toBeGreaterThanOrEqual(
+          rows[i - 1]!.valid_to!.getTime(),
+        );
+      }
     });
 
     it('two periods of one asset cannot overlap', async () => {

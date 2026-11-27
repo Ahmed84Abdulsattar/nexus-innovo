@@ -89,9 +89,10 @@ GRANT UPDATE (name, code, state, state_origin, project_type, district_id, addres
 -- change only feeds_fields and the unlink columns. Never project_id, source_system, external_id,
 -- link_method, linked_at or linked_by. Nobody has DELETE: unlinking keeps the row as history.
 -- Column-limited INSERT: an admin link names its project, source id and (if the source had reported it) the
--- to-do item's first_seen_at and payload; never the worker's bookkeeping. A trigger limits link_method to admin.
+-- to-do item's first_seen_at and payload; never the worker's bookkeeping. Not link_method: it defaults to 'admin', so the API
+-- can only make admin links (a role-name trigger would not fire when the API logs in as an Entra member of nexus_api).
 REVOKE INSERT ON core.project_source FROM nexus_api, nexus_worker;
-GRANT INSERT (project_id, source_system, external_id, link_method, feeds_fields, linked_by, first_seen_at, source_payload)
+GRANT INSERT (project_id, source_system, external_id, feeds_fields, linked_by, first_seen_at, source_payload)
   ON core.project_source TO nexus_api;
 GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason) ON core.project_source TO nexus_api;
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;

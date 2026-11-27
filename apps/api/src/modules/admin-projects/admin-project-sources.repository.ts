@@ -154,7 +154,6 @@ export class AdminProjectSourcesRepository {
           project_id: projectId,
           source_system: input.sourceSystem,
           external_id: input.externalId,
-          link_method: 'admin',
           feeds_fields: input.feedsFields,
           linked_by: actorUserId,
           ...(todo
