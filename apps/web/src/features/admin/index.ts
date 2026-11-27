@@ -11,6 +11,14 @@ const lazyPage: Pick<RouteObject, 'lazy'> = {
 /** `path` as a screen root: it also matches nested paths (`admin/users/42/edit`), all guarded. */
 export const adminPageRoute = (path: string): RouteObject => ({ path: `${path}/*`, ...lazyPage });
 
+/** Integration health (S3-06), at `/admin/integrations`. */
+export const adminIntegrationsRoute: RouteObject = {
+  path: 'admin/integrations/*',
+  lazy: async () => ({
+    Component: (await import('./integrations/IntegrationsPage')).IntegrationsPage,
+  }),
+};
+
 /** The users and roles screen (S3-07), at `/admin/users`. */
 export const adminUsersRoute: RouteObject = {
   path: 'admin/users/*',
