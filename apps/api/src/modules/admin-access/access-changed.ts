@@ -15,7 +15,9 @@ export interface AccessChanged {
     | 'access.group_role_changed'
     | 'access.user_role_changed'
     | 'access.user_active_changed'
-    | 'access.project_assignment_changed';
+    | 'access.project_assignment_changed'
+    /** A project was retired or restored (S3-09): its `project:{id}` live group must be closed or reopened. */
+    | 'admin.project_changed';
   /**
    * Users known to be affected: the user named by the change, or for a group the users whose last
    * token carried the group. Other users who are in the group but have not signed in since Nexus

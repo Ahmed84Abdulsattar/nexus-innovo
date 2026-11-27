@@ -39,7 +39,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA S1-01 database', () => {
     await admin.connect();
     projectId = (
       await admin.query<{ id: string }>(
-        `INSERT INTO core.project (name, source_system, external_id) VALUES ('P','datoms','qa-p') RETURNING id`,
+        `INSERT INTO core.project (name) VALUES ('P') RETURNING id`,
       )
     ).rows[0]!.id;
   });
@@ -130,7 +130,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA S1-01 database', () => {
   it('keeps site_metric and retired assets out of equipment views, lists and counts (ADR 0009)', async () => {
     const p = (
       await admin.query<{ id: string }>(
-        `INSERT INTO core.project (name, source_system, external_id) VALUES ('P-views','datoms','qa-views') RETURNING id`,
+        `INSERT INTO core.project (name) VALUES ('P-views') RETURNING id`,
       )
     ).rows[0]!.id;
     await admin.query(

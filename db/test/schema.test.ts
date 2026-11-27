@@ -32,7 +32,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database (PostgreSQL)', () 
     admin = new pg.Client({ connectionString: db.adminUrl });
     await admin.connect();
     const p = await admin.query<{ id: string }>(
-      `INSERT INTO core.project (name, source_system, external_id) VALUES ('P1','datoms','s1'), ('P2','datoms','s2') RETURNING id`,
+      `INSERT INTO core.project (name) VALUES ('P1'), ('P2') RETURNING id`,
     );
     projectId = p.rows[0]!.id;
     otherProjectId = p.rows[1]!.id;
