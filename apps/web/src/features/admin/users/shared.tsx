@@ -58,15 +58,18 @@ export function describeAdminProblem(error: unknown, action: AdminAction): Admin
   };
   if (error instanceof ApiError && error.status === 409) {
     if (action === 'remove-mapping' || action === 'revoke-role' || action === 'deactivate') {
+      // One explanation: the API's own detail when it sent one (it names the exact rule), else ours.
+      const fallback =
+        action === 'remove-mapping'
+          ? 'This is the last group mapping that gives an admin role. Without it nobody could manage access.'
+          : action === 'revoke-role'
+            ? 'Revoking this role would leave Nexus without an administrator who can sign in.'
+            : 'This would leave Nexus without an administrator who can sign in, or it is your own account (you cannot deactivate yourself).';
       return {
         ...base,
+        detail: undefined,
         title: 'Nexus must keep an administrator',
-        message:
-          action === 'remove-mapping'
-            ? 'This is the last group mapping that gives an admin role. Without it nobody could manage access.'
-            : action === 'revoke-role'
-              ? 'Revoking this role would leave Nexus without an administrator who can sign in.'
-              : 'This would leave Nexus without an administrator who can sign in, or it is your own account (you cannot deactivate yourself).',
+        message: base.detail ?? fallback,
         hint: 'Add the new admin group first, then remove the old one.',
       };
     }

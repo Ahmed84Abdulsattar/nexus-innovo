@@ -218,9 +218,26 @@ describe('group mappings tab', () => {
     await user.click(within(confirm).getByRole('button', { name: 'Remove mapping' }));
     const alert = await within(confirm).findByRole('alert');
     expect(alert).toHaveTextContent('Nexus must keep an administrator');
-    expect(alert).toHaveTextContent('last group mapping that gives an admin role');
+    expect(alert).toHaveTextContent('This is the last mapping that gives an admin role.');
+    expect(alert.textContent?.match(/last (group )?mapping/g)).toHaveLength(1);
     expect(alert).toHaveTextContent('Add the new admin group first, then remove the old one.');
     expect(fake.mappings.some((m) => m.groupId === ADMIN_GROUP_ID)).toBe(true);
+  });
+});
+
+describe('ConfirmDialog', () => {
+  it('starts focus on Cancel and closes on Esc without acting', async () => {
+    const { user, fake } = setup('/admin/users?tab=groups');
+    await user.click(
+      await screen.findByRole('button', { name: /Remove Viewer mapping for Demo: Nexus-Viewers/ }),
+    );
+    const confirm = await screen.findByRole('alertdialog');
+    await waitFor(() =>
+      expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus(),
+    );
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(fake.calls).toHaveLength(0);
   });
 });
 

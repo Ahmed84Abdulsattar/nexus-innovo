@@ -111,6 +111,15 @@ for (const viewport of [
       await expect(rows).toHaveCount(0);
     });
 
+    test('the user drawer opens and fits the screen', async ({ page }) => {
+      await page.goto('/admin/users', { waitUntil: 'domcontentloaded' });
+      await signInAs(page, 'Admin');
+      await page.getByRole('button', { name: /Demo Viewer/ }).click();
+      const drawer = page.getByRole('dialog');
+      await expect(drawer.getByRole('heading', { name: 'Roles', exact: true })).toBeVisible();
+      await shot(page, `users-${viewport.name}-drawer`);
+    });
+
     test('removing the last admin group mapping is refused with the 409 explanation', async ({
       page,
     }) => {

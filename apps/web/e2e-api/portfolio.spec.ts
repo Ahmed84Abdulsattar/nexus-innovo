@@ -50,6 +50,13 @@ for (const viewport of [
       await expect(rows(page)).toHaveCount(10);
       await expect(page.getByText('10 projects, 10 on the map')).toBeVisible();
       const tiles = page.getByRole('group', { name: 'Portfolio summary' });
+      if (viewport.width < 768) {
+        // Phones: the tiles are collapsed into one row; open it to read the tile.
+        await expect(page.getByRole('button', { name: /projects.*districts.*types/ })).toHaveText(
+          /10 projects/,
+        );
+        await page.getByRole('button', { name: /projects.*districts.*types/ }).click();
+      }
       await expect(tiles.getByLabel('Projects')).toContainText('10');
       // Sample 10 has no code, type or district: dashes, never zeros.
       const tenth = rows(page).filter({ hasText: 'Sample project 10' });
