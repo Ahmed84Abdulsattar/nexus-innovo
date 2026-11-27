@@ -388,6 +388,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/link-todo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AdminLinkTodosController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/link-todo/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminLinkTodosController_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/link-todo/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AdminLinkTodosController_dismiss"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -898,6 +946,93 @@ export interface components {
                 name: string;
                 emirate: string | null;
             }[];
+        };
+        AdminLinkTodoPageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                sourceSystem: string;
+                /** @enum {string} */
+                entityType: "site" | "asset" | "asset_type" | "status_value";
+                externalId: string;
+                reason: string | null;
+                name: string | null;
+                suggestedProjectId: string | null;
+                suggestedProjectName: string | null;
+                candidateProjectIds: string[];
+                /** @enum {string} */
+                status: "open" | "linked" | "ignored";
+                resolvedBy: string | null;
+                resolvedAt: string | null;
+                /** Format: date-time */
+                createdAt: string;
+            }[];
+            nextCursor: string | null;
+        };
+        AdminLinkTodoConfirmResultDto_Output: {
+            item: {
+                /** Format: uuid */
+                id: string;
+                sourceSystem: string;
+                /** @enum {string} */
+                entityType: "site" | "asset" | "asset_type" | "status_value";
+                externalId: string;
+                reason: string | null;
+                name: string | null;
+                suggestedProjectId: string | null;
+                suggestedProjectName: string | null;
+                candidateProjectIds: string[];
+                /** @enum {string} */
+                status: "open" | "linked" | "ignored";
+                resolvedBy: string | null;
+                resolvedAt: string | null;
+                /** Format: date-time */
+                createdAt: string;
+            };
+            link: {
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                projectId: string;
+                sourceSystem: string;
+                externalId: string;
+                /** @enum {string} */
+                linkMethod: "created" | "auto_name" | "admin";
+                feedsFields: boolean;
+                sourceName: string | null;
+                firstSeenAt: string | null;
+                lastSeenAt: string | null;
+                retiredAt: string | null;
+                /** Format: date-time */
+                linkedAt: string;
+                linkedBy: string | null;
+                unlinkedAt: string | null;
+                unlinkedBy: string | null;
+                unlinkReason: string | null;
+                active: boolean;
+            };
+        };
+        AdminLinkTodoDismissDto: {
+            reason?: string;
+        };
+        AdminLinkTodoDto_Output: {
+            /** Format: uuid */
+            id: string;
+            sourceSystem: string;
+            /** @enum {string} */
+            entityType: "site" | "asset" | "asset_type" | "status_value";
+            externalId: string;
+            reason: string | null;
+            name: string | null;
+            suggestedProjectId: string | null;
+            suggestedProjectName: string | null;
+            candidateProjectIds: string[];
+            /** @enum {string} */
+            status: "open" | "linked" | "ignored";
+            resolvedBy: string | null;
+            resolvedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
         };
         ProblemFieldError: {
             path: string;
@@ -2464,6 +2599,173 @@ export interface operations {
             };
             /** @description Valid token, but missing the access_as_user scope or the required permission. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminLinkTodosController_list: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. */
+                cursor?: string;
+                status?: "open" | "linked" | "ignored" | "all";
+                entityType?: "site" | "asset" | "asset_type" | "status_value";
+                sourceSystem?: string;
+                hasSuggestion?: "true" | "false";
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Linking to-do items. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLinkTodoPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminLinkTodosController_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The item and the new link. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLinkTodoConfirmResultDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminLinkTodosController_dismiss: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminLinkTodoDismissDto"];
+            };
+        };
+        responses: {
+            /** @description The item after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLinkTodoDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
