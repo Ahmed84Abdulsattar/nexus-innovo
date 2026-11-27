@@ -6,7 +6,7 @@ import { APP_CONFIG, type AppConfig } from '../../config/env.js';
 export const DB = Symbol('DB');
 
 /** A query that runs longer than this is cancelled by the server, so it cannot hold a connection. */
-export const STATEMENT_TIMEOUT_MS = 30_000;
+export const STATEMENT_TIMEOUT_MS = 5_000;
 
 @Injectable()
 class DatabaseLifecycle implements OnApplicationShutdown {

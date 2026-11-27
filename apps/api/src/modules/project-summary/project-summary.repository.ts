@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
 import type {
   DisplayStatus,
   EnergySummary,
@@ -12,7 +13,7 @@ import type {
   StatusCount,
   TypeSummary,
 } from '@nexus/shared';
-import { sql } from 'kysely';
+import { type RawBuilder, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
@@ -21,14 +22,19 @@ import { type LiveSettings, loadLiveSettings } from './live-settings.js';
 
 export const PROJECT_SUMMARY_REPOSITORY = Symbol('PROJECT_SUMMARY_REPOSITORY');
 
-export interface AssetKeyset {
-  name: string;
-  id: string;
-}
+/** Caps of the Box 3 summary; the full list is GET .../energy/assets (paged). */
+export const MAX_ENERGY_ASSETS = 200;
+export const MAX_SITE_METRICS = 100;
 
 export interface ProjectAssetPageResult {
   items: ProjectAssetItem[];
-  next: AssetKeyset | null;
+  /** Id of the last item when another page may follow. The name is looked up in the scoped query. */
+  nextId: string | null;
+}
+
+export interface EnergyAssetPageResult {
+  items: EnergyValues[];
+  nextId: string | null;
 }
 
 /**
@@ -39,12 +45,18 @@ export interface ProjectAssetPageResult {
 export interface ProjectSummaryRepository {
   equipmentSummary(access: AccessContext, projectId: string): Promise<EquipmentSummary | null>;
   energySummary(access: AccessContext, projectId: string): Promise<EnergySummary | null>;
+  energyAssets(
+    access: AccessContext,
+    projectId: string,
+    limit: number,
+    afterId: string | null,
+  ): Promise<EnergyAssetPageResult | null>;
   assets(
     access: AccessContext,
     projectId: string,
     filters: Pick<ProjectAssetsQuery, 'type' | 'category' | 'status' | 'q'>,
     limit: number,
-    after: AssetKeyset | null,
+    afterId: string | null,
   ): Promise<ProjectAssetPageResult | null>;
 }
 
@@ -60,8 +72,29 @@ const asDisplay = (v: string | null): DisplayStatus =>
 function freshnessSql(s: LiveSettings) {
   const secs = (n: number) => sql`${n}::double precision`;
   const stale = sql<boolean>`(lp.ts IS NOT NULL AND lp.ts < now() - make_interval(secs => greatest(${secs(s.staleAfterSeconds)}, 2 * coalesce(t.poll_interval_seconds, ${secs(s.pollIntervalSeconds)}))))`;
-  const offline = sql<boolean>`(lp.ts IS NOT NULL AND lp.ts < now() - make_interval(secs => ${secs(s.offlineAfterSeconds)}))`;
+  // Offline implies stale (ADR 0013 rule 3), also when a type's poll floor exceeds the offline limit.
+  const offline = sql<boolean>`(${stale} AND lp.ts < now() - make_interval(secs => ${secs(s.offlineAfterSeconds)}))`;
   return { stale, offline };
+}
+
+/**
+ * Whether the asset's position may be shown (Q55): the setting is readable and the asset's DATOMS category id
+ * is known and not withheld (or nothing is withheld). Unreadable setting = false, so position keys are dropped.
+ */
+function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
+  const withheld = s.withheldCategoryIds;
+  if (withheld === null) return sql<boolean>`false`;
+  return sql<boolean>`(cardinality(${withheld}::text[]) = 0
+    OR (${typeId} IS NOT NULL AND NOT (${typeId} = ANY(${withheld}::text[]))))`;
+}
+
+function cleanValues(v: unknown): LiveValue[] {
+  return (Array.isArray(v) ? (v as LiveValue[]) : []).map((x) => ({
+    key: x.key.slice(0, 200),
+    displayName: clip(x.displayName),
+    unit: clip(x.unit),
+    value: typeof x.value === 'string' ? x.value.slice(0, MAX_TEXT) : x.value,
+  }));
 }
 
 interface GroupRow {
@@ -225,17 +258,30 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
     };
   }
 
-  async energySummary(access: AccessContext, projectId: string): Promise<EnergySummary | null> {
-    if (!(await this.projectInScope(access, projectId))) return null;
-    const settings = await loadLiveSettings(this.db);
-    const folded = foldGroups(await this.groups(access, projectId, settings, true));
+  /** Energy assets of the project with the energy-category values, one extra row tells "truncated". */
+  private async energyAssetRows(
+    access: AccessContext,
+    projectId: string,
+    settings: LiveSettings,
+    limit: number,
+    afterId: string | null,
+  ): Promise<EnergyValues[]> {
     const { stale, offline } = freshnessSql(settings);
     const cats = settings.energyParameterCategories;
+    const shown = locationShownSql(settings, sql.raw('a.source_type_id'));
+    const positionKeys = [...LOCATION_PARAMETER_KEYS];
 
+    let query = this.liveAssets(access, projectId).where(sql<boolean>`t.category = 'energy'`);
+    if (afterId !== null) {
+      query = query.where(
+        sql<boolean>`(a.name, a.id) > (SELECT x.name, x.id FROM core.asset x WHERE x.id = ${afterId}::uuid AND x.project_id = ${projectId}::uuid)`,
+      );
+    }
     // Per energy asset: the values of the parameters an admin categorised as energy, with metadata
     // for the asset's own source type (ADR 0011). Filtered inside the database: only those keys leave.
-    const assetRows = await this.liveAssets(access, projectId)
-      .where(sql<boolean>`t.category = 'energy'`)
+    // Position keys are dropped unless this asset's location may be shown (Q55), even when an admin
+    // put them in an energy category.
+    const rows = await query
       .select([
         'a.id',
         'a.external_id',
@@ -260,11 +306,47 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                  AND p.key = e.key
                WHERE p.category = ANY(${cats}::text[])
                  AND NOT p.is_hidden
+                 AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
                  AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
       ])
       .orderBy('a.name')
       .orderBy('a.id')
+      .limit(limit + 1)
       .execute();
+
+    return rows.map((r) => ({
+      assetId: r.id,
+      externalId: r.external_id.slice(0, MAX_TEXT),
+      name: r.name.slice(0, MAX_TEXT),
+      assetType: clip(r.asset_type),
+      statusSourceValue: clip(r.source_value),
+      statusDisplay: asDisplay(r.display_status),
+      ts: iso(r.ts),
+      receivedAt: iso(r.received_at),
+      stale: r.is_stale,
+      offline: r.is_offline,
+      values: cleanValues(r.params),
+    }));
+  }
+
+  async energySummary(access: AccessContext, projectId: string): Promise<EnergySummary | null> {
+    if (!(await this.projectInScope(access, projectId))) return null;
+    const settings = await loadLiveSettings(this.db);
+    const folded = foldGroups(await this.groups(access, projectId, settings, true));
+    const staleSecs = settings.staleAfterSeconds;
+    const shown = locationShownSql(
+      settings,
+      sql.raw('(SELECT source_type_id FROM core.asset WHERE id = v.asset_id)'),
+    );
+    const positionKeys = [...LOCATION_PARAMETER_KEYS];
+
+    const assetRows = await this.energyAssetRows(
+      access,
+      projectId,
+      settings,
+      MAX_ENERGY_ASSETS,
+      null,
+    );
 
     const siteRows = await withProjectScope(
       this.db
@@ -284,14 +366,17 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                AND p.source_type_name IS NOT DISTINCT FROM v.source_type_name
                AND p.key = e.key
              WHERE coalesce(p.is_hidden, false) = false
+               AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
                AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
           sql<Date | null>`(SELECT received_at FROM telemetry.latest_packet WHERE asset_id = v.asset_id)`.as(
             'received_at',
           ),
-          sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => greatest(${settings.staleAfterSeconds}::double precision, 2 * ${settings.pollIntervalSeconds}::double precision)))`.as(
+          sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => greatest(${staleSecs}::double precision, 2 * ${settings.pollIntervalSeconds}::double precision)))`.as(
             'is_stale',
           ),
-          sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => ${settings.offlineAfterSeconds}::double precision))`.as(
+          sql<boolean>`(v.last_packet_at IS NOT NULL
+            AND v.last_packet_at < now() - make_interval(secs => greatest(${staleSecs}::double precision, 2 * ${settings.pollIntervalSeconds}::double precision))
+            AND v.last_packet_at < now() - make_interval(secs => ${settings.offlineAfterSeconds}::double precision))`.as(
             'is_offline',
           ),
         ])
@@ -301,30 +386,10 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
     )
       .orderBy('v.name')
       .orderBy('v.asset_id')
+      .limit(MAX_SITE_METRICS + 1)
       .execute();
 
-    const values = (v: unknown): LiveValue[] =>
-      (Array.isArray(v) ? (v as LiveValue[]) : []).map((x) => ({
-        key: x.key.slice(0, 200),
-        displayName: clip(x.displayName),
-        unit: clip(x.unit),
-        value: typeof x.value === 'string' ? x.value.slice(0, MAX_TEXT) : x.value,
-      }));
-
-    const assets: EnergyValues[] = assetRows.map((r) => ({
-      assetId: r.id,
-      externalId: r.external_id.slice(0, MAX_TEXT),
-      name: r.name.slice(0, MAX_TEXT),
-      assetType: clip(r.asset_type),
-      statusSourceValue: clip(r.source_value),
-      statusDisplay: asDisplay(r.display_status),
-      ts: iso(r.ts),
-      receivedAt: iso(r.received_at),
-      stale: r.is_stale,
-      offline: r.is_offline,
-      values: values(r.params),
-    }));
-    const siteMetrics: EnergyValues[] = siteRows.map((r) => ({
+    const siteMetrics: EnergyValues[] = siteRows.slice(0, MAX_SITE_METRICS).map((r) => ({
       assetId: r.asset_id as string,
       externalId: (r.external_id as string).slice(0, MAX_TEXT),
       name: (r.name as string).slice(0, MAX_TEXT),
@@ -335,7 +400,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       receivedAt: iso(r.received_at),
       stale: r.is_stale,
       offline: r.is_offline,
-      values: values(r.params),
+      values: cleanValues(r.params),
     }));
 
     return {
@@ -346,9 +411,11 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
         byStatus: folded.byStatus,
         freshness: folded.freshness,
       },
-      parameterCategories: cats,
-      assets,
+      parameterCategories: settings.energyParameterCategories,
+      assets: assetRows.slice(0, MAX_ENERGY_ASSETS),
+      assetsTruncated: assetRows.length > MAX_ENERGY_ASSETS,
       siteMetrics,
+      siteMetricsTruncated: siteRows.length > MAX_SITE_METRICS,
       thresholds: {
         staleAfterSeconds: settings.staleAfterSeconds,
         offlineAfterSeconds: settings.offlineAfterSeconds,
@@ -356,24 +423,32 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
     };
   }
 
+  async energyAssets(
+    access: AccessContext,
+    projectId: string,
+    limit: number,
+    afterId: string | null,
+  ): Promise<EnergyAssetPageResult | null> {
+    if (!(await this.projectInScope(access, projectId))) return null;
+    const settings = await loadLiveSettings(this.db);
+    const rows = await this.energyAssetRows(access, projectId, settings, limit, afterId);
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return { items, nextId: rows.length > limit && last ? last.assetId : null };
+  }
+
   async assets(
     access: AccessContext,
     projectId: string,
     filters: Pick<ProjectAssetsQuery, 'type' | 'category' | 'status' | 'q'>,
     limit: number,
-    after: AssetKeyset | null,
+    afterId: string | null,
   ): Promise<ProjectAssetPageResult | null> {
     if (!(await this.projectInScope(access, projectId))) return null;
     const settings = await loadLiveSettings(this.db);
     const { stale, offline } = freshnessSql(settings);
-    // Positions of withheld categories are never returned, even if stored earlier (Q55). Fail closed:
-    // setting unreadable, or the asset's category id unknown, gives no position (like the worker).
-    const withheld = settings.withheldCategoryIds;
-    const locationShown =
-      withheld === null
-        ? sql<boolean>`false`
-        : sql<boolean>`(cardinality(${withheld}::text[]) = 0
-            OR (a.source_type_id IS NOT NULL AND NOT (a.source_type_id = ANY(${withheld}::text[]))))`;
+    // Positions of withheld categories are never returned, even if stored earlier (Q55). Fail closed.
+    const locationShown = locationShownSql(settings, sql.raw('a.source_type_id'));
 
     let query = this.liveAssets(access, projectId).leftJoin(
       'telemetry.asset_location_current as l',
@@ -386,8 +461,10 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
     if (filters.q) {
       query = query.where(sql<boolean>`a.name ILIKE ${`%${escapeLike(filters.q)}%`} ESCAPE '\\'`);
     }
-    if (after) {
-      query = query.where(sql<boolean>`(a.name, a.id) > (${after.name}::text, ${after.id}::uuid)`);
+    if (afterId !== null) {
+      query = query.where(
+        sql<boolean>`(a.name, a.id) > (SELECT x.name, x.id FROM core.asset x WHERE x.id = ${afterId}::uuid AND x.project_id = ${projectId}::uuid)`,
+      );
     }
     const rows = await query
       .select([
@@ -437,7 +514,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
         longitude: num(r.longitude),
         locationAt: iso(r.location_at),
       })),
-      next: rows.length > limit && last ? { name: last.name, id: last.id } : null,
+      nextId: rows.length > limit && last ? last.id : null,
     };
   }
 }

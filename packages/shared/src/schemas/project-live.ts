@@ -118,11 +118,19 @@ export const energySummarySchema = z.object({
     freshness: freshnessCountsSchema,
   }),
   parameterCategories: z.array(text),
+  /** At most 200 assets; `assetsTruncated` says more exist (GET .../energy/assets pages through all). */
   assets: z.array(energyValuesSchema),
+  assetsTruncated: z.boolean(),
+  /** At most 100 site-level records. */
   siteMetrics: z.array(energyValuesSchema),
+  siteMetricsTruncated: z.boolean(),
   thresholds: freshnessThresholdsSchema,
 });
 export type EnergySummary = z.infer<typeof energySummarySchema>;
+
+/** GET /v1/projects/{projectId}/energy/assets: every energy asset, paged, same gating as the summary. */
+export const energyAssetPageSchema = pageSchema(energyValuesSchema);
+export type EnergyAssetPage = z.infer<typeof energyAssetPageSchema>;
 
 /** Query of GET /v1/projects/{projectId}/assets. `status` is a DATOMS status label exactly as stored. */
 export const projectAssetsQuerySchema = cursorPageQuerySchema.extend({

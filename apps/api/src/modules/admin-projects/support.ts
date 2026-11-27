@@ -1,0 +1,104 @@
+import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { Database } from '@nexus/db';
+import { sql } from 'kysely';
+
+const IDENTITY_LOCK_NAME = 'nexus.admin_projects.identity';
+
+/**
+ * Serialises every change that can create a duplicate project name or code (create, rename, restore), for the
+ * length of the transaction. The "name or code is free" check runs after it, so it sees what the previous
+ * lock holder committed (READ COMMITTED: each statement takes a new snapshot). Names and codes have no unique
+ * index on purpose: a source may create a project whose name equals an admin's, and that must not stop the
+ * worker (ADR 0012 section 4.3); only the admin API refuses duplicates.
+ */
+export async function lockProjectIdentity(trx: Database): Promise<void> {
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${IDENTITY_LOCK_NAME}, 0))`.execute(trx);
+}
+
+/** 409 when another active project has the same name (core.normalise_name, ADR 0012 section 4.3). */
+export async function assertNameFree(
+  trx: Database,
+  name: string,
+  exceptProjectId: string | null,
+): Promise<void> {
+  const { rows } = await sql<{ id: string }>`
+    SELECT id FROM core.project
+     WHERE retired_at IS NULL
+       AND core.normalise_name(name) = core.normalise_name(${name})
+       AND (${exceptProjectId}::uuid IS NULL OR id <> ${exceptProjectId}::uuid)
+     LIMIT 1`.execute(trx);
+  if (rows.length > 0) {
+    throw new ConflictException('Another active project already has this name.');
+  }
+}
+
+/** 409 when any project (retired ones too: a code stays reserved) has the same code, ignoring case. */
+export async function assertCodeFree(
+  trx: Database,
+  code: string,
+  exceptProjectId: string | null,
+): Promise<void> {
+  const { rows } = await sql<{ id: string }>`
+    SELECT id FROM core.project
+     WHERE lower(btrim(code)) = lower(btrim(${code}))
+       AND (${exceptProjectId}::uuid IS NULL OR id <> ${exceptProjectId}::uuid)
+     LIMIT 1`.execute(trx);
+  if (rows.length > 0) {
+    throw new ConflictException('Another project already has this code.');
+  }
+}
+
+/** 422 unless the district exists. */
+export async function assertDistrictExists(trx: Database, districtId: string): Promise<void> {
+  const row = await trx
+    .selectFrom('core.district')
+    .select('id')
+    .where('id', '=', districtId)
+    .executeTakeFirst();
+  if (!row) throw new UnprocessableEntityException('Unknown district.');
+}
+
+/** 422 unless the name is an IANA zone the database knows (a made-up name would break every AT TIME ZONE). */
+export async function assertTimeZoneKnown(trx: Database, timeZone: string): Promise<void> {
+  const { rows } = await sql<{ name: string }>`
+    SELECT name FROM pg_timezone_names WHERE name = ${timeZone} LIMIT 1`.execute(trx);
+  if (rows.length === 0) {
+    throw new UnprocessableEntityException(`Unknown time zone "${timeZone.slice(0, 64)}".`);
+  }
+}
+
+/**
+ * The project row locked for the length of the transaction, or 404. Retired projects are returned too (the
+ * caller decides what a retired project allows): `retired` says which.
+ */
+export async function lockProject(
+  trx: Database,
+  projectId: string,
+): Promise<{ id: string; retired: boolean }> {
+  const row = await trx
+    .selectFrom('core.project')
+    .select(['id', 'retired_at'])
+    .where('id', '=', projectId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!row) throw new NotFoundException('Project not found.');
+  return { id: row.id, retired: row.retired_at !== null };
+}
+
+/** 409 for a retired project: nothing is attached to or edited on it until it is restored. */
+export function assertNotRetired(project: { retired: boolean }): void {
+  if (project.retired) {
+    throw new ConflictException('The project is retired. Restore it first.');
+  }
+}
+
+/** PostgreSQL unique_violation. */
+export function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505'
+  );
+}
+
+/** A number as numeric(9,6) stores it, so "was it changed?" compares like with like. */
+export const round6 = (value: number | null): number | null =>
+  value === null ? null : Math.round(value * 1e6) / 1e6;

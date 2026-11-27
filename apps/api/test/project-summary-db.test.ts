@@ -573,10 +573,246 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
     });
 
+    describe('location keys in the energy summary (Q55)', () => {
+      const P6 = sample(6);
+      const POS = ['lat', 'long', 'Latitude', 'GPS_LNG'];
+      const keysOf = (values: { key: string }[]): string[] => values.map((v) => v.key).sort();
+
+      beforeAll(async () => {
+        await admin.query(
+          `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category)
+         VALUES ('sample', 'DGX', 'lat', 'Latitude', NULL, 'energy_cat')
+         ON CONFLICT DO NOTHING`,
+        );
+        const position = { solar_total: 1.5, lat: 25.1, long: 55.2, Latitude: 25.1, GPS_LNG: 55.2 };
+        await addAsset({
+          project: P6,
+          kind: 'site_metric',
+          name: 'S withheld',
+          sourceTypeName: 'SITE',
+          sourceTypeId: '67',
+          ageSeconds: 5,
+          values: position,
+        });
+        await addAsset({
+          project: P6,
+          kind: 'site_metric',
+          name: 'S unknown cat',
+          sourceTypeName: 'SITE',
+          sourceTypeId: null,
+          ageSeconds: 5,
+          values: position,
+        });
+        await addAsset({
+          project: P6,
+          kind: 'site_metric',
+          name: 'S shown',
+          sourceTypeName: 'SITE',
+          sourceTypeId: '12',
+          ageSeconds: 5,
+          values: position,
+        });
+        const dg = { kw: 3, lat: 25.1 };
+        await addAsset({
+          project: P6,
+          type: 'diesel_generator',
+          name: 'DG withheld',
+          sourceTypeName: 'DGX',
+          sourceTypeId: '67',
+          ageSeconds: 5,
+          values: dg,
+        });
+        await addAsset({
+          project: P6,
+          type: 'diesel_generator',
+          name: 'DG shown',
+          sourceTypeName: 'DGX',
+          sourceTypeId: '12',
+          ageSeconds: 5,
+          values: dg,
+        });
+        await setSetting('display.energy_parameter_category', 'energy_cat');
+      });
+      afterAll(async () => {
+        await deleteSetting('display.energy_parameter_category');
+      });
+
+      it('a withheld or unknown-category site metric returns no position keys', async () => {
+        const s = energySummarySchema.parse(
+          (await get(`/v1/projects/${P6}/energy/summary`)).json(),
+        );
+        const site = (name: string) => s.siteMetrics.find((m) => m.name === name);
+        expect(keysOf(site('S withheld')?.values ?? [])).toEqual(['solar_total']);
+        expect(keysOf(site('S unknown cat')?.values ?? [])).toEqual(['solar_total']);
+        // Nothing withheld for this category: the values come as reported.
+        expect(keysOf(site('S shown')?.values ?? [])).toEqual([...POS, 'solar_total'].sort());
+      });
+
+      it('an energy asset whose lat parameter is in an energy category returns no position when withheld', async () => {
+        const s = energySummarySchema.parse(
+          (await get(`/v1/projects/${P6}/energy/summary`)).json(),
+        );
+        const dg = (name: string) => s.assets.find((a) => a.name === name);
+        expect(keysOf(dg('DG withheld')?.values ?? [])).toEqual(['kw']);
+        expect(keysOf(dg('DG shown')?.values ?? [])).toEqual(['kw', 'lat']);
+        const paged = await get(`/v1/projects/${P6}/energy/assets`);
+        const items = paged.json<{ items: { name: string; values: { key: string }[] }[] }>().items;
+        expect(keysOf(items.find((a) => a.name === 'DG withheld')?.values ?? [])).toEqual(['kw']);
+      });
+
+      it('drops every position key when the privacy setting is unreadable', async () => {
+        await deleteSetting('privacy.location_withheld_category_ids');
+        try {
+          const s = energySummarySchema.parse(
+            (await get(`/v1/projects/${P6}/energy/summary`)).json(),
+          );
+          for (const a of [...s.assets, ...s.siteMetrics]) {
+            expect(a.values.filter((v) => POS.includes(v.key))).toEqual([]);
+          }
+        } finally {
+          await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+        }
+      });
+    });
+
+    describe('limits of the energy summary and GET /energy/assets', () => {
+      const P7 = sample(7);
+      beforeAll(async () => {
+        await admin.query(
+          `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id)
+         SELECT $1, (SELECT id FROM core.asset_type WHERE code = 'diesel_generator'), 'physical',
+                'DG ' || lpad(n::text, 4, '0'), 'sample', 'cap-dg-' || n
+         FROM generate_series(1, 201) n`,
+          [P7],
+        );
+        await admin.query(
+          `INSERT INTO core.asset (project_id, kind, name, source_system, external_id)
+         SELECT $1, 'site_metric', 'Site ' || lpad(n::text, 4, '0'), 'sample', 'cap-site-' || n
+         FROM generate_series(1, 101) n`,
+          [P7],
+        );
+      });
+
+      it('caps assets at 200 and site metrics at 100 and says so', async () => {
+        const s = energySummarySchema.parse(
+          (await get(`/v1/projects/${P7}/energy/summary`)).json(),
+        );
+        expect(s.assets).toHaveLength(200);
+        expect(s.assetsTruncated).toBe(true);
+        expect(s.siteMetrics).toHaveLength(100);
+        expect(s.siteMetricsTruncated).toBe(true);
+        expect(s.equipment.total).toBe(201);
+        // A project under the caps is not truncated.
+        const small = energySummarySchema.parse(
+          (await get(`/v1/projects/${P1}/energy/summary`)).json(),
+        );
+        expect(small.assetsTruncated).toBe(false);
+        expect(small.siteMetricsTruncated).toBe(false);
+      });
+
+      it('pages through every energy asset, once each', async () => {
+        const seen: string[] = [];
+        let cursor: string | null = null;
+        for (let i = 0; i < 10; i++) {
+          const res = await get(
+            `/v1/projects/${P7}/energy/assets?limit=100${cursor ? `&cursor=${cursor}` : ''}`,
+          );
+          expect(res.statusCode, res.body).toBe(200);
+          const page = res.json<{ items: { assetId: string }[]; nextCursor: string | null }>();
+          seen.push(...page.items.map((x) => x.assetId));
+          cursor = page.nextCursor;
+          if (!cursor) break;
+        }
+        expect(seen).toHaveLength(201);
+        expect(new Set(seen).size).toBe(201);
+      });
+
+      it('a cursor from another project gives an empty page, never that project data', async () => {
+        const first = (await get(`/v1/projects/${P7}/energy/assets?limit=1`)).json<{
+          nextCursor: string;
+        }>();
+        const res = await get(`/v1/projects/${P1}/energy/assets?cursor=${first.nextCursor}`);
+        expect(res.statusCode).toBe(200);
+        expect(res.json<{ items: unknown[] }>().items).toEqual([]);
+      });
+
+      it('is 404 outside the scope', async () => {
+        expect((await get(`/v1/projects/${P7}/energy/assets`, 'site_user')).statusCode).toBe(404);
+      });
+    });
+
+    describe('setting bounds and the offline rule', () => {
+      const thresholds = async () =>
+        equipmentSummarySchema.parse((await get(`/v1/projects/${P1}/equipment/summary`)).json())
+          .thresholds;
+
+      it.each([
+        ['stale below 60 s', 'display.stale_after_seconds', 30],
+        ['stale above 30 days', 'display.stale_after_seconds', 2_592_001],
+      ])('%s falls back to the defaults', async (_label, key, value) => {
+        await setSetting(key, value);
+        try {
+          expect(await thresholds()).toEqual({
+            staleAfterSeconds: 300,
+            offlineAfterSeconds: 86_400,
+          });
+        } finally {
+          await setSetting('display.stale_after_seconds', 300);
+        }
+      });
+
+      it('offline not greater than stale, or above 365 days, falls back to the defaults', async () => {
+        for (const value of [300, 100, 31_536_001]) {
+          await setSetting('display.offline_after_seconds', value);
+          try {
+            expect(await thresholds()).toEqual({
+              staleAfterSeconds: 300,
+              offlineAfterSeconds: 86_400,
+            });
+          } finally {
+            await deleteSetting('display.offline_after_seconds');
+          }
+        }
+      });
+
+      it('an out-of-range poll interval is ignored (60 s)', async () => {
+        await setSetting('poll.interval_seconds', 5);
+        try {
+          const s = equipmentSummarySchema.parse(
+            (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
+          );
+          // With the 60 s default the floor is 120 s, below the 300 s stale limit: the 290 s crane is fresh.
+          expect(s.byType.find((t) => t.assetType === 'tower_crane')?.freshness.stale).toBe(1);
+        } finally {
+          await setSetting('poll.interval_seconds', 60);
+        }
+      });
+
+      it('offline always implies stale, even when a poll floor exceeds the offline limit', async () => {
+        await admin.query(
+          `UPDATE core.asset_type SET poll_interval_seconds = 50000 WHERE code = 'hoist'`,
+        );
+        try {
+          const s = equipmentSummarySchema.parse(
+            (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
+          );
+          const hoist = s.byType.find((t) => t.assetType === 'hoist');
+          // Floor 100000 s: a 86410 s old packet is not stale, so it is not offline either.
+          expect(hoist?.freshness).toMatchObject({ stale: 0, offline: 0 });
+          expect(s.freshness.offline).toBeLessThanOrEqual(s.freshness.stale);
+        } finally {
+          await admin.query(
+            `UPDATE core.asset_type SET poll_interval_seconds = NULL WHERE code = 'hoist'`,
+          );
+        }
+      });
+    });
+
     describe('scope, authentication and permission', () => {
       const urls = (id: string): string[] => [
         `/v1/projects/${id}/equipment/summary`,
         `/v1/projects/${id}/energy/summary`,
+        `/v1/projects/${id}/energy/assets`,
         `/v1/projects/${id}/assets`,
       ];
 

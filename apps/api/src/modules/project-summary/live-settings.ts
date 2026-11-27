@@ -31,9 +31,27 @@ const KEYS = [
 
 const logger = new Logger('LiveSettings');
 
-function positiveNumber(value: unknown): number | undefined {
-  const n = typeof value === 'string' ? Number(value) : value;
-  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+/** Bounds of the numeric settings (L1): a value outside them is treated as invalid. */
+export const STALE_BOUNDS = { min: 60, max: 2_592_000 } as const;
+export const OFFLINE_MAX_SECONDS = 365 * 86_400;
+export const POLL_BOUNDS = { min: 60, max: 86_400 } as const;
+
+function boundedNumber(value: unknown, min: number, max: number): number | undefined {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n)) return undefined;
+  const r = Math.round(n);
+  return r >= min && r <= max ? r : undefined;
+}
+
+/** What was last warned about, so a bad value is logged once per change, not once per request (L4). */
+const warned = new Map<string, string>();
+function warnOnce(key: string, signature: string, message: string): void {
+  if (warned.get(key) === signature) return;
+  warned.set(key, signature);
+  logger.warn(message);
+}
+function clearWarning(key: string): void {
+  warned.delete(key);
 }
 
 const categoriesSchema = z.union([
@@ -58,40 +76,51 @@ export async function loadLiveSettings(db: Database): Promise<LiveSettings> {
     .execute();
   const byKey = new Map(rows.map((r) => [r.key, r.value]));
 
-  let stale = positiveNumber(byKey.get('display.stale_after_seconds'));
-  let offline = positiveNumber(byKey.get('display.offline_after_seconds'));
-  if (stale === undefined) {
-    if (byKey.has('display.stale_after_seconds')) {
-      logger.warn('display.stale_after_seconds is not a positive number; using 300');
-    }
-    stale = DEFAULT_STALE_AFTER_SECONDS;
-  }
+  const rawStale = byKey.get('display.stale_after_seconds');
+  const rawOffline = byKey.get('display.offline_after_seconds');
+  let stale = boundedNumber(rawStale, STALE_BOUNDS.min, STALE_BOUNDS.max);
+  let offline = boundedNumber(rawOffline, 1, OFFLINE_MAX_SECONDS);
+  const staleBad = rawStale !== undefined && stale === undefined;
   // The offline setting is added by the ADR 0013 migration; until then the default applies silently.
-  if (offline === undefined && byKey.has('display.offline_after_seconds')) {
-    logger.warn('display.offline_after_seconds is not a positive number; using 86400');
-  }
-  if (offline === undefined || offline <= stale) {
-    if (offline !== undefined) {
-      logger.warn(
-        'display.offline_after_seconds must be greater than the stale value; using defaults',
-      );
-      stale = DEFAULT_STALE_AFTER_SECONDS;
-    }
+  const offlineBad = rawOffline !== undefined && offline === undefined;
+  stale ??= DEFAULT_STALE_AFTER_SECONDS;
+  const orderBad = offline !== undefined && offline <= stale;
+  if (staleBad || offlineBad || orderBad) {
+    // One warning, and both fall back to the defaults, so offline stays greater than stale.
+    warnOnce(
+      'freshness',
+      JSON.stringify([rawStale, rawOffline]),
+      'display.stale_after_seconds (60 to 2592000) or display.offline_after_seconds (greater than stale, up to 365 days) is invalid; using 300 and 86400',
+    );
+    stale = DEFAULT_STALE_AFTER_SECONDS;
     offline = DEFAULT_OFFLINE_AFTER_SECONDS;
+  } else {
+    clearWarning('freshness');
+    offline ??= Math.max(DEFAULT_OFFLINE_AFTER_SECONDS, stale + 1);
   }
 
   const categories = categoriesSchema.safeParse(byKey.get('display.energy_parameter_category'));
   const withheld = withheldSchema.safeParse(byKey.get('privacy.location_withheld_category_ids'));
   if (!withheld.success) {
-    logger.warn(
+    warnOnce(
+      'withheld',
+      JSON.stringify(byKey.get('privacy.location_withheld_category_ids') ?? null),
       'privacy.location_withheld_category_ids is missing or invalid: no positions are returned',
     );
-  }
+  } else clearWarning('withheld');
+  const rawPoll = byKey.get('poll.interval_seconds');
+  const poll = boundedNumber(rawPoll, POLL_BOUNDS.min, POLL_BOUNDS.max);
+  if (rawPoll !== undefined && poll === undefined) {
+    warnOnce(
+      'poll',
+      JSON.stringify(rawPoll),
+      'poll.interval_seconds is invalid (60 to 86400); using 60',
+    );
+  } else clearWarning('poll');
   return {
     staleAfterSeconds: stale,
     offlineAfterSeconds: offline,
-    pollIntervalSeconds:
-      positiveNumber(byKey.get('poll.interval_seconds')) ?? DEFAULT_POLL_INTERVAL_SECONDS,
+    pollIntervalSeconds: poll ?? DEFAULT_POLL_INTERVAL_SECONDS,
     energyParameterCategories: categories.success ? categories.data : [],
     withheldCategoryIds: withheld.success ? withheld.data : null,
   };

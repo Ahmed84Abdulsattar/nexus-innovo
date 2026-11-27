@@ -23,6 +23,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@nexus/shared": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {

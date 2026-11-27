@@ -10,9 +10,10 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
+  cursorPageQuerySchema,
+  energyAssetPageSchema,
   energySummarySchema,
   equipmentSummarySchema,
-  hasNoControlCharacters,
   projectAssetPageSchema,
   projectAssetsQuerySchema,
 } from '@nexus/shared';
@@ -22,30 +23,30 @@ import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import {
-  type AssetKeyset,
   PROJECT_SUMMARY_REPOSITORY,
   type ProjectSummaryRepository,
 } from './project-summary.repository.js';
 
 class ProjectAssetsQueryDto extends createZodDto(projectAssetsQuerySchema) {}
+class EnergyAssetsQueryDto extends createZodDto(cursorPageQuerySchema) {}
 class ProjectAssetPageDto extends createDto(projectAssetPageSchema) {}
+class EnergyAssetPageDto extends createDto(energyAssetPageSchema) {}
 class EquipmentSummaryDto extends createDto(equipmentSummarySchema) {}
 class EnergySummaryDto extends createDto(energySummarySchema) {}
 
-const cursorSchema = z.object({ n: z.string().max(500), i: z.uuid() });
+const cursorSchema = z.object({ i: z.uuid() });
 
-export function encodeAssetCursor(keyset: AssetKeyset): string {
-  return Buffer.from(JSON.stringify({ n: keyset.name, i: keyset.id })).toString('base64url');
+/** Opaque cursor: only the id of the last item. The sort key (name) is looked up in the scoped query. */
+export function encodeAssetCursor(id: string): string {
+  return Buffer.from(JSON.stringify({ i: id })).toString('base64url');
 }
 
-export function decodeAssetCursor(cursor: string): AssetKeyset {
+export function decodeAssetCursor(cursor: string): string {
   try {
-    const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
-    if (hasNoControlCharacters(parsed.n)) return { name: parsed.n, id: parsed.i };
+    return cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString())).i;
   } catch {
-    // falls through
+    throw new UnprocessableEntityException('Invalid cursor.');
   }
-  throw new UnprocessableEntityException('Invalid cursor.');
 }
 
 /**
@@ -73,7 +74,7 @@ export class ProjectSummaryController {
     return result;
   }
 
-  /** Box 3: energy equipment by status, energy-category values as reported, site-level records. */
+  /** Box 3: energy equipment by status, energy-category values as reported, site-level records (capped). */
   @RequirePermission('project.read')
   @Get('energy/summary')
   @Header('Cache-Control', 'no-store')
@@ -87,6 +88,25 @@ export class ProjectSummaryController {
     return result;
   }
 
+  /** Every energy asset of the project with its energy values, paged (the summary is capped). */
+  @RequirePermission('asset.read')
+  @Get('energy/assets')
+  @Header('Cache-Control', 'no-store')
+  @ZodResponse({ status: 200, description: 'Energy assets.', type: EnergyAssetPageDto })
+  async energyAssets(
+    @CurrentAuth() auth: CurrentAuthValue,
+    @Param('projectId') projectId: string,
+    @Query() query: EnergyAssetsQueryDto,
+  ): Promise<EnergyAssetPageDto> {
+    const afterId = query.cursor ? decodeAssetCursor(query.cursor) : null;
+    const result = await this.repository.energyAssets(auth.access, projectId, query.limit, afterId);
+    if (!result) throw new NotFoundException('Project not found.');
+    return {
+      items: result.items,
+      nextCursor: result.nextId ? encodeAssetCursor(result.nextId) : null,
+    };
+  }
+
   /** Equipment of the project with live status, last packet time and location (no latest values). */
   @RequirePermission('asset.read')
   @Get('assets')
@@ -97,18 +117,18 @@ export class ProjectSummaryController {
     @Param('projectId') projectId: string,
     @Query() query: ProjectAssetsQueryDto,
   ): Promise<ProjectAssetPageDto> {
-    const after = query.cursor ? decodeAssetCursor(query.cursor) : null;
+    const afterId = query.cursor ? decodeAssetCursor(query.cursor) : null;
     const result = await this.repository.assets(
       auth.access,
       projectId,
       { type: query.type, category: query.category, status: query.status, q: query.q },
       query.limit,
-      after,
+      afterId,
     );
     if (!result) throw new NotFoundException('Project not found.');
     return {
       items: result.items,
-      nextCursor: result.next ? encodeAssetCursor(result.next) : null,
+      nextCursor: result.nextId ? encodeAssetCursor(result.nextId) : null,
     };
   }
 }

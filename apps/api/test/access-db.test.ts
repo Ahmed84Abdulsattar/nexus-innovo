@@ -65,8 +65,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('access directory on Postgre
 
     for (const n of [1, 2, 3]) {
       const r = await admin.query<{ id: string }>(
-        `INSERT INTO core.project (name, source_system, external_id) VALUES ($1,'datoms',$2) RETURNING id`,
-        [`P${n}`, `s${n}`],
+        `INSERT INTO core.project (name) VALUES ($1) RETURNING id`,
+        [`P${n}`],
       );
       projects.push(r.rows[0]!.id);
     }

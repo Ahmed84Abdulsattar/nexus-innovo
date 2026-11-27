@@ -1,3 +1,4 @@
+import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
 import { z } from 'zod';
 
 /**
@@ -570,19 +571,8 @@ export function redactFixtureCoordinates<T>(
 // Location privacy for readings (M3, Q55)
 // ---------------------------------------------------------------------------------------------
 
-/** The bulk parameter keys that carry a position (ordinary parameters in the rows; not assumed to be "the" location, Q22). */
-export const LOCATION_PARAMETER_KEYS: readonly string[] = [
-  'lat',
-  'long',
-  'lng',
-  'lon',
-  'latitude',
-  'longitude',
-  'gps_lat',
-  'gps_long',
-  'gps_lon',
-  'gps_lng',
-];
+/** Re-exported: the list lives in @nexus/shared so the API read path uses the same one. */
+export { LOCATION_PARAMETER_KEYS };
 
 /** Case-insensitive; the one place that decides which bulk parameters carry a position (docs/07 section 3.6). */
 export function isLocationParameterKey(key: string): boolean {

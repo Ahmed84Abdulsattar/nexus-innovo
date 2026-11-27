@@ -39,8 +39,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       await admin.query(
-        `INSERT INTO core.project (name, code, state, source_system, external_id)
-         SELECT 'Perf ' || n, 'PRF-' || n, 'active', 'sample', 'perf-' || n
+        `INSERT INTO core.project (name, code, state)
+         SELECT 'Perf ' || n, 'PRF-' || n, 'active'
          FROM generate_series(1, $1::int) n`,
         [PROJECTS],
       );
@@ -71,7 +71,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           [perProject, prefix],
         );
       };
-      await makeAssets(`p.external_id ~ '^perf-'`, ASSETS_PER_PROJECT, 'pa-');
+      await makeAssets(`p.code ~ '^PRF-'`, ASSETS_PER_PROJECT, 'pa-');
       await makeAssets(`p.id = '${BIG}'`, BIG_PROJECT_ASSETS, 'big-');
       await admin.query(
         `INSERT INTO telemetry.latest_packet (asset_id, ts, values)
@@ -93,14 +93,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // The project manager group sees 100 perf projects (plus the sample ones 1 to 4).
       await admin.query(
         `INSERT INTO access.project_access (project_id, entra_group_id)
-         SELECT id, $1::uuid FROM core.project WHERE external_id ~ '^perf-[0-9]+$'
-           AND substr(external_id, 6)::int <= 100`,
+         SELECT id, $1::uuid FROM core.project WHERE code ~ '^PRF-[0-9]+$'
+           AND substr(code, 5)::int <= 100`,
         [PM_GROUP],
       );
       smallProject = (
-        await admin.query<{ id: string }>(
-          `SELECT id FROM core.project WHERE external_id = 'perf-7'`,
-        )
+        await admin.query<{ id: string }>(`SELECT id FROM core.project WHERE code = 'PRF-7'`)
       ).rows[0]?.id as string;
       await admin.query('ANALYZE');
       const config = loadConfig({
