@@ -109,16 +109,19 @@ describe('CORS', () => {
     expect(Object.keys(bad.headers).filter((h) => h.startsWith('access-control-'))).toEqual([]);
   });
 
-  it('allows nobody when no origin is configured outside local', async () => {
-    const t = await app({ APP_ENV: 'prod' });
-    expect(t.config.http.corsOrigins).toEqual([]);
-    const res = await t.app.inject({
-      method: 'GET',
-      url: '/health/live',
-      headers: { origin: WEB },
-    });
-    expect(res.headers['access-control-allow-origin']).toBeUndefined();
-  });
+  it.each(['dev', 'prod'])(
+    'refuses to start in %s without CORS_ALLOWED_ORIGINS (unset, blank or only separators)',
+    (env) => {
+      for (const value of [undefined, '', '  ', ' , ,']) {
+        expect(() =>
+          loadConfig({ ...TEST_ENV, APP_ENV: env, CORS_ALLOWED_ORIGINS: value }),
+        ).toThrow(/CORS_ALLOWED_ORIGINS: required when APP_ENV is dev or prod/);
+      }
+      expect(
+        loadConfig({ ...TEST_ENV, APP_ENV: env, CORS_ALLOWED_ORIGINS: WEB }).http.corsOrigins,
+      ).toEqual([WEB]);
+    },
+  );
 
   it('defaults to the Vite dev server in local', async () => {
     const t = await app();
@@ -448,7 +451,7 @@ describe('request size limit', () => {
 
 describe('Swagger UI', () => {
   it('is 404 when APP_ENV=prod (UI and spec)', async () => {
-    const t = await app({ APP_ENV: 'prod' }, true);
+    const t = await app({ APP_ENV: 'prod', CORS_ALLOWED_ORIGINS: WEB }, true);
     for (const url of ['/docs', '/docs/', '/openapi.json', '/docs/swagger-ui-init.js']) {
       expect((await t.get(url)).statusCode, url).toBe(404);
     }

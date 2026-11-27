@@ -147,8 +147,19 @@ const envSchema = z
     ),
   })
   .superRefine((env, ctx) => {
-    for (const message of parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV).problems) {
+    const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
+    for (const message of cors.problems) {
       ctx.addIssue({ code: 'custom', path: ['CORS_ALLOWED_ORIGINS'], message });
+    }
+    // Required in dev and prod (Ahmed, 2026-10-22; docs/08 section 6): an unset value would silently
+    // allow no browser origin, and the web app would fail in a way that looks like an API outage.
+    if (env.APP_ENV !== 'local' && cors.origins.length === 0 && cors.problems.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CORS_ALLOWED_ORIGINS'],
+        message:
+          'required when APP_ENV is dev or prod: the exact https origin(s) of the web app, comma-separated (docs/08 section 6)',
+      });
     }
     const proxy = parseTrustProxy(env.TRUST_PROXY);
     if (proxy.problem)

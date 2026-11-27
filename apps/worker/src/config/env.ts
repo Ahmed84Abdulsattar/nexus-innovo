@@ -33,7 +33,7 @@ export interface WorkerConfig {
   /**
    * Upper bound for `budget.max_share` (ADR 0005): the effective share is min(setting, ceiling). It
    * comes from the environment, not from core.setting, because `nexus_api` can write that table.
-   * Required outside prod; in prod it is 1 when absent.
+   * Required in every environment; prod sets 1 explicitly (S8-01).
    */
   maxShareCeiling: number;
 }
@@ -47,13 +47,14 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     throw new WorkerConfigError(`Invalid environment:\n  ${problems.join('\n  ')}`);
   }
   const ceiling = parsed.data.DATOMS_MAX_SHARE_CEILING;
-  if (parsed.data.APP_ENV !== 'prod' && ceiling === undefined) {
-    // Also covers DATOMS_LIVE=true: outside prod the worker never starts without a ceiling.
+  if (ceiling === undefined) {
+    // Required in EVERY environment (S8-01, #42 review L1): a silent default of 1 would let a forgotten
+    // variable give a non-prod worker the whole organisation's DATOMS quota. Prod sets 1 explicitly.
     // The other half of the guard (DATOMS_LIVE=true needs poll.subset_external_ids outside prod) is checked
     // against the database at the start of every poll tick (poll/poll-settings.ts assertLiveScope).
     const live = env['DATOMS_LIVE'] === 'true' ? '; DATOMS_LIVE=true is refused without it' : '';
     throw new WorkerConfigError(
-      `Invalid environment:\n  DATOMS_MAX_SHARE_CEILING: required when APP_ENV is not prod (a number from 0.001 to 1, e.g. 0.1)${live}`,
+      `Invalid environment:\n  DATOMS_MAX_SHARE_CEILING: required in every environment (a number from 0.001 to 1: 1 in prod, e.g. 0.1 elsewhere)${live}`,
     );
   }
   let database;
@@ -75,7 +76,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     );
   }
   return {
-    maxShareCeiling: ceiling ?? 1,
+    maxShareCeiling: ceiling,
     appEnv: parsed.data.APP_ENV,
     database: {
       url: database.url,

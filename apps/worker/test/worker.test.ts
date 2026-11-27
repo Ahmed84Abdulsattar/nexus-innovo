@@ -13,6 +13,7 @@ describe('worker config', () => {
   it('reads WORKER_DATABASE_URL and the pool size', () => {
     const c = loadWorkerConfig({
       APP_ENV: 'prod',
+      DATOMS_MAX_SHARE_CEILING: '1',
       DATOMS_LIVE: 'true',
       WORKER_DATABASE_URL: WORKER_URL + '?sslmode=verify-full',
       DATABASE_URL: API_URL,
@@ -27,7 +28,12 @@ describe('worker config', () => {
 
   it('requires TLS outside APP_ENV=local', () => {
     expect(() =>
-      loadWorkerConfig({ APP_ENV: 'prod', DATOMS_LIVE: 'true', WORKER_DATABASE_URL: WORKER_URL }),
+      loadWorkerConfig({
+        APP_ENV: 'prod',
+        DATOMS_MAX_SHARE_CEILING: '1',
+        DATOMS_LIVE: 'true',
+        WORKER_DATABASE_URL: WORKER_URL,
+      }),
     ).toThrow(/must use TLS/);
   });
 
