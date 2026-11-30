@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -49,7 +49,7 @@ const NAMES: Record<RoleCode, string> = {
   viewer: 'Demo Viewer',
 };
 
-function mockApi(options: { meDelayMs?: number; meStatus?: number } = {}) {
+function mockApi(options: { meDelayMs?: number; meStatus?: number; allProjects?: boolean } = {}) {
   server.use(
     http.post('*/v1/dev/token', async ({ request }) => {
       const { user } = (await request.json()) as { user: RoleCode };
@@ -73,13 +73,15 @@ function mockApi(options: { meDelayMs?: number; meStatus?: number } = {}) {
         email: null,
         roles: [role],
         permissions: SEEDED[role],
-        projectScope: { all: true, projectIds: [] },
+        projectScope: { all: options.allProjects ?? true, projectIds: [] },
       });
     }),
   );
 }
 
 /** Fresh modules so `useCurrentUser` binds to the dev session (a per-build constant). */
+let lastClient: QueryClient | undefined;
+
 async function renderApp(path: string, role: RoleCode | null) {
   vi.stubEnv('VITE_AUTH_MODE', 'dev');
   vi.resetModules();
@@ -89,8 +91,9 @@ async function renderApp(path: string, role: RoleCode | null) {
     import('../src/auth/devAuth'),
   ]);
   if (role) await devAuth.signInAs(role);
+  lastClient = createQueryClient();
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={lastClient}>
       <RouterProvider router={createTestRouter(path)} />
     </QueryClientProvider>,
   );
@@ -114,10 +117,10 @@ afterEach(async () => {
 });
 
 const EXPECTED_LINKS: Record<RoleCode, string[]> = {
-  admin: ['Portfolio', 'Notifications', 'Data explorer'],
-  leadership: ['Portfolio', 'Notifications', 'Data explorer'],
-  project_manager: ['Portfolio', 'Notifications', 'Data explorer'],
-  site_user: ['Portfolio', 'Notifications'],
+  admin: ['Portfolio', 'Data explorer'],
+  leadership: ['Portfolio', 'Data explorer'],
+  project_manager: ['Portfolio', 'Data explorer'],
+  site_user: ['Portfolio'],
   viewer: ['Portfolio'],
 };
 const EXPECTED_ADMIN: Record<RoleCode, string[]> = {
@@ -168,9 +171,12 @@ describe('route guards', () => {
     ['viewer', '/admin'],
     ['viewer', '/admin/users'],
     ['viewer', '/notifications'],
+    ['admin', '/notifications'],
     ['viewer', '/explorer'],
     ['site_user', '/explorer'],
     ['leadership', '/admin/integrations'],
+    ['leadership', '/admin/linking'],
+    ['viewer', '/admin/linking'],
     ['project_manager', '/admin'],
   ] as [RoleCode, string][])('%s opening %s sees the not-found page', async (role, path) => {
     mockApi();
@@ -185,7 +191,6 @@ describe('route guards', () => {
     ['admin', '/admin/integrations', 'Integration health'],
     ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
-    ['site_user', '/notifications', 'Notifications'],
     ['viewer', '/projects/abc/equipment', 'Equipment'],
   ] as [RoleCode, string, string][])('%s can open %s', async (role, path, heading) => {
     mockApi();
@@ -231,5 +236,39 @@ describe('signed out', () => {
     mockApi({ meStatus: 500 });
     await renderApp('/notifications', 'viewer');
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+});
+
+describe('linking needs a role with all projects (S3-05 review L1)', () => {
+  it('an admin with a scoped project list has no Linking item and /admin/linking is not-found', async () => {
+    mockApi({ allProjects: false });
+    const user = userEvent.setup();
+    await renderApp('/admin/users', 'admin');
+    const nav = await screen.findByRole('navigation', { name: 'Main' });
+    await user.click(await within(nav).findByRole('button', { name: 'Admin' }));
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map((i) => i.textContent)).toEqual(['Users', 'Projects', 'Integration health']);
+  });
+
+  it('opening /admin/linking is the not-found page for that admin', async () => {
+    mockApi({ allProjects: false });
+    await renderApp('/admin/linking', 'admin');
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+});
+
+describe('switching the dev user (S3-05 review)', () => {
+  it('clears everything the previous user had cached', async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderApp('/', 'admin');
+    await screen.findByRole('navigation', { name: 'Main' });
+    lastClient!.setQueryData(['probe', 'previous-user-data'], { secret: true });
+    await user.click(screen.getByRole('button', { name: 'User menu' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Sign in as Viewer' }));
+    await waitFor(() =>
+      expect(lastClient!.getQueryData(['probe', 'previous-user-data'])).toBeUndefined(),
+    );
+    expect(await screen.findByText('Demo Viewer')).toBeInTheDocument();
   });
 });

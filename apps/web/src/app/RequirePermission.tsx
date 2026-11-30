@@ -13,12 +13,19 @@ import { NotFound, PageLoading } from '../components/feedback';
 export function RequirePermission({
   anyOf,
   allowSignedOut = false,
+  allProjects = false,
 }: {
   anyOf: readonly PermissionKey[];
   allowSignedOut?: boolean;
+  /** Also needs a role with all projects. */
+  allProjects?: boolean;
 }) {
   const access = useAccess();
   if (access.status === 'loading') return <PageLoading />;
   if (access.status === 'signed-out' && allowSignedOut) return <Outlet />;
-  return hasAnyPermission(access, anyOf) ? <Outlet /> : <NotFound />;
+  return hasAnyPermission(access, anyOf) && (!allProjects || access.allProjects) ? (
+    <Outlet />
+  ) : (
+    <NotFound />
+  );
 }

@@ -1,18 +1,17 @@
 import { createBrowserRouter, createMemoryRouter, type RouteObject } from 'react-router';
 import { NotFound, PageLoading, RouteError } from '../components/feedback';
-import { adminIntegrationsRoute, adminPageRoute, adminUsersRoute } from '../features/admin';
+import {
+  adminIntegrationsRoute,
+  adminLinkingRoute,
+  adminPageRoute,
+  adminUsersRoute,
+} from '../features/admin';
 import { ComingLaterPage } from '../features/coming-later/ComingLaterPage';
 import { devRoutes } from '../features/dev';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
-import {
-  ADMIN_DESTINATIONS,
-  ADMIN_PERMISSIONS,
-  EXPLORER,
-  NOTIFICATIONS,
-  PORTFOLIO,
-} from './navigation';
+import { ADMIN_DESTINATIONS, ADMIN_PERMISSIONS, EXPLORER, PORTFOLIO } from './navigation';
 import { RequirePermission } from './RequirePermission';
 
 /**
@@ -51,15 +50,6 @@ export const routes: RouteObject[] = [
             ],
           },
           {
-            element: <RequirePermission anyOf={[NOTIFICATIONS.permission]} />,
-            children: [
-              {
-                path: 'notifications',
-                element: <ComingLaterPage eyebrow="Alerts" title="Notifications" />,
-              },
-            ],
-          },
-          {
             element: <RequirePermission anyOf={[EXPLORER.permission]} />,
             children: [
               {
@@ -73,13 +63,20 @@ export const routes: RouteObject[] = [
             children: [adminPageRoute('admin')],
           },
           ...ADMIN_DESTINATIONS.map((item): RouteObject => ({
-            element: <RequirePermission anyOf={[item.permission]} />,
+            element: (
+              <RequirePermission
+                anyOf={[item.permission]}
+                allProjects={item.requiresAllProjects === true}
+              />
+            ),
             children: [
               item.to === '/admin/users'
                 ? adminUsersRoute
                 : item.to === '/admin/integrations'
                   ? adminIntegrationsRoute
-                  : adminPageRoute(item.to.slice(1)),
+                  : item.to === '/admin/linking'
+                    ? adminLinkingRoute
+                    : adminPageRoute(item.to.slice(1)),
             ],
           })),
           ...(import.meta.env.DEV ? devRoutes : []),

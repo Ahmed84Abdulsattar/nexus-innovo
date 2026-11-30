@@ -1,5 +1,5 @@
 import type { PermissionKey } from '@nexus/shared';
-import { hasAnyPermission, hasPermission, type Access } from '../auth';
+import { hasPermission, type Access } from '../auth';
 
 /**
  * Every destination and the one permission key that opens it (docs/08 section 3). The nav and the
@@ -10,17 +10,14 @@ export type NavDestination = {
   to: string;
   label: string;
   permission: PermissionKey;
+  /** Also needs a role with all projects (`/v1/me` `projectScope.all`); the API refuses anyone else. */
+  requiresAllProjects?: boolean;
 };
 
 export const PORTFOLIO: NavDestination = {
   to: '/',
   label: 'Portfolio',
   permission: 'portfolio.read',
-};
-export const NOTIFICATIONS: NavDestination = {
-  to: '/notifications',
-  label: 'Notifications',
-  permission: 'events.read',
 };
 export const EXPLORER: NavDestination = {
   to: '/explorer',
@@ -31,7 +28,12 @@ export const EXPLORER: NavDestination = {
 export const ADMIN_DESTINATIONS: readonly NavDestination[] = [
   { to: '/admin/users', label: 'Users', permission: 'admin.users.manage' },
   { to: '/admin/projects', label: 'Projects', permission: 'admin.projects.manage' },
-  { to: '/admin/linking', label: 'Linking', permission: 'admin.projects.manage' },
+  {
+    to: '/admin/linking',
+    label: 'Linking',
+    permission: 'admin.integrations',
+    requiresAllProjects: true,
+  },
   { to: '/admin/integrations', label: 'Integration health', permission: 'admin.integrations' },
 ];
 
@@ -51,9 +53,12 @@ export function projectDestinations(projectId: string): readonly NavDestination[
 }
 
 export function visible(access: Access, items: readonly NavDestination[]): NavDestination[] {
-  return items.filter((item) => hasPermission(access, item.permission));
+  return items.filter(
+    (item) =>
+      hasPermission(access, item.permission) && (!item.requiresAllProjects || access.allProjects),
+  );
 }
 
 export function canOpenAdmin(access: Access): boolean {
-  return hasAnyPermission(access, ADMIN_PERMISSIONS);
+  return visible(access, ADMIN_DESTINATIONS).length > 0;
 }

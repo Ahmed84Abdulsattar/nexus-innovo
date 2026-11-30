@@ -84,8 +84,8 @@ nexus/
 │   │       │   ├── App.tsx
 │   │       │   ├── router.tsx        # all routes (see table below)
 │   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme, LiveProvider
-│   │       │   └── layout/           # AppShell, Header, SideNav, UserMenu, NotificationBell
-│   │       │                         # (NotificationBell is removed by S6-08 step 3: no alert data, ADR 0014)
+│   │       │   └── layout/           # AppShell, Header, MainNav, UserMenu
+│   │       │                         # (no notification bell: no alert data, ADR 0014)
 │   │       ├── auth/                 # msal config, RequireAuth, usePermissions, Can component
 │   │       ├── api/
 │   │       │   ├── client.ts         # openapi-fetch instance + auth header + error mapping
