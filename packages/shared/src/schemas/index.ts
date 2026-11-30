@@ -9,3 +9,4 @@ export * from './project-live.js';
 export * from './admin-projects.js';
 export * from './admin-link-todo.js';
 export * from './equipment.js';
+export * from './device-card.js';
