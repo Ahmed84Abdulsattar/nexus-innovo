@@ -34,7 +34,7 @@ async function withDb<T>(
   if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
     throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
   }
-  if (url.pathname !== '/nexus_e2e_api') {
+  if (url.pathname !== '/nexus_e2e_api' || url.search !== '') {
     throw new Error('The e2e spec seeds only the dedicated nexus_e2e_api database.');
   }
   const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
@@ -51,19 +51,22 @@ async function withDb<T>(
 type Query = (text: string, args?: unknown[]) => Promise<unknown>;
 
 async function cleanup(q: Query) {
-  const ids = `(SELECT id FROM core.asset WHERE external_id LIKE '${TAG}-%')`;
+  const assetLike = [`${TAG}-%`];
+  const typeLike = [`${TAG}%`];
+  const ids = '(SELECT id FROM core.asset WHERE external_id LIKE $1)';
   for (const table of [
     'telemetry.latest_packet',
     'telemetry.asset_status_current',
     'telemetry.asset_location_current',
     'core.asset_project_period',
   ]) {
-    await q(`DELETE FROM ${table} WHERE asset_id IN ${ids}`);
+    await q(`DELETE FROM ${table} WHERE asset_id IN ${ids}`, assetLike);
   }
-  await q(`DELETE FROM core.asset WHERE external_id LIKE '${TAG}-%'`);
-  await q(`DELETE FROM telemetry.parameter WHERE source_type_name LIKE '${TAG}%'`);
+  await q('DELETE FROM core.asset WHERE external_id LIKE $1', assetLike);
+  await q('DELETE FROM telemetry.parameter WHERE source_type_name LIKE $1', typeLike);
   await q(
-    `DELETE FROM telemetry.status_map WHERE source_system = 'sample' AND source_value LIKE '${TAG}%'`,
+    "DELETE FROM telemetry.status_map WHERE source_system = 'sample' AND source_value LIKE $1",
+    typeLike,
   );
 }
 
@@ -115,11 +118,13 @@ async function seed() {
     await cleanup(q);
     await q(
       `INSERT INTO telemetry.status_map (source_system, source_value, display_status)
-       VALUES ('sample', '${TAG}-running', 'running')`,
+       VALUES ('sample', $1, 'running')`,
+      [`${TAG}-running`],
     );
     await q(
       `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category)
-       VALUES ('sample', '${TAG} DG', 'kw', 'Active power', 'kW', 'energy')`,
+       VALUES ('sample', $1, 'kw', 'Active power', 'kW', 'energy')`,
+      [`${TAG} DG`],
     );
     for (const a of ASSETS) {
       const result = (await q(

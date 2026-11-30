@@ -213,6 +213,32 @@ describe('project page: states', () => {
     expect(within(box).getByText('No data yet')).toBeInTheDocument();
   });
 
+  it('draws no pins, list or panel from cached assets once asset.read is lost', async () => {
+    withKey();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const crane = byName('Tower crane TC-01');
+    const tree = (access: Access) => (
+      <AccessProvider access={access}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[`/projects/${project.id}?asset=${crane.id}`]}>
+            <Routes>
+              <Route path="projects/:projectId" element={<ProjectPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AccessProvider>
+    );
+    const granted: Access = { status: 'signed-in', permissions: ['project.read', 'asset.read'] };
+    const view = render(tree(granted));
+    await screen.findByRole('region', { name: 'Selected asset' });
+    await waitFor(() => expect(last.props!.layers[0]!.markers).toHaveLength(6));
+    view.rerender(tree({ status: 'signed-in', permissions: ['project.read'] }));
+    await waitFor(() => expect(last.props!.layers[0]!.markers).toHaveLength(0));
+    expect(screen.queryByRole('region', { name: 'Selected asset' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Assets' })).toBeNull();
+    expect(screen.getByText('The asset list is not available to your role.')).toBeInTheDocument();
+  });
+
   it('does not ask for the asset list when a signed-in user lacks asset.read', async () => {
     const asked = vi.fn();
     server.use(

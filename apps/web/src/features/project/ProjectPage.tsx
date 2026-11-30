@@ -52,9 +52,11 @@ function ProjectView({ project }: { project: ProjectDetail }) {
   const [view, setView] = useState<ProjectView>('map');
   const [focus, setFocus] = useState<MapFocus | undefined>(undefined);
 
+  // Cached data must not outlive the permission: without asset.read there are no items, so no
+  // pins, no list rows and no panel.
   const items = useMemo(
-    () => assets.data?.pages.flatMap((page) => page.items) ?? [],
-    [assets.data],
+    () => (access.allowed ? (assets.data?.pages.flatMap((page) => page.items) ?? []) : []),
+    [access.allowed, assets.data],
   );
   const selectedId = params.get(ASSET_PARAM) ?? undefined;
   const selected = items.find((asset) => asset.id === selectedId);
