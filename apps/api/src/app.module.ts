@@ -17,6 +17,8 @@ import { ClientConfigModule } from './modules/config/client-config.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { ProjectSummaryModule } from './modules/project-summary/project-summary.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
+import { ExplorerModule } from './modules/explorer/explorer.module.js';
+import { TrendsModule } from './modules/trends/trends.module.js';
 
 @Module({
   imports: [
@@ -35,6 +37,8 @@ import { ProjectsModule } from './modules/projects/projects.module.js';
     AdminIntegrationsModule,
     AdminProjectsModule,
     AdminLinkTodosModule,
+    TrendsModule,
+    ExplorerModule,
   ],
   providers: [
     // Every body, query and param typed with a zod DTO from @nexus/shared is validated (422).

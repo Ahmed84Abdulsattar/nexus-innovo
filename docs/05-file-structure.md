@@ -151,6 +151,7 @@ nexus/
 │   │   │       ├── energy/           # energy summary, table, trends
 │   │   │       ├── events/           # alerts/notifications + read state: NOT BUILT in phase 1 (ADR 0014)
 │   │   │       ├── explorer/         # any asset/parameter/range + CSV export
+│   │   │       ├── trends/           # S5-03: GET /assets/{id}/trend and HistoryReader (period-scoped rollup reads, shared with explorer/)
 │   │   │       ├── integrations/     # health, sync runs, linking to-do
 │   │   │       ├── live/             # Web PubSub client token
 │   │   │       ├── config/           # /v1/config: feature flags, ArcGIS settings, enums

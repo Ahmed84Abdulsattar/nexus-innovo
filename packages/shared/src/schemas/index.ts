@@ -10,3 +10,5 @@ export * from './admin-projects.js';
 export * from './admin-link-todo.js';
 export * from './equipment.js';
 export * from './device-card.js';
+export * from './history.js';
+export * from './explorer.js';
