@@ -43,6 +43,9 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'poll.subset_external_ids',
   'poll.asset_list_interval_seconds',
   'privacy.location_withheld_category_ids',
+  // Which parameter category feeds the energy box: seeded by migration 0010 from the list Ahmed
+  // approved (Q60); a product decision, not an admin setting.
+  'display.energy_parameter_category',
   'budget.max_share',
   'rollup.close_grace_intervals',
   'telemetry.expected_packets_per_minute',

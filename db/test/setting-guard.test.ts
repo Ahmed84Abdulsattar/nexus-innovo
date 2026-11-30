@@ -89,7 +89,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('core.setting write guard', 
     }
   });
 
-  it('seeds display.offline_after_seconds = 86400, drops INTERIM from the stale text, and not the energy category (Q60)', async () => {
+  it('seeds display.offline_after_seconds = 86400, drops INTERIM from the stale text, and keeps the energy category from 0010 (Q60)', async () => {
     const r = await admin.query(
       `SELECT key, value, description FROM core.setting WHERE key LIKE 'display.%'`,
     );
@@ -97,7 +97,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('core.setting write guard', 
     expect(byKey['display.offline_after_seconds'].value).toBe(86400);
     expect(byKey['display.offline_after_seconds'].description).toMatch(/never a status/);
     expect(byKey['display.stale_after_seconds'].description).not.toMatch(/INTERIM/);
-    expect(byKey['display.energy_parameter_category']).toBeUndefined();
+    // Seeded by 0010 from the energy list Ahmed approved (Q60); not admin-editable.
+    expect(byKey['display.energy_parameter_category'].value).toBe('energy');
   });
 
   it.each(['nexus_api', 'entra', 'entraWide'])('refuses every guarded key to %s, insert and update', async (who) => {

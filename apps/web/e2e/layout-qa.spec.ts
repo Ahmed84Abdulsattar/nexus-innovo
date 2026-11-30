@@ -90,6 +90,9 @@ test('drawer closes on overlay click and the close button, focus returns to open
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(opener).toBeFocused();
   await opener.click();
+  // Wait for the drawer (and its overlay) before clicking outside it; on a busy machine the click
+  // could otherwise land before the overlay exists.
+  await expect(page.getByRole('dialog', { name: 'Assets' })).toBeVisible();
   await page.mouse.click(900, 400); // overlay, outside the 384px drawer
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(opener).toBeFocused();
