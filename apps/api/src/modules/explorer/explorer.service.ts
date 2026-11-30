@@ -45,17 +45,40 @@ export const EXPORT_DEADLINE_MS = 60_000;
 /** Reads of one request that run at the same time (A-M2a). */
 const READ_CONCURRENCY = 2;
 
-/** Runs `tasks` with at most `limit` at a time; the results keep the order of the tasks. */
-async function mapLimit<T>(tasks: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
+/**
+ * Runs `tasks` with at most `limit` at a time; the results keep the order of the tasks.
+ *
+ * After the first failure no new task is started (`failed`), and the call settles only when every task that
+ * already started has finished (`Promise.allSettled` over the workers): no read outlives the call, so the
+ * request's connection or transaction is never used by a read the caller no longer waits for (S5-03 L-2).
+ * Then the first error is thrown.
+ */
+export async function mapLimit<T>(
+  tasks: readonly (() => Promise<T>)[],
+  limit: number,
+): Promise<T[]> {
   const results = new Array<T>(tasks.length);
   let next = 0;
+  let failed = false;
+  let firstError: unknown;
   const worker = async (): Promise<void> => {
-    while (next < tasks.length) {
+    while (!failed && next < tasks.length) {
       const i = next++;
-      results[i] = await (tasks[i] as () => Promise<T>)();
+      try {
+        results[i] = await (tasks[i] as () => Promise<T>)();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  await Promise.allSettled(
+    Array.from({ length: Math.max(0, Math.min(limit, tasks.length)) }, worker),
+  );
+  if (failed) throw firstError;
   return results;
 }
 
