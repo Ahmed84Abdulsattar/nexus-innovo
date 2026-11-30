@@ -2,6 +2,7 @@
 export const PACKAGE_NAME = '@nexus/shared';
 export * from './health.js';
 export * from './linking-settings.js';
+export * from './location-keys.js';
 export * from './paging.js';
 export * from './permissions.js';
 export * from './problem.js';

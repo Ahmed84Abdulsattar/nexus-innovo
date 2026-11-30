@@ -5,5 +5,6 @@ export * from './dev-auth.js';
 export * from './audit.js';
 export * from './admin-access.js';
 export * from './admin-integrations.js';
+export * from './project-live.js';
 export * from './admin-projects.js';
 export * from './admin-link-todo.js';
