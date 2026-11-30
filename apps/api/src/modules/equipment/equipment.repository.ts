@@ -76,6 +76,18 @@ function parseSort(sort: EquipmentSort): { key: SortKey; desc: boolean } {
 /** Numeric from the database (a string), as a number. */
 export const num = (v: string | null): number | null => (v === null ? null : Number(v));
 
+/** Bound of `nameplate.ratedKva` in the response schema. */
+export const MAX_RATED_KVA = 1e12;
+/**
+ * `rated_kva` as written by the catalogue sync (exactly as DATOMS reports it, Q67). A value the response schema
+ * cannot carry (beyond +/-1e12) is null here, so one odd nameplate cannot fail a whole page; the reported value is
+ * still in `nameplate.info`.
+ */
+export const ratedKvaOf = (v: string | null): number | null => {
+  const n = num(v);
+  return n !== null && Number.isFinite(n) && Math.abs(n) <= MAX_RATED_KVA ? n : null;
+};
+
 /**
  * `asset_info` exactly as stored when it is an object; anything else (the column is NOT NULL, but a source could
  * have sent a non-object) becomes an empty object.
@@ -212,6 +224,7 @@ export class PostgresEquipmentRepository implements EquipmentRepository {
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
+        'a.source_site_name',
         't.code as asset_type',
         't.display_name as asset_type_name',
         't.category',
@@ -239,14 +252,14 @@ export class PostgresEquipmentRepository implements EquipmentRepository {
         assetTypeName: clip(r.asset_type_name),
         category: clip(r.category),
         categoryName: clip(r.source_type_name),
-        siteName: null,
+        siteName: clip(r.source_site_name),
         lifecycleStatus: clip(r.source_lifecycle_status),
         createdAt: iso(r.source_created_at),
         nameplate: {
           make: clip(r.make),
           model: clip(r.model),
           serialNo: clip(r.serial_no),
-          ratedKva: num(r.rated_kva),
+          ratedKva: ratedKvaOf(r.rated_kva),
           capacity: clip(r.capacity),
           ...nameplateInfo(r.asset_info, true),
         },
