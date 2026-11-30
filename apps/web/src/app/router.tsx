@@ -6,13 +6,7 @@ import { devRoutes } from '../features/dev';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
-import {
-  ADMIN_DESTINATIONS,
-  ADMIN_PERMISSIONS,
-  EXPLORER,
-  NOTIFICATIONS,
-  PORTFOLIO,
-} from './navigation';
+import { ADMIN_DESTINATIONS, ADMIN_PERMISSIONS, EXPLORER, PORTFOLIO } from './navigation';
 import { RequirePermission } from './RequirePermission';
 
 /**
@@ -47,15 +41,6 @@ export const routes: RouteObject[] = [
               {
                 path: 'projects/:projectId/energy',
                 element: <ComingLaterPage eyebrow="Project" title="Energy" />,
-              },
-            ],
-          },
-          {
-            element: <RequirePermission anyOf={[NOTIFICATIONS.permission]} />,
-            children: [
-              {
-                path: 'notifications',
-                element: <ComingLaterPage eyebrow="Alerts" title="Notifications" />,
               },
             ],
           },

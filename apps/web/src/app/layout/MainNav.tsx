@@ -4,7 +4,6 @@ import { useAccess } from '../../auth';
 import {
   ADMIN_DESTINATIONS,
   EXPLORER,
-  NOTIFICATIONS,
   PORTFOLIO,
   canOpenAdmin,
   projectDestinations,
@@ -36,9 +35,7 @@ export function MainNav() {
   if (access.status === 'loading') return null;
 
   const main =
-    access.status === 'signed-out'
-      ? [PORTFOLIO]
-      : visible(access, [PORTFOLIO, NOTIFICATIONS, EXPLORER]);
+    access.status === 'signed-out' ? [PORTFOLIO] : visible(access, [PORTFOLIO, EXPLORER]);
   const projectItems = project?.params.projectId
     ? visible(access, projectDestinations(project.params.projectId))
     : [];

@@ -87,6 +87,11 @@ for (const [name, viewport] of Object.entries(viewports)) {
 
       await signInAs(page, 'Admin');
       await expect(nav.getByRole('link', { name: 'Data explorer' })).toBeVisible();
+      // ADR 0014: no Notifications destination and no bell, for any role.
+      await expect(nav.getByRole('link', { name: 'Notifications' })).toHaveCount(0);
+      await expect(
+        page.getByRole('banner').getByRole('button', { name: 'Notifications' }),
+      ).toHaveCount(0);
       const adminButton = nav.getByRole('button', { name: 'Admin' });
       await expect(adminButton).toBeVisible();
       expect((await adminButton.boundingBox())?.height).toBeGreaterThanOrEqual(44);

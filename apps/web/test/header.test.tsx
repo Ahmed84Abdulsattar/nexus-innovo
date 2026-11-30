@@ -27,7 +27,7 @@ function renderHeader(session: CurrentSession) {
 }
 
 describe('header at 1440 px (matches the mockup header)', () => {
-  it('shows logo, search, UAE label, bell and avatar', () => {
+  it('shows logo, search, UAE label and avatar', () => {
     window.innerWidth = 1440;
     const header = renderHeader(sample);
     expect(within(header).getByRole('link', { name: /Innovo Nexus/ })).toHaveAttribute('href', '/');
@@ -36,13 +36,13 @@ describe('header at 1440 px (matches the mockup header)', () => {
     expect(within(header).getByRole('search')).toBeInTheDocument();
     expect(within(header).getByRole('searchbox', { name: 'Search' })).toBeInTheDocument();
     expect(within(header).getByText('UAE')).toBeInTheDocument();
-    expect(within(header).getByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: 'Notifications' })).toBeNull();
     expect(within(header).getByRole('button', { name: 'User menu' })).toBeInTheDocument();
   });
 
-  it('shows no notification count and the search does nothing', () => {
+  it('has no notification bell and the search does nothing', () => {
     const header = renderHeader(sample);
-    expect(within(header).getByRole('button', { name: 'Notifications' })).toHaveTextContent('');
+    expect(within(header).queryByRole('button', { name: 'Notifications' })).toBeNull();
     expect(within(header).getByRole('searchbox')).toBeDisabled();
   });
 

@@ -35,11 +35,11 @@ describe('S1-05 QA: no invented data', () => {
     expect(useCurrentUser()).toEqual({ user: null, signOut: null });
   });
 
-  it('with no user: no initials, no digits anywhere in the header, bell has no badge', () => {
+  it('with no user: no initials, no digits anywhere in the header, no bell', () => {
     renderHeader({ user: null, signOut: null });
     const header = screen.getByRole('banner');
     expect(header.textContent).not.toMatch(/\d/);
-    expect(within(header).getByRole('button', { name: 'Notifications' }).textContent).toBe('');
+    expect(within(header).queryByRole('button', { name: 'Notifications' })).toBeNull();
     expect(within(header).getByRole('searchbox')).toBeDisabled();
     expect(within(header).getByRole('button', { name: /Search/ })).toBeDisabled();
   });

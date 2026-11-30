@@ -114,10 +114,10 @@ afterEach(async () => {
 });
 
 const EXPECTED_LINKS: Record<RoleCode, string[]> = {
-  admin: ['Portfolio', 'Notifications', 'Data explorer'],
-  leadership: ['Portfolio', 'Notifications', 'Data explorer'],
-  project_manager: ['Portfolio', 'Notifications', 'Data explorer'],
-  site_user: ['Portfolio', 'Notifications'],
+  admin: ['Portfolio', 'Data explorer'],
+  leadership: ['Portfolio', 'Data explorer'],
+  project_manager: ['Portfolio', 'Data explorer'],
+  site_user: ['Portfolio'],
   viewer: ['Portfolio'],
 };
 const EXPECTED_ADMIN: Record<RoleCode, string[]> = {
@@ -168,6 +168,7 @@ describe('route guards', () => {
     ['viewer', '/admin'],
     ['viewer', '/admin/users'],
     ['viewer', '/notifications'],
+    ['admin', '/notifications'],
     ['viewer', '/explorer'],
     ['site_user', '/explorer'],
     ['leadership', '/admin/integrations'],
@@ -185,7 +186,6 @@ describe('route guards', () => {
     ['admin', '/admin/integrations', 'Integration health'],
     ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
-    ['site_user', '/notifications', 'Notifications'],
     ['viewer', '/projects/abc/equipment', 'Equipment'],
   ] as [RoleCode, string, string][])('%s can open %s', async (role, path, heading) => {
     mockApi();

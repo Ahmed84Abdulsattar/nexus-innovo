@@ -17,11 +17,6 @@ export const PORTFOLIO: NavDestination = {
   label: 'Portfolio',
   permission: 'portfolio.read',
 };
-export const NOTIFICATIONS: NavDestination = {
-  to: '/notifications',
-  label: 'Notifications',
-  permission: 'events.read',
-};
 export const EXPLORER: NavDestination = {
   to: '/explorer',
   label: 'Data explorer',
