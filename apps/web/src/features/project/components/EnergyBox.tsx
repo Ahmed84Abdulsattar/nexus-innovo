@@ -1,0 +1,125 @@
+import type { EnergySummary, EnergyValues } from '@nexus/shared';
+import { Link } from 'react-router';
+import { useEnergySummary } from '../../../api/queries';
+import { ErrorState, LoadingState } from '../../../components/feedback';
+import { useAssetAccess } from '../useAssetAccess';
+import { Freshness } from './Freshness';
+import { FreshnessSummary } from './EquipmentBox';
+import { LiveBox } from './LiveBox';
+import { ReportedValues } from './ReportedValues';
+import { StatusTag } from './StatusTag';
+import { StatusCounts, TypeBreakdown } from './TypeBreakdown';
+
+/** One energy asset (or site-level record) with its status, freshness and the values as reported. */
+function EnergyRow({ item }: { item: EnergyValues }) {
+  return (
+    <li className="min-w-0 rounded-md border border-border bg-surface p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{item.name}</p>
+        <StatusTag sourceValue={item.statusSourceValue} display={item.statusDisplay} />
+      </div>
+      <Freshness lastPacketAt={item.ts} stale={item.stale} offline={item.offline} />
+      <div className="mt-2">
+        <ReportedValues values={item.values} ts={item.ts} label={`${item.name} latest values`} />
+      </div>
+    </li>
+  );
+}
+
+function Loaded({ summary, projectId }: { summary: EnergySummary; projectId: string }) {
+  const access = useAssetAccess();
+  return (
+    <LiveBox
+      title="Energy"
+      headline={
+        <>
+          {summary.equipment.total}
+          <span className="ml-2 text-sm font-normal text-fg-muted">
+            {summary.equipment.total === 1 ? 'energy asset' : 'energy assets'}
+          </span>
+        </>
+      }
+      footer={<FreshnessSummary freshness={summary.equipment.freshness} />}
+    >
+      {summary.equipment.total === 0 && summary.siteMetrics.length === 0 ? (
+        <p className="text-sm text-fg-muted">No energy assets are assigned to this project yet.</p>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <TypeBreakdown types={summary.equipment.byType} />
+          <div>
+            <h3 className="mb-1 text-xs font-medium text-fg-muted">
+              All energy assets, by DATOMS status
+            </h3>
+            <StatusCounts items={summary.equipment.byStatus} label="Energy assets by status" />
+          </div>
+          {summary.assets.length > 0 ? (
+            <div>
+              <h3 className="mb-2 text-xs font-medium text-fg-muted">
+                Latest values, as reported per asset
+              </h3>
+              <ul
+                aria-label="Energy assets"
+                // A scrolling region must be reachable by keyboard.
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                tabIndex={0}
+                className="flex max-h-96 flex-col gap-2 overflow-y-auto"
+              >
+                {summary.assets.map((item) => (
+                  <EnergyRow key={item.assetId} item={item} />
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {summary.assetsTruncated ? (
+            <p className="text-sm">
+              This list shows the first {summary.assets.length} energy assets.{' '}
+              {access.allowed ? (
+                <Link
+                  to={`/projects/${projectId}/energy`}
+                  className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
+                >
+                  See all energy assets
+                </Link>
+              ) : null}
+            </p>
+          ) : null}
+          {summary.siteMetrics.length > 0 ? (
+            <div>
+              <h3 className="mb-2 text-xs font-medium text-fg-muted">Site-level records</h3>
+              <ul aria-label="Site-level records" className="flex flex-col gap-2">
+                {summary.siteMetrics.map((item) => (
+                  <EnergyRow key={item.assetId} item={item} />
+                ))}
+              </ul>
+              {summary.siteMetricsTruncated ? (
+                <p className="mt-2 text-sm text-fg-muted">More site-level records exist.</p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </LiveBox>
+  );
+}
+
+/** Box 3 (R-25): energy assets and the values DATOMS reported for them, from GET .../energy/summary. */
+export function EnergyBox({ projectId }: { projectId: string }) {
+  const query = useEnergySummary(projectId);
+  if (query.isPending) {
+    return (
+      <LiveBox title="Energy" headline="—" footer="Loading">
+        <LoadingState label="Loading energy" />
+      </LiveBox>
+    );
+  }
+  if (query.isError) {
+    return (
+      <ErrorState
+        error={query.error}
+        retrying={query.isFetching}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
+  return <Loaded summary={query.data} projectId={projectId} />;
+}

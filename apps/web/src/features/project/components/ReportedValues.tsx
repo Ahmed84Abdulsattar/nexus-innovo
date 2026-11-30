@@ -1,0 +1,45 @@
+import type { LiveValue } from '@nexus/shared';
+import { formatDubai, formatReported } from '../format';
+
+/**
+ * Values exactly as DATOMS reported them, rendered generically (docs/11 rule 2): the display name and
+ * unit come with each value (per source type, ADR 0011); with no display name the raw key is shown
+ * and with no unit none. Nothing is summed, rounded beyond 2 decimals or looked up by key here.
+ * No values at all is "—" with the packet time, never a zero.
+ */
+export function ReportedValues({
+  values,
+  ts,
+  label,
+}: {
+  values: readonly LiveValue[];
+  /** The packet time the values came from; `null` when the asset has no packet. */
+  ts: string | null;
+  label: string;
+}) {
+  if (values.length === 0) {
+    const when = formatDubai(ts);
+    return (
+      <p className="text-sm text-fg-muted">
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">No data yet</span>
+        {when ? ` no values reported · packet ${when}` : ' no data yet'}
+      </p>
+    );
+  }
+  return (
+    <dl aria-label={label} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm">
+      {values.map((entry) => (
+        <div key={entry.key} className="col-span-2 grid grid-cols-subgrid">
+          <dt className="min-w-0 text-fg-muted [overflow-wrap:anywhere]">
+            {entry.displayName ?? entry.key}
+          </dt>
+          <dd className="text-right font-medium">
+            {formatReported(entry.value)}
+            {entry.unit ? ` ${entry.unit}` : ''}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

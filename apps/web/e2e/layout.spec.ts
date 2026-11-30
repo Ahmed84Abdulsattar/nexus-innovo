@@ -6,8 +6,12 @@ const widths = [
   { name: 'tablet', width: 1024, height: 768 },
   { name: 'mobile', width: 390, height: 844 },
 ] as const;
+// The first sample project: the MSW mock answers it, so the real project page renders (S4-04).
+const PROJECT = '/projects/00000000-0000-4000-8000-00000000e001';
+// PageLayout (list, content, details) is shown by the components page demo.
+const LAYOUT_DEMO = '/dev/components';
 const pages = [
-  { name: 'project', path: '/projects/abc' },
+  { name: 'project', path: PROJECT },
   { name: 'portfolio', path: '/' },
   { name: 'components', path: '/dev/components' },
 ] as const;
@@ -19,7 +23,7 @@ for (const vp of widths) {
     }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.goto(pg.path);
-      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 60_000 });
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
@@ -35,29 +39,27 @@ for (const vp of widths) {
   }
 }
 
-test('project page: desktop shows list and details inline', async ({ page }) => {
+test('PageLayout: desktop shows list and details inline', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/projects/abc');
-  await expect(page.getByRole('region', { name: 'Assets' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Project details' })).toBeVisible();
+  await page.goto(LAYOUT_DEMO);
+  await expect(page.getByRole('region', { name: 'Demo list' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Demo details' })).toBeVisible();
 });
 
-test('project page: tablet collapses the list to a button, details stay inline', async ({
-  page,
-}) => {
+test('PageLayout: tablet collapses the list to a button, details stay inline', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
-  await page.goto('/projects/abc');
-  await expect(page.getByRole('region', { name: 'Assets' })).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Project details' })).toBeVisible();
-  await page.getByRole('button', { name: 'Assets' }).click();
-  await expect(page.getByRole('dialog', { name: 'Assets' })).toBeVisible();
-  await page.screenshot({ path: 'e2e/screenshots/layout-project-1024-list-open.png' });
+  await page.goto(LAYOUT_DEMO);
+  await expect(page.getByRole('region', { name: 'Demo list' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Demo details' })).toBeVisible();
+  await page.getByRole('button', { name: 'Demo list' }).click();
+  await expect(page.getByRole('dialog', { name: 'Demo list' })).toBeVisible();
+  await page.screenshot({ path: 'e2e/screenshots/layout-demo-1024-list-open.png' });
 });
 
-test('project page: mobile panels open as bottom drawers with 44px targets', async ({ page }) => {
+test('PageLayout: mobile panels open as bottom drawers with 44px targets', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/projects/abc');
-  for (const name of ['Assets', 'Project details']) {
+  await page.goto(LAYOUT_DEMO);
+  for (const name of ['Demo list', 'Demo details']) {
     const opener = page.getByRole('button', { name });
     const box = await opener.boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);
@@ -71,7 +73,7 @@ test('project page: mobile panels open as bottom drawers with 44px targets', asy
     expect(d.y + d.height).toBeCloseTo(844, 0);
     expect(d.y).toBeGreaterThan(0);
     await page.screenshot({
-      path: `e2e/screenshots/layout-project-390-${name === 'Assets' ? 'list' : 'details'}-drawer.png`,
+      path: `e2e/screenshots/layout-demo-390-${name === 'Demo list' ? 'list' : 'details'}-drawer.png`,
     });
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);

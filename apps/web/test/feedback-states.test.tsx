@@ -144,8 +144,14 @@ it('Value shows the date when the update is not today (Asia/Dubai)', () => {
 });
 
 it('owned pages use the states: project and not-found', async () => {
-  const { unmount } = render(<RouterProvider router={createTestRouter('/projects/p1')} />);
-  expect((await screen.findAllByText('No data yet')).length).toBeGreaterThan(0);
+  const client = createQueryClient();
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={createTestRouter('/projects/p1')} />
+    </QueryClientProvider>,
+  );
+  // The project page shows the loading state, then the API's 404 as the not-found page.
+  expect(await screen.findByRole('heading', { name: 'Project not found' })).toBeInTheDocument();
   unmount();
   render(<RouterProvider router={createTestRouter('/nope')} />);
   await waitFor(() =>

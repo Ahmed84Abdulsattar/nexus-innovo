@@ -1,7 +1,10 @@
 import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
 import { RouterProvider } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createTestRouter } from '../src/app/router';
+import { server } from '../src/test/server';
 
 afterEach(() => {
   vi.resetModules();
@@ -34,8 +37,20 @@ it('shows the route error page when a page throws while rendering', async () => 
 });
 
 it('decodes the project id from the URL', async () => {
-  render(<RouterProvider router={createTestRouter('/projects/a%20b')} />);
-  expect(await screen.findByText('a b')).toBeInTheDocument();
+  let asked: string | undefined;
+  server.use(
+    http.get('*/v1/projects/:projectId', ({ params }) => {
+      asked = String(params['projectId']);
+      return HttpResponse.json({ title: 'Not found', status: 404 }, { status: 404 });
+    }),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={createTestRouter('/projects/a%20b')} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole('heading', { name: 'Project not found' })).toBeInTheDocument();
+  expect(asked).toBe('a b');
 });
 
 it('the jsdom Request patch keeps method, headers and body, and only drops the signal', async () => {
