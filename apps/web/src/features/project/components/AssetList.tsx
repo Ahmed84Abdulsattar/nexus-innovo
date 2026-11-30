@@ -1,5 +1,5 @@
 import type { ProjectAssetItem } from '@nexus/shared';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { EmptyState } from '../../../components/feedback';
 import { Button } from '../../../components/ui';
 import { NO_STATUS_LABEL } from '../format';
@@ -21,14 +21,8 @@ function AssetRowBase({
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
-  const ref = useRef<HTMLButtonElement>(null);
-  // Selecting a pin on the map brings its row into view.
-  useEffect(() => {
-    if (selected) ref.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [selected]);
   return (
     <button
-      ref={ref}
       type="button"
       onClick={() => onSelect(asset.id)}
       aria-pressed={selected}

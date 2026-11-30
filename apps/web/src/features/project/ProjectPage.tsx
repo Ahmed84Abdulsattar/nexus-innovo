@@ -3,10 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import { useProject, useProjectAssets } from '../../api/queries';
+import { useLayoutMode } from '../../app/layout';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { MapView, ModeSwitch, iconForAssetType } from '../../components/map';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
-import { Button, PageHeading } from '../../components/ui';
+import { Button, PageHeading, SidePanel } from '../../components/ui';
+import { AssetDetails } from './components/AssetDetails';
 import { AssetList } from './components/AssetList';
 import { EnergyBox } from './components/EnergyBox';
 import { EquipmentBox } from './components/EquipmentBox';
@@ -18,7 +20,7 @@ import { useAssetAccess } from './useAssetAccess';
 const ASSET_ZOOM = 17;
 const SITE_ZOOM = 15;
 
-/** The query-string key of the selected asset, so a link reproduces the selection. */
+/** The query-string key of the selected asset, so a link reproduces the open panel. */
 const ASSET_PARAM = 'asset';
 
 /** Pins: one per asset with a stored position. Assets without one are listed as "No position". */
@@ -42,6 +44,7 @@ function toMarkers(assets: readonly ProjectAssetItem[], selectedId: string | und
 }
 
 function ProjectView({ project }: { project: ProjectDetail }) {
+  const layout = useLayoutMode();
   const access = useAssetAccess();
   const assets = useProjectAssets(project.id, access.allowed && !access.resolving);
   const [params, setParams] = useSearchParams();
@@ -54,6 +57,7 @@ function ProjectView({ project }: { project: ProjectDetail }) {
     [assets.data],
   );
   const selectedId = params.get(ASSET_PARAM) ?? undefined;
+  const selected = items.find((asset) => asset.id === selectedId);
   const markers = useMemo(() => toMarkers(items, selectedId), [items, selectedId]);
 
   const select = useCallback(
@@ -95,7 +99,14 @@ function ProjectView({ project }: { project: ProjectDetail }) {
     }
   }, [settled, markers, project.latitude, project.longitude]);
 
+  // On a tablet the panel sits below the map: bring it into view when an asset is picked.
+  const panelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (selected && layout === 'tablet') panelRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [selected, layout]);
+
   const place = [project.district, project.emirate].filter(Boolean).join(', ');
+  const phone = layout === 'mobile';
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
@@ -143,6 +154,27 @@ function ProjectView({ project }: { project: ProjectDetail }) {
           />
         </div>
         <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
+          {selected && !phone ? (
+            <section
+              ref={panelRef}
+              aria-label="Selected asset"
+              className="min-w-0 rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-4 shadow-card"
+            >
+              <div className="mb-2 flex items-start justify-between gap-2">
+                <h2 className="min-w-0 text-lg font-semibold tracking-tight [overflow-wrap:anywhere]">
+                  {selected.name}
+                </h2>
+                <Button
+                  variant="secondary"
+                  aria-label="Close asset panel"
+                  onClick={() => select(undefined)}
+                >
+                  <span aria-hidden="true">×</span>
+                </Button>
+              </div>
+              <AssetDetails asset={selected} projectId={project.id} />
+            </section>
+          ) : null}
           <div
             id={panelId('boxes')}
             role="tabpanel"
@@ -184,6 +216,18 @@ function ProjectView({ project }: { project: ProjectDetail }) {
           </section>
         </div>
       </div>
+      {phone && selected ? (
+        <SidePanel
+          open
+          onOpenChange={(open) => {
+            if (!open) select(undefined);
+          }}
+          title={selected.name}
+          description="Selected asset"
+        >
+          <AssetDetails asset={selected} projectId={project.id} />
+        </SidePanel>
+      ) : null}
     </main>
   );
 }

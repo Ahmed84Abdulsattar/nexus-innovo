@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -283,6 +283,95 @@ describe('project page: map pins (S4-05)', () => {
       expect(last.props!.layers[0]!.markers.find((m) => m.id === crane.id)?.selected).toBe(true),
     );
     expect(last.props!.focus).toEqual({ lat: crane.latitude, lng: crane.longitude, zoom: 17 });
+  });
+
+  it('clicking a pin selects the asset and opens its panel', async () => {
+    withKey();
+    renderPage();
+    await screen.findByTestId('adapter');
+    await list();
+    const dg = byName('Diesel generator DG-01');
+    await waitFor(() => expect(last.props!.onMarkerClick).toBeDefined());
+    act(() =>
+      last.props!.onMarkerClick!(last.props!.layers[0]!.markers.find((m) => m.id === dg.id)!),
+    );
+    const panel = await screen.findByRole('region', { name: 'Selected asset' });
+    expect(within(panel).getByRole('heading', { name: 'Diesel generator DG-01' })).toBeVisible();
+  });
+
+  it('a selected asset with no position has a panel but no pin', async () => {
+    const user = userEvent.setup();
+    renderPage(`/projects/${project.id}?asset=${byName('Truck T-01').id}`);
+    const panel = await screen.findByRole('region', { name: 'Selected asset' });
+    expect(within(panel).getByText('Not shown on the map')).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'Close asset panel' }));
+    expect(screen.queryByRole('region', { name: 'Selected asset' })).toBeNull();
+  });
+});
+
+describe('asset side panel (S4-07)', () => {
+  it('shows type, DATOMS status and since, last packet, freshness label, location time and values', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const rows = await list();
+    await user.click(within(rows).getByRole('button', { name: /Diesel generator DG-01/ }));
+    const panel = await screen.findByRole('region', { name: 'Selected asset' });
+    expect(within(panel).getByText('Diesel generator')).toBeInTheDocument(); // type
+    expect(within(panel).getByText('running')).toBeInTheDocument(); // DATOMS status as text
+    expect(within(panel).getByText('Status since')).toBeInTheDocument();
+    expect(within(panel).getByText('observed by Nexus')).toBeInTheDocument();
+    expect(within(panel).getByText(/Updated/)).toBeInTheDocument(); // last packet
+    expect(within(panel).getByText(/Location time/)).toBeInTheDocument();
+    // Latest values: the approved energy values from the energy summary, as reported.
+    const values = await within(panel).findByLabelText('Diesel generator DG-01 latest values');
+    expect(within(values).getByText('312.5 kW')).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: 'Open the equipment page' })).toHaveAttribute(
+      'href',
+      `/projects/${project.id}/equipment`,
+    );
+  });
+
+  it('says plainly that values for other assets arrive with the device card (S6-02), and invents none', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const rows = await list();
+    await user.click(within(rows).getByRole('button', { name: /Forklift F-01/ }));
+    const panel = await screen.findByRole('region', { name: 'Selected asset' });
+    expect(within(panel).getByText('Stale')).toBeInTheDocument();
+    expect(
+      await within(panel).findByText(/Latest values for this asset are not available here yet/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows "—" for every missing value: no status, no packet, no make', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const rows = await list();
+    await user.click(within(rows).getByRole('button', { name: /Tower crane TC-02/ }));
+    const panel = await screen.findByRole('region', { name: 'Selected asset' });
+    expect(within(panel).getByText('No status yet')).toBeInTheDocument();
+    expect(within(panel).getAllByText('No data yet').length).toBeGreaterThan(0);
+    expect(within(panel).getAllByText('—').length).toBeGreaterThanOrEqual(2); // make/model, status since
+  });
+
+  it('keeps the selection in the URL (?asset=), so a link reproduces the open panel', async () => {
+    renderPage(`/projects/${project.id}?asset=${byName('Forklift F-01').id}`);
+    const panel = await screen.findByRole('region', { name: 'Selected asset' });
+    expect(within(panel).getByRole('heading', { name: 'Forklift F-01' })).toBeVisible();
+    // An id that is not in the project opens nothing.
+  });
+
+  it('opens as a bottom sheet on a phone and closes back to the list', async () => {
+    setWidth(390);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('tab', { name: 'List' }));
+    const rows = await list();
+    await user.click(within(rows).getByRole('button', { name: /Forklift F-01/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Forklift F-01' });
+    expect(within(dialog).getByText('DATOMS status')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
 
