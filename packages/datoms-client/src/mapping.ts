@@ -236,6 +236,17 @@ export interface MappedAsset {
   /** The source's site (`site_id`, `site_name`) or null. Nexus creates no project from it (ADR 0012). */
   sourceSite: { externalId: string; name: string | null } | null;
   /**
+   * `site_id` and `site_name` as reported, each on its own, for `core.asset.source_site_id` / `source_site_name`
+   * (Q67). ALWAYS present: null when DATOMS sends none (or an unusable value), so a site DATOMS stops sending is
+   * cleared, never kept or guessed.
+   */
+  reportedSite: { externalId: string | null; name: string | null };
+  /**
+   * The typed nameplate columns read from `asset_info` (Q67, `NAMEPLATE_COLUMN_KEYS`). Absent when the row has
+   * no `asset_info` (then the stored nameplate and these columns are left alone, like `nameplate`).
+   */
+  nameplateColumns: NameplateColumns | undefined;
+  /**
    * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. Whether a category's
    * position may be stored is decided by the setting `privacy.location_withheld_category_ids` (the
    * worker applies it with `sourceTypeId`; Q55), not here.
@@ -277,10 +288,73 @@ export function mapSiteId(v: unknown): string | undefined {
   return SITE_ID_PATTERN.test(t) ? t : undefined;
 }
 
+/**
+ * The typed nameplate columns of `core.asset`, each exactly as reported or null (Q67). Same shape as
+ * `NameplateColumns` in packages/connectors/core (the connector checks that at compile time).
+ */
+export interface NameplateColumns {
+  make: string | null;
+  model: string | null;
+  serialNo: string | null;
+  /** Decimal text (the column is `numeric`): only from a finite number or a strictly numeric string. */
+  ratedKva: string | null;
+  /** Decimal text (the column is `text`), same rule as `ratedKva`. The unit is not stated by DATOMS. */
+  capacity: string | null;
+}
+
+/**
+ * Which `asset_info` key fills which typed column. One key, one meaning, in every DATOMS category: the column is
+ * filled only where the asset's own `asset_info` carries the key (the fixtures show `make`, `model` and `sl_no`
+ * in every category, `kva` in DG Set, Tower Crane, Construction Equipment, Bus and Truck, `capacity` in all of
+ * those plus Fuel Tank and Solar Inverter; docs/07 section 2.1). No category or asset name is matched in code
+ * (CLAUDE.md rule 3), and no other key is borrowed: Solar Inverter's `system_capacity_kwp` is NOT `capacity`.
+ * Every other key stays in `asset_info` only (shown as `nameplate.info`).
+ */
+export const NAMEPLATE_COLUMN_KEYS = {
+  make: 'make',
+  model: 'model',
+  serialNo: 'sl_no',
+  ratedKva: 'kva',
+  capacity: 'capacity',
+} as const satisfies Record<keyof NameplateColumns, string>;
+
+/** Longest numeric text accepted for `kva` / `capacity` (a longer one is absent, never cut). */
+export const MAX_NUMERIC_CHARS = 64;
+/** Strictly numeric: optional minus, digits, optional fraction. No spaces, units, exponent, hex or commas. */
+const STRICT_NUMERIC = /^-?\d+(?:\.\d+)?$/;
+
+/**
+ * A nameplate number as decimal text: a finite JSON number, or a string that is strictly numeric. Anything else
+ * (null, "", "650 kVA", "n/a", true, an object) is null, never 0.
+ */
+export function mapNameplateNumber(v: unknown): string | null {
+  // JavaScript's own text of the number (650, 0, 12.5; 1e+21 for huge values, which `numeric` also reads).
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;
+  if (typeof v !== 'string' || v.length > MAX_NUMERIC_CHARS) return null;
+  return STRICT_NUMERIC.test(v) ? v : null;
+}
+
+/** The typed columns from `asset_info` (already sanitised). Absent key, wrong type or too long: null. */
+export function mapNameplateColumns(info: Record<string, unknown>): NameplateColumns {
+  const own = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(info, key) ? info[key] : undefined;
+  return {
+    make: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.make)),
+    model: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.model)),
+    serialNo: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.serialNo)),
+    ratedKva: mapNameplateNumber(own(NAMEPLATE_COLUMN_KEYS.ratedKva)),
+    capacity: mapNameplateNumber(own(NAMEPLATE_COLUMN_KEYS.capacity)),
+  };
+}
+
 export function mapAsset(raw: RawAsset): MappedAsset {
   const created = raw.created_at ? new Date(raw.created_at) : undefined;
   const siteId = mapSiteId(raw.site_id);
+  const siteName = sanitizeText(raw.site_name);
   const category = sanitizeText(raw.category_name);
+  const nameplate = raw.asset_info
+    ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)
+    : undefined;
   return {
     externalId: String(raw.id),
     name: sanitizeText(raw.name) ?? undefined,
@@ -288,12 +362,11 @@ export function mapAsset(raw: RawAsset): MappedAsset {
     sourceTypeName: category ?? undefined,
     sourceTypeId: mapCategoryId(raw.category_id),
     lifecycleStatus: sanitizeText(raw.lifecycle_status) ?? undefined,
-    nameplate: raw.asset_info
-      ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)
-      : undefined,
+    nameplate,
+    nameplateColumns: nameplate ? mapNameplateColumns(nameplate) : undefined,
     siteExternalId: siteId,
-    sourceSite:
-      siteId === undefined ? null : { externalId: siteId, name: sanitizeText(raw.site_name) },
+    sourceSite: siteId === undefined ? null : { externalId: siteId, name: siteName },
+    reportedSite: { externalId: siteId ?? null, name: siteName },
     location: mapLocation(raw.latitude, raw.longitude),
     sourceStatus: sanitizeText(raw.status, STATUS_MAX_CHARS),
   };

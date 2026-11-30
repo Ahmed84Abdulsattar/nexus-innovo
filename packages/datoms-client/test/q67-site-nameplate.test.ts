@@ -1,0 +1,253 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_NUMERIC_CHARS,
+  MAX_TEXT_CHARS,
+  NAMEPLATE_COLUMN_KEYS,
+  mapAsset,
+  mapAssetListPage,
+  mapNameplateColumns,
+  mapNameplateNumber,
+  type RawAsset,
+  type RawAssetList,
+} from '../src/index.js';
+import { fixture } from './helpers.js';
+
+// Q67 (ADR 0014): the asset's own DATOMS site and the typed nameplate columns, exactly as reported.
+const recorded = mapAssetListPage(fixture<RawAssetList>('assets-list-page1.json').body);
+const legacy = mapAssetListPage(fixture<RawAssetList>('assets-list-legacy-22.json').body);
+const byId = (id: string) => recorded.assets.find((a) => a.externalId === id)!;
+
+const base = (over: Partial<RawAsset> = {}): RawAsset => ({ id: '1', name: 'A', ...over });
+
+describe('reported site (site_id, site_name)', () => {
+  it('fixture: 11 assets report site 1270 GHAFWOODS, the other 63 report none (null, never guessed)', () => {
+    const withSite = recorded.assets.filter((a) => a.reportedSite.externalId !== null);
+    expect(withSite).toHaveLength(11);
+    for (const a of withSite)
+      expect(a.reportedSite).toEqual({ externalId: '1270', name: 'GHAFWOODS' });
+    for (const a of recorded.assets.filter((x) => x.reportedSite.externalId === null)) {
+      expect(a.reportedSite).toEqual({ externalId: null, name: null });
+    }
+  });
+
+  it('fixture without the fields at all (2026-10-12): always present, both null', () => {
+    expect(legacy.assets).toHaveLength(22);
+    for (const a of legacy.assets) expect(a.reportedSite).toEqual({ externalId: null, name: null });
+  });
+
+  it('present: id and name as sent (the id trimmed, the name cleaned of control characters)', () => {
+    expect(
+      mapAsset(base({ site_id: ' 1270 ', site_name: 'GHAF\u0000WOODS‮ ' })).reportedSite,
+    ).toEqual({
+      externalId: '1270',
+      name: 'GHAFWOODS',
+    });
+    expect(mapAsset(base({ site_id: 1270, site_name: 'X' })).reportedSite).toEqual({
+      externalId: '1270',
+      name: 'X',
+    });
+  });
+
+  it('absent or null: both null, so the stored site is cleared', () => {
+    expect(mapAsset(base()).reportedSite).toEqual({ externalId: null, name: null });
+    expect(mapAsset(base({ site_id: null, site_name: null })).reportedSite).toEqual({
+      externalId: null,
+      name: null,
+    });
+  });
+
+  it('each part on its own: a name without an id is kept, an id without a name is kept', () => {
+    expect(mapAsset(base({ site_name: 'Only name' })).reportedSite).toEqual({
+      externalId: null,
+      name: 'Only name',
+    });
+    expect(mapAsset(base({ site_id: '7' })).reportedSite).toEqual({ externalId: '7', name: null });
+  });
+
+  it('non-string or unusable values are null, never cleaned into an id or cut', () => {
+    expect(
+      mapAsset(base({ site_id: '12 70', site_name: 42 as unknown as string })).reportedSite,
+    ).toEqual({
+      externalId: null,
+      name: null,
+    });
+    expect(mapAsset(base({ site_id: 1.5, site_name: '   ' })).reportedSite).toEqual({
+      externalId: null,
+      name: null,
+    });
+    expect(mapAsset(base({ site_id: 'x'.repeat(129) })).reportedSite.externalId).toBeNull();
+  });
+
+  it('an overlong site name is null (never cut); exactly the limit is kept', () => {
+    expect(
+      mapAsset(base({ site_name: 's'.repeat(MAX_TEXT_CHARS + 1) })).reportedSite.name,
+    ).toBeNull();
+    expect(
+      mapAsset(base({ site_name: 's'.repeat(MAX_TEXT_CHARS) })).reportedSite.name,
+    ).toHaveLength(MAX_TEXT_CHARS);
+  });
+
+  it('a row whose site fields have the wrong type still validates (the row is kept, the site is null)', () => {
+    const page = mapAssetListPage({
+      data: [{ id: '9', name: 'N', site_id: { a: 1 }, site_name: ['x'] } as unknown as RawAsset],
+      pagination: { total: 1, page: 1, limit: 1000, total_pages: 1 },
+    });
+    expect(page.invalidRows).toBe(0);
+    expect(page.assets[0]!.reportedSite).toEqual({ externalId: null, name: null });
+  });
+});
+
+describe('typed nameplate columns from asset_info', () => {
+  it('maps make, model, sl_no, kva and capacity, one key per column', () => {
+    expect(NAMEPLATE_COLUMN_KEYS).toEqual({
+      make: 'make',
+      model: 'model',
+      serialNo: 'sl_no',
+      ratedKva: 'kva',
+      capacity: 'capacity',
+    });
+  });
+
+  it('fixture DG Set: as reported, a reported 0 capacity stays 0', () => {
+    expect(byId('42485').nameplateColumns).toEqual({
+      make: 'cummins',
+      model: null,
+      serialNo: null,
+      ratedKva: '650',
+      capacity: '20000',
+    });
+    expect(byId('43510').nameplateColumns).toEqual({
+      make: null,
+      model: null,
+      serialNo: 'SGCC3020',
+      ratedKva: '1000',
+      capacity: '0',
+    });
+  });
+
+  it('fixture: only the keys a category carries fill a column; nothing is borrowed from other keys', () => {
+    // Solar Inverter: capacity null, system_capacity_kwp 400 is NOT the capacity; sl_no "ABCD".
+    expect(byId('43514').nameplateColumns).toEqual({
+      make: null,
+      model: null,
+      serialNo: 'ABCD',
+      ratedKva: null,
+      capacity: null,
+    });
+    // Fuel Tank: capacity 20000, no kva key.
+    expect(byId('43644').nameplateColumns).toMatchObject({ ratedKva: null, capacity: '20000' });
+    // AC Sub-Meter: max_current is not a typed column.
+    expect(byId('42425').nameplateColumns).toEqual({
+      make: null,
+      model: null,
+      serialNo: null,
+      ratedKva: null,
+      capacity: null,
+    });
+  });
+
+  it('fixture totals: 8 DG Sets have a rated kVA; every other asset has none', () => {
+    const rated = recorded.assets.filter((a) => a.nameplateColumns?.ratedKva != null);
+    expect(rated).toHaveLength(8);
+    expect(new Set(rated.map((a) => a.sourceTypeName))).toEqual(new Set(['DG Set']));
+    expect(legacy.assets.filter((a) => a.nameplateColumns?.ratedKva != null)).toHaveLength(8);
+  });
+
+  it('absent asset_info: the columns are absent too (stored values are kept, like the nameplate)', () => {
+    expect(mapAsset(base()).nameplateColumns).toBeUndefined();
+    expect(mapAsset(base({ asset_info: null })).nameplateColumns).toBeUndefined();
+  });
+
+  it('absent keys in a present asset_info are null', () => {
+    expect(mapAsset(base({ asset_info: {} })).nameplateColumns).toEqual({
+      make: null,
+      model: null,
+      serialNo: null,
+      ratedKva: null,
+      capacity: null,
+    });
+  });
+
+  it('non-string text is null (the whole asset_info still keeps it)', () => {
+    const a = mapAsset(base({ asset_info: { make: 12, model: true, sl_no: { x: 1 } } }));
+    expect(a.nameplateColumns).toMatchObject({ make: null, model: null, serialNo: null });
+    expect(a.nameplate).toEqual({ make: 12, model: true, sl_no: { x: 1 } });
+  });
+
+  it('text is cleaned of control characters and trimmed; overlong text is null, never cut', () => {
+    expect(
+      mapNameplateColumns({ make: ' cum\u0000mins ', sl_no: 's'.repeat(MAX_TEXT_CHARS + 1) }),
+    ).toMatchObject({
+      make: 'cummins',
+      serialNo: null,
+    });
+    expect(mapNameplateColumns({ model: 'm'.repeat(MAX_TEXT_CHARS) }).model).toHaveLength(
+      MAX_TEXT_CHARS,
+    );
+  });
+
+  it('only own keys are read (no prototype lookups)', () => {
+    const info = Object.create({ make: 'inherited' }) as Record<string, unknown>;
+    expect(mapNameplateColumns(info).make).toBeNull();
+  });
+});
+
+describe('nameplate numbers (kva, capacity)', () => {
+  it('finite numbers: their text, 0 included', () => {
+    expect(mapNameplateNumber(650)).toBe('650');
+    expect(mapNameplateNumber(0)).toBe('0');
+    expect(mapNameplateNumber(12.5)).toBe('12.5');
+    expect(mapNameplateNumber(-3)).toBe('-3');
+  });
+
+  it('strictly numeric strings: kept as sent', () => {
+    expect(mapNameplateNumber('650')).toBe('650');
+    expect(mapNameplateNumber('650.50')).toBe('650.50');
+    expect(mapNameplateNumber('-1')).toBe('-1');
+    expect(mapNameplateNumber('0')).toBe('0');
+  });
+
+  it('anything else is null, never 0', () => {
+    for (const v of [
+      null,
+      undefined,
+      '',
+      ' 650',
+      '650 ',
+      '650 kVA',
+      'n/a',
+      '1e3',
+      '0x10',
+      '1,000',
+      '.5',
+      '5.',
+      '+5',
+      'NaN',
+      'Infinity',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      true,
+      false,
+      {},
+      [650],
+    ]) {
+      expect(mapNameplateNumber(v)).toBeNull();
+    }
+  });
+
+  it('an overlong numeric string is null, never cut', () => {
+    expect(mapNameplateNumber('9'.repeat(MAX_NUMERIC_CHARS))).toHaveLength(MAX_NUMERIC_CHARS);
+    expect(mapNameplateNumber('9'.repeat(MAX_NUMERIC_CHARS + 1))).toBeNull();
+  });
+
+  it('used for both kva and capacity', () => {
+    expect(mapNameplateColumns({ kva: '650', capacity: 'big' })).toMatchObject({
+      ratedKva: '650',
+      capacity: null,
+    });
+    expect(mapNameplateColumns({ kva: 'x', capacity: 20000 })).toMatchObject({
+      ratedKva: null,
+      capacity: '20000',
+    });
+  });
+});
