@@ -141,6 +141,8 @@ nexus/
 │   │   │       ├── admin-link-todos/ # /v1/admin/link-todo: list, confirm a suggestion, dismiss (S3-02, ADR 0012)
 │   │   │       ├── audit/
 │   │   │       ├── project-summary/  # live project state (S4-03): equipment and energy summaries, project asset list, freshness and location-privacy settings
+│   │   │       ├── equipment/        # equipment table of a project (S6-01)
+│   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
 │   │   │       ├── spatial/          # buildings, levels, zones
 │   │   │       ├── assets/           # assets, asset types
