@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+import { csvNumber, csvRow, csvText, dubaiLocal } from '../src/modules/explorer/csv.js';
+
+describe('explorer CSV writing (R-50)', () => {
+  it.each(['=1+1', '+1', '-1', '@SUM(A1)', '\t=1', '\r=1'])(
+    'prefixes %j with an apostrophe so a spreadsheet shows it as text',
+    (value) => {
+      const cell = csvText(value);
+      expect(cell.replace(/^"/, '').startsWith("'")).toBe(true);
+    },
+  );
+
+  it('leaves ordinary text alone and quotes commas, quotes and line breaks', () => {
+    expect(csvText('DG north')).toBe('DG north');
+    expect(csvText('a,b')).toBe('"a,b"');
+    expect(csvText('say "hi"')).toBe('"say ""hi"""');
+    expect(csvText('two\nlines')).toBe('"two\nlines"');
+    expect(csvText('x=1')).toBe('x=1');
+  });
+
+  it('writes null as an empty cell, never 0', () => {
+    expect(csvText(null)).toBe('');
+    expect(csvNumber(null)).toBe('');
+    expect(csvNumber(Number.NaN)).toBe('');
+    expect(csvNumber(0)).toBe('0');
+    expect(csvNumber(-5.25)).toBe('-5.25');
+  });
+
+  it('ends a row with CRLF', () => {
+    expect(csvRow(['a', 'b'])).toBe('a,b\r\n');
+  });
+
+  it('shows the local time in Asia/Dubai', () => {
+    expect(dubaiLocal('2026-11-29T20:00:00.000Z')).toBe('2026-11-30 00:00:00');
+  });
+});

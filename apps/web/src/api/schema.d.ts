@@ -552,6 +552,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/assets/{assetId}/parameters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ExplorerController_parameters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/explorer/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ExplorerController_query"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/explorer/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ExplorerController_export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1465,6 +1513,91 @@ export interface components {
                 count: number;
                 packets: number;
                 expectedPackets: number | null;
+            }[];
+        };
+        AssetParametersDto_Output: {
+            /** Format: uuid */
+            assetId: string;
+            items: {
+                key: string;
+                displayName: string | null;
+                unit: string | null;
+                /** @enum {string} */
+                dataType: "number" | "text" | "boolean" | "json";
+                category: string | null;
+                /** Format: date-time */
+                lastSeenAt: string;
+            }[];
+        };
+        ExplorerQueryDto: {
+            /** @description Up to 8 (asset, parameter) pairs. Nothing is summed across series. */
+            series: {
+                /** Format: uuid */
+                assetId: string;
+                parameter: string;
+            }[];
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            /**
+             * @description Default from the range: up to 6 h raw, up to 7 d (and within the 5-minute retention) 5m, up to 90 d 1h, else 1d.
+             * @enum {string}
+             */
+            resolution?: "packet" | "5m" | "1h" | "1d";
+            /**
+             * @description previous_period: the same series over the equal-length range before `from` (a whole number of buckets), returned beside the main points.
+             * @enum {string}
+             */
+            compare?: "previous_period";
+        };
+        ExplorerResponseDto_Output: {
+            /** @enum {string} */
+            resolution: "packet" | "5m" | "1h" | "1d";
+            bucketSeconds: number;
+            /** @constant */
+            timezone: "Asia/Dubai";
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            series: {
+                /** Format: uuid */
+                assetId: string;
+                assetName: string;
+                parameter: string;
+                displayName: string | null;
+                unit: string | null;
+                withheld: boolean;
+                points: {
+                    /** Format: date-time */
+                    t: string;
+                    min: number;
+                    avg: number;
+                    max: number;
+                    last: number;
+                    count: number;
+                    packets: number;
+                    expectedPackets: number | null;
+                }[];
+                compare: {
+                    /** Format: date-time */
+                    from: string;
+                    /** Format: date-time */
+                    to: string;
+                    shiftSeconds: number;
+                    points: {
+                        /** Format: date-time */
+                        t: string;
+                        min: number;
+                        avg: number;
+                        max: number;
+                        last: number;
+                        count: number;
+                        packets: number;
+                        expectedPackets: number | null;
+                    }[];
+                } | null;
             }[];
         };
         ProblemFieldError: {
@@ -3577,6 +3710,175 @@ export interface operations {
                 };
             };
             /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ExplorerController_parameters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Parameters of the asset. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetParametersDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ExplorerController_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExplorerQueryDto"];
+            };
+        };
+        responses: {
+            /** @description Series with buckets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExplorerResponseDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description An asset is unknown or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ExplorerController_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExplorerQueryDto"];
+            };
+        };
+        responses: {
+            /** @description CSV, one row per bucket (a header row first). Text cells are guarded against formula injection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description An asset is unknown or out of the caller's project scope. */
             404: {
                 headers: {
                     [name: string]: unknown;

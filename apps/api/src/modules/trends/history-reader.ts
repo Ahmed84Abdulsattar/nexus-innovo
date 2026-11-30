@@ -185,7 +185,7 @@ export class HistoryReader {
   }
 
   /**
-   * The buckets of one parameter of one asset in [from, to) that lie inside a period of a project the
+   * The buckets of one parameter of one asset that overlap [from, to) and lie inside a period of a project the
    * caller may see. Missing buckets are absent. Oldest first. Throws TooManyPointsError past the
    * per-series cap.
    */

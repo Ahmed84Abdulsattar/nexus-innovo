@@ -1,0 +1,380 @@
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import type { Database } from '@nexus/db';
+import {
+  BUCKET_SECONDS,
+  EXPLORER_MAX_EXPORT_ROWS,
+  EXPLORER_MAX_POINTS,
+  EXPLORER_MAX_SERIES_POINTS,
+  HISTORY_TIMEZONE,
+  MAX_RANGE_SECONDS,
+  type AssetParametersResponse,
+  type ExplorerQuery,
+  type ExplorerResponse,
+  type ExplorerSeries,
+  type HistoryPoint,
+  type HistoryResolution,
+} from '@nexus/shared';
+import { sql } from 'kysely';
+import type { AccessContext } from '../../common/auth/access-context.js';
+import { withProjectScope } from '../../common/auth/project-scope.js';
+import { AuditWriter } from '../../common/audit/audit-writer.js';
+import type { AuditContext } from '../../common/audit/audit-context.js';
+import { DB } from '../../common/db/database.module.js';
+import {
+  HistoryReader,
+  isPositionKey,
+  TooManyPointsError,
+  type HistorySettings,
+  type VisibleAsset,
+} from '../trends/history-reader.js';
+import { csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
+
+/** An export may run longer than the pool's 5 s default (its own SET LOCAL, inside its transaction). */
+const EXPORT_STATEMENT_TIMEOUT = '30s';
+
+const DAY_MS = 86_400_000;
+const MAX_TEXT = 500;
+
+export interface ExplorerPlan {
+  from: Date;
+  to: Date;
+  resolution: HistoryResolution;
+  /** Compare window, a whole number of buckets before `from`; null when not asked for. */
+  compare: { from: Date; to: Date; shiftSeconds: number } | null;
+}
+
+/** A series with its data, before it is shaped for JSON or CSV. */
+interface LoadedSeries {
+  asset: VisibleAsset;
+  key: string;
+  displayName: string | null;
+  unit: string | null;
+  withheld: boolean;
+  points: HistoryPoint[];
+  compare: { points: HistoryPoint[] } | null;
+}
+
+const unprocessable = (message: string): UnprocessableEntityException =>
+  new UnprocessableEntityException(message);
+
+/** Reads and exports of Nexus's stored history for any asset and parameter (S7-01, R-50). */
+@Injectable()
+export class ExplorerService {
+  constructor(
+    @Inject(DB) private readonly db: Database,
+    @Inject(HistoryReader) private readonly reader: HistoryReader,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+  ) {}
+
+  /**
+   * Checks the request against the bounds and picks the resolution (docs/10 Time ranges). Every limit
+   * answers 422: the time range per resolution, 5-minute data only within `retention.rollup_5m_days`,
+   * raw readings only within `retention.packet_days`, and the number of points a response may hold.
+   */
+  plan(
+    body: ExplorerQuery,
+    now: Date,
+    settings: HistorySettings,
+    maxPoints: number = EXPLORER_MAX_POINTS,
+  ): ExplorerPlan {
+    const from = new Date(body.from);
+    const to = new Date(body.to);
+    const span = (to.getTime() - from.getTime()) / 1000;
+    const resolution = body.resolution ?? HistoryReader.autoResolution(from, to, now, settings);
+    const maxSpan = MAX_RANGE_SECONDS[resolution];
+    if (span > maxSpan) {
+      throw unprocessable(
+        `The range is too long for ${resolution} data (at most ${Math.round(maxSpan / DAY_MS)} days; 6 hours for raw readings).`,
+      );
+    }
+    const age = (days: number): boolean => from.getTime() >= now.getTime() - days * DAY_MS;
+    if (resolution === '5m' && !age(settings.rollup5mDays)) {
+      throw unprocessable(`5-minute data is kept for ${settings.rollup5mDays} days; use 1h or 1d.`);
+    }
+    if (resolution === 'packet' && !age(settings.packetDays)) {
+      throw unprocessable(
+        `Raw readings are kept for ${settings.packetDays} days; use a coarser resolution.`,
+      );
+    }
+    const width = BUCKET_SECONDS[resolution];
+    const compareFactor = body.compare ? 2 : 1;
+    if (width > 0 && body.series.length * compareFactor * Math.ceil(span / width) > maxPoints) {
+      throw unprocessable(
+        'Too many points: choose fewer series, a shorter range or a coarser resolution.',
+      );
+    }
+    let compare: ExplorerPlan['compare'] = null;
+    if (body.compare) {
+      // A whole number of buckets, so the compare buckets line up with the main ones (Dubai days for 1d).
+      const shiftSeconds = width > 0 ? Math.ceil(span / width) * width : Math.ceil(span);
+      compare = {
+        from: new Date(from.getTime() - shiftSeconds * 1000),
+        to: new Date(to.getTime() - shiftSeconds * 1000),
+        shiftSeconds,
+      };
+    }
+    return { from, to, resolution, compare };
+  }
+
+  /** 404 (one body) when any asset is unknown or out of the caller's scope. */
+  private async loadSeries(
+    reader: HistoryReader,
+    access: AccessContext,
+    body: ExplorerQuery,
+    plan: ExplorerPlan,
+    settings: HistorySettings,
+    maxPoints: number,
+  ): Promise<LoadedSeries[]> {
+    const ids = [...new Set(body.series.map((s) => s.assetId.toLowerCase()))];
+    const visible = await reader.visibleAssets(access, ids);
+    if (ids.some((id) => !visible.has(id))) throw new NotFoundException('Asset not found.');
+    const meta = await reader.parameterMeta(
+      [...visible.values()],
+      [...new Set(body.series.map((s) => s.parameter))],
+    );
+    try {
+      return await Promise.all(
+        body.series.map(async (s): Promise<LoadedSeries> => {
+          const asset = visible.get(s.assetId.toLowerCase()) as VisibleAsset;
+          const m = meta.get(`${asset.id}|${s.parameter}`);
+          const withheld = isPositionKey(s.parameter) && !asset.locationShown;
+          const base = {
+            asset,
+            key: s.parameter,
+            displayName: m?.displayName ?? null,
+            unit: m?.unit ?? null,
+            withheld,
+          };
+          // A position of a withheld category, or a parameter an admin hid, has no points (Q55).
+          if (withheld || m?.isHidden) return { ...base, points: [], compare: null };
+          const q = { assetId: asset.id, key: s.parameter };
+          const [points, comparePoints] = await Promise.all([
+            reader.points(access, q, plan.resolution, plan.from, plan.to, settings, maxPoints),
+            plan.compare
+              ? reader.points(
+                  access,
+                  q,
+                  plan.resolution,
+                  plan.compare.from,
+                  plan.compare.to,
+                  settings,
+                  maxPoints,
+                )
+              : Promise.resolve(null),
+          ]);
+          return { ...base, points, compare: comparePoints ? { points: comparePoints } : null };
+        }),
+      );
+    } catch (error) {
+      if (error instanceof TooManyPointsError) {
+        throw unprocessable('Too many points: choose a shorter range or a coarser resolution.');
+      }
+      throw error;
+    }
+  }
+
+  async query(access: AccessContext, body: ExplorerQuery): Promise<ExplorerResponse> {
+    const now = new Date();
+    const settings = await this.reader.settings();
+    const plan = this.plan(body, now, settings);
+    const loaded = await this.loadSeries(
+      this.reader,
+      access,
+      body,
+      plan,
+      settings,
+      EXPLORER_MAX_SERIES_POINTS,
+    );
+    const series: ExplorerSeries[] = loaded.map((s) => ({
+      assetId: s.asset.id,
+      assetName: s.asset.name,
+      parameter: s.key,
+      displayName: s.displayName,
+      unit: s.unit,
+      withheld: s.withheld,
+      points: s.points,
+      compare:
+        s.compare && plan.compare
+          ? {
+              from: plan.compare.from.toISOString(),
+              to: plan.compare.to.toISOString(),
+              shiftSeconds: plan.compare.shiftSeconds,
+              points: s.compare.points,
+            }
+          : null,
+    }));
+    return {
+      resolution: plan.resolution,
+      bucketSeconds: BUCKET_SECONDS[plan.resolution],
+      timezone: HISTORY_TIMEZONE,
+      from: plan.from.toISOString(),
+      to: plan.to.toISOString(),
+      series,
+    };
+  }
+
+  /**
+   * The CSV of the same body. Reads and audit happen in ONE transaction with its own statement timeout:
+   * the `export.explorer_csv` row (with the row count) is written before a byte is sent, and a failed
+   * audit write cancels the export. The (bounded) rows are then streamed to the client.
+   */
+  async exportCsv(
+    access: AccessContext,
+    body: ExplorerQuery,
+    context: AuditContext,
+  ): Promise<{ lines: Iterable<string>; rows: number }> {
+    const now = new Date();
+    const lines = await this.db.transaction().execute(async (trx) => {
+      await sql`SET LOCAL statement_timeout = ${sql.lit(EXPORT_STATEMENT_TIMEOUT)}`.execute(trx);
+      const reader = new HistoryReader(trx as Database);
+      const settings = await reader.settings();
+      const plan = this.plan(body, now, settings, EXPLORER_MAX_EXPORT_ROWS);
+      const loaded = await this.loadSeries(
+        reader,
+        access,
+        body,
+        plan,
+        settings,
+        EXPLORER_MAX_EXPORT_ROWS,
+      );
+
+      const out: string[] = [
+        csvRow([
+          'asset_id',
+          'asset_name',
+          'parameter',
+          'display_name',
+          'unit',
+          'range',
+          'bucket_start_utc',
+          'bucket_start_dubai',
+          'resolution',
+          'min',
+          'avg',
+          'max',
+          'last',
+          'count',
+          'packets',
+          'expected_packets',
+        ]),
+      ];
+      let rows = 0;
+      const add = (s: LoadedSeries, range: string, points: HistoryPoint[]): void => {
+        for (const p of points) {
+          rows += 1;
+          if (rows > EXPLORER_MAX_EXPORT_ROWS) {
+            throw unprocessable(
+              `The export would have more than ${EXPLORER_MAX_EXPORT_ROWS} rows: narrow it.`,
+            );
+          }
+          out.push(
+            csvRow([
+              csvText(s.asset.id),
+              csvText(s.asset.name),
+              csvText(s.key),
+              csvText(s.displayName),
+              csvText(s.unit),
+              csvText(range),
+              p.t,
+              csvText(dubaiLocal(p.t)),
+              plan.resolution,
+              csvNumber(p.min),
+              csvNumber(p.avg),
+              csvNumber(p.max),
+              csvNumber(p.last),
+              csvNumber(p.count),
+              csvNumber(p.packets),
+              csvNumber(p.expectedPackets),
+            ]),
+          );
+        }
+      };
+      for (const s of loaded) {
+        add(s, 'selected', s.points);
+        if (s.compare) add(s, 'previous_period', s.compare.points);
+      }
+
+      const first = body.series[0];
+      await this.audit.record(
+        {
+          action: 'export.explorer_csv',
+          target: { type: 'asset', id: (first?.assetId ?? '').toLowerCase() },
+          details: {
+            assetIds: [...new Set(body.series.map((s) => s.assetId.toLowerCase()))],
+            parameters: [...new Set(body.series.map((s) => s.parameter))],
+            from: plan.from.toISOString(),
+            to: plan.to.toISOString(),
+            resolution: plan.resolution,
+            rows,
+          },
+        },
+        context,
+        trx as Database,
+      );
+      return { out, rows };
+    });
+    return { lines: lines.out, rows: lines.rows };
+  }
+
+  /** Whether the CSV export is switched on (core.feature_flag `explorer.csv_export`; only an explicit false turns it off). */
+  async exportEnabled(): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('core.feature_flag')
+      .select('enabled')
+      .where('key', '=', 'explorer.csv_export')
+      .executeTakeFirst();
+    return row?.enabled !== false;
+  }
+
+  /**
+   * Parameters one asset reports (telemetry.asset_parameter) with the metadata of its own source type
+   * (ADR 0011). Hidden parameters and, for a withheld category, position keys are left out. Null when
+   * the asset is unknown or out of the caller's scope.
+   */
+  async parameters(
+    access: AccessContext,
+    assetId: string,
+  ): Promise<AssetParametersResponse | null> {
+    const asset = (await this.reader.visibleAssets(access, [assetId])).get(assetId);
+    if (!asset) return null;
+    const rows = await withProjectScope(
+      this.db
+        .selectFrom('telemetry.asset_parameter as ap')
+        .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
+        .innerJoin('core.asset_project_period as pp', 'pp.asset_id', 'ap.asset_id')
+        .select([
+          'p.key',
+          'p.display_name',
+          'p.unit',
+          'p.data_type',
+          'p.category',
+          'ap.last_seen_at',
+        ])
+        .distinct()
+        .where('ap.asset_id', '=', assetId)
+        .where('p.is_hidden', '=', false)
+        .orderBy('p.key')
+        .limit(1_000),
+      access,
+      'pp.project_id',
+    ).execute();
+    return {
+      assetId,
+      items: rows
+        .filter((r) => asset.locationShown || !isPositionKey(r.key))
+        .map((r) => ({
+          key: r.key.slice(0, 200),
+          displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
+          unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
+          dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
+          category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
+          lastSeenAt: new Date(r.last_seen_at).toISOString(),
+        })),
+    };
+  }
+}
