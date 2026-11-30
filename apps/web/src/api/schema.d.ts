@@ -536,6 +536,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/assets/{assetId}/trend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["TrendsController_trend"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1420,6 +1436,36 @@ export interface components {
             resolvedAt: string | null;
             /** Format: date-time */
             createdAt: string;
+        };
+        TrendResponseDto_Output: {
+            /** Format: uuid */
+            assetId: string;
+            parameter: string;
+            displayName: string | null;
+            unit: string | null;
+            /** @enum {string} */
+            range: "day" | "week" | "month" | "year";
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            /** @enum {string} */
+            resolution: "packet" | "5m" | "1h" | "1d";
+            bucketSeconds: number;
+            /** @constant */
+            timezone: "Asia/Dubai";
+            withheld: boolean;
+            points: {
+                /** Format: date-time */
+                t: string;
+                min: number;
+                avg: number;
+                max: number;
+                last: number;
+                count: number;
+                packets: number;
+                expectedPackets: number | null;
+            }[];
         };
         ProblemFieldError: {
             path: string;
@@ -3445,6 +3491,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminLinkTodoDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    TrendsController_trend: {
+        parameters: {
+            query: {
+                /** @description Parameter key exactly as reported. */
+                parameter: string;
+                /** @description day: the 24 h before `end` (5-minute buckets); week: 7 days (hourly); month: 30 Dubai days and year: 365 Dubai days (daily buckets). */
+                range: "day" | "week" | "month" | "year";
+                /** @description End of the window (exclusive). Default: now. */
+                end?: string;
+            };
+            header?: never;
+            path: {
+                assetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Trend buckets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrendResponseDto_Output"];
                 };
             };
             /** @description Missing, expired or invalid token. */
