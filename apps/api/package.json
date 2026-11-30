@@ -33,6 +33,8 @@
   "devDependencies": {
     "@nestjs/testing": "catalog:",
     "@nexus/config": "workspace:*",
+    "@nexus/connectors-core": "workspace:*",
+    "@nexus/connectors-datoms": "workspace:*",
     "@swc-node/register": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",

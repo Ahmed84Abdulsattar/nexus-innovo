@@ -464,6 +464,12 @@ importers:
       '@nexus/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@nexus/connectors-core':
+        specifier: workspace:*
+        version: link:../../packages/connectors/core
+      '@nexus/connectors-datoms':
+        specifier: workspace:*
+        version: link:../../packages/connectors/datoms
       '@swc-node/register':
         specifier: 'catalog:'
         version: 1.12.1(@swc/core@1.16.13(@swc/helpers@0.5.23))(@swc/types@0.1.28)(supports-color@7.2.0)(typescript@5.9.3)

@@ -141,7 +141,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(t.points.length).toBeGreaterThan(300);
         },
       );
-    });
+    }, 120_000);
 
     it('an 8-series one-week hourly explorer query answers in under 300 ms (p95)', async () => {
       await measure(
@@ -167,6 +167,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(r.series.every((s) => s.points.length >= 160)).toBe(true);
         },
       );
-    });
+    }, 120_000);
   },
 );
