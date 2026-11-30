@@ -162,6 +162,9 @@ export class ExplorerService {
     plan: ExplorerPlan,
     settings: HistorySettings,
     maxPoints: number,
+    // The export reads on one transaction connection, where parallel reads gain nothing and would let a
+    // statement run on a stale remaining-time timeout; it passes 1 so the overall deadline holds.
+    concurrency: number = READ_CONCURRENCY,
   ): Promise<LoadedSeries[]> {
     const ids = [...new Set(body.series.map((s) => s.assetId.toLowerCase()))];
     const visible = await reader.visibleAssets(access, ids);
@@ -220,7 +223,7 @@ export class ExplorerService {
       }
     }
     try {
-      await mapLimit(tasks, READ_CONCURRENCY);
+      await mapLimit(tasks, concurrency);
       return loaded.map((l) => l.series);
     } catch (error) {
       if (error instanceof TooManyPointsError) {
@@ -318,6 +321,7 @@ export class ExplorerService {
         plan,
         settings,
         ExplorerService.seriesCap(body, EXPLORER_MAX_EXPORT_ROWS, EXPLORER_MAX_EXPORT_ROWS),
+        1,
       );
 
       const out: string[] = [
