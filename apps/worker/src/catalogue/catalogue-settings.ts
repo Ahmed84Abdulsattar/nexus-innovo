@@ -1,5 +1,6 @@
 import type { CatalogueSettings } from '@nexus/connectors-core';
 import type { Database } from '@nexus/db';
+import { LINKING_SETTING_KEYS, parseLinkingSettings } from '@nexus/shared';
 import { z } from 'zod';
 
 /** `core.setting` keys the catalogue sync reads (docs/06 seed data). Never constants in code. */
@@ -24,13 +25,22 @@ export interface LoadedCatalogueSettings {
 export async function loadCatalogueSettings(
   db: Database,
   onInvalidInterval?: (configured: unknown) => void,
+  /** Called with the `linking.*` keys whose stored value is invalid (the safe default is used instead). */
+  onInvalidLinking?: (keys: string[]) => void,
 ): Promise<LoadedCatalogueSettings> {
   const rows = await db
     .selectFrom('core.setting')
     .select(['key', 'value'])
-    .where('key', 'in', [...Object.keys(schema.shape), 'catalogue.interval_minutes'])
+    .where('key', 'in', [
+      ...Object.keys(schema.shape),
+      'catalogue.interval_minutes',
+      ...LINKING_SETTING_KEYS,
+    ])
     .execute();
   const values = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  // linking.*: a missing or invalid value falls back to the safe default (suggest, no creation) and never throws.
+  const linking = parseLinkingSettings(values);
+  if (linking.invalid.length > 0) onInvalidLinking?.(linking.invalid);
   const parsed = schema.safeParse(values);
   const interval = intervalSchema.safeParse(values['catalogue.interval_minutes']);
   if (!interval.success) onInvalidInterval?.(values['catalogue.interval_minutes']);
@@ -43,6 +53,7 @@ export async function loadCatalogueSettings(
     retire: {
       retireAfterMisses: parsed.data['catalogue.retire_after_misses'],
       retireMaxFraction: parsed.data['catalogue.retire_max_fraction'],
+      linking: linking.settings,
     },
   };
 }

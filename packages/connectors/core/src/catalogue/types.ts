@@ -1,5 +1,6 @@
-import type { CatalogueSyncDetails } from '@nexus/shared';
+import type { CatalogueSyncDetails, LinkingSettings } from '@nexus/shared';
 import type { AssetKind } from '../types.js';
+import type { AssetPlacement, ReportedSite, SiteResolution } from './linking.js';
 
 /** Settings (from `core.setting`), passed in as config, never constants. */
 export interface CatalogueSettings {
@@ -7,6 +8,8 @@ export interface CatalogueSettings {
   retireAfterMisses: number;
   /** `catalogue.retire_max_fraction`: more than this share of active assets retires nothing. */
   retireMaxFraction: number;
+  /** `linking.*` (ADR 0012). Absent means the safe defaults: `name_match = suggest`, no project creation. */
+  linking?: LinkingSettings;
 }
 
 /** A `core.asset_type` row, reduced to what the sync needs. */
@@ -41,7 +44,7 @@ export interface NewAssetRow {
   name: string;
   sourceTypeName: string | null;
   assetTypeId: string | null;
-  /** Always null in S3-01: linking is S3-02 and needs the site fields (Q21/Q22). */
+  /** Always null on insert: `placeAssets` sets the project and opens the period (S3-02). */
   projectId: null;
   nameplate: Record<string, unknown>;
   sourceCreatedAt: Date | null;
@@ -109,6 +112,27 @@ export interface CatalogueRepository {
   markSeen(sourceSystem: string, externalIds: string[], at: Date): Promise<void>;
   /** Sets `retired_at`. Never deletes. */
   retire(sourceSystem: string, externalIds: string[], at: Date): Promise<void>;
+  /**
+   * Resolves the sites the walk named (ADR 0012 section 4.1): identity, exact name, optional creation, else a
+   * `site` link_todo. Runs under the shared advisory lock, one short transaction per site that is not yet
+   * linked. Returns the project of every site that is linked after it.
+   */
+  resolveSites(
+    sourceSystem: string,
+    sites: readonly ReportedSite[],
+    settings: LinkingSettings,
+    at: Date,
+  ): Promise<SiteResolution>;
+  /**
+   * Puts assets that have no project on the given project and opens their `core.asset_project_period`.
+   * Never moves an asset that already has a project (a source never overwrites an admin's assignment,
+   * ADR 0012 section 4.2). Resolves the `no_site` / `site_not_linked` asset to-dos. Returns how many were placed.
+   */
+  placeAssets(
+    sourceSystem: string,
+    placements: readonly AssetPlacement[],
+    at: Date,
+  ): Promise<number>;
   /** Insert-if-absent on (source_system, entity_type, external_id); never reopens a resolved row. */
   addLinkTodos(sourceSystem: string, rows: LinkTodoRow[]): Promise<void>;
   writeSyncRun(sourceSystem: string, run: SyncRunRecord): Promise<void>;

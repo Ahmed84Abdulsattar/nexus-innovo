@@ -138,6 +138,7 @@ nexus/
 │   │   │       ├── access/           # me, users, roles, group mappings, project access
 │   │   │       ├── admin-access/     # admin users, group-role mappings, project assignment (S2-06), AccessChangedBus
 │   │   │       ├── admin-projects/   # /v1/admin/projects, /sources, /assets, /admin/assets, /admin/districts (S3-09, ADR 0012)
+│   │   │       ├── admin-link-todos/ # /v1/admin/link-todo: list, confirm a suggestion, dismiss (S3-02, ADR 0012)
 │   │   │       ├── audit/
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
 │   │   │       ├── spatial/          # buildings, levels, zones
@@ -166,6 +167,7 @@ nexus/
 │           ├── leader/               # pg advisory-lock leader election (dedicated connection, re-checked before each job)
 │           ├── scheduler/            # in-process scheduler: no overlap, leader check per run, early-run rule
 │           ├── catalogue/            # Kysely CatalogueRepository (batched), catalogue settings from core.setting
+│           ├── linking/              # SiteLinker (S3-02): site identity / exact-name / create under the shared admin advisory lock, asset placement + periods
 │           ├── poll/                 # live poll (S3-03): live-poller (tick: scope, due groups, page loop), poll-rules (pure rules),
 │           │                         #   poll-settings (core.setting + guards), poll-store (writes, parameter dictionary caches)
 │           ├── rollup/               # rollups (S4-01): rollup-runner (one tick: closed windows, asset batches, late buckets, retention floors),

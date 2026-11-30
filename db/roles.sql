@@ -114,6 +114,12 @@ GRANT INSERT, UPDATE ON core.project, core.asset, core.asset_type TO nexus_worke
 GRANT INSERT (project_id, source_system, external_id, link_method, feeds_fields, source_name, source_payload, first_seen_at, last_seen_at)
   ON core.project_source TO nexus_worker;
 GRANT UPDATE (source_name, source_payload, first_seen_at, last_seen_at, retired_at) ON core.project_source TO nexus_worker;
+-- A project the worker creates from a site (linking.create_projects_for_new_sites) carries only its name; the
+-- column defaults give state 'unknown'. Everything else about a project is an admin's (S3-02 security review, L4).
+REVOKE INSERT, UPDATE ON core.project FROM nexus_worker;
+GRANT INSERT (name) ON core.project TO nexus_worker;
+-- The worker has no UPDATE on core.project at all (nothing in it updates a project). A column list comes back
+-- with the feeding of descriptive fields by a source (ADR 0012 section 4.4), and then name_changed_at stays out of it.
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
 -- events.event: INSERT, and UPDATE only on the columns a later alert update changes. Not id, occurred_at
@@ -129,6 +135,12 @@ GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA integration TO nexus_worker;
 REVOKE UPDATE ON integration.api_call FROM nexus_worker;
 REVOKE UPDATE ON telemetry.parameter FROM nexus_worker;
 GRANT UPDATE (data_type, last_seen_at) ON telemetry.parameter TO nexus_worker;
+-- The linking writes only these columns of a to-do item: it never changes who an item is about (source system,
+-- entity type, id), nor who resolved it (resolved_by is cleared when a retired project reopens an item).
+REVOKE INSERT, UPDATE ON integration.link_todo FROM nexus_worker;
+GRANT INSERT (source_system, entity_type, external_id, payload, suggested_project_id) ON integration.link_todo TO nexus_worker;
+GRANT UPDATE (payload, suggested_project_id, status, resolved_by, resolved_at) ON integration.link_todo TO nexus_worker;
+-- A trigger (core.link_todo_worker_resolver) lets the worker clear resolved_by but never set it to a user.
 GRANT DELETE ON integration.sync_run TO nexus_worker;                  -- maintenance prunes old run history
 -- Per-user read state is API-only. The partitions of events.event_read are separate tables: the worker
 -- gets nothing on them, not even SELECT. (Partitions created later by core.create_range_partitions get

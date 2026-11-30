@@ -32,3 +32,9 @@ export const safeLabel = (max: number) =>
     .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v), {
       message: 'Must not contain control or invisible characters.',
     });
+
+/**
+ * A project name: what an admin may type (S3-09) and what the worker accepts from a source site name before it
+ * matches or creates a project (S3-02). One schema, so a name a source sends can never be one an admin could not type.
+ */
+export const projectNameSchema = safeLabel(200);

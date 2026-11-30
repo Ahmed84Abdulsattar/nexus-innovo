@@ -186,10 +186,13 @@ CREATE TABLE core.district (
   UNIQUE (name, emirate)
 );
 
--- Exact-name key (docs/adr/0012 section 4.1): trim, collapse whitespace runs, lower-case. Nothing fuzzy.
+-- Exact-name key (docs/adr/0012 section 4.1): drop zero-width characters, fold space separators into one space,
+-- trim, lower-case. Nothing fuzzy.
 CREATE FUNCTION core.normalise_name(text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT
-AS $$ SELECT lower(btrim(regexp_replace($1, '\s+', ' ', 'g'))) $$;
+AS $$ SELECT lower(btrim(regexp_replace(
+  regexp_replace($1, '[\x200b-\x200d\x2060\xfeff]', '', 'g'),
+  '[\s\xa0\x2000-\x200a\x202f\x205f\x3000]+', ' ', 'g'))) $$;
 
 -- A project = an Innovo site (DATOMS "site"/"territory"; one per construction project or store)
 CREATE TABLE core.project (
@@ -214,13 +217,33 @@ CREATE TABLE core.project (
   -- No source identity here (docs/adr/0012): every source id of a project is a row of core.project_source.
   retired_at      timestamptz,
   created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now()
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  -- When the name last changed (trigger below; the creation time for a new project). The worker links by exact
+  -- name on its own only a project not renamed after the site was first seen (ADR 0012 section 4.1). Added by
+  -- the linking_hardening migration, so it is the last column.
+  name_changed_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX project_state_idx    ON core.project (state) WHERE retired_at IS NULL;
 CREATE INDEX project_district_idx ON core.project (district_id);
 CREATE INDEX project_name_trgm_idx ON core.project USING gin (name gin_trgm_ops);   -- search: name ILIKE '%text%'
 CREATE TRIGGER project_touch BEFORE UPDATE ON core.project
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+-- Nobody sets name_changed_at: a new project gets now(); an update keeps the old value unless the name changes
+-- or a retired project is restored (a restored project is "new" to a site that matched it by name).
+CREATE FUNCTION core.project_track_name_change() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.name_changed_at := now();
+  ELSIF NEW.name IS DISTINCT FROM OLD.name OR (OLD.retired_at IS NOT NULL AND NEW.retired_at IS NULL) THEN
+    NEW.name_changed_at := now();
+  ELSE
+    NEW.name_changed_at := OLD.name_changed_at;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER project_name_changed BEFORE INSERT OR UPDATE ON core.project
+  FOR EACH ROW EXECUTE FUNCTION core.project_track_name_change();
 
 -- ---- Spatial hierarchy (BIM-ready). Nullable links on assets/events. ----
 -- source_system + external_id: set when a source (BIM, another platform) feeds the row; NULL when
@@ -343,6 +366,21 @@ CREATE INDEX asset_zone_idx    ON core.asset (zone_id) WHERE zone_id IS NOT NULL
 CREATE INDEX asset_name_trgm_idx ON core.asset USING gin (name gin_trgm_ops);      -- search: name ILIKE '%text%'
 CREATE TRIGGER asset_touch BEFORE UPDATE ON core.asset
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+-- The worker places an asset that has no project; it never changes the project of one that has (ADR 0012 section 4.2).
+-- Superusers (migrations, repairs) are not affected.
+CREATE FUNCTION core.asset_worker_keeps_project() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.project_id IS NOT NULL AND NEW.project_id IS DISTINCT FROM OLD.project_id
+     AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+     AND pg_catalog.pg_has_role(current_user, 'nexus_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'the worker may only place an asset that has no project (ADR 0012 section 4.2)'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER asset_worker_keeps_project BEFORE UPDATE OF project_id ON core.asset
+  FOR EACH ROW EXECUTE FUNCTION core.asset_worker_keeps_project();
 
 -- Which project an asset belonged to, and when (S3-09, ADR 0012 "History stays with its project"). Readings taken
 -- while an asset belonged to project A stay visible only to A's users; after a move, B's users see only what came
@@ -1045,6 +1083,20 @@ CREATE TABLE integration.link_todo (
   created_at            timestamptz NOT NULL DEFAULT now(),
   UNIQUE (source_system, entity_type, external_id)
 );
+-- The worker never sets who resolved an item (it may clear it when a retired project reopens an item).
+CREATE FUNCTION core.link_todo_worker_resolver() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.resolved_by IS NOT NULL AND NEW.resolved_by IS DISTINCT FROM OLD.resolved_by
+     AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+     AND pg_catalog.pg_has_role(current_user, 'nexus_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'the worker may not set resolved_by on a linking item'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER link_todo_worker_resolver BEFORE UPDATE OF resolved_by ON integration.link_todo
+  FOR EACH ROW EXECUTE FUNCTION core.link_todo_worker_resolver();
 
 -- Cursors / watermarks per job (e.g. last event time read)
 CREATE TABLE integration.cursor (
@@ -1160,6 +1212,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('display.timezone',            '"Asia/Dubai"', 'Display timezone and local-day boundary'),
   ('archive.enabled',             'false', 'Export partitions to Blob (Parquet) before dropping. Deferred (ADR 0008) until Q15 is answered.'),
   ('linking.name_match', '"suggest"', 'How a DATOMS site is matched to an existing project by exact name (ADR 0012 section 4.1): off | suggest | auto. suggest (default): the worker only proposes the match in the linking to-do and an admin confirms it. auto: the worker links it (link_method auto_name, feeds_fields false); turn it on only after the existing projects were reviewed.'),
+  ('linking.max_projects_created_per_run', '10', 'The most projects the worker creates from source sites in one catalogue run (linking.create_projects_for_new_sites). Sites above the cap stay in the linking to-do and the run records a creation_capped warning. Not editable through the settings API (ADR 0012).'),
   ('linking.create_projects_for_new_sites', 'false', 'When true, the worker creates a project for a source site that has no exact-name candidate. Default false: new sites wait in the linking to-do until an admin links or creates them (ADR 0012 section 4.1).');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES

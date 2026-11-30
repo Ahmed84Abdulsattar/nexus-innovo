@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { cursorPageQuerySchema, pageSchema } from '../paging.js';
-import { safeLabel, safeText } from '../safe-text.js';
+import { projectNameSchema, safeLabel, safeText } from '../safe-text.js';
 
 // Admin projects (S3-09, R-63, docs/10, ADR 0012). Everything here needs `admin.projects.manage`.
 // Projects are created and edited by an admin until DATOMS sends site data (Q21, Q22), retired and never
@@ -189,7 +189,7 @@ export const adminProjectSourceParamsSchema = z.object({
 });
 
 const projectFields = {
-  name: safeLabel(200),
+  name: projectNameSchema,
   code: orNull(projectCodeSchema),
   state: z.enum(PROJECT_STATES),
   type: orNull(safeLabel(100)),

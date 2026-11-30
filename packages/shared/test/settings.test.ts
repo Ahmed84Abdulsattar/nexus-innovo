@@ -10,6 +10,8 @@ describe('isAdminEditableSettingKey', () => {
       ' Privacy.Anything',
       ' Budget.Max_Share',
       'poll.subset_external_ids',
+      'linking.name_match',
+      ' Linking.Create_Projects_For_New_Sites',
       '',
     ]) {
       expect(isAdminEditableSettingKey(k)).toBe(false);

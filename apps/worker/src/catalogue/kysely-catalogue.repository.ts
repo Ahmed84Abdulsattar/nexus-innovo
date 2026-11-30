@@ -1,6 +1,9 @@
 import type {
   AssetKind,
   AssetPatch,
+  AssetPlacement,
+  ReportedSite,
+  SiteResolution,
   AssetTypeRef,
   CatalogueRepository,
   LinkTodoRow,
@@ -9,7 +12,9 @@ import type {
   SyncRunRecord,
 } from '@nexus/connectors-core';
 import type { Database, DB } from '@nexus/db';
+import type { LinkingSettings } from '@nexus/shared';
 import { sql, type Transaction } from 'kysely';
+import { SiteLinker } from '../linking/site-linker.js';
 
 /** Rows per statement. Keeps each statement far below the 65,535-parameter limit and its payload small. */
 export const WRITE_BATCH = 1_000;
@@ -133,6 +138,24 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
           .execute();
       });
     }
+  }
+
+  /** Site linking (S3-02): see `SiteLinker`. */
+  resolveSites(
+    sourceSystem: string,
+    sites: readonly ReportedSite[],
+    settings: LinkingSettings,
+    at: Date,
+  ): Promise<SiteResolution> {
+    return new SiteLinker(this.db, this.signal).resolve(sourceSystem, sites, settings, at);
+  }
+
+  placeAssets(
+    sourceSystem: string,
+    placements: readonly AssetPlacement[],
+    at: Date,
+  ): Promise<number> {
+    return new SiteLinker(this.db, this.signal).placeAssets(sourceSystem, placements, at);
   }
 
   async updateAssets(patches: AssetPatch[]): Promise<void> {
