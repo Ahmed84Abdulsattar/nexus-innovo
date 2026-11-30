@@ -18,6 +18,7 @@ import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { adminWrite } from '../../common/db/admin-write.js';
 import { isoTs } from '../admin-access/support.js';
 import { assertNotRetired, lockProject, lockProjectIdentity } from './support.js';
 
@@ -129,9 +130,9 @@ export class AdminProjectSourcesRepository {
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminProjectSource> {
-    return this.db
-      .transaction()
-      .execute((trx) => this.linkIn(trx, projectId, input, actorUserId, ctx));
+    return adminWrite(
+      this.db.transaction().execute((trx) => this.linkIn(trx, projectId, input, actorUserId, ctx)),
+    );
   }
 
   /**
@@ -252,39 +253,41 @@ export class AdminProjectSourcesRepository {
     input: AdminProjectSourceUpdate,
     ctx: AuditContext,
   ): Promise<AdminProjectSource> {
-    return this.db.transaction().execute(async (trx) => {
-      await lockProject(trx, projectId);
-      const current = await this.lockLink(trx, projectId, linkId);
-      if (current.unlinked_at !== null) {
-        throw new ConflictException('The link is already unlinked.');
-      }
-      if (current.feeds_fields === input.feedsFields) return this.find(trx, linkId);
-      if (input.feedsFields) await this.assertNoOtherFeed(trx, projectId, linkId);
+    return adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        await lockProject(trx, projectId);
+        const current = await this.lockLink(trx, projectId, linkId);
+        if (current.unlinked_at !== null) {
+          throw new ConflictException('The link is already unlinked.');
+        }
+        if (current.feeds_fields === input.feedsFields) return this.find(trx, linkId);
+        if (input.feedsFields) await this.assertNoOtherFeed(trx, projectId, linkId);
 
-      await trx
-        .updateTable('core.project_source')
-        .set({ feeds_fields: input.feedsFields })
-        .where('id', '=', linkId)
-        .execute();
-      await this.audit.record(
-        {
-          action: 'admin.project_changed',
-          target: { type: 'project', id: projectId },
-          details: {
-            change: 'source_updated',
-            projectId,
-            linkId,
-            sourceSystem: current.source_system,
-            externalId: current.external_id,
-            before: { feedsFields: current.feeds_fields },
-            after: { feedsFields: input.feedsFields },
+        await trx
+          .updateTable('core.project_source')
+          .set({ feeds_fields: input.feedsFields })
+          .where('id', '=', linkId)
+          .execute();
+        await this.audit.record(
+          {
+            action: 'admin.project_changed',
+            target: { type: 'project', id: projectId },
+            details: {
+              change: 'source_updated',
+              projectId,
+              linkId,
+              sourceSystem: current.source_system,
+              externalId: current.external_id,
+              before: { feedsFields: current.feeds_fields },
+              after: { feedsFields: input.feedsFields },
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      return this.find(trx, linkId);
-    });
+          ctx,
+          trx,
+        );
+        return this.find(trx, linkId);
+      }),
+    );
   }
 
   /**
@@ -299,54 +302,56 @@ export class AdminProjectSourcesRepository {
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminProjectSource> {
-    return this.db.transaction().execute(async (trx) => {
-      await lockProject(trx, projectId);
-      const current = await this.lockLink(trx, projectId, linkId);
-      if (current.unlinked_at !== null) {
-        throw new ConflictException('The link is already unlinked.');
-      }
-      await trx
-        .updateTable('core.project_source')
-        .set({
-          unlinked_at: sql<Date>`now()`,
-          unlinked_by: actorUserId,
-          unlink_reason: input.reason ?? null,
-          feeds_fields: false,
-        })
-        .where('id', '=', linkId)
-        .execute();
-      const reopened = await trx
-        .updateTable('integration.link_todo')
-        .set({ status: 'open', resolved_by: null, resolved_at: null })
-        .where('source_system', '=', current.source_system)
-        .where('entity_type', '=', 'site')
-        .where('external_id', '=', current.external_id)
-        .where('status', '=', 'linked')
-        .returning('id')
-        .execute();
-      await this.audit.record(
-        {
-          action: 'admin.project_changed',
-          target: { type: 'project', id: projectId },
-          details: {
-            change: 'source_unlinked',
-            projectId,
-            linkId,
-            sourceSystem: current.source_system,
-            externalId: current.external_id,
-            before: { active: true, feedsFields: current.feeds_fields },
-            after: {
-              active: false,
-              reason: input.reason ?? null,
-              reopenedLinkTodo: reopened.length > 0,
+    return adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        await lockProject(trx, projectId);
+        const current = await this.lockLink(trx, projectId, linkId);
+        if (current.unlinked_at !== null) {
+          throw new ConflictException('The link is already unlinked.');
+        }
+        await trx
+          .updateTable('core.project_source')
+          .set({
+            unlinked_at: sql<Date>`now()`,
+            unlinked_by: actorUserId,
+            unlink_reason: input.reason ?? null,
+            feeds_fields: false,
+          })
+          .where('id', '=', linkId)
+          .execute();
+        const reopened = await trx
+          .updateTable('integration.link_todo')
+          .set({ status: 'open', resolved_by: null, resolved_at: null })
+          .where('source_system', '=', current.source_system)
+          .where('entity_type', '=', 'site')
+          .where('external_id', '=', current.external_id)
+          .where('status', '=', 'linked')
+          .returning('id')
+          .execute();
+        await this.audit.record(
+          {
+            action: 'admin.project_changed',
+            target: { type: 'project', id: projectId },
+            details: {
+              change: 'source_unlinked',
+              projectId,
+              linkId,
+              sourceSystem: current.source_system,
+              externalId: current.external_id,
+              before: { active: true, feedsFields: current.feeds_fields },
+              after: {
+                active: false,
+                reason: input.reason ?? null,
+                reopenedLinkTodo: reopened.length > 0,
+              },
             },
           },
-        },
-        ctx,
-        trx,
-      );
-      return this.find(trx, linkId);
-    });
+          ctx,
+          trx,
+        );
+        return this.find(trx, linkId);
+      }),
+    );
   }
 
   private async lockLink(trx: Database, projectId: string, linkId: string) {

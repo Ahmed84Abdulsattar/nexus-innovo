@@ -18,6 +18,7 @@ import { DB } from '../../common/db/database.module.js';
 import { decodeCursor, encodeCursor, isoTs } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { assertNotRetired, lockProject, lockProjectIdentity } from '../admin-projects/support.js';
+import { adminWrite } from '../../common/db/admin-write.js';
 import { AdminProjectSourcesRepository } from '../admin-projects/admin-project-sources.repository.js';
 
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
@@ -144,70 +145,72 @@ export class AdminLinkTodosRepository {
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminLinkTodoConfirmResult> {
-    return this.db.transaction().execute(async (trx) => {
-      // The worker's lock: the name candidates below are read after it, so they are what the last holder committed.
-      await lockProjectIdentity(trx);
-      const todo = await trx
-        .selectFrom('integration.link_todo')
-        .select([
-          'id',
-          'source_system',
-          'entity_type',
-          'external_id',
-          'status',
-          'payload',
-          'suggested_project_id',
-          'created_at',
-        ])
-        .where('id', '=', id)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!todo) throw new NotFoundException('Link to-do item not found.');
-      if (todo.entity_type !== 'site') {
-        throw new UnprocessableEntityException('Only a site item can be confirmed.');
-      }
-      if (todo.status !== 'open') throw new ConflictException('The item is not open.');
-      const projectId = todo.suggested_project_id;
-      if (projectId === null) throw new ConflictException('The item has no suggested project.');
+    return adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        // The worker's lock: the name candidates below are read after it, so they are what the last holder committed.
+        await lockProjectIdentity(trx);
+        const todo = await trx
+          .selectFrom('integration.link_todo')
+          .select([
+            'id',
+            'source_system',
+            'entity_type',
+            'external_id',
+            'status',
+            'payload',
+            'suggested_project_id',
+            'created_at',
+          ])
+          .where('id', '=', id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!todo) throw new NotFoundException('Link to-do item not found.');
+        if (todo.entity_type !== 'site') {
+          throw new UnprocessableEntityException('Only a site item can be confirmed.');
+        }
+        if (todo.status !== 'open') throw new ConflictException('The item is not open.');
+        const projectId = todo.suggested_project_id;
+        if (projectId === null) throw new ConflictException('The item has no suggested project.');
 
-      const project = await lockProject(trx, projectId);
-      assertNotRetired(project);
-      await this.assertSuggestionUsable(trx, todo, projectId);
+        const project = await lockProject(trx, projectId);
+        assertNotRetired(project);
+        await this.assertSuggestionUsable(trx, todo, projectId);
 
-      // The same code path as POST /admin/projects/{id}/sources: system check, insert (link_method defaults to
-      // 'admin'; feeds_fields false: a confirmed name match never overwrites an admin's entries), to-do
-      // resolution and the source_linked audit row.
-      const link = await this.sources.linkIn(
-        trx,
-        projectId,
-        { sourceSystem: todo.source_system, externalId: todo.external_id, feedsFields: false },
-        actorUserId,
-        ctx,
-        { confirmedNameSuggestion: true },
-      );
-      await this.audit.record(
-        {
-          action: 'admin.catalogue_changed',
-          target: { type: 'link_todo', id },
-          details: {
-            kind: 'link_todo',
-            change: 'resolved',
-            before: { status: 'open', suggestedProjectId: projectId },
-            after: {
-              status: 'linked',
-              confirmedNameSuggestion: true,
-              projectId,
-              linkId: link.id,
-              sourceSystem: todo.source_system,
-              externalId: todo.external_id,
+        // The same code path as POST /admin/projects/{id}/sources: system check, insert (link_method defaults to
+        // 'admin'; feeds_fields false: a confirmed name match never overwrites an admin's entries), to-do
+        // resolution and the source_linked audit row.
+        const link = await this.sources.linkIn(
+          trx,
+          projectId,
+          { sourceSystem: todo.source_system, externalId: todo.external_id, feedsFields: false },
+          actorUserId,
+          ctx,
+          { confirmedNameSuggestion: true },
+        );
+        await this.audit.record(
+          {
+            action: 'admin.catalogue_changed',
+            target: { type: 'link_todo', id },
+            details: {
+              kind: 'link_todo',
+              change: 'resolved',
+              before: { status: 'open', suggestedProjectId: projectId },
+              after: {
+                status: 'linked',
+                confirmedNameSuggestion: true,
+                projectId,
+                linkId: link.id,
+                sourceSystem: todo.source_system,
+                externalId: todo.external_id,
+              },
             },
           },
-        },
-        ctx,
-        trx,
-      );
-      return { item: await this.find(trx, id), link };
-    });
+          ctx,
+          trx,
+        );
+        return { item: await this.find(trx, id), link };
+      }),
+    );
   }
 
   /**
@@ -249,44 +252,46 @@ export class AdminLinkTodosRepository {
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminLinkTodo> {
-    return this.db.transaction().execute(async (trx) => {
-      // The worker's lock first: a dismissal and a worker decision about the same site never interleave.
-      await lockProjectIdentity(trx);
-      const todo = await trx
-        .selectFrom('integration.link_todo')
-        .select(['id', 'source_system', 'entity_type', 'external_id', 'status'])
-        .where('id', '=', id)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!todo) throw new NotFoundException('Link to-do item not found.');
-      if (todo.status === 'ignored') return this.find(trx, id);
-      if (todo.status === 'linked') throw new ConflictException('The item is already linked.');
-      await trx
-        .updateTable('integration.link_todo')
-        .set({ status: 'ignored', resolved_by: actorUserId, resolved_at: sql<Date>`now()` })
-        .where('id', '=', id)
-        .execute();
-      await this.audit.record(
-        {
-          action: 'admin.catalogue_changed',
-          target: { type: 'link_todo', id },
-          details: {
-            kind: 'link_todo',
-            change: 'ignored',
-            before: { status: 'open' },
-            after: {
-              status: 'ignored',
-              entityType: todo.entity_type,
-              sourceSystem: todo.source_system,
-              externalId: todo.external_id,
-              reason: reason ?? null,
+    return adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        // The worker's lock first: a dismissal and a worker decision about the same site never interleave.
+        await lockProjectIdentity(trx);
+        const todo = await trx
+          .selectFrom('integration.link_todo')
+          .select(['id', 'source_system', 'entity_type', 'external_id', 'status'])
+          .where('id', '=', id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!todo) throw new NotFoundException('Link to-do item not found.');
+        if (todo.status === 'ignored') return this.find(trx, id);
+        if (todo.status === 'linked') throw new ConflictException('The item is already linked.');
+        await trx
+          .updateTable('integration.link_todo')
+          .set({ status: 'ignored', resolved_by: actorUserId, resolved_at: sql<Date>`now()` })
+          .where('id', '=', id)
+          .execute();
+        await this.audit.record(
+          {
+            action: 'admin.catalogue_changed',
+            target: { type: 'link_todo', id },
+            details: {
+              kind: 'link_todo',
+              change: 'ignored',
+              before: { status: 'open' },
+              after: {
+                status: 'ignored',
+                entityType: todo.entity_type,
+                sourceSystem: todo.source_system,
+                externalId: todo.external_id,
+                reason: reason ?? null,
+              },
             },
           },
-        },
-        ctx,
-        trx,
-      );
-      return this.find(trx, id);
-    });
+          ctx,
+          trx,
+        );
+        return this.find(trx, id);
+      }),
+    );
   }
 }

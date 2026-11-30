@@ -10,6 +10,7 @@ import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import { DB } from '../../common/db/database.module.js';
 import { AccessChangedBus } from './access-changed.js';
+import { adminWrite } from '../../common/db/admin-write.js';
 import { clip, decodeCursor, encodeCursor, isoTs, isUuid, usersSeenInGroup } from './support.js';
 
 interface AccessRow {
@@ -122,60 +123,63 @@ export class AdminProjectAccessRepository {
     const subjectId = input.userId ?? groupId;
     if (!subjectId) throw new Error('a grant needs a user or a group'); // the zod schema prevents this
 
-    const { item, userIds } = await this.db.transaction().execute(async (trx) => {
-      const project = await trx
-        .selectFrom('core.project')
-        .select('id')
-        .where('id', '=', input.projectId)
-        .where('retired_at', 'is', null)
-        // Shared lock: the project cannot be retired between this check and the insert.
-        .forShare()
-        .executeTakeFirst();
-      if (!project) throw new NotFoundException();
-      if (input.userId) {
-        const user = await trx
-          .selectFrom('access.app_user')
+    const { item, userIds } = await adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        const project = await trx
+          .selectFrom('core.project')
           .select('id')
-          .where('id', '=', input.userId)
+          .where('id', '=', input.projectId)
+          .where('retired_at', 'is', null)
+          // Shared lock: the project cannot be retired between this check and the insert.
+          .forShare()
           .executeTakeFirst();
-        if (!user) throw new NotFoundException();
-      }
-      // ON CONFLICT without a target covers both partial unique indexes (project+user, project+group).
-      const inserted = await trx
-        .insertInto('access.project_access')
-        .values({
-          project_id: input.projectId,
-          user_id: input.userId ?? null,
-          entra_group_id: groupId ?? null,
-          granted_by: actorUserId,
-        })
-        .onConflict((oc) => oc.doNothing())
-        .returning('id')
-        .executeTakeFirst();
-      if (!inserted) throw new ConflictException('This project is already granted to the subject.');
-      await this.audit.record(
-        {
-          action: 'access.project_assignment_changed',
-          target: { type: 'project', id: input.projectId },
-          details: {
-            change: 'granted',
-            subjectType,
-            subjectId,
-            projectId: input.projectId,
-            before: null,
-            after: { accessId: inserted.id },
+        if (!project) throw new NotFoundException();
+        if (input.userId) {
+          const user = await trx
+            .selectFrom('access.app_user')
+            .select('id')
+            .where('id', '=', input.userId)
+            .executeTakeFirst();
+          if (!user) throw new NotFoundException();
+        }
+        // ON CONFLICT without a target covers both partial unique indexes (project+user, project+group).
+        const inserted = await trx
+          .insertInto('access.project_access')
+          .values({
+            project_id: input.projectId,
+            user_id: input.userId ?? null,
+            entra_group_id: groupId ?? null,
+            granted_by: actorUserId,
+          })
+          .onConflict((oc) => oc.doNothing())
+          .returning('id')
+          .executeTakeFirst();
+        if (!inserted)
+          throw new ConflictException('This project is already granted to the subject.');
+        await this.audit.record(
+          {
+            action: 'access.project_assignment_changed',
+            target: { type: 'project', id: input.projectId },
+            details: {
+              change: 'granted',
+              subjectType,
+              subjectId,
+              projectId: input.projectId,
+              before: null,
+              after: { accessId: inserted.id },
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      const item = await this.find(inserted.id, trx);
-      if (!item) throw new Error('grant vanished inside its own transaction');
-      return {
-        item,
-        userIds: input.userId ? [input.userId] : await usersSeenInGroup(trx, subjectId),
-      };
-    });
+          ctx,
+          trx,
+        );
+        const item = await this.find(inserted.id, trx);
+        if (!item) throw new Error('grant vanished inside its own transaction');
+        return {
+          item,
+          userIds: input.userId ? [input.userId] : await usersSeenInGroup(trx, subjectId),
+        };
+      }),
+    );
     this.bus.emit({
       action: 'access.project_assignment_changed',
       userIds,
@@ -187,38 +191,40 @@ export class AdminProjectAccessRepository {
 
   /** 404 if there is no such grant. */
   async revoke(id: string, ctx: AuditContext): Promise<void> {
-    const event = await this.db.transaction().execute(async (trx) => {
-      const deleted = await trx
-        .deleteFrom('access.project_access')
-        .where('id', '=', id)
-        .returning(['project_id', 'user_id', 'entra_group_id'])
-        .executeTakeFirst();
-      if (!deleted) throw new NotFoundException();
-      const subjectType = deleted.user_id ? 'user' : 'group';
-      const subjectId = deleted.user_id ?? deleted.entra_group_id;
-      if (!subjectId) throw new Error('a grant has a user or a group'); // CHECK constraint
-      await this.audit.record(
-        {
-          action: 'access.project_assignment_changed',
-          target: { type: 'project', id: deleted.project_id },
-          details: {
-            change: 'revoked',
-            subjectType,
-            subjectId,
-            projectId: deleted.project_id,
-            before: { accessId: id },
-            after: null,
+    const event = await adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        const deleted = await trx
+          .deleteFrom('access.project_access')
+          .where('id', '=', id)
+          .returning(['project_id', 'user_id', 'entra_group_id'])
+          .executeTakeFirst();
+        if (!deleted) throw new NotFoundException();
+        const subjectType = deleted.user_id ? 'user' : 'group';
+        const subjectId = deleted.user_id ?? deleted.entra_group_id;
+        if (!subjectId) throw new Error('a grant has a user or a group'); // CHECK constraint
+        await this.audit.record(
+          {
+            action: 'access.project_assignment_changed',
+            target: { type: 'project', id: deleted.project_id },
+            details: {
+              change: 'revoked',
+              subjectType,
+              subjectId,
+              projectId: deleted.project_id,
+              before: { accessId: id },
+              after: null,
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      return {
-        projectId: deleted.project_id,
-        groupId: deleted.entra_group_id,
-        userIds: deleted.user_id ? [deleted.user_id] : await usersSeenInGroup(trx, subjectId),
-      };
-    });
+          ctx,
+          trx,
+        );
+        return {
+          projectId: deleted.project_id,
+          groupId: deleted.entra_group_id,
+          userIds: deleted.user_id ? [deleted.user_id] : await usersSeenInGroup(trx, subjectId),
+        };
+      }),
+    );
     this.bus.emit({
       action: 'access.project_assignment_changed',
       userIds: event.userIds,

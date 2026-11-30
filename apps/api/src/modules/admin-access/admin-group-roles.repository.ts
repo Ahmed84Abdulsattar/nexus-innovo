@@ -7,6 +7,7 @@ import type { AuditContext } from '../../common/audit/audit-context.js';
 import { DB } from '../../common/db/database.module.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { AccessChangedBus } from './access-changed.js';
+import { adminWrite } from '../../common/db/admin-write.js';
 import {
   type AdminActor,
   assertAdminRemains,
@@ -128,48 +129,50 @@ export class AdminGroupRolesRepository {
     ctx: AuditContext,
   ): Promise<AdminGroupRole> {
     const groupId = input.groupId.toLowerCase();
-    const { item, userIds } = await this.db.transaction().execute(async (trx) => {
-      await assertRoleExists(trx, input.roleCode);
-      // A second role for a group keeps the name an admin already typed for it.
-      const existing = await trx
-        .selectFrom('access.group_role')
-        .select('group_name')
-        .where('entra_group_id', '=', groupId)
-        .where('group_name', 'is not', null)
-        .orderBy('role_code')
-        .executeTakeFirst();
-      const groupName = input.groupName ?? existing?.group_name ?? null;
-      const inserted = await trx
-        .insertInto('access.group_role')
-        .values({
-          entra_group_id: groupId,
-          role_code: input.roleCode,
-          group_name: groupName,
-          created_by: actorUserId,
-        })
-        .onConflict((oc) => oc.doNothing())
-        .returning('role_code')
-        .executeTakeFirst();
-      if (!inserted) throw new ConflictException('This group already has this role.');
-      await this.audit.record(
-        {
-          action: 'access.group_role_changed',
-          target: { type: 'group', id: groupId },
-          details: {
-            change: 'added',
-            groupId,
-            roleCode: input.roleCode,
-            before: null,
-            after: { roleCode: input.roleCode, groupName },
+    const { item, userIds } = await adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        await assertRoleExists(trx, input.roleCode);
+        // A second role for a group keeps the name an admin already typed for it.
+        const existing = await trx
+          .selectFrom('access.group_role')
+          .select('group_name')
+          .where('entra_group_id', '=', groupId)
+          .where('group_name', 'is not', null)
+          .orderBy('role_code')
+          .executeTakeFirst();
+        const groupName = input.groupName ?? existing?.group_name ?? null;
+        const inserted = await trx
+          .insertInto('access.group_role')
+          .values({
+            entra_group_id: groupId,
+            role_code: input.roleCode,
+            group_name: groupName,
+            created_by: actorUserId,
+          })
+          .onConflict((oc) => oc.doNothing())
+          .returning('role_code')
+          .executeTakeFirst();
+        if (!inserted) throw new ConflictException('This group already has this role.');
+        await this.audit.record(
+          {
+            action: 'access.group_role_changed',
+            target: { type: 'group', id: groupId },
+            details: {
+              change: 'added',
+              groupId,
+              roleCode: input.roleCode,
+              before: null,
+              after: { roleCode: input.roleCode, groupName },
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      const item = await this.find(groupId, input.roleCode, trx);
-      if (!item) throw new Error('group mapping vanished inside its own transaction');
-      return { item, userIds: await usersSeenInGroup(trx, groupId) };
-    });
+          ctx,
+          trx,
+        );
+        const item = await this.find(groupId, input.roleCode, trx);
+        if (!item) throw new Error('group mapping vanished inside its own transaction');
+        return { item, userIds: await usersSeenInGroup(trx, groupId) };
+      }),
+    );
     this.bus.emit({ action: 'access.group_role_changed', userIds, projectIds: [], groupId });
     return item;
   }
@@ -182,36 +185,38 @@ export class AdminGroupRolesRepository {
     actor?: AdminActor,
   ): Promise<void> {
     const groupId = rawGroupId.toLowerCase();
-    const userIds = await this.db
-      .transaction()
-      .setIsolationLevel(LOCKED_CHECK_ISOLATION)
-      .execute(async (trx) => {
-        await lockAdminGuard(trx);
-        const deleted = await trx
-          .deleteFrom('access.group_role')
-          .where('entra_group_id', '=', groupId)
-          .where('role_code', '=', roleCode)
-          .returning('group_name')
-          .executeTakeFirst();
-        if (!deleted) throw new NotFoundException();
-        if (await isAdminRole(trx, roleCode)) await assertAdminRemains(trx, true, actor);
-        await this.audit.record(
-          {
-            action: 'access.group_role_changed',
-            target: { type: 'group', id: groupId },
-            details: {
-              change: 'removed',
-              groupId,
-              roleCode,
-              before: { roleCode, groupName: deleted.group_name },
-              after: null,
+    const userIds = await adminWrite(
+      this.db
+        .transaction()
+        .setIsolationLevel(LOCKED_CHECK_ISOLATION)
+        .execute(async (trx) => {
+          await lockAdminGuard(trx);
+          const deleted = await trx
+            .deleteFrom('access.group_role')
+            .where('entra_group_id', '=', groupId)
+            .where('role_code', '=', roleCode)
+            .returning('group_name')
+            .executeTakeFirst();
+          if (!deleted) throw new NotFoundException();
+          if (await isAdminRole(trx, roleCode)) await assertAdminRemains(trx, true, actor);
+          await this.audit.record(
+            {
+              action: 'access.group_role_changed',
+              target: { type: 'group', id: groupId },
+              details: {
+                change: 'removed',
+                groupId,
+                roleCode,
+                before: { roleCode, groupName: deleted.group_name },
+                after: null,
+              },
             },
-          },
-          ctx,
-          trx,
-        );
-        return usersSeenInGroup(trx, groupId);
-      });
+            ctx,
+            trx,
+          );
+          return usersSeenInGroup(trx, groupId);
+        }),
+    );
     this.bus.emit({ action: 'access.group_role_changed', userIds, projectIds: [], groupId });
   }
 }

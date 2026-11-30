@@ -20,6 +20,7 @@ import { AccessChangedBus } from '../admin-access/access-changed.js';
 import { decodeCursor, encodeCursor, isoTs, isUuid } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
 import { sourcesOfProject } from './admin-project-sources.repository.js';
+import { adminWrite } from '../../common/db/admin-write.js';
 import {
   assertCodeFree,
   assertDistrictExists,
@@ -244,51 +245,53 @@ export class AdminProjectsRepository {
 
   /** 409 on a duplicate name (active projects) or code; 422 for an unknown district or time zone. */
   async create(input: AdminProjectCreate, ctx: AuditContext): Promise<AdminProject> {
-    return this.db.transaction().execute(async (trx) => {
-      await lockProjectIdentity(trx);
-      if (input.districtId) await assertDistrictExists(trx, input.districtId);
-      if (input.timezone) await assertTimeZoneKnown(trx, input.timezone);
-      await assertNameFree(trx, input.name, null);
-      if (input.code) await assertCodeFree(trx, input.code, null);
+    return adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        await lockProjectIdentity(trx);
+        if (input.districtId) await assertDistrictExists(trx, input.districtId);
+        if (input.timezone) await assertTimeZoneKnown(trx, input.timezone);
+        await assertNameFree(trx, input.name, null);
+        if (input.code) await assertCodeFree(trx, input.code, null);
 
-      const inserted = await trx
-        .insertInto('core.project')
-        .values({
-          name: input.name,
-          code: input.code ?? null,
-          state: input.state ?? 'unknown',
-          state_origin: 'admin',
-          project_type: input.type ?? null,
-          district_id: input.districtId ?? null,
-          address: input.address ?? null,
-          latitude: input.latitude ?? null,
-          longitude: input.longitude ?? null,
-          boundary: input.boundary ? JSON.stringify(input.boundary) : null,
-          timezone: input.timezone ?? 'Asia/Dubai',
-          client_name: input.clientName ?? null,
-          consultant_name: input.consultantName ?? null,
-          manager_name: input.managerName ?? null,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
+        const inserted = await trx
+          .insertInto('core.project')
+          .values({
+            name: input.name,
+            code: input.code ?? null,
+            state: input.state ?? 'unknown',
+            state_origin: 'admin',
+            project_type: input.type ?? null,
+            district_id: input.districtId ?? null,
+            address: input.address ?? null,
+            latitude: input.latitude ?? null,
+            longitude: input.longitude ?? null,
+            boundary: input.boundary ? JSON.stringify(input.boundary) : null,
+            timezone: input.timezone ?? 'Asia/Dubai',
+            client_name: input.clientName ?? null,
+            consultant_name: input.consultantName ?? null,
+            manager_name: input.managerName ?? null,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
 
-      const created = await this.readBack(trx, inserted.id);
-      const after: JsonObject = {};
-      for (const field of FIELDS) {
-        after[AUDIT_KEY[field]] = auditValue(field, created[field] as Values[Field]);
-      }
-      after['stateOrigin'] = created.stateOrigin;
-      await this.audit.record(
-        {
-          action: 'admin.project_changed',
-          target: { type: 'project', id: inserted.id },
-          details: { change: 'created', projectId: inserted.id, before: null, after },
-        },
-        ctx,
-        trx,
-      );
-      return created;
-    });
+        const created = await this.readBack(trx, inserted.id);
+        const after: JsonObject = {};
+        for (const field of FIELDS) {
+          after[AUDIT_KEY[field]] = auditValue(field, created[field] as Values[Field]);
+        }
+        after['stateOrigin'] = created.stateOrigin;
+        await this.audit.record(
+          {
+            action: 'admin.project_changed',
+            target: { type: 'project', id: inserted.id },
+            details: { change: 'created', projectId: inserted.id, before: null, after },
+          },
+          ctx,
+          trx,
+        );
+        return created;
+      }),
+    );
   }
 
   /** 404 unknown id; 409 retired project or duplicate name / code; 422 unknown district / time zone. Same values = no-op. */
@@ -297,77 +300,79 @@ export class AdminProjectsRepository {
     patch: AdminProjectUpdate,
     ctx: AuditContext,
   ): Promise<AdminProject> {
-    return this.db.transaction().execute(async (trx) => {
-      await lockProjectIdentity(trx);
-      const project = await lockProject(trx, projectId);
-      assertNotRetired(project);
+    return adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        await lockProjectIdentity(trx);
+        const project = await lockProject(trx, projectId);
+        assertNotRetired(project);
 
-      const current = await trx
-        .selectFrom('core.project')
-        .selectAll()
-        .where('id', '=', projectId)
-        .executeTakeFirstOrThrow();
-      const before: Values = {
-        name: current.name,
-        code: current.code,
-        state: current.state,
-        type: current.project_type,
-        districtId: current.district_id,
-        address: current.address,
-        latitude: current.latitude === null ? null : Number(current.latitude),
-        longitude: current.longitude === null ? null : Number(current.longitude),
-        boundary: (current.boundary ?? null) as GeoJsonPolygon | null,
-        timezone: current.timezone,
-        clientName: current.client_name,
-        consultantName: current.consultant_name,
-        managerName: current.manager_name,
-      };
+        const current = await trx
+          .selectFrom('core.project')
+          .selectAll()
+          .where('id', '=', projectId)
+          .executeTakeFirstOrThrow();
+        const before: Values = {
+          name: current.name,
+          code: current.code,
+          state: current.state,
+          type: current.project_type,
+          districtId: current.district_id,
+          address: current.address,
+          latitude: current.latitude === null ? null : Number(current.latitude),
+          longitude: current.longitude === null ? null : Number(current.longitude),
+          boundary: (current.boundary ?? null) as GeoJsonPolygon | null,
+          timezone: current.timezone,
+          clientName: current.client_name,
+          consultantName: current.consultant_name,
+          managerName: current.manager_name,
+        };
 
-      const changed: Field[] = [];
-      const next: Partial<Values> = {};
-      for (const field of FIELDS) {
-        const wanted = patch[field] as Values[Field] | undefined;
-        if (wanted === undefined || same(field, before[field], wanted)) continue;
-        changed.push(field);
-        next[field] = wanted;
-      }
-      if (changed.length === 0) return this.readBack(trx, projectId);
+        const changed: Field[] = [];
+        const next: Partial<Values> = {};
+        for (const field of FIELDS) {
+          const wanted = patch[field] as Values[Field] | undefined;
+          if (wanted === undefined || same(field, before[field], wanted)) continue;
+          changed.push(field);
+          next[field] = wanted;
+        }
+        if (changed.length === 0) return this.readBack(trx, projectId);
 
-      if (changed.includes('districtId') && next.districtId) {
-        await assertDistrictExists(trx, next.districtId as string);
-      }
-      if (changed.includes('timezone')) await assertTimeZoneKnown(trx, next.timezone as string);
-      if (changed.includes('name')) await assertNameFree(trx, next.name as string, projectId);
-      if (changed.includes('code') && next.code) {
-        await assertCodeFree(trx, next.code as string, projectId);
-      }
+        if (changed.includes('districtId') && next.districtId) {
+          await assertDistrictExists(trx, next.districtId as string);
+        }
+        if (changed.includes('timezone')) await assertTimeZoneKnown(trx, next.timezone as string);
+        if (changed.includes('name')) await assertNameFree(trx, next.name as string, projectId);
+        if (changed.includes('code') && next.code) {
+          await assertCodeFree(trx, next.code as string, projectId);
+        }
 
-      const set: Record<string, unknown> = {};
-      for (const field of changed) {
-        const value = next[field];
-        set[COLUMN_OF[field]] = field === 'boundary' && value ? JSON.stringify(value) : value;
-      }
-      // An admin who sets the state owns it from now on: a source never overwrites it (R-63).
-      if (changed.includes('state')) set['state_origin'] = 'admin';
-      await trx.updateTable('core.project').set(set).where('id', '=', projectId).execute();
+        const set: Record<string, unknown> = {};
+        for (const field of changed) {
+          const value = next[field];
+          set[COLUMN_OF[field]] = field === 'boundary' && value ? JSON.stringify(value) : value;
+        }
+        // An admin who sets the state owns it from now on: a source never overwrites it (R-63).
+        if (changed.includes('state')) set['state_origin'] = 'admin';
+        await trx.updateTable('core.project').set(set).where('id', '=', projectId).execute();
 
-      const beforeAudit: JsonObject = {};
-      const afterAudit: JsonObject = {};
-      for (const field of changed) {
-        beforeAudit[AUDIT_KEY[field]] = auditValue(field, before[field]);
-        afterAudit[AUDIT_KEY[field]] = auditValue(field, next[field] ?? null);
-      }
-      await this.audit.record(
-        {
-          action: 'admin.project_changed',
-          target: { type: 'project', id: projectId },
-          details: { change: 'updated', projectId, before: beforeAudit, after: afterAudit },
-        },
-        ctx,
-        trx,
-      );
-      return this.readBack(trx, projectId);
-    });
+        const beforeAudit: JsonObject = {};
+        const afterAudit: JsonObject = {};
+        for (const field of changed) {
+          beforeAudit[AUDIT_KEY[field]] = auditValue(field, before[field]);
+          afterAudit[AUDIT_KEY[field]] = auditValue(field, next[field] ?? null);
+        }
+        await this.audit.record(
+          {
+            action: 'admin.project_changed',
+            target: { type: 'project', id: projectId },
+            details: { change: 'updated', projectId, before: beforeAudit, after: afterAudit },
+          },
+          ctx,
+          trx,
+        );
+        return this.readBack(trx, projectId);
+      }),
+    );
   }
 
   /**
@@ -376,54 +381,56 @@ export class AdminProjectsRepository {
    * (ADR 0012 section 4.3), or when restoring would duplicate the name of an active project. Same state = no-op.
    */
   async setRetired(projectId: string, retired: boolean, ctx: AuditContext): Promise<AdminProject> {
-    const result = await this.db.transaction().execute(async (trx) => {
-      await lockProjectIdentity(trx);
-      const project = await lockProject(trx, projectId);
-      if (project.retired === retired)
-        return { item: await this.readBack(trx, projectId), changed: false };
+    const result = await adminWrite(
+      this.db.transaction().execute(async (trx) => {
+        await lockProjectIdentity(trx);
+        const project = await lockProject(trx, projectId);
+        if (project.retired === retired)
+          return { item: await this.readBack(trx, projectId), changed: false };
 
-      const created = await trx
-        .selectFrom('core.project_source')
-        .select('id')
-        .where('project_id', '=', projectId)
-        .where('link_method', '=', 'created')
-        .where('unlinked_at', 'is', null)
-        .executeTakeFirst();
-      if (created) {
-        throw new ConflictException(
-          'This project was created from a source site that is still linked. Unlink it first, or let the source retire it.',
-        );
-      }
-      const row = await trx
-        .selectFrom('core.project')
-        .select(['name', isoTs('retired_at').as('retired_at')])
-        .where('id', '=', projectId)
-        .executeTakeFirstOrThrow();
-      if (!retired) await assertNameFree(trx, row.name, projectId);
-      const stamp = retired ? sql<Date>`now()` : null;
-      const updated = await trx
-        .updateTable('core.project')
-        .set({ retired_at: stamp })
-        .where('id', '=', projectId)
-        .returning(isoTs('retired_at').as('retired_at'))
-        .executeTakeFirst();
-      if (!updated) throw new NotFoundException('Project not found.');
-      await this.audit.record(
-        {
-          action: 'admin.project_changed',
-          target: { type: 'project', id: projectId },
-          details: {
-            change: retired ? 'retired' : 'unretired',
-            projectId,
-            before: { retiredAt: row.retired_at },
-            after: { retiredAt: updated.retired_at },
+        const created = await trx
+          .selectFrom('core.project_source')
+          .select('id')
+          .where('project_id', '=', projectId)
+          .where('link_method', '=', 'created')
+          .where('unlinked_at', 'is', null)
+          .executeTakeFirst();
+        if (created) {
+          throw new ConflictException(
+            'This project was created from a source site that is still linked. Unlink it first, or let the source retire it.',
+          );
+        }
+        const row = await trx
+          .selectFrom('core.project')
+          .select(['name', isoTs('retired_at').as('retired_at')])
+          .where('id', '=', projectId)
+          .executeTakeFirstOrThrow();
+        if (!retired) await assertNameFree(trx, row.name, projectId);
+        const stamp = retired ? sql<Date>`now()` : null;
+        const updated = await trx
+          .updateTable('core.project')
+          .set({ retired_at: stamp })
+          .where('id', '=', projectId)
+          .returning(isoTs('retired_at').as('retired_at'))
+          .executeTakeFirst();
+        if (!updated) throw new NotFoundException('Project not found.');
+        await this.audit.record(
+          {
+            action: 'admin.project_changed',
+            target: { type: 'project', id: projectId },
+            details: {
+              change: retired ? 'retired' : 'unretired',
+              projectId,
+              before: { retiredAt: row.retired_at },
+              after: { retiredAt: updated.retired_at },
+            },
           },
-        },
-        ctx,
-        trx,
-      );
-      return { item: await this.readBack(trx, projectId), changed: true };
-    });
+          ctx,
+          trx,
+        );
+        return { item: await this.readBack(trx, projectId), changed: true };
+      }),
+    );
     if (result.changed) {
       // The live connections of `project:{id}` are closed (or may rejoin) once the change is committed.
       this.bus.emit({ action: 'admin.project_changed', userIds: [], projectIds: [projectId] });
