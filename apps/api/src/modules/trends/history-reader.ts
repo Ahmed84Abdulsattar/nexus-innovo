@@ -9,7 +9,7 @@ import {
   type HistoryPoint,
   type HistoryResolution,
 } from '@nexus/shared';
-import { sql } from 'kysely';
+import { type RawBuilder, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
@@ -26,7 +26,25 @@ export interface VisibleAsset {
   sourceTypeName: string | null;
   /** Position keys are returned only when this is true (Q55; unreadable setting = false, fail closed). */
   locationShown: boolean;
+  /**
+   * End of the latest in-scope period when the caller's scope does not include the asset's open period;
+   * null when it does. Anything the asset reported after this is not the caller's (A-M3).
+   */
+  seenUntil: Date | null;
 }
+
+/**
+ * Retired projects are not readable through the history endpoints, except by an all-projects admin who may
+ * manage projects (the same exemption as the device card).
+ */
+export function seesRetiredProjects(access: AccessContext): boolean {
+  return access.allProjects && access.permissions.has('admin.projects.manage');
+}
+
+/** Number of a jsonb value, or null when it is missing, not a number, or outside float8 (never 0, hard rule 1). */
+const jsonNumber = (expr: RawBuilder<unknown>) =>
+  sql<number | null>`(CASE WHEN jsonb_typeof(${expr}) = 'number' THEN
+    CASE WHEN abs((${expr})::numeric) < 1e300 THEN (${expr})::numeric::float8 END END)`;
 
 export interface ParameterMeta {
   displayName: string | null;
@@ -76,9 +94,20 @@ export function isPositionKey(key: string): boolean {
  */
 @Injectable()
 export class HistoryReader {
+  /** Called before every statement; the export uses it to enforce its overall deadline (A-M2c). */
+  guard: (() => Promise<void>) | undefined;
+
   constructor(@Inject(DB) private readonly db: Database) {}
 
+  /** A reader on another connection (the export's transaction) with its own per-statement guard. */
+  withDb(db: Database, guard?: () => Promise<void>): HistoryReader {
+    const reader = new HistoryReader(db);
+    reader.guard = guard;
+    return reader;
+  }
+
   async settings(): Promise<HistorySettings> {
+    await this.guard?.();
     const rows = await this.db
       .selectFrom('core.setting')
       .select(['key', 'value'])
@@ -110,16 +139,28 @@ export class HistoryReader {
     assetIds: readonly string[],
   ): Promise<Map<string, VisibleAsset>> {
     if (assetIds.length === 0) return new Map();
+    await this.guard?.();
     const rows = await withProjectScope(
       this.db
         .selectFrom('core.asset_project_period as pp')
         .innerJoin('core.asset as a', 'a.id', 'pp.asset_id')
-        .select(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
-        .distinct()
-        .where('pp.asset_id', 'in', [...assetIds]),
+        .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
+        .select([
+          'a.id',
+          'a.name',
+          'a.source_system',
+          'a.source_type_name',
+          'a.source_type_id',
+          sql<boolean>`bool_or(pp.valid_to IS NULL)`.as('has_open'),
+          sql<Date | null>`max(pp.valid_to)`.as('last_end'),
+        ])
+        .groupBy(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
+        .where('pp.asset_id', 'in', [...assetIds])
+        .$if(!seesRetiredProjects(access), (q) => q.where('pr.retired_at', 'is', null)),
       access,
       'pp.project_id',
     ).execute();
+    await this.guard?.();
     const settings = await loadLiveSettings(this.db);
     const withheld = settings.withheldCategoryIds;
     const out = new Map<string, VisibleAsset>();
@@ -133,6 +174,7 @@ export class HistoryReader {
           withheld !== null &&
           (withheld.length === 0 ||
             (r.source_type_id !== null && !withheld.includes(r.source_type_id))),
+        seenUntil: r.has_open || r.last_end === null ? null : new Date(r.last_end),
       });
     }
     return out;
@@ -145,6 +187,7 @@ export class HistoryReader {
   ): Promise<Map<string, ParameterMeta>> {
     const out = new Map<string, ParameterMeta>();
     if (assets.length === 0 || keys.length === 0) return out;
+    await this.guard?.();
     const rows = await this.db
       .selectFrom('telemetry.parameter')
       .select(['source_system', 'source_type_name', 'key', 'display_name', 'unit', 'is_hidden'])
@@ -173,6 +216,7 @@ export class HistoryReader {
    * midnight at or after `end` and `from` is `days` Dubai days before it (CLAUDE.md hard rule 9).
    */
   async dubaiDayWindow(end: Date, days: number): Promise<{ from: Date; to: Date }> {
+    await this.guard?.();
     const { rows } = await sql<{ from_ts: Date; to_ts: Date }>`
       WITH w AS (
         SELECT (date_trunc('day', (${end.toISOString()}::timestamptz - interval '1 microsecond')
@@ -200,10 +244,13 @@ export class HistoryReader {
   ): Promise<HistoryPoint[]> {
     const limit = maxPoints + 1;
     const width = BUCKET_SECONDS[resolution];
+    await this.guard?.();
+    const retired = !seesRetiredProjects(access);
     if (resolution === 'packet') {
       const rows = await withProjectScope(
         this.db
           .selectFrom('core.asset_project_period as pp')
+          .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
           .innerJoin(
             sql<{
               asset_id: string;
@@ -212,11 +259,9 @@ export class HistoryReader {
             }>`telemetry.packet`.as('r'),
             (j) => j.onRef('r.asset_id', '=', 'pp.asset_id'),
           )
-          .select([
-            sql<Date>`r.ts`.as('t'),
-            sql<number>`(r.values ->> ${q.key}::text)::float8`.as('v'),
-          ])
+          .select([sql<Date>`r.ts`.as('t'), jsonNumber(sql`r.values -> ${q.key}::text`).as('v')])
           .where('pp.asset_id', '=', q.assetId)
+          .$if(retired, (qb) => qb.where('pr.retired_at', 'is', null))
           .where(
             sql<boolean>`r.ts >= ${from.toISOString()}::timestamptz AND r.ts < ${to.toISOString()}::timestamptz`,
           )
@@ -230,25 +275,30 @@ export class HistoryReader {
         'pp.project_id',
       ).execute();
       if (rows.length > maxPoints) throw new TooManyPointsError();
-      return rows.map((r) => ({
-        t: new Date(r.t).toISOString(),
-        min: r.v,
-        avg: r.v,
-        max: r.v,
-        last: r.v,
-        count: 1,
-        packets: 1,
-        expectedPackets: null,
-      }));
+      // A value outside float8 is absent, not 0.
+      return rows
+        .filter((r) => r.v !== null)
+        .map((r) => ({
+          t: new Date(r.t).toISOString(),
+          min: r.v as number,
+          avg: r.v as number,
+          max: r.v as number,
+          last: r.v as number,
+          count: 1,
+          packets: 1,
+          expectedPackets: null,
+        }));
     }
 
     const table = sql.table(
       `telemetry.rollup_${resolution === '5m' ? '5m' : resolution === '1h' ? '1h' : '1d'}`,
     );
     const expected = Math.round((width / 60) * settings.expectedPacketsPerMinute * 1000) / 1000;
+    const stat = (field: string) => jsonNumber(sql`r.stats -> ${q.key}::text -> ${field}::text`);
     const rows = await withProjectScope(
       this.db
         .selectFrom('core.asset_project_period as pp')
+        .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
         .innerJoin(
           sql<{ asset_id: string; bucket: Date; stats: unknown; packets: number }>`${table}`.as(
             'r',
@@ -257,14 +307,15 @@ export class HistoryReader {
         )
         .select([
           sql<Date>`r.bucket`.as('t'),
-          sql<number>`(r.stats -> ${q.key}::text ->> 'min')::float8`.as('mn'),
-          sql<number>`(r.stats -> ${q.key}::text ->> 'avg')::float8`.as('av'),
-          sql<number>`(r.stats -> ${q.key}::text ->> 'max')::float8`.as('mx'),
-          sql<number>`(r.stats -> ${q.key}::text ->> 'last')::float8`.as('lst'),
-          sql<number>`(r.stats -> ${q.key}::text ->> 'n')::float8`.as('n'),
+          stat('min').as('mn'),
+          stat('avg').as('av'),
+          stat('max').as('mx'),
+          stat('last').as('lst'),
+          stat('n').as('n'),
           sql<number>`r.packets`.as('packets'),
         ])
         .where('pp.asset_id', '=', q.assetId)
+        .$if(retired, (qb) => qb.where('pr.retired_at', 'is', null))
         .where(
           sql<boolean>`r.bucket > ${from.toISOString()}::timestamptz - make_interval(secs => ${width}::double precision) AND r.bucket < ${to.toISOString()}::timestamptz`,
         )
@@ -278,13 +329,17 @@ export class HistoryReader {
       'pp.project_id',
     ).execute();
     if (rows.length > maxPoints) throw new TooManyPointsError();
-    return rows.map((r) => ({
+    // A bucket whose stats are missing, not numbers or outside float8 is absent: never Number(null) = 0.
+    const complete = rows.filter(
+      (r) => r.mn !== null && r.av !== null && r.mx !== null && r.lst !== null && r.n !== null,
+    );
+    return complete.map((r) => ({
       t: new Date(r.t).toISOString(),
-      min: Number(r.mn),
-      avg: Number(r.av),
-      max: Number(r.mx),
-      last: Number(r.lst),
-      count: Math.round(Number(r.n)),
+      min: r.mn as number,
+      avg: r.av as number,
+      max: r.mx as number,
+      last: r.lst as number,
+      count: Math.round(r.n as number),
       packets: Number(r.packets),
       expectedPackets: expected,
     }));

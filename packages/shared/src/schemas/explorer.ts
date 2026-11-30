@@ -4,6 +4,7 @@ import {
   HISTORY_TIMEZONE,
   historyPointSchema,
   historyResolutionSchema,
+  historyTimeSchema,
   parameterKeySchema,
 } from './history.js';
 
@@ -30,8 +31,8 @@ export const explorerQuerySchema = z
       .min(1)
       .max(EXPLORER_MAX_SERIES)
       .describe('Up to 8 (asset, parameter) pairs. Nothing is summed across series.'),
-    from: z.iso.datetime({ offset: true }),
-    to: z.iso.datetime({ offset: true }),
+    from: historyTimeSchema,
+    to: historyTimeSchema,
     resolution: historyResolutionSchema
       .optional()
       .describe(

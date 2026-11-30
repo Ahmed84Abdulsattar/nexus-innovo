@@ -27,6 +27,7 @@ import { createDto } from '../../common/http/dto.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { UUID } from '../trends/trends.controller.js';
 import { ExplorerService } from './explorer.service.js';
+import { ExportLimiter } from './export-limiter.js';
 
 class ExplorerQueryDto extends createZodDto(explorerQuerySchema) {}
 class ExplorerResponseDto extends createDto(explorerResponseSchema) {}
@@ -46,7 +47,10 @@ const NOT_FOUND = {
 @ApiTags('explorer')
 @Controller()
 export class ExplorerController {
-  constructor(@Inject(ExplorerService) private readonly service: ExplorerService) {}
+  constructor(
+    @Inject(ExplorerService) private readonly service: ExplorerService,
+    @Inject(ExportLimiter) private readonly limiter: ExportLimiter,
+  ) {}
 
   /** The parameters one asset reports, for the explorer's pickers. */
   @RequirePermission('explorer.use')
@@ -97,11 +101,21 @@ export class ExplorerController {
     if (!(await this.service.exportEnabled())) {
       throw new ForbiddenException('CSV export is turned off.');
     }
-    const { lines } = await this.service.exportCsv(auth.access, body, context);
-    const day = new Date().toISOString().slice(0, 10);
-    return new StreamableFile(Readable.from(lines, { objectMode: false }), {
-      type: 'text/csv; charset=utf-8',
-      disposition: `attachment; filename="nexus-explorer-${day}.csv"`,
-    });
+    // 429 + Retry-After when this user or this instance already runs its share of exports (A-M2b).
+    const release = this.limiter.acquire(auth.access.userId);
+    try {
+      const { lines } = await this.service.exportCsv(auth.access, body, context);
+      const day = new Date().toISOString().slice(0, 10);
+      const stream = Readable.from(lines, { objectMode: false });
+      // The rows stay in memory until the response has been sent.
+      stream.once('close', release);
+      return new StreamableFile(stream, {
+        type: 'text/csv; charset=utf-8',
+        disposition: `attachment; filename="nexus-explorer-${day}.csv"`,
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 }

@@ -2,6 +2,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { Database } from '@nexus/db';
@@ -10,6 +11,7 @@ import {
   EXPLORER_MAX_EXPORT_ROWS,
   EXPLORER_MAX_POINTS,
   EXPLORER_MAX_SERIES_POINTS,
+  HISTORY_MIN_TIME,
   HISTORY_TIMEZONE,
   MAX_RANGE_SECONDS,
   type AssetParametersResponse,
@@ -28,14 +30,34 @@ import { DB } from '../../common/db/database.module.js';
 import {
   HistoryReader,
   isPositionKey,
+  seesRetiredProjects,
   TooManyPointsError,
   type HistorySettings,
   type VisibleAsset,
 } from '../trends/history-reader.js';
 import { csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
 
-/** An export may run longer than the pool's 5 s default (its own SET LOCAL, inside its transaction). */
-const EXPORT_STATEMENT_TIMEOUT = '30s';
+/**
+ * An export may run longer than the pool's 5 s default: it has an overall deadline, and before each
+ * statement `SET LOCAL statement_timeout` is set to the time that is left (A-M2c).
+ */
+export const EXPORT_DEADLINE_MS = 60_000;
+/** Reads of one request that run at the same time (A-M2a). */
+const READ_CONCURRENCY = 2;
+
+/** Runs `tasks` with at most `limit` at a time; the results keep the order of the tasks. */
+async function mapLimit<T>(tasks: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < tasks.length) {
+      const i = next++;
+      results[i] = await (tasks[i] as () => Promise<T>)();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results;
+}
 
 const DAY_MS = 86_400_000;
 const MAX_TEXT = 500;
@@ -117,8 +139,19 @@ export class ExplorerService {
         to: new Date(to.getTime() - shiftSeconds * 1000),
         shiftSeconds,
       };
+      if (compare.from.getTime() < HISTORY_MIN_TIME) {
+        throw unprocessable('The compare range would start before 2000-01-01.');
+      }
     }
     return { from, to, resolution, compare };
+  }
+
+  /** Per-series row cap: the response cap shared by every series and its compare (A-M2d), also for raw readings. */
+  static seriesCap(body: ExplorerQuery, maxRows: number, perSeriesMax: number): number {
+    return Math.min(
+      perSeriesMax,
+      Math.max(1, Math.floor(maxRows / (body.series.length * (body.compare ? 2 : 1)))),
+    );
   }
 
   /** 404 (one body) when any asset is unknown or out of the caller's scope. */
@@ -137,39 +170,58 @@ export class ExplorerService {
       [...visible.values()],
       [...new Set(body.series.map((s) => s.parameter))],
     );
-    try {
-      return await Promise.all(
-        body.series.map(async (s): Promise<LoadedSeries> => {
-          const asset = visible.get(s.assetId.toLowerCase()) as VisibleAsset;
-          const m = meta.get(`${asset.id}|${s.parameter}`);
-          const withheld = isPositionKey(s.parameter) && !asset.locationShown;
-          const base = {
-            asset,
-            key: s.parameter,
-            displayName: m?.displayName ?? null,
-            unit: m?.unit ?? null,
-            withheld,
+    // One flat list of reads (a series and, when asked for, its compare), at most READ_CONCURRENCY at a time.
+    const loaded = body.series.map((s) => {
+      const asset = visible.get(s.assetId.toLowerCase()) as VisibleAsset;
+      const m = meta.get(`${asset.id}|${s.parameter}`);
+      const withheld = isPositionKey(s.parameter) && !asset.locationShown;
+      const series: LoadedSeries = {
+        asset,
+        key: s.parameter,
+        displayName: m?.displayName ?? null,
+        unit: m?.unit ?? null,
+        withheld,
+        points: [],
+        compare: null,
+      };
+      // A position of a withheld category, or a parameter an admin hid, has no points (Q55).
+      return { series, read: !withheld && !m?.isHidden };
+    });
+    const tasks: (() => Promise<void>)[] = [];
+    for (const { series, read } of loaded) {
+      if (!read) continue;
+      const q = { assetId: series.asset.id, key: series.key };
+      tasks.push(async () => {
+        series.points = await reader.points(
+          access,
+          q,
+          plan.resolution,
+          plan.from,
+          plan.to,
+          settings,
+          maxPoints,
+        );
+      });
+      const c = plan.compare;
+      if (c) {
+        tasks.push(async () => {
+          series.compare = {
+            points: await reader.points(
+              access,
+              q,
+              plan.resolution,
+              c.from,
+              c.to,
+              settings,
+              maxPoints,
+            ),
           };
-          // A position of a withheld category, or a parameter an admin hid, has no points (Q55).
-          if (withheld || m?.isHidden) return { ...base, points: [], compare: null };
-          const q = { assetId: asset.id, key: s.parameter };
-          const [points, comparePoints] = await Promise.all([
-            reader.points(access, q, plan.resolution, plan.from, plan.to, settings, maxPoints),
-            plan.compare
-              ? reader.points(
-                  access,
-                  q,
-                  plan.resolution,
-                  plan.compare.from,
-                  plan.compare.to,
-                  settings,
-                  maxPoints,
-                )
-              : Promise.resolve(null),
-          ]);
-          return { ...base, points, compare: comparePoints ? { points: comparePoints } : null };
-        }),
-      );
+        });
+      }
+    }
+    try {
+      await mapLimit(tasks, READ_CONCURRENCY);
+      return loaded.map((l) => l.series);
     } catch (error) {
       if (error instanceof TooManyPointsError) {
         throw unprocessable('Too many points: choose a shorter range or a coarser resolution.');
@@ -188,7 +240,7 @@ export class ExplorerService {
       body,
       plan,
       settings,
-      EXPLORER_MAX_SERIES_POINTS,
+      ExplorerService.seriesCap(body, EXPLORER_MAX_POINTS, EXPLORER_MAX_SERIES_POINTS),
     );
     const series: ExplorerSeries[] = loaded.map((s) => ({
       assetId: s.asset.id,
@@ -229,9 +281,34 @@ export class ExplorerService {
     context: AuditContext,
   ): Promise<{ lines: Iterable<string>; rows: number }> {
     const now = new Date();
+    const deadline = Date.now() + EXPORT_DEADLINE_MS;
+    const expired = (): ServiceUnavailableException =>
+      new ServiceUnavailableException('The export took too long.');
+    try {
+      return await this.runExport(access, body, context, now, deadline, expired);
+    } catch (error) {
+      // 57014 = the server cancelled a statement at the time left; never a partial CSV.
+      if ((error as { code?: string } | null)?.code === '57014') throw expired();
+      throw error;
+    }
+  }
+
+  private async runExport(
+    access: AccessContext,
+    body: ExplorerQuery,
+    context: AuditContext,
+    now: Date,
+    deadline: number,
+    expired: () => Error,
+  ): Promise<{ lines: Iterable<string>; rows: number }> {
     const lines = await this.db.transaction().execute(async (trx) => {
-      await sql`SET LOCAL statement_timeout = ${sql.lit(EXPORT_STATEMENT_TIMEOUT)}`.execute(trx);
-      const reader = new HistoryReader(trx as Database);
+      // Before every statement: the time that is left becomes its statement_timeout.
+      const guard = async (): Promise<void> => {
+        const left = deadline - Date.now();
+        if (left <= 0) throw expired();
+        await sql`SET LOCAL statement_timeout = ${sql.lit(`${Math.ceil(left)}ms`)}`.execute(trx);
+      };
+      const reader = this.reader.withDb(trx as Database, guard);
       const settings = await reader.settings();
       const plan = this.plan(body, now, settings, EXPLORER_MAX_EXPORT_ROWS);
       const loaded = await this.loadSeries(
@@ -240,7 +317,7 @@ export class ExplorerService {
         body,
         plan,
         settings,
-        EXPLORER_MAX_EXPORT_ROWS,
+        ExplorerService.seriesCap(body, EXPLORER_MAX_EXPORT_ROWS, EXPLORER_MAX_EXPORT_ROWS),
       );
 
       const out: string[] = [
@@ -300,6 +377,7 @@ export class ExplorerService {
       }
 
       const first = body.series[0];
+      await guard();
       await this.audit.record(
         {
           action: 'export.explorer_csv',
@@ -321,14 +399,14 @@ export class ExplorerService {
     return { lines: lines.out, rows: lines.rows };
   }
 
-  /** Whether the CSV export is switched on (core.feature_flag `explorer.csv_export`; only an explicit false turns it off). */
+  /** Whether the CSV export is switched on (core.feature_flag `explorer.csv_export`; a missing row means off). */
   async exportEnabled(): Promise<boolean> {
     const row = await this.db
       .selectFrom('core.feature_flag')
       .select('enabled')
       .where('key', '=', 'explorer.csv_export')
       .executeTakeFirst();
-    return row?.enabled !== false;
+    return row?.enabled === true;
   }
 
   /**
@@ -347,6 +425,8 @@ export class ExplorerService {
         .selectFrom('telemetry.asset_parameter as ap')
         .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
         .innerJoin('core.asset_project_period as pp', 'pp.asset_id', 'ap.asset_id')
+        .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
+        .$if(!seesRetiredProjects(access), (q) => q.where('pr.retired_at', 'is', null))
         .select([
           'p.key',
           'p.display_name',
@@ -373,7 +453,12 @@ export class ExplorerService {
           unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
           dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
           category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
-          lastSeenAt: new Date(r.last_seen_at).toISOString(),
+          // Not the caller's after the asset left their project (A-M3): never later than the end of their period.
+          lastSeenAt: new Date(
+            asset.seenUntil && asset.seenUntil < new Date(r.last_seen_at)
+              ? asset.seenUntil
+              : r.last_seen_at,
+          ).toISOString(),
         })),
     };
   }

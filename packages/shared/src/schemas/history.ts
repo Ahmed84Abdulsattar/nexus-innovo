@@ -35,7 +35,16 @@ export const MAX_RANGE_SECONDS: Record<HistoryResolution, number> = {
 export const EXPLORER_MAX_SERIES = 8;
 export const EXPLORER_MAX_POINTS = 30_000;
 export const EXPLORER_MAX_SERIES_POINTS = 2_200;
-export const EXPLORER_MAX_EXPORT_ROWS = 100_000;
+export const EXPLORER_MAX_EXPORT_ROWS = 50_000;
+
+/** Times a history request may name: 2000-01-01 through 2100-12-31 (like the device card). */
+export const HISTORY_MIN_TIME = Date.UTC(2000, 0, 1);
+export const HISTORY_MAX_TIME = Date.UTC(2101, 0, 1) - 1;
+export const historyTimeSchema = z.iso
+  .datetime({ offset: true })
+  .refine((v) => Date.parse(v) >= HISTORY_MIN_TIME && Date.parse(v) <= HISTORY_MAX_TIME, {
+    message: 'Must be between 2000-01-01 and 2100-12-31.',
+  });
 
 /** The timezone daily buckets and the CSV's local time column use (CLAUDE.md hard rule 9). */
 export const HISTORY_TIMEZONE = 'Asia/Dubai';
@@ -75,10 +84,7 @@ export const trendQuerySchema = z.object({
   range: trendRangeSchema.describe(
     'day: the 24 h before `end` (5-minute buckets); week: 7 days (hourly); month: 30 Dubai days and year: 365 Dubai days (daily buckets).',
   ),
-  end: z.iso
-    .datetime({ offset: true })
-    .optional()
-    .describe('End of the window (exclusive). Default: now.'),
+  end: historyTimeSchema.optional().describe('End of the window (exclusive). Default: now.'),
 });
 export type TrendQuery = z.infer<typeof trendQuerySchema>;
 

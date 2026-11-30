@@ -12,7 +12,8 @@ const FORMULA_START = /^[=+\-@\t\r]/;
 export function csvText(value: string | null): string {
   if (value === null) return '';
   const safe = FORMULA_START.test(value) ? `'${value}` : value;
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  // Always quoted, so a `;`-separator locale does not split a cell that holds a `;`.
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 /** A numeric cell: empty for null (never 0), otherwise the number as stored. */

@@ -1,10 +1,13 @@
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
 import { assetParametersResponseSchema, explorerResponseSchema } from '@nexus/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ExplorerService } from '../src/modules/explorer/explorer.service.js';
+import { ExportLimiter } from '../src/modules/explorer/export-limiter.js';
 import {
   createHistoryFixture,
   type HistoryFixture,
   P1,
+  P2,
   NO_SUCH,
   DAY,
   mins,
@@ -396,9 +399,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       );
       expect(lines).toHaveLength(1 + 6);
       const first = lines[1]!.split(',');
-      expect(first.slice(0, 6)).toEqual([dg, 'DG north', 'kw', 'Active power', 'kW', 'selected']);
+      // Every text cell is quoted (A-L3).
+      expect(first.slice(0, 6)).toEqual(
+        [dg, 'DG north', 'kw', 'Active power', 'kW', 'selected'].map((c) => `"${c}"`),
+      );
       expect(first[6]).toMatch(/T20:00:00\.000Z$/);
-      expect(first[7]).toMatch(/ 00:00:00$/); // Dubai midnight
+      expect(first[7]).toMatch(/ 00:00:00"$/); // Dubai midnight
       expect(first.slice(8)).toEqual(['1d', '7', '12.5', '17', '13', '1000', '1300', '1440']);
 
       const rows = await auditRows();
@@ -436,8 +442,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         .split('\r\n')
         .filter((l) => l !== '')
         .slice(1);
-      expect(lines.filter((l) => l.includes(',selected,'))).toHaveLength(3);
-      expect(lines.filter((l) => l.includes(',previous_period,'))).toHaveLength(3);
+      expect(lines.filter((l) => l.includes(',"selected",'))).toHaveLength(3);
+      expect(lines.filter((l) => l.includes(',"previous_period",'))).toHaveLength(3);
     });
 
     it('guards text cells against formula injection and quotes commas and quotes', async () => {
@@ -461,7 +467,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       const line = res.body.split('\r\n')[1]!;
       // Name starts with "=": prefixed with ' and quoted (it holds commas and quotes, which are doubled).
       expect(line).toContain(`,"'=HYPERLINK(""http://x"",""go""),+1",`);
-      expect(line).toContain(`,'@sum,'-2+3,'=1,selected,`);
+      expect(line).toContain(`,"'@sum","'-2+3","'=1","selected",`);
     });
 
     it('403 without explorer.export, 401, 404 out of scope (and then no audit row), 422 limits', async () => {
@@ -517,6 +523,204 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
           `UPDATE core.feature_flag SET enabled = true WHERE key = 'explorer.csv_export'`,
         );
       }
+    });
+
+    it('a missing explorer.csv_export row means off (A-L5)', async () => {
+      await admin.query(`DELETE FROM core.feature_flag WHERE key = 'explorer.csv_export'`);
+      try {
+        expect(
+          (await post('/v1/explorer/export', exportBody(), 'project_manager')).statusCode,
+        ).toBe(403);
+      } finally {
+        await admin.query(
+          `INSERT INTO core.feature_flag (key, enabled, description)
+           VALUES ('explorer.csv_export', true, 'CSV export in data explorer')`,
+        );
+      }
+      expect((await post('/v1/explorer/export', exportBody(), 'project_manager')).statusCode).toBe(
+        200,
+      );
+    });
+
+    it('429 with Retry-After while the user, or the instance, already runs its exports (A-M2b)', async () => {
+      const limiter = app.get(ExportLimiter, { strict: false });
+      const me = (await get('/v1/me', 'project_manager')).json<{ id: string }>().id;
+      const releaseMine = limiter.acquire(me);
+      try {
+        const res = await post('/v1/explorer/export', exportBody(), 'project_manager');
+        expect(res.statusCode).toBe(429);
+        expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+      } finally {
+        releaseMine();
+      }
+      // Two other users fill the instance.
+      const a = limiter.acquire('someone-1');
+      const b = limiter.acquire('someone-2');
+      try {
+        expect(
+          (await post('/v1/explorer/export', exportBody(), 'project_manager')).statusCode,
+        ).toBe(429);
+      } finally {
+        a();
+        b();
+      }
+      // Released: the slot is free again, also after a failed export (the 404 releases in `catch`).
+      const bad = await post(
+        '/v1/explorer/export',
+        { ...exportBody(), series: [{ assetId: NO_SUCH, parameter: 'kw' }] },
+        'project_manager',
+      );
+      expect(bad.statusCode).toBe(404);
+      expect((await post('/v1/explorer/export', exportBody(), 'project_manager')).statusCode).toBe(
+        200,
+      );
+    });
+  });
+
+  describe('security review fixes', () => {
+    it('retired projects are not readable through any history endpoint, except by a project-managing admin (A-M1)', async () => {
+      const ra = await addAsset({ project: P2, name: 'DG in P2' });
+      await rollup1d(ra, [1, 2]);
+      await admin.query(
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
+         SELECT $1, id FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = 'kw'`,
+        [ra],
+      );
+      const body = {
+        series: [{ assetId: ra, parameter: 'kw' }],
+        from: new Date(Date.now() - 5 * DAY).toISOString(),
+        to: new Date().toISOString(),
+        resolution: '1d',
+      };
+      const calls = (user: string) => [
+        get(`/v1/assets/${ra}/trend?parameter=kw&range=month`, user),
+        get(`/v1/assets/${ra}/parameters`, user),
+        post('/v1/explorer/query', body, user),
+        post('/v1/explorer/export', body, user),
+      ];
+      const ok = await Promise.all(calls('project_manager'));
+      expect(ok.map((r) => r.statusCode)).toEqual([200, 200, 200, 200]);
+      await admin.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [P2]);
+      try {
+        const gone = await Promise.all(calls('project_manager'));
+        expect(gone.map((r) => r.statusCode)).toEqual([404, 404, 404, 404]);
+        const adminRes = await Promise.all(calls('admin'));
+        expect(adminRes.map((r) => r.statusCode)).toEqual([200, 200, 200, 200]);
+      } finally {
+        await admin.query(`UPDATE core.project SET retired_at = NULL WHERE id = $1`, [P2]);
+      }
+    });
+
+    it('lastSeenAt of a parameter is clamped to the end of the caller period after a move (A-M3)', async () => {
+      await admin.query(
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
+         SELECT $1, id FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = 'kw'`,
+        [moved],
+      );
+      const t = (await dubaiMidnight(10)).toISOString();
+      const old = (await get(`/v1/assets/${moved}/parameters`, 'project_manager')).json<{
+        items: { lastSeenAt: string }[];
+      }>();
+      expect(old.items.map((i) => i.lastSeenAt)).toEqual([t]);
+      const all = (await get(`/v1/assets/${moved}/parameters`, 'admin')).json<{
+        items: { lastSeenAt: string }[];
+      }>();
+      expect(Date.parse(all.items[0]!.lastSeenAt)).toBeGreaterThan(Date.parse(t));
+    });
+
+    it('limits the raw readings per series so the response cap also holds for packet (A-M2d)', async () => {
+      const pk = await addAsset({ project: P1, name: 'DG raw' });
+      await admin.query(
+        `INSERT INTO telemetry.packet (asset_id, ts, values)
+         SELECT $1, now() - make_interval(secs => 5 * i), jsonb_build_object('kw', i)
+           FROM generate_series(1, 2000) i`,
+        [pk],
+      );
+      const series = Array.from({ length: 8 }, (_, i) => ({
+        assetId: pk,
+        parameter: i === 0 ? 'kw' : `p${i}`,
+      }));
+      const range = {
+        from: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        to: new Date().toISOString(),
+        resolution: 'packet',
+      };
+      const plain = await post('/v1/explorer/query', { series, ...range }, 'project_manager');
+      expect(plain.statusCode, plain.body).toBe(200);
+      expect(explorerResponseSchema.parse(plain.json()).series[0]!.points).toHaveLength(2000);
+      // 8 series with compare: floor(30,000 / 16) = 1,875 per series, so 2,000 raw readings are refused.
+      const compare = await post(
+        '/v1/explorer/query',
+        { series, ...range, compare: 'previous_period' },
+        'project_manager',
+      );
+      expect(compare.statusCode).toBe(422);
+    });
+
+    it('computes the per-series cap from the response cap', () => {
+      const body = (n: number, compare: boolean) =>
+        ({
+          series: Array.from({ length: n }, () => ({ assetId: dg, parameter: 'kw' })),
+          ...(compare ? { compare: 'previous_period' } : {}),
+        }) as never;
+      expect(ExplorerService.seriesCap(body(8, true), 30_000, 2_200)).toBe(1_875);
+      expect(ExplorerService.seriesCap(body(1, false), 30_000, 2_200)).toBe(2_200);
+      expect(ExplorerService.seriesCap(body(8, true), 50_000, 50_000)).toBe(3_125);
+    });
+
+    it('rejects times outside 2000-01-01 .. 2100-12-31 and a compare range that falls before 2000 (A-L4)', async () => {
+      const one = [{ assetId: dg, parameter: 'kw' }];
+      const q = (from: string, to: string, extra: object = {}) =>
+        post(
+          '/v1/explorer/query',
+          { series: one, from, to, resolution: '1d', ...extra },
+          'project_manager',
+        );
+      expect((await q('1999-12-31T00:00:00Z', '2000-01-05T00:00:00Z')).statusCode).toBe(422);
+      expect((await q('2100-12-30T00:00:00Z', '2101-01-01T00:00:00Z')).statusCode).toBe(422);
+      expect(
+        (await q('2000-01-02T00:00:00Z', '2000-01-10T00:00:00Z', { compare: 'previous_period' }))
+          .statusCode,
+      ).toBe(422);
+      expect((await q('2000-01-02T00:00:00Z', '2000-01-10T00:00:00Z')).statusCode).toBe(200);
+      expect(
+        (
+          await get(
+            `/v1/assets/${dg}/trend?parameter=kw&range=day&end=${encodeURIComponent('2101-01-01T00:00:00Z')}`,
+            'project_manager',
+          )
+        ).statusCode,
+      ).toBe(422);
+    });
+
+    it('a stat that is missing, not a number or outside float8 gives an absent bucket, never 0 (A-L6)', async () => {
+      const bad = await addAsset({ project: P1, name: 'DG odd stats' });
+      const day = (n: number, stats: string) =>
+        admin.query(
+          `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
+           SELECT $1, (date_trunc('day', now() AT TIME ZONE 'Asia/Dubai') - make_interval(days => $2::int)) AT TIME ZONE 'Asia/Dubai',
+                  $3::jsonb, 10`,
+          [bad, n, stats],
+        );
+      await day(1, '{"kw":{"min":null,"max":5,"avg":3,"last":4,"n":2}}');
+      await day(2, '{"kw":{"min":1,"max":"x","avg":3,"last":4,"n":2}}');
+      await day(3, '{"kw":{"min":1,"max":1e400,"avg":3,"last":4,"n":2}}');
+      await day(4, '{"kw":{"min":1,"max":5,"avg":3,"last":4}}');
+      await day(5, '{"kw":{"min":1,"max":5,"avg":3,"last":4,"n":2}}');
+      const res = await post(
+        '/v1/explorer/query',
+        {
+          series: [{ assetId: bad, parameter: 'kw' }],
+          from: new Date(Date.now() - 8 * DAY).toISOString(),
+          to: new Date().toISOString(),
+          resolution: '1d',
+        },
+        'project_manager',
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      const points = explorerResponseSchema.parse(res.json()).series[0]!.points;
+      expect(points).toHaveLength(1);
+      expect(points[0]).toMatchObject({ min: 1, max: 5, avg: 3, last: 4, count: 2 });
     });
   });
 });
