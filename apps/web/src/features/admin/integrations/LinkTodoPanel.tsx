@@ -4,7 +4,7 @@ import { Card, CardTitle } from '../../../components/ui';
 import { words } from './format';
 
 /**
- * Open link to-dos by kind. Each count links to the linking screen (S3-05, `/admin/linking`), which is
+ * Open link to-dos by kind. Each count links to the linking screen (S3-05, `/admin/linking`),
  * a placeholder until that task lands; the kind goes in the query so the screen can open on it.
  */
 export function LinkTodoPanel({ items }: { items: IntegrationHealth['linkTodos'] }) {

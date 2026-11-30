@@ -19,6 +19,14 @@ export const adminIntegrationsRoute: RouteObject = {
   }),
 };
 
+/** Device linking to-do list (S3-05), at `/admin/linking`. */
+export const adminLinkingRoute: RouteObject = {
+  path: 'admin/linking/*',
+  lazy: async () => ({
+    Component: (await import('./linking/LinkingPage')).LinkingPage,
+  }),
+};
+
 /** The users and roles screen (S3-07), at `/admin/users`. */
 export const adminUsersRoute: RouteObject = {
   path: 'admin/users/*',

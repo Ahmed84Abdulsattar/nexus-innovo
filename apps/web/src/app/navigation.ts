@@ -26,7 +26,7 @@ export const EXPLORER: NavDestination = {
 export const ADMIN_DESTINATIONS: readonly NavDestination[] = [
   { to: '/admin/users', label: 'Users', permission: 'admin.users.manage' },
   { to: '/admin/projects', label: 'Projects', permission: 'admin.projects.manage' },
-  { to: '/admin/linking', label: 'Linking', permission: 'admin.projects.manage' },
+  { to: '/admin/linking', label: 'Linking', permission: 'admin.integrations' },
   { to: '/admin/integrations', label: 'Integration health', permission: 'admin.integrations' },
 ];
 

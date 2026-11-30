@@ -172,6 +172,8 @@ describe('route guards', () => {
     ['viewer', '/explorer'],
     ['site_user', '/explorer'],
     ['leadership', '/admin/integrations'],
+    ['leadership', '/admin/linking'],
+    ['viewer', '/admin/linking'],
     ['project_manager', '/admin'],
   ] as [RoleCode, string][])('%s opening %s sees the not-found page', async (role, path) => {
     mockApi();
