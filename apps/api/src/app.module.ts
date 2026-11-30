@@ -11,6 +11,8 @@ import { AdminLinkTodosModule } from './modules/admin-link-todos/admin-link-todo
 import { AdminProjectsModule } from './modules/admin-projects/admin-projects.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AccessModule } from './modules/access/access.module.js';
+import { DeviceCardModule } from './modules/device-card/device-card.module.js';
+import { EquipmentModule } from './modules/equipment/equipment.module.js';
 import { ClientConfigModule } from './modules/config/client-config.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { ProjectSummaryModule } from './modules/project-summary/project-summary.module.js';
@@ -26,6 +28,8 @@ import { ProjectsModule } from './modules/projects/projects.module.js';
     ClientConfigModule,
     ProjectsModule,
     ProjectSummaryModule,
+    EquipmentModule,
+    DeviceCardModule,
     AuditModule,
     AdminAccessModule,
     AdminIntegrationsModule,

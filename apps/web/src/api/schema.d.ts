@@ -164,6 +164,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/equipment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["EquipmentController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assets/{assetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["DeviceCardController_card"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit": {
         parameters: {
             query?: never;
@@ -822,6 +854,124 @@ export interface components {
                 locationAt: string | null;
             }[];
             nextCursor: string | null;
+        };
+        EquipmentPageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                externalId: string;
+                name: string;
+                assetType: string | null;
+                assetTypeName: string | null;
+                category: string | null;
+                categoryName: string | null;
+                siteName: string | null;
+                lifecycleStatus: string | null;
+                createdAt: string | null;
+                nameplate: {
+                    make: string | null;
+                    model: string | null;
+                    serialNo: string | null;
+                    ratedKva: number | null;
+                    capacity: string | null;
+                    info: {
+                        [key: string]: unknown;
+                    };
+                    infoTruncated: boolean;
+                };
+                statusSourceValue: string | null;
+                /** @enum {string} */
+                statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
+                statusSince: string | null;
+                lastPacketAt: string | null;
+                stale: boolean;
+                offline: boolean;
+            }[];
+            nextCursor: string | null;
+        };
+        DeviceCardDto_Output: {
+            /** Format: uuid */
+            id: string;
+            externalId: string;
+            name: string;
+            projectId: string | null;
+            assetType: string | null;
+            assetTypeName: string | null;
+            category: string | null;
+            categoryName: string | null;
+            siteName: string | null;
+            lifecycleStatus: string | null;
+            createdAt: string | null;
+            nameplate: {
+                make: string | null;
+                model: string | null;
+                serialNo: string | null;
+                ratedKva: number | null;
+                capacity: string | null;
+                info: {
+                    [key: string]: unknown;
+                };
+                infoTruncated: boolean;
+            };
+            status: {
+                sourceValue: string | null;
+                /** @enum {string} */
+                display: "running" | "idle" | "maintenance" | "off" | "unknown";
+                since: string | null;
+                observedAt: string | null;
+                details: {
+                    [key: string]: unknown;
+                } | null;
+                detailsTruncated: boolean;
+            };
+            latest: {
+                ts: string | null;
+                receivedAt: string | null;
+                stale: boolean;
+                offline: boolean;
+                values: {
+                    key: string;
+                    displayName: string | null;
+                    unit: string | null;
+                    category: string | null;
+                    dataType: string | null;
+                    value: number | string | boolean;
+                    /** Format: date-time */
+                    ts: string;
+                }[];
+            };
+            location: {
+                latitude: number;
+                longitude: number;
+                altitudeM: number | null;
+                headingDeg: number | null;
+                /** Format: date-time */
+                observedAt: string;
+            } | null;
+            timeline: {
+                /** @constant */
+                origin: "observed";
+                /** @constant */
+                timezone: "Asia/Dubai";
+                /** Format: date */
+                date: string;
+                /** Format: date-time */
+                from: string;
+                /** Format: date-time */
+                to: string;
+                segments: {
+                    sourceValue: string;
+                    /** @enum {string} */
+                    display: "running" | "idle" | "maintenance" | "off" | "unknown";
+                    /** Format: date-time */
+                    startedAt: string;
+                    endedAt: string | null;
+                }[];
+            };
+            thresholds: {
+                staleAfterSeconds: number;
+                offlineAfterSeconds: number;
+            };
         };
         AuditPageDto_Output: {
             items: {
@@ -1877,6 +2027,139 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectAssetPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    EquipmentController_list: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. */
+                cursor?: string;
+                /** @description Asset type code (core.asset_type.code). */
+                type?: string;
+                /** @description Asset type category. */
+                category?: string;
+                /** @description DATOMS status label exactly as stored. */
+                status?: string;
+                /** @description Searches the asset name. */
+                q?: string;
+                /** @description Sort key, `-` prefix for descending. */
+                sort?: "name" | "-name" | "type" | "-type" | "status" | "-status" | "statusSince" | "-statusSince" | "lastPacket" | "-lastPacket";
+            };
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Equipment of the project. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EquipmentPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DeviceCardController_card: {
+        parameters: {
+            query?: {
+                /** @description Dubai day (YYYY-MM-DD) of the status timeline; default today in Asia/Dubai. */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                assetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Device card. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceCardDto_Output"];
                 };
             };
             /** @description Missing, expired or invalid token. */

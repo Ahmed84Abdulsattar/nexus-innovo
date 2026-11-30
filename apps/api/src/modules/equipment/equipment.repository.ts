@@ -1,0 +1,263 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { Database } from '@nexus/db';
+import { stripPositionKeys } from '@nexus/shared';
+import type { EquipmentItem, EquipmentQuery, EquipmentSort } from '@nexus/shared';
+import { type RawBuilder, sql } from 'kysely';
+import type { AccessContext } from '../../common/auth/access-context.js';
+import { DB } from '../../common/db/database.module.js';
+import { escapeLike } from '../projects/projects.repository.js';
+import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
+import {
+  asDisplay,
+  clip,
+  freshnessSql,
+  iso,
+  MAX_TEXT,
+  projectInScope,
+  projectLiveAssets,
+} from '../project-summary/project-summary.repository.js';
+
+export const EQUIPMENT_REPOSITORY = Symbol('EQUIPMENT_REPOSITORY');
+
+export interface EquipmentPageResult {
+  items: EquipmentItem[];
+  /** Id of the last item when another page may follow. Its sort key is looked up in the scoped query. */
+  nextId: string | null;
+}
+
+/**
+ * The equipment table of one project (S6-01). Returns null when the project does not exist, is retired or is
+ * out of the caller's scope. Physical, non-retired assets only (ADR 0009); every query goes through
+ * withProjectScope (via projectLiveAssets).
+ */
+export interface EquipmentRepository {
+  list(
+    access: AccessContext,
+    projectId: string,
+    query: Pick<EquipmentQuery, 'type' | 'category' | 'status' | 'q' | 'sort'>,
+    limit: number,
+    afterId: string | null,
+  ): Promise<EquipmentPageResult | null>;
+}
+
+interface SortKey {
+  /** SQL of the sorted value; assets where it is null come last in both directions. */
+  expr: RawBuilder<unknown>;
+  /** What stands in for null inside the keyset comparison, and the type of the value. */
+  sentinel: RawBuilder<unknown>;
+  cast: 'text' | 'timestamptz';
+  /** False for a column that is never null (the name): it sorts on itself, with no null flag and no coalesce. */
+  nullable: boolean;
+}
+
+const SORT_KEYS: Record<string, SortKey> = {
+  name: { expr: sql`a.name`, sentinel: sql`''`, cast: 'text', nullable: false },
+  type: { expr: sql`t.code`, sentinel: sql`''`, cast: 'text', nullable: true },
+  status: { expr: sql`s.source_value`, sentinel: sql`''`, cast: 'text', nullable: true },
+  statusSince: {
+    expr: sql`s.since`,
+    sentinel: sql`'-infinity'::timestamptz`,
+    cast: 'timestamptz',
+    nullable: true,
+  },
+  lastPacket: {
+    expr: sql`lp.ts`,
+    sentinel: sql`'-infinity'::timestamptz`,
+    cast: 'timestamptz',
+    nullable: true,
+  },
+};
+
+function parseSort(sort: EquipmentSort): { key: SortKey; desc: boolean } {
+  const desc = sort.startsWith('-');
+  return { key: SORT_KEYS[desc ? sort.slice(1) : sort] as SortKey, desc };
+}
+
+/** Numeric from the database (a string), as a number. */
+export const num = (v: string | null): number | null => (v === null ? null : Number(v));
+
+/**
+ * `asset_info` exactly as stored when it is an object; anything else (the column is NOT NULL, but a source could
+ * have sent a non-object) becomes an empty object.
+ */
+export function infoOf(v: unknown): Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+}
+
+/** A source object (`asset_info`, status details) larger than this is not returned (`...Truncated: true`). */
+export const MAX_INFO_BYTES = 8 * 1024;
+
+function clipStrings(v: unknown, depth: number): unknown {
+  if (typeof v === 'string') return v.slice(0, MAX_TEXT);
+  if (depth > 20) return null;
+  if (Array.isArray(v)) return v.map((x) => clipStrings(x, depth + 1));
+  if (v !== null && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>).map(([k, x]) => [
+        k.slice(0, 200),
+        clipStrings(x, depth + 1),
+      ]),
+    );
+  }
+  return v;
+}
+
+/** The `info` and `infoTruncated` fields of a nameplate. */
+export function nameplateInfo(
+  raw: unknown,
+  stripPositions: boolean,
+): { info: Record<string, unknown>; infoTruncated: boolean } {
+  const { info, truncated } = boundedInfo(raw, stripPositions);
+  return { info, infoTruncated: truncated };
+}
+
+/**
+ * A source object as the response carries it: positions removed when `stripPositions` (Q55), strings clipped to
+ * 500 characters, and dropped altogether (`info: {}`, `truncated: true`) when it is over 8 KiB serialised.
+ */
+export function boundedInfo(
+  raw: unknown,
+  stripPositions: boolean,
+): { info: Record<string, unknown>; truncated: boolean } {
+  const base = infoOf(raw);
+  const clipped = clipStrings(stripPositions ? stripPositionKeys(base) : base, 0) as Record<
+    string,
+    unknown
+  >;
+  if (JSON.stringify(clipped).length > MAX_INFO_BYTES) return { info: {}, truncated: true };
+  return { info: clipped, truncated: false };
+}
+
+@Injectable()
+export class PostgresEquipmentRepository implements EquipmentRepository {
+  constructor(@Inject(DB) private readonly db: Database) {}
+
+  async list(
+    access: AccessContext,
+    projectId: string,
+    filters: Pick<EquipmentQuery, 'type' | 'category' | 'status' | 'q' | 'sort'>,
+    limit: number,
+    afterId: string | null,
+  ): Promise<EquipmentPageResult | null> {
+    if (!(await projectInScope(this.db, access, projectId))) return null;
+    const settings = await loadLiveSettings(this.db);
+    // One short transaction with parallel query off: sorting a few thousand rows takes milliseconds, while
+    // starting a parallel worker can cost far more than the sort (measured: 190 ms on Windows, 5,000 assets).
+    return this.db.transaction().execute(async (trx) => {
+      await sql`SET LOCAL max_parallel_workers_per_gather = 0`.execute(trx);
+      return this.page(trx, access, projectId, settings, filters, limit, afterId);
+    });
+  }
+
+  private async page(
+    db: Database,
+    access: AccessContext,
+    projectId: string,
+    settings: LiveSettings,
+    filters: Pick<EquipmentQuery, 'type' | 'category' | 'status' | 'q' | 'sort'>,
+    limit: number,
+    afterId: string | null,
+  ): Promise<EquipmentPageResult> {
+    const { stale, offline } = freshnessSql(settings);
+    const { key, desc } = parseSort(filters.sort);
+    const val = key.nullable ? sql`coalesce(${key.expr}, ${key.sentinel})` : key.expr;
+    const isNull = key.nullable ? sql<boolean>`(${key.expr} IS NULL)` : sql<boolean>`false`;
+
+    const filtered = () => {
+      let q = projectLiveAssets(db, access, projectId);
+      if (filters.type) q = q.where('t.code', '=', filters.type);
+      if (filters.category) q = q.where('t.category', '=', filters.category);
+      if (filters.status) q = q.where('s.source_value', '=', filters.status);
+      if (filters.q) {
+        q = q.where(sql<boolean>`a.name ILIKE ${`%${escapeLike(filters.q)}%`} ESCAPE '\\'`);
+      }
+      return q;
+    };
+
+    let query = filtered();
+    if (afterId !== null) {
+      // The sort key of the cursor row is read through the same scoped query, so a cursor never reaches
+      // outside the caller's scope. A cursor whose asset is gone (moved, retired) gives an empty page.
+      const cursor = await projectLiveAssets(db, access, projectId)
+        .where('a.id', '=', afterId)
+        .select([
+          sql<boolean>`${isNull}`.as('is_null'),
+          sql<string>`(${val})::text`.as('val'),
+          'a.id',
+        ])
+        .executeTakeFirst();
+      if (!cursor) return { items: [], nextId: null };
+      const cmp = desc ? sql`<` : sql`>`;
+      const castType = sql.raw(key.cast);
+      query = query.where(
+        sql<boolean>`(${isNull} > ${cursor.is_null}::boolean
+          OR (${isNull} = ${cursor.is_null}::boolean
+              AND (${val}, a.id) ${cmp} (${cursor.val}::${castType}, ${cursor.id}::uuid)))`,
+      );
+    }
+
+    const rows = await query
+      .select([
+        'a.id',
+        'a.external_id',
+        'a.name',
+        'a.make',
+        'a.model',
+        'a.serial_no',
+        sql<string | null>`a.rated_kva::text`.as('rated_kva'),
+        'a.capacity',
+        'a.asset_info',
+        'a.source_type_name',
+        'a.source_lifecycle_status',
+        'a.source_created_at',
+        't.code as asset_type',
+        't.display_name as asset_type_name',
+        't.category',
+        's.source_value',
+        sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
+        's.since',
+        'lp.ts',
+        sql<boolean>`${stale}`.as('is_stale'),
+        sql<boolean>`${offline}`.as('is_offline'),
+      ])
+      .$if(key.nullable, (q) => q.orderBy(isNull))
+      .orderBy(val, desc ? 'desc' : 'asc')
+      .orderBy('a.id', desc ? 'desc' : 'asc')
+      .limit(limit + 1)
+      .execute();
+
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return {
+      items: page.map((r): EquipmentItem => ({
+        id: r.id,
+        externalId: r.external_id.slice(0, MAX_TEXT),
+        name: r.name.slice(0, MAX_TEXT),
+        assetType: clip(r.asset_type),
+        assetTypeName: clip(r.asset_type_name),
+        category: clip(r.category),
+        categoryName: clip(r.source_type_name),
+        siteName: null,
+        lifecycleStatus: clip(r.source_lifecycle_status),
+        createdAt: iso(r.source_created_at),
+        nameplate: {
+          make: clip(r.make),
+          model: clip(r.model),
+          serialNo: clip(r.serial_no),
+          ratedKva: num(r.rated_kva),
+          capacity: clip(r.capacity),
+          ...nameplateInfo(r.asset_info, true),
+        },
+        statusSourceValue: clip(r.source_value),
+        statusDisplay: asDisplay(r.display_status),
+        statusSince: iso(r.since),
+        lastPacketAt: iso(r.ts),
+        stale: r.is_stale,
+        offline: r.is_offline,
+      })),
+      nextId: rows.length > limit && last ? last.id : null,
+    };
+  }
+}

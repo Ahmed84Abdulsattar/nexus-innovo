@@ -60,16 +60,16 @@ export interface ProjectSummaryRepository {
   ): Promise<ProjectAssetPageResult | null>;
 }
 
-const MAX_TEXT = 500;
-const clip = (v: string | null): string | null => (v === null ? null : v.slice(0, MAX_TEXT));
-const iso = (v: Date | string | null): string | null =>
+export const MAX_TEXT = 500;
+export const clip = (v: string | null): string | null => (v === null ? null : v.slice(0, MAX_TEXT));
+export const iso = (v: Date | string | null): string | null =>
   v === null ? null : new Date(v).toISOString();
 const DISPLAY: readonly string[] = ['running', 'idle', 'maintenance', 'off', 'unknown'];
-const asDisplay = (v: string | null): DisplayStatus =>
+export const asDisplay = (v: string | null): DisplayStatus =>
   v !== null && DISPLAY.includes(v) ? (v as DisplayStatus) : 'unknown';
 
 /** Raw SQL fragments of the ADR 0013 freshness labels. `lp` = latest_packet, `t` = asset_type. */
-function freshnessSql(s: LiveSettings) {
+export function freshnessSql(s: LiveSettings) {
   const secs = (n: number) => sql`${n}::double precision`;
   const stale = sql<boolean>`(lp.ts IS NOT NULL AND lp.ts < now() - make_interval(secs => greatest(${secs(s.staleAfterSeconds)}, 2 * coalesce(t.poll_interval_seconds, ${secs(s.pollIntervalSeconds)}))))`;
   // Offline implies stale (ADR 0013 rule 3), also when a type's poll floor exceeds the offline limit.
@@ -81,14 +81,14 @@ function freshnessSql(s: LiveSettings) {
  * Whether the asset's position may be shown (Q55): the setting is readable and the asset's DATOMS category id
  * is known and not withheld (or nothing is withheld). Unreadable setting = false, so position keys are dropped.
  */
-function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
+export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
   const withheld = s.withheldCategoryIds;
   if (withheld === null) return sql<boolean>`false`;
   return sql<boolean>`(cardinality(${withheld}::text[]) = 0
     OR (${typeId} IS NOT NULL AND NOT (${typeId} = ANY(${withheld}::text[]))))`;
 }
 
-function cleanValues(v: unknown): LiveValue[] {
+export function cleanValues(v: unknown): LiveValue[] {
   return (Array.isArray(v) ? (v as LiveValue[]) : []).map((x) => ({
     key: x.key.slice(0, 200),
     displayName: clip(x.displayName),
@@ -173,42 +173,55 @@ function foldGroups(rows: GroupRow[]): {
   };
 }
 
+/** The project's physical, non-retired assets with type, status, status map and latest packet (ADR 0009). */
+export function projectLiveAssets(db: Database, access: AccessContext, projectId: string) {
+  return withProjectScope(
+    db
+      .selectFrom('core.asset as a')
+      .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
+      .leftJoin('telemetry.asset_status_current as s', 's.asset_id', 'a.id')
+      .leftJoin('telemetry.status_map as m', (j) =>
+        j
+          .onRef('m.source_system', '=', 'a.source_system')
+          .onRef('m.source_value', '=', 's.source_value'),
+      )
+      .leftJoin('telemetry.latest_packet as lp', 'lp.asset_id', 'a.id')
+      .where('a.kind', '=', 'physical')
+      .where('a.retired_at', 'is', null)
+      .where('a.project_id', '=', projectId),
+    access,
+    'a.project_id',
+  );
+}
+
+/** Whether the project exists, is not retired and is in the caller's scope. */
+export async function projectInScope(
+  db: Database,
+  access: AccessContext,
+  projectId: string,
+): Promise<boolean> {
+  const row = await withProjectScope(
+    db
+      .selectFrom('core.project as p')
+      .select('p.id')
+      .where('p.id', '=', projectId)
+      .where('p.retired_at', 'is', null),
+    access,
+    'p.id',
+  ).executeTakeFirst();
+  return row !== undefined;
+}
+
 @Injectable()
 export class PostgresProjectSummaryRepository implements ProjectSummaryRepository {
   constructor(@Inject(DB) private readonly db: Database) {}
 
-  private async projectInScope(access: AccessContext, projectId: string): Promise<boolean> {
-    const row = await withProjectScope(
-      this.db
-        .selectFrom('core.project as p')
-        .select('p.id')
-        .where('p.id', '=', projectId)
-        .where('p.retired_at', 'is', null),
-      access,
-      'p.id',
-    ).executeTakeFirst();
-    return row !== undefined;
+  private projectInScope(access: AccessContext, projectId: string): Promise<boolean> {
+    return projectInScope(this.db, access, projectId);
   }
 
-  /** The project's physical, non-retired assets with type, status, status map and latest packet. */
   private liveAssets(access: AccessContext, projectId: string) {
-    return withProjectScope(
-      this.db
-        .selectFrom('core.asset as a')
-        .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
-        .leftJoin('telemetry.asset_status_current as s', 's.asset_id', 'a.id')
-        .leftJoin('telemetry.status_map as m', (j) =>
-          j
-            .onRef('m.source_system', '=', 'a.source_system')
-            .onRef('m.source_value', '=', 's.source_value'),
-        )
-        .leftJoin('telemetry.latest_packet as lp', 'lp.asset_id', 'a.id')
-        .where('a.kind', '=', 'physical')
-        .where('a.retired_at', 'is', null)
-        .where('a.project_id', '=', projectId),
-      access,
-      'a.project_id',
-    );
+    return projectLiveAssets(this.db, access, projectId);
   }
 
   private async groups(
