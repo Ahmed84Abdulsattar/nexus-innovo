@@ -117,6 +117,8 @@ export interface CoreAsset {
   serial_no: string | null;
   source_created_at: Timestamp | null;
   source_lifecycle_status: string | null;
+  source_site_id: string | null;
+  source_site_name: string | null;
   source_system: string;
   source_type_id: string | null;
   source_type_name: string | null;
