@@ -4,7 +4,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import { useProject, useProjectAssets } from '../../api/queries';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
-import { MapView, ModeSwitch } from '../../components/map';
+import { MapView, ModeSwitch, iconForAssetType } from '../../components/map';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { Button, PageHeading } from '../../components/ui';
 import { AssetList } from './components/AssetList';
@@ -22,7 +22,7 @@ const SITE_ZOOM = 15;
 const ASSET_PARAM = 'asset';
 
 /** Pins: one per asset with a stored position. Assets without one are listed as "No position". */
-function toMarkers(assets: readonly ProjectAssetItem[]) {
+function toMarkers(assets: readonly ProjectAssetItem[], selectedId: string | undefined) {
   return assets.flatMap((asset): MapMarker[] =>
     asset.latitude === null || asset.longitude === null
       ? []
@@ -32,9 +32,10 @@ function toMarkers(assets: readonly ProjectAssetItem[]) {
             kind: 'asset',
             lat: asset.latitude,
             lng: asset.longitude,
-            icon: 'generic',
+            icon: iconForAssetType(asset.assetType),
             colorKey: asset.statusDisplay,
             label: asset.name,
+            selected: asset.id === selectedId,
           },
         ],
   );
@@ -53,7 +54,7 @@ function ProjectView({ project }: { project: ProjectDetail }) {
     [assets.data],
   );
   const selectedId = params.get(ASSET_PARAM) ?? undefined;
-  const markers = useMemo(() => toMarkers(items), [items]);
+  const markers = useMemo(() => toMarkers(items, selectedId), [items, selectedId]);
 
   const select = useCallback(
     (id: string | undefined) => {

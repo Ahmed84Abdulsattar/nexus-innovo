@@ -243,8 +243,8 @@ describe('project page: states', () => {
   });
 });
 
-describe('project page: map pins', () => {
-  it('gives <MapView> one pin per asset with a position, coloured by the DATOMS status key', async () => {
+describe('project page: map pins (S4-05)', () => {
+  it('gives <MapView> one pin per asset with a position: type icon, status colour key, name', async () => {
     withKey();
     renderPage();
     await screen.findByTestId('adapter');
@@ -255,29 +255,33 @@ describe('project page: map pins', () => {
     expect(last.props!.layers[0]!.cluster).toBe(true);
     const crane = byName('Tower crane TC-01');
     expect(markers.find((m) => m.id === crane.id)).toMatchObject({
+      icon: 'tower-crane',
       colorKey: 'running',
       label: 'Tower crane TC-01',
       lat: crane.latitude,
       lng: crane.longitude,
     });
-    // An unmapped DATOMS label stays "unknown", never a borrowed colour.
-    expect(markers.find((m) => m.id === byName('Solar inverter SI-01').id)?.colorKey).toBe(
-      'unknown',
-    );
+    // Icon by type code; an unmapped DATOMS label stays "unknown", never a borrowed colour.
+    const iconOf = (name: string) => markers.find((m) => m.id === byName(name).id)!;
+    expect(iconOf('Diesel generator DG-01').icon).toBe('generator');
+    expect(iconOf('Forklift F-01').icon).toBe('forklift');
+    expect(iconOf('Solar inverter SI-01')).toMatchObject({ icon: 'solar', colorKey: 'unknown' });
+    expect(iconOf('Tower crane TC-02')).toMatchObject({ colorKey: 'unknown' });
     // The asset with no position is not a pin.
     expect(markers.some((m) => m.id === byName('Truck T-01').id)).toBe(false);
   });
 
-  it('selecting a row highlights it, keeps the selection in the URL and moves the camera', async () => {
+  it('selecting a row marks that pin as selected and moves the camera to it', async () => {
     withKey();
     const user = userEvent.setup();
     renderPage();
     await screen.findByTestId('adapter');
     const rows = await list();
     const crane = byName('Tower crane TC-01');
-    const row = within(rows).getByRole('button', { name: /Tower crane TC-01/ });
-    await user.click(row);
-    expect(row).toHaveAttribute('aria-pressed', 'true');
+    await user.click(within(rows).getByRole('button', { name: /Tower crane TC-01/ }));
+    await waitFor(() =>
+      expect(last.props!.layers[0]!.markers.find((m) => m.id === crane.id)?.selected).toBe(true),
+    );
     expect(last.props!.focus).toEqual({ lat: crane.latitude, lng: crane.longitude, zoom: 17 });
   });
 });

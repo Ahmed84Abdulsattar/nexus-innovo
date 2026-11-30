@@ -8,6 +8,8 @@ import type EsriFeatureLayer from '@arcgis/core/layers/FeatureLayer';
 import type EsriMapView from '@arcgis/core/views/MapView';
 import type EsriSceneView from '@arcgis/core/views/SceneView';
 import { STATE_STATUS_TOKENS } from '../../../styles/tokens';
+import { ASSET_ICON_KEYS } from '../icons';
+import { PIN_SIZE, pinDataUri } from './pinSvg';
 import { UAE_EXTENT, UAE_VIEW } from '../defaults';
 import {
   UAE_FIT_EXTENT,
@@ -226,26 +228,53 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
       // Colours come from tokens.css at creation time (docs/09 section 2).
       const tok = (token: string) => readTokenColor(token);
       const ring = tok('bg');
-      const symbolFor = (token: string) => {
+      const stateSymbol = (token: string) => {
         const hollow = token === 'status-unknown';
         return {
           type: 'simple-marker' as const,
           // Shape also carries meaning, so colour is never the only cue: square = project state,
-          // circle = asset status, hollow = unknown (docs/11 rule 4).
-          style: token.startsWith('state-') ? ('square' as const) : ('circle' as const),
+          // hollow = unknown (docs/11 rule 4). Asset pins are the round icon badges below.
+          style: 'square' as const,
           size: 14,
           color: hollow ? [0, 0, 0, 0] : tok(token),
           outline: { color: hollow ? tok(token) : ring, width: hollow ? 3 : 2 },
         };
       };
+      // Asset pin: the type icon in a badge coloured by the DATOMS status token (hollow = unknown).
+      const pinSymbol = (
+        token: string,
+        icon: (typeof ASSET_ICON_KEYS)[number],
+        selected: boolean,
+      ) => ({
+        type: 'picture-marker' as const,
+        url: pinDataUri({
+          icon,
+          color: tok(token),
+          contrast: ring,
+          selectedColor: tok('fg'),
+          hollow: token === 'status-unknown',
+          selected,
+        }),
+        width: PIN_SIZE,
+        height: PIN_SIZE,
+      });
+      const stateTokens = STATE_STATUS_TOKENS.filter((token) => token.startsWith('state-'));
+      const statusTokens = STATE_STATUS_TOKENS.filter((token) => token.startsWith('status-'));
       const renderer = {
         type: 'unique-value' as const,
-        field: 'token',
-        defaultSymbol: symbolFor('status-unknown'),
-        uniqueValueInfos: STATE_STATUS_TOKENS.map((token) => ({
-          value: token,
-          symbol: symbolFor(token),
-        })),
+        field: 'symbol',
+        defaultSymbol: pinSymbol('status-unknown', 'generic', false),
+        uniqueValueInfos: [
+          ...stateTokens.map((token) => ({ value: token, symbol: stateSymbol(token) })),
+          ...statusTokens.flatMap((token) =>
+            ASSET_ICON_KEYS.flatMap((icon) =>
+              [false, true].map((selected) => ({
+                value: `${token}|${icon}${selected ? '|sel' : ''}`,
+                symbol: pinSymbol(token, icon, selected),
+              })),
+            ),
+          ),
+        ],
       };
 
       interface LayerState {
@@ -316,6 +345,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
             { name: 'colorKey', type: 'string' },
             { name: 'icon', type: 'string' },
             { name: 'token', type: 'string' },
+            { name: 'symbol', type: 'string' },
           ],
           renderer,
           // No callouts in 3D (ADR 0008); labels and clustering are 2D and satellite only.
