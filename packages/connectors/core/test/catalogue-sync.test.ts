@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   InMemoryCatalogueRepository,
+  NO_NAMEPLATE_COLUMNS,
+  NO_REPORTED_SITE,
   runCatalogueSync,
   type AssetTypeRef,
   type CatalogueSettings,
@@ -177,6 +179,90 @@ describe('catalogue sync: lifecycle status (display only)', () => {
   });
 });
 
+describe('catalogue sync: reported site and typed nameplate columns (Q67)', () => {
+  const dg = {
+    make: 'cummins',
+    model: null,
+    serialNo: 'SGKP3062',
+    ratedKva: '650',
+    capacity: '20000',
+  };
+
+  it('stores both on insert, all null when the source states nothing', async () => {
+    const { repo, run } = rig([
+      walk([
+        asset('1', {
+          reportedSite: { externalId: '1270', name: 'GHAFWOODS' },
+          nameplateColumns: dg,
+        }),
+        asset('2'),
+      ]),
+    ]);
+    await run();
+    expect(repo.assets.get('1')).toMatchObject({
+      reportedSite: { externalId: '1270', name: 'GHAFWOODS' },
+      nameplateColumns: dg,
+    });
+    expect(repo.assets.get('2')).toMatchObject({
+      reportedSite: NO_REPORTED_SITE,
+      nameplateColumns: NO_NAMEPLATE_COLUMNS,
+    });
+  });
+
+  it('follows changes, clears to null when the source stops sending, keeps them when absent', async () => {
+    const { repo, run } = rig([
+      walk([
+        asset('1', {
+          reportedSite: { externalId: '1270', name: 'GHAFWOODS' },
+          nameplateColumns: dg,
+        }),
+      ]),
+      walk([
+        asset('1', {
+          reportedSite: { externalId: '1270', name: 'GHAF WOODS' },
+          nameplateColumns: dg,
+        }),
+      ]),
+      walk([
+        asset('1', {
+          reportedSite: { externalId: null, name: null },
+          nameplateColumns: { ...dg, ratedKva: null },
+        }),
+      ]),
+      walk([asset('1', { reportedSite: { externalId: '9', name: 'X' }, nameplateColumns: dg })]),
+      walk([asset('1')]), // a connector that does not state them: nothing is overwritten
+    ]);
+    await run();
+    expect((await run()).details.updated).toBe(1);
+    expect(repo.assets.get('1')!.reportedSite).toEqual({ externalId: '1270', name: 'GHAF WOODS' });
+    expect((await run()).details.updated).toBe(1);
+    expect(repo.assets.get('1')!.reportedSite).toEqual({ externalId: null, name: null });
+    expect(repo.assets.get('1')!.nameplateColumns.ratedKva).toBeNull();
+    await run();
+    expect((await run()).details.updated).toBe(0);
+    expect(repo.assets.get('1')).toMatchObject({
+      reportedSite: { externalId: '9', name: 'X' },
+      nameplateColumns: dg,
+    });
+  });
+
+  it('compares rated kVA as a number, so the stored numeric text does not cause an update every run', async () => {
+    const { repo, run } = rig([walk([asset('1', { nameplateColumns: dg })])]);
+    await run();
+    repo.assets.get('1')!.nameplateColumns.ratedKva = '650.0';
+    expect((await run()).details).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
+  it('never places an asset from the reported site: the project still comes from the site link', async () => {
+    const { repo, run } = rig([
+      walk([asset('1', { reportedSite: { externalId: '1270', name: 'GHAFWOODS' } })]),
+    ]);
+    await run();
+    expect(repo.assets.get('1')!.projectId).toBeNull();
+    expect(repo.todos.get('asset\u00001')?.reason).toBe('no_site');
+  });
+});
+
 describe('catalogue sync: safe retire', () => {
   it('an incomplete walk retires nothing and counts no miss', async () => {
     const all = ids(100);
@@ -349,6 +435,8 @@ describe('catalogue sync: safe retire', () => {
           sourceCreatedAt: null,
           kind: null,
           sourceLifecycleStatus: null,
+          reportedSite: { ...NO_REPORTED_SITE },
+          nameplateColumns: { ...NO_NAMEPLATE_COLUMNS },
           seenAt: new Date('2026-01-01T00:00:00Z'),
         },
       ]);
