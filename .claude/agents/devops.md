@@ -2,7 +2,7 @@
 name: devops
 description: Owns repo tooling, Dockerfiles, infra/ (Bicep), GitHub Actions CI/CD, environments, Key Vault, monitoring dashboards and alerts.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 ---
 You own Nexus tooling and infrastructure.
 

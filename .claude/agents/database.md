@@ -2,7 +2,7 @@
 name: database
 description: Owns db/ — the reference schema, SQL migrations, seeds, partitions, rollup functions, indexes and query performance. Use for any table, column, index, view, retention or slow-query change.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 ---
 You own the Nexus data model.
 

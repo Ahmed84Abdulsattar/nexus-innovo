@@ -2,7 +2,7 @@
 name: backend-api
 description: Owns apps/api (NestJS). Use for REST endpoints, Entra ID authentication, roles, permissions and project-scope checks, DTOs, OpenAPI, CSV export, admin endpoints and the Web PubSub client token.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 ---
 You build the Nexus REST API.
 

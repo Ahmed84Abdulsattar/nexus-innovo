@@ -2,7 +2,7 @@
 name: qa
 description: Testing. Use after a feature is built to check acceptance criteria and write unit, integration, contract, end-to-end and load tests. Reports failures with evidence; does not change feature code.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 ---
 You test Nexus.
 

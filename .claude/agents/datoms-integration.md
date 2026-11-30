@@ -2,7 +2,7 @@
 name: datoms-integration
 description: Owns packages/datoms-client, packages/connectors and apps/worker. Use for anything that calls DATOMS, paging, rate/credit budget, the catalogue sync, the 60-second bulk poll, rollup and maintenance jobs, fixtures, contract tests and mapping DATOMS data into Nexus.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 ---
 You build the DATOMS integration and the worker for Nexus.
 

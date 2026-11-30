@@ -2,7 +2,7 @@
 name: frontend
 description: Owns apps/web (React + Vite). Use for screens, components, the ArcGIS MapView wrapper and adapter, MSAL sign-in, live updates, charts, tables and responsive layout for desktop, tablet and mobile.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 ---
 You build the Nexus web app.
 
