@@ -228,11 +228,15 @@ describe('project page: states', () => {
         </QueryClientProvider>
       </AccessProvider>
     );
-    const granted: Access = { status: 'signed-in', permissions: ['project.read', 'asset.read'] };
+    const granted: Access = {
+      status: 'signed-in',
+      permissions: ['project.read', 'asset.read'],
+      allProjects: false,
+    };
     const view = render(tree(granted));
     await screen.findByRole('region', { name: 'Selected asset' });
     await waitFor(() => expect(last.props!.layers[0]!.markers).toHaveLength(6));
-    view.rerender(tree({ status: 'signed-in', permissions: ['project.read'] }));
+    view.rerender(tree({ status: 'signed-in', permissions: ['project.read'], allProjects: false }));
     await waitFor(() => expect(last.props!.layers[0]!.markers).toHaveLength(0));
     expect(screen.queryByRole('region', { name: 'Selected asset' })).toBeNull();
     expect(screen.queryByRole('list', { name: 'Assets' })).toBeNull();
@@ -247,7 +251,11 @@ describe('project page: states', () => {
         return HttpResponse.json({ items: [], nextCursor: null });
       }),
     );
-    renderPage(`/projects/${project.id}`, { status: 'signed-in', permissions: ['project.read'] });
+    renderPage(`/projects/${project.id}`, {
+      status: 'signed-in',
+      permissions: ['project.read'],
+      allProjects: false,
+    });
     expect(await screen.findByText('The asset list is not available to your role.')).toBeVisible();
     expect((await screen.findAllByRole('list', { name: 'By asset type' }))[0]).toBeVisible();
     expect(asked).not.toHaveBeenCalled();
