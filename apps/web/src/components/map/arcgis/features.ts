@@ -1,4 +1,5 @@
 import { markerToken } from '../colors';
+import { normalizeIconKey } from '../icons';
 import type { MapMarker } from '../types';
 
 /**
@@ -13,6 +14,17 @@ export interface FeatureAttributes {
   icon: string;
   /** The state or status token (`state-active`, `status-running`, ...) that colours the symbol. */
   token: string;
+  /** Renderer key: the token for a project, `token|icon` (plus `|sel` when selected) for an asset. */
+  symbol: string;
+}
+
+/** The unique-value key of a marker's symbol: what colour, and for an asset which icon and ring. */
+export function symbolKey(
+  marker: Pick<MapMarker, 'kind' | 'icon' | 'selected'>,
+  token: string,
+): string {
+  if (marker.kind === 'project') return token;
+  return `${token}|${normalizeIconKey(marker.icon)}${marker.selected ? '|sel' : ''}`;
 }
 
 export interface FeatureSpec {
@@ -22,14 +34,16 @@ export interface FeatureSpec {
 }
 
 export function toFeatureSpec(marker: MapMarker): FeatureSpec {
+  const token = markerToken(marker);
   return {
     attributes: {
       id: marker.id,
       kind: marker.kind,
       label: marker.label,
       colorKey: marker.colorKey,
-      icon: marker.icon,
-      token: markerToken(marker),
+      icon: normalizeIconKey(marker.icon),
+      token,
+      symbol: symbolKey(marker, token),
     },
     lat: marker.lat,
     lng: marker.lng,
@@ -49,6 +63,7 @@ const changed = (a: MapMarker, b: MapMarker) =>
   a.colorKey !== b.colorKey ||
   a.label !== b.label ||
   a.icon !== b.icon ||
+  Boolean(a.selected) !== Boolean(b.selected) ||
   a.kind !== b.kind;
 
 /** What `applyEdits` must do to turn the layer holding `prev` into one holding `next`. */

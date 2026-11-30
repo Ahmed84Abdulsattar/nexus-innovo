@@ -9,6 +9,11 @@ const origin = `http://localhost:${port}`;
 
 export default defineConfig({
   testDir: './e2e',
+  // A cold Vite dev server compiles each lazy route chunk the first time it is asked for, which
+  // takes tens of seconds on a loaded machine. Generous limits keep a cold or lone run from failing
+  // on that, while the specs that check behaviour (a drawer closing) stay strict about what they check.
+  timeout: 90_000,
+  expect: { timeout: 15_000 },
   outputDir: './e2e/results',
   snapshotPathTemplate: '{testDir}/screenshots/{arg}{ext}',
   // Traces, videos and screenshots-on-failure stay off: with a real key the SDK puts it in tile URLs.

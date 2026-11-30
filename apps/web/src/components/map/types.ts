@@ -13,7 +13,10 @@ export interface MapMarker {
   kind: 'project' | 'asset';
   lat: number;
   lng: number;
-  /** Asset-type icon key from the API (`'tower-crane'`, `'generator'`, ...) or `'generic'`. */
+  /**
+   * Asset-type icon key (see `iconForAssetType` in ./icons: `'tower-crane'`, `'generator'`, ...) or
+   * `'generic'`. A key the adapter has no glyph for is drawn with the generic one.
+   */
   icon: string;
   /**
    * Project state key (`'active'`, `'central_store'`, ...) when `kind` is `'project'`, or the
@@ -22,6 +25,8 @@ export interface MapMarker {
    */
   colorKey: string;
   label: string;
+  /** The asset the page has selected: drawn with a ring so it stands out from its neighbours. */
+  selected?: boolean;
   /** Recent status change. 2D only; 3D never pulses (ADR 0008). Not drawn until the live task. */
   pulse?: boolean;
   data?: Record<string, unknown>;

@@ -2,14 +2,20 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const themes = ['light', 'dark'] as const;
+// The first sample project: the MSW mock answers it, so the real project page renders (S4-04).
+const PROJECT = '/projects/00000000-0000-4000-8000-00000000e001';
 // Signed-out routes only: a gated admin page would show the not-found page (S1-08 QA).
-const paths = ['/projects/abc', '/'] as const;
+const paths = [PROJECT, '/'] as const;
+// PageLayout (list, content, details) lives on the components page demo.
+const LAYOUT_DEMO = '/dev/components';
 
 async function open(page: Page, path: string, width: number, height: number, theme?: string) {
   await page.setViewportSize({ width, height });
   if (theme) await page.addInitScript((t) => localStorage.setItem('nexus.theme', t), theme);
   await page.goto(path);
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  // A cold Vite dev server compiles the lazy route chunk on first use, which can take far longer
+  // than the 5 s default; the drawer assertions below are tight on purpose.
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 60_000 });
 }
 
 const noOverflow = (page: Page) =>
@@ -31,17 +37,17 @@ for (const theme of themes) {
 
 for (const theme of themes) {
   test(`axe with drawer open (mobile bottom sheet) ${theme}`, async ({ page }) => {
-    await open(page, '/projects/abc', 390, 844, theme);
-    await page.getByRole('button', { name: 'Project details' }).click();
-    await expect(page.getByRole('dialog', { name: 'Project details' })).toBeVisible();
+    await open(page, LAYOUT_DEMO, 390, 844, theme);
+    await page.getByRole('button', { name: 'Demo details' }).click();
+    await expect(page.getByRole('dialog', { name: 'Demo details' })).toBeVisible();
     const r = await new AxeBuilder({ page }).analyze();
     expect(r.violations.map((v) => v.id)).toEqual([]);
   });
 
   test(`axe with drawer open (tablet left drawer) ${theme}`, async ({ page }) => {
-    await open(page, '/projects/abc', 1024, 768, theme);
-    await page.getByRole('button', { name: 'Assets' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Assets' });
+    await open(page, LAYOUT_DEMO, 1024, 768, theme);
+    await page.getByRole('button', { name: 'Demo list' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Demo list' });
     await expect(dialog).toBeVisible();
     const box = (await dialog.boundingBox())!;
     expect(box.x).toBeCloseTo(0, 0);
@@ -54,11 +60,11 @@ for (const theme of themes) {
 test('drawer traps focus: Tab and Shift+Tab never leave the dialog; Esc returns focus', async ({
   page,
 }) => {
-  await open(page, '/projects/abc', 390, 844);
-  const opener = page.getByRole('button', { name: 'Assets' });
+  await open(page, LAYOUT_DEMO, 390, 844);
+  const opener = page.getByRole('button', { name: 'Demo list' });
   await opener.focus();
   await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Assets' });
+  const dialog = page.getByRole('dialog', { name: 'Demo list' });
   await expect(dialog).toBeVisible();
   const insideDialog = () =>
     page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
@@ -80,11 +86,11 @@ test('drawer traps focus: Tab and Shift+Tab never leave the dialog; Esc returns 
 test('drawer closes on overlay click and the close button, focus returns to opener', async ({
   page,
 }) => {
-  await open(page, '/projects/abc', 1024, 768);
-  const opener = page.getByRole('button', { name: 'Assets' });
+  await open(page, LAYOUT_DEMO, 1024, 768);
+  const opener = page.getByRole('button', { name: 'Demo list' });
   await opener.click();
   await page
-    .getByRole('dialog', { name: 'Assets' })
+    .getByRole('dialog', { name: 'Demo list' })
     .getByRole('button', { name: /close/i })
     .click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -92,7 +98,7 @@ test('drawer closes on overlay click and the close button, focus returns to open
   await opener.click();
   // Wait for the drawer (and its overlay) before clicking outside it; on a busy machine the click
   // could otherwise land before the overlay exists.
-  await expect(page.getByRole('dialog', { name: 'Assets' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Demo list' })).toBeVisible();
   await page.mouse.click(900, 400); // overlay, outside the 384px drawer
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(opener).toBeFocused();
@@ -101,7 +107,7 @@ test('drawer closes on overlay click and the close button, focus returns to open
 test('touch targets: every visible interactive control is at least 44x44 on mobile', async ({
   page,
 }) => {
-  await open(page, '/projects/abc', 390, 844);
+  await open(page, PROJECT, 390, 844);
   const small = await page.evaluate(() => {
     const out: string[] = [];
     document
@@ -123,7 +129,7 @@ test('touch targets: every visible interactive control is at least 44x44 on mobi
 test('landmarks: one main, one banner, unique accessible names, no nested main', async ({
   page,
 }) => {
-  await open(page, '/projects/abc', 1440, 900);
+  await open(page, PROJECT, 1440, 900);
   await expect(page.getByRole('main')).toHaveCount(1);
   await expect(page.getByRole('banner')).toHaveCount(1);
   expect(await page.locator('main main').count()).toBe(0);
@@ -155,9 +161,9 @@ test('breakpoint edges: 767 mobile, 768 tablet, 1279 tablet, 1280 desktop', asyn
     { w: 1280, list: 'inline', details: 'inline' },
   ] as const;
   for (const c of cases) {
-    await open(page, '/projects/abc', c.w, 800);
-    const listRegion = page.getByRole('region', { name: 'Assets' });
-    const detailsRegion = page.getByRole('region', { name: 'Project details' });
+    await open(page, LAYOUT_DEMO, c.w, 800);
+    const listRegion = page.getByRole('region', { name: 'Demo list' });
+    const detailsRegion = page.getByRole('region', { name: 'Demo details' });
     await expect(listRegion).toHaveCount(c.list === 'inline' ? 1 : 0);
     await expect(detailsRegion).toHaveCount(c.details === 'inline' ? 1 : 0);
     expect(await noOverflow(page)).toBeLessThanOrEqual(0);
@@ -165,12 +171,12 @@ test('breakpoint edges: 767 mobile, 768 tablet, 1279 tablet, 1280 desktop', asyn
 });
 
 test('resizing while a mobile drawer is open does not leave a stuck overlay', async ({ page }) => {
-  await open(page, '/projects/abc', 390, 844);
-  await page.getByRole('button', { name: 'Project details' }).click();
-  await expect(page.getByRole('dialog', { name: 'Project details' })).toBeVisible();
+  await open(page, LAYOUT_DEMO, 390, 844);
+  await page.getByRole('button', { name: 'Demo details' }).click();
+  await expect(page.getByRole('dialog', { name: 'Demo details' })).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Project details' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Demo details' })).toBeVisible();
   // The page must be interactive again (no leftover aria-hidden / pointer-events lock).
   await expect(page.getByRole('main')).toBeVisible();
   const locked = await page.evaluate(() => document.body.style.pointerEvents);

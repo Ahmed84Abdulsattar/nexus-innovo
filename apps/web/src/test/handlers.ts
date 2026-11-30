@@ -6,6 +6,7 @@ import {
   summarize,
   type SampleProject,
 } from './sampleProjects';
+import { projectLiveHandlers } from './projectLive';
 
 type ConfigBody = components['schemas']['ConfigResponseDto_Output'];
 
@@ -77,4 +78,9 @@ export const projectsHandler = (items: readonly SampleProject[] = SAMPLE_PROJECT
 export const projectsSummaryHandler = (items: readonly SampleProject[] = SAMPLE_PROJECTS) =>
   http.get('*/v1/projects/summary', () => HttpResponse.json(summarize(items)));
 
-export const handlers = [configHandler(), projectsSummaryHandler(), projectsHandler()];
+export const handlers = [
+  configHandler(),
+  projectsSummaryHandler(),
+  projectsHandler(),
+  ...projectLiveHandlers(),
+];
