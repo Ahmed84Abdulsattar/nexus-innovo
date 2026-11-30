@@ -36,10 +36,27 @@ export function seesRetiredProjects(access: AccessContext): boolean {
   return access.allProjects && access.permissions.has('admin.projects.manage');
 }
 
-/** Number of a jsonb value, or null when it is missing, not a number, or outside float8 (never 0, hard rule 1). */
-const jsonNumber = (expr: RawBuilder<unknown>) =>
+/**
+ * Number of a jsonb value, or null when it is missing, not a number, or outside float8 (never 0, hard rule 1).
+ * Both ends are guarded (S5-03 L-4): a magnitude of 1e300 or more overflows, and a non-zero magnitude of 1e-300
+ * or less (for example `1e-400`) would make the numeric-to-float8 cast raise an underflow error, a 500. Such a
+ * value is absent; a stored 0 stays 0.
+ */
+export const jsonNumber = (expr: RawBuilder<unknown>) =>
   sql<number | null>`(CASE WHEN jsonb_typeof(${expr}) = 'number' THEN
-    CASE WHEN abs((${expr})::numeric) < 1e300 THEN (${expr})::numeric::float8 END END)`;
+    CASE WHEN abs((${expr})::numeric) < 1e300
+          AND ((${expr})::numeric = 0 OR abs((${expr})::numeric) > 1e-300)
+         THEN (${expr})::numeric::float8 END END)`;
+
+/**
+ * A rollup's reading count (`n`) as a response count: a whole number in 0 .. 2^53-1 (S5-03 L-4), else null
+ * (the bucket is then absent, never 0).
+ */
+export function boundedCount(n: number | null): number | null {
+  if (n === null || !Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  return rounded >= 0 && rounded <= Number.MAX_SAFE_INTEGER ? rounded : null;
+}
 
 export interface ParameterMeta {
   displayName: string | null;
@@ -306,6 +323,8 @@ export class HistoryReader {
           sql<boolean>`r.bucket > ${from.toISOString()}::timestamptz - make_interval(secs => ${width}::double precision) AND r.bucket < ${to.toISOString()}::timestamptz`,
         )
         .where(sql<boolean>`jsonb_typeof(r.stats -> ${q.key}::text) = 'object'`)
+        // A negative packet count is not a count (S5-03 L-4): such a row is dropped.
+        .where(sql<boolean>`r.packets >= 0`)
         .where(
           sql<boolean>`r.bucket >= pp.valid_from AND (pp.valid_to IS NULL OR r.bucket + make_interval(secs => ${width}::double precision) <= pp.valid_to)`,
         )
@@ -315,20 +334,28 @@ export class HistoryReader {
       'pp.project_id',
     ).execute();
     if (rows.length > maxPoints) throw new TooManyPointsError();
-    // A bucket whose stats are missing, not numbers or outside float8 is absent: never Number(null) = 0.
-    const complete = rows.filter(
-      (r) => r.mn !== null && r.av !== null && r.mx !== null && r.lst !== null && r.n !== null,
-    );
-    return complete.map((r) => ({
-      t: new Date(r.t).toISOString(),
-      min: r.mn as number,
-      avg: r.av as number,
-      max: r.mx as number,
-      last: r.lst as number,
-      count: Math.round(r.n as number),
-      packets: Number(r.packets),
-      expectedPackets: expected,
-    }));
+    // A bucket whose stats are missing, not numbers, outside float8 or (for `n`) not a count in 0 .. 2^53-1 is
+    // absent: never Number(null) = 0, and never a 500 from the response check.
+    const out: HistoryPoint[] = [];
+    for (const r of rows) {
+      const count = boundedCount(r.n);
+      const packets = Number(r.packets);
+      if (r.mn === null || r.av === null || r.mx === null || r.lst === null || count === null) {
+        continue;
+      }
+      if (!Number.isSafeInteger(packets) || packets < 0) continue;
+      out.push({
+        t: new Date(r.t).toISOString(),
+        min: r.mn,
+        avg: r.av,
+        max: r.mx,
+        last: r.lst,
+        count,
+        packets,
+        expectedPackets: expected,
+      });
+    }
+    return out;
   }
 
   /** Resolution of a range when the client does not choose (docs/10 Time ranges). */
