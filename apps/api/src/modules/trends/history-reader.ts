@@ -26,11 +26,6 @@ export interface VisibleAsset {
   sourceTypeName: string | null;
   /** Position keys are returned only when this is true (Q55; unreadable setting = false, fail closed). */
   locationShown: boolean;
-  /**
-   * End of the latest in-scope period when the caller's scope does not include the asset's open period;
-   * null when it does. Anything the asset reported after this is not the caller's (A-M3).
-   */
-  seenUntil: Date | null;
 }
 
 /**
@@ -145,15 +140,7 @@ export class HistoryReader {
         .selectFrom('core.asset_project_period as pp')
         .innerJoin('core.asset as a', 'a.id', 'pp.asset_id')
         .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
-        .select([
-          'a.id',
-          'a.name',
-          'a.source_system',
-          'a.source_type_name',
-          'a.source_type_id',
-          sql<boolean>`bool_or(pp.valid_to IS NULL)`.as('has_open'),
-          sql<Date | null>`max(pp.valid_to)`.as('last_end'),
-        ])
+        .select(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
         .groupBy(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
         .where('pp.asset_id', 'in', [...assetIds])
         .$if(!seesRetiredProjects(access), (q) => q.where('pr.retired_at', 'is', null)),
@@ -174,7 +161,6 @@ export class HistoryReader {
           withheld !== null &&
           (withheld.length === 0 ||
             (r.source_type_id !== null && !withheld.includes(r.source_type_id))),
-        seenUntil: r.has_open || r.last_end === null ? null : new Date(r.last_end),
       });
     }
     return out;

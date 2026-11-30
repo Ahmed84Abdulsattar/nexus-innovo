@@ -8,6 +8,7 @@ import {
   type HistoryFixture,
   P1,
   P2,
+  P5,
   NO_SUCH,
   DAY,
   mins,
@@ -626,6 +627,81 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         items: { lastSeenAt: string }[];
       }>();
       expect(Date.parse(all.items[0]!.lastSeenAt)).toBeGreaterThan(Date.parse(t));
+    });
+
+    describe('lastSeenAt is computed over the caller periods in SQL (S5-03 L-3)', () => {
+      const now0 = Math.floor(Date.now() / 1000) * 1000;
+      const at = (daysAgo: number) => new Date(now0 - daysAgo * DAY).toISOString();
+      /** An asset whose periods and key sightings are written directly: [project, from, to (null = open)] in days ago. */
+      async function assetWith(
+        name: string,
+        periods: [string, number, number | null][],
+        seen: Record<string, number>,
+      ): Promise<string> {
+        const id = await addAsset({ project: null, name });
+        for (const [project, from, to] of periods) {
+          await admin.query(
+            `INSERT INTO core.asset_project_period (asset_id, project_id, valid_from, valid_to)
+             VALUES ($1, $2, $3, $4)`,
+            [id, project, at(from), to === null ? null : at(to)],
+          );
+        }
+        for (const [key, daysAgo] of Object.entries(seen)) {
+          await admin.query(
+            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at)
+             SELECT $1, id, $3 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
+            [id, key, at(daysAgo)],
+          );
+        }
+        return id;
+      }
+      const lastSeen = async (id: string, user: string) => {
+        const res = await get(`/v1/assets/${id}/parameters`, user);
+        expect(res.statusCode, res.body).toBe(200);
+        const body = assetParametersResponseSchema.parse(res.json());
+        return Object.fromEntries(body.items.map((i) => [i.key, i.lastSeenAt]));
+      };
+
+      it('leaves out a key last seen before the caller first period', async () => {
+        const id = await assetWith('DG late joiner', [[P1, 10, null]], { kw: 20, hz: 1 });
+        expect(await lastSeen(id, 'project_manager')).toEqual({ hz: at(1) });
+        // An all-projects admin is not clamped.
+        expect(await lastSeen(id, 'admin')).toEqual({ hz: at(1), kw: at(20) });
+      });
+
+      it('a gap, then back in scope: a sighting in the gap is cut at the end of the period before it', async () => {
+        const id = await assetWith(
+          'DG away and back',
+          [
+            [P1, 30, 20],
+            [P5, 20, 15],
+            // 15..10 days ago: no project at all
+            [P1, 10, null],
+          ],
+          { kw: 17, hz: 12, lat: 5 },
+        );
+        expect(await lastSeen(id, 'project_manager')).toEqual({
+          kw: at(20),
+          hz: at(20),
+          lat: at(5),
+        });
+        expect(await lastSeen(id, 'admin')).toEqual({ kw: at(17), hz: at(12), lat: at(5) });
+      });
+
+      it('several periods: the latest in-scope period that started before the sighting wins, never a time outside them', async () => {
+        const id = await assetWith(
+          'DG three projects',
+          [
+            [P1, 30, 20],
+            [P2, 20, 10],
+            [P5, 10, null],
+          ],
+          { kw: 2, hz: 25, lat: 31 },
+        );
+        // kw after the move to P5: the end of the P2 period; hz inside P1: as stored; lat before every period: absent.
+        expect(await lastSeen(id, 'project_manager')).toEqual({ kw: at(10), hz: at(25) });
+        expect(await lastSeen(id, 'admin')).toEqual({ kw: at(2), hz: at(25), lat: at(31) });
+      });
     });
 
     it('limits the raw readings per series so the response cap also holds for packet (A-M2d)', async () => {
