@@ -25,9 +25,16 @@ const shot = (page: Page, name: string) =>
 async function withDb<T>(
   work: (query: (text: string, args?: unknown[]) => Promise<{ rows: unknown[] }>) => Promise<T>,
 ) {
-  const host = new URL(ADMIN_URL).hostname;
-  if (host !== 'localhost' && host !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${host}: the e2e database must be on localhost.`);
+  // The spec seeds and deletes rows: only the dedicated e2e database on this machine, never `nexus`.
+  const url = new URL(ADMIN_URL);
+  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+    throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
+  }
+  if (url.pathname !== '/nexus_e2e_api') {
+    throw new Error('Refusing to seed: the database must be nexus_e2e_api.');
+  }
+  if (url.search !== '') {
+    throw new Error('Refusing to seed: the connection string must carry no query parameters.');
   }
   const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
   const { Client } = requireFromApi('pg') as typeof PgModule;

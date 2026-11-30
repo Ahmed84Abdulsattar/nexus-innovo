@@ -63,7 +63,12 @@ export const routes: RouteObject[] = [
             children: [adminPageRoute('admin')],
           },
           ...ADMIN_DESTINATIONS.map((item): RouteObject => ({
-            element: <RequirePermission anyOf={[item.permission]} />,
+            element: (
+              <RequirePermission
+                anyOf={[item.permission]}
+                allProjects={item.requiresAllProjects === true}
+              />
+            ),
             children: [
               item.to === '/admin/users'
                 ? adminUsersRoute

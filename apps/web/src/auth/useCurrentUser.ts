@@ -35,6 +35,8 @@ export type CurrentSession = {
    * Navigation and route guards read this, never a role name (docs/08).
    */
   permissions?: readonly PermissionKey[];
+  /** `projectScope.all` from `GET /v1/me`. Absent until known. */
+  allProjects?: boolean;
   /** True while who the user is, and so what they may open, is not known yet. */
   loading?: boolean;
 };
@@ -56,15 +58,22 @@ export function useDevSession(): CurrentSession {
   const state = useSyncExternalStore(devAuthStore.subscribe, devAuthStore.getSnapshot);
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
+  // clear() drops queries that mounted observers still point at; a new epoch makes them ask again.
+  const [epoch, setEpoch] = useState(0);
+  const resetCache = useCallback(() => {
+    queryClient.clear();
+    setEpoch((e) => e + 1);
+  }, [queryClient]);
 
   useEffect(() => {
     if (restoreStarted) return;
     restoreStarted = true;
-    void restoreDevSession().then(() => queryClient.invalidateQueries());
-  }, [queryClient]);
+    // clear(), not invalidate: the previous user's cached data must never render for the next one.
+    void restoreDevSession().then(resetCache);
+  }, [resetCache]);
 
   const me = useQuery({
-    queryKey: ['me', state.userKey],
+    queryKey: ['me', state.userKey, epoch],
     enabled: state.token !== null,
     retry: false,
     queryFn: async () => {
@@ -76,8 +85,8 @@ export function useDevSession(): CurrentSession {
 
   const signOut = useCallback(() => {
     devSignOut();
-    queryClient.clear();
-  }, [queryClient]);
+    resetCache();
+  }, [resetCache]);
 
   // An expired (1 h) or foreign token: go back to signed out rather than show a broken page.
   useEffect(() => {
@@ -88,12 +97,12 @@ export function useDevSession(): CurrentSession {
     (userKey: string) => {
       setError(null);
       signInAs(userKey)
-        .then(() => queryClient.invalidateQueries())
+        .then(resetCache)
         .catch((error: unknown) => {
           setError(error instanceof Error ? error.message : 'Local sign-in failed.');
         });
     },
-    [queryClient],
+    [resetCache],
   );
 
   const name = me.data ? (me.data.name ?? me.data.email ?? 'Signed in') : null;
@@ -101,6 +110,7 @@ export function useDevSession(): CurrentSession {
     user: name ? { name } : null,
     signOut: state.token ? signOut : null,
     permissions: me.data?.permissions,
+    ...(me.data ? { allProjects: me.data.projectScope.all } : {}),
     // A remembered demo user is signed in again after a reload; until then access is unknown.
     loading:
       state.token !== null ? me.isPending : sessionStorage.getItem(DEV_AUTH_STORAGE_KEY) !== null,

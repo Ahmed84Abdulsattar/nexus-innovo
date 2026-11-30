@@ -6,6 +6,7 @@ import {
   adminLinkTodoSchema,
   type LinkTodoKind,
 } from '@nexus/shared';
+import { hasPermission, useAccess } from '../../auth';
 import { api } from '../client';
 import { integrationKey } from './useIntegrationHealth';
 import { NO_PROJECT_FILTERS, fetchProjects, projectsQueryKey } from './useProjects';
@@ -110,7 +111,10 @@ export function useDismissLinkTodo() {
  * Project names by id, for the candidate list of an `ambiguous_name` item (the API gives ids only).
  * Reads GET /v1/projects (every page) only while `enabled`; an id it does not know stays an id.
  */
-export function useProjectNames(enabled: boolean) {
+export function useProjectNames(wanted: boolean) {
+  // GET /v1/projects needs portfolio.read; without it nobody asks, and the ids stay ids.
+  const access = useAccess();
+  const enabled = wanted && hasPermission(access, 'portfolio.read');
   const list = useInfiniteQuery({
     queryKey: [...projectsQueryKey, 'list', NO_PROJECT_FILTERS],
     enabled,

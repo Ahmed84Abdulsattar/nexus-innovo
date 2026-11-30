@@ -147,7 +147,9 @@ export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss
     return withDetail({
       title: 'Not accepted',
       message:
-        'Nexus refused this: only a site item can be confirmed, and its source system must be enabled.',
+        action === 'confirm'
+          ? 'Nexus refused this: only a site item can be confirmed, and its source system must be enabled.'
+          : 'Nexus did not accept the reason. Shorten it or remove special characters, then try again.',
     });
   }
   return withDetail({ title: view.title, message: view.message });

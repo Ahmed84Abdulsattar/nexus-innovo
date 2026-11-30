@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import type { AdminLinkTodo } from '@nexus/shared';
+import { AccessProvider } from '../src/auth';
 import { LinkingPage } from '../src/features/admin/linking/LinkingPage';
 import { projectsHandler } from '../src/test/handlers';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
@@ -157,9 +158,13 @@ function setup(url = '/admin/linking') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const utils = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[url]}>
-        <LinkingPage />
-      </MemoryRouter>
+      <AccessProvider
+        access={{ status: 'signed-in', permissions: ['portfolio.read'], allProjects: true }}
+      >
+        <MemoryRouter initialEntries={[url]}>
+          <LinkingPage />
+        </MemoryRouter>
+      </AccessProvider>
     </QueryClientProvider>,
   );
   return { user: userEvent.setup(), ...utils };
@@ -326,6 +331,33 @@ describe('dismiss', () => {
     );
     await waitFor(() => expect(calls.some((c) => c.path === `dismiss ${ID(2)}`)).toBe(true));
     expect(calls.find((c) => c.path === `dismiss ${ID(2)}`)!.body).toEqual({});
+  });
+});
+
+describe('dismiss refused', () => {
+  it('a 422 on dismiss talks about the reason, not about confirming', async () => {
+    mock();
+    server.use(
+      http.post('*/v1/admin/link-todo/:id/dismiss', () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: 'Unprocessable',
+            status: 422,
+            detail: 'Validation failed.',
+          },
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    );
+    const { user } = setup();
+    const creek = await cardOf('Creek Park');
+    await user.click(within(creek).getByRole('button', { name: /Dismiss/ }));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Dismiss item' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('did not accept the reason');
+    expect(alert).not.toHaveTextContent('can be confirmed');
   });
 });
 

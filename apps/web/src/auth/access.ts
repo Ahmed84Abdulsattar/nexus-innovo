@@ -14,12 +14,19 @@ export type AccessStatus = 'loading' | 'signed-out' | 'signed-in';
 export type Access = {
   status: AccessStatus;
   permissions: readonly PermissionKey[];
+  /** `GET /v1/me` `projectScope.all`: a role with all projects. False while unknown. */
+  allProjects: boolean;
 };
 
 export function accessOf(session: CurrentSession): Access {
-  if (session.loading) return { status: 'loading', permissions: [] };
-  if (session.permissions) return { status: 'signed-in', permissions: session.permissions };
-  return { status: 'signed-out', permissions: [] };
+  if (session.loading) return { status: 'loading', permissions: [], allProjects: false };
+  if (session.permissions)
+    return {
+      status: 'signed-in',
+      permissions: session.permissions,
+      allProjects: session.allProjects === true,
+    };
+  return { status: 'signed-out', permissions: [], allProjects: false };
 }
 
 /** True when signed in and holding the key. Never true while loading or signed out. */
@@ -31,7 +38,11 @@ export function hasAnyPermission(access: Access, keys: readonly PermissionKey[])
   return keys.some((key) => hasPermission(access, key));
 }
 
-const AccessContext = createContext<Access>({ status: 'signed-out', permissions: [] });
+const AccessContext = createContext<Access>({
+  status: 'signed-out',
+  permissions: [],
+  allProjects: false,
+});
 
 /** Provided once by the app shell, so the nav and the route guards read one answer. */
 export function AccessProvider({ access, children }: { access: Access; children: ReactNode }) {
