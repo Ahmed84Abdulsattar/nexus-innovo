@@ -16,6 +16,14 @@ export {
 } from './useAdminAccess';
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
 export {
+  EQUIPMENT_PAGE_SIZE,
+  NO_EQUIPMENT_FILTERS,
+  equipmentListKey,
+  fetchEquipmentPage,
+  useEquipmentList,
+  type EquipmentFilters,
+} from './useEquipment';
+export {
   INTEGRATION_REFRESH_MS,
   RUN_PAGE_SIZE,
   RUN_RANGES,

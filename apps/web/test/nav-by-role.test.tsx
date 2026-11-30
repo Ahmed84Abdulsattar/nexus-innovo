@@ -191,7 +191,8 @@ describe('route guards', () => {
     ['admin', '/admin/integrations', 'Integration health'],
     ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
-    ['viewer', '/projects/abc/equipment', 'Equipment'],
+    // A sample project of the MSW mock: an unknown id is the API's 404, so the not-found page.
+    ['viewer', '/projects/00000000-0000-4000-8000-00000000e001/equipment', 'Equipment'],
   ] as [RoleCode, string, string][])('%s can open %s', async (role, path, heading) => {
     mockApi();
     await renderApp(path, role);

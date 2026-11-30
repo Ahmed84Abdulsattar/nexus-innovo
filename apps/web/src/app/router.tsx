@@ -8,6 +8,7 @@ import {
 } from '../features/admin';
 import { ComingLaterPage } from '../features/coming-later/ComingLaterPage';
 import { devRoutes } from '../features/dev';
+import { equipmentRoutes } from '../features/equipment';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
@@ -39,10 +40,7 @@ export const routes: RouteObject[] = [
           {
             element: <RequirePermission anyOf={['asset.read']} />,
             children: [
-              {
-                path: 'projects/:projectId/equipment',
-                element: <ComingLaterPage eyebrow="Project" title="Equipment" />,
-              },
+              ...equipmentRoutes,
               {
                 path: 'projects/:projectId/energy',
                 element: <ComingLaterPage eyebrow="Project" title="Energy" />,
