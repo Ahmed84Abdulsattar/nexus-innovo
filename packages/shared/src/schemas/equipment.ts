@@ -25,6 +25,8 @@ export const nameplateSchema = z.object({
   ratedKva: orNull(z.number().min(-1e12).max(1e12)),
   capacity: orNull(text),
   info: z.record(z.string(), z.unknown()),
+  /** True when `info` was left out because it is over 8 KiB; strings in it are clipped to 500 characters. Positions are never in it (Q55). */
+  infoTruncated: z.boolean(),
 });
 export type Nameplate = z.infer<typeof nameplateSchema>;
 

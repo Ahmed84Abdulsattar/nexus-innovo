@@ -1,4 +1,13 @@
-import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  Header,
+  Inject,
+  NotFoundException,
+  Param,
+  Query,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { deviceCardQuerySchema, deviceCardSchema } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
@@ -12,6 +21,10 @@ class DeviceCardQueryDto extends createZodDto(deviceCardQuerySchema) {}
 class DeviceCardDto extends createDto(deviceCardSchema) {}
 
 const assetIdSchema = z.uuid();
+
+/** Today's date (YYYY-MM-DD) in Dubai. */
+const dubaiToday = (): string =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date());
 
 /**
  * The device card of one asset (S6-02, docs/10). There is no `:projectId`, so the scope is the asset's own
@@ -34,6 +47,15 @@ export class DeviceCardController {
     @Query() query: DeviceCardQueryDto,
   ): Promise<DeviceCardDto> {
     if (!assetIdSchema.safeParse(assetId).success) throw new NotFoundException('Asset not found.');
+    // Interim (Q68): without telemetry.history only today's timeline; another day is 403. It depends only on the
+    // caller and the date, so it reveals nothing about the asset.
+    if (
+      query.date !== undefined &&
+      query.date !== dubaiToday() &&
+      !auth.access.permissions.has('telemetry.history')
+    ) {
+      throw new ForbiddenException('Missing permission.');
+    }
     const result = await this.repository.card(auth.access, assetId, query.date);
     if (!result) throw new NotFoundException('Asset not found.');
     return result;

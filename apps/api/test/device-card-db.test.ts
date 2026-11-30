@@ -418,7 +418,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
     it('fails closed for an asset whose category id is unknown', async () => {
       const c = await card(unknownCat);
       expect(c.location).toBeNull();
-      expect(c.latest.values.map((v) => v.key)).toEqual(['x']);
+      expect(c.latest.values.map((v) => v.key)).toEqual([]); // x has no dictionary row: left out when withheld
     });
 
     it('fails closed when the privacy setting is missing', async () => {
@@ -576,6 +576,133 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
         await fresh.app.close();
         await admin.query(`UPDATE access.role SET all_projects = true WHERE code = 'admin'`);
       }
+    });
+  });
+
+  describe('security review fixes', () => {
+    const NP_INFO = {
+      latitude: 25.1,
+      Longitude: 55.2,
+      nested: { lat: 1, keep: 'a', deeper: [{ LNG: 2, ok: true }] },
+      GPS_X: 1,
+      ' Lon ': 3,
+      location: { lat: 1, lng: 2 },
+      position: 'text stays',
+      ok: 1,
+    };
+    const CLEAN = {
+      nested: { keep: 'a', deeper: [{ ok: true }] },
+      position: 'text stays',
+      ok: 1,
+    };
+
+    it('M1: strips positions from nameplate.info at every depth for a withheld category, card and list', async () => {
+      const id = await addAsset({
+        project: P1,
+        type: 'truck',
+        name: 'Np withheld',
+        sourceTypeId: '67',
+        info: NP_INFO,
+      });
+      expect((await card(id)).nameplate.info).toEqual(CLEAN);
+      const items = (
+        await get(`/v1/projects/${P1}/equipment?q=Np%20withheld`).then((r) => r.json())
+      ).items;
+      expect(items[0].nameplate.info).toEqual(CLEAN);
+    });
+
+    it('M1: the equipment list always strips; the card keeps the nameplate when the location may be shown', async () => {
+      const id = await addAsset({
+        project: P1,
+        type: 'truck',
+        name: 'Np shown',
+        sourceTypeId: '12',
+        info: NP_INFO,
+      });
+      expect((await card(id)).nameplate.info).toEqual(NP_INFO);
+      const items = (await get(`/v1/projects/${P1}/equipment?q=Np%20shown`).then((r) => r.json()))
+        .items;
+      expect(items[0].nameplate.info).toEqual(CLEAN);
+    });
+
+    it('M1: strips status details of a withheld asset too, and fails closed for an unknown category', async () => {
+      const id = await addAsset({
+        project: P1,
+        type: 'truck',
+        name: 'Details withheld',
+        sourceTypeId: null,
+        status: 'Running',
+        statusDetails: { lat: 1, code: 'c' },
+        info: NP_INFO,
+      });
+      const c = await card(id);
+      expect(c.status.details).toEqual({ code: 'c' });
+      expect(c.nameplate.info).toEqual(CLEAN);
+    });
+
+    it('M2: without telemetry.history only today is allowed; with it any day', async () => {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date());
+      expect((await get(`/v1/assets/${dg}?date=${DAY}`, 'project_manager')).statusCode).toBe(200);
+      expect((await get(`/v1/assets/${dg}?date=${today}`, 'project_manager')).statusCode).toBe(200);
+    });
+
+    it('L1: a retired project is 404 for its users, but an all-projects admin still opens the card', async () => {
+      const id = await addAsset({ project: sample(4), type: 'hoist', name: 'In P4' });
+      expect((await get(`/v1/assets/${id}`, 'project_manager')).statusCode).toBe(200);
+      await admin.query('UPDATE core.project SET retired_at = now() WHERE id = $1', [sample(4)]);
+      try {
+        expect((await get(`/v1/assets/${id}`, 'project_manager')).statusCode).toBe(404);
+        expect((await get(`/v1/assets/${id}`, 'leadership')).statusCode).toBe(404);
+        expect((await get(`/v1/assets/${id}`, 'admin')).statusCode).toBe(200);
+      } finally {
+        await admin.query('UPDATE core.project SET retired_at = NULL WHERE id = $1', [sample(4)]);
+      }
+    });
+
+    it('L2: clips long strings in info and status details to 500 characters', async () => {
+      const id = await addAsset({
+        project: P1,
+        type: 'hoist',
+        name: 'Long strings',
+        status: 'Running',
+        statusDetails: { s: 'y'.repeat(900) },
+        info: { s: 'x'.repeat(900), n: { t: 'z'.repeat(600) } },
+      });
+      const c = await card(id);
+      expect(c.nameplate.info).toEqual({ s: 'x'.repeat(500), n: { t: 'z'.repeat(500) } });
+      expect(c.nameplate.infoTruncated).toBe(false);
+      expect(c.status.details).toEqual({ s: 'y'.repeat(500) });
+      expect(c.status.detailsTruncated).toBe(false);
+    });
+
+    it('L2: leaves out info and status details over 8 KiB and says so, on the card and the list', async () => {
+      const big = Object.fromEntries(
+        Array.from({ length: 40 }, (_, i) => [`k${i}`, 'v'.repeat(400)]),
+      );
+      const id = await addAsset({
+        project: P1,
+        type: 'hoist',
+        name: 'Huge info',
+        status: 'Running',
+        statusDetails: big,
+        info: big,
+      });
+      const c = await card(id);
+      expect(c.nameplate).toMatchObject({ info: {}, infoTruncated: true });
+      expect(c.status).toMatchObject({ details: {}, detailsTruncated: true });
+      const items = (await get(`/v1/projects/${P1}/equipment?q=Huge%20info`).then((r) => r.json()))
+        .items;
+      expect(items[0].nameplate).toMatchObject({ info: {}, infoTruncated: true });
+    });
+
+    it('L3: a withheld asset also loses reported keys that have no dictionary row', async () => {
+      await admin.query(
+        `UPDATE telemetry.latest_packet SET values = $2::jsonb WHERE asset_id = $1`,
+        [truck, JSON.stringify({ kw: 1, nodict: 2, hz: 50 })],
+      );
+      expect((await card(truck)).latest.values.map((v) => v.key).sort()).toEqual(['hz', 'kw']);
+      // A shown asset keeps its raw keys.
+      expect((await card(dg)).latest.values.map((v) => v.key)).toContain('zz_raw');
     });
   });
 

@@ -5619,6 +5619,9 @@
                         "type": "string"
                       },
                       "additionalProperties": {}
+                    },
+                    "infoTruncated": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -5627,7 +5630,8 @@
                     "serialNo",
                     "ratedKva",
                     "capacity",
-                    "info"
+                    "info",
+                    "infoTruncated"
                   ],
                   "additionalProperties": false
                 },
@@ -5893,6 +5897,9 @@
                   "type": "string"
                 },
                 "additionalProperties": {}
+              },
+              "infoTruncated": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -5901,7 +5908,8 @@
               "serialNo",
               "ratedKva",
               "capacity",
-              "info"
+              "info",
+              "infoTruncated"
             ],
             "additionalProperties": false
           },
@@ -5966,6 +5974,9 @@
                     "type": "null"
                   }
                 ]
+              },
+              "detailsTruncated": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -5973,7 +5984,8 @@
               "display",
               "since",
               "observedAt",
-              "details"
+              "details",
+              "detailsTruncated"
             ],
             "additionalProperties": false
           },

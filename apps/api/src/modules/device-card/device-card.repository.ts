@@ -6,7 +6,7 @@ import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
-import { infoOf, num } from '../equipment/equipment.repository.js';
+import { boundedInfo, nameplateInfo, num } from '../equipment/equipment.repository.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 import {
   asDisplay,
@@ -45,6 +45,16 @@ interface SegmentRow {
   ended_at: Date | null;
   source_value: string;
   display_status: string | null;
+}
+
+/** `details` and `detailsTruncated` of the status: null when none is stored, else bounded like `asset_info`. */
+function statusDetails(
+  raw: unknown,
+  stripPositions: boolean,
+): { details: Record<string, unknown> | null; detailsTruncated: boolean } {
+  if (raw === null || raw === undefined) return { details: null, detailsTruncated: false };
+  const { info, truncated } = boundedInfo(raw, stripPositions);
+  return { details: info, detailsTruncated: truncated };
 }
 
 /** An all-projects admin sees every asset, including those with no project, and all of their history. */
@@ -94,9 +104,12 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         )
         .leftJoin('telemetry.latest_packet as lp', 'lp.asset_id', 'a.id')
         .leftJoin('telemetry.asset_location_current as l', 'l.asset_id', 'a.id')
+        .leftJoin('core.project as pr', 'pr.id', 'a.project_id')
         .where('a.id', '=', assetId)
         .where('a.kind', '=', 'physical')
-        .where('a.retired_at', 'is', null),
+        .where('a.retired_at', 'is', null)
+        // A retired project is 404 like GET /projects/{id}; only an all-projects admin still opens the card.
+        .where(sql<boolean>`(${allAdmin}::boolean OR pr.retired_at IS NULL)`),
       access,
       'a.project_id',
       allAdmin ? { includeUnlinked: true } : {},
@@ -141,8 +154,9 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
              AND p.source_type_name IS NOT DISTINCT FROM a.source_type_name
              AND p.key = e.key
            WHERE coalesce(p.is_hidden, false) = false
-             AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
+             AND (${shown} OR (p.id IS NOT NULL AND NOT (lower(e.key) = ANY(${positionKeys}::text[]))))
              AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
+        sql<boolean>`${shown}`.as('loc_shown'),
         sql<string | null>`CASE WHEN ${shown} THEN l.latitude::text END`.as('latitude'),
         sql<string | null>`CASE WHEN ${shown} THEN l.longitude::text END`.as('longitude'),
         sql<string | null>`CASE WHEN ${shown} THEN l.altitude_m::text END`.as('altitude_m'),
@@ -174,14 +188,14 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         serialNo: clip(row.serial_no),
         ratedKva: num(row.rated_kva),
         capacity: clip(row.capacity),
-        info: infoOf(row.asset_info),
+        ...nameplateInfo(row.asset_info, !row.loc_shown),
       },
       status: {
         sourceValue: clip(row.source_value),
         display: asDisplay(row.display_status),
         since: iso(row.since),
         observedAt: iso(row.status_observed_at),
-        details: row.status_details === null ? null : infoOf(row.status_details),
+        ...statusDetails(row.status_details, !row.loc_shown),
       },
       latest: {
         ts,

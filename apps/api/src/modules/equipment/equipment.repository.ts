@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { stripPositionKeys } from '@nexus/shared';
 import type { EquipmentItem, EquipmentQuery, EquipmentSort } from '@nexus/shared';
 import { type RawBuilder, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
@@ -83,6 +84,50 @@ export function infoOf(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : {};
+}
+
+/** A source object (`asset_info`, status details) larger than this is not returned (`...Truncated: true`). */
+export const MAX_INFO_BYTES = 8 * 1024;
+
+function clipStrings(v: unknown, depth: number): unknown {
+  if (typeof v === 'string') return v.slice(0, MAX_TEXT);
+  if (depth > 20) return null;
+  if (Array.isArray(v)) return v.map((x) => clipStrings(x, depth + 1));
+  if (v !== null && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>).map(([k, x]) => [
+        k.slice(0, 200),
+        clipStrings(x, depth + 1),
+      ]),
+    );
+  }
+  return v;
+}
+
+/** The `info` and `infoTruncated` fields of a nameplate. */
+export function nameplateInfo(
+  raw: unknown,
+  stripPositions: boolean,
+): { info: Record<string, unknown>; infoTruncated: boolean } {
+  const { info, truncated } = boundedInfo(raw, stripPositions);
+  return { info, infoTruncated: truncated };
+}
+
+/**
+ * A source object as the response carries it: positions removed when `stripPositions` (Q55), strings clipped to
+ * 500 characters, and dropped altogether (`info: {}`, `truncated: true`) when it is over 8 KiB serialised.
+ */
+export function boundedInfo(
+  raw: unknown,
+  stripPositions: boolean,
+): { info: Record<string, unknown>; truncated: boolean } {
+  const base = infoOf(raw);
+  const clipped = clipStrings(stripPositions ? stripPositionKeys(base) : base, 0) as Record<
+    string,
+    unknown
+  >;
+  if (JSON.stringify(clipped).length > MAX_INFO_BYTES) return { info: {}, truncated: true };
+  return { info: clipped, truncated: false };
 }
 
 @Injectable()
@@ -203,7 +248,7 @@ export class PostgresEquipmentRepository implements EquipmentRepository {
           serialNo: clip(r.serial_no),
           ratedKva: num(r.rated_kva),
           capacity: clip(r.capacity),
-          info: infoOf(r.asset_info),
+          ...nameplateInfo(r.asset_info, true),
         },
         statusSourceValue: clip(r.source_value),
         statusDisplay: asDisplay(r.display_status),

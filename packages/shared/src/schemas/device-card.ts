@@ -47,6 +47,8 @@ export const deviceStatusSchema = z.object({
   since: orNull(z.iso.datetime()),
   observedAt: orNull(z.iso.datetime()),
   details: orNull(z.record(z.string(), z.unknown())),
+  /** True when `details` was left out because it is over 8 KiB (strings are clipped to 500 characters). */
+  detailsTruncated: z.boolean(),
 });
 
 /** Latest packet. `ts` null = no packet stored (then `values` is empty): "—", never a zero. */

@@ -877,6 +877,7 @@ export interface components {
                     info: {
                         [key: string]: unknown;
                     };
+                    infoTruncated: boolean;
                 };
                 statusSourceValue: string | null;
                 /** @enum {string} */
@@ -910,6 +911,7 @@ export interface components {
                 info: {
                     [key: string]: unknown;
                 };
+                infoTruncated: boolean;
             };
             status: {
                 sourceValue: string | null;
@@ -920,6 +922,7 @@ export interface components {
                 details: {
                     [key: string]: unknown;
                 } | null;
+                detailsTruncated: boolean;
             };
             latest: {
                 ts: string | null;
