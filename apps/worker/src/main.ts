@@ -2,11 +2,20 @@ import 'reflect-metadata';
 import { sanitizeErrorText } from '@nexus/connectors-core';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { assertRuntimeDatabase } from '@nexus/db';
+import { loadWorkerConfig } from './config/env.js';
 import { WorkerModule } from './worker.module.js';
 
 async function bootstrap(): Promise<void> {
   // The schedule starts in onApplicationBootstrap (SchedulerService). Timers keep the process
   // alive; SIGTERM / SIGINT stop the schedule, wait for a running job and release the leader lock.
+  // Own login, not an administrator; a database that belongs to this APP_ENV (S8-01 L3).
+  const config = loadWorkerConfig(process.env);
+  await assertRuntimeDatabase({
+    url: config.database.url,
+    appEnv: config.appEnv,
+    warn: (m) => new Logger('Worker').warn(m),
+  });
   const app = await NestFactory.createApplicationContext(WorkerModule);
   app.enableShutdownHooks();
 

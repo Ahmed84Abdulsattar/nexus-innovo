@@ -44,6 +44,53 @@ BEGIN
   RETURN NEW;
 END $$;
 
+-- Settings write guard (migration 0011, Q53). A member of nexus_api (in Azure the API logs in as an Entra
+-- principal that is a member of it) may write only the four admin-editable keys, each as a number inside the
+-- bounds of ADMIN_EDITABLE_SETTINGS (packages/shared/src/settings.ts); everything else is refused by default.
+-- Checked for current_user and session_user; a session that is also a member of nexus_migrator passes.
+CREATE OR REPLACE FUNCTION core.guard_setting_write() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  lo numeric;
+  hi numeric;
+  n numeric;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+        AND NOT (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+        AND NOT (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.key IS DISTINCT FROM OLD.key THEN
+    RAISE EXCEPTION 'core.setting key "%" cannot be renamed by the API role', OLD.key
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  CASE NEW.key
+    WHEN 'display.stale_after_seconds'   THEN lo := 60;   hi := 3600;
+    WHEN 'display.offline_after_seconds' THEN lo := 3600; hi := 2592000;
+    WHEN 'catalogue.interval_minutes'    THEN lo := 15;   hi := 1440;
+    WHEN 'audit.sign_in_gap_minutes'     THEN lo := 5;    hi := 1440;
+    ELSE
+      RAISE EXCEPTION 'core.setting key "%" is deploy-only: the API role may not write it (docs/06 section 8, Q53)', NEW.key
+        USING ERRCODE = 'insufficient_privilege';
+  END CASE;
+  IF jsonb_typeof(NEW.value) IS DISTINCT FROM 'number' THEN
+    RAISE EXCEPTION 'core.setting key "%" must be a number', NEW.key USING ERRCODE = 'check_violation';
+  END IF;
+  n := (NEW.value #>> '{}')::numeric;
+  IF n <> trunc(n) OR n < lo OR n > hi THEN
+    RAISE EXCEPTION 'core.setting key "%" must be a whole number from % to %', NEW.key, lo, hi
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+
 -- Partition maintenance. SECURITY DEFINER: creating or dropping a partition needs ownership of the
 -- parent table, which the app roles (nexus_worker) do not have. The functions run as their owner
 -- (nexus_migrator, the owner of every table) and therefore:
@@ -162,6 +209,20 @@ CREATE TABLE core.setting (
   description  text,
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TRIGGER setting_guard_write
+  BEFORE INSERT OR UPDATE ON core.setting
+  FOR EACH ROW EXECUTE FUNCTION core.guard_setting_write();
+
+-- Environment marker (migration 0011): which environment this database belongs to. Written once by `db:migrate`
+-- as nexus_migrator, read by the dev-*.sql seeds, the seed runner and the API and worker at boot. A dump or
+-- restore carries the row, so a copy of prod stays marked prod.
+CREATE TABLE public.nexus_environment (
+  only_row    boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+  environment text NOT NULL CHECK (environment IN ('local', 'dev', 'prod')),
+  set_at      timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON public.nexus_environment FROM PUBLIC;
 
 -- Feature flags for future slots (weather, manpower, materials, gallery, bim…)
 CREATE TABLE core.feature_flag (
@@ -1208,7 +1269,8 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('retention.event_days',        '730', 'Events kept (days)'),
   ('retention.status_history_days','730','Status change history kept (days)'),
   ('retention.location_history_days','400','Location history kept (days)'),
-  ('display.stale_after_seconds', '300', 'INTERIM stale rule until DATOMS states its offline rule (open question Q8)'),
+  ('display.stale_after_seconds', '300', 'Asset stale label after this many seconds without a newer packet (ADR 0013). Never less than twice the asset type poll interval (ADR 0006). Freshness label only, never a status. Q8: follows DATOMS if it states its own rule.'),
+  ('display.offline_after_seconds', '86400', 'Asset offline label after this many seconds without a newer packet (ADR 0013). Freshness label only, never a status.'),
   ('display.timezone',            '"Asia/Dubai"', 'Display timezone and local-day boundary'),
   ('archive.enabled',             'false', 'Export partitions to Blob (Parquet) before dropping. Deferred (ADR 0008) until Q15 is answered.'),
   ('linking.name_match', '"suggest"', 'How a DATOMS site is matched to an existing project by exact name (ADR 0012 section 4.1): off | suggest | auto. suggest (default): the worker only proposes the match in the linking to-do and an admin confirms it. auto: the worker links it (link_method auto_name, feeds_fields false); turn it on only after the existing projects were reviewed.'),

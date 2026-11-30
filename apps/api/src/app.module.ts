@@ -42,13 +42,52 @@ import { ProjectsModule } from './modules/projects/projects.module.js';
 export class AppModule {}
 
 /**
+ * Where the local sign-in module lives. A variable, not a literal: with a literal specifier `tsc` follows
+ * the import and emits `dist/dev/` even though tsconfig.build.json excludes `src/dev` (Q50). The deployed
+ * image has no dev code at all; `scripts/check-api-dist.mjs` fails the build if `dist/dev` appears.
+ */
+const DEV_AUTH_MODULE = './dev/dev-auth.module.js';
+
+type DevAuthImporter = () => Promise<{ DevAuthModule?: Type<unknown> }>;
+
+const defaultImporter: DevAuthImporter = () => import(/* @vite-ignore */ DEV_AUTH_MODULE);
+
+const DEV_MODULE_MISSING =
+  'AUTH_MODE=dev is set, but the local sign-in module (src/dev) is not in this build. ' +
+  'AUTH_MODE=dev works only when the API runs from source (`pnpm dev` or `pnpm dev:local`); ' +
+  'a built or deployed image has no dev code. Unset AUTH_MODE.';
+
+/** Loads the dev module, or fails with one clear message when it is not part of this build. */
+export async function loadDevAuthModule(
+  importer: DevAuthImporter = defaultImporter,
+): Promise<Type<unknown>> {
+  let loaded: Awaited<ReturnType<DevAuthImporter>>;
+  try {
+    loaded = await importer();
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    const message = error instanceof Error ? error.message : String(error);
+    if (code === 'ERR_MODULE_NOT_FOUND' && message.includes('dev-auth.module')) {
+      throw new Error(DEV_MODULE_MISSING, { cause: error });
+    }
+    throw error;
+  }
+  if (loaded.DevAuthModule === undefined) throw new Error(DEV_MODULE_MISSING);
+  return loaded.DevAuthModule;
+}
+
+/**
  * The application module for this configuration. With AUTH_MODE=dev (APP_ENV=local, local database;
  * loadConfig refuses anything else) it adds the local sign-in module, loaded with a dynamic import so
- * in every other mode that code is never even evaluated. main.ts uses this; plain AppModule is the
- * Entra-only application.
+ * in every other mode that code is never even evaluated, and the production build does not contain it
+ * at all (it fails to start with a clear error if AUTH_MODE=dev is set anyway). main.ts uses this;
+ * plain AppModule is the Entra-only application.
  */
-export async function createAppModule(config: AppConfig): Promise<Type<unknown> | DynamicModule> {
+export async function createAppModule(
+  config: AppConfig,
+  importer?: DevAuthImporter,
+): Promise<Type<unknown> | DynamicModule> {
   if (config.auth.mode !== 'dev') return AppModule;
-  const { DevAuthModule } = await import('./dev/dev-auth.module.js');
+  const DevAuthModule = await loadDevAuthModule(importer);
   return { module: AppModule, imports: [DevAuthModule] };
 }

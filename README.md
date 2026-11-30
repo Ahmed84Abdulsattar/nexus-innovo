@@ -59,7 +59,9 @@ Copy `.env.example` to `.env` for local values (never commit it). `DATOMS_LIVE` 
 
 Three logins, three variables (`docs/04-tech-stack.md`): `DATABASE_ADMIN_URL` for `pnpm db:migrate`,
 `db:seed` and `db:check`; `DATABASE_URL` for the API; `WORKER_DATABASE_URL` for the worker. With
-`APP_ENV=local` the first and last fall back to `DATABASE_URL`; elsewhere they are required.
+`APP_ENV=local` the first and last fall back to `DATABASE_URL`; elsewhere they are required. `pnpm db:migrate` also
+writes `APP_ENV` into the database as an environment marker, and every dev seed refuses unless the marker says `local`
+or `dev`, so a prod database cannot be seeded with demo data (`docs/06` section 8).
 Migrations are in `db/migrations`, the target schema in `db/schema.sql`, and everything else (commands,
 how to write a migration, the 100-site benchmark) in [`db/README.md`](db/README.md).
 Integration tests that need PostgreSQL run when `TEST_DATABASE_ADMIN_URL` is set (CI does) and are

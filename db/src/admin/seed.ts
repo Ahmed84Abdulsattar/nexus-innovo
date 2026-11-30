@@ -1,14 +1,10 @@
 import pg from 'pg';
+import { parseAppEnv, readEnvironmentMarker, type AppEnv } from './environment.js';
 import { isLocalHost } from './guards.js';
 import { MIGRATOR_ROLE } from './migrate.js';
 import { readSql, SEEDS_DIR } from './paths.js';
 
-export type AppEnv = 'local' | 'dev' | 'prod';
-
-export function parseAppEnv(value: string | undefined): AppEnv {
-  if (value === 'local' || value === 'dev' || value === 'prod') return value;
-  throw new Error(`APP_ENV must be local, dev or prod (it is ${value ?? 'unset'}).`);
-}
+export { parseAppEnv, type AppEnv };
 
 interface SeedFile {
   file: string;
@@ -67,7 +63,7 @@ export interface SeedResult {
 /**
  * Runs the seeds that belong to `appEnv`. The administrator connection is needed by
  * dev-login-roles.sql (it creates LOGIN roles); the others run as nexus_migrator, the owner of the
- * tables. Every file refuses to run when `nexus.app_env` does not allow it, as a second guard.
+ * tables. Every dev file refuses to run unless the database's own marker says local or dev, as a second guard.
  */
 export async function seed(options: {
   url: string;
@@ -83,7 +79,23 @@ export async function seed(options: {
       `SELECT count(*) = 3 AS ok FROM pg_roles WHERE rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')`,
     );
     if (!roles.rows[0]?.ok) throw new Error('The Nexus roles do not exist. Run `pnpm db:migrate` first.');
-    await client.query(`SELECT set_config('nexus.app_env', $1, false)`, [options.appEnv]);
+    // The database's own marker, written by `db:migrate` (environment.ts), must agree with APP_ENV. A
+    // missing marker is refused too: the dev seeds would refuse it, and nothing should run unmarked.
+    // Read as the table owner: the administrator login of a managed server is not guaranteed to see it.
+    await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
+    let marker: string | null;
+    try {
+      marker = await readEnvironmentMarker(client);
+    } finally {
+      await client.query('RESET ROLE');
+    }
+    if (marker !== options.appEnv) {
+      throw new Error(
+        marker === null
+          ? `This database has no environment marker (public.nexus_environment). Run \`pnpm db:migrate\` with APP_ENV=${options.appEnv} first.`
+          : `This database is marked as ${marker} (public.nexus_environment), but APP_ENV is ${options.appEnv}. Refusing to seed.`,
+      );
+    }
 
     for (const s of SEEDS) {
       if (!s.envs.includes(options.appEnv)) {

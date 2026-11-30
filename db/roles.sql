@@ -100,7 +100,16 @@ GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
 GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_api;
 GRANT UPDATE (project_id, asset_type_id, building_id, level_id, zone_id) ON core.asset TO nexus_api;    -- assign/link assets (not `kind`: set by the connector, ADR 0009)
-GRANT INSERT, UPDATE ON core.asset_type, core.setting, core.feature_flag TO nexus_api;              -- incl. asset_type.poll_interval_seconds (ADR 0006)
+GRANT INSERT, UPDATE ON core.asset_type, core.feature_flag TO nexus_api;                            -- incl. asset_type.poll_interval_seconds (ADR 0006)
+-- core.setting: INSERT, and UPDATE of the edited columns only. The sensitive keys (budget.*, poll.*, retention.*,
+-- catalogue.retire_*, privacy.*, linking.*, access.admin_check_recent_days) are refused to every member of
+-- nexus_api by the trigger setting_guard_write (migration 0011, Q53); the settings screen also keeps an allowlist.
+GRANT INSERT ON core.setting TO nexus_api;
+REVOKE UPDATE ON core.setting FROM nexus_api;
+GRANT UPDATE (value, updated_at) ON core.setting TO nexus_api;
+-- The environment marker (migration 0011) is written by nexus_migrator only; the apps read it at boot (S8-01 L3).
+REVOKE ALL ON public.nexus_environment FROM PUBLIC, nexus_api, nexus_worker;
+GRANT SELECT ON public.nexus_environment TO nexus_api, nexus_worker;
 GRANT INSERT, UPDATE, DELETE ON telemetry.status_map TO nexus_api;
 GRANT UPDATE (display_name, unit, category, is_hidden) ON telemetry.parameter TO nexus_api;           -- fill gaps only
 GRANT UPDATE ON integration.link_todo TO nexus_api;

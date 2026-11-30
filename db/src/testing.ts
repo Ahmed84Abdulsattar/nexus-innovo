@@ -82,13 +82,27 @@ async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, 
   await admin.query(`DROP DATABASE IF EXISTS "${building}" WITH (FORCE)`);
   if (withSeed) {
     await createFromTemplate(admin, building, await ensureTemplate(admin, url, false, hash));
+    // The marker row is copied with the template ('local'); the dev seed run needs 'dev', then it goes back.
+    await setMarker(withDatabaseName(url, building), 'dev');
     await seed({ url: withDatabaseName(url, building), appEnv: 'dev' });
+    await setMarker(withDatabaseName(url, building), 'local');
   } else {
     await admin.query(`CREATE DATABASE "${building}"`);
-    await migrate({ url: withDatabaseName(url, building), direction: 'up' });
+    await migrate({ url: withDatabaseName(url, building), direction: 'up', appEnv: 'local' });
   }
   await admin.query(`ALTER DATABASE "${building}" RENAME TO "${template}"`);
   return template;
+}
+
+/** Test databases are 'local' ones (db:migrate writes the same marker row); tests that need another UPDATE it as the administrator. */
+async function setMarker(databaseUrl: string, env: string): Promise<void> {
+  const c = new pg.Client({ connectionString: databaseUrl });
+  await c.connect();
+  try {
+    await c.query('UPDATE public.nexus_environment SET environment = $1', [env]);
+  } finally {
+    await c.end();
+  }
 }
 
 async function cloneTemplate(name: string, withSeed: boolean): Promise<void> {

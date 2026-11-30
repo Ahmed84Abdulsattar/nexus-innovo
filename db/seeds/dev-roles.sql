@@ -5,18 +5,27 @@
 -- This file only adds access.group_role rows so a developer can sign in as each role without Admin
 -- screens. The group ids are made-up demo GUIDs (obviously fake: 00000000-0000-4000-8000-00000000a00N),
 -- NOT real Entra groups. Real groups are mapped by an admin in the Admin screen (R-60).
--- `pnpm db:seed` runs this file only when APP_ENV is local or dev, and the file refuses to run in
--- any other environment: the runner sets `SET nexus.app_env = '<APP_ENV>'` first.
+-- `pnpm db:seed` runs this file only when APP_ENV is local or dev, and the file refuses to run unless the
+-- database's own environment marker (public.nexus_environment, written by db:migrate) says local or dev.
 -- No project_access rows here: the sample projects and the demo project access for the project manager
 -- and site user groups are in dev-sample-projects.sql; real projects arrive from the source or an admin.
 -- Safe to run again.
 -- =====================================================================
 DO $$
+DECLARE
+  env text;
 BEGIN
-  IF current_setting('nexus.app_env', true) IS NULL
-     OR current_setting('nexus.app_env', true) NOT IN ('local', 'dev') THEN
-    RAISE EXCEPTION 'db/seeds/dev-roles.sql is for APP_ENV=local or dev only (nexus.app_env is %)',
-      coalesce(current_setting('nexus.app_env', true), 'unset');
+  -- The environment marker `pnpm db:migrate` wrote to public.nexus_environment (docs/06 section 8): a table
+  -- row only nexus_migrator can change, not a session setting. It travels with a dump or restore, so a copy
+  -- of prod stays prod. No table or no row reads as unset, which is refused.
+  -- Only a table owned by nexus_migrator counts; anything else reads as unset (fails closed).
+  IF to_regclass('public.nexus_environment') IS NOT NULL
+     AND coalesce((SELECT relowner = to_regrole('nexus_migrator') FROM pg_class WHERE oid = to_regclass('public.nexus_environment')), false) THEN
+    EXECUTE 'SELECT environment FROM public.nexus_environment' INTO env;
+  END IF;
+  IF env IS NULL OR env NOT IN ('local', 'dev') THEN
+    RAISE EXCEPTION 'db/seeds/dev-roles.sql is for APP_ENV=local or dev only (the database environment marker is %)',
+      coalesce(env, 'unset');
   END IF;
 END $$;
 

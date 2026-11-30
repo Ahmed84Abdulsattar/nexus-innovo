@@ -1,5 +1,6 @@
 import { runner } from 'node-pg-migrate';
 import pg from 'pg';
+import { assertMayMigrate, markEnvironment, parseAppEnv } from './environment.js';
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
 
@@ -20,9 +21,15 @@ export interface MigrateOptions {
   direction: MigrateDirection;
   /** How many migrations to run. Default: all pending (up), one (down). Infinity = all. */
   count?: number;
-  /** Needed for a revert outside APP_ENV=local or on a remote host: the exact database name (guards.ts). */
+  /**
+   * The exact database name. Needed for a revert outside APP_ENV=local or on a remote host (guards.ts), and for
+   * an `up` that would give an existing, unmarked database its first environment marker there (environment.ts).
+   */
   confirmDatabase?: string;
-  /** Defaults to process.env.APP_ENV. */
+  /**
+   * Defaults to process.env.APP_ENV. Required for `up` (local, dev or prod): it is written to the
+   * database (public.nexus_environment), which the dev seeds check (docs/06 section 8).
+   */
   appEnv?: string | undefined;
   log?: (message: string) => void;
 }
@@ -48,11 +55,22 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       confirmDatabase: options.confirmDatabase,
     });
   }
+  // `up` needs a valid APP_ENV: it becomes the database's environment marker (environment.ts).
+  const upEnv =
+    options.direction === 'up'
+      ? parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV'])
+      : undefined;
   const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-migrate' });
   await client.connect();
   try {
     await bootstrapRoles(client);
     await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
+    if (upEnv !== undefined) {
+      // Read (and the first-use checks) under the same lock as the role bootstrap; see markEnvironment for the write.
+      await withBootstrapLock(client, () =>
+        assertMayMigrate(client, { env: upEnv, url: options.url, confirmDatabase: options.confirmDatabase }),
+      );
+    }
 
     const before = await appliedMigrations(client);
     await runner({
@@ -70,7 +88,10 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     });
     const after = await appliedMigrations(client);
 
-    if (options.direction === 'up') await applyRoles(client);
+    if (upEnv !== undefined) {
+      await withBootstrapLock(client, () => markEnvironment(client, upEnv));
+      await applyRoles(client);
+    }
 
     const applied =
       options.direction === 'up'
@@ -79,6 +100,15 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     return { applied };
   } finally {
     await client.end();
+  }
+}
+
+async function withBootstrapLock<T>(client: pg.Client, fn: () => Promise<T>): Promise<T> {
+  await client.query('SELECT pg_advisory_lock($1)', [BOOTSTRAP_LOCK.toString()]);
+  try {
+    return await fn();
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);
   }
 }
 
@@ -116,6 +146,8 @@ export async function bootstrapRoles(client: pg.Client): Promise<void> {
         EXECUTE format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
         EXECUTE format('GRANT CONNECT ON DATABASE %I TO nexus_migrator, nexus_api, nexus_worker', current_database());
       END $$;
+      -- Databases upgraded in place from PostgreSQL 14 or older still let every role create objects in public.
+      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
       GRANT USAGE, CREATE ON SCHEMA public TO nexus_migrator;`);
   } finally {
     await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);

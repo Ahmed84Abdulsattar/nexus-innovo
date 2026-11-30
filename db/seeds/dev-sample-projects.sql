@@ -6,7 +6,7 @@
 -- API be built and tested against real tables. They mirror apps/web/src/test/sampleProjects.ts (the
 -- MSW mock): the same names, states and UAE locations. The names are not real sites. Production
 -- never runs this file: the runner skips it for APP_ENV=prod, and the file refuses any other
--- environment (the runner sets `SET nexus.app_env = '<APP_ENV>'` first). Production starts empty.
+-- environment: it checks the database's own marker (public.nexus_environment, written by db:migrate). Production starts empty.
 --
 -- Own source system 'sample' (disabled, so no connector ever syncs it); one link per project except sample 10. Fixed ids
 -- 00000000-0000-4000-8000-00000000e0NN, so project_access rows can name them and a re-run changes
@@ -20,11 +20,20 @@
 -- Safe to run again.
 -- =====================================================================
 DO $$
+DECLARE
+  env text;
 BEGIN
-  IF current_setting('nexus.app_env', true) IS NULL
-     OR current_setting('nexus.app_env', true) NOT IN ('local', 'dev') THEN
-    RAISE EXCEPTION 'db/seeds/dev-sample-projects.sql is for APP_ENV=local or dev only (nexus.app_env is %)',
-      coalesce(current_setting('nexus.app_env', true), 'unset');
+  -- The environment marker `pnpm db:migrate` wrote to public.nexus_environment (docs/06 section 8): a table
+  -- row only nexus_migrator can change, not a session setting. It travels with a dump or restore, so a copy
+  -- of prod stays prod. No table or no row reads as unset, which is refused.
+  -- Only a table owned by nexus_migrator counts; anything else reads as unset (fails closed).
+  IF to_regclass('public.nexus_environment') IS NOT NULL
+     AND coalesce((SELECT relowner = to_regrole('nexus_migrator') FROM pg_class WHERE oid = to_regclass('public.nexus_environment')), false) THEN
+    EXECUTE 'SELECT environment FROM public.nexus_environment' INTO env;
+  END IF;
+  IF env IS NULL OR env NOT IN ('local', 'dev') THEN
+    RAISE EXCEPTION 'db/seeds/dev-sample-projects.sql is for APP_ENV=local or dev only (the database environment marker is %)',
+      coalesce(env, 'unset');
   END IF;
 END $$;
 

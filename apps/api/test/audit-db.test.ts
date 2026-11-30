@@ -230,7 +230,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       const read = async () =>
         (
           await admin.query<{ value: string }>(
-            `SELECT value FROM core.setting WHERE key = 'retention.audit_days'`,
+            `SELECT value FROM core.setting WHERE key = 'audit.sign_in_gap_minutes'`,
           )
         ).rows[0]!.value;
       const before = await read();
@@ -239,14 +239,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
           await trx
             .updateTable('core.setting')
             .set({ value: '1234' as never })
-            .where('key', '=', 'retention.audit_days')
+            .where('key', '=', 'audit.sign_in_gap_minutes')
             .execute();
           // A user id that is not a uuid: the audit insert fails, so the update above must not stay.
           await rec(
             {
               action: 'settings.changed',
-              target: { type: 'setting', id: 'retention.audit_days' },
-              details: { key: 'retention.audit_days' },
+              target: { type: 'setting', id: 'audit.sign_in_gap_minutes' },
+              details: { key: 'audit.sign_in_gap_minutes' },
             },
             { actor: { userId: 'not-a-uuid' } },
             trx,

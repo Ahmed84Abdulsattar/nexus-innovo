@@ -15,8 +15,9 @@ PostgreSQL 16, native partitions and Nexus rollup tables, one extension (`pg_trg
 ## Commands (from the repo root)
 | Command | Does |
 |---|---|
-| `pnpm db:migrate` | Applies pending migrations as the role `nexus_migrator`, then `roles.sql`. `pnpm db:migrate down` reverts one (`down 3`, `down all`), `redo` = down + up. `down` and `redo` drop tables, so unless `APP_ENV=local` and the database host is local they need `--confirm-database=<name>`. |
-| `pnpm db:seed` | Runs the seeds that belong to `APP_ENV`. Safe to repeat. |
+| `pnpm db:migrate` | Applies pending migrations as the role `nexus_migrator`, then `roles.sql`. `pnpm db:migrate down` reverts one (`down 3`, `down all`), `redo` = down + up. `up` needs `APP_ENV` (local, dev or prod) and writes it to the database as the environment marker (table `public.nexus_environment`, `docs/06` section 8); a database already marked with another value is refused, and an existing unmarked dev or prod database needs `--confirm-database=<name>`. `down` and `redo` drop tables, so unless `APP_ENV=local` and the database host is local they need `--confirm-database=<name>`. |
+| Note | Anyone who applied an earlier draft of migration 0011 (it set the environment with `ALTER DATABASE`) must recreate their local database: drop it and run `pnpm db:migrate` again. |
+| `pnpm db:seed` | Runs the seeds that belong to `APP_ENV`. Refuses unless the database marker equals `APP_ENV`; every `dev-*.sql` also refuses unless the marker says local or dev. Safe to repeat. |
 | `pnpm db:check` | Applies all migrations to one empty database, loads `schema.sql` into another, and fails if `pg_dump --schema-only`, the reference data or `src/types.ts` differ. Needs `pg_dump` (see below). |
 | `pnpm db:seed:scale` | Loads 100 sites / 5,000 assets / 7 days of packets into a **benchmark database** and prints sizes and screen timings (`bench/`). |
 | `pnpm --filter @nexus/db codegen` | Regenerates `src/types.ts` from the migrated database in `DATABASE_ADMIN_URL`. |
