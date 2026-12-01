@@ -6,6 +6,7 @@ import { ENERGY_REFRESH_MS, useEnergySummary, useProject } from '../../api/queri
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { EnergyRibbon } from './components/EnergyRibbon';
+import { EnergyTable } from './table/EnergyTable';
 
 function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -45,6 +46,15 @@ function EnergyView({ project }: { project: ProjectDetail }) {
         ) : (
           <EnergyRibbon summary={summary.data} />
         )}
+      </section>
+      <section
+        aria-labelledby="energy-table-heading"
+        className="min-w-0 rounded-lg border border-border bg-surface p-4 md:p-6"
+      >
+        <h2 id="energy-table-heading" className="mb-4 text-lg font-semibold tracking-tight">
+          Energy equipment
+        </h2>
+        <EnergyTable projectId={project.id} summary={summary.data} />
       </section>
     </main>
   );

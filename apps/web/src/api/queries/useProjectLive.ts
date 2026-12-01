@@ -59,11 +59,17 @@ export async function fetchProjectAssets(projectId: string, cursor?: string) {
  * Every asset of the project: the hook keeps asking for the next page until the API has no more, so
  * the map pins and the list are the whole project. A failed page stops the loop (`isFetchNextPageError`)
  * and the page shows a retry. `enabled: false` makes no request (the user has no `asset.read`).
+ * `refetchInterval` (ms) asks again while a page is open; the project page leaves it off.
  */
-export function useProjectAssets(projectId: string, enabled = true) {
+export function useProjectAssets(
+  projectId: string,
+  enabled = true,
+  options: { refetchInterval?: number } = {},
+) {
   const query = useInfiniteQuery({
     queryKey: [...liveKey(projectId), 'assets'],
     enabled,
+    ...(options.refetchInterval ? { refetchInterval: options.refetchInterval } : {}),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchProjectAssets(projectId, pageParam),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
