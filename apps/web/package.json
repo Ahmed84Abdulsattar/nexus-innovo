@@ -25,6 +25,7 @@
     "@radix-ui/react-slot": "catalog:",
     "@radix-ui/react-tabs": "catalog:",
     "@tanstack/react-query": "catalog:",
+    "echarts": "catalog:",
     "openapi-fetch": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
