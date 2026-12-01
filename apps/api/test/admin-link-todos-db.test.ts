@@ -338,9 +338,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const item = page.items.find((i) => i.id === todo.id);
         expect(item?.candidateProjectIds).toEqual([b, NOBODY, a]);
         // An id that names no project is left out of candidateProjects.
+        // `retired` tells the retired candidate apart (L6).
         expect(item?.candidateProjects).toEqual([
-          { id: b, name: 'Same name' },
-          { id: a, name: 'Same name' },
+          { id: b, name: 'Same name', retired: true },
+          { id: a, name: 'Same name', retired: false },
         ]);
         // The item returned by dismiss carries them too; an item without candidates has an empty list.
         const dismissed = await call('POST', `/admin/link-todo/${todo.id}/dismiss`, 'admin', {});
@@ -348,6 +349,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const plain = await makeTodo({ name: 'No candidates' });
         const res = await call('POST', `/admin/link-todo/${plain.id}/dismiss`, 'admin', {});
         expect(adminLinkTodoSchema.parse(res.json()).candidateProjects).toEqual([]);
+      });
+
+      it('resolves suggestedProjectName through the same scoped read as the candidates (L6)', async () => {
+        const p = await makeProject('Suggested by name');
+        const todo = await makeTodo({
+          name: 'Suggested by name',
+          suggested: p,
+          extra: { candidateProjectIds: [p] },
+        });
+        const item = adminLinkTodoPageSchema
+          .parse((await call('GET', `/admin/link-todo?q=${todo.externalId}`, 'admin')).json())
+          .items.find((i) => i.id === todo.id);
+        expect(item).toMatchObject({
+          suggestedProjectId: p,
+          suggestedProjectName: 'Suggested by name',
+          candidateProjects: [{ id: p, name: 'Suggested by name', retired: false }],
+        });
+        // The item returned by dismiss names the suggestion the same way.
+        const dismissed = await call('POST', `/admin/link-todo/${todo.id}/dismiss`, 'admin', {});
+        expect(adminLinkTodoSchema.parse(dismissed.json()).suggestedProjectName).toBe(
+          'Suggested by name',
+        );
       });
 
       it('a confirm and a dismiss wait for the worker lock (the advisory lock of match-or-create) (L1, L5)', async () => {

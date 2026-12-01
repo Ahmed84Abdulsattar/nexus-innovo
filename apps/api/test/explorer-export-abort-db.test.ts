@@ -1,8 +1,9 @@
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ExportLimiter } from '../src/modules/explorer/export-limiter.js';
+import { ExplorerService } from '../src/modules/explorer/explorer.service.js';
 import { createHistoryFixture, P1, DAY, type HistoryFixture } from './helpers/history-fixture.js';
 
 /**
@@ -116,5 +117,83 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
       'project_manager',
     );
     expect(again.statusCode).toBe(200);
+  });
+
+  it('frees the export slot when the client leaves before the response headers are sent (L8)', async () => {
+    // Hold the export between "slot taken" and "first byte" until the client has gone: the service call is
+    // wrapped (the real one still runs), so the abort lands before any header is written.
+    const service = fx.app.get(ExplorerService, { strict: false });
+    const original = service.exportCsv.bind(service);
+    let entered!: () => void;
+    const enteredP = new Promise<void>((r) => (entered = r));
+    let proceed!: () => void;
+    const proceedP = new Promise<void>((r) => (proceed = r));
+    const spy = vi
+      .spyOn(service, 'exportCsv')
+      .mockImplementationOnce(async (...args: Parameters<ExplorerService['exportCsv']>) => {
+        entered();
+        await proceedP;
+        return original(...args);
+      });
+    try {
+      const body = JSON.stringify({
+        series: [{ assetId: asset, parameter: 'p0' }],
+        from: new Date(Date.now() - DAY).toISOString(),
+        to: new Date().toISOString(),
+        resolution: '1h',
+      });
+      let gotResponse = false;
+      const req = request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/v1/explorer/export',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(body),
+          },
+        },
+        () => {
+          gotResponse = true;
+        },
+      );
+      const closed = new Promise<void>((r) => req.once('close', () => r()));
+      req.on('error', () => undefined); // the abort below is expected
+      req.end(body);
+
+      await enteredP;
+      // The slot is held while the export is being prepared.
+      expect(slotTaken()).toBe(true);
+      // The client goes away before a single response byte.
+      req.destroy();
+      await closed;
+      proceed();
+
+      const deadline = Date.now() + 10_000;
+      while (slotTaken() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(slotTaken()).toBe(false);
+      expect(gotResponse).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // The user can export again straight away (no 429).
+      const again = await fx.post(
+        '/v1/explorer/export',
+        {
+          series: [{ assetId: asset, parameter: 'p0' }],
+          from: new Date(Date.now() - DAY).toISOString(),
+          to: new Date().toISOString(),
+          resolution: '1h',
+        },
+        'project_manager',
+      );
+      expect(again.statusCode).toBe(200);
+    } finally {
+      proceed();
+      spy.mockRestore();
+    }
   });
 });

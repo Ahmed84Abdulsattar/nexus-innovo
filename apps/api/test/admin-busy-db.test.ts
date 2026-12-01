@@ -8,16 +8,16 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAppModule } from '../src/app.module.js';
 import { DB } from '../src/common/db/database.module.js';
-import { adminWrite, busyConflict } from '../src/common/db/admin-write.js';
+import { adminWrite, BUSY_DETAIL, busyConflict } from '../src/common/db/admin-write.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../src/config/env.js';
 
 describe('adminWrite maps busy-data errors to 409 (S4-03 follow-up)', () => {
   it.each([
-    ['57014', /took too long/],
-    ['55P03', /locked by another change/],
-    ['40P01', /Another change is in progress/],
+    ['57014', /Other work was using the same data/],
+    ['55P03', /Other work was using the same data/],
+    ['40P01', /Other work was using the same data/],
   ])('%s gives a 409 with a clear detail', async (code, detail) => {
     const error = Object.assign(new Error('pg'), { code });
     const mapped = busyConflict(error);
@@ -36,6 +36,20 @@ describe('adminWrite maps busy-data errors to 409 (S4-03 follow-up)', () => {
       await expect(adminWrite(Promise.reject(error))).rejects.toBe(error);
     }
     expect(await adminWrite(Promise.resolve(7))).toBe(7);
+  });
+
+  it('gives one shared detail text for every busy code (L3)', () => {
+    const texts = ['57014', '55P03', '40P01'].map((code) => {
+      const mapped = busyConflict(Object.assign(new Error('pg'), { code }));
+      return String((mapped?.getResponse() as { message: string }).message);
+    });
+    expect(new Set(texts)).toEqual(new Set([BUSY_DETAIL]));
+  });
+
+  it('does not treat an inherited object key as a busy code (L3)', () => {
+    for (const code of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(busyConflict(Object.assign(new Error('pg'), { code })), code).toBeNull();
+    }
   });
 });
 
@@ -186,8 +200,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     for (const [label, pick, detail] of [
-      ['statement timeout (57014)', () => slow, /took too long/],
-      ['lock not available (55P03)', () => noWait, /locked by another change/],
+      ['statement timeout (57014)', () => slow, /Other work was using the same data/],
+      ['lock not available (55P03)', () => noWait, /Other work was using the same data/],
     ] as const) {
       describe(label, () => {
         it('POST and PATCH /admin/projects', async () => {

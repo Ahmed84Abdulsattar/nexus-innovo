@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import { conflict } from '../../common/http/problem-code.js';
 import type {
@@ -28,8 +28,10 @@ import {
   assertNameFree,
   assertNotRetired,
   assertTimeZoneKnown,
+  knownTimeZones,
   lockProject,
   lockProjectIdentity,
+  NEEDS_ALL_PROJECTS,
   round6,
 } from './support.js';
 
@@ -246,11 +248,13 @@ export class AdminProjectsRepository {
 
   /** 409 on a duplicate name (active projects) or code; 422 for an unknown district or time zone. */
   async create(input: AdminProjectCreate, ctx: AuditContext): Promise<AdminProject> {
+    // Read before the transaction: the zone scan never runs while the identity lock is held (QA note).
+    const zones = input.timezone ? await knownTimeZones(this.db) : null;
     return adminWrite(
       this.db.transaction().execute(async (trx) => {
         await lockProjectIdentity(trx);
         if (input.districtId) await assertDistrictExists(trx, input.districtId);
-        if (input.timezone) await assertTimeZoneKnown(trx, input.timezone);
+        if (input.timezone && zones) assertTimeZoneKnown(zones, input.timezone);
         await assertNameFree(trx, input.name, null);
         if (input.code) await assertCodeFree(trx, input.code, null);
 
@@ -295,12 +299,19 @@ export class AdminProjectsRepository {
     );
   }
 
-  /** 404 unknown id; 409 retired project or duplicate name / code; 422 unknown district / time zone. Same values = no-op. */
+  /**
+   * 404 unknown id; 409 retired project or duplicate name / code; 422 unknown district / time zone; 403 when a caller
+   * without all projects changes the name or the code (L7: names and codes are global, so the duplicate check would
+   * reveal projects outside the caller's scope). Same values = no-op.
+   */
   async update(
     projectId: string,
     patch: AdminProjectUpdate,
     ctx: AuditContext,
+    caller: { allProjects: boolean },
   ): Promise<AdminProject> {
+    // Read before the transaction: the zone scan never runs while the project locks are held (QA note).
+    const zones = patch.timezone !== undefined ? await knownTimeZones(this.db) : null;
     return adminWrite(
       this.db.transaction().execute(async (trx) => {
         await lockProjectIdentity(trx);
@@ -337,11 +348,16 @@ export class AdminProjectsRepository {
           next[field] = wanted;
         }
         if (changed.length === 0) return this.readBack(trx, projectId);
+        if (!caller.allProjects && (changed.includes('name') || changed.includes('code'))) {
+          throw new ForbiddenException(NEEDS_ALL_PROJECTS);
+        }
 
         if (changed.includes('districtId') && next.districtId) {
           await assertDistrictExists(trx, next.districtId as string);
         }
-        if (changed.includes('timezone')) await assertTimeZoneKnown(trx, next.timezone as string);
+        if (changed.includes('timezone')) {
+          assertTimeZoneKnown(zones ?? new Set(), next.timezone as string);
+        }
         if (changed.includes('name')) await assertNameFree(trx, next.name as string, projectId);
         if (changed.includes('code') && next.code) {
           await assertCodeFree(trx, next.code as string, projectId);
@@ -380,14 +396,21 @@ export class AdminProjectsRepository {
    * Retire (`retired = true`: set retired_at) or restore a project. Never a delete (CLAUDE.md rule 8). 404 unknown;
    * 409 while a link made by a source (`created`) is in force: the worker owns the retirement of those projects
    * (ADR 0012 section 4.3), or when restoring would duplicate the name of an active project. Same state = no-op.
+   * 403 when a caller without all projects restores a project (L7: the name check of a restore is global).
    */
-  async setRetired(projectId: string, retired: boolean, ctx: AuditContext): Promise<AdminProject> {
+  async setRetired(
+    projectId: string,
+    retired: boolean,
+    ctx: AuditContext,
+    caller: { allProjects: boolean },
+  ): Promise<AdminProject> {
     const result = await adminWrite(
       this.db.transaction().execute(async (trx) => {
         await lockProjectIdentity(trx);
         const project = await lockProject(trx, projectId);
         if (project.retired === retired)
           return { item: await this.readBack(trx, projectId), changed: false };
+        if (!retired && !caller.allProjects) throw new ForbiddenException(NEEDS_ALL_PROJECTS);
 
         const created = await trx
           .selectFrom('core.project_source')
