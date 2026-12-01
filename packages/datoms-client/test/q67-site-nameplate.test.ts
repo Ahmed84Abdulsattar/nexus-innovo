@@ -3,6 +3,7 @@ import {
   MAX_NUMERIC_CHARS,
   MAX_TEXT_CHARS,
   NAMEPLATE_COLUMN_KEYS,
+  NAMEPLATE_TEXT_MAX_CHARS,
   SITE_NAME_MAX_CHARS,
   hasUnsafeChars,
   mapAsset,
@@ -183,13 +184,16 @@ describe('typed nameplate columns from asset_info', () => {
 
   it('text is cleaned of control characters and trimmed; overlong text is null, never cut', () => {
     expect(
-      mapNameplateColumns({ make: ' cum\u0000mins ', sl_no: 's'.repeat(MAX_TEXT_CHARS + 1) }),
+      mapNameplateColumns({
+        make: ' cum\u0000mins ',
+        sl_no: 's'.repeat(NAMEPLATE_TEXT_MAX_CHARS + 1),
+      }),
     ).toMatchObject({
       make: 'cummins',
       serialNo: null,
     });
-    expect(mapNameplateColumns({ model: 'm'.repeat(MAX_TEXT_CHARS) }).model).toHaveLength(
-      MAX_TEXT_CHARS,
+    expect(mapNameplateColumns({ model: 'm'.repeat(NAMEPLATE_TEXT_MAX_CHARS) }).model).toHaveLength(
+      NAMEPLATE_TEXT_MAX_CHARS,
     );
   });
 
@@ -314,5 +318,29 @@ describe('unsafe characters (L2): removed from free text, refused in ids', () =>
 
   it('ordinary text is untouched: Arabic letters, accents, U+00A0 and U+2010', () => {
     for (const t of ['مشروع', 'Café', 'A B', 'A‐B']) expect(hasUnsafeChars(t)).toBe(false);
+  });
+});
+
+describe('nameplate text limit (QA L-1): never cut by the API', () => {
+  it('is 500, the API text limit, the same as the site name', () => {
+    expect(NAMEPLATE_TEXT_MAX_CHARS).toBe(500);
+    expect(NAMEPLATE_TEXT_MAX_CHARS).toBe(SITE_NAME_MAX_CHARS);
+    expect(NAMEPLATE_TEXT_MAX_CHARS).toBeLessThan(MAX_TEXT_CHARS);
+  });
+
+  it.each([
+    ['make', 'make'],
+    ['model', 'model'],
+    ['sl_no', 'serialNo'],
+  ] as const)('%s: exactly 500 is kept; 501 and 512 are null, never cut', (key, column) => {
+    expect(mapNameplateColumns({ [key]: 'x'.repeat(500) })[column]).toHaveLength(500);
+    expect(mapNameplateColumns({ [key]: 'x'.repeat(501) })[column]).toBeNull();
+    expect(mapNameplateColumns({ [key]: 'x'.repeat(512) })[column]).toBeNull();
+  });
+
+  it('the whole value stays in asset_info', () => {
+    const a = mapAsset(base({ asset_info: { make: 'x'.repeat(501) } }));
+    expect(a.nameplateColumns?.make).toBeNull();
+    expect(a.nameplate).toEqual({ make: 'x'.repeat(501) });
   });
 });

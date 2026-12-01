@@ -3,7 +3,9 @@ import {
   InMemoryCatalogueRepository,
   NO_NAMEPLATE_COLUMNS,
   NO_REPORTED_SITE,
+  canonicalDecimal,
   runCatalogueSync,
+  sameNameplateColumns,
   type AssetTypeRef,
   type CatalogueSettings,
   type SourceAsset,
@@ -251,6 +253,41 @@ describe('catalogue sync: reported site and typed nameplate columns (Q67)', () =
     await run();
     repo.assets.get('1')!.nameplateColumns.ratedKva = '650.0';
     expect((await run()).details).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
+  it('compares rated kVA as exact decimal text, not as a double (QA L-2)', async () => {
+    const { repo, run } = rig([
+      walk([asset('1', { nameplateColumns: { ...dg, ratedKva: '12345678901234567891' } })]),
+    ]);
+    await run();
+    // Both texts are the same double (Number() would call them equal), but they are different values.
+    expect(Number('12345678901234567890')).toBe(Number('12345678901234567891'));
+    repo.assets.get('1')!.nameplateColumns.ratedKva = '12345678901234567890';
+    expect((await run()).details).toMatchObject({ updated: 1, unchanged: 0 });
+    expect(repo.assets.get('1')!.nameplateColumns.ratedKva).toBe('12345678901234567891');
+    // The same value in another spelling is unchanged.
+    repo.assets.get('1')!.nameplateColumns.ratedKva = '0012345678901234567891.000';
+    expect((await run()).details).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
+  it('canonical decimal text: leading zeros, trailing fraction zeros and -0 do not count as a change', () => {
+    const cols = (ratedKva: string | null) => ({ ...dg, ratedKva });
+    expect(sameNameplateColumns(cols('650'), cols('650.00'))).toBe(true);
+    expect(sameNameplateColumns(cols('007'), cols('7'))).toBe(true);
+    expect(sameNameplateColumns(cols('650.0'), cols('650'))).toBe(true);
+    expect(sameNameplateColumns(cols('-0'), cols('0'))).toBe(true);
+    expect(sameNameplateColumns(cols('-0.000'), cols('0'))).toBe(true);
+    expect(sameNameplateColumns(cols('12345678901234567890'), cols('12345678901234567891'))).toBe(
+      false,
+    );
+    expect(sameNameplateColumns(cols('650.5'), cols('650.05'))).toBe(false);
+    expect(sameNameplateColumns(cols('-650'), cols('650'))).toBe(false);
+    expect(sameNameplateColumns(cols('650'), cols(null))).toBe(false);
+    expect(sameNameplateColumns(cols(null), cols(null))).toBe(true);
+    expect(canonicalDecimal('0.50')).toBe('0.5');
+    expect(canonicalDecimal('000')).toBe('0');
+    expect(canonicalDecimal('-007.10')).toBe('-7.1');
+    expect(canonicalDecimal('1e+21')).toBe('1e+21'); // not a plain decimal: compared as text
   });
 
   it('never places an asset from the reported site: the project still comes from the site link', async () => {

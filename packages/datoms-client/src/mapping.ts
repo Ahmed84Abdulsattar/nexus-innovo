@@ -328,6 +328,13 @@ export const NAMEPLATE_COLUMN_KEYS = {
   capacity: 'capacity',
 } as const satisfies Record<keyof NameplateColumns, string>;
 
+/**
+ * Longest `make`, `model` and `sl_no` text stored in the typed columns: 500, the API's text limit, like
+ * `SITE_NAME_MAX_CHARS`, so a stored value is never cut on the way out (QA L-1). A longer one is null (the
+ * whole value stays in `asset_info`).
+ */
+export const NAMEPLATE_TEXT_MAX_CHARS = SITE_NAME_MAX_CHARS;
+
 /** Longest numeric text accepted for `kva` / `capacity` (a longer one is absent, never cut). */
 export const MAX_NUMERIC_CHARS = 64;
 /** Strictly numeric: optional minus, digits, optional fraction. No spaces, units, exponent, hex or commas. */
@@ -348,14 +355,14 @@ export function mapNameplateNumber(v: unknown): string | null {
   return STRICT_NUMERIC.test(text) ? text : null;
 }
 
-/** The typed columns from `asset_info` (already sanitised). Absent key, wrong type or too long: null. */
+/** The typed columns from `asset_info` (already sanitised). Absent key, wrong type or over 500 characters: null. */
 export function mapNameplateColumns(info: Record<string, unknown>): NameplateColumns {
   const own = (key: string): unknown =>
     Object.prototype.hasOwnProperty.call(info, key) ? info[key] : undefined;
   return {
-    make: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.make)),
-    model: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.model)),
-    serialNo: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.serialNo)),
+    make: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.make), NAMEPLATE_TEXT_MAX_CHARS),
+    model: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.model), NAMEPLATE_TEXT_MAX_CHARS),
+    serialNo: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.serialNo), NAMEPLATE_TEXT_MAX_CHARS),
     ratedKva: mapNameplateNumber(own(NAMEPLATE_COLUMN_KEYS.ratedKva)),
     capacity: mapNameplateNumber(own(NAMEPLATE_COLUMN_KEYS.capacity)),
   };

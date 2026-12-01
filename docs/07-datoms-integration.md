@@ -35,7 +35,7 @@
 
 | `asset_info` key | `core.asset` column | Rule |
 |---|---|---|
-| `make` | `make` | Text as reported: control and bidi characters removed, trimmed; not a string, empty, or over 512 characters = null (never cut) |
+| `make` | `make` | Text as reported: control and bidi characters removed, trimmed; not a string, empty, or over **500** characters (the API's text limit, like the site name, so the API never cuts it; QA L-1) = null, never cut. The whole value stays in `asset_info` |
 | `model` | `model` | Same |
 | `sl_no` | `serial_no` | Same |
 | `kva` | `rated_kva` (numeric) | A finite JSON number, or a string that is strictly numeric (`-?digits[.digits]`, at most 64 characters; no spaces, units, exponent or commas). A number goes through the same check as its JavaScript text, so values printed with an exponent (`1e21`, `1e-7`) are null (still in `asset_info`) and `-0` is `0`. Anything else = null, **never 0**. A reported `0` stays `0` |
@@ -52,7 +52,7 @@
 | Tower Crane (5), Construction Equipment (36), Bus (1), Truck (1) | yes (all null) | yes (null) | yes (null) | |
 | Car (9) | yes (all null) | no | no | |
 
-- An absent key in a present `asset_info` gives null (the column is cleared). A row with no `asset_info` at all leaves the stored nameplate and the five columns alone (an absent field never overwrites). `rated_kva` is compared as a number, so an unchanged walk writes nothing.
+- An absent key in a present `asset_info` gives null (the column is cleared). A row with no `asset_info` at all leaves the stored nameplate and the five columns alone (an absent field never overwrites). `rated_kva` is compared as canonical decimal text (leading zeros, trailing fraction zeros and `-0` ignored: `"007"` = `"7"`, `"650.00"` = `"650"`), exact for any number of digits (QA L-2: never through a double, so `12345678901234567890` and `…891` differ), so an unchanged walk writes nothing.
 
 ### 2.2 Latest for one asset: `GET /assets/{assetId}/data/latest`
 

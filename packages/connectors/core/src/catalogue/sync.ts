@@ -438,11 +438,30 @@ function diff(
   return changed ? p : undefined;
 }
 
-/** `rated_kva` is numeric in the database ("650" and "650.0" are the same); the rest compare as text. */
-function sameNameplateColumns(a: NameplateColumns, b: NameplateColumns): boolean {
+const PLAIN_DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+
+/**
+ * Plain decimal text in one canonical form, so two texts of the same `numeric` value compare equal: leading zeros
+ * of the integer part and trailing zeros of the fraction are dropped, and `-0` is `0` ("007" = "7",
+ * "650.00" = "650"). Exact for any number of digits (no conversion to a double, QA L-2). A text that is not a
+ * plain decimal is returned unchanged (it then compares as text).
+ */
+export function canonicalDecimal(v: string): string {
+  const m = PLAIN_DECIMAL.exec(v);
+  if (!m) return v;
+  const int = m[2]!.replace(/^0+(?=\d)/, '');
+  const frac = (m[3] ?? '').replace(/0+$/, '');
+  const abs = frac ? `${int}.${frac}` : int;
+  return m[1] && abs !== '0' ? `-${abs}` : abs;
+}
+
+/** `rated_kva` is numeric in the database ("650" and "650.0" are the same value); the rest compare as text. */
+export function sameNameplateColumns(a: NameplateColumns, b: NameplateColumns): boolean {
   const sameNumber =
     a.ratedKva === b.ratedKva ||
-    (a.ratedKva !== null && b.ratedKva !== null && Number(a.ratedKva) === Number(b.ratedKva));
+    (a.ratedKva !== null &&
+      b.ratedKva !== null &&
+      canonicalDecimal(a.ratedKva) === canonicalDecimal(b.ratedKva));
   return (
     a.make === b.make &&
     a.model === b.model &&
