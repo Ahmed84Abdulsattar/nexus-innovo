@@ -6,6 +6,7 @@ import {
   summarize,
   type SampleProject,
 } from './sampleProjects';
+import { energyHandlers } from './energy';
 import { projectLiveHandlers } from './projectLive';
 
 type ConfigBody = components['schemas']['ConfigResponseDto_Output'];
@@ -82,5 +83,6 @@ export const handlers = [
   configHandler(),
   projectsSummaryHandler(),
   projectsHandler(),
+  ...energyHandlers(),
   ...projectLiveHandlers(),
 ];

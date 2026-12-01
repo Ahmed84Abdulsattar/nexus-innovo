@@ -34,10 +34,12 @@ export async function fetchEnergySummary(projectId: string) {
   return energySummarySchema.parse(data);
 }
 
-export function useEnergySummary(projectId: string) {
+/** `refetchInterval` (ms) asks again while the page is open; the project page leaves it off. */
+export function useEnergySummary(projectId: string, options: { refetchInterval?: number } = {}) {
   return useQuery({
     queryKey: [...liveKey(projectId), 'energy'],
     queryFn: () => fetchEnergySummary(projectId),
+    ...(options.refetchInterval ? { refetchInterval: options.refetchInterval } : {}),
   });
 }
 

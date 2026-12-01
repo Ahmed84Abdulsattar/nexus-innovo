@@ -8,6 +8,7 @@ import {
 } from '../features/admin';
 import { ComingLaterPage } from '../features/coming-later/ComingLaterPage';
 import { devRoutes } from '../features/dev';
+import { energyRoutes } from '../features/energy';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
@@ -43,10 +44,7 @@ export const routes: RouteObject[] = [
                 path: 'projects/:projectId/equipment',
                 element: <ComingLaterPage eyebrow="Project" title="Equipment" />,
               },
-              {
-                path: 'projects/:projectId/energy',
-                element: <ComingLaterPage eyebrow="Project" title="Energy" />,
-              },
+              ...energyRoutes,
             ],
           },
           {

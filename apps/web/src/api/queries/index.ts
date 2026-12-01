@@ -16,6 +16,15 @@ export {
 } from './useAdminAccess';
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
 export {
+  ENERGY_ASSET_PAGE_SIZE,
+  ENERGY_REFRESH_MS,
+  assetTrendKey,
+  fetchAssetTrend,
+  fetchEnergyAssets,
+  useAssetTrends,
+  useEnergyAssets,
+} from './useEnergy';
+export {
   INTEGRATION_REFRESH_MS,
   RUN_PAGE_SIZE,
   RUN_RANGES,
