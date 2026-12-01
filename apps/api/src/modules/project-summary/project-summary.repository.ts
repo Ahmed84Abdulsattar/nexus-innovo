@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
+import { LOCATION_KEY_NAMES, LOCATION_KEY_PREFIX } from '@nexus/shared';
 import type {
   DisplayStatus,
   EnergySummary,
@@ -78,16 +78,31 @@ export function freshnessSql(s: LiveSettings) {
 }
 
 /**
- * Whether the asset's position may be shown (Q55): the setting is readable and the asset's DATOMS category id
- * is known and not withheld (or nothing is withheld). Unreadable setting = false, so position keys are dropped.
- * With nothing withheld, an asset with no category id is shown too (open question Q71). The TypeScript copy is
- * `locationShown` in trends/history-reader.ts; `apps/api/test/location-rule-db.test.ts` keeps the two in step.
+ * Whether the asset's position may be shown: the SQL copy of `isLocationShown` (@nexus/shared; Q55, Q71 "hide until
+ * reviewed"). True only when both settings are readable, the asset's DATOMS category id is known, it is in
+ * `privacy.location_reviewed_category_ids` and it is not in `privacy.location_withheld_category_ids` (exact,
+ * case-sensitive match). An unreadable setting gives a constant false, so position keys are dropped.
+ * `apps/api/test/location-rule-db.test.ts` runs one truth table through this and the TypeScript rule.
  */
 export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
   const withheld = s.withheldCategoryIds;
-  if (withheld === null) return sql<boolean>`false`;
-  return sql<boolean>`(cardinality(${withheld}::text[]) = 0
-    OR (${typeId} IS NOT NULL AND NOT (${typeId} = ANY(${withheld}::text[]))))`;
+  const reviewed = s.reviewedCategoryIds;
+  if (withheld === null || reviewed === null) return sql<boolean>`false`;
+  return sql<boolean>`coalesce(${typeId} IS NOT NULL
+    AND ${typeId} = ANY(${reviewed}::text[])
+    AND NOT (${typeId} = ANY(${withheld}::text[])), false)`;
+}
+
+/**
+ * The SQL copy of `isLocationKey` (@nexus/shared): true when the jsonb key `key` carries a position. The key is
+ * normalised like the TypeScript rule (NFKC, only `[A-Za-z0-9_]` kept, then lower case; ASCII only, so PostgreSQL
+ * and JavaScript agree) and compared with LOCATION_KEY_NAMES and the `gps_` prefix. `location-rule-db.test.ts`
+ * compares the two on the same keys.
+ */
+export function locationKeySql(key: RawBuilder<unknown>) {
+  const names = [...LOCATION_KEY_NAMES];
+  const norm = sql`lower(regexp_replace(normalize(${key}::text, NFKC), '[^A-Za-z0-9_]', '', 'g'))`;
+  return sql<boolean>`(${norm} = ANY(${names}::text[]) OR starts_with(${norm}, ${LOCATION_KEY_PREFIX}))`;
 }
 
 export function cleanValues(v: unknown): LiveValue[] {
@@ -284,7 +299,6 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
     const { stale, offline } = freshnessSql(settings);
     const cats = settings.energyParameterCategories;
     const shown = locationShownSql(settings, sql.raw('a.source_type_id'));
-    const positionKeys = [...LOCATION_PARAMETER_KEYS];
 
     let query = this.liveAssets(access, projectId).where(sql<boolean>`t.category = 'energy'`);
     if (afterId !== null) {
@@ -321,7 +335,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                  AND p.key = e.key
                WHERE p.category = ANY(${cats}::text[])
                  AND NOT p.is_hidden
-                 AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
+                 AND (${shown} OR NOT ${locationKeySql(sql.raw('e.key'))})
                  AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
       ])
       .orderBy('a.name')
@@ -353,7 +367,6 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       settings,
       sql.raw('(SELECT source_type_id FROM core.asset WHERE id = v.asset_id)'),
     );
-    const positionKeys = [...LOCATION_PARAMETER_KEYS];
 
     const assetRows = await this.energyAssetRows(
       access,
@@ -381,7 +394,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                AND p.source_type_name IS NOT DISTINCT FROM v.source_type_name
                AND p.key = e.key
              WHERE coalesce(p.is_hidden, false) = false
-               AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
+               AND (${shown} OR NOT ${locationKeySql(sql.raw('e.key'))})
                AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
           sql<Date | null>`(SELECT received_at FROM telemetry.latest_packet WHERE asset_id = v.asset_id)`.as(
             'received_at',

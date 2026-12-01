@@ -1,49 +1,125 @@
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
+import { isLocationKey, isLocationShown } from '@nexus/shared';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LiveSettings } from '../src/modules/project-summary/live-settings.js';
-import { locationShownSql } from '../src/modules/project-summary/project-summary.repository.js';
+import {
+  locationKeySql,
+  locationShownSql,
+} from '../src/modules/project-summary/project-summary.repository.js';
 import { locationShown } from '../src/modules/trends/history-reader.js';
 
 /**
- * The location rule (Q55) exists twice in the API: `locationShownSql` (the live screens and the device card) and its
- * TypeScript copy `locationShown` (the history reads, `HistoryReader.visibleAssets`). This truth table runs every case
- * through both, so they cannot drift. It pins the behaviour AS BUILT: with nothing withheld (`[]`) an asset with no
- * category id is shown, which docs/10 words differently (open question Q71; not changed here).
+ * The location rule (Q55; Q71 answered by Ahmed on 2026-12-01: "Hide until reviewed") exists once in TypeScript,
+ * `isLocationShown` in @nexus/shared (used by the worker and by `locationShown`, the history reads), and once in
+ * SQL, `locationShownSql` (the live screens and the device card). This truth table runs every case through all of
+ * them, so they cannot drift. A position is shown only for a category id that is in the reviewed list and not in
+ * the withheld list; everything else (null id, unknown id, unreadable list, case variant) is hidden.
+ *
+ * The same is done for the position-key matcher: `isLocationKey` (shared) and `locationKeySql`.
+ *
+ * In CI these tests must FAIL, not skip, when the test database is missing (security review L8).
  */
-const WITHHELD = ['67', 'ab'];
-const CASES: [label: string, withheld: string[] | null, typeId: string | null, shown: boolean][] = [
-  // Unreadable setting: fail closed.
-  ['setting unreadable, no category', null, null, false],
-  ['setting unreadable, a category', null, '5', false],
-  ['setting unreadable, a listed category', null, '67', false],
-  // Nothing withheld: every position is shown, also without a category id (Q71).
-  ['nothing withheld, no category', [], null, true],
-  ['nothing withheld, a category', [], '5', true],
-  // A list: the category id must be known and not listed.
-  ['list, no category (unknown)', WITHHELD, null, false],
-  ['list, an unlisted id', WITHHELD, '999', true],
-  ['list, a listed id', WITHHELD, '67', false],
-  ['list, another listed id', WITHHELD, 'ab', false],
-  // Ids match exactly: a case variant of a listed id is another id.
-  ['list, a case variant of a listed id', WITHHELD, 'AB', true],
-  ['list, an id with a space', WITHHELD, ' 67', true],
+const IN_CI = process.env['CI'] === 'true' || process.env['GITHUB_ACTIONS'] === 'true';
+
+const REVIEWED = ['18', 'ab', '67', 'Cd'];
+const WITHHELD = ['67', '98', 'cd'];
+type Case = [
+  label: string,
+  reviewed: string[] | null,
+  withheld: string[] | null,
+  typeId: string | null,
+  shown: boolean,
+];
+const CASES: Case[] = [
+  // Unreadable settings (null): fail closed, whatever the id.
+  ['both lists unreadable', null, null, '18', false],
+  ['reviewed list unreadable, nothing withheld', null, [], '18', false],
+  ['reviewed list unreadable, a list withheld', null, WITHHELD, '18', false],
+  ['withheld list unreadable, nothing reviewed', [], null, '18', false],
+  ['withheld list unreadable, a reviewed id', REVIEWED, null, '18', false],
+  // Empty lists.
+  ['nothing reviewed, nothing withheld', [], [], '18', false],
+  ['nothing reviewed, nothing withheld, no category', [], [], null, false],
+  ['nothing reviewed, a list withheld', [], WITHHELD, '18', false],
+  ['reviewed, nothing withheld', REVIEWED, [], '18', true],
+  ['reviewed list, nothing withheld, no category (Q71)', REVIEWED, [], null, false],
+  ['reviewed list, nothing withheld, an unknown id (Q71)', REVIEWED, [], '999', false],
+  [
+    'reviewed list, nothing withheld, a once-withheld id that is reviewed',
+    REVIEWED,
+    [],
+    '67',
+    true,
+  ],
+  // Both lists.
+  ['both lists, no category', REVIEWED, WITHHELD, null, false],
+  ['both lists, an unknown id', REVIEWED, WITHHELD, '999', false],
+  ['both lists, a reviewed id', REVIEWED, WITHHELD, '18', true],
+  ['both lists, another reviewed id', REVIEWED, WITHHELD, 'ab', true],
+  ['both lists, a withheld id that is not reviewed', REVIEWED, WITHHELD, '98', false],
+  ['both lists, an id that is reviewed AND withheld', REVIEWED, WITHHELD, '67', false],
+  // Ids match exactly: a case variant is another id.
+  ['both lists, a case variant of a reviewed id', REVIEWED, WITHHELD, 'AB', false],
+  ['both lists, a reviewed id whose case variant is withheld', REVIEWED, WITHHELD, 'Cd', true],
+  ['both lists, a withheld id whose case variant is reviewed', REVIEWED, WITHHELD, 'cd', false],
+  ['both lists, a reviewed id with a space', REVIEWED, WITHHELD, ' 18', false],
 ];
 
-describe('locationShown (TypeScript copy)', () => {
-  it.each(CASES)('%s', (_label, withheld, typeId, shown) => {
-    expect(locationShown(withheld, typeId)).toBe(shown);
+const KEYS: string[] = [
+  'lat',
+  ' LAT ',
+  'Latitude',
+  'LONG',
+  'lng',
+  'lon',
+  'gps_lat',
+  'GPS_Speed',
+  'gps_',
+  'location',
+  'Position',
+  'COORDINATES',
+  'geometry',
+  `la${String.fromCharCode(0x200b)}t`, // zero-width space
+  `lat${String.fromCharCode(0xad)}`, // soft hyphen
+  `la${String.fromCharCode(0x2060)}t`, // word joiner
+  `lat${String.fromCodePoint(0xe0041)}`, // a tag character
+  'ＬＡＴ', // full-width LAT
+  'la-t',
+  'l.a.t',
+  `LAT${String.fromCharCode(0x130)}TUDE`, // a non-ASCII letter is dropped in both
+  'rpm',
+  'latency',
+  'lat2',
+  'gpslat',
+  'locations',
+  'mc_st',
+  '',
+];
+
+describe('isLocationShown, through locationShown (TypeScript)', () => {
+  it.each(CASES)('%s', (_label, reviewed, withheld, typeId, shown) => {
+    expect(isLocationShown(reviewed, withheld, typeId)).toBe(shown);
+    const settings = { reviewedCategoryIds: reviewed, withheldCategoryIds: withheld };
+    expect(locationShown(settings, typeId)).toBe(shown);
   });
 });
 
-describe.skipIf(testDatabaseAdminUrl === undefined)(
-  'locationShownSql agrees with locationShown on every case (PostgreSQL)',
+describe('the database tests run in CI', () => {
+  it('has a test database in CI (fails instead of skipping)', () => {
+    if (IN_CI) expect(testDatabaseAdminUrl, 'TEST_DATABASE_ADMIN_URL in CI').toBeDefined();
+  });
+});
+
+describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)(
+  'the SQL copies agree with the TypeScript rules on every case (PostgreSQL)',
   () => {
     let testDb: TestDatabase;
     let db: Database;
 
     beforeAll(async () => {
+      // In CI without a database this throws, so the suite fails instead of skipping.
       testDb = await createTestDatabase();
       db = createDatabase({ url: testDb.adminUrl, applicationName: 'test', poolMax: 1 });
     }, 120_000);
@@ -52,12 +128,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await testDb?.drop();
     });
 
-    it.each(CASES)('%s', async (_label, withheld, typeId, shown) => {
-      const settings = { withheldCategoryIds: withheld } as LiveSettings;
+    it.each(CASES)('locationShownSql: %s', async (_label, reviewed, withheld, typeId, shown) => {
+      const settings = {
+        reviewedCategoryIds: reviewed,
+        withheldCategoryIds: withheld,
+      } as LiveSettings;
       const { rows } = await sql<{ shown: boolean }>`
         SELECT ${locationShownSql(settings, sql`${typeId}::text`)} AS shown`.execute(db);
       expect(rows[0]?.shown).toBe(shown);
-      expect(rows[0]?.shown).toBe(locationShown(withheld, typeId));
+      expect(rows[0]?.shown).toBe(isLocationShown(reviewed, withheld, typeId));
+    });
+
+    it.each(KEYS.map((k) => [JSON.stringify(k), k]))('locationKeySql: %s', async (_label, key) => {
+      const { rows } = await sql<{ hit: boolean }>`
+          SELECT ${locationKeySql(sql`${key}::text`)} AS hit`.execute(db);
+      expect(rows[0]?.hit).toBe(isLocationKey(key));
+    });
+
+    it('the key table covers both answers', () => {
+      expect(KEYS.some(isLocationKey)).toBe(true);
+      expect(KEYS.some((k) => !isLocationKey(k))).toBe(true);
     });
   },
 );

@@ -97,7 +97,11 @@ export const assetParameterSchema = z.object({
   dataType: z.enum(['number', 'text', 'boolean', 'json']),
   /** Parameter group as reported (not the asset category). */
   category: orNull(text),
-  lastSeenAt: z.iso.datetime(),
+  /**
+   * When the key was last reported, only when that time lies in one of the caller's periods (or always for an
+   * all-projects admin); null when the newest sighting is outside them (never the end of a period, L1).
+   */
+  lastSeenAt: orNull(z.iso.datetime()),
 });
 
 export const assetParametersResponseSchema = z.object({

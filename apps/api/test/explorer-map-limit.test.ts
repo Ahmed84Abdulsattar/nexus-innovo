@@ -83,4 +83,19 @@ describe('mapLimit (explorer reads, S5-03 security L-2)', () => {
   it('returns an empty list for no tasks', async () => {
     expect(await mapLimit([], 2)).toEqual([]);
   });
+
+  it('throws a RangeError for a limit below 1 or not whole, and starts no task (L4)', async () => {
+    let started = 0;
+    const tasks = [
+      async () => {
+        started += 1;
+        return 1;
+      },
+    ];
+    for (const limit of [0, -1, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(mapLimit(tasks, limit), String(limit)).rejects.toBeInstanceOf(RangeError);
+    }
+    await expect(mapLimit([], 0)).rejects.toBeInstanceOf(RangeError);
+    expect(started).toBe(0);
+  });
 });

@@ -76,5 +76,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await c.end();
       }
     });
+
+    it('refuses the API role both location privacy lists, also a "show everything" value (Q71, Q55)', async () => {
+      const seeded = await admin.query<{ value: unknown }>(
+        `SELECT value FROM core.setting WHERE key = 'privacy.location_reviewed_category_ids'`,
+      );
+      // Migration 0013 seeds the known categories that are not withheld.
+      expect(seeded.rows[0]?.value).toEqual(['18', '71', '79', '93', '133', '135']);
+      const c = new pg.Client({ connectionString: db.adminUrl });
+      await c.connect();
+      try {
+        await c.query('SET ROLE nexus_api');
+        for (const key of [
+          'privacy.location_reviewed_category_ids',
+          'privacy.location_withheld_category_ids',
+        ]) {
+          for (const value of [['18', '67', '999'], [], 1]) {
+            const code = await c
+              .query(`UPDATE core.setting SET value = $2::jsonb WHERE key = $1`, [
+                key,
+                JSON.stringify(value),
+              ])
+              .then(
+                () => undefined,
+                (e: { code?: string }) => e.code,
+              );
+            expect(code, `${key} = ${JSON.stringify(value)}`).toBe('42501');
+          }
+        }
+      } finally {
+        await c.end();
+      }
+      const after = await admin.query<{ value: unknown }>(
+        `SELECT value FROM core.setting WHERE key = 'privacy.location_reviewed_category_ids'`,
+      );
+      expect(after.rows[0]?.value).toEqual(seeded.rows[0]?.value);
+    });
   },
 );

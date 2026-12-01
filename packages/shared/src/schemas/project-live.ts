@@ -144,7 +144,8 @@ export type ProjectAssetsQuery = z.infer<typeof projectAssetsQuerySchema>;
 /**
  * One physical asset with its live status, location and newest packet time. No latest values
  * (fetch them per asset, docs/10). Latitude and longitude are null when there is no stored position
- * and always for withheld categories (setting privacy.location_withheld_category_ids, Q55).
+ * and unless the asset's category is reviewed and not withheld (settings
+ * privacy.location_reviewed_category_ids and privacy.location_withheld_category_ids; Q55, Q71).
  */
 export const projectAssetItemSchema = z.object({
   id: z.uuid(),
