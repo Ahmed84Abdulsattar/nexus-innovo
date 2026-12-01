@@ -67,6 +67,8 @@ export const equipmentItemSchema = z.object({
   name: text,
   assetType: orNull(text),
   assetTypeName: orNull(text),
+  /** `core.asset_type.icon` of the Nexus type; null without a type. Always sent; optional only for older clients. */
+  icon: orNull(text).optional(),
   category: orNull(text),
   categoryName: orNull(text),
   siteName: orNull(text),

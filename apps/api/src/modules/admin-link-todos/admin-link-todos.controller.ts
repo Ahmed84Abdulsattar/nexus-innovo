@@ -54,7 +54,7 @@ export class AdminLinkTodosController {
     @Query() query: AdminLinkTodoListQueryDto,
   ): Promise<AdminLinkTodoPageDto> {
     if (!auth.access.allProjects) throw new ForbiddenException(NEEDS_ALL_PROJECTS);
-    const { items, next } = await this.todos.list(query);
+    const { items, next } = await this.todos.list(auth.access, query);
     return { items, nextCursor: next };
   }
 
@@ -91,7 +91,7 @@ export class AdminLinkTodosController {
     @Param() params: AdminLinkTodoParamsDto,
   ): Promise<AdminLinkTodoConfirmResultDto> {
     if (!auth.access.allProjects) throw new ForbiddenException(NEEDS_ALL_PROJECTS);
-    return this.todos.confirm(params.id, auth.userId, audit);
+    return this.todos.confirm(auth.access, params.id, auth.userId, audit);
   }
 
   /**
@@ -116,6 +116,6 @@ export class AdminLinkTodosController {
     @Body() body: AdminLinkTodoDismissDto,
   ): Promise<AdminLinkTodoDto> {
     if (!auth.access.allProjects) throw new ForbiddenException(NEEDS_ALL_PROJECTS);
-    return this.todos.dismiss(params.id, body.reason, auth.userId, audit);
+    return this.todos.dismiss(auth.access, params.id, body.reason, auth.userId, audit);
   }
 }

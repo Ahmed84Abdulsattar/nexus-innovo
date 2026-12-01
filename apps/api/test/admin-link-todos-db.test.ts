@@ -324,6 +324,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(row?.source_payload).toEqual({ externalId: todo.externalId, name: 'Payload site' });
       });
 
+      it('lists candidateProjects with their names next to candidateProjectIds, in the same order', async () => {
+        const a = await makeProject('Same name');
+        const b = await makeProject('Same name', true); // a retired candidate keeps its name
+        const todo = await makeTodo({
+          name: 'Same name',
+          reason: 'ambiguous_name',
+          extra: { candidateProjectIds: [b, NOBODY, a] },
+        });
+        const page = adminLinkTodoPageSchema.parse(
+          (await call('GET', `/admin/link-todo?q=${todo.externalId}`, 'admin')).json(),
+        );
+        const item = page.items.find((i) => i.id === todo.id);
+        expect(item?.candidateProjectIds).toEqual([b, NOBODY, a]);
+        // An id that names no project is left out of candidateProjects.
+        expect(item?.candidateProjects).toEqual([
+          { id: b, name: 'Same name' },
+          { id: a, name: 'Same name' },
+        ]);
+        // The item returned by dismiss carries them too; an item without candidates has an empty list.
+        const dismissed = await call('POST', `/admin/link-todo/${todo.id}/dismiss`, 'admin', {});
+        expect(adminLinkTodoSchema.parse(dismissed.json()).candidateProjects).toHaveLength(2);
+        const plain = await makeTodo({ name: 'No candidates' });
+        const res = await call('POST', `/admin/link-todo/${plain.id}/dismiss`, 'admin', {});
+        expect(adminLinkTodoSchema.parse(res.json()).candidateProjects).toEqual([]);
+      });
+
       it('a confirm and a dismiss wait for the worker lock (the advisory lock of match-or-create) (L1, L5)', async () => {
         const p = await makeProject('Locked site');
         const a = await makeTodo({ name: 'Locked site', suggested: p });

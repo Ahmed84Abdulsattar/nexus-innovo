@@ -9,6 +9,8 @@ import type {
 import { sql } from 'kysely';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
+import type { AccessContext } from '../../common/auth/access-context.js';
+import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import { decodeCursor, encodeCursor, isoTs } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
@@ -88,7 +90,40 @@ export class AdminLinkTodosRepository {
     private readonly sources: AdminProjectSourcesRepository,
   ) {}
 
+  /**
+   * Adds `candidateProjects` (id and name, in the order of `candidateProjectIds`) to the items, with ONE scoped read.
+   * The routes are for all-projects admins only, so the scope never hides a candidate in practice; it is applied
+   * anyway (CLAUDE.md rule 6). Ids that name no project are left out.
+   */
+  private async withCandidates(
+    executor: Database,
+    access: AccessContext,
+    items: AdminLinkTodo[],
+  ): Promise<AdminLinkTodo[]> {
+    const ids = [...new Set(items.flatMap((i) => i.candidateProjectIds))];
+    const names = new Map<string, string>();
+    if (ids.length > 0) {
+      const rows = await withProjectScope(
+        executor
+          .selectFrom('core.project as p')
+          .select(['p.id', 'p.name'])
+          .where('p.id', 'in', ids),
+        access,
+        'p.id',
+      ).execute();
+      for (const r of rows) names.set(r.id, r.name.slice(0, 600));
+    }
+    return items.map((i) => ({
+      ...i,
+      candidateProjects: i.candidateProjectIds.flatMap((id) => {
+        const name = names.get(id);
+        return name === undefined ? [] : [{ id, name }];
+      }),
+    }));
+  }
+
   async list(
+    access: AccessContext,
     query: AdminLinkTodoListQuery,
   ): Promise<{ items: AdminLinkTodo[]; next: string | null }> {
     let qb = todoQuery(this.db);
@@ -120,13 +155,14 @@ export class AdminLinkTodosRepository {
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
     return {
-      items: page.map(toTodo),
+      items: await this.withCandidates(this.db, access, page.map(toTodo)),
       next: rows.length > query.limit && last ? encodeCursor(last.created_at, last.id) : null,
     };
   }
 
-  private async find(trx: Database, id: string): Promise<AdminLinkTodo> {
-    return toTodo(await todoQuery(trx).where('t.id', '=', id).executeTakeFirstOrThrow());
+  private async find(trx: Database, access: AccessContext, id: string): Promise<AdminLinkTodo> {
+    const item = toTodo(await todoQuery(trx).where('t.id', '=', id).executeTakeFirstOrThrow());
+    return (await this.withCandidates(trx, access, [item]))[0] as AdminLinkTodo;
   }
 
   /**
@@ -136,6 +172,7 @@ export class AdminLinkTodosRepository {
    * site id was linked meanwhile; 422 for a non-site item or a disabled source system.
    */
   async confirm(
+    access: AccessContext,
     id: string,
     actorUserId: string,
     ctx: AuditContext,
@@ -204,7 +241,7 @@ export class AdminLinkTodosRepository {
           ctx,
           trx,
         );
-        return { item: await this.find(trx, id), link };
+        return { item: await this.find(trx, access, id), link };
       }),
     );
   }
@@ -247,6 +284,7 @@ export class AdminLinkTodosRepository {
    * that reason. 404 unknown; 409 when it was already linked; dismissing an ignored item again changes nothing.
    */
   async dismiss(
+    access: AccessContext,
     id: string,
     reason: string | undefined,
     actorUserId: string,
@@ -263,7 +301,7 @@ export class AdminLinkTodosRepository {
           .forUpdate()
           .executeTakeFirst();
         if (!todo) throw new NotFoundException('Link to-do item not found.');
-        if (todo.status === 'ignored') return this.find(trx, id);
+        if (todo.status === 'ignored') return this.find(trx, access, id);
         if (todo.status === 'linked')
           throw conflict('link_todo_already_linked', 'The item is already linked.');
         await trx
@@ -291,7 +329,7 @@ export class AdminLinkTodosRepository {
           ctx,
           trx,
         );
-        return this.find(trx, id);
+        return this.find(trx, access, id);
       }),
     );
   }

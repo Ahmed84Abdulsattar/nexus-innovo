@@ -1,11 +1,15 @@
 import 'reflect-metadata';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { meResponseSchema } from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresMeRepository } from '../src/modules/access/me.repository.js';
 import { PROJECT_STATE_KEYS } from '../src/modules/config/client-config.js';
 import { PostgresClientConfigRepository } from '../src/modules/config/config.repository.js';
+import { createDbApp, type DbApp } from './helpers/db-app.js';
 
 describe.skipIf(testDatabaseAdminUrl === undefined)(
   '/me and /config repositories on PostgreSQL',
@@ -77,3 +81,51 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
   },
 );
+
+/**
+ * The web reads `projectScope.all` from GET /v1/me (S3-05 allProjects): the real app on a seeded database, signed in
+ * as the dev users, and the OpenAPI document both keep it a required boolean.
+ */
+describe.skipIf(testDatabaseAdminUrl === undefined)('GET /v1/me projectScope.all', () => {
+  let testDb: TestDatabase;
+  let api: DbApp;
+
+  beforeAll(async () => {
+    testDb = await createTestDatabase({ seed: true });
+    api = await createDbApp(testDb.adminUrl);
+  }, 120_000);
+  afterAll(async () => {
+    await api?.app.close();
+    await testDb?.drop();
+  });
+
+  it('is true with no project ids for all-projects roles, false with the granted ids otherwise', async () => {
+    for (const user of ['admin', 'leadership']) {
+      const res = await api.get('/v1/me', user);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(meResponseSchema.parse(res.json()).projectScope, user).toEqual({
+        all: true,
+        projectIds: [],
+      });
+    }
+    for (const user of ['project_manager', 'site_user']) {
+      const scope = meResponseSchema.parse((await api.get('/v1/me', user)).json()).projectScope;
+      expect(scope.all, user).toBe(false);
+      expect(scope.projectIds.length, user).toBeGreaterThan(0);
+      expect(scope.projectIds, user).toEqual([...scope.projectIds].sort());
+    }
+  });
+
+  it('is a required boolean in the committed OpenAPI document', () => {
+    const doc = JSON.parse(
+      readFileSync(fileURLToPath(new URL('../openapi.json', import.meta.url)), 'utf8'),
+    ) as { components: { schemas: Record<string, unknown> } };
+    const me = doc.components.schemas['MeResponseDto_Output'] as {
+      properties: { projectScope: { properties: { all: { type: string } }; required: string[] } };
+      required: string[];
+    };
+    expect(me.required).toContain('projectScope');
+    expect(me.properties.projectScope.properties.all.type).toBe('boolean');
+    expect(me.properties.projectScope.required).toContain('all');
+  });
+});
