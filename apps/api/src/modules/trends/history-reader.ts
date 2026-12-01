@@ -333,8 +333,6 @@ export class HistoryReader {
           sql<boolean>`r.bucket > ${from.toISOString()}::timestamptz - make_interval(secs => ${width}::double precision) AND r.bucket < ${to.toISOString()}::timestamptz`,
         )
         .where(sql<boolean>`jsonb_typeof(r.stats -> ${q.key}::text) = 'object'`)
-        // A negative packet count is not a count (S5-03 L-4): such a row is dropped.
-        .where(sql<boolean>`r.packets >= 0`)
         .where(
           sql<boolean>`r.bucket >= pp.valid_from AND (pp.valid_to IS NULL OR r.bucket + make_interval(secs => ${width}::double precision) <= pp.valid_to)`,
         )
@@ -353,6 +351,8 @@ export class HistoryReader {
       if (r.mn === null || r.av === null || r.mx === null || r.lst === null || count === null) {
         continue;
       }
+      // A negative packet count is not a count (S5-03 L-4): the row is dropped. Checked here, not in SQL: a
+      // `packets >= 0` predicate changed the plan of the rollup join and broke the 300 ms p95 (history-perf test).
       if (!Number.isSafeInteger(packets) || packets < 0) continue;
       out.push({
         t: new Date(r.t).toISOString(),
