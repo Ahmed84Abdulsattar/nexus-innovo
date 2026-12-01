@@ -14,7 +14,8 @@ export function Table({
       // A scrollable region must be keyboard focusable (axe: scrollable-region-focusable).
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
       tabIndex={0}
-      className="overflow-x-auto rounded-lg border border-border bg-surface-raised shadow-card"
+      // `relative`: an absolutely positioned child (an sr-only header) stays inside the scroll region.
+      className="relative overflow-x-auto rounded-lg border border-border bg-surface-raised shadow-card"
     >
       <table className={cn('w-full border-collapse text-left text-sm', className)} {...props} />
     </div>

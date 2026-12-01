@@ -1,5 +1,6 @@
-import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict, unprocessableWithCode } from '../../common/http/problem-code.js';
 import { sql } from 'kysely';
 
 const IDENTITY_LOCK_NAME = 'nexus.admin_projects.identity';
@@ -28,7 +29,7 @@ export async function assertNameFree(
        AND (${exceptProjectId}::uuid IS NULL OR id <> ${exceptProjectId}::uuid)
      LIMIT 1`.execute(trx);
   if (rows.length > 0) {
-    throw new ConflictException('Another active project already has this name.');
+    throw conflict('project_name_taken', 'Another active project already has this name.');
   }
 }
 
@@ -44,7 +45,7 @@ export async function assertCodeFree(
        AND (${exceptProjectId}::uuid IS NULL OR id <> ${exceptProjectId}::uuid)
      LIMIT 1`.execute(trx);
   if (rows.length > 0) {
-    throw new ConflictException('Another project already has this code.');
+    throw conflict('project_code_taken', 'Another project already has this code.');
   }
 }
 
@@ -55,7 +56,7 @@ export async function assertDistrictExists(trx: Database, districtId: string): P
     .select('id')
     .where('id', '=', districtId)
     .executeTakeFirst();
-  if (!row) throw new UnprocessableEntityException('Unknown district.');
+  if (!row) throw unprocessableWithCode('unknown_district', 'Unknown district.');
 }
 
 /** 422 unless the name is an IANA zone the database knows (a made-up name would break every AT TIME ZONE). */
@@ -63,7 +64,10 @@ export async function assertTimeZoneKnown(trx: Database, timeZone: string): Prom
   const { rows } = await sql<{ name: string }>`
     SELECT name FROM pg_timezone_names WHERE name = ${timeZone} LIMIT 1`.execute(trx);
   if (rows.length === 0) {
-    throw new UnprocessableEntityException(`Unknown time zone "${timeZone.slice(0, 64)}".`);
+    throw unprocessableWithCode(
+      'unknown_time_zone',
+      `Unknown time zone "${timeZone.slice(0, 64)}".`,
+    );
   }
 }
 
@@ -88,7 +92,7 @@ export async function lockProject(
 /** 409 for a retired project: nothing is attached to or edited on it until it is restored. */
 export function assertNotRetired(project: { retired: boolean }): void {
   if (project.retired) {
-    throw new ConflictException('The project is retired. Restore it first.');
+    throw conflict('project_retired', 'The project is retired. Restore it first.');
   }
 }
 

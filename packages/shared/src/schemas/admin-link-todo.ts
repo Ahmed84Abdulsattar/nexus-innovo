@@ -30,6 +30,14 @@ export const adminLinkTodoSchema = z.object({
   suggestedProjectName: orNull(boundedText),
   /** `ambiguous_name` items: the projects that carry the same name (an admin picks one in the project screen). */
   candidateProjectIds: z.array(z.uuid()).max(20),
+  /**
+   * The same candidates with their names, in the order of `candidateProjectIds` (ids that name no project are left
+   * out). The caller is always an all-projects admin. Always sent; optional only for older clients (additive).
+   */
+  candidateProjects: z
+    .array(z.object({ id: z.uuid(), name: boundedText }))
+    .max(20)
+    .optional(),
   status: z.enum(LINK_TODO_STATUSES),
   resolvedBy: orNull(z.uuid()),
   resolvedAt: orNull(z.iso.datetime()),

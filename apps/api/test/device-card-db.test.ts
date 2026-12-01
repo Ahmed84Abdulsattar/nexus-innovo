@@ -25,6 +25,12 @@ interface NewAsset {
   location?: { lat: number; lon: number; altitude?: number; heading?: number };
   retired?: boolean;
   make?: string;
+  /** The typed nameplate columns as the catalogue sync writes them from asset_info (Q67). */
+  serialNo?: string;
+  ratedKva?: string;
+  capacity?: string;
+  /** The asset's own DATOMS site (core.asset.source_site_id / source_site_name, Q67). */
+  site?: { id: string | null; name: string | null };
   info?: Record<string, unknown>;
   lifecycle?: string;
   createdAt?: string;
@@ -67,9 +73,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
     const { rows } = await admin.query<{ id: string }>(
       `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id,
                                source_type_name, source_type_id, make, asset_info, source_lifecycle_status,
-                               source_created_at, retired_at)
+                               source_created_at, retired_at, serial_no, rated_kva, capacity,
+                               source_site_id, source_site_name)
        VALUES ($1, (SELECT id FROM core.asset_type WHERE code = $2), $3, $4, 'sample', $5, $6, $7, $8, $9::jsonb,
-               $10, $11, CASE WHEN $12::boolean THEN now() END)
+               $10, $11, CASE WHEN $12::boolean THEN now() END, $13, $14::numeric, $15, $16, $17)
        RETURNING id`,
       [
         a.project,
@@ -84,6 +91,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
         a.lifecycle ?? null,
         a.createdAt ?? null,
         a.retired ?? false,
+        a.serialNo ?? null,
+        a.ratedKva ?? null,
+        a.capacity ?? null,
+        a.site?.id ?? null,
+        a.site?.name ?? null,
       ],
     );
     const id = (rows[0] as { id: string }).id;
@@ -194,6 +206,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       statusDetails: { fault_code: null, note: 'ok' },
       ageSeconds: 20,
       make: 'Cummins',
+      serialNo: 'SGKP3062',
+      ratedKva: '500',
+      capacity: '0',
+      site: { id: '1270', name: 'GHAFWOODS' },
       lifecycle: 'active',
       createdAt: '2026-01-02T03:04:05Z',
       info: { kva: 500, serial: 'S-9', empty: null },
@@ -212,6 +228,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       },
       location: { lat: 25.123456, lon: 55.654321, altitude: 12.5, heading: 90 },
     });
+    // DG 1's reported site is linked to its own project, so a scoped user may see its name (Q67, L1).
+    await admin.query(
+      `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+       VALUES ($1, 'sample', '1270', 'auto_name')`,
+      [P1],
+    );
     truck = await addAsset({
       project: P1,
       type: 'truck',
@@ -281,24 +303,69 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
         projectId: P1,
         assetType: 'diesel_generator',
         categoryName: 'DGX',
-        siteName: null,
+        // The asset's own DATOMS site as the catalogue sync stored it (Q67), not the project name.
+        siteName: 'GHAFWOODS',
         lifecycleStatus: 'active',
         createdAt: '2026-01-02T03:04:05.000Z',
         nameplate: {
           make: 'Cummins',
           model: null,
-          serialNo: null,
-          ratedKva: null,
-          capacity: null,
+          serialNo: 'SGKP3062',
+          ratedKva: 500,
+          capacity: '0', // a reported 0 stays 0
           info: { kva: 500, serial: 'S-9', empty: null },
         },
       });
+    });
+
+    it('siteName after an admin moved the asset (its site is linked to another project): null for a scoped user, the name for all projects (L1)', async () => {
+      await admin.query(
+        `UPDATE core.project_source SET project_id = $1 WHERE source_system = 'sample' AND external_id = '1270'`,
+        [P2],
+      );
+      try {
+        expect((await card(dg, 'project_manager')).siteName).toBeNull();
+        expect((await card(dg, 'admin')).siteName).toBe('GHAFWOODS');
+      } finally {
+        await admin.query(
+          `UPDATE core.project_source SET project_id = $1 WHERE source_system = 'sample' AND external_id = '1270'`,
+          [P1],
+        );
+      }
+    });
+
+    it('siteName is null for a scoped user once the link is unlinked, and for another source system (L1)', async () => {
+      await admin.query(
+        `UPDATE core.project_source SET unlinked_at = now() WHERE source_system = 'sample' AND external_id = '1270'`,
+      );
+      try {
+        expect((await card(dg, 'project_manager')).siteName).toBeNull();
+      } finally {
+        await admin.query(
+          `UPDATE core.project_source SET unlinked_at = NULL WHERE source_system = 'sample' AND external_id = '1270'`,
+        );
+      }
+      await admin.query(
+        `INSERT INTO core.source_system (code, name) VALUES ('q67other', 'Other') ON CONFLICT DO NOTHING`,
+      );
+      await admin.query(
+        `UPDATE core.project_source SET source_system = 'q67other' WHERE source_system = 'sample' AND external_id = '1270'`,
+      );
+      try {
+        expect((await card(dg, 'project_manager')).siteName).toBeNull();
+      } finally {
+        await admin.query(
+          `UPDATE core.project_source SET source_system = 'sample' WHERE source_system = 'q67other' AND external_id = '1270'`,
+        );
+      }
     });
 
     it('returns null, not a guess, for what is not stored', async () => {
       const c = await card(bare);
       expect(c).toMatchObject({
         categoryName: null,
+        siteName: null,
+        nameplate: { make: null, model: null, serialNo: null, ratedKva: null, capacity: null },
         lifecycleStatus: null,
         createdAt: null,
         status: {

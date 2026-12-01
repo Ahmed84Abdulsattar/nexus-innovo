@@ -21,6 +21,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { CurrentAudit, type AuditContext } from '../../common/audit/audit-context.js';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { ApiConflictCodes } from '../../openapi/problem-responses.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminProjectAccessRepository } from './admin-project-access.repository.js';
 
@@ -58,6 +59,7 @@ export class AdminProjectAccessController {
   @Post()
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 201, description: 'The new grant.', type: ProjectAccessDto })
+  @ApiConflictCodes(['project_access_exists'], 'The grant exists.')
   async grant(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -71,6 +73,7 @@ export class AdminProjectAccessController {
   @Delete(':id')
   @HttpCode(204)
   @ApiResponse({ status: 204, description: 'The grant was revoked.' })
+  @ApiConflictCodes([], 'Only when the data was busy.')
   async revoke(
     @CurrentAudit() audit: AuditContext,
     @Param() params: ProjectAccessParamsDto,

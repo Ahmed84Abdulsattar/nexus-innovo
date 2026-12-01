@@ -20,6 +20,26 @@ export interface SourceSite {
   district?: string;
 }
 
+/**
+ * The typed nameplate columns of `core.asset` (`make`, `model`, `serial_no`, `rated_kva`, `capacity`), each exactly
+ * as the source reports it or null. The connector decides which source key fills which column (DATOMS:
+ * `NAMEPLATE_COLUMN_KEYS` in mapping.ts); numbers are decimal text, never a guessed 0.
+ */
+export interface NameplateColumns {
+  make: string | null;
+  model: string | null;
+  serialNo: string | null;
+  /** Decimal text; `core.asset.rated_kva` is numeric. */
+  ratedKva: string | null;
+  capacity: string | null;
+}
+
+/** The asset's own site as the source reports it (Q67): each part null when the source sends none. */
+export interface ReportedSiteFields {
+  externalId: string | null;
+  name: string | null;
+}
+
 /** One catalogue entry (names and nameplate). */
 export interface SourceAsset {
   externalId: string;
@@ -40,6 +60,14 @@ export interface SourceAsset {
   siteExternalId?: string;
   /** The source's own site for this asset, or null. Nexus does not create projects from it (ADR 0012). */
   sourceSite?: { externalId: string; name: string | null } | null;
+  /**
+   * The site fields stored on the asset for display (`core.asset.source_site_id` / `source_site_name`, Q67). Absent
+   * means the connector does not supply them (stored values kept); present with nulls means the source sent none,
+   * and the stored values are cleared.
+   */
+  reportedSite?: ReportedSiteFields;
+  /** The typed nameplate columns. Absent when the source sent no nameplate (stored values kept, like `nameplate`). */
+  nameplateColumns?: NameplateColumns;
   /** Position from the asset list, or null when missing, invalid or withheld. Stored by the asset-state job (S3-03), not by the catalogue sync. */
   location?: SourceLocation | null;
   /** The source's status label exactly as reported (never translated), or null. */

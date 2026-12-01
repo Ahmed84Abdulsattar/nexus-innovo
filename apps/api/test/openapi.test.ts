@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { PROBLEM_CODES } from '@nexus/shared';
 import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { registeredSchemas } from '../src/common/http/dto.js';
@@ -203,5 +204,57 @@ describe('the OpenAPI document', () => {
       readFileSync(fileURLToPath(new URL('../openapi.json', import.meta.url)), 'utf8'),
     );
     expect(live).toEqual(file);
+  });
+
+  it('declares a coded 409 on every admin write, with data_busy, and the codes come from PROBLEM_CODES', async () => {
+    const t = await appFor('local');
+    const doc = (await t.get('/openapi.json')).json<{
+      paths: Record<string, Record<string, { responses: Record<string, unknown> }>>;
+    }>();
+    const codesOf = (response: unknown): { codes: string[]; required: boolean } | null => {
+      const schema = (
+        response as { content?: Record<string, { schema?: { allOf?: unknown[] } }> } | undefined
+      )?.content?.['application/problem+json']?.schema;
+      const own = schema?.allOf?.[1] as
+        { properties?: { code?: { enum?: string[] } }; required?: string[] } | undefined;
+      const codes = own?.properties?.code?.enum;
+      return codes ? { codes, required: own?.required?.includes('code') === true } : null;
+    };
+    const writes: string[] = [];
+    for (const [path, item] of Object.entries(doc.paths)) {
+      if (!path.startsWith('/v1/admin/')) continue;
+      for (const [method, op] of Object.entries(item)) {
+        if (method === 'get') continue;
+        writes.push(`${method} ${path}`);
+        const c409 = codesOf(op.responses['409']);
+        expect(c409, `${method} ${path}`).not.toBeNull();
+        expect(c409?.required, `${method} ${path}`).toBe(true);
+        expect(c409?.codes, `${method} ${path}`).toContain('data_busy');
+        for (const code of c409?.codes ?? []) expect(PROBLEM_CODES).toContain(code);
+        const c422 = codesOf(op.responses['422']);
+        if (c422) {
+          // Validation failures have no code: on a 422 the code is optional.
+          expect(c422.required, `${method} ${path}`).toBe(false);
+          for (const code of c422.codes) expect(PROBLEM_CODES).toContain(code);
+        }
+      }
+    }
+    expect(writes).toHaveLength(16);
+    // The link-todo confirm lists its cases.
+    const confirm = codesOf(
+      doc.paths['/v1/admin/link-todo/{id}/confirm']?.['post']?.responses['409'],
+    );
+    expect(confirm?.codes).toEqual(
+      expect.arrayContaining([
+        'link_todo_not_open',
+        'link_todo_no_suggestion',
+        'project_retired',
+        'link_todo_suggestion_stale',
+        'source_already_linked',
+      ]),
+    );
+    expect(
+      codesOf(doc.paths['/v1/admin/link-todo/{id}/confirm']?.['post']?.responses['422'])?.codes,
+    ).toEqual(['link_todo_not_site', 'source_system_unavailable']);
   });
 });

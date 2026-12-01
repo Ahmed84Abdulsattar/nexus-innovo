@@ -52,17 +52,25 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
 
 // ---------------------------------------------------------------------------------------------
 // One sanitiser for every DATOMS string Nexus writes (L7). PostgreSQL rejects U+0000 in text and
-// jsonb, so one bad row would fail a whole batch; control characters and the bidi overrides can
-// also hide or reorder text on screen. They are STRIPPED from free text and REJECT ids and keys.
+// jsonb, so one bad row would fail a whole batch; control characters, invisible characters and the bidi
+// controls can also hide or reorder text on screen. They are STRIPPED from free text and REJECT ids and keys.
 // ---------------------------------------------------------------------------------------------
 
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CHARS_G = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+/**
+ * Characters removed from free text and refused in ids and keys (security review L2 of Q67):
+ * - C0 controls U+0000-U+001F, DEL U+007F and the C1 controls U+0080-U+009F;
+ * - U+061C (Arabic letter mark), U+200B-U+200F (zero-width space, joiners, LRM, RLM);
+ * - U+2028 / U+2029 (line and paragraph separators);
+ * - the bidi embeddings and overrides U+202A-U+202E and isolates U+2066-U+2069;
+ * - U+FEFF (zero-width no-break space / byte order mark).
+ */
+const UNSAFE_CLASS =
+  '[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]';
 // A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
-const LONE_SURROGATE_G = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const UNSAFE_CHARS =
-  // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
+const UNSAFE_CHARS_G = new RegExp(UNSAFE_CLASS, 'g');
+const LONE_SURROGATE_G = new RegExp(LONE_SURROGATE, 'g');
+const UNSAFE_CHARS = new RegExp(`${UNSAFE_CLASS}|${LONE_SURROGATE}`);
 
 /** Strips unsafe characters and turns a lone surrogate into U+FFFD. */
 function cleanString(v: string): string {
@@ -79,6 +87,8 @@ function setOwn(target: Record<string, unknown>, key: string, value: unknown): v
   });
 }
 
+/** Longest site name we store (the API returns text up to 500 characters). A longer one is absent, never cut. */
+export const SITE_NAME_MAX_CHARS = 500;
 /** Longest status label we store. A longer one is treated as absent, never cut (it is shown as reported). */
 export const STATUS_MAX_CHARS = 64;
 /** A site id: letters, digits, `_`, `-`; after trimming. Anything else is absent. */
@@ -236,6 +246,17 @@ export interface MappedAsset {
   /** The source's site (`site_id`, `site_name`) or null. Nexus creates no project from it (ADR 0012). */
   sourceSite: { externalId: string; name: string | null } | null;
   /**
+   * `site_id` and `site_name` as reported, each on its own, for `core.asset.source_site_id` / `source_site_name`
+   * (Q67). ALWAYS present: null when DATOMS sends none (or an unusable value), so a site DATOMS stops sending is
+   * cleared, never kept or guessed.
+   */
+  reportedSite: { externalId: string | null; name: string | null };
+  /**
+   * The typed nameplate columns read from `asset_info` (Q67, `NAMEPLATE_COLUMN_KEYS`). Absent when the row has
+   * no `asset_info` (then the stored nameplate and these columns are left alone, like `nameplate`).
+   */
+  nameplateColumns: NameplateColumns | undefined;
+  /**
    * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. Whether a category's
    * position may be stored is decided by the setting `privacy.location_withheld_category_ids` (the
    * worker applies it with `sourceTypeId`; Q55), not here.
@@ -277,10 +298,85 @@ export function mapSiteId(v: unknown): string | undefined {
   return SITE_ID_PATTERN.test(t) ? t : undefined;
 }
 
+/**
+ * The typed nameplate columns of `core.asset`, each exactly as reported or null (Q67). Same shape as
+ * `NameplateColumns` in packages/connectors/core (the connector checks that at compile time).
+ */
+export interface NameplateColumns {
+  make: string | null;
+  model: string | null;
+  serialNo: string | null;
+  /** Decimal text (the column is `numeric`): only from a finite number or a strictly numeric string. */
+  ratedKva: string | null;
+  /** Decimal text (the column is `text`), same rule as `ratedKva`. The unit is not stated by DATOMS. */
+  capacity: string | null;
+}
+
+/**
+ * Which `asset_info` key fills which typed column. One key, one meaning, in every DATOMS category: the column is
+ * filled only where the asset's own `asset_info` carries the key (the fixtures show `make`, `model` and `sl_no`
+ * in every category, `kva` in DG Set, Tower Crane, Construction Equipment, Bus and Truck, `capacity` in all of
+ * those plus Fuel Tank and Solar Inverter; docs/07 section 2.1). No category or asset name is matched in code
+ * (CLAUDE.md rule 3), and no other key is borrowed: Solar Inverter's `system_capacity_kwp` is NOT `capacity`.
+ * Every other key stays in `asset_info` only (shown as `nameplate.info`).
+ */
+export const NAMEPLATE_COLUMN_KEYS = {
+  make: 'make',
+  model: 'model',
+  serialNo: 'sl_no',
+  ratedKva: 'kva',
+  capacity: 'capacity',
+} as const satisfies Record<keyof NameplateColumns, string>;
+
+/**
+ * Longest `make`, `model` and `sl_no` text stored in the typed columns: 500, the API's text limit, like
+ * `SITE_NAME_MAX_CHARS`, so a stored value is never cut on the way out (QA L-1). A longer one is null (the
+ * whole value stays in `asset_info`).
+ */
+export const NAMEPLATE_TEXT_MAX_CHARS = SITE_NAME_MAX_CHARS;
+
+/** Longest numeric text accepted for `kva` / `capacity` (a longer one is absent, never cut). */
+export const MAX_NUMERIC_CHARS = 64;
+/** Strictly numeric: optional minus, digits, optional fraction. No spaces, units, exponent, hex or commas. */
+const STRICT_NUMERIC = /^-?\d+(?:\.\d+)?$/;
+
+/**
+ * A nameplate number as decimal text: a finite JSON number, or a string that is strictly numeric. Anything else
+ * (null, "", "650 kVA", "n/a", true, an object) is null, never 0.
+ *
+ * A number goes through the same strict check as a string (security review L3): JavaScript prints values from
+ * 1e21 up and below 1e-6 with an exponent ("1e+21", "1e-7"), which the `numeric` column would read back as a
+ * different text and so rewrite the row on every sync; such a value is null (it stays in `asset_info`). `-0` is
+ * "0".
+ */
+export function mapNameplateNumber(v: unknown): string | null {
+  const text = typeof v === 'number' ? (Number.isFinite(v) ? String(v) : null) : v;
+  if (typeof text !== 'string' || text.length > MAX_NUMERIC_CHARS) return null;
+  return STRICT_NUMERIC.test(text) ? text : null;
+}
+
+/** The typed columns from `asset_info` (already sanitised). Absent key, wrong type or over 500 characters: null. */
+export function mapNameplateColumns(info: Record<string, unknown>): NameplateColumns {
+  const own = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(info, key) ? info[key] : undefined;
+  return {
+    make: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.make), NAMEPLATE_TEXT_MAX_CHARS),
+    model: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.model), NAMEPLATE_TEXT_MAX_CHARS),
+    serialNo: sanitizeText(own(NAMEPLATE_COLUMN_KEYS.serialNo), NAMEPLATE_TEXT_MAX_CHARS),
+    ratedKva: mapNameplateNumber(own(NAMEPLATE_COLUMN_KEYS.ratedKva)),
+    capacity: mapNameplateNumber(own(NAMEPLATE_COLUMN_KEYS.capacity)),
+  };
+}
+
 export function mapAsset(raw: RawAsset): MappedAsset {
   const created = raw.created_at ? new Date(raw.created_at) : undefined;
   const siteId = mapSiteId(raw.site_id);
+  // At most 500 characters, the API's text limit, so a stored name is never cut on the way out (I1).
+  const siteName = sanitizeText(raw.site_name, SITE_NAME_MAX_CHARS);
   const category = sanitizeText(raw.category_name);
+  const nameplate = raw.asset_info
+    ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)
+    : undefined;
   return {
     externalId: String(raw.id),
     name: sanitizeText(raw.name) ?? undefined,
@@ -288,12 +384,11 @@ export function mapAsset(raw: RawAsset): MappedAsset {
     sourceTypeName: category ?? undefined,
     sourceTypeId: mapCategoryId(raw.category_id),
     lifecycleStatus: sanitizeText(raw.lifecycle_status) ?? undefined,
-    nameplate: raw.asset_info
-      ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)
-      : undefined,
+    nameplate,
+    nameplateColumns: nameplate ? mapNameplateColumns(nameplate) : undefined,
     siteExternalId: siteId,
-    sourceSite:
-      siteId === undefined ? null : { externalId: siteId, name: sanitizeText(raw.site_name) },
+    sourceSite: siteId === undefined ? null : { externalId: siteId, name: siteName },
+    reportedSite: { externalId: siteId ?? null, name: siteName },
     location: mapLocation(raw.latitude, raw.longitude),
     sourceStatus: sanitizeText(raw.status, STATUS_MAX_CHARS),
   };

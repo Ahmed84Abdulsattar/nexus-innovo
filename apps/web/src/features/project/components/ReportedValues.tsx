@@ -1,5 +1,6 @@
 import type { LiveValue } from '@nexus/shared';
-import { formatDubai, formatReported } from '../format';
+import { ReportedValue } from '../../../components/data/ReportedValue';
+import { formatDubai } from '../format';
 
 /**
  * Values exactly as DATOMS reported them, rendered generically (docs/11 rule 2): the display name and
@@ -34,9 +35,8 @@ export function ReportedValues({
           <dt className="min-w-0 text-fg-muted [overflow-wrap:anywhere]">
             {entry.displayName ?? entry.key}
           </dt>
-          <dd className="text-right font-medium">
-            {formatReported(entry.value)}
-            {entry.unit ? ` ${entry.unit}` : ''}
+          <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
+            <ReportedValue value={entry.value} unit={entry.unit} />
           </dd>
         </div>
       ))}

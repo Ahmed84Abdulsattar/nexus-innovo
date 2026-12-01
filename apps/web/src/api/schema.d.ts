@@ -903,6 +903,7 @@ export interface components {
                 name: string;
                 assetType: string | null;
                 assetTypeName: string | null;
+                icon?: string | null;
                 category: string | null;
                 make: string | null;
                 model: string | null;
@@ -927,6 +928,7 @@ export interface components {
                 name: string;
                 assetType: string | null;
                 assetTypeName: string | null;
+                icon?: string | null;
                 category: string | null;
                 categoryName: string | null;
                 siteName: string | null;
@@ -1561,6 +1563,11 @@ export interface components {
                 suggestedProjectId: string | null;
                 suggestedProjectName: string | null;
                 candidateProjectIds: string[];
+                candidateProjects?: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                }[];
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
                 resolvedBy: string | null;
@@ -1583,6 +1590,11 @@ export interface components {
                 suggestedProjectId: string | null;
                 suggestedProjectName: string | null;
                 candidateProjectIds: string[];
+                candidateProjects?: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                }[];
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
                 resolvedBy: string | null;
@@ -1628,6 +1640,11 @@ export interface components {
             suggestedProjectId: string | null;
             suggestedProjectName: string | null;
             candidateProjectIds: string[];
+            candidateProjects?: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            }[];
             /** @enum {string} */
             status: "open" | "linked" | "ignored";
             resolvedBy: string | null;
@@ -2589,6 +2606,21 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Deactivating yourself, or leaving Nexus without an admin. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "cannot_deactivate_self" | "last_admin" | "data_busy";
+                    };
+                };
+            };
             /** @description Validation failed; see `errors`. */
             422: {
                 headers: {
@@ -2651,13 +2683,34 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation failed; see `errors`. */
+            /** @description The user already holds the role. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "role_already_held" | "data_busy";
+                    };
+                };
+            };
+            /** @description Unknown role. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "unknown_role";
+                    };
                 };
             };
         };
@@ -2706,6 +2759,21 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description It would leave Nexus without an admin. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "last_admin" | "data_busy";
+                    };
                 };
             };
         };
@@ -2804,13 +2872,34 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation failed; see `errors`. */
+            /** @description The mapping exists. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "group_role_exists" | "data_busy";
+                    };
+                };
+            };
+            /** @description Unknown role. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "unknown_role";
+                    };
                 };
             };
         };
@@ -2859,6 +2948,21 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The last mapping that gives an admin role, or no admin would be left. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "last_admin_group_mapping" | "last_admin" | "data_busy";
+                    };
                 };
             };
         };
@@ -2957,6 +3061,21 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description The grant exists. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "project_access_exists" | "data_busy";
+                    };
+                };
+            };
             /** @description Validation failed; see `errors`. */
             422: {
                 headers: {
@@ -3011,6 +3130,21 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Only when the data was busy. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "data_busy";
+                    };
                 };
             };
         };
@@ -3203,13 +3337,34 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation failed; see `errors`. */
+            /** @description Duplicate name or code. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "project_name_taken" | "project_code_taken" | "data_busy";
+                    };
+                };
+            };
+            /** @description Unknown district or time zone. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "unknown_district" | "unknown_time_zone";
+                    };
                 };
             };
         };
@@ -3314,13 +3469,34 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation failed; see `errors`. */
+            /** @description Retired project, duplicate name or code, or a retire the worker owns. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "project_retired" | "project_name_taken" | "project_code_taken" | "project_has_created_link" | "data_busy";
+                    };
+                };
+            };
+            /** @description Unknown district or time zone. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "unknown_district" | "unknown_time_zone";
+                    };
                 };
             };
         };
@@ -3425,13 +3601,34 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Validation failed; see `errors`. */
+            /** @description Retired project, an id already linked, or a second feeding link. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "project_retired" | "source_already_linked" | "source_feed_taken" | "data_busy";
+                    };
+                };
+            };
+            /** @description Unknown or disabled source system. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "source_system_unavailable";
+                    };
                 };
             };
         };
@@ -3486,6 +3683,21 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description An unlinked link, or a second feeding link. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "source_link_unlinked" | "source_feed_taken" | "data_busy";
+                    };
                 };
             };
             /** @description Validation failed; see `errors`. */
@@ -3551,6 +3763,21 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description The link is already unlinked. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "source_link_unlinked" | "data_busy";
+                    };
+                };
+            };
             /** @description Validation failed; see `errors`. */
             422: {
                 headers: {
@@ -3613,6 +3840,21 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description A retired project or asset. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "project_retired" | "asset_retired" | "data_busy";
+                    };
+                };
+            };
             /** @description Validation failed; see `errors`. */
             422: {
                 headers: {
@@ -3673,6 +3915,21 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Only when the data was busy. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "data_busy";
+                    };
                 };
             };
             /** @description Validation failed; see `errors`. */
@@ -3883,6 +4140,36 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description The item is not open or has no suggestion, the suggested project was retired, the exact-name match changed, or the site id was linked meanwhile. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "link_todo_not_open" | "link_todo_no_suggestion" | "project_retired" | "link_todo_suggestion_stale" | "source_already_linked" | "data_busy";
+                    };
+                };
+            };
+            /** @description Not a site item, or a disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "link_todo_not_site" | "source_system_unavailable";
+                    };
+                };
+            };
         };
     };
     AdminLinkTodosController_dismiss: {
@@ -3934,6 +4221,21 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The item is already linked. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "link_todo_already_linked" | "data_busy";
+                    };
                 };
             };
             /** @description Validation failed; see `errors`. */

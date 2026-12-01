@@ -8,7 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionKey } from '@nexus/shared';
 import { AccessProvider, type Access } from '../src/auth';
 import { ExplorerPage } from '../src/features/explorer/ExplorerPage';
-import { EXPLORER_DG, EXPLORER_DG_OLD, EXPLORER_SOLAR, EXPLORER_TRUCK } from '../src/test/explorer';
+import {
+  EXPLORER_DG,
+  EXPLORER_DG_OLD,
+  EXPLORER_SOLAR,
+  EXPLORER_TRUCK,
+  explorerHandlers,
+} from '../src/test/explorer';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
 
@@ -100,6 +106,9 @@ const lastOption = () => charts.options.at(-1) as { series: { id: string; data: 
 
 beforeEach(() => {
   charts.options.length = 0;
+  // The shared handler list answers GET /v1/assets/{id} with the equipment fake first; these tests
+  // read the explorer fake's latest values.
+  server.use(...explorerHandlers());
 });
 afterEach(() => {
   server.events.removeAllListeners();

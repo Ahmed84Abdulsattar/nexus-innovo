@@ -64,14 +64,16 @@ export default function ArcgisMap({
     managerRef.current?.setFocus(focus);
   }, [focus, apiKey]);
 
-  // data-basemap-status, data-camera-center (lng,lat) and data-pin-count are the e2e hooks. Pins and the list keep working
-  // when the tiles fail; only a quiet notice is added.
+  // data-basemap-status, data-camera-center (lng,lat), data-pin-count and (dev only) data-pin-points
+  // are the e2e hooks. Pins and the list keep working when the tiles fail; only a quiet notice is
+  // added.
   return (
     <div
       className="relative size-full"
       data-basemap-status={basemap}
       data-camera-center={report.center}
       data-pin-count={report.pins}
+      data-pin-points={report.points}
     >
       <div ref={containerRef} className="size-full" />
       {basemap === 'failed' ? (

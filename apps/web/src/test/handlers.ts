@@ -6,6 +6,7 @@ import {
   summarize,
   type SampleProject,
 } from './sampleProjects';
+import { equipmentHandlers } from './equipment';
 import { explorerHandlers } from './explorer';
 import { projectLiveHandlers } from './projectLive';
 
@@ -84,5 +85,7 @@ export const handlers = [
   projectsSummaryHandler(),
   projectsHandler(),
   ...projectLiveHandlers(),
+  // The equipment fake answers GET /v1/assets/{id} first; the explorer tests put theirs in front.
+  ...equipmentHandlers(),
   ...explorerHandlers(),
 ];

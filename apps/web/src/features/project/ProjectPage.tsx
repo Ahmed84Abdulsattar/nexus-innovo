@@ -74,8 +74,9 @@ function ProjectView({ project }: { project: ProjectDetail }) {
         { replace: true },
       );
       const asset = items.find((entry) => entry.id === id);
+      // Centre on the pin and keep a site-level zoom, so its neighbours stay in view.
       if (asset && asset.latitude !== null && asset.longitude !== null) {
-        setFocus({ lat: asset.latitude, lng: asset.longitude, zoom: ASSET_ZOOM });
+        setFocus({ centerOn: { lat: asset.latitude, lng: asset.longitude } });
       }
     },
     [items, setParams],

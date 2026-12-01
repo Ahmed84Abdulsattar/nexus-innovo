@@ -90,6 +90,13 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
         'source_created_at',
         'kind',
         'source_lifecycle_status',
+        'source_site_id',
+        'source_site_name',
+        'make',
+        'model',
+        'serial_no',
+        sql<string | null>`rated_kva::text`.as('rated_kva'),
+        'capacity',
         'retired_at',
         'last_seen_at',
       ])
@@ -106,6 +113,14 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
       sourceCreatedAt: r.source_created_at,
       kind: r.kind as AssetKind,
       sourceLifecycleStatus: r.source_lifecycle_status,
+      reportedSite: { externalId: r.source_site_id, name: r.source_site_name },
+      nameplateColumns: {
+        make: r.make,
+        model: r.model,
+        serialNo: r.serial_no,
+        ratedKva: r.rated_kva,
+        capacity: r.capacity,
+      },
       retiredAt: r.retired_at,
       lastSeenAt: r.last_seen_at,
     }));
@@ -127,6 +142,13 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
               asset_info: JSON.stringify(r.nameplate),
               source_created_at: r.sourceCreatedAt,
               source_lifecycle_status: r.sourceLifecycleStatus,
+              source_site_id: r.reportedSite.externalId,
+              source_site_name: r.reportedSite.name,
+              make: r.nameplateColumns.make,
+              model: r.nameplateColumns.model,
+              serial_no: r.nameplateColumns.serialNo,
+              rated_kva: r.nameplateColumns.ratedKva,
+              capacity: r.nameplateColumns.capacity,
               first_seen_at: r.seenAt,
               last_seen_at: r.seenAt,
               // Absent means "not stated": the column default ('physical') applies.
@@ -176,6 +198,9 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
           ...(p.sourceLifecycleStatus !== undefined
             ? { sourceLifecycleStatus: p.sourceLifecycleStatus }
             : {}),
+          // A group is written whole: its nulls clear the columns (the source stopped sending them, Q67).
+          ...(p.reportedSite !== undefined ? { reportedSite: p.reportedSite } : {}),
+          ...(p.nameplateColumns !== undefined ? { nameplateColumns: p.nameplateColumns } : {}),
         })),
       );
       await this.tx((trx) =>
@@ -187,7 +212,14 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
           asset_info              = CASE WHEN jsonb_exists(p, 'nameplate') THEN p->'nameplate' ELSE a.asset_info END,
           source_created_at       = CASE WHEN jsonb_exists(p, 'sourceCreatedAt') THEN (p->>'sourceCreatedAt')::timestamptz ELSE a.source_created_at END,
           kind                    = CASE WHEN jsonb_exists(p, 'kind') THEN p->>'kind' ELSE a.kind END,
-          source_lifecycle_status = CASE WHEN jsonb_exists(p, 'sourceLifecycleStatus') THEN p->>'sourceLifecycleStatus' ELSE a.source_lifecycle_status END
+          source_lifecycle_status = CASE WHEN jsonb_exists(p, 'sourceLifecycleStatus') THEN p->>'sourceLifecycleStatus' ELSE a.source_lifecycle_status END,
+          source_site_id          = CASE WHEN jsonb_exists(p, 'reportedSite') THEN p->'reportedSite'->>'externalId' ELSE a.source_site_id END,
+          source_site_name        = CASE WHEN jsonb_exists(p, 'reportedSite') THEN p->'reportedSite'->>'name' ELSE a.source_site_name END,
+          make                    = CASE WHEN jsonb_exists(p, 'nameplateColumns') THEN p->'nameplateColumns'->>'make' ELSE a.make END,
+          model                   = CASE WHEN jsonb_exists(p, 'nameplateColumns') THEN p->'nameplateColumns'->>'model' ELSE a.model END,
+          serial_no               = CASE WHEN jsonb_exists(p, 'nameplateColumns') THEN p->'nameplateColumns'->>'serialNo' ELSE a.serial_no END,
+          rated_kva               = CASE WHEN jsonb_exists(p, 'nameplateColumns') THEN (p->'nameplateColumns'->>'ratedKva')::numeric ELSE a.rated_kva END,
+          capacity                = CASE WHEN jsonb_exists(p, 'nameplateColumns') THEN p->'nameplateColumns'->>'capacity' ELSE a.capacity END
         FROM jsonb_array_elements(${payload}::jsonb) AS p
         WHERE a.id = (p->>'id')::uuid
       `.execute(trx),

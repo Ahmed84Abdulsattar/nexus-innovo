@@ -3,11 +3,13 @@ import { assetParametersResponseSchema, explorerResponseSchema } from '@nexus/sh
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ExplorerService } from '../src/modules/explorer/explorer.service.js';
 import { ExportLimiter } from '../src/modules/explorer/export-limiter.js';
+import { boundedCount } from '../src/modules/trends/history-reader.js';
 import {
   createHistoryFixture,
   type HistoryFixture,
   P1,
   P2,
+  P5,
   NO_SUCH,
   DAY,
   mins,
@@ -628,6 +630,81 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       expect(Date.parse(all.items[0]!.lastSeenAt)).toBeGreaterThan(Date.parse(t));
     });
 
+    describe('lastSeenAt is computed over the caller periods in SQL (S5-03 L-3)', () => {
+      const now0 = Math.floor(Date.now() / 1000) * 1000;
+      const at = (daysAgo: number) => new Date(now0 - daysAgo * DAY).toISOString();
+      /** An asset whose periods and key sightings are written directly: [project, from, to (null = open)] in days ago. */
+      async function assetWith(
+        name: string,
+        periods: [string, number, number | null][],
+        seen: Record<string, number>,
+      ): Promise<string> {
+        const id = await addAsset({ project: null, name });
+        for (const [project, from, to] of periods) {
+          await admin.query(
+            `INSERT INTO core.asset_project_period (asset_id, project_id, valid_from, valid_to)
+             VALUES ($1, $2, $3, $4)`,
+            [id, project, at(from), to === null ? null : at(to)],
+          );
+        }
+        for (const [key, daysAgo] of Object.entries(seen)) {
+          await admin.query(
+            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at)
+             SELECT $1, id, $3 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
+            [id, key, at(daysAgo)],
+          );
+        }
+        return id;
+      }
+      const lastSeen = async (id: string, user: string) => {
+        const res = await get(`/v1/assets/${id}/parameters`, user);
+        expect(res.statusCode, res.body).toBe(200);
+        const body = assetParametersResponseSchema.parse(res.json());
+        return Object.fromEntries(body.items.map((i) => [i.key, i.lastSeenAt]));
+      };
+
+      it('leaves out a key last seen before the caller first period', async () => {
+        const id = await assetWith('DG late joiner', [[P1, 10, null]], { kw: 20, hz: 1 });
+        expect(await lastSeen(id, 'project_manager')).toEqual({ hz: at(1) });
+        // An all-projects admin is not clamped.
+        expect(await lastSeen(id, 'admin')).toEqual({ hz: at(1), kw: at(20) });
+      });
+
+      it('a gap, then back in scope: a sighting in the gap is cut at the end of the period before it', async () => {
+        const id = await assetWith(
+          'DG away and back',
+          [
+            [P1, 30, 20],
+            [P5, 20, 15],
+            // 15..10 days ago: no project at all
+            [P1, 10, null],
+          ],
+          { kw: 17, hz: 12, lat: 5 },
+        );
+        expect(await lastSeen(id, 'project_manager')).toEqual({
+          kw: at(20),
+          hz: at(20),
+          lat: at(5),
+        });
+        expect(await lastSeen(id, 'admin')).toEqual({ kw: at(17), hz: at(12), lat: at(5) });
+      });
+
+      it('several periods: the latest in-scope period that started before the sighting wins, never a time outside them', async () => {
+        const id = await assetWith(
+          'DG three projects',
+          [
+            [P1, 30, 20],
+            [P2, 20, 10],
+            [P5, 10, null],
+          ],
+          { kw: 2, hz: 25, lat: 31 },
+        );
+        // kw after the move to P5: the end of the P2 period; hz inside P1: as stored; lat before every period: absent.
+        expect(await lastSeen(id, 'project_manager')).toEqual({ kw: at(10), hz: at(25) });
+        expect(await lastSeen(id, 'admin')).toEqual({ kw: at(2), hz: at(25), lat: at(31) });
+      });
+    });
+
     it('limits the raw readings per series so the response cap also holds for packet (A-M2d)', async () => {
       const pk = await addAsset({ project: P1, name: 'DG raw' });
       await admin.query(
@@ -721,6 +798,84 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       const points = explorerResponseSchema.parse(res.json()).series[0]!.points;
       expect(points).toHaveLength(1);
       expect(points[0]).toMatchObject({ min: 1, max: 5, avg: 3, last: 4, count: 2 });
+    });
+
+    it('underflowing stats, out-of-range counts and negative packets give an absent bucket, never a 500 (S5-03 L-4)', async () => {
+      const odd = await addAsset({ project: P1, name: 'DG odder stats' });
+      const day = (n: number, stats: string, packets = 10) =>
+        admin.query(
+          `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
+           SELECT $1, (date_trunc('day', now() AT TIME ZONE 'Asia/Dubai') - make_interval(days => $2::int)) AT TIME ZONE 'Asia/Dubai',
+                  $3::jsonb, $4`,
+          [odd, n, stats, packets],
+        );
+      await day(1, '{"kw":{"min":1e-400,"max":5,"avg":3,"last":4,"n":2}}'); // float8 underflow
+      await day(2, '{"kw":{"min":1,"max":5,"avg":-1e-400,"last":4,"n":2}}');
+      await day(3, '{"kw":{"min":1,"max":5,"avg":3,"last":4,"n":1e299}}'); // count above 2^53-1
+      await day(4, '{"kw":{"min":1,"max":5,"avg":3,"last":4,"n":-3}}'); // negative count
+      await day(5, '{"kw":{"min":1,"max":5,"avg":3,"last":4,"n":2}}', -1); // negative packets
+      await day(6, '{"kw":{"min":0,"max":1e-299,"avg":0,"last":0,"n":9007199254740991}}', 0);
+      const res = await post(
+        '/v1/explorer/query',
+        {
+          series: [{ assetId: odd, parameter: 'kw' }],
+          from: new Date(Date.now() - 9 * DAY).toISOString(),
+          to: new Date().toISOString(),
+          resolution: '1d',
+        },
+        'project_manager',
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      const points = explorerResponseSchema.parse(res.json()).series[0]!.points;
+      // Only day 6: a stored 0 stays 0, a tiny but representable value and the largest safe count are kept.
+      expect(points).toHaveLength(1);
+      expect(points[0]).toMatchObject({
+        min: 0,
+        max: 1e-299,
+        avg: 0,
+        last: 0,
+        count: Number.MAX_SAFE_INTEGER,
+        packets: 0,
+      });
+      // The same data through the trend endpoint.
+      const trend = await get(
+        `/v1/assets/${odd}/trend?parameter=kw&range=month`,
+        'project_manager',
+      );
+      expect(trend.statusCode, trend.body).toBe(200);
+      expect(trend.json<{ points: unknown[] }>().points).toHaveLength(1);
+      // Raw readings: an underflowing value is not charted.
+      await admin.query(
+        `INSERT INTO telemetry.packet (asset_id, ts, values)
+         VALUES ($1, now() - interval '10 minutes', '{"kw": 1e-400}'::jsonb),
+                ($1, now() - interval '5 minutes', '{"kw": 7}'::jsonb)`,
+        [odd],
+      );
+      const raw = await post(
+        '/v1/explorer/query',
+        {
+          series: [{ assetId: odd, parameter: 'kw' }],
+          from: new Date(Date.now() - 3_600_000).toISOString(),
+          to: new Date().toISOString(),
+        },
+        'project_manager',
+      );
+      expect(raw.statusCode, raw.body).toBe(200);
+      expect(explorerResponseSchema.parse(raw.json()).series[0]!.points.map((p) => p.avg)).toEqual([
+        7,
+      ]);
+    });
+
+    it('boundedCount keeps whole counts in 0 .. 2^53-1 and nothing else', () => {
+      expect(boundedCount(0)).toBe(0);
+      expect(boundedCount(2.4)).toBe(2);
+      expect(boundedCount(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+      expect(boundedCount(2 ** 53)).toBeNull();
+      expect(boundedCount(1e299)).toBeNull();
+      expect(boundedCount(-1)).toBeNull();
+      expect(boundedCount(Number.NaN)).toBeNull();
+      expect(boundedCount(Number.POSITIVE_INFINITY)).toBeNull();
+      expect(boundedCount(null)).toBeNull();
     });
   });
 });
