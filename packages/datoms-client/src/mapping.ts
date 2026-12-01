@@ -52,17 +52,25 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
 
 // ---------------------------------------------------------------------------------------------
 // One sanitiser for every DATOMS string Nexus writes (L7). PostgreSQL rejects U+0000 in text and
-// jsonb, so one bad row would fail a whole batch; control characters and the bidi overrides can
-// also hide or reorder text on screen. They are STRIPPED from free text and REJECT ids and keys.
+// jsonb, so one bad row would fail a whole batch; control characters, invisible characters and the bidi
+// controls can also hide or reorder text on screen. They are STRIPPED from free text and REJECT ids and keys.
 // ---------------------------------------------------------------------------------------------
 
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CHARS_G = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+/**
+ * Characters removed from free text and refused in ids and keys (security review L2 of Q67):
+ * - C0 controls U+0000-U+001F, DEL U+007F and the C1 controls U+0080-U+009F;
+ * - U+061C (Arabic letter mark), U+200B-U+200F (zero-width space, joiners, LRM, RLM);
+ * - U+2028 / U+2029 (line and paragraph separators);
+ * - the bidi embeddings and overrides U+202A-U+202E and isolates U+2066-U+2069;
+ * - U+FEFF (zero-width no-break space / byte order mark).
+ */
+const UNSAFE_CLASS =
+  '[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]';
 // A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
-const LONE_SURROGATE_G = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const UNSAFE_CHARS =
-  // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
+const UNSAFE_CHARS_G = new RegExp(UNSAFE_CLASS, 'g');
+const LONE_SURROGATE_G = new RegExp(LONE_SURROGATE, 'g');
+const UNSAFE_CHARS = new RegExp(`${UNSAFE_CLASS}|${LONE_SURROGATE}`);
 
 /** Strips unsafe characters and turns a lone surrogate into U+FFFD. */
 function cleanString(v: string): string {
@@ -79,6 +87,8 @@ function setOwn(target: Record<string, unknown>, key: string, value: unknown): v
   });
 }
 
+/** Longest site name we store (the API returns text up to 500 characters). A longer one is absent, never cut. */
+export const SITE_NAME_MAX_CHARS = 500;
 /** Longest status label we store. A longer one is treated as absent, never cut (it is shown as reported). */
 export const STATUS_MAX_CHARS = 64;
 /** A site id: letters, digits, `_`, `-`; after trimming. Anything else is absent. */
@@ -326,12 +336,16 @@ const STRICT_NUMERIC = /^-?\d+(?:\.\d+)?$/;
 /**
  * A nameplate number as decimal text: a finite JSON number, or a string that is strictly numeric. Anything else
  * (null, "", "650 kVA", "n/a", true, an object) is null, never 0.
+ *
+ * A number goes through the same strict check as a string (security review L3): JavaScript prints values from
+ * 1e21 up and below 1e-6 with an exponent ("1e+21", "1e-7"), which the `numeric` column would read back as a
+ * different text and so rewrite the row on every sync; such a value is null (it stays in `asset_info`). `-0` is
+ * "0".
  */
 export function mapNameplateNumber(v: unknown): string | null {
-  // JavaScript's own text of the number (650, 0, 12.5; 1e+21 for huge values, which `numeric` also reads).
-  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;
-  if (typeof v !== 'string' || v.length > MAX_NUMERIC_CHARS) return null;
-  return STRICT_NUMERIC.test(v) ? v : null;
+  const text = typeof v === 'number' ? (Number.isFinite(v) ? String(v) : null) : v;
+  if (typeof text !== 'string' || text.length > MAX_NUMERIC_CHARS) return null;
+  return STRICT_NUMERIC.test(text) ? text : null;
 }
 
 /** The typed columns from `asset_info` (already sanitised). Absent key, wrong type or too long: null. */
@@ -350,7 +364,8 @@ export function mapNameplateColumns(info: Record<string, unknown>): NameplateCol
 export function mapAsset(raw: RawAsset): MappedAsset {
   const created = raw.created_at ? new Date(raw.created_at) : undefined;
   const siteId = mapSiteId(raw.site_id);
-  const siteName = sanitizeText(raw.site_name);
+  // At most 500 characters, the API's text limit, so a stored name is never cut on the way out (I1).
+  const siteName = sanitizeText(raw.site_name, SITE_NAME_MAX_CHARS);
   const category = sanitizeText(raw.category_name);
   const nameplate = raw.asset_info
     ? (sanitizeJson(raw.asset_info) as Record<string, unknown>)

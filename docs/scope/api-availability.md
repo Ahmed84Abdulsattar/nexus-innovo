@@ -168,7 +168,7 @@ DATOMS fields and values that no planned screen shows, and where they should app
 
 | # | Field or value | From | Where it should appear | Note |
 |---|---|---|---|---|
-| 1 | `site_id` (`site_name` is shown since Q67) | Asset List | Device card ("DATOMS site"), equipment table optional column | **Q67 (2026-11-30):** both are stored per asset (`core.asset.source_site_id`, `source_site_name`) and the equipment and device card APIs return `siteName`. `site_id` is stored but no endpoint returns it yet; the web screens still have to show `siteName`. |
+| 1 | `site_id` (`site_name` is shown since Q67) | Asset List | Device card ("DATOMS site"), equipment table optional column | **Q67 (2026-11-30):** both are stored per asset (`core.asset.source_site_id`, `source_site_name`) and the equipment and device card APIs return `siteName`. `site_id` is stored but no endpoint returns it yet; the web screens still have to show `siteName`. A scoped user sees the name only when the site is linked to the asset's current project (`08` §4, default deny). |
 | 2 | `category_name` as reported (and `category_id`) | Asset List | Equipment table type column (as reported, next to the Nexus type), device card, explorer asset picker | Users see only the Nexus asset type today. |
 | 3 | `lifecycle_status` | Asset List | Device card, equipment table optional column | Display only (Q40). |
 | 4 | `created_at` of the asset | Asset List | Device card ("In DATOMS since") | |

@@ -6,7 +6,13 @@ import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
-import { boundedInfo, nameplateInfo, num, ratedKvaOf } from '../equipment/equipment.repository.js';
+import {
+  boundedInfo,
+  nameplateInfo,
+  num,
+  ratedKvaOf,
+  siteNameSql,
+} from '../equipment/equipment.repository.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 import {
   asDisplay,
@@ -129,7 +135,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
-        'a.source_site_name',
+        siteNameSql(access).as('source_site_name'),
         't.code as asset_type',
         't.display_name as asset_type_name',
         't.category',

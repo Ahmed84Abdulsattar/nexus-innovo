@@ -3,6 +3,8 @@ import {
   MAX_NUMERIC_CHARS,
   MAX_TEXT_CHARS,
   NAMEPLATE_COLUMN_KEYS,
+  SITE_NAME_MAX_CHARS,
+  hasUnsafeChars,
   mapAsset,
   mapAssetListPage,
   mapNameplateColumns,
@@ -78,13 +80,18 @@ describe('reported site (site_id, site_name)', () => {
     expect(mapAsset(base({ site_id: 'x'.repeat(129) })).reportedSite.externalId).toBeNull();
   });
 
-  it('an overlong site name is null (never cut); exactly the limit is kept', () => {
+  it('an overlong site name (over 500, the API text limit) is null, never cut; exactly 500 is kept (I1)', () => {
+    expect(SITE_NAME_MAX_CHARS).toBe(500);
     expect(
-      mapAsset(base({ site_name: 's'.repeat(MAX_TEXT_CHARS + 1) })).reportedSite.name,
+      mapAsset(base({ site_name: 's'.repeat(SITE_NAME_MAX_CHARS + 1) })).reportedSite.name,
     ).toBeNull();
     expect(
-      mapAsset(base({ site_name: 's'.repeat(MAX_TEXT_CHARS) })).reportedSite.name,
-    ).toHaveLength(MAX_TEXT_CHARS);
+      mapAsset(base({ site_name: 's'.repeat(SITE_NAME_MAX_CHARS) })).reportedSite.name,
+    ).toHaveLength(SITE_NAME_MAX_CHARS);
+    expect(
+      mapAsset(base({ site_id: '1270', site_name: 's'.repeat(SITE_NAME_MAX_CHARS + 1) }))
+        .sourceSite,
+    ).toEqual({ externalId: '1270', name: null });
   });
 
   it('a row whose site fields have the wrong type still validates (the row is kept, the site is null)', () => {
@@ -249,5 +256,63 @@ describe('nameplate numbers (kva, capacity)', () => {
       ratedKva: null,
       capacity: '20000',
     });
+  });
+});
+
+describe('nameplate numbers: exponent texts are null (L3)', () => {
+  it('1e21 and 1e-7 print with an exponent, so they are null (they stay in asset_info)', () => {
+    expect(String(1e21)).toBe('1e+21');
+    expect(mapNameplateNumber(1e21)).toBeNull();
+    expect(mapNameplateNumber(1e-7)).toBeNull();
+    expect(mapNameplateColumns({ kva: 1e21, capacity: 1e-7 })).toMatchObject({
+      ratedKva: null,
+      capacity: null,
+    });
+  });
+
+  it('-0 is "0"; large and small values without an exponent are kept', () => {
+    expect(mapNameplateNumber(-0)).toBe('0');
+    expect(mapNameplateNumber(1e20)).toBe('100000000000000000000');
+    expect(mapNameplateNumber(0.000001)).toBe('0.000001');
+  });
+});
+
+describe('unsafe characters (L2): removed from free text, refused in ids', () => {
+  const cases: [string, string][] = [
+    ['C0 control U+0001', ''],
+    ['DEL U+007F', ''],
+    ['C1 control U+0080', ''],
+    ['C1 control U+0085 (next line)', ''],
+    ['C1 control U+009F', ''],
+    ['Arabic letter mark U+061C', '؜'],
+    ['zero-width space U+200B', '​'],
+    ['zero-width joiner U+200D', '‍'],
+    ['left-to-right mark U+200E', '‎'],
+    ['right-to-left mark U+200F', '‏'],
+    ['line separator U+2028', ' '],
+    ['paragraph separator U+2029', ' '],
+    ['bidi override U+202E', '‮'],
+    ['bidi isolate U+2066', '⁦'],
+    ['zero-width no-break space U+FEFF', '﻿'],
+  ];
+
+  it.each(cases)('%s is stripped from a site name and a nameplate text', (_label, ch) => {
+    expect(hasUnsafeChars(`A${ch}B`)).toBe(true);
+    const a = mapAsset(base({ site_name: `GHAF${ch}WOODS`, asset_info: { make: `cum${ch}mins` } }));
+    expect(a.reportedSite.name).toBe('GHAFWOODS');
+    expect(a.nameplateColumns?.make).toBe('cummins');
+    expect(a.nameplate).toEqual({ make: 'cummins' });
+  });
+
+  it.each(cases)('%s in an asset id rejects the row', (_label, ch) => {
+    const page = mapAssetListPage({
+      data: [{ id: `4${ch}2`, name: 'N' } as RawAsset],
+      pagination: { total: 1, page: 1, limit: 1000, total_pages: 1 },
+    });
+    expect(page.invalidRows).toBe(1);
+  });
+
+  it('ordinary text is untouched: Arabic letters, accents, U+00A0 and U+2010', () => {
+    for (const t of ['مشروع', 'Café', 'A B', 'A‐B']) expect(hasUnsafeChars(t)).toBe(false);
   });
 });

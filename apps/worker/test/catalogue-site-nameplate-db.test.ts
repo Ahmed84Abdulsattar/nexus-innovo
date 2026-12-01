@@ -1,4 +1,9 @@
-import { runCatalogueSync, type SourceConnector } from '@nexus/connectors-core';
+import {
+  runCatalogueSync,
+  type AssetPatch,
+  type NewAssetRow,
+  type SourceConnector,
+} from '@nexus/connectors-core';
 import { createDatomsConnector } from '@nexus/connectors-datoms';
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -42,12 +47,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     /** The 2026-10-12 recording: 22 of the same assets, with no site fields at all. */
     const LEGACY = 'assets-list-legacy-22.json';
 
+    /** Every insert and update the sync hands to the repository (markSeen's last_seen_at aside). */
+    let written: { inserts: NewAssetRow[]; patches: AssetPatch[] };
+    class SpyRepository extends KyselyCatalogueRepository {
+      override async insertAssets(sys: string, rows: NewAssetRow[]): Promise<void> {
+        written.inserts.push(...rows);
+        return super.insertAssets(sys, rows);
+      }
+      override async updateAssets(patches: AssetPatch[]): Promise<void> {
+        written.patches.push(...patches);
+        return super.updateAssets(patches);
+      }
+    }
     const sync = async (assetList: string) => {
       clock += 3_600_000;
       let tick = 0;
+      written = { inserts: [], patches: [] };
       return runCatalogueSync({
         connector: connectorFor(assetList),
-        repo: new KyselyCatalogueRepository(rig.db),
+        repo: new SpyRepository(rig.db),
         settings: (await loadCatalogueSettings(rig.db)).retire,
         now: () => new Date(clock + 1_000 * tick++),
       });
@@ -129,10 +147,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
     });
 
-    it('is idempotent: the same walk again writes no update', async () => {
+    it('is idempotent: the same walk again writes no row (L3: numbers read back from numeric compare equal)', async () => {
       await sync(RECORDED);
+      expect(written.inserts).toHaveLength(74);
+      const before = await rows();
       const { details } = await sync(RECORDED);
       expect(details).toMatchObject({ updated: 0, unchanged: 74, inserted: 0 });
+      expect(written).toEqual({ inserts: [], patches: [] });
+      expect(await rows()).toEqual(before);
+      // And once more on the older list, which has the same nameplates: only the site fields change.
+      await sync(LEGACY);
+      expect(
+        written.patches.every((p) => Object.keys(p).sort().join() === 'externalId,id,reportedSite'),
+      ).toBe(true);
     });
 
     it('clears the site to null when DATOMS stops sending it, and fills it again when it comes back', async () => {

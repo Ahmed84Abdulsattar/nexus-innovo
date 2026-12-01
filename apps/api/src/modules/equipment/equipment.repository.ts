@@ -89,6 +89,23 @@ export const ratedKvaOf = (v: string | null): number | null => {
 };
 
 /**
+ * The asset's own DATOMS site name (`core.asset.source_site_name`, Q67), DEFAULT DENY (security review L1, `08` §4):
+ * returned only when the reported site has an active `core.project_source` link (same source system, not unlinked)
+ * to the asset's CURRENT project, or when the caller sees all projects. After an admin moves an asset to another
+ * project, a scoped user of the new project would otherwise see the name of a site that belongs to a project they
+ * may not see; then it is null. Reads `a` (core.asset) of the surrounding query; uses `project_source_active_uq`.
+ */
+export function siteNameSql(access: AccessContext): RawBuilder<string | null> {
+  return sql<string | null>`CASE WHEN ${access.allProjects}::boolean OR EXISTS (
+      SELECT 1 FROM core.project_source ps
+       WHERE ps.source_system = a.source_system
+         AND ps.external_id = a.source_site_id
+         AND ps.project_id = a.project_id
+         AND ps.unlinked_at IS NULL)
+    THEN a.source_site_name END`;
+}
+
+/**
  * `asset_info` exactly as stored when it is an object; anything else (the column is NOT NULL, but a source could
  * have sent a non-object) becomes an empty object.
  */
@@ -224,7 +241,7 @@ export class PostgresEquipmentRepository implements EquipmentRepository {
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
-        'a.source_site_name',
+        siteNameSql(access).as('source_site_name'),
         't.code as asset_type',
         't.display_name as asset_type_name',
         't.category',

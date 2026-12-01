@@ -228,6 +228,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       },
       location: { lat: 25.123456, lon: 55.654321, altitude: 12.5, heading: 90 },
     });
+    // DG 1's reported site is linked to its own project, so a scoped user may see its name (Q67, L1).
+    await admin.query(
+      `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+       VALUES ($1, 'sample', '1270', 'auto_name')`,
+      [P1],
+    );
     truck = await addAsset({
       project: P1,
       type: 'truck',
@@ -310,6 +316,48 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
           info: { kva: 500, serial: 'S-9', empty: null },
         },
       });
+    });
+
+    it('siteName after an admin moved the asset (its site is linked to another project): null for a scoped user, the name for all projects (L1)', async () => {
+      await admin.query(
+        `UPDATE core.project_source SET project_id = $1 WHERE source_system = 'sample' AND external_id = '1270'`,
+        [P2],
+      );
+      try {
+        expect((await card(dg, 'project_manager')).siteName).toBeNull();
+        expect((await card(dg, 'admin')).siteName).toBe('GHAFWOODS');
+      } finally {
+        await admin.query(
+          `UPDATE core.project_source SET project_id = $1 WHERE source_system = 'sample' AND external_id = '1270'`,
+          [P1],
+        );
+      }
+    });
+
+    it('siteName is null for a scoped user once the link is unlinked, and for another source system (L1)', async () => {
+      await admin.query(
+        `UPDATE core.project_source SET unlinked_at = now() WHERE source_system = 'sample' AND external_id = '1270'`,
+      );
+      try {
+        expect((await card(dg, 'project_manager')).siteName).toBeNull();
+      } finally {
+        await admin.query(
+          `UPDATE core.project_source SET unlinked_at = NULL WHERE source_system = 'sample' AND external_id = '1270'`,
+        );
+      }
+      await admin.query(
+        `INSERT INTO core.source_system (code, name) VALUES ('q67other', 'Other') ON CONFLICT DO NOTHING`,
+      );
+      await admin.query(
+        `UPDATE core.project_source SET source_system = 'q67other' WHERE source_system = 'sample' AND external_id = '1270'`,
+      );
+      try {
+        expect((await card(dg, 'project_manager')).siteName).toBeNull();
+      } finally {
+        await admin.query(
+          `UPDATE core.project_source SET source_system = 'sample' WHERE source_system = 'q67other' AND external_id = '1270'`,
+        );
+      }
     });
 
     it('returns null, not a guess, for what is not stored', async () => {
