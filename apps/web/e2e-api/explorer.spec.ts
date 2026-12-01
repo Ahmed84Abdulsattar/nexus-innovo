@@ -176,8 +176,8 @@ for (const viewport of [
       await expect(page.getByRole('heading', { name: 'Data explorer', level: 1 })).toBeVisible();
 
       // Pickers: the site, then the device; both are kept in the URL.
-      await page.getByLabel('Site (project)').first().selectOption(PROJECT_01);
-      const device = page.getByLabel('Device').first();
+      await page.getByLabel('Site (project)', { exact: true }).selectOption(PROJECT_01);
+      const device = page.getByLabel('Device', { exact: true });
       await expect(device).toBeEnabled();
       await device.selectOption(dgId);
       await expect(page).toHaveURL(new RegExp(`project=${PROJECT_01}.*asset=${dgId}`));

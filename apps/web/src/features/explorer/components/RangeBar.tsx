@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { HISTORY_RESOLUTIONS } from '@nexus/shared';
 import { Button } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
@@ -36,6 +36,9 @@ export function RangeBar({
   const id = useId();
   const [from, setFrom] = useState(selection.from ?? '');
   const [to, setTo] = useState(selection.to ?? '');
+  // The box shows the click at once; the URL (the source of truth) follows in a router transition.
+  const [compare, setCompare] = useState(selection.compare);
+  useEffect(() => setCompare(selection.compare), [selection.compare]);
 
   return (
     <div className="space-y-3">
@@ -124,8 +127,11 @@ export function RangeBar({
           <input
             type="checkbox"
             className="size-5"
-            checked={selection.compare}
-            onChange={(event) => onCompare(event.target.checked)}
+            checked={compare}
+            onChange={(event) => {
+              setCompare(event.target.checked);
+              onCompare(event.target.checked);
+            }}
           />
           Show the previous period
         </label>

@@ -164,7 +164,8 @@ export function BucketTables({
           }}
         >
           <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium break-words">
-            {entry.label} ({formatCount(entry.points.length)} {raw ? 'readings' : 'buckets'})
+            {entry.label} ({formatCount(entry.points.length)} {raw ? 'reading' : 'bucket'}
+            {entry.points.length === 1 ? '' : 's'})
           </summary>
           {open[entry.key] ? (
             <div className="p-2">

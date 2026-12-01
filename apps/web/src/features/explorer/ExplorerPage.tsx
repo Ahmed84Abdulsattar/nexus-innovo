@@ -93,7 +93,7 @@ export function ExplorerPage() {
         title="Data explorer"
         description="Every value DATOMS reports for the devices of your projects, as Nexus stored it. Times are Dubai time."
       />
-      <div className="mt-4 grid gap-4 md:gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start">
+      <div className="mt-4 grid gap-4 md:gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-[auto_1fr] lg:items-start">
         <Card aria-labelledby="explorer-pick" className="min-w-0 lg:col-start-1 lg:row-start-1">
           <CardTitle id="explorer-pick">Site and device</CardTitle>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
