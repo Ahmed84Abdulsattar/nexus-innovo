@@ -185,8 +185,9 @@ describe('project list (GET /v1/projects)', () => {
     const row = (await within(rows).findByText('Sample project 04')).closest('button')!;
     await user.click(row);
     expect(row).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText(/Selected: Sample project 04/)).toBeInTheDocument();
-    const open = screen.getByRole('link', { name: 'Open project' });
+    const card = screen.getByRole('region', { name: 'Selected project' });
+    expect(within(card).getByRole('heading', { name: 'Sample project 04' })).toBeInTheDocument();
+    const open = within(card).getByRole('link', { name: 'Open project' });
     expect(open).toHaveAttribute('href', `/projects/${SAMPLE_PROJECTS[3]!.id}`);
     expect(last.props!.focus).toMatchObject({ lat: 25.41, lng: 55.44 });
 

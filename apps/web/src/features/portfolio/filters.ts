@@ -51,18 +51,46 @@ export function hasActiveFilters(filters: ProjectListFilters): boolean {
   return Boolean(filters.q || filters.state || filters.type || filters.district);
 }
 
-/** The portfolio filters held in the URL. Changes replace the history entry (typing is not a step). */
+/** The query-string key of the selected project, so a link reproduces the open map card. */
+export const PROJECT_PARAM = 'project';
+
+/** The selected project id from the URL, or undefined when there is none or it is not an id. */
+export function parseSelectedProject(params: URLSearchParams): string | undefined {
+  const id = params.get(PROJECT_PARAM) ?? '';
+  return UUID.test(id) ? id : undefined;
+}
+
+/** The filters plus the selected project (if any), as the portfolio's query string. */
+function withSelection(filters: ProjectListFilters, project: string | undefined): URLSearchParams {
+  const params = toSearchParams(filters);
+  if (project) params.set(PROJECT_PARAM, project);
+  return params;
+}
+
+/**
+ * The portfolio filters and the selected project, held in the URL. Changes replace the history
+ * entry (typing or picking a project is not a step). A filter change keeps the selection.
+ */
 export function usePortfolioFilters() {
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => parseFilters(params), [params]);
+  const selectedId = parseSelectedProject(params);
   const update = useCallback(
     (patch: Partial<ProjectListFilters>) => {
-      setParams((current) => toSearchParams({ ...parseFilters(current), ...patch }), {
-        replace: true,
-      });
+      setParams(
+        (current) =>
+          withSelection({ ...parseFilters(current), ...patch }, parseSelectedProject(current)),
+        { replace: true },
+      );
     },
     [setParams],
   );
   const clear = useCallback(() => update({ q: '', state: '', type: '', district: '' }), [update]);
-  return { filters, update, clear };
+  const setSelectedId = useCallback(
+    (id: string | undefined) => {
+      setParams((current) => withSelection(parseFilters(current), id), { replace: true });
+    },
+    [setParams],
+  );
+  return { filters, update, clear, selectedId, setSelectedId };
 }
