@@ -8,6 +8,7 @@ import {
 } from './sampleProjects';
 import { energyHandlers } from './energy';
 import { equipmentHandlers } from './equipment';
+import { explorerHandlers } from './explorer';
 import { projectLiveHandlers } from './projectLive';
 
 type ConfigBody = components['schemas']['ConfigResponseDto_Output'];
@@ -86,5 +87,7 @@ export const handlers = [
   projectsHandler(),
   ...energyHandlers(),
   ...projectLiveHandlers(),
+  // The equipment fake answers GET /v1/assets/{id} first; the explorer tests put theirs in front.
   ...equipmentHandlers(),
+  ...explorerHandlers(),
 ];

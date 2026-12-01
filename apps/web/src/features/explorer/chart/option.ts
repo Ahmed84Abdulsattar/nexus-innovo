@@ -1,0 +1,352 @@
+import type { EChartsCoreOption } from 'echarts/core';
+import type { ExplorerResponse, ExplorerSeries, HistoryPoint } from '@nexus/shared';
+import { formatReportedNumber } from '../../../lib/format-reported';
+import { formatCount, unitSuffix } from '../format';
+import { formatDubaiDateTime, formatDubaiDay } from '../time';
+
+/**
+ * ECharts options of the explorer chart, built from the API response only (CLAUDE.md hard rule 1):
+ * per bucket the stored avg as a line and the stored min and max as a band. Nothing is summed or
+ * combined across series. A bucket the API did not return is a gap: a null is put one bucket width
+ * after the last bucket before it, so the line and the band break there (`connectNulls: false`).
+ * Pure functions with no ECharts import at run time, so they are unit-tested without a canvas.
+ */
+
+/** Marker shape per series position, so a series is never told apart by colour alone. */
+export const SERIES_SYMBOLS = [
+  'circle',
+  'rect',
+  'triangle',
+  'diamond',
+  'roundRect',
+  'pin',
+  'arrow',
+  'emptyCircle',
+] as const;
+
+/** The tooltip wraps inside a box at most 90 % of the viewport (and 28 rem) wide. */
+export const TOOLTIP_CSS = 'max-width:min(90vw,28rem);white-space:normal;overflow-wrap:anywhere;';
+
+/** Markers per line: enough to show the shape, few enough to keep a dense line readable. */
+const MARKERS_PER_LINE = 12;
+
+export interface ChartPalette {
+  /** One colour per series position (tokens `--chart-1` ... `--chart-8`). */
+  series: string[];
+  text: string;
+  muted: string;
+  grid: string;
+  surface: string;
+  font: string;
+}
+
+/** Series of one chart: at most two units, one y-axis each (left, then right). */
+export interface ChartGroup {
+  units: (string | null)[];
+  /** Positions in `response.series`. */
+  members: number[];
+}
+
+/**
+ * Splits the charted series into charts of at most two units: the first unit on the left axis, the
+ * second on the right. A third and fourth unit go to a second chart, and so on, so values with
+ * different units never share an axis. Withheld series are left out (they have no points).
+ */
+export function groupByUnit(series: readonly ExplorerSeries[]): ChartGroup[] {
+  const units: (string | null)[] = [];
+  series.forEach((s) => {
+    if (!s.withheld && !units.includes(s.unit)) units.push(s.unit);
+  });
+  const groups: ChartGroup[] = [];
+  for (let i = 0; i < units.length; i += 2) {
+    const pair = units.slice(i, i + 2);
+    groups.push({
+      units: pair,
+      members: series.flatMap((s, index) => (!s.withheld && pair.includes(s.unit) ? [index] : [])),
+    });
+  }
+  return groups;
+}
+
+/** Legend and tooltip names: asset and parameter as the API names them, made unique. */
+export function seriesLabels(series: readonly ExplorerSeries[]): string[] {
+  const seen = new Map<string, number>();
+  return series.map((s) => {
+    const base = `${s.assetName} · ${s.displayName ?? s.parameter}${s.unit ? ` (${s.unit})` : ''}`;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return n === 1 ? base : `${base} #${n}`;
+  });
+}
+
+export type GapPoint = [number, number | null];
+
+/**
+ * `[x, value]` pairs with a null after every missing bucket. `bucketSeconds` 0 (raw readings) has no
+ * bucket width, so nothing is inserted (raw readings are drawn as separate markers instead).
+ */
+export function withGaps(
+  points: readonly HistoryPoint[],
+  bucketSeconds: number,
+  value: (p: HistoryPoint) => number,
+  shiftMs: number,
+): { data: GapPoint[]; source: (HistoryPoint | null)[] } {
+  const data: GapPoint[] = [];
+  const source: (HistoryPoint | null)[] = [];
+  const width = bucketSeconds * 1000;
+  let previous: number | undefined;
+  for (const p of points) {
+    const x = Date.parse(p.t) + shiftMs;
+    if (width > 0 && previous !== undefined && x - previous > width) {
+      data.push([previous + width, null]);
+      source.push(null);
+    }
+    data.push([x, value(p)]);
+    source.push(p);
+    previous = x;
+  }
+  return { data, source };
+}
+
+/** Line data items: a marker every few points and on every isolated bucket, none elsewhere. */
+function markedItems(data: GapPoint[]) {
+  const real = data.filter(([, v]) => v !== null).length;
+  const every = Math.max(1, Math.ceil(real / MARKERS_PER_LINE));
+  let n = 0;
+  return data.map((pair, i) => {
+    if (pair[1] === null) return { value: pair };
+    const isolated = (data[i - 1]?.[1] ?? null) === null && (data[i + 1]?.[1] ?? null) === null;
+    const marked = isolated || n % every === 0;
+    n += 1;
+    return marked ? { value: pair } : { value: pair, symbol: 'none' };
+  });
+}
+
+/**
+ * Y-axis tick text, by the shared reported-number rule (`lib/format-reported`): a non-zero tick never
+ * reads as "0" (a 0.004 step shows "0.004"), zero is never "-0", huge ticks are scientific.
+ */
+export function axisTickLabel(value: number): string {
+  return formatReportedNumber(value);
+}
+
+/** Escapes text from the API before it goes into the tooltip's HTML. */
+export function escapeHtml(text: string): string {
+  return text.replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
+  );
+}
+
+function coverageText(p: HistoryPoint): string {
+  return p.expectedPackets === null
+    ? `${formatCount(p.packets)} samples`
+    : `${formatCount(p.packets)} of ${formatCount(Math.round(p.expectedPackets))} samples`;
+}
+
+/** Tooltip line of one bucket: the stored numbers, never a computed one. */
+export function bucketText(p: HistoryPoint, unit: string | null, raw: boolean): string {
+  const u = unitSuffix(unit);
+  if (raw) return `${formatReportedNumber(p.avg)}${u}`;
+  return `avg ${formatReportedNumber(p.avg)}${u} (min ${formatReportedNumber(p.min)}, max ${formatReportedNumber(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
+}
+
+interface Meta {
+  label: string;
+  unit: string | null;
+  source: (HistoryPoint | null)[];
+  previous: boolean;
+}
+
+export interface BuildOptionInput {
+  response: ExplorerResponse;
+  group: ChartGroup;
+  labels: readonly string[];
+  palette: ChartPalette;
+  /** Draw the previous period when the response carries it. */
+  compare: boolean;
+  /** Dubai's offset from UTC: the x-axis is drawn in UTC mode on shifted times, so ticks fall on Dubai hours and days. */
+  offsetMs: number;
+}
+
+export function buildOption({
+  response,
+  group,
+  labels,
+  palette,
+  compare,
+  offsetMs,
+}: BuildOptionInput): EChartsCoreOption {
+  const raw = response.resolution === 'packet';
+  const daily = response.resolution === '1d';
+  const meta = new Map<string, Meta>();
+  const series: Record<string, unknown>[] = [];
+  const legend: { name: string; icon: string }[] = [];
+
+  for (const index of group.members) {
+    const s = response.series[index]!;
+    const label = labels[index]!;
+    const color = palette.series[index % palette.series.length] ?? palette.text;
+    const symbol = SERIES_SYMBOLS[index % SERIES_SYMBOLS.length]!;
+    const yAxisIndex = Math.max(0, group.units.indexOf(s.unit));
+    const avg = withGaps(s.points, response.bucketSeconds, (p) => p.avg, offsetMs);
+    meta.set(`avg:${index}`, { label, unit: s.unit, source: avg.source, previous: false });
+    legend.push({ name: label, icon: symbol });
+
+    if (raw) {
+      series.push({
+        id: `avg:${index}`,
+        name: label,
+        type: 'scatter',
+        yAxisIndex,
+        symbol,
+        symbolSize: 6,
+        itemStyle: { color },
+        data: avg.data,
+      });
+    } else {
+      series.push({
+        id: `avg:${index}`,
+        name: label,
+        type: 'line',
+        yAxisIndex,
+        symbol,
+        symbolSize: 7,
+        showSymbol: true,
+        connectNulls: false,
+        lineStyle: { color, width: 2 },
+        itemStyle: { color },
+        data: markedItems(avg.data),
+      });
+      // The band: the stored min, then (max - min) stacked on it and filled. Drawing only; the
+      // tooltip and the tables always show the stored min and max.
+      const low = withGaps(s.points, response.bucketSeconds, (p) => p.min, offsetMs);
+      const span = withGaps(s.points, response.bucketSeconds, (p) => p.max - p.min, offsetMs);
+      for (const [part, data] of [
+        ['lo', low.data],
+        ['hi', span.data],
+      ] as const) {
+        series.push({
+          id: `band-${part}:${index}`,
+          name: label,
+          type: 'line',
+          yAxisIndex,
+          stack: `band:${index}`,
+          stackStrategy: 'all',
+          symbol: 'none',
+          silent: true,
+          connectNulls: false,
+          lineStyle: { opacity: 0 },
+          emphasis: { disabled: true },
+          tooltip: { show: false },
+          ...(part === 'hi' ? { areaStyle: { color, opacity: 0.16 } } : {}),
+          data,
+        });
+      }
+    }
+
+    if (compare && s.compare) {
+      const shift = s.compare.shiftSeconds * 1000 + offsetMs;
+      const prev = withGaps(s.compare.points, response.bucketSeconds, (p) => p.avg, shift);
+      const name = `${label} (previous period)`;
+      meta.set(`cmp:${index}`, { label: name, unit: s.unit, source: prev.source, previous: true });
+      legend.push({ name, icon: 'emptyCircle' });
+      series.push({
+        id: `cmp:${index}`,
+        name,
+        type: raw ? 'scatter' : 'line',
+        yAxisIndex,
+        symbol: 'emptyCircle',
+        symbolSize: 6,
+        showSymbol: true,
+        connectNulls: false,
+        lineStyle: { color, width: 1.5, type: 'dashed', opacity: 0.8 },
+        itemStyle: { color, opacity: 0.8 },
+        data: raw ? prev.data : markedItems(prev.data),
+      });
+    }
+  }
+
+  const when = (x: number) =>
+    daily ? formatDubaiDay(x - offsetMs) : formatDubaiDateTime(x - offsetMs);
+
+  const tooltip = (params: unknown): string => {
+    const list = (Array.isArray(params) ? params : [params]) as {
+      seriesId?: string;
+      dataIndex: number;
+      marker?: string;
+      axisValue?: number;
+    }[];
+    const lines: string[] = [];
+    let header: string | null = null;
+    for (const p of list) {
+      const m = p.seriesId ? meta.get(p.seriesId) : undefined;
+      const point = m?.source[p.dataIndex];
+      if (!m || !point) continue;
+      const at = Date.parse(point.t);
+      if (!m.previous && header === null) header = when(at + offsetMs);
+      const prefix = m.previous ? ` (${escapeHtml(when(at + offsetMs) ?? '')})` : '';
+      lines.push(
+        `${p.marker ?? ''}${escapeHtml(m.label)}${prefix}: ${escapeHtml(bucketText(point, m.unit, raw))}`,
+      );
+    }
+    if (lines.length === 0) return '';
+    const title = header ?? when(list[0]?.axisValue ?? 0) ?? '';
+    return [`<strong>${escapeHtml(title)}</strong> (Dubai)`, ...lines].join('<br/>');
+  };
+
+  const axisFor = (unit: string | null, position: 'left' | 'right', first: boolean) => ({
+    type: 'value',
+    position,
+    scale: true,
+    name: unit ?? 'no unit',
+    nameTextStyle: { color: palette.muted, fontFamily: palette.font },
+    axisLine: { show: true, lineStyle: { color: palette.grid } },
+    axisLabel: {
+      color: palette.muted,
+      fontFamily: palette.font,
+      formatter: axisTickLabel,
+    },
+    splitLine: { show: first, lineStyle: { color: palette.grid } },
+  });
+
+  return {
+    animation: false,
+    useUTC: true,
+    backgroundColor: 'transparent',
+    textStyle: { fontFamily: palette.font, color: palette.text },
+    color: palette.series,
+    legend: {
+      type: 'scroll',
+      top: 0,
+      data: legend,
+      textStyle: { color: palette.text, fontFamily: palette.font },
+      pageTextStyle: { color: palette.text },
+    },
+    grid: { left: 8, right: 8, top: 64, bottom: 8, containLabel: true },
+    tooltip: {
+      // HTML on purpose (line breaks, bold time). Every string from the API in it (asset name,
+      // parameter name, unit) goes through escapeHtml in `tooltip` above; `marker` is ECharts' own.
+      renderMode: 'html',
+      trigger: 'axis',
+      confine: true,
+      // `confine` only moves the box; a line with long names would still be wider than a phone.
+      // A maximum width with wrapping keeps it inside the chart (and the page) at every size.
+      extraCssText: TOOLTIP_CSS,
+      backgroundColor: palette.surface,
+      borderColor: palette.grid,
+      textStyle: { color: palette.text, fontFamily: palette.font },
+      formatter: tooltip,
+    },
+    xAxis: {
+      type: 'time',
+      min: Date.parse(response.from) + offsetMs,
+      max: Date.parse(response.to) + offsetMs,
+      axisLine: { lineStyle: { color: palette.grid } },
+      axisLabel: { color: palette.muted, fontFamily: palette.font, hideOverlap: true },
+      splitLine: { show: false },
+    },
+    yAxis: group.units.map((unit, i) => axisFor(unit, i === 0 ? 'left' : 'right', i === 0)),
+    series,
+  };
+}
