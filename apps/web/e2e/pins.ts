@@ -98,34 +98,22 @@ async function tokenColours(page: Page, tokens: string[]): Promise<Map<string, R
   return new Map(tokens.map((t, i) => [t, hexToRgb(values[i] ?? '')]));
 }
 
-/** Pixels on a ring of radius `r` around a centre, at `n` angles from `from` to `to` degrees. */
-function ring(x: number, y: number, r: number, n = 16, from = 0, to = 360) {
-  return Array.from({ length: n }, (_, i) => {
-    const a = ((from + ((to - from) * i) / n) * Math.PI) / 180;
-    return { x: Math.round(x + r * Math.cos(a)), y: Math.round(y + r * Math.sin(a)) };
-  });
-}
+/** Half the side of the square of pixels read around each pin. */
+const PATCH = 21;
+const SIDE = 2 * PATCH + 1;
 
-/** Every pixel within radius `r` of a centre. */
-function disc(x: number, y: number, r: number) {
-  const out: { x: number; y: number }[] = [];
-  for (let dx = -r; dx <= r; dx++) {
-    for (let dy = -r; dy <= r; dy++) {
-      if (dx * dx + dy * dy <= r * r) out.push({ x: Math.round(x) + dx, y: Math.round(y) + dy });
-    }
-  }
-  return out;
-}
-
-/** Screenshots the map, decodes the PNG in the page and returns the colour at each point. */
-async function samplePixels(
+/**
+ * Screenshots the map once, decodes it in the page and returns, for each centre, the square of
+ * pixels around it (row by row, SIDE x SIDE). Pixels outside the map come back as null.
+ */
+async function readPatches(
   page: Page,
   map: Locator,
-  samples: { x: number; y: number }[],
-): Promise<Rgb[]> {
+  centres: { x: number; y: number }[],
+): Promise<(Rgb | null)[][]> {
   const png = await hookElement(map).screenshot();
   return page.evaluate(
-    async ({ b64, points }) => {
+    async ({ b64, points, half }) => {
       const img = new Image();
       img.src = `data:image/png;base64,${b64}`;
       await img.decode();
@@ -136,31 +124,116 @@ async function samplePixels(
       ctx.drawImage(img, 0, 0);
       const data = ctx.getImageData(0, 0, img.width, img.height).data;
       return points.map(({ x, y }) => {
-        const i = (y * img.width + x) * 4;
-        return [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0] as [number, number, number];
+        const out: ([number, number, number] | null)[] = [];
+        for (let dy = -half; dy <= half; dy++) {
+          for (let dx = -half; dx <= half; dx++) {
+            const px = Math.round(x) + dx;
+            const py = Math.round(y) + dy;
+            if (px < 0 || py < 0 || px >= img.width || py >= img.height) {
+              out.push(null);
+            } else {
+              const i = (py * img.width + px) * 4;
+              out.push([data[i]!, data[i + 1]!, data[i + 2]!]);
+            }
+          }
+        }
+        return out;
       });
     },
-    { b64: png.toString('base64'), points: samples },
+    { b64: png.toString('base64'), points: centres, half: PATCH },
   );
 }
 
-/** Colour distance under which a sampled pixel "is" the token colour (anti-aliasing, imagery). */
+/** Colour distance under which a pixel "is" the token colour (anti-aliasing, a grey on a light map). */
 const MATCH = 48;
 
-/** Radii (px) at which the selection ring is looked for. */
-const RING_RADII = [13, 14, 15, 16];
+/**
+ * Share of the points at `radii` around (cx, cy) in the patch that match `want`, by angle: an angle
+ * counts when any of the radii matches. `n` angles from `from` to `to` degrees.
+ */
+function ringShare(
+  patch: (Rgb | null)[],
+  cx: number,
+  cy: number,
+  radii: number[],
+  want: Rgb,
+  n = 32,
+  from = 0,
+  to = 360,
+): number {
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    const a = ((from + ((to - from) * i) / n) * Math.PI) / 180;
+    const hit = radii.some((r) => {
+      const x = Math.round(cx + r * Math.cos(a)) + PATCH;
+      const y = Math.round(cy + r * Math.sin(a)) + PATCH;
+      const c = x >= 0 && y >= 0 && x < SIDE && y < SIDE ? patch[y * SIDE + x] : null;
+      return c != null && distance(c, want) < MATCH;
+    });
+    if (hit) hits++;
+  }
+  return hits / n;
+}
+
+/** Share of the pixels within `r` of (cx, cy) that match `want`. */
+function discShare(patch: (Rgb | null)[], cx: number, cy: number, r: number, want: Rgb): number {
+  let total = 0;
+  let hits = 0;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      if (dx * dx + dy * dy > r * r) continue;
+      const c = patch[(Math.round(cy) + dy + PATCH) * SIDE + Math.round(cx) + dx + PATCH];
+      total++;
+      if (c != null && distance(c, want) < MATCH) hits++;
+    }
+  }
+  return total === 0 ? 0 : hits / total;
+}
 
 /**
- * Checks the pixels of every pin (2D and satellite), measured on the S4-05 badge (radius 11,
- * glyph inside, ring at 15):
- * - a known status: at least half the inner disc is its status token, and not all of it (the
- *   light glyph is there);
- * - unknown: an outline in the unknown token at radius 11.5, a light inside (at most a quarter in
- *   the token) with the glyph in the token (some of it);
- * - the selected pin (when `checkRing`): a ring in the `fg` token on the lower half (the name
+ * The pin's drawn centre: the drawn picture can sit a pixel or two off the toScreen point, so try
+ * every offset within 3 px and keep the one where the badge's own ring (the fill band, or the
+ * outline of a hollow pin) matches best.
+ */
+function drawnCentre(patch: (Rgb | null)[], radii: number[], want: Rgb) {
+  let best = { x: 0, y: 0, share: -1 };
+  for (let y = -3; y <= 3; y++) {
+    for (let x = -3; x <= 3; x++) {
+      const share = ringShare(patch, x, y, radii, want);
+      if (share > best.share) best = { x, y, share };
+    }
+  }
+  return best;
+}
+
+/*
+ * Where to look on the S4-05 badge (32 px picture, drawn at about 1:1), measured on the real-key
+ * 2D phone screenshot: the glyph stays within about 8.5 px of the centre; the status fill is solid
+ * from 8 to 10 px; a hollow pin's outline is solid at 11 to 11.5 px with nothing in the token at
+ * 8.5 px; the selection ring is at 14 to 15 px.
+ */
+/** The fill band between the glyph and the badge edge. */
+const FILL_BAND = [9, 9.5];
+/** The outline of a hollow (unknown) pin. */
+const OUTLINE_BAND = [11, 11.5];
+/** Inside a hollow pin, between its glyph and its outline: must not be the status colour. */
+const HOLLOW_INSIDE = [8.5];
+/** The glyph area. */
+const GLYPH_RADIUS = 6;
+/** The selection ring. */
+const RING_BAND = [13, 14, 15, 16];
+
+/**
+ * Checks the pixels of every pin on the map (2D and satellite), at the pin's drawn centre:
+ * - a known status: the fill band between the glyph and the edge is its status token all round
+ *   (at least 75% of 32 angles), and the glyph area is not plain colour (the glyph is there);
+ * - unknown: an outline in the unknown token all round, no status colour inside it, and the
+ *   glyph in the token;
+ * - the selected pin (when `checkRing`): a ring in the `fg` token on its lower half (the name
  *   label sits above);
- * - two different statuses never use the same colour.
- * Retries until the picture markers have drawn.
+ * - the statuses on the map never share a colour.
+ * Labels, glyphs and the basemap are outside the bands, so a busy basemap does not matter. Retries
+ * until the picture markers have drawn.
  */
 export async function expectPinColours(
   page: Page,
@@ -177,6 +250,7 @@ export async function expectPinColours(
       }
     }
   }
+  const fg = colours.get('fg')!;
   await expect
     .poll(
       async () => {
@@ -186,69 +260,44 @@ export async function expectPinColours(
         // Pins the camera left outside the map (after a selection) have no pixels to read.
         const points = reported.filter(
           (p) =>
+            looks.has(p.id) &&
             p.x >= PIN_RADIUS &&
             p.y >= PIN_RADIUS &&
             p.x <= box.width - PIN_RADIUS &&
             p.y <= box.height - PIN_RADIUS,
         );
-        const plan = points.flatMap((p) => {
-          const look = looks.get(p.id);
-          if (!look) return [];
-          return [
-            { p, look, kind: 'inside' as const, at: disc(p.x, p.y, 10) },
-            ...(look.hollow
-              ? [{ p, look, kind: 'outline' as const, at: ring(p.x, p.y, 11.5) }]
-              : []),
-            // The ring is about 2 px wide at radius 14 to 15, and the drawn picture can sit a
-            // pixel or two off the toScreen point: an angle counts when any of radius 13 to 16
-            // shows it (8 angles per radius, in RING_RADII order).
-            ...(checkRing && p.selected
-              ? [
-                  {
-                    p,
-                    look,
-                    kind: 'ring' as const,
-                    at: RING_RADII.flatMap((r) => ring(p.x, p.y, r, 8, 0, 180)),
-                  },
-                ]
-              : []),
-          ];
-        });
-        if (plan.length === 0) return 'no pins reported';
+        if (points.length === 0) return 'no pins reported';
         if (reported.some((p) => p.selected) && !points.some((p) => p.selected)) {
           return 'the selected pin is not on the map';
         }
-        const pixels = await samplePixels(
-          page,
-          map,
-          plan.flatMap((s) => s.at),
-        );
+        const patches = await readPatches(page, map, points);
         const problems: string[] = [];
-        let i = 0;
-        for (const step of plan) {
-          const got = pixels.slice(i, i + step.at.length);
-          i += step.at.length;
-          const want = colours.get(step.kind === 'ring' ? 'fg' : step.look.token)!;
-          const hit = (c: Rgb) => distance(c, want) < MATCH;
-          const share =
-            step.kind === 'ring'
-              ? got.slice(0, 8).filter((_, k) => RING_RADII.some((_r, j) => hit(got[j * 8 + k]!)))
-                  .length / 8
-              : got.filter(hit).length / got.length;
-          const name = `pin ${step.p.id.slice(-2)} (${step.look.token}${step.look.hollow ? ', hollow' : ''})`;
-          const pct = `${Math.round(share * 100)}%`;
-          if (step.kind === 'inside' && !step.look.hollow) {
-            if (share < 0.5) problems.push(`${name} is not filled with its colour (${pct})`);
-            else if (share > 0.95) problems.push(`${name} has no glyph (${pct} plain colour)`);
-          } else if (step.kind === 'inside') {
-            if (share > 0.25) problems.push(`${name} is filled, not hollow (${pct})`);
-            else if (share < 0.02) problems.push(`${name} has no glyph (${pct})`);
-          } else if (step.kind === 'outline') {
-            if (share < 0.75) problems.push(`${name} has no outline in its colour (${pct})`);
-          } else if (share < 0.75) {
-            problems.push(`${name} is selected but has no ring (${pct})`);
+        points.forEach((p, k) => {
+          const patch = patches[k]!;
+          const look = looks.get(p.id)!;
+          const want = colours.get(look.token)!;
+          const name = `pin ${p.id.slice(-2)} (${look.token}${look.hollow ? ', hollow' : ''})`;
+          const pct = (share: number) => `${Math.round(share * 100)}%`;
+          const centre = drawnCentre(patch, look.hollow ? OUTLINE_BAND : FILL_BAND, want);
+          const glyph = discShare(patch, centre.x, centre.y, GLYPH_RADIUS, want);
+          if (!look.hollow) {
+            if (centre.share < 0.75) {
+              problems.push(`${name} is not filled with its colour (${pct(centre.share)})`);
+            }
+            if (glyph > 0.9) problems.push(`${name} has no glyph (${pct(glyph)} plain colour)`);
+          } else {
+            const inside = ringShare(patch, centre.x, centre.y, HOLLOW_INSIDE, want);
+            if (centre.share < 0.75) {
+              problems.push(`${name} has no outline in its colour (${pct(centre.share)})`);
+            }
+            if (inside > 0.25) problems.push(`${name} is filled, not hollow (${pct(inside)})`);
+            if (glyph < 0.03) problems.push(`${name} has no glyph (${pct(glyph)})`);
           }
-        }
+          if (checkRing && p.selected) {
+            const ring = ringShare(patch, centre.x, centre.y, RING_BAND, fg, 8, 0, 180);
+            if (ring < 0.75) problems.push(`${name} is selected but has no ring (${pct(ring)})`);
+          }
+        });
         return problems.length === 0 ? 'ok' : problems.join('; ');
       },
       { timeout: 60_000, message: 'every pin must show its status colour and glyph badge' },

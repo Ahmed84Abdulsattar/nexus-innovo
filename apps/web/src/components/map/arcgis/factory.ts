@@ -17,9 +17,11 @@ import {
   formatPinPoints,
   nextScaleOut,
   pointsInside,
+  scaleForZoom,
   selectScale,
   shouldAnimate,
   snapScaleOut,
+  zoomForScale,
   type DrawnFeature,
   type MapReport,
 } from './camera';
@@ -130,7 +132,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           container: element,
           map,
           center: [UAE_VIEW.lng, UAE_VIEW.lat],
-          zoom: UAE_VIEW.zoom,
+          scale: scaleForZoom(UAE_VIEW.zoom),
           padding: fitPadding(container.clientWidth),
           popupEnabled: false,
         });
@@ -147,7 +149,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           container: element,
           map,
           center: [UAE_VIEW.lng, UAE_VIEW.lat],
-          zoom: UAE_VIEW.zoom,
+          scale: scaleForZoom(UAE_VIEW.zoom),
           padding: fitPadding(container.clientWidth),
           popupEnabled: false,
           constraints: {
@@ -434,8 +436,8 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
             if (hit?.type !== 'graphic') return;
             const graphic = hit.graphic;
             if (graphic.isAggregate) {
-              // A cluster: zoom in instead of opening anything.
-              return goTo({ target: graphic.geometry, zoom: (view.zoom ?? UAE_VIEW.zoom) + 2 });
+              // A cluster: zoom in two levels instead of opening anything.
+              return goTo({ target: graphic.geometry, scale: view.scale / 4 });
             }
             const marker = allMarkers.get(String(graphic.attributes.id));
             if (marker) getHandlers().onMarkerClick?.(marker);
@@ -456,7 +458,8 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
             ymin: geographic.ymin,
             xmax: geographic.xmax,
             ymax: geographic.ymax,
-            zoom: view.zoom,
+            // The standard web-map zoom, the same on every basemap (not the view's own level).
+            zoom: zoomForScale(view.scale),
           });
         },
       );
@@ -495,7 +498,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           const first = !focusRequested;
           focusRequested = true;
           // A camera target with the 3D tilt on a fresh 3D view.
-          const at = (lng: number, lat: number, where: { zoom: number } | { scale: number }) =>
+          const at = (lng: number, lat: number, where: { scale: number }) =>
             is3d && first
               ? { center: [lng, lat], ...where, tilt: TILT_3D }
               : { center: [lng, lat], ...where };
@@ -520,11 +523,12 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
                 animate: shouldAnimate(first, view.scale, scale),
               });
             } else {
-              // A page-chosen zoom: the move animates when it is short (two levels or fewer).
-              const { lng, lat, zoom } = focus;
-              const levels = Number.isFinite(view.zoom) ? Math.abs(zoom - view.zoom) : Infinity;
-              await goTo(at(lng, lat, { zoom }), {
-                animate: shouldAnimate(first, view.scale, view.scale * 2 ** levels),
+              // A page-chosen zoom is a standard web-map zoom: turn it into its scale, so it shows
+              // the same area on every basemap (the 2D vector basemap numbers its levels one
+              // higher), then move out to one of the view's levels, never in.
+              const scale = snapScaleOut(scaleForZoom(focus.zoom), lodScales());
+              await goTo(at(focus.lng, focus.lat, { scale }), {
+                animate: shouldAnimate(first, view.scale, scale),
               });
             }
           };

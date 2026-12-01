@@ -8,10 +8,12 @@ import {
   nextScaleOut,
   pointsInside,
   resolutionOf,
+  scaleForZoom,
   selectScale,
   shouldAnimate,
   snapScaleOut,
   toMercator,
+  zoomForScale,
   type Camera,
   type LngLat,
   type ViewPadding,
@@ -156,6 +158,25 @@ describe('basemap levels', () => {
     expect(pointsInside([{ x: 30, y: 30 }], { width: 100, height: 100 }, pad, 16)).toBe(true);
     expect(pointsInside([{ x: 20, y: 30 }], { width: 100, height: 100 }, pad, 16)).toBe(false);
     expect(pointsInside([{ x: 50, y: 99 }], { width: 100, height: 100 }, pad, 16)).toBe(false);
+  });
+});
+
+describe('page zoom numbers (portfolio pick, a project with one pin or none)', () => {
+  it('turns a standard zoom into its scale and back', () => {
+    expect(scaleForZoom(17)).toBeCloseTo(4513.99, 1);
+    expect(scaleForZoom(12)).toBeCloseTo(144447.64, 1);
+    expect(zoomForScale(scaleForZoom(7))).toBeCloseTo(7, 9);
+  });
+
+  it('shows the same scale on the 2D vector basemap and the imagery, not one level closer in 2D', () => {
+    for (const zoom of [7, 12, 15, 17]) {
+      const vector = snapScaleOut(scaleForZoom(zoom), VECTOR_512);
+      const imagery = snapScaleOut(scaleForZoom(zoom), RASTER_256);
+      expect(vector).toBeCloseTo(imagery, 3);
+      expect(vector).toBeCloseTo(scaleForZoom(zoom), 3);
+      // The bug this guards: the vector basemap's level 17 is the imagery's level 18.
+      expect(vector).toBeCloseTo(VECTOR_512[zoom - 1]!, 3);
+    }
   });
 });
 

@@ -45,11 +45,14 @@ export interface MapExtent {
   ymin: number;
   xmax: number;
   ymax: number;
+  /** Standard web-map zoom (256 px tiles), the same on every basemap; fractional between levels. */
   zoom: number;
 }
 
 /**
- * Where the camera goes. `fitTo: 'markers'` shows every marker with room for its symbol and label.
+ * Where the camera goes. `zoom` is a standard web-map zoom (256 px tiles: 7 shows the UAE, 17 a
+ * site); the adapter turns it into a map scale, so it shows the same area on every basemap.
+ * `fitTo: 'markers'` shows every marker with room for its symbol and label.
  * `centerOn` (a selected asset) centres on the point and keeps the current zoom inside a site-level
  * range, so the pins around it stay in view.
  */

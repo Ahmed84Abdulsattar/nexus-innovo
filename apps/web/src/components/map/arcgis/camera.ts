@@ -93,6 +93,19 @@ function fromMercator(x: number, y: number): LngLat {
   };
 }
 
+/**
+ * Scale of zoom 0 on the standard web map (256 px Web Mercator tiles). A zoom number from a page
+ * (`MapFocus.zoom`, `UAE_VIEW.zoom`) means this standard zoom on every basemap; the adapter turns
+ * it into a scale, never handing the number to the view (whose zoom follows its basemap's levels).
+ */
+export const ZOOM0_SCALE = 591657527.591555;
+
+/** The map scale of a standard web-map zoom. */
+export const scaleForZoom = (zoom: number) => ZOOM0_SCALE / 2 ** zoom;
+
+/** The standard web-map zoom of a map scale (fractional between levels). */
+export const zoomForScale = (scale: number) => Math.log2(ZOOM0_SCALE / scale);
+
 /** Web Mercator metres per pixel at a map scale. */
 export const resolutionOf = (scale: number) => scale / SCALE_PER_RESOLUTION;
 
