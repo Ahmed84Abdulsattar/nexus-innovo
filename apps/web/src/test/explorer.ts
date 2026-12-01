@@ -28,6 +28,8 @@ export const EXPLORER_DG = () => named('Diesel generator DG-01');
 export const EXPLORER_SOLAR = () => named('Solar inverter SI-01');
 /** A truck: its `lat` key is a withheld position (the API answers `withheld: true`). */
 export const EXPLORER_TRUCK = () => named('Truck T-01');
+/** A generator whose latest packet is days old: the API flags it stale and offline. */
+export const EXPLORER_DG_OLD = () => named('Diesel generator DG-02');
 
 const seenAt = '2026-11-30T06:00:00.000Z';
 
@@ -54,6 +56,9 @@ const PARAMETERS: Record<string, Param[]> = {
     param({ key: 'inv_power', displayName: 'AC power', unit: 'kW', category: 'energy' }),
   ],
   'Truck T-01': [param({ key: 'speed', displayName: 'Speed', unit: 'km/h' })],
+  'Diesel generator DG-02': [
+    param({ key: 'watt', displayName: 'Active power', unit: 'kW', category: 'energy' }),
+  ],
 };
 
 /** Per asset name: the latest packet values. `hz` is listed but absent here, so its tile shows "—". */
@@ -96,6 +101,18 @@ const LATEST: Record<string, Omit<DeviceValue, 'ts'>[]> = {
     },
   ],
   'Truck T-01': [],
+  'Diesel generator DG-02': [
+    {
+      key: 'watt',
+      displayName: 'Active power',
+      unit: 'kW',
+      category: 'energy',
+      dataType: 'number',
+      value: 41.75,
+    },
+    // A key the parameter list does not hold yet: its tile comes from the latest packet only.
+    { key: 'oil_temp', displayName: null, unit: null, category: null, dataType: null, value: 88 },
+  ],
 };
 
 const byId = (id: string | readonly string[] | undefined) => assets().find((a) => a.id === id);

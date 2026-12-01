@@ -313,6 +313,9 @@ export function buildOption({
     },
     grid: { left: 8, right: 8, top: 64, bottom: 8, containLabel: true },
     tooltip: {
+      // HTML on purpose (line breaks, bold time). Every string from the API in it (asset name,
+      // parameter name, unit) goes through escapeHtml in `tooltip` above; `marker` is ECharts' own.
+      renderMode: 'html',
       trigger: 'axis',
       confine: true,
       backgroundColor: palette.surface,

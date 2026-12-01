@@ -261,7 +261,7 @@ catalogs:
       specifier: ^4.14.0
       version: 4.14.0
     echarts:
-      specifier: ^6.1.0
+      specifier: 6.1.0
       version: 6.1.0
     eslint:
       specifier: ^9.39.5

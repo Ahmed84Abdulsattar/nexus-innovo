@@ -14,6 +14,7 @@ import { extremes } from '../src/features/explorer/components/WindowSummary';
 import { buildTiles } from '../src/features/explorer/components/ParameterTiles';
 import { describeExportError, describeQueryError } from '../src/features/explorer/errors';
 import { ApiError } from '../src/api/client';
+import { fileNameOf } from '../src/api/queries/useExplorer';
 import {
   parseSeries,
   queryBody,
@@ -322,6 +323,56 @@ describe('chart series tokens', () => {
       expect(contrast(colour, theme['surface-raised']!)).toBeGreaterThanOrEqual(3);
       expect(contrast(colour, theme['bg']!)).toBeGreaterThanOrEqual(3);
     }
+  });
+});
+
+describe('CSV file name from Content-Disposition', () => {
+  it.each([
+    ['attachment; filename="nexus-explorer-2026-11-30.csv"', 'nexus-explorer-2026-11-30.csv'],
+    ['attachment; filename=export_1.CSV', 'export_1.CSV'],
+  ])('accepts %s', (header, name) => {
+    expect(fileNameOf(header)).toBe(name);
+  });
+
+  it.each([
+    null,
+    '',
+    'attachment',
+    'attachment; filename="report.exe"',
+    'attachment; filename="nexus.csv.exe"',
+    'attachment; filename=".csv"',
+    'attachment; filename=".hidden.csv"',
+    'attachment; filename="../x.csv"',
+    'attachment; filename="a b.csv"',
+    'attachment; filename="résumé.csv"',
+    `attachment; filename="${'a'.repeat(102)}.csv"`,
+  ])('rejects %s (the caller falls back to its own name)', (header) => {
+    expect(fileNameOf(header)).toBeUndefined();
+  });
+});
+
+describe('tooltip', () => {
+  it('is HTML on purpose, with API text escaped', () => {
+    const response: ExplorerResponse = {
+      resolution: '1h',
+      bucketSeconds: 3600,
+      timezone: 'Asia/Dubai',
+      from: '2026-11-30T00:00:00.000Z',
+      to: '2026-11-30T03:00:00.000Z',
+      series: [series({ unit: '<i>kW</i>', points: [point('2026-11-30T00:00:00.000Z', 1)] })],
+    };
+    const option = buildOption({
+      response,
+      group: { units: ['<i>kW</i>'], members: [0] },
+      labels: seriesLabels(response.series),
+      palette: { series: ['c1'], text: 't', muted: 'm', grid: 'g', surface: 's', font: 'f' },
+      compare: false,
+      offsetMs: 0,
+    }) as { tooltip: { renderMode: string; formatter: (p: unknown) => string } };
+    expect(option.tooltip.renderMode).toBe('html');
+    const html = option.tooltip.formatter([{ seriesId: 'avg:0', dataIndex: 0, marker: '' }]);
+    expect(html).not.toContain('<i>');
+    expect(html).toContain('&lt;i&gt;kW&lt;/i&gt;');
   });
 });
 

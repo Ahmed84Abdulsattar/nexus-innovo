@@ -1,5 +1,6 @@
 import { type ReactNode } from 'react';
 import { useExplorerProjects, useProjectAssets } from '../../../api/queries';
+import { hasPermission, useAccess } from '../../../auth';
 import { ErrorState } from '../../../components/feedback';
 import { Button } from '../../../components/ui';
 
@@ -37,11 +38,17 @@ export function ProjectSelect({
   value: string | undefined;
   onChange: (projectId: string | undefined) => void;
 }) {
-  const projects = useExplorerProjects();
-  const items = projects.data?.pages.flatMap((page) => page.items) ?? [];
+  // GET /v1/projects needs `portfolio.read`: no request without it, and cached items never
+  // outlive the permission.
+  const canList = hasPermission(useAccess(), 'portfolio.read');
+  const projects = useExplorerProjects(canList);
+  const items = canList ? (projects.data?.pages.flatMap((page) => page.items) ?? []) : [];
   const complete = projects.isSuccess && !projects.hasNextPage;
   const unknown = value !== undefined && complete && !items.some((p) => p.id === value);
 
+  if (!canList) {
+    return <Note>The project list is not available to your role.</Note>;
+  }
   if (projects.isError && items.length === 0) {
     return (
       <ErrorState

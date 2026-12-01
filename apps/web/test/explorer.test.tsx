@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionKey } from '@nexus/shared';
 import { AccessProvider, type Access } from '../src/auth';
 import { ExplorerPage } from '../src/features/explorer/ExplorerPage';
-import { EXPLORER_DG, EXPLORER_SOLAR, EXPLORER_TRUCK } from '../src/test/explorer';
+import { EXPLORER_DG, EXPLORER_DG_OLD, EXPLORER_SOLAR, EXPLORER_TRUCK } from '../src/test/explorer';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
 
@@ -41,9 +41,8 @@ function Url() {
 }
 const url = () => new URLSearchParams(screen.getByTestId('url').textContent ?? '');
 
-function renderPage(search = '', permissions?: PermissionKey[]) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+function tree(client: QueryClient, search: string, permissions?: PermissionKey[]) {
+  return (
     <AccessProvider access={access(permissions)}>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[`/explorer${search}`]}>
@@ -60,8 +59,18 @@ function renderPage(search = '', permissions?: PermissionKey[]) {
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
-    </AccessProvider>,
+    </AccessProvider>
   );
+}
+
+/** Renders the page; `withPermissions` re-renders it with other keys and the same query cache. */
+function renderPage(search = '', permissions?: PermissionKey[]) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(tree(client, search, permissions));
+  return {
+    ...view,
+    withPermissions: (next: PermissionKey[]) => view.rerender(tree(client, search, next)),
+  };
 }
 
 const deepLink = (series: string[] = [], extra = '') =>
@@ -423,6 +432,60 @@ describe('explorer: access and accessibility', () => {
   it('without explorer.use the page is not found', () => {
     renderPage('', ['portfolio.read', 'project.read', 'asset.read']);
     expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+
+  it('drops the cached latest values, packet line and stale labels when asset.read goes', async () => {
+    const { withPermissions } = renderPage(`?project=${PROJECT.id}&asset=${EXPLORER_DG_OLD().id}`);
+    const energy = await screen.findByRole('list', { name: 'energy parameters' });
+    await waitFor(() => expect(energy).toHaveTextContent('41.75'));
+    // A key only the latest packet holds has a tile of its own.
+    expect(screen.getByRole('button', { name: /^oil_temp/ })).toHaveTextContent('88');
+    expect(screen.getByText(/^Latest packet/)).toBeInTheDocument();
+    expect(screen.getByText('Stale')).toBeInTheDocument();
+    expect(screen.getByText('Offline')).toBeInTheDocument();
+    expect(document.querySelector('[data-stale]')).not.toBeNull();
+
+    withPermissions(['portfolio.read', 'project.read', 'explorer.use', 'explorer.export']);
+    expect(
+      await screen.findByText('Latest values are not available to your role.'),
+    ).toBeInTheDocument();
+    const tiles = screen.getByRole('list', { name: 'energy parameters' });
+    expect(tiles).not.toHaveTextContent('41.75');
+    expect(within(tiles).getByRole('button', { name: /^Active power/ })).toHaveTextContent(
+      'Not loaded',
+    );
+    expect(screen.queryByRole('button', { name: /^oil_temp/ })).toBeNull();
+    expect(screen.queryByText(/^Latest packet/)).toBeNull();
+    expect(screen.queryByText('Stale')).toBeNull();
+    expect(screen.queryByText('Offline')).toBeNull();
+    expect(document.querySelector('[data-stale]')).toBeNull();
+    expect(screen.queryByText(/updated/)).toBeNull();
+  });
+
+  it('asks for no project list without portfolio.read and drops a cached one', async () => {
+    const requests: string[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (new URL(request.url).pathname === '/v1/projects') requests.push(request.url);
+    });
+    const { withPermissions } = renderPage('', ALL);
+    await screen.findByRole('option', { name: 'Sample project 01 (SMP-01)' });
+    expect(requests.length).toBeGreaterThan(0);
+
+    withPermissions(['project.read', 'asset.read', 'explorer.use']);
+    expect(
+      await screen.findByText('The project list is not available to your role.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Sample project/ })).toBeNull();
+    expect(screen.queryByLabelText('Site (project)')).toBeNull();
+
+    // A fresh page without the permission makes no request at all.
+    requests.length = 0;
+    renderPage('', ['project.read', 'asset.read', 'explorer.use']);
+    expect(
+      (await screen.findAllByText('The project list is not available to your role.')).length,
+    ).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(requests).toEqual([]);
   });
 
   it('has no axe violations with tiles and a chart', async () => {

@@ -96,11 +96,19 @@ export interface ExplorerCsv {
   fileName: string | undefined;
 }
 
-/** `attachment; filename="nexus-explorer-2026-11-30.csv"` gives the name; anything else gives none. */
+/** A safe CSV file name: word characters, dots and dashes, no leading dot, ending in `.csv`. */
+const SAFE_CSV_NAME = /^[\w-][\w.-]{0,100}\.csv$/i;
+
+/**
+ * `attachment; filename="nexus-explorer-2026-11-30.csv"` gives the name; anything else (another
+ * extension, a path, a leading dot, odd characters) gives none, and the caller uses its own name.
+ * Cross-origin the browser cannot read the header at all (the API does not expose it), so the
+ * fallback is the usual case there.
+ */
 export function fileNameOf(disposition: string | null): string | undefined {
   const match = /filename="?([^";]+)"?/i.exec(disposition ?? '');
   const name = match?.[1]?.trim();
-  return name && /^[\w.-]+$/.test(name) ? name : undefined;
+  return name && SAFE_CSV_NAME.test(name) ? name : undefined;
 }
 
 /**

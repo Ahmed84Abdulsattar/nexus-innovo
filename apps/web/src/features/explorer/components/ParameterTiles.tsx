@@ -232,7 +232,10 @@ export function ParameterTiles({
       />
     );
   }
-  const values = latest.data?.latest.values ?? [];
+  // Cached data must not outlive the permission (same rule as the project page): without
+  // `asset.read` nothing from an earlier device card is shown, not even its packet time.
+  const latestData = canReadLatest ? latest.data : undefined;
+  const values = latestData?.latest.values ?? [];
   const groups = buildTiles(parameters.data.items, values);
   const state: ValueState = !canReadLatest
     ? 'unavailable'
@@ -241,15 +244,15 @@ export function ParameterTiles({
       : latest.isError
         ? 'unavailable'
         : 'loaded';
-  const stale = latest.data?.latest.stale ?? false;
+  const stale = latestData?.latest.stale ?? false;
 
   return (
     <div className="space-y-4">
-      {latest.data ? <PacketLine latest={latest.data.latest} /> : null}
+      {latestData ? <PacketLine latest={latestData.latest} /> : null}
       {!canReadLatest ? (
         <p className="text-sm text-fg-muted">Latest values are not available to your role.</p>
       ) : null}
-      {latest.isError ? (
+      {canReadLatest && latest.isError ? (
         <ErrorState
           error={latest.error}
           retrying={latest.isFetching}
