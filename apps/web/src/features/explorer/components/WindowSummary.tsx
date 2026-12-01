@@ -1,5 +1,6 @@
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
-import { formatCount, formatNumber, unitSuffix } from '../format';
+import { formatCount, unitSuffix } from '../format';
+import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 import { seriesColorVar } from '../chart/palette';
 import { SERIES_SYMBOLS } from '../chart/option';
@@ -46,7 +47,7 @@ function Pick({
   return (
     <span>
       <span className="font-medium">
-        {formatNumber(point[field])}
+        <ReportedValue value={point[field]} />
         {unitSuffix(unit)}
       </span>{' '}
       <span className="text-xs text-fg-muted">

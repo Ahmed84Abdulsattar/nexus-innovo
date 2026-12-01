@@ -18,6 +18,9 @@ const ADMIN_URL =
   process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 const PROJECT_01 = '00000000-0000-4000-8000-00000000e001';
 const DG_NAME = 'E2E explorer DG';
+/** A long asset name (DATOMS names are free text) for the tooltip width check. */
+const LONG_NAME =
+  'E2E explorer generator with a very long DATOMS name, North Tower Block C, temporary supply panel 4';
 
 const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
@@ -86,51 +89,59 @@ async function seed() {
               ('sample', $1, 'fuel', 'Fuel level', '%', 'engine')`,
       [`${TAG} DG`],
     );
-    const result = (await q(
-      `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id,
+    dgId = await seedAsset(q, DG_NAME, 1);
+    // Two days of 5-minute buckets, so the previous 24 h has data for the tooltip check.
+    longId = await seedAsset(q, LONG_NAME, 2, 575);
+  });
+}
+
+/** One generator with its parameters, a latest packet and 5-minute, hourly and daily rollups. */
+async function seedAsset(q: Query, name: string, n: number, slots = 287): Promise<string> {
+  const result = (await q(
+    `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id,
                                source_type_name, source_type_id, created_at)
        VALUES ($1, (SELECT id FROM core.asset_type WHERE code = 'diesel_generator'), 'physical', $2,
                'sample', $3, $4, '1001', now() - interval '60 days')
        RETURNING id`,
-      [PROJECT_01, DG_NAME, `${TAG}-1`, `${TAG} DG`],
-    )) as { rows: { id: string }[] };
-    const id = result.rows[0]!.id;
-    await q(
-      `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
+    [PROJECT_01, name, `${TAG}-${n}`, `${TAG} DG`],
+  )) as { rows: { id: string }[] };
+  const id = result.rows[0]!.id;
+  await q(
+    `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
        SELECT $1, id FROM telemetry.parameter WHERE source_type_name = $2`,
-      [id, `${TAG} DG`],
-    );
-    // Latest packet: kw and a reported 0 for fuel; hz is not in it (its tile shows "—").
-    await q(
-      `INSERT INTO telemetry.latest_packet (asset_id, ts, values)
+    [id, `${TAG} DG`],
+  );
+  // Latest packet: kw and a reported 0 for fuel; hz is not in it (its tile shows "—").
+  await q(
+    `INSERT INTO telemetry.latest_packet (asset_id, ts, values)
        VALUES ($1, now() - interval '20 seconds', '{"kw": 250.5, "fuel": 0}'::jsonb)`,
-      [id],
-    );
-    // 24 h of 5-minute buckets with a gap (slots 100 to 119), 30 days of hours, 40 days.
-    await q(
-      `INSERT INTO telemetry.rollup_5m (asset_id, bucket, stats, packets)
+    [id],
+  );
+  // `slots` 5-minute buckets (287 = 24 h) with a gap (slots 100 to 119), 30 days of hours, 40 days.
+  await q(
+    `INSERT INTO telemetry.rollup_5m (asset_id, bucket, stats, packets)
        SELECT $1, date_bin('5 minutes', now(), timestamptz '2000-01-01') - make_interval(mins => 5 * s), ${STATS}, 5
-         FROM generate_series(1, 287) s WHERE s NOT BETWEEN 100 AND 119`,
-      [id],
-    );
-    await q(
-      `INSERT INTO telemetry.rollup_1h (asset_id, bucket, stats, packets)
+         FROM generate_series(1, $2::int) s WHERE s NOT BETWEEN 100 AND 119`,
+    [id, slots],
+  );
+  await q(
+    `INSERT INTO telemetry.rollup_1h (asset_id, bucket, stats, packets)
        SELECT $1, date_trunc('hour', now()) - make_interval(hours => s), ${STATS}, 60
          FROM generate_series(1, 30 * 24) s WHERE s NOT BETWEEN 200 AND 230`,
-      [id],
-    );
-    await q(
-      `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
+    [id],
+  );
+  await q(
+    `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
        SELECT $1, (date_trunc('day', now() AT TIME ZONE 'Asia/Dubai') - make_interval(days => s)) AT TIME ZONE 'Asia/Dubai',
               ${STATS}, 1440
          FROM generate_series(1, 40) s`,
-      [id],
-    );
-    dgId = id;
-  });
+    [id],
+  );
+  return id;
 }
 
 let dgId = '';
+let longId = '';
 
 async function signInAs(page: Page, who: 'Admin' | 'Viewer') {
   const header = page.getByRole('banner');
@@ -243,6 +254,53 @@ for (const viewport of [
       await expect(page.getByRole('heading', { name: 'Page not found', level: 1 })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Data explorer' })).toHaveCount(0);
       await shot(page, `explorer-${viewport.name}-viewer-404`);
+    });
+  });
+}
+
+// QA (S7-03): a tooltip with long names, two series and the previous period must stay on screen.
+for (const viewport of [
+  { name: '1440', width: 1440, height: 900 },
+  { name: '1024', width: 1024, height: 768 },
+  { name: '390', width: 390, height: 844 },
+]) {
+  test.describe(`tooltip at ${viewport.name} px`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test('the tooltip wraps inside the viewport and the page never scrolls sideways', async ({
+      page,
+    }) => {
+      const search = new URLSearchParams({ project: PROJECT_01, asset: longId });
+      search.append('s', `${longId}:kw`);
+      search.append('s', `${longId}:hz`);
+      search.set('compare', 'previous');
+      await page.goto('/explorer', { waitUntil: 'domcontentloaded' });
+      await signInAs(page, 'Admin');
+      await page.goto(`/explorer?${search.toString()}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByText('2 of 8 series')).toBeVisible();
+
+      const chart = page.getByRole('img', { name: /Chart: kW and Hz/ });
+      await expect(chart.locator('canvas').first()).toBeVisible();
+      await chart.scrollIntoViewIfNeeded();
+      const box = (await chart.boundingBox())!;
+      // The ECharts HTML tooltip is the div with its z-index 9999999 inside the chart box.
+      const tooltip = chart.locator('div[style*="9999999"]').filter({ hasText: 'previous period' });
+
+      // Points inside the plot area (between the axis labels): left, middle and near the right edge.
+      for (const at of [0.2, 0.5, 0.85]) {
+        await page.mouse.move(box.x + box.width * at, box.y + box.height * 0.6, { steps: 4 });
+        await expect(tooltip).toBeVisible();
+        await expect(tooltip).toContainText('avg');
+        await expect(tooltip).toContainText(LONG_NAME.slice(0, 40));
+        const tip = (await tooltip.boundingBox())!;
+        expect(tip.x, `left edge at ${at}`).toBeGreaterThanOrEqual(0);
+        expect(tip.x + tip.width, `right edge at ${at}`).toBeLessThanOrEqual(viewport.width);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        );
+        expect(overflow, `page overflow at ${at}`).toBeLessThanOrEqual(0);
+      }
+      await shot(page, `explorer-${viewport.name}-tooltip`);
     });
   });
 }

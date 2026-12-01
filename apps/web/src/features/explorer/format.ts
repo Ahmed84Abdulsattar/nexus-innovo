@@ -1,16 +1,10 @@
-/** Number and label helpers of the explorer (docs/11 Data display rule 5). */
-const numbers = new Intl.NumberFormat('en-AE', { maximumFractionDigits: 2 });
+/**
+ * Label helpers of the explorer. Reported numbers are formatted only by the shared
+ * `lib/format-reported` (and `components/data/ReportedValue`), never here (docs/11 rule 5).
+ */
 const integers = new Intl.NumberFormat('en-AE', { maximumFractionDigits: 0 });
 
-/** A reported value as text: numbers with at most 2 decimals, text and booleans exactly as sent. */
-export function formatValue(value: string | number | boolean): string {
-  return typeof value === 'number' ? numbers.format(value) : String(value);
-}
-
-export function formatNumber(value: number): string {
-  return numbers.format(value);
-}
-
+/** A count Nexus made (buckets, readings, samples): a whole number. */
 export function formatCount(value: number): string {
   return integers.format(value);
 }

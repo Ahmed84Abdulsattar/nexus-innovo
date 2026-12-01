@@ -1,6 +1,7 @@
 import type { EChartsCoreOption } from 'echarts/core';
 import type { ExplorerResponse, ExplorerSeries, HistoryPoint } from '@nexus/shared';
-import { formatCount, formatNumber, unitSuffix } from '../format';
+import { formatReportedNumber } from '../../../lib/format-reported';
+import { formatCount, unitSuffix } from '../format';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
 /**
@@ -22,6 +23,9 @@ export const SERIES_SYMBOLS = [
   'arrow',
   'emptyCircle',
 ] as const;
+
+/** The tooltip wraps inside a box at most 90 % of the viewport (and 28 rem) wide. */
+export const TOOLTIP_CSS = 'max-width:min(90vw,28rem);white-space:normal;overflow-wrap:anywhere;';
 
 /** Markers per line: enough to show the shape, few enough to keep a dense line readable. */
 const MARKERS_PER_LINE = 12;
@@ -118,6 +122,14 @@ function markedItems(data: GapPoint[]) {
   });
 }
 
+/**
+ * Y-axis tick text, by the shared reported-number rule (`lib/format-reported`): a non-zero tick never
+ * reads as "0" (a 0.004 step shows "0.004"), zero is never "-0", huge ticks are scientific.
+ */
+export function axisTickLabel(value: number): string {
+  return formatReportedNumber(value);
+}
+
 /** Escapes text from the API before it goes into the tooltip's HTML. */
 export function escapeHtml(text: string): string {
   return text.replace(
@@ -135,8 +147,8 @@ function coverageText(p: HistoryPoint): string {
 /** Tooltip line of one bucket: the stored numbers, never a computed one. */
 export function bucketText(p: HistoryPoint, unit: string | null, raw: boolean): string {
   const u = unitSuffix(unit);
-  if (raw) return `${formatNumber(p.avg)}${u}`;
-  return `avg ${formatNumber(p.avg)}${u} (min ${formatNumber(p.min)}, max ${formatNumber(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
+  if (raw) return `${formatReportedNumber(p.avg)}${u}`;
+  return `avg ${formatReportedNumber(p.avg)}${u} (min ${formatReportedNumber(p.min)}, max ${formatReportedNumber(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
 }
 
 interface Meta {
@@ -293,7 +305,7 @@ export function buildOption({
     axisLabel: {
       color: palette.muted,
       fontFamily: palette.font,
-      formatter: (v: number) => formatNumber(v),
+      formatter: axisTickLabel,
     },
     splitLine: { show: first, lineStyle: { color: palette.grid } },
   });
@@ -318,6 +330,9 @@ export function buildOption({
       renderMode: 'html',
       trigger: 'axis',
       confine: true,
+      // `confine` only moves the box; a line with long names would still be wider than a phone.
+      // A maximum width with wrapping keeps it inside the chart (and the page) at every size.
+      extraCssText: TOOLTIP_CSS,
       backgroundColor: palette.surface,
       borderColor: palette.grid,
       textStyle: { color: palette.text, fontFamily: palette.font },

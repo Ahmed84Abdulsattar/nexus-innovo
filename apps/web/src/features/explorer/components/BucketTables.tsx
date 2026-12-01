@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
-import { formatCount, formatNumber } from '../format';
+import { formatCount } from '../format';
+import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
 type Row = { gap: false; point: HistoryPoint } | { gap: true; from: number; to: number };
@@ -97,13 +98,23 @@ function Table({
                   <time dateTime={row.point.t}>{when(row.point.t)}</time>
                 </td>
                 {raw ? (
-                  <td className={cell}>{formatNumber(row.point.avg)}</td>
+                  <td className={cell}>
+                    <ReportedValue value={row.point.avg} />
+                  </td>
                 ) : (
                   <>
-                    <td className={cell}>{formatNumber(row.point.avg)}</td>
-                    <td className={cell}>{formatNumber(row.point.min)}</td>
-                    <td className={cell}>{formatNumber(row.point.max)}</td>
-                    <td className={cell}>{formatNumber(row.point.last)}</td>
+                    <td className={cell}>
+                      <ReportedValue value={row.point.avg} />
+                    </td>
+                    <td className={cell}>
+                      <ReportedValue value={row.point.min} />
+                    </td>
+                    <td className={cell}>
+                      <ReportedValue value={row.point.max} />
+                    </td>
+                    <td className={cell}>
+                      <ReportedValue value={row.point.last} />
+                    </td>
                     <td className={cell}>{formatCount(row.point.count)}</td>
                     <td className={cell}>
                       {row.point.expectedPackets === null

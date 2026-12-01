@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ExplorerResponse, ExplorerSeries, HistoryPoint } from '@nexus/shared';
 import {
+  axisTickLabel,
+  bucketText,
   buildOption,
   escapeHtml,
   groupByUnit,
@@ -326,6 +328,29 @@ describe('chart series tokens', () => {
   });
 });
 
+describe('numbers (hard rule 1, shared lib/format-reported)', () => {
+  it.each([
+    [0.004, '0.004'],
+    [-0.004, '-0.004'],
+    [0.0005, '0.0005'],
+    [-0, '0'],
+    [0, '0'],
+    [0.25, '0.25'],
+    [1500, '1,500'],
+    [2e15, '2E15'],
+  ])('the y-axis tick %s reads %s (a non-zero tick is never "0")', (value, text) => {
+    expect(axisTickLabel(value)).toBe(text);
+  });
+
+  it('the tooltip shows small and huge stored values without rounding them away', () => {
+    const p = point('2026-11-30T00:00:00.000Z', 0.004, { min: -0.003, max: 1.2345e16 });
+    expect(bucketText(p, 'kW', false)).toBe(
+      'avg 0.004 kW (min -0.003, max 1.23E16) · 5 readings · 5 of 5 samples',
+    );
+    expect(bucketText(point('2026-11-30T00:00:00.000Z', -0), null, true)).toBe('0');
+  });
+});
+
 describe('CSV file name from Content-Disposition', () => {
   it.each([
     ['attachment; filename="nexus-explorer-2026-11-30.csv"', 'nexus-explorer-2026-11-30.csv'],
@@ -370,6 +395,11 @@ describe('tooltip', () => {
       offsetMs: 0,
     }) as { tooltip: { renderMode: string; formatter: (p: unknown) => string } };
     expect(option.tooltip.renderMode).toBe('html');
+    // Wraps inside a bounded box, so long names cannot push it off a phone screen.
+    const css = (option.tooltip as unknown as { extraCssText: string }).extraCssText;
+    expect(css).toContain('max-width:min(90vw,28rem)');
+    expect(css).toContain('white-space:normal');
+    expect(css).toContain('overflow-wrap:anywhere');
     const html = option.tooltip.formatter([{ seriesId: 'avg:0', dataIndex: 0, marker: '' }]);
     expect(html).not.toContain('<i>');
     expect(html).toContain('&lt;i&gt;kW&lt;/i&gt;');

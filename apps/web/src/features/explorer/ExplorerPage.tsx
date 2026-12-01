@@ -133,7 +133,7 @@ export function ExplorerPage() {
               onClear={() => update({ series: [] })}
             />
             <RangeBar
-              key={`${selection.from ?? ''}|${selection.to ?? ''}`}
+              key={`range:${selection.from ?? ''}|${selection.to ?? ''}`}
               selection={selection}
               windowError={'error' in timeWindow ? timeWindow.error : undefined}
               onRange={(range) => {
@@ -181,7 +181,7 @@ export function ExplorerPage() {
               />
             )}
             <AddSeries
-              key={`${selection.project ?? ''}|${selection.asset ?? ''}`}
+              key={`add:${selection.project ?? ''}|${selection.asset ?? ''}`}
               series={selection.series}
               initialProject={selection.project}
               initialAsset={selection.asset}

@@ -14,6 +14,7 @@ import {
   EXPLORER_SOLAR,
   EXPLORER_TRUCK,
   explorerHandlers,
+  mockDeviceCard,
 } from '../src/test/explorer';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
@@ -140,6 +141,16 @@ describe('explorer: pickers and the URL', () => {
     expect(screen.getByLabelText('Site (project)')).toHaveValue(PROJECT.id);
   });
 
+  it('renders no duplicate React keys with no project and no custom range', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderPage();
+    await screen.findByRole('option', { name: 'Sample project 01 (SMP-01)' });
+    const duplicate = errors.mock.calls.filter((args) =>
+      args.some((a) => typeof a === 'string' && a.includes('same key')),
+    );
+    expect(duplicate).toEqual([]);
+  });
+
   it('shows "No projects assigned to you" when the scope is empty', async () => {
     server.use(http.get('*/v1/projects', () => HttpResponse.json({ items: [], nextCursor: null })));
     renderPage();
@@ -177,6 +188,32 @@ describe('explorer: parameter tiles', () => {
     expect(within(engine).queryByRole('button')).toBeNull();
     // Times are shown with every value.
     expect(within(energy).getAllByText(/updated/).length).toBeGreaterThan(0);
+  });
+
+  it('never shows a small stored value as 0, and gives a huge one its full value in a title', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(EXPLORER_DG().id)!;
+        card.latest.values = card.latest.values.map((v) =>
+          v.key === 'watt'
+            ? { ...v, value: 0.004 }
+            : v.key === 'enrg'
+              ? { ...v, value: 1.2345e16 }
+              : v,
+        );
+        return HttpResponse.json(card);
+      }),
+    );
+    renderPage(deepLink());
+    const energy = await screen.findByRole('list', { name: 'energy parameters' });
+    const power = within(energy).getByRole('button', { name: /^Active power/ });
+    await waitFor(() => expect(within(power).getByText('0.004')).toBeInTheDocument());
+    // The shared ReportedValue: scientific text, the full value in a title and for screen readers.
+    const huge = within(within(energy).getByRole('button', { name: /^Energy/ })).getByText(
+      /^1\.23E16/,
+    );
+    expect(huge).toHaveAttribute('title', '12,345,000,000,000,000');
+    expect(huge).toHaveTextContent('exact value 12,345,000,000,000,000');
   });
 
   it('shows nothing for a withheld position key: the API leaves it out of the list', async () => {

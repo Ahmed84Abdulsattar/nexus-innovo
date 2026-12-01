@@ -3,7 +3,7 @@ import { useAssetLatest, useAssetParameters } from '../../../api/queries';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { Button } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
-import { formatValue } from '../format';
+import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiShort } from '../time';
 
 /** One parameter of the device: its metadata and, when the latest packet holds it, its value. */
@@ -94,7 +94,7 @@ function TileValue({ tile, state, stale }: { tile: Tile; state: ValueState; stal
         className={cn('text-xl font-semibold break-words', stale && 'text-fg-muted')}
         data-stale={stale || undefined}
       >
-        {formatValue(tile.value.value)}
+        <ReportedValue value={tile.value.value} />
         {tile.unit ? <span className="ml-1 text-sm font-normal">{tile.unit}</span> : null}
       </span>
       <span className="text-xs text-fg-muted">
