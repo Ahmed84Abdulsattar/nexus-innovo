@@ -1,5 +1,6 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict } from '../../common/http/problem-code.js';
 import type { AdminGroupRole, AdminGroupRoleCreate, AdminGroupRoleListQuery } from '@nexus/shared';
 import { sql, type RawBuilder } from 'kysely';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
@@ -152,7 +153,7 @@ export class AdminGroupRolesRepository {
           .onConflict((oc) => oc.doNothing())
           .returning('role_code')
           .executeTakeFirst();
-        if (!inserted) throw new ConflictException('This group already has this role.');
+        if (!inserted) throw conflict('group_role_exists', 'This group already has this role.');
         await this.audit.record(
           {
             action: 'access.group_role_changed',

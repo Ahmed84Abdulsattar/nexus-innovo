@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict } from '../../common/http/problem-code.js';
 import type {
   AdminProject,
   AdminProjectCreate,
@@ -396,7 +397,8 @@ export class AdminProjectsRepository {
           .where('unlinked_at', 'is', null)
           .executeTakeFirst();
         if (created) {
-          throw new ConflictException(
+          throw conflict(
+            'project_has_created_link',
             'This project was created from a source site that is still linked. Unlink it first, or let the source retire it.',
           );
         }

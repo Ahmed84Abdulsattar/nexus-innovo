@@ -21,6 +21,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { CurrentAudit, type AuditContext } from '../../common/audit/audit-context.js';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { ApiConflictCodes, ApiUnprocessableCodes } from '../../openapi/problem-responses.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminLinkTodosRepository } from './admin-link-todos.repository.js';
 
@@ -70,6 +71,20 @@ export class AdminLinkTodosController {
     description: 'The item and the new link.',
     type: AdminLinkTodoConfirmResultDto,
   })
+  @ApiConflictCodes(
+    [
+      'link_todo_not_open',
+      'link_todo_no_suggestion',
+      'project_retired',
+      'link_todo_suggestion_stale',
+      'source_already_linked',
+    ],
+    'The item is not open or has no suggestion, the suggested project was retired, the exact-name match changed, or the site id was linked meanwhile.',
+  )
+  @ApiUnprocessableCodes(
+    ['link_todo_not_site', 'source_system_unavailable'],
+    'Not a site item, or a disabled source system.',
+  )
   async confirm(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -93,6 +108,7 @@ export class AdminLinkTodosController {
   @Post(':id/dismiss')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The item after the change.', type: AdminLinkTodoDto })
+  @ApiConflictCodes(['link_todo_already_linked'], 'The item is already linked.')
   async dismiss(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,

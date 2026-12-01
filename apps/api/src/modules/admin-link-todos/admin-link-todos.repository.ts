@@ -1,11 +1,6 @@
-import {
-  ConflictException,
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict, unprocessableWithCode } from '../../common/http/problem-code.js';
 import type {
   AdminLinkTodo,
   AdminLinkTodoConfirmResult,
@@ -166,11 +161,12 @@ export class AdminLinkTodosRepository {
           .executeTakeFirst();
         if (!todo) throw new NotFoundException('Link to-do item not found.');
         if (todo.entity_type !== 'site') {
-          throw new UnprocessableEntityException('Only a site item can be confirmed.');
+          throw unprocessableWithCode('link_todo_not_site', 'Only a site item can be confirmed.');
         }
-        if (todo.status !== 'open') throw new ConflictException('The item is not open.');
+        if (todo.status !== 'open') throw conflict('link_todo_not_open', 'The item is not open.');
         const projectId = todo.suggested_project_id;
-        if (projectId === null) throw new ConflictException('The item has no suggested project.');
+        if (projectId === null)
+          throw conflict('link_todo_no_suggestion', 'The item has no suggested project.');
 
         const project = await lockProject(trx, projectId);
         assertNotRetired(project);
@@ -224,7 +220,10 @@ export class AdminLinkTodosRepository {
   ): Promise<void> {
     const name = payloadText(todo.payload, 'name')?.trim();
     if (!name)
-      throw new ConflictException('The suggestion is no longer valid: the site has no name.');
+      throw conflict(
+        'link_todo_suggestion_stale',
+        'The suggestion is no longer valid: the site has no name.',
+      );
     const { rows } = await sql<{ id: string; blocked: boolean }>`
       SELECT p.id,
              EXISTS (SELECT 1 FROM core.project_source s
@@ -235,7 +234,8 @@ export class AdminLinkTodosRepository {
          AND core.normalise_name(p.name) = core.normalise_name(${name})`.execute(trx);
     const only = rows.length === 1 ? rows[0] : undefined;
     if (!only || only.id !== projectId || only.blocked) {
-      throw new ConflictException(
+      throw conflict(
+        'link_todo_suggestion_stale',
         'The suggestion is no longer valid: the exact-name match changed. Link the site from the project instead.',
       );
     }
@@ -264,7 +264,8 @@ export class AdminLinkTodosRepository {
           .executeTakeFirst();
         if (!todo) throw new NotFoundException('Link to-do item not found.');
         if (todo.status === 'ignored') return this.find(trx, id);
-        if (todo.status === 'linked') throw new ConflictException('The item is already linked.');
+        if (todo.status === 'linked')
+          throw conflict('link_todo_already_linked', 'The item is already linked.');
         await trx
           .updateTable('integration.link_todo')
           .set({ status: 'ignored', resolved_by: actorUserId, resolved_at: sql<Date>`now()` })

@@ -128,6 +128,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(res.headers['content-type']).toContain('application/problem+json');
       const body = problemDetailsSchema.parse(res.json());
       expect(body).toMatchObject({ status: 409, title: 'Conflict' });
+      expect(res.json()).toMatchObject({ code: 'data_busy' });
       expect(body.detail).toMatch(detail);
       expect(body.detail).toMatch(/Nothing was changed\. Try again\./);
     }

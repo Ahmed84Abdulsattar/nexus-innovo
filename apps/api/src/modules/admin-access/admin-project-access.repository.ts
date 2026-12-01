@@ -1,5 +1,6 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict } from '../../common/http/problem-code.js';
 import type {
   AdminProjectAccess,
   AdminProjectAccessCreate,
@@ -155,7 +156,10 @@ export class AdminProjectAccessRepository {
           .returning('id')
           .executeTakeFirst();
         if (!inserted)
-          throw new ConflictException('This project is already granted to the subject.');
+          throw conflict(
+            'project_access_exists',
+            'This project is already granted to the subject.',
+          );
         await this.audit.record(
           {
             action: 'access.project_assignment_changed',

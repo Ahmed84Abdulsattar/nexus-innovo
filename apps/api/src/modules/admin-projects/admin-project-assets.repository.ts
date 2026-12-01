@@ -1,5 +1,6 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict } from '../../common/http/problem-code.js';
 import type {
   AdminAsset,
   AdminAssetListQuery,
@@ -147,7 +148,7 @@ export class AdminProjectAssetsRepository {
       const rows = await this.lockAssets(trx, access, assetIds);
       const toChange = rows.filter((r) => r.project_id !== projectId);
       if (toChange.some((r) => r.retired)) {
-        throw new ConflictException('A retired asset cannot be assigned to a project.');
+        throw conflict('asset_retired', 'A retired asset cannot be assigned to a project.');
       }
       const changed = toChange.map((r) => r.id);
       const unchanged = rows.filter((r) => r.project_id === projectId).map((r) => r.id);

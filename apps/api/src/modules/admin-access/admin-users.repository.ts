@@ -1,5 +1,6 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict } from '../../common/http/problem-code.js';
 import type { AdminUser, AdminUserDetail, AdminUserListQuery } from '@nexus/shared';
 import { sql, type RawBuilder } from 'kysely';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
@@ -187,7 +188,7 @@ export class AdminUsersRepository {
           if (current.is_active === isActive) return false;
           // Compared with the id the database returned, not the string from the URL (case, format).
           if (!isActive && current.id === actor.userId) {
-            throw new ConflictException('You cannot deactivate your own account.');
+            throw conflict('cannot_deactivate_self', 'You cannot deactivate your own account.');
           }
           await trx
             .updateTable('access.app_user')
@@ -232,7 +233,7 @@ export class AdminUsersRepository {
           .onConflict((oc) => oc.doNothing())
           .returning('role_code')
           .executeTakeFirst();
-        if (!inserted) throw new ConflictException('The user already has this role.');
+        if (!inserted) throw conflict('role_already_held', 'The user already has this role.');
         await this.audit.record(
           {
             action: 'access.user_role_changed',

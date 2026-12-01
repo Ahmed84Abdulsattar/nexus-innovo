@@ -1,4 +1,5 @@
-import { ConflictException } from '@nestjs/common';
+import type { ConflictException } from '@nestjs/common';
+import { conflict } from '../http/problem-code.js';
 
 /** PostgreSQL error codes an admin write can meet when another change or a long query holds the same data. */
 export const PG_QUERY_CANCELED = '57014'; // statement_timeout, or a cancel
@@ -26,7 +27,7 @@ function pgCode(error: unknown): string | undefined {
 export function busyConflict(error: unknown): ConflictException | null {
   const code = pgCode(error);
   const detail = code === undefined ? undefined : BUSY_DETAIL[code];
-  return detail === undefined ? null : new ConflictException(detail);
+  return detail === undefined ? null : conflict('data_busy', detail);
 }
 
 /**

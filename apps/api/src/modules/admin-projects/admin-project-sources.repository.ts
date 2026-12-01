@@ -1,11 +1,6 @@
-import {
-  ConflictException,
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict, unprocessableWithCode } from '../../common/http/problem-code.js';
 import type {
   AdminProjectSource,
   AdminProjectSourceCreate,
@@ -164,7 +159,8 @@ export class AdminProjectSourcesRepository {
         .where('code', '=', input.sourceSystem)
         .executeTakeFirst();
       if (!system || !system.enabled) {
-        throw new UnprocessableEntityException(
+        throw unprocessableWithCode(
+          'source_system_unavailable',
           `The source system "${input.sourceSystem}" does not exist or is not enabled.`,
         );
       }
@@ -204,7 +200,8 @@ export class AdminProjectSourcesRepository {
         .returning('id')
         .executeTakeFirst();
       if (!inserted) {
-        throw new ConflictException(
+        throw conflict(
+          'source_already_linked',
           'This source id is already linked to a project. Unlink it first.',
         );
       }
@@ -258,7 +255,7 @@ export class AdminProjectSourcesRepository {
         await lockProject(trx, projectId);
         const current = await this.lockLink(trx, projectId, linkId);
         if (current.unlinked_at !== null) {
-          throw new ConflictException('The link is already unlinked.');
+          throw conflict('source_link_unlinked', 'The link is already unlinked.');
         }
         if (current.feeds_fields === input.feedsFields) return this.find(trx, linkId);
         if (input.feedsFields) await this.assertNoOtherFeed(trx, projectId, linkId);
@@ -307,7 +304,7 @@ export class AdminProjectSourcesRepository {
         await lockProject(trx, projectId);
         const current = await this.lockLink(trx, projectId, linkId);
         if (current.unlinked_at !== null) {
-          throw new ConflictException('The link is already unlinked.');
+          throw conflict('source_link_unlinked', 'The link is already unlinked.');
         }
         await trx
           .updateTable('core.project_source')
@@ -380,7 +377,8 @@ export class AdminProjectSourcesRepository {
       .where(sql<boolean>`(${exceptLinkId}::uuid IS NULL OR id <> ${exceptLinkId}::uuid)`)
       .executeTakeFirst();
     if (other) {
-      throw new ConflictException(
+      throw conflict(
+        'source_feed_taken',
         'Another link of this project already feeds its fields. Switch that one off first.',
       );
     }

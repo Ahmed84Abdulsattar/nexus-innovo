@@ -5,9 +5,15 @@ import {
   HttpException,
   Logger,
 } from '@nestjs/common';
-import { PROBLEM_JSON, type ProblemDetails, type ProblemFieldError } from '@nexus/shared';
+import {
+  PROBLEM_JSON,
+  type ProblemCode,
+  type ProblemDetails,
+  type ProblemFieldError,
+} from '@nexus/shared';
 import { ZodValidationException } from 'nestjs-zod';
 import { correlationId } from './correlation.js';
+import { problemCodeOf } from './problem-code.js';
 import { TooManyRequestsException } from '../rate-limit/rate-limit.js';
 import type { ZodError } from 'zod';
 
@@ -51,6 +57,7 @@ export class ProblemJsonFilter implements ExceptionFilter {
     let status = 500;
     let detail = GENERIC_DETAIL;
     let errors: ProblemFieldError[] | undefined;
+    let code: ProblemCode | undefined;
     if (exception instanceof ZodValidationException) {
       status = 422;
       const issues = (exception.getZodError() as ZodError).issues;
@@ -65,6 +72,7 @@ export class ProblemJsonFilter implements ExceptionFilter {
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       detail = detailFor(status, () => messageOf(exception));
+      code = status < 500 ? problemCodeOf(exception) : undefined;
     } else {
       // Errors raised by the framework itself (malformed JSON, oversized body) carry a 4xx code.
       const code = (exception as { statusCode?: unknown } | null)?.statusCode;
@@ -84,12 +92,13 @@ export class ProblemJsonFilter implements ExceptionFilter {
     if (exception instanceof TooManyRequestsException) {
       reply.header('retry-after', String(exception.retryAfterSeconds));
     }
-    const body: ProblemDetails = {
+    const body: ProblemDetails & { code?: ProblemCode } = {
       type: 'about:blank',
       title: TITLES[status] ?? (status >= 500 ? 'Internal Server Error' : 'Error'),
       status,
       detail,
       correlationId: cid,
+      ...(code ? { code } : {}),
       ...(errors ? { errors } : {}),
     };
     reply.send(body);

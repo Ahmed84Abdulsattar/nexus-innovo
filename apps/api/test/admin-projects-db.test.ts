@@ -632,10 +632,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
           409,
         );
       }
+      const dupCode = await call('POST', '/admin/projects', 'admin', {
+        name: 'Other',
+        code: 'dup-1',
+      });
+      expect(dupCode.statusCode).toBe(409);
+      expect(dupCode.json()).toMatchObject({
+        code: 'project_code_taken',
+        detail: 'Another project already has this code.',
+      });
       expect(
-        (await call('POST', '/admin/projects', 'admin', { name: 'Other', code: 'dup-1' }))
-          .statusCode,
-      ).toBe(409);
+        (await call('POST', '/admin/projects', 'admin', { name: 'dup tower' })).json(),
+      ).toMatchObject({ code: 'project_name_taken' });
       expect([await projectCount(), await auditTotal()]).toEqual(before);
       // Renaming into a duplicate, or taking a code, is a 409 too.
       const other = await makeProject({ name: 'Dup Other', code: 'DUP-2' });
@@ -933,6 +941,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       const before = await auditTotal();
       const res = await call('PATCH', `/admin/projects/${SAMPLE(9)}`, 'admin', { retired: true });
       expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ code: 'project_has_created_link' });
       expect(await auditTotal()).toBe(before);
       expect((await q(`SELECT retired_at FROM core.project WHERE id = $1`, SAMPLE(9)))[0]).toEqual({
         retired_at: null,
@@ -1031,12 +1040,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect((await link(a.id, { sourceSystem: 'datoms', externalId: 'dup-1' })).statusCode).toBe(
         409,
       );
-      expect((await link(b.id, { sourceSystem: 'datoms', externalId: 'dup-1' })).statusCode).toBe(
-        409,
-      );
-      expect((await link(b.id, { sourceSystem: 'nosuch', externalId: 'dup-1' })).statusCode).toBe(
-        422,
-      );
+      const taken = await link(b.id, { sourceSystem: 'datoms', externalId: 'dup-1' });
+      expect(taken.statusCode).toBe(409);
+      expect(taken.json()).toMatchObject({ code: 'source_already_linked' });
+      const unknown = await link(b.id, { sourceSystem: 'nosuch', externalId: 'dup-1' });
+      expect(unknown.statusCode).toBe(422);
+      expect(unknown.json()).toMatchObject({
+        code: 'source_system_unavailable',
+        detail: 'Unprocessable Entity.',
+      });
       expect((await link(b.id, { sourceSystem: 'sample', externalId: 'dup-1' })).statusCode).toBe(
         422,
       ); // disabled
@@ -1434,7 +1446,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       const gone = await makeAsset({ retired: true });
       const before = await auditTotal();
       expect((await assign(p.id, [ok, NOBODY])).statusCode).toBe(404);
-      expect((await assign(p.id, [ok, gone])).statusCode).toBe(409);
+      const retired = await assign(p.id, [ok, gone]);
+      expect(retired.statusCode).toBe(409);
+      expect(retired.json()).toMatchObject({ code: 'asset_retired' });
       expect(await projectOf(ok)).toBeNull();
       expect(await auditTotal()).toBe(before);
     });

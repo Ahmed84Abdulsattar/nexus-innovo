@@ -11,18 +11,46 @@
 - **Filtering:** plain query params (`?state=active&district=…&q=text`). **Sorting:** `?sort=name` or `?sort=-updatedAt`.
 - **Time ranges:** `?from=ISO&to=ISO` in UTC. The server picks the resolution (raw / 5m / 1h / 1d) automatically, and the client can override it with `?resolution=1h`. 5m is available only within `retention.rollup_5m_days` (60). Older ranges fall back to 1h. The response always states the `resolution` it used.
 - **Coverage:** every rollup bucket returned carries `packets` (samples Nexus stored) and `expectedPackets` (bucket width × `telemetry.expected_packets_per_minute`, interim until Q12), so charts can show data coverage (ADR 0007). Nexus never fills a thin bucket.
-- **Errors:** RFC 9457 `application/problem+json` `{ type, title, status, detail, correlationId }`, plus `errors: [{ path, message }]` on 422. The shape is `problemDetailsSchema` in `packages/shared` and the `ProblemDetails` component in OpenAPI; every error response uses it, including unknown routes. `correlationId` is the server-generated request id (a UUID), never a client header; the audit log stores the same value as `correlation_id` (`08` §2 step 6).
+- **Errors:** RFC 9457 `application/problem+json` `{ type, title, status, detail, correlationId }`, plus `errors: [{ path, message }]` on 422 and `code` on 409 and the coded 422s (below). The shape is `problemDetailsSchema` in `packages/shared` and the `ProblemDetails` component in OpenAPI; every error response uses it, including unknown routes. `correlationId` is the server-generated request id (a UUID), never a client header; the audit log stores the same value as `correlation_id` (`08` §2 step 6).
   - 401: bad or missing token.
   - 403: valid token, but missing the `access_as_user` scope or the required permission.
   - 404: not found or out of project scope.
   - 422: validation (a body, query or param that fails its zod DTO). The field failures are in `errors` (at most 20; `detail` says how many were left out).
   - `detail` is fixed text for 404 (`Not found.`, so a missing id and an out-of-scope id look the same), 5xx (`Unexpected error.`) and other statuses; only 401/403/409/429 carry a specific message. The cause of a 5xx is in the server log, found by `correlationId`.
+  - **`code` (machine-readable case):** a 409, and the 422s an admin route raises from its own checks, also carry a stable `code` (`PROBLEM_CODES` / `problemCodeSchema` in `packages/shared/src/schemas/problem-codes.ts`). Clients tell the cases apart by `code`, never by parsing `detail`; `detail` stays as described above (a 422's is still the fixed text). A 422 from zod validation has no `code` (it has `errors`). Codes are never renamed or reused; a new case gets a new code. The OpenAPI document declares each admin write's 409 (code required) and coded 422 (code optional) with the codes that route can answer (`ApiConflictCodes` / `ApiUnprocessableCodes` in `apps/api/src/openapi/problem-responses.ts`; a test checks every admin write). The codes:
+
+    | Code | Status | Routes | Case |
+    |---|---|---|---|
+    | `data_busy` | 409 | every admin write | Another change or a long query held the data (57014, 55P03, 40P01); nothing changed, retry. |
+    | `link_todo_not_open` | 409 | link-todo confirm | The item is `linked` or `ignored`. |
+    | `link_todo_no_suggestion` | 409 | link-todo confirm | The item has no suggested project. |
+    | `link_todo_suggestion_stale` | 409 | link-todo confirm | The site has no name, or the suggested project is no longer the single exact-name match without a link from this source (renamed, a twin appeared, already linked). |
+    | `link_todo_already_linked` | 409 | link-todo dismiss | The item is already `linked`. |
+    | `link_todo_not_site` | 422 | link-todo confirm | Only a `site` item can be confirmed. |
+    | `source_system_unavailable` | 422 | link-todo confirm, POST `/admin/projects/{id}/sources` | Unknown or disabled source system. |
+    | `source_already_linked` | 409 | link-todo confirm, POST sources | The source id is already linked to a project (also "linked meanwhile"). |
+    | `source_link_unlinked` | 409 | PATCH sources/{linkId}, unlink | The link is already unlinked. |
+    | `source_feed_taken` | 409 | POST sources, PATCH sources/{linkId} | Another link of the project already feeds its fields. |
+    | `project_retired` | 409 | link-todo confirm, PATCH project, POST sources, POST assets | The project is retired (restore it first). |
+    | `project_name_taken` | 409 | POST/PATCH `/admin/projects` (also restore) | Another active project has the name. |
+    | `project_code_taken` | 409 | POST/PATCH `/admin/projects` | Another project has the code. |
+    | `project_has_created_link` | 409 | PATCH `{ retired: true }` | A `created` link is in force (the worker owns the retirement). |
+    | `asset_retired` | 409 | POST `/admin/projects/{id}/assets` | A retired asset cannot be assigned. |
+    | `unknown_district` | 422 | POST/PATCH `/admin/projects` | Unknown district. |
+    | `unknown_time_zone` | 422 | POST/PATCH `/admin/projects` | Unknown time zone. |
+    | `cannot_deactivate_self` | 409 | PATCH `/admin/users/{id}` | The caller's own account. |
+    | `last_admin` | 409 | PATCH users, DELETE users/{id}/roles, DELETE group-roles | It would leave Nexus without an admin anyone holds. |
+    | `last_admin_group_mapping` | 409 | DELETE `/admin/group-roles/{groupId}/{roleCode}` | The last mapping that gives an admin role (D6). |
+    | `role_already_held` | 409 | POST `/admin/users/{id}/roles` | The user already holds the role. |
+    | `group_role_exists` | 409 | POST `/admin/group-roles` | The mapping exists. |
+    | `project_access_exists` | 409 | POST `/admin/project-access` | The grant exists. |
+    | `unknown_role` | 422 | POST users/{id}/roles, POST group-roles | Unknown role. |
   - 413: the request body is larger than `BODY_LIMIT_BYTES` (default 1 MiB), also for chunked bodies.
   - 429: rate-limited, per client address (before authentication, for every request) or per user (the validated Entra `oid`, after authentication). Always carries `Retry-After` (seconds). The limits are in `08` §6; the counters are in memory and per API replica, not shared.
 - **Freshness:** every live value carries `ts` (the source time), `receivedAt` and `stale: boolean`. `stale` uses `display.stale_after_seconds` (300 s), but never less than twice the asset type's poll interval (ADR 0006). An asset whose newest packet is older than `display.offline_after_seconds` (24 h) is also flagged offline (field `offline: boolean` next to `stale` and `lastPacketAt`, implemented in S4-03; `display.offline_after_seconds` is read with the ADR 0013 default 86400 until a settings migration seeds it, Q60). Both are data-freshness labels, never statuses (ADR 0013); if DATOMS states its own rule (Q8), the settings follow it. Responses that hold live data include `X-Data-Lag-Seconds`. A field the DATOMS bulk response doesn't carry is returned as absent (`null`), and the UI shows "no data yet" (ADR 0010).
 - **API-only scope (ADR 0014):** an endpoint returns only what DATOMS reports (and Nexus's stored history of it). No endpoint returns a computed total, ratio or share, and no endpoint is built for data the DATOMS API does not supply (`docs/scope/api-availability.md`).
 - **Admin changes:** every write under `/admin/users`, `/admin/group-roles` and `/admin/project-access` runs in one transaction with its audit row (`access.*` events, `before`/`after` in `details`) and clears the access cache of every API instance (`08` §2a). They are admin-wide and not project-scoped: the only role that can call them sees every project.
-- **Busy data (409):** every admin write transaction (`/admin/users`, `/admin/group-roles`, `/admin/project-access`, `/admin/projects` and its sources and assets, `/admin/link-todo` confirm and dismiss) runs through `adminWrite()` (`apps/api/src/common/db/admin-write.ts`). When PostgreSQL cancels it because another change or a long query held the same data (57014 statement timeout, 55P03 lock not available, 40P01 deadlock), the answer is **409** with a problem body whose `detail` says nothing was changed and to try again, never a 500. The transaction, and its audit row, rolled back. (There is no admin settings write endpoint yet; `/admin/settings` is still to be built and must use the same wrapper.)
+- **Busy data (409):** every admin write transaction (`/admin/users`, `/admin/group-roles`, `/admin/project-access`, `/admin/projects` and its sources and assets, `/admin/link-todo` confirm and dismiss) runs through `adminWrite()` (`apps/api/src/common/db/admin-write.ts`). When PostgreSQL cancels it because another change or a long query held the same data (57014 statement timeout, 55P03 lock not available, 40P01 deadlock), the answer is **409** `code: "data_busy"` with a problem body whose `detail` says nothing was changed and to try again, never a 500. The transaction, and its audit row, rolled back. (There is no admin settings write endpoint yet; `/admin/settings` is still to be built and must use the same wrapper.)
 - **Equipment only:** every equipment list, count and marker endpoint returns `kind = 'physical'` assets only (ADR 0009).
 - **Versioning:** a breaking change goes to `/v2`. Additive fields are allowed in v1. The OpenAPI diff is checked in CI.
 - **No source-specific names in the API.** Use `externalId`, not `datomsId`.

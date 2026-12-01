@@ -816,6 +816,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(res.statusCode).toBe(409);
         expect(res.headers['content-type']).toContain('application/problem+json');
         expect(res.json<{ detail: string }>().detail).toContain('last mapping');
+        expect(res.json()).toMatchObject({ code: 'last_admin_group_mapping' });
         expect(
           await q(
             `SELECT 1 FROM access.group_role WHERE entra_group_id = $1 AND role_code = 'admin'`,
@@ -932,6 +933,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           isActive: false,
         });
         expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({ code: 'cannot_deactivate_self' });
         expect((await q(`SELECT is_active FROM access.app_user WHERE id = $1`, own))[0]).toEqual({
           is_active: true,
         });
@@ -1049,6 +1051,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         try {
           const res = await call('DELETE', `/admin/users/${own}/roles/admin`, 'admin');
           expect(res.statusCode, res.body).toBe(409);
+          expect(res.json()).toMatchObject({ code: 'last_admin' });
           expect(
             await q(
               `SELECT 1 FROM access.user_role WHERE user_id = $1 AND role_code = 'admin'`,

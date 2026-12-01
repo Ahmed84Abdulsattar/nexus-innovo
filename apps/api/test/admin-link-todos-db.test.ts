@@ -362,9 +362,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
         const asset = await makeTodo({ entityType: 'asset', reason: 'no_site' });
         const before = await auditCount();
-        expect(
-          (await call('POST', `/admin/link-todo/${asset.id}/confirm`, 'admin')).statusCode,
-        ).toBe(422);
+        const res = await call('POST', `/admin/link-todo/${asset.id}/confirm`, 'admin');
+        expect(res.statusCode).toBe(422);
+        // The 422 detail stays the fixed text; the code says which case it is.
+        expect(res.json()).toMatchObject({
+          code: 'link_todo_not_site',
+          detail: 'Unprocessable Entity.',
+        });
         expect(await auditCount()).toBe(before);
       });
 
@@ -377,10 +381,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           status: 'ignored',
         });
         const before = await auditCount();
-        for (const t of [none, ignored]) {
-          expect((await call('POST', `/admin/link-todo/${t.id}/confirm`, 'admin')).statusCode).toBe(
-            409,
-          );
+        for (const [t, code] of [
+          [none, 'link_todo_no_suggestion'],
+          [ignored, 'link_todo_not_open'],
+        ] as const) {
+          const res = await call('POST', `/admin/link-todo/${t.id}/confirm`, 'admin');
+          expect(res.statusCode).toBe(409);
+          expect(res.json()).toMatchObject({ status: 409, title: 'Conflict', code });
         }
         expect(await auditCount()).toBe(before);
         expect(
@@ -392,26 +399,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
       it('409 when the suggestion is no longer the single usable exact-name match', async () => {
         const before = await auditCount();
-        const confirm = async (id: string) =>
-          (await call('POST', `/admin/link-todo/${id}/confirm`, 'admin')).statusCode;
+        const confirm = async (id: string) => {
+          const res = await call('POST', `/admin/link-todo/${id}/confirm`, 'admin');
+          return `${res.statusCode} ${res.json<{ code?: string }>().code}`;
+        };
 
         // The project was retired since.
         const retired = await makeProject('Retired later');
         const t1 = await makeTodo({ name: 'Retired later', suggested: retired });
         await q(`UPDATE core.project SET retired_at = now() WHERE id = $1`, retired);
-        expect(await confirm(t1.id)).toBe(409);
+        expect(await confirm(t1.id)).toBe('409 project_retired');
 
         // A second project of the same name appeared (the worker would call it ambiguous now).
         const first = await makeProject('Twin site');
         const t2 = await makeTodo({ name: 'Twin site', suggested: first });
         await makeProject('twin  SITE');
-        expect(await confirm(t2.id)).toBe(409);
+        expect(await confirm(t2.id)).toBe('409 link_todo_suggestion_stale');
 
         // The project was renamed.
         const renamed = await makeProject('Before rename');
         const t3 = await makeTodo({ name: 'Before rename', suggested: renamed });
         await q(`UPDATE core.project SET name = 'After rename' WHERE id = $1`, renamed);
-        expect(await confirm(t3.id)).toBe(409);
+        expect(await confirm(t3.id)).toBe('409 link_todo_suggestion_stale');
 
         // The project already has a link from this source (another DATOMS site).
         const blocked = await makeProject('Blocked site');
@@ -421,7 +430,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           blocked,
         );
         const t4 = await makeTodo({ name: 'Blocked site', suggested: blocked });
-        expect(await confirm(t4.id)).toBe(409);
+        expect(await confirm(t4.id)).toBe('409 link_todo_suggestion_stale');
 
         // The site id was linked meanwhile (to another project).
         const target = await makeProject('Linked meanwhile');
@@ -433,7 +442,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           other,
           t5.externalId,
         );
-        expect(await confirm(t5.id)).toBe(409);
+        expect(await confirm(t5.id)).toBe('409 source_already_linked');
 
         expect(await auditCount()).toBe(before);
         const open = await q(
@@ -480,10 +489,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           (await call('POST', `/admin/link-todo/${NOBODY}/dismiss`, 'admin', {})).statusCode,
         ).toBe(404);
         const linked = await makeTodo({ name: 'Linked', status: 'linked' });
-        expect(
-          (await call('POST', `/admin/link-todo/${linked.id}/dismiss`, 'admin', {})).statusCode,
-        ).toBe(409);
+        const res = await call('POST', `/admin/link-todo/${linked.id}/dismiss`, 'admin', {});
+        expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({
+          code: 'link_todo_already_linked',
+          detail: 'The item is already linked.',
+        });
       });
+    });
+
+    it('a disabled source system is 422 source_system_unavailable on confirm', async () => {
+      const p = await makeProject('Disabled source site');
+      const todo = await makeTodo({ name: 'Disabled source site', suggested: p });
+      await q(`UPDATE core.source_system SET enabled = false WHERE code = 'datoms'`);
+      try {
+        const res = await call('POST', `/admin/link-todo/${todo.id}/confirm`, 'admin');
+        expect(res.statusCode).toBe(422);
+        expect(res.json()).toMatchObject({ code: 'source_system_unavailable' });
+      } finally {
+        await q(`UPDATE core.source_system SET enabled = true WHERE code = 'datoms'`);
+      }
     });
   },
 );
