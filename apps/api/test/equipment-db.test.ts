@@ -209,6 +209,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       expect(page.nextCursor).toBeNull();
     });
 
+    it('carries the icon of the asset type as stored in core.asset_type (null without a type)', async () => {
+      await admin.query(
+        `UPDATE core.asset_type SET icon = 'crane-test-icon' WHERE code = 'tower_crane'`,
+      );
+      const crane = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`)).items[0];
+      expect(crane).toMatchObject({ assetType: 'tower_crane', icon: 'crane-test-icon' });
+      const all = (await list(`/v1/projects/${P1}/equipment?limit=500`)).items;
+      for (const i of all.filter((a) => a.assetType === null)) expect(i.icon, i.name).toBeNull();
+    });
+
     it('passes the nameplate, category name, lifecycle status and created time through as reported', async () => {
       const crane = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`)).items[0];
       expect(crane).toMatchObject({

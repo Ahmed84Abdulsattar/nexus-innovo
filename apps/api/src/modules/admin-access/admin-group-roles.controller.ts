@@ -21,6 +21,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { CurrentAudit, type AuditContext } from '../../common/audit/audit-context.js';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { ApiConflictCodes, ApiUnprocessableCodes } from '../../openapi/problem-responses.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminGroupRolesRepository } from './admin-group-roles.repository.js';
 import { actorOf } from './support.js';
@@ -52,6 +53,8 @@ export class AdminGroupRolesController {
   @Post()
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 201, description: 'The new mapping.', type: GroupRoleDto })
+  @ApiConflictCodes(['group_role_exists'], 'The mapping exists.')
+  @ApiUnprocessableCodes(['unknown_role'], 'Unknown role.')
   async add(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -65,6 +68,10 @@ export class AdminGroupRolesController {
   @Delete(':groupId/:roleCode')
   @HttpCode(204)
   @ApiResponse({ status: 204, description: 'The mapping was removed.' })
+  @ApiConflictCodes(
+    ['last_admin_group_mapping', 'last_admin'],
+    'The last mapping that gives an admin role, or no admin would be left.',
+  )
   async remove(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,

@@ -31,6 +31,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { CurrentAudit, type AuditContext } from '../../common/audit/audit-context.js';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { ApiConflictCodes, ApiUnprocessableCodes } from '../../openapi/problem-responses.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminProjectAssetsRepository } from './admin-project-assets.repository.js';
 import { AdminProjectSourcesRepository } from './admin-project-sources.repository.js';
@@ -84,6 +85,11 @@ export class AdminProjectsController {
   @Post()
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 201, description: 'The new project.', type: AdminProjectDto })
+  @ApiConflictCodes(['project_name_taken', 'project_code_taken'], 'Duplicate name or code.')
+  @ApiUnprocessableCodes(
+    ['unknown_district', 'unknown_time_zone'],
+    'Unknown district or time zone.',
+  )
   async create(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -116,6 +122,14 @@ export class AdminProjectsController {
   @Patch(':projectId')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The project after the change.', type: AdminProjectDto })
+  @ApiConflictCodes(
+    ['project_retired', 'project_name_taken', 'project_code_taken', 'project_has_created_link'],
+    'Retired project, duplicate name or code, or a retire the worker owns.',
+  )
+  @ApiUnprocessableCodes(
+    ['unknown_district', 'unknown_time_zone'],
+    'Unknown district or time zone.',
+  )
   async update(
     @CurrentAudit() audit: AuditContext,
     @Param() params: AdminProjectParamsDto,
@@ -150,6 +164,11 @@ export class AdminProjectsController {
   @Post(':projectId/sources')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 201, description: 'The new link.', type: AdminSourceDto })
+  @ApiConflictCodes(
+    ['project_retired', 'source_already_linked', 'source_feed_taken'],
+    'Retired project, an id already linked, or a second feeding link.',
+  )
+  @ApiUnprocessableCodes(['source_system_unavailable'], 'Unknown or disabled source system.')
   async link(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -166,6 +185,10 @@ export class AdminProjectsController {
   @Patch(':projectId/sources/:linkId')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The link after the change.', type: AdminSourceDto })
+  @ApiConflictCodes(
+    ['source_link_unlinked', 'source_feed_taken'],
+    'An unlinked link, or a second feeding link.',
+  )
   async updateSource(
     @CurrentAudit() audit: AuditContext,
     @Param() params: AdminProjectSourceParamsDto,
@@ -179,6 +202,7 @@ export class AdminProjectsController {
   @Post(':projectId/sources/:linkId/unlink')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The unlinked link.', type: AdminSourceDto })
+  @ApiConflictCodes(['source_link_unlinked'], 'The link is already unlinked.')
   async unlink(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -196,6 +220,7 @@ export class AdminProjectsController {
   @Post(':projectId/assets')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'Which assets changed.', type: AdminAssetsResultDto })
+  @ApiConflictCodes(['project_retired', 'asset_retired'], 'A retired project or asset.')
   async assignAssets(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -210,6 +235,7 @@ export class AdminProjectsController {
   @Post(':projectId/assets/remove')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'Which assets changed.', type: AdminAssetsResultDto })
+  @ApiConflictCodes([], 'Only when the data was busy.')
   async unassignAssets(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,

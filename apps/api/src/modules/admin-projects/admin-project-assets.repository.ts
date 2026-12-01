@@ -1,5 +1,6 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict } from '../../common/http/problem-code.js';
 import type {
   AdminAsset,
   AdminAssetListQuery,
@@ -12,6 +13,7 @@ import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { adminWrite } from '../../common/db/admin-write.js';
 import { AccessChangedBus } from '../admin-access/access-changed.js';
 import { decodeCursor, encodeCursor, isUuid } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
@@ -146,7 +148,7 @@ export class AdminProjectAssetsRepository {
       const rows = await this.lockAssets(trx, access, assetIds);
       const toChange = rows.filter((r) => r.project_id !== projectId);
       if (toChange.some((r) => r.retired)) {
-        throw new ConflictException('A retired asset cannot be assigned to a project.');
+        throw conflict('asset_retired', 'A retired asset cannot be assigned to a project.');
       }
       const changed = toChange.map((r) => r.id);
       const unchanged = rows.filter((r) => r.project_id === projectId).map((r) => r.id);
@@ -194,16 +196,12 @@ export class AdminProjectAssetsRepository {
     return outcome.result;
   }
 
-  /** Runs one change; a deadlock with another admin call is a 409 the client can retry (40P01). */
+  /**
+   * Runs one change; a deadlock with another admin call (40P01), a statement timeout (57014) or a lock that was not
+   * available (55P03) is a 409 the client can retry (adminWrite).
+   */
   private async inTransaction<T>(work: (trx: Database) => Promise<T>): Promise<T> {
-    try {
-      return await this.db.transaction().execute(work);
-    } catch (error) {
-      if ((error as { code?: string } | null)?.code === '40P01') {
-        throw new ConflictException('Another change is in progress. Try again.');
-      }
-      throw error;
-    }
+    return adminWrite(this.db.transaction().execute(work));
   }
 
   /** After commit: the live groups of the projects an asset left or joined must be re-evaluated (docs/08 section 4). */

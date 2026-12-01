@@ -26,11 +26,6 @@ export interface VisibleAsset {
   sourceTypeName: string | null;
   /** Position keys are returned only when this is true (Q55; unreadable setting = false, fail closed). */
   locationShown: boolean;
-  /**
-   * End of the latest in-scope period when the caller's scope does not include the asset's open period;
-   * null when it does. Anything the asset reported after this is not the caller's (A-M3).
-   */
-  seenUntil: Date | null;
 }
 
 /**
@@ -41,10 +36,27 @@ export function seesRetiredProjects(access: AccessContext): boolean {
   return access.allProjects && access.permissions.has('admin.projects.manage');
 }
 
-/** Number of a jsonb value, or null when it is missing, not a number, or outside float8 (never 0, hard rule 1). */
-const jsonNumber = (expr: RawBuilder<unknown>) =>
+/**
+ * Number of a jsonb value, or null when it is missing, not a number, or outside float8 (never 0, hard rule 1).
+ * Both ends are guarded (S5-03 L-4): a magnitude of 1e300 or more overflows, and a non-zero magnitude of 1e-300
+ * or less (for example `1e-400`) would make the numeric-to-float8 cast raise an underflow error, a 500. Such a
+ * value is absent; a stored 0 stays 0.
+ */
+export const jsonNumber = (expr: RawBuilder<unknown>) =>
   sql<number | null>`(CASE WHEN jsonb_typeof(${expr}) = 'number' THEN
-    CASE WHEN abs((${expr})::numeric) < 1e300 THEN (${expr})::numeric::float8 END END)`;
+    CASE WHEN abs((${expr})::numeric) < 1e300
+          AND ((${expr})::numeric = 0 OR abs((${expr})::numeric) > 1e-300)
+         THEN (${expr})::numeric::float8 END END)`;
+
+/**
+ * A rollup's reading count (`n`) as a response count: a whole number in 0 .. 2^53-1 (S5-03 L-4), else null
+ * (the bucket is then absent, never 0).
+ */
+export function boundedCount(n: number | null): number | null {
+  if (n === null || !Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  return rounded >= 0 && rounded <= Number.MAX_SAFE_INTEGER ? rounded : null;
+}
 
 export interface ParameterMeta {
   displayName: string | null;
@@ -77,6 +89,19 @@ const numberSetting = (v: unknown, fallback: number, min: number, max: number): 
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
   return typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max ? n : fallback;
 };
+
+/**
+ * The TypeScript copy of `locationShownSql` (project-summary.repository.ts), for the history reads (Q55): an
+ * unreadable setting (null) shows nothing; an empty list shows every position, also for an asset with no category
+ * id; otherwise the category id must be known and not listed (exact, case-sensitive match). The two must not drift:
+ * `apps/api/test/location-rule-db.test.ts` runs the same truth table through both. Whether "nothing withheld" should
+ * still hide an unknown category is open question Q71.
+ */
+export function locationShown(withheld: readonly string[] | null, typeId: string | null): boolean {
+  return (
+    withheld !== null && (withheld.length === 0 || (typeId !== null && !withheld.includes(typeId)))
+  );
+}
 
 /** True for a bulk key that carries a position (shared with the worker's redaction, Q55). */
 export function isPositionKey(key: string): boolean {
@@ -145,15 +170,7 @@ export class HistoryReader {
         .selectFrom('core.asset_project_period as pp')
         .innerJoin('core.asset as a', 'a.id', 'pp.asset_id')
         .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
-        .select([
-          'a.id',
-          'a.name',
-          'a.source_system',
-          'a.source_type_name',
-          'a.source_type_id',
-          sql<boolean>`bool_or(pp.valid_to IS NULL)`.as('has_open'),
-          sql<Date | null>`max(pp.valid_to)`.as('last_end'),
-        ])
+        .select(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
         .groupBy(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
         .where('pp.asset_id', 'in', [...assetIds])
         .$if(!seesRetiredProjects(access), (q) => q.where('pr.retired_at', 'is', null)),
@@ -170,11 +187,7 @@ export class HistoryReader {
         name: r.name.slice(0, MAX_TEXT),
         sourceSystem: r.source_system,
         sourceTypeName: r.source_type_name,
-        locationShown:
-          withheld !== null &&
-          (withheld.length === 0 ||
-            (r.source_type_id !== null && !withheld.includes(r.source_type_id))),
-        seenUntil: r.has_open || r.last_end === null ? null : new Date(r.last_end),
+        locationShown: locationShown(withheld, r.source_type_id),
       });
     }
     return out;
@@ -329,20 +342,30 @@ export class HistoryReader {
       'pp.project_id',
     ).execute();
     if (rows.length > maxPoints) throw new TooManyPointsError();
-    // A bucket whose stats are missing, not numbers or outside float8 is absent: never Number(null) = 0.
-    const complete = rows.filter(
-      (r) => r.mn !== null && r.av !== null && r.mx !== null && r.lst !== null && r.n !== null,
-    );
-    return complete.map((r) => ({
-      t: new Date(r.t).toISOString(),
-      min: r.mn as number,
-      avg: r.av as number,
-      max: r.mx as number,
-      last: r.lst as number,
-      count: Math.round(r.n as number),
-      packets: Number(r.packets),
-      expectedPackets: expected,
-    }));
+    // A bucket whose stats are missing, not numbers, outside float8 or (for `n`) not a count in 0 .. 2^53-1 is
+    // absent: never Number(null) = 0, and never a 500 from the response check.
+    const out: HistoryPoint[] = [];
+    for (const r of rows) {
+      const count = boundedCount(r.n);
+      const packets = Number(r.packets);
+      if (r.mn === null || r.av === null || r.mx === null || r.lst === null || count === null) {
+        continue;
+      }
+      // A negative packet count is not a count (S5-03 L-4): the row is dropped. Checked here, not in SQL: a
+      // `packets >= 0` predicate changed the plan of the rollup join and broke the 300 ms p95 (history-perf test).
+      if (!Number.isSafeInteger(packets) || packets < 0) continue;
+      out.push({
+        t: new Date(r.t).toISOString(),
+        min: r.mn,
+        avg: r.av,
+        max: r.mx,
+        last: r.lst,
+        count,
+        packets,
+        expectedPackets: expected,
+      });
+    }
+    return out;
   }
 
   /** Resolution of a range when the client does not choose (docs/10 Time ranges). */
