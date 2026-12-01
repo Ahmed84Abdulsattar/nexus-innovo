@@ -293,6 +293,8 @@ export function buildTrendOption({
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     tooltip: {
       trigger: 'axis',
+      // The formatter returns HTML: every text in it from the API is escaped (escapeHtml).
+      renderMode: 'html',
       confine: true,
       backgroundColor: colours.surface,
       borderColor: colours.grid,

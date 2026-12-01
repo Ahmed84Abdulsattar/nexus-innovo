@@ -4,7 +4,7 @@ import type { EnergyValues } from '@nexus/shared';
  * The trend charts of the energy page (S5-08, R-31, R-32) and the parameter keys each one prefers,
  * in order. They are the R-25 "energy load" and "solar generation" keys of the approved energy list
  * (`docs/proposals/energy-parameters.md`; `docs/scope/api-availability.md` S5-08). The API marks no
- * approved parameter as "load" or "generation" (open question Q71), so this is the one place
+ * approved parameter as "load" or "generation" (open question Q72), so this is the one place
  * that names them. A key is offered only when the API returned it among an asset's energy values,
  * and its name and unit always come from the API (per asset, ADR 0011). Nothing else is charted
  * here: every other value stays in the device card and the data explorer.

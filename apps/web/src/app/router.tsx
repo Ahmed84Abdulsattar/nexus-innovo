@@ -38,7 +38,7 @@ export const routes: RouteObject[] = [
             children: projectRoutes,
           },
           {
-            element: <RequirePermission anyOf={['asset.read']} />,
+            element: <RequirePermission anyOf={['asset.read']} allOf={['project.read']} />,
             children: [
               {
                 path: 'projects/:projectId/equipment',

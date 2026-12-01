@@ -96,6 +96,17 @@ describe('energy table (S5-07)', () => {
     ).toHaveAttribute('aria-sort', 'descending');
   });
 
+  it('falls back to the name when the URL sorts by a parameter no row reports', async () => {
+    serveEnergyData(MIXED);
+    renderEnergy(`${energyPath}?sort=-v:not_a_column`);
+    const dg = await table('DG Set');
+    expect(names(dg)).toEqual(['DG-2709', 'DG-3020']);
+    expect(within(dg).getByRole('columnheader', { name: /^Name/ })).toHaveAttribute(
+      'aria-sort',
+      'ascending',
+    );
+  });
+
   it('filters by type and DATOMS status from the URL, with options from the data', async () => {
     const user = userEvent.setup();
     serveEnergyData(MIXED);

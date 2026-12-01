@@ -143,18 +143,18 @@ const ASSETS: NewAsset[] = [
 ];
 
 /**
- * The stats JSON of one bucket for these parameters: a smooth wave whose period suits the bucket width
- * (`period` seconds), so each resolution draws a readable curve.
+ * The stats JSON of one bucket (alias `b`) built in SQL from bound values only: `$2` is the parameter
+ * list as JSON (`[{key, base}]`) and `$3` the period in seconds of a smooth wave, chosen per bucket
+ * width so each resolution draws a readable curve. No value is pasted into the SQL text.
  */
-const STATS = (params: Param[], period: number) => {
-  const wave = `10 * sin(2 * pi() * extract(epoch from b) / ${period})`;
-  return `jsonb_build_object(${params
-    .map(
-      (p) =>
-        `'${p.key}', jsonb_build_object('min', ${p.base} * 0.92 + ${wave}, 'avg', ${p.base} + ${wave}, 'max', ${p.base} * 1.08 + ${wave}, 'last', ${p.base}, 'n', 5)`,
-    )
-    .join(', ')})`;
-};
+const STATS_SQL = `(SELECT jsonb_object_agg(p.key, jsonb_build_object(
+     'min', p.base * 0.92 + w.v, 'avg', p.base + w.v, 'max', p.base * 1.08 + w.v, 'last', p.base, 'n', 5))
+   FROM jsonb_to_recordset($2::jsonb) AS p(key text, base float8),
+        LATERAL (SELECT 10 * sin(2 * pi() * extract(epoch from b) / $3::float8) AS v) w)`;
+const statsArgs = (params: Param[], periodSeconds: number) => [
+  JSON.stringify(params.map((p) => ({ key: p.key, base: p.base }))),
+  periodSeconds,
+];
 
 async function seed() {
   await withDb(async (q) => {
@@ -211,33 +211,33 @@ async function seed() {
       // 5-minute buckets over the last 22 hours, with no data from 10 to 8 hours ago (a gap).
       await q(
         `INSERT INTO telemetry.rollup_5m (asset_id, bucket, stats, packets)
-         SELECT $1, b, ${STATS(a.rolled, 12 * 3_600)}, 5
+         SELECT $1, b, ${STATS_SQL}, 5
          FROM generate_series(date_trunc('hour', now()) - interval '22 hours',
                               date_trunc('hour', now()) - interval '5 minutes', interval '5 minutes') b
          WHERE NOT (b >= date_trunc('hour', now()) - interval '10 hours'
                 AND b < date_trunc('hour', now()) - interval '8 hours')`,
-        [id],
+        [id, ...statsArgs(a.rolled, 12 * 3_600)],
       );
       // Hourly buckets over the last 7 days, with a 6-hour gap 3 days ago; some with half coverage.
       await q(
         `INSERT INTO telemetry.rollup_1h (asset_id, bucket, stats, packets)
-         SELECT $1, b, ${STATS(a.rolled, 2 * 86_400)}, CASE WHEN extract(hour from b)::int % 5 = 0 THEN 30 ELSE 60 END
+         SELECT $1, b, ${STATS_SQL}, CASE WHEN extract(hour from b)::int % 5 = 0 THEN 30 ELSE 60 END
          FROM generate_series(date_trunc('hour', now()) - interval '167 hours',
                               date_trunc('hour', now()) - interval '1 hour', interval '1 hour') b
          WHERE NOT (b >= date_trunc('hour', now()) - interval '72 hours'
                 AND b < date_trunc('hour', now()) - interval '66 hours')`,
-        [id],
+        [id, ...statsArgs(a.rolled, 2 * 86_400)],
       );
       // Daily buckets (Dubai midnights) over the last 380 days, with 10 missing days.
       await q(
         `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
-         SELECT $1, b, ${STATS(a.rolled, 60 * 86_400)}, 1440
+         SELECT $1, b, ${STATS_SQL}, 1440
          FROM (SELECT (d::date)::timestamp AT TIME ZONE 'Asia/Dubai' AS b, d
                FROM generate_series((now() AT TIME ZONE 'Asia/Dubai')::date - 380,
                                     (now() AT TIME ZONE 'Asia/Dubai')::date - 1, interval '1 day') d) days
          WHERE NOT (d >= (now() AT TIME ZONE 'Asia/Dubai')::date - 20
                 AND d < (now() AT TIME ZONE 'Asia/Dubai')::date - 10)`,
-        [id],
+        [id, ...statsArgs(a.rolled, 60 * 86_400)],
       );
     }
   });
@@ -257,7 +257,11 @@ async function adminHeaders(request: APIRequestContext) {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
-/** Removes any grant on the viewer group (an earlier crashed run could leave one), as the admin. */
+/**
+ * Removes any grant on the viewer group (an earlier crashed run could leave one), as the admin.
+ * The viewer group is shared with portfolio, project-page and users-roles: this relies on
+ * `workers: 1` (playwright.api.config.ts), so no other spec runs while a grant is in place.
+ */
 async function clearViewerGrants(request: APIRequestContext) {
   const headers = await adminHeaders(request);
   const list = await request.get(`${apiOrigin}/v1/admin/project-access?groupId=${VIEWER_GROUP}`, {
@@ -431,6 +435,14 @@ for (const viewport of [
       await expect(page.getByText('Sample project 01')).toHaveCount(0);
       await expect(page.getByText('E2E DG A')).toHaveCount(0);
       await shot(page, `energy-${viewport.name}-viewer-404`);
+
+      // The API itself answers 404 (not 403, and no rows) for the energy assets of that project.
+      const token = await request.post(`${apiOrigin}/v1/dev/token`, { data: { user: 'viewer' } });
+      const { accessToken } = (await token.json()) as { accessToken: string };
+      const response = await request.get(`${apiOrigin}/v1/projects/${PROJECT_01}/energy/assets`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      expect(response.status()).toBe(404);
     });
   });
 }

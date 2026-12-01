@@ -118,6 +118,39 @@ describe('withGaps', () => {
       [START + 3 * HOUR, 103],
     ]);
   });
+
+  it('renders the tooltip as HTML with every API text escaped', () => {
+    const hostile = trend('e0000000-0000-4000-8000-000000000001', 'watt', 'day');
+    const option = buildTrendOption({
+      series: [
+        {
+          name: '<img src=x onerror=alert(1)>',
+          parameterName: 'Power',
+          unit: '"><script>',
+          trend: hostile,
+        },
+      ],
+      range: 'day',
+      from: START,
+      to: START + 5 * HOUR,
+      bucketSeconds: 3_600,
+      colours: { series: ['a'], text: 'b', muted: 'c', grid: 'd', surface: 'e' },
+    });
+    const tooltip = option.tooltip as {
+      renderMode?: string;
+      formatter: (params: unknown) => string;
+    };
+    expect(tooltip.renderMode).toBe('html');
+    // A bucket with data (name and unit both shown) and a gap (name only).
+    for (const t of [START, START + 2 * HOUR]) {
+      const html = tooltip.formatter([{ axisValue: t }]);
+      expect(html).toContain('&#60;img src=x onerror=alert(1)&#62;');
+      expect(html).not.toContain('<img');
+      expect(html).not.toContain('<script');
+      expect(html).not.toContain('">');
+    }
+    expect(tooltip.formatter([{ axisValue: START }])).toContain('&#34;&#62;&#60;script&#62;');
+  });
 });
 
 describe('energy trends (S5-08)', () => {
@@ -250,6 +283,28 @@ describe('energy trends (S5-08)', () => {
     expect(await screen.findByRole('region', { name: 'DG Set energy assets' })).toBeVisible();
     expect(screen.queryByRole('group', { name: 'Trend range' })).toBeNull();
     expect(calls).toEqual([]);
+  });
+
+  it('removes the charts at once when telemetry.history is taken away, and asks for no more', async () => {
+    const user = userEvent.setup();
+    serveEnergyData(MIXED);
+    const calls = serveTrends();
+    const { setPermissions } = renderEnergy();
+    const load = await screen.findByRole('region', { name: 'Load' });
+    const canvas = await within(load).findByRole('img');
+    await waitFor(() => expect(charts.drawn.has(canvas)).toBe(true));
+
+    setPermissions(VIEWER);
+    expect(await screen.findByText("Your role can't see history")).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Load' })).toBeNull();
+    expect(screen.queryByRole('img')).toBeNull();
+    // The chart was disposed with its card.
+    expect(charts.drawn.has(canvas)).toBe(false);
+    // Nothing on the page can ask for a trend any more.
+    const before = calls.length;
+    expect(screen.queryByRole('group', { name: 'Trend range' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Generator Total Active Power/ }));
+    expect(calls).toHaveLength(before);
   });
 
   it('has no axe violations with the table and the charts drawn', async () => {

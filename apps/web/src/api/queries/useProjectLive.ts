@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { energySummarySchema, equipmentSummarySchema, projectAssetPageSchema } from '@nexus/shared';
 import { api } from '../client';
+import { nextCursor } from './paging';
 import { projectsQueryKey } from './useProjects';
 
 /** Rows per request of GET /v1/projects/{id}/assets. The API allows 500. */
@@ -59,20 +60,15 @@ export async function fetchProjectAssets(projectId: string, cursor?: string) {
  * Every asset of the project: the hook keeps asking for the next page until the API has no more, so
  * the map pins and the list are the whole project. A failed page stops the loop (`isFetchNextPageError`)
  * and the page shows a retry. `enabled: false` makes no request (the user has no `asset.read`).
- * `refetchInterval` (ms) asks again while a page is open; the project page leaves it off.
  */
-export function useProjectAssets(
-  projectId: string,
-  enabled = true,
-  options: { refetchInterval?: number } = {},
-) {
+export function useProjectAssets(projectId: string, enabled = true) {
   const query = useInfiniteQuery({
     queryKey: [...liveKey(projectId), 'assets'],
     enabled,
-    ...(options.refetchInterval ? { refetchInterval: options.refetchInterval } : {}),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchProjectAssets(projectId, pageParam),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    // At most MAX_AUTO_PAGES pages, and never a cursor the API already gave (no endless loop).
+    getNextPageParam: nextCursor,
   });
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
   // The page count is a dependency on purpose: a fast page can finish inside one render, so the

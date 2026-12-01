@@ -29,10 +29,15 @@ function LocationProbe() {
   return <output data-testid="location">{location.search}</output>;
 }
 
+/**
+ * Renders the energy page at `path` for a user holding `permissions`. Returns the query client (to
+ * trigger a poll or inspect the cache) and `setPermissions`, which re-renders with other keys as if
+ * the user's access changed while the page is open.
+ */
 export function renderEnergy(path = energyPath, permissions = ADMIN) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <AccessProvider access={{ status: 'signed-in', permissions, allProjects: false }}>
+  const tree = (keys: PermissionKey[]) => (
+    <AccessProvider access={{ status: 'signed-in', permissions: keys, allProjects: false }}>
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
           <Routes>
@@ -49,8 +54,14 @@ export function renderEnergy(path = energyPath, permissions = ADMIN) {
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
-    </AccessProvider>,
+    </AccessProvider>
   );
+  const result = render(tree(permissions));
+  return {
+    ...result,
+    client,
+    setPermissions: (keys: PermissionKey[]) => result.rerender(tree(keys)),
+  };
 }
 
 /** Fake window width for matchMedia `(min-width: Npx)` queries. */

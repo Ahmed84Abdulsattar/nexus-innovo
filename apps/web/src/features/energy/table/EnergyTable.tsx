@@ -1,7 +1,8 @@
 import type { EnergySummary } from '@nexus/shared';
 import { useId, useMemo, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ENERGY_REFRESH_MS, useProjectAssets, type useEnergyAssets } from '../../../api/queries';
+import { describeError } from '../../../api/errors';
+import { stoppedEarly, type useEnergyAssets, type useProjectAssets } from '../../../api/queries';
 import { useLayoutMode } from '../../../app/layout';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { Button, Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
@@ -269,27 +270,25 @@ function Field({ id, label, children }: { id: string; label: string; children: R
  * filters, the sort and the page are kept in the URL. Phones get cards. Rows link to the device card.
  */
 export function EnergyTable({
-  projectId,
   summary,
   energy,
+  listed,
 }: {
-  projectId: string;
   summary: EnergySummary | undefined;
   /** The page's `useEnergyAssets` query (one per page, shared with the trends). */
   energy: ReturnType<typeof useEnergyAssets>;
+  /** The page's `useProjectAssets` query: "Status since" and type names (not in energy/assets). */
+  listed: ReturnType<typeof useProjectAssets>;
 }) {
   const ids = useId();
   const phone = useLayoutMode() === 'mobile';
-  const listed = useProjectAssets(projectId, true, { refetchInterval: ENERGY_REFRESH_MS });
   const [search, setSearch] = useSearchParams();
-  const params = readParams(search);
+  const asked = readParams(search);
 
   const update = (patch: Partial<TableParams>) =>
     setSearch((previous) => writeParams(previous, { ...readParams(previous), page: 1, ...patch }), {
       replace: true,
     });
-  const onSort = (sort: SortKey) =>
-    update({ sort, desc: params.sort === sort ? !params.desc : false });
 
   const assets = useMemo(
     () => energy.data?.pages.flatMap((page) => page.items) ?? [],
@@ -314,7 +313,18 @@ export function EnergyTable({
     return buildRows(assets, typeNames, since, listedLoaded);
   }, [assets, summary, listed.data, listedLoaded]);
   const columns = useMemo(() => columnsByType(rows), [rows]);
+  // A `v:<key>` sort for a parameter no type has (an old link) falls back to the name.
+  const known = useMemo(
+    () => new Set([...columns.values()].flat().map((column) => column.key)),
+    [columns],
+  );
+  const params: TableParams =
+    asked.sort.startsWith('v:') && !known.has(asked.sort.slice(2))
+      ? { ...asked, sort: 'name', desc: false }
+      : asked;
   const { type, status, q, sort, desc } = params;
+  const onSort = (next: SortKey) =>
+    update({ sort: next, desc: params.sort === next ? !params.desc : false });
   const sorted = useMemo(
     () => sortRows(filterRows(rows, { ...DEFAULT_PARAMS, type, status, q }), sort, desc),
     [rows, type, status, q, sort, desc],
@@ -353,8 +363,11 @@ export function EnergyTable({
     ];
   }, [sorted, columns]);
 
+  // Access that ended (403, 404) shows the error, never the rows loaded before it.
+  const denied =
+    energy.isError && ['forbidden', 'not-found'].includes(describeError(energy.error).kind);
   if (energy.isPending) return <LoadingState label="Loading energy assets" />;
-  if (energy.isError && !energy.isFetchNextPageError) {
+  if (energy.isError && (!energy.isFetchNextPageError || denied)) {
     return (
       <ErrorState
         error={energy.error}
@@ -399,6 +412,12 @@ export function EnergyTable({
             Load the rest
           </Button>
         </div>
+      ) : null}
+      {stoppedEarly(energy.data, energy.hasNextPage) ? (
+        <p role="status" className="text-sm">
+          Only the first {formatCount(assets.length)} energy assets are loaded (the page stops at
+          that many), so sorting and filtering cover those only.
+        </p>
       ) : null}
       {listed.isError ? (
         <p role="status" className="text-sm text-fg-muted">

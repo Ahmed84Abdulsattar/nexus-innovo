@@ -7,6 +7,7 @@ import {
   type TrendResponse,
 } from '@nexus/shared';
 import { api } from '../client';
+import { nextCursor } from './paging';
 import { projectsQueryKey } from './useProjects';
 
 /** Rows per request of GET /v1/projects/{id}/energy/assets. The API allows 500. */
@@ -42,7 +43,8 @@ export function useEnergyAssets(projectId: string, enabled = true) {
     enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchEnergyAssets(projectId, pageParam),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    // At most MAX_AUTO_PAGES pages, and never a cursor the API already gave (no endless loop).
+    getNextPageParam: nextCursor,
     refetchInterval: ENERGY_REFRESH_MS,
   });
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;

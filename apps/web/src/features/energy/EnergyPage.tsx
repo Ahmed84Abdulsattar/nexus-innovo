@@ -1,5 +1,5 @@
 import type { ProjectDetail } from '@nexus/shared';
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import {
@@ -7,12 +7,21 @@ import {
   useEnergyAssets,
   useEnergySummary,
   useProject,
+  useProjectAssets,
 } from '../../api/queries';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { EnergyRibbon } from './components/EnergyRibbon';
 import { EnergyTrends } from './charts/EnergyTrends';
 import { EnergyTable } from './table/EnergyTable';
+import { useAccessLoss } from './useAccessLoss';
+
+const projectNotFound = (
+  <NotFound
+    title="Project not found"
+    message="This project does not exist, or it is not available to you."
+  />
+);
 
 function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -23,11 +32,24 @@ function Shell({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function EnergyView({ project }: { project: ProjectDetail }) {
+function EnergyView({ project, onGone }: { project: ProjectDetail; onGone: () => void }) {
   const summary = useEnergySummary(project.id, { refetchInterval: ENERGY_REFRESH_MS });
   const energy = useEnergyAssets(project.id);
+  // "Status since" is not in energy/assets; it comes from the project's asset list, which is not
+  // polled here (it refreshes when the page is opened again).
+  const listed = useProjectAssets(project.id);
+  const assetIds = useMemo(
+    () => energy.data?.pages.flatMap((page) => page.items.map((item) => item.assetId)) ?? [],
+    [energy.data],
+  );
+  const lost = useAccessLoss({
+    projectId: project.id,
+    errors: [summary.error, energy.error, listed.error],
+    assetIds,
+    onGone,
+  });
   // The trends offer the assets once the whole list is in (the table shows its own loading state).
-  const complete = energy.isSuccess && !energy.hasNextPage;
+  const complete = energy.isSuccess && !energy.hasNextPage && !lost;
   const assets = useMemo(
     () => (complete ? energy.data.pages.flatMap((page) => page.items) : undefined),
     [complete, energy.data],
@@ -67,7 +89,7 @@ function EnergyView({ project }: { project: ProjectDetail }) {
         <h2 id="energy-table-heading" className="mb-4 text-lg font-semibold tracking-tight">
           Energy equipment
         </h2>
-        <EnergyTable projectId={project.id} summary={summary.data} energy={energy} />
+        <EnergyTable summary={summary.data} energy={energy} listed={listed} />
       </section>
       <section
         aria-labelledby="energy-trends-heading"
@@ -79,7 +101,7 @@ function EnergyView({ project }: { project: ProjectDetail }) {
         <p className="mb-4 text-sm text-fg-muted">
           Per asset, from the values Nexus stored. Assets are drawn over each other, never added up.
         </p>
-        <EnergyTrends assets={assets} unavailable={energy.isError} />
+        <EnergyTrends assets={assets} unavailable={energy.isError || lost} />
       </section>
     </main>
   );
@@ -93,6 +115,10 @@ function EnergyView({ project }: { project: ProjectDetail }) {
 export function EnergyPage() {
   const { projectId = '' } = useParams();
   const project = useProject(projectId);
+  // Set when a poll answers 404 (access revoked while the page is open).
+  const [goneId, setGoneId] = useState<string | null>(null);
+
+  if (goneId === projectId) return projectNotFound;
 
   if (project.isPending) {
     return (
@@ -102,14 +128,7 @@ export function EnergyPage() {
     );
   }
   if (project.isError) {
-    if (describeError(project.error).kind === 'not-found') {
-      return (
-        <NotFound
-          title="Project not found"
-          message="This project does not exist, or it is not available to you."
-        />
-      );
-    }
+    if (describeError(project.error).kind === 'not-found') return projectNotFound;
     return (
       <Shell title="Energy">
         <ErrorState
@@ -120,5 +139,11 @@ export function EnergyPage() {
       </Shell>
     );
   }
-  return <EnergyView key={project.data.id} project={project.data} />;
+  return (
+    <EnergyView
+      key={project.data.id}
+      project={project.data}
+      onGone={() => setGoneId(project.data.id)}
+    />
+  );
 }
