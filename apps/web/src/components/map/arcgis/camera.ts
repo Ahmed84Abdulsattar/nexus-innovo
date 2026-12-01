@@ -71,8 +71,13 @@ export interface ViewSize {
 }
 
 const EARTH_RADIUS = 6378137;
-/** Metres per pixel at zoom 0 in Web Mercator with 256 px tiles (ArcGIS zoom levels). */
-export const RESOLUTION_Z0 = (2 * Math.PI * EARTH_RADIUS) / 256;
+
+/**
+ * ArcGIS map scale per Web Mercator metre per pixel (96 dpi x 39.37 inches per metre). The fit
+ * works in scales, never zoom numbers: a zoom number means a different scale on each basemap
+ * (Esri's vector basemaps use 512 px tiles, so their level n is level n + 1 of the 256 px imagery).
+ */
+export const SCALE_PER_RESOLUTION = 96 * 39.37;
 
 /** Web Mercator metres of a WGS84 point. */
 export function toMercator({ lng, lat }: LngLat): { x: number; y: number } {
@@ -88,8 +93,8 @@ function fromMercator(x: number, y: number): LngLat {
   };
 }
 
-/** Metres per pixel at a zoom level (2D). */
-export const resolutionAt = (zoom: number) => RESOLUTION_Z0 / 2 ** zoom;
+/** Web Mercator metres per pixel at a map scale. */
+export const resolutionOf = (scale: number) => scale / SCALE_PER_RESOLUTION;
 
 /**
  * Room around fitted pins, in pixels, inside the view padding: half a 32 px badge on every side,
@@ -97,27 +102,46 @@ export const resolutionAt = (zoom: number) => RESOLUTION_Z0 / 2 ** zoom;
  */
 export const PIN_FIT_MARGIN: ViewPadding = { top: 40, right: 48, bottom: 24, left: 48 };
 
+/** A camera as a centre and a map scale (1 : scale). */
 export interface Camera {
   lng: number;
   lat: number;
-  zoom: number;
+  scale: number;
 }
 
 /**
- * The 2D camera that shows every point: the closest whole zoom (a basemap level, so the drawing
- * is sharp) at which their bounding box fits the view minus the padding and the pin margin,
- * centred in that box. Never closer than `maxZoom` (one pin, or pins on one spot) and never further
- * than `minZoom`. Undefined when there are no points or the view has no size yet.
+ * The closest basemap level that is not closer than `scale`: the smallest LOD scale at or above it
+ * (so whatever fits at `scale` still fits), or `scale` itself with no levels. A scale beyond the
+ * furthest level gives that level.
+ */
+export function snapScaleOut(scale: number, lodScales: readonly number[]): number {
+  if (lodScales.length === 0) return scale;
+  const fitting = lodScales.filter((s) => s >= scale * (1 - 1e-9));
+  return fitting.length > 0 ? Math.min(...fitting) : Math.max(...lodScales);
+}
+
+/** The next basemap level further out than `scale` (double the scale with no levels). */
+export function nextScaleOut(scale: number, lodScales: readonly number[]): number {
+  const further = lodScales.filter((s) => s > scale * (1 + 1e-6));
+  return further.length > 0 ? Math.min(...further) : scale * 2;
+}
+
+/**
+ * The 2D camera that shows every point: the closest scale at which their bounding box fits the
+ * view minus the padding and the pin margin, centred in that box, then moved out to a level of the
+ * view's basemap (`lodScales`, so the drawing is sharp and the snap never zooms in past the fit).
+ * Never closer than `minScale` (one pin, or pins on one spot, keep their streets). Undefined when
+ * there are no points or the view has no size yet.
  */
 export function fitCamera(
   points: readonly LngLat[],
   size: ViewSize,
   padding: ViewPadding,
-  options: { maxZoom: number; minZoom?: number; margin?: ViewPadding },
+  options: { minScale: number; lodScales?: readonly number[]; margin?: ViewPadding },
 ): Camera | undefined {
   if (points.length === 0 || size.width <= 0 || size.height <= 0) return undefined;
   const margin = options.margin ?? PIN_FIT_MARGIN;
-  const minZoom = options.minZoom ?? 0;
+  const lodScales = options.lodScales ?? [];
   const xy = points.map(toMercator);
   const xs = xy.map((p) => p.x);
   const ys = xy.map((p) => p.y);
@@ -127,42 +151,75 @@ export function fitCamera(
   const ymax = Math.max(...ys);
   const availW = size.width - padding.left - padding.right - margin.left - margin.right;
   const availH = size.height - padding.top - padding.bottom - margin.top - margin.bottom;
-  let zoom = minZoom;
-  if (availW > 0 && availH > 0) {
-    const fitW = xmax > xmin ? Math.log2((availW * RESOLUTION_Z0) / (xmax - xmin)) : Infinity;
-    const fitH = ymax > ymin ? Math.log2((availH * RESOLUTION_Z0) / (ymax - ymin)) : Infinity;
-    zoom = Math.max(minZoom, Math.min(options.maxZoom, Math.floor(Math.min(fitW, fitH))));
-  }
+  const needed =
+    availW > 0 && availH > 0
+      ? Math.max((xmax - xmin) / availW, (ymax - ymin) / availH) * SCALE_PER_RESOLUTION
+      : Infinity;
+  const raw = Math.max(options.minScale, needed);
+  const scale = Number.isFinite(raw)
+    ? snapScaleOut(raw, lodScales)
+    : lodScales.length > 0
+      ? Math.max(...lodScales)
+      : options.minScale;
   // The view centre is the middle of the padded area; the pins' box goes in the middle of the
   // padded area minus the margin. Shift by the difference so an uneven margin still centres them.
-  const res = resolutionAt(zoom);
+  const res = resolutionOf(scale);
   const dx = ((margin.left - margin.right) / 2) * res;
   const dy = ((margin.top - margin.bottom) / 2) * res;
   const centre = fromMercator((xmin + xmax) / 2 - dx, (ymin + ymax) / 2 + dy);
-  return { ...centre, zoom };
+  return { ...centre, scale };
 }
 
-/** The largest zoom change a camera move animates; a longer one jumps. */
-export const MAX_ANIMATED_ZOOM_STEP = 2;
+/**
+ * Whether every screen point is inside the view minus the padding, `inset` pixels clear of its
+ * edges. The check after a fit: what the view really drew, whatever its basemap.
+ */
+export function pointsInside(
+  points: readonly { x: number; y: number }[],
+  size: ViewSize,
+  padding: ViewPadding,
+  inset: number,
+): boolean {
+  return points.every(
+    (p) =>
+      p.x >= padding.left + inset &&
+      p.y >= padding.top + inset &&
+      p.x <= size.width - padding.right - inset &&
+      p.y <= size.height - padding.bottom - inset,
+  );
+}
+
+/** The largest scale change a camera move animates (two levels); a longer one jumps. */
+export const MAX_ANIMATED_SCALE_RATIO = 4;
 
 /**
  * Whether a camera move animates. The first move of a view jumps, and so does any move across more
- * than `MAX_ANIMATED_ZOOM_STEP` levels: an animated flight from the country to a street left the
- * clustered 2D layer undrawn until the next pan (S4-05 fix, seen at 1440 px).
+ * than two levels: an animated flight from the country to a street left the clustered 2D layer
+ * undrawn until the next pan (S4-05 fix, seen at 1440 px).
  */
 export function shouldAnimate(
   first: boolean,
-  fromZoom: number | undefined,
-  toZoom: number,
+  fromScale: number | undefined,
+  toScale: number,
 ): boolean {
-  if (first || fromZoom === undefined || !Number.isFinite(fromZoom)) return false;
-  return Math.abs(toZoom - fromZoom) <= MAX_ANIMATED_ZOOM_STEP;
+  if (first || fromScale === undefined || !Number.isFinite(fromScale) || fromScale <= 0) {
+    return false;
+  }
+  const ratio = toScale > fromScale ? toScale / fromScale : fromScale / toScale;
+  return ratio <= MAX_ANIMATED_SCALE_RATIO * (1 + 1e-6);
 }
 
-/** The zoom after selecting an asset: the current one, kept inside `[min, max]`. */
-export function selectZoom(current: number | undefined, min: number, max: number): number {
-  if (current === undefined || !Number.isFinite(current) || current < min) return min;
-  return Math.min(current, max);
+/**
+ * The scale after selecting an asset: the current one, kept between `closest` and `furthest`
+ * (a site-level range), or `closest` when there is no current scale.
+ */
+export function selectScale(
+  current: number | undefined,
+  closest: number,
+  furthest: number,
+): number {
+  if (current === undefined || !Number.isFinite(current) || current <= 0) return closest;
+  return Math.min(Math.max(current, closest), furthest);
 }
 
 /** Where one marker is drawn, for the e2e hooks: pixels from the map's top-left corner. */

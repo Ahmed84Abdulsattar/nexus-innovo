@@ -87,6 +87,9 @@ test.describe('portfolio without a key (MSW mock)', () => {
 test.describe('portfolio map with a real key', () => {
   test.skip(!hasKey, 'BLOCKED: no ArcGIS key (ARCGIS_API_KEY empty; open questions Q4, Q23)');
   test.use({ serviceWorkers: 'block' });
+  // Three views (3D above all) in one test: on a loaded machine with software WebGL this takes
+  // longer than the default 90 s, so these tests get three times the budget.
+  test.slow();
   test.beforeEach(async ({ page }) => {
     await mockPortfolioApi(page, apiKey);
   });
@@ -271,6 +274,9 @@ test.describe('asset pin pictures (no key needed)', () => {
 test.describe('project site map pins with a stand-in basemap (no key needed)', () => {
   test.skip(hasKey, 'the real-key describe below runs the same checks over the real basemap');
   test.use({ serviceWorkers: 'block' });
+  // Three views (3D above all) in one test: on a loaded machine with software WebGL this takes
+  // longer than the default 90 s, so these tests get three times the budget.
+  test.slow();
   test.beforeEach(async ({ page }) => {
     await useStandInBasemap(page);
     await mockProjectApi(page, 'stand-in-not-a-key', SAMPLE_PROJECT);
@@ -293,6 +299,9 @@ test.describe('project site map pins with a stand-in basemap (no key needed)', (
 test.describe('project site map with a real key', () => {
   test.skip(!hasKey, 'BLOCKED: no ArcGIS key (ARCGIS_API_KEY empty; open questions Q4, Q23)');
   test.use({ serviceWorkers: 'block' });
+  // Three views (3D above all) in one test: on a loaded machine with software WebGL this takes
+  // longer than the default 90 s, so these tests get three times the budget.
+  test.slow();
   test.beforeEach(async ({ page }) => {
     await mockProjectApi(page, apiKey, SAMPLE_PROJECT);
   });

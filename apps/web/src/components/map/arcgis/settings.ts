@@ -30,13 +30,16 @@ export const CLUSTER_MIN_SIZE = '24px';
 export const CLUSTER_MAX_SIZE = '44px';
 
 /**
- * Fitting the pins (2D and satellite): never closer than this zoom, so a tight group of pins (or
- * one) still shows the streets around it.
+ * Camera limits as map scales (1 : n), not zoom numbers: a zoom number means a different scale on
+ * each basemap (S4-05 fix). About 1:2,257 shows a few streets on a 1440 px screen.
+ *
+ * Fitting the pins (2D and satellite) never goes closer than FIT_MIN_SCALE, so a tight group of
+ * pins (or one) still shows the streets around it.
  */
-export const FIT_MAX_ZOOM = 18;
-/** Selecting an asset centres on it and keeps the zoom inside this range (site context). */
-export const SELECT_MIN_ZOOM = 16;
-export const SELECT_MAX_ZOOM = 18;
+export const FIT_MIN_SCALE = 2_257;
+/** Selecting an asset centres on it and keeps the scale inside this site-level range. */
+export const SELECT_CLOSEST_SCALE = 2_257;
+export const SELECT_FURTHEST_SCALE = 9_028;
 
 /** Corner for the zoom, navigation and compass widgets. The mode switch owns the top-left. */
 export const WIDGET_CORNER = 'top-right';

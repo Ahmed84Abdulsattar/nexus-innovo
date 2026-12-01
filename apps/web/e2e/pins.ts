@@ -147,6 +147,9 @@ async function samplePixels(
 /** Colour distance under which a sampled pixel "is" the token colour (anti-aliasing, imagery). */
 const MATCH = 48;
 
+/** Radii (px) at which the selection ring is looked for. */
+const RING_RADII = [13, 14, 15, 16];
+
 /**
  * Checks the pixels of every pin (2D and satellite), measured on the S4-05 badge (radius 11,
  * glyph inside, ring at 15):
@@ -196,15 +199,16 @@ export async function expectPinColours(
             ...(look.hollow
               ? [{ p, look, kind: 'outline' as const, at: ring(p.x, p.y, 11.5) }]
               : []),
-            // The ring is about 2 px wide at radius 14 to 15: an angle counts when either
-            // radius shows it (the first 8 samples are radius 14, the next 8 radius 15).
+            // The ring is about 2 px wide at radius 14 to 15, and the drawn picture can sit a
+            // pixel or two off the toScreen point: an angle counts when any of radius 13 to 16
+            // shows it (8 angles per radius, in RING_RADII order).
             ...(checkRing && p.selected
               ? [
                   {
                     p,
                     look,
                     kind: 'ring' as const,
-                    at: [...ring(p.x, p.y, 14, 8, 0, 180), ...ring(p.x, p.y, 15, 8, 0, 180)],
+                    at: RING_RADII.flatMap((r) => ring(p.x, p.y, r, 8, 0, 180)),
                   },
                 ]
               : []),
@@ -228,7 +232,8 @@ export async function expectPinColours(
           const hit = (c: Rgb) => distance(c, want) < MATCH;
           const share =
             step.kind === 'ring'
-              ? got.slice(0, 8).filter((c, k) => hit(c) || hit(got[k + 8]!)).length / 8
+              ? got.slice(0, 8).filter((_, k) => RING_RADII.some((_r, j) => hit(got[j * 8 + k]!)))
+                  .length / 8
               : got.filter(hit).length / got.length;
           const name = `pin ${step.p.id.slice(-2)} (${step.look.token}${step.look.hollow ? ', hollow' : ''})`;
           const pct = `${Math.round(share * 100)}%`;
@@ -251,45 +256,82 @@ export async function expectPinColours(
     .toBe('ok');
 }
 
+/** How late the stand-in basemap answers (ms). */
+const STAND_IN_DELAY_MS = 1500;
+
+/** A Web Mercator tiling scheme: `size` px tiles, level 0 at `scale0`, `levels` levels. */
+const tileInfo = (size: number, scale0: number, levels: number) => ({
+  rows: size,
+  cols: size,
+  dpi: 96,
+  format: 'png',
+  origin: { x: -20037508.342787, y: 20037508.342787 },
+  spatialReference: { wkid: 102100, latestWkid: 3857 },
+  lods: Array.from({ length: levels }, (_, level) => ({
+    level,
+    resolution: scale0 / (96 * 39.37) / 2 ** level,
+    scale: scale0 / 2 ** level,
+  })),
+});
+
+/**
+ * The tiling schemes of the real basemap styles. Esri's vector basemaps (arcgis/navigation, the
+ * 2D mode) use 512 px tiles with level 0 at 1:295,828,764; the imagery (satellite and 3D) uses
+ * 256 px tiles with level 0 at 1:591,657,528. So the same zoom number is a different scale: level
+ * n of the vector scheme is level n + 1 of the imagery. A camera that assumed 256 px zoom numbers
+ * landed one level too close in 2D, and the stand-in reproduces that.
+ */
+const VECTOR_TILE_INFO = tileInfo(512, 295828763.7957775, 23);
+const IMAGERY_TILE_INFO = tileInfo(256, 591657527.591555, 24);
+
 /**
  * Serves a blank basemap instead of the Esri basemap styles, so the real SDK builds real 2D,
- * satellite and 3D views (and draws the pins) without an ArcGIS key. The SDK's own files on
- * js.arcgis.com and static.arcgis.com load as normal; every other Esri service (elevation, 3D
- * buildings) is refused. No request with a key leaves the browser.
+ * satellite and 3D views (and draws the pins) without an ArcGIS key. It has the real style's
+ * tiling scheme and answers late, like the real service. The SDK's own files on js.arcgis.com and
+ * static.arcgis.com load as normal; every other Esri service (elevation, 3D buildings) is refused.
+ * No request with a key leaves the browser.
  */
+
 export async function useStandInBasemap(page: Page): Promise<void> {
   const tile = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgYGBgAAAABQABeqhXUAAAAABJRU5ErkJggg==',
     'base64',
   );
-  await page.route(/^https:\/\/[^/]*(arcgis\.com|arcgisonline\.com|tiles\.invalid)\//, (route) => {
-    const url = route.request().url();
-    if (/^https:\/\/(js|static)\.arcgis\.com\//.test(url)) return route.continue();
-    if (/^https:\/\/tiles\.invalid\//.test(url)) {
-      return route.fulfill({ contentType: 'image/png', body: tile });
-    }
-    if (/basemapstyles-api\.arcgis\.com\/.*\/self/.test(url)) return route.fulfill({ json: {} });
-    if (/basemapstyles-api\.arcgis\.com\/.*\/webmaps\//.test(url)) {
-      return route.fulfill({
-        json: {
-          version: '2.31',
-          spatialReference: { wkid: 102100, latestWkid: 3857 },
-          operationalLayers: [],
-          baseMap: {
-            title: 'Stand-in basemap',
-            baseMapLayers: [
-              {
-                id: 'stand-in',
-                layerType: 'WebTiledLayer',
-                templateUrl: 'https://tiles.invalid/{level}/{col}/{row}.png',
-                visibility: true,
-                opacity: 1,
-              },
-            ],
+  await page.route(
+    /^https:\/\/[^/]*(arcgis\.com|arcgisonline\.com|tiles\.invalid)\//,
+    async (route) => {
+      const url = route.request().url();
+      if (/^https:\/\/(js|static)\.arcgis\.com\//.test(url)) return route.continue();
+      if (/^https:\/\/tiles\.invalid\//.test(url)) {
+        return route.fulfill({ contentType: 'image/png', body: tile });
+      }
+      if (/basemapstyles-api\.arcgis\.com\/.*\/self/.test(url)) return route.fulfill({ json: {} });
+      if (/basemapstyles-api\.arcgis\.com\/.*\/webmaps\//.test(url)) {
+        // Answered late, like a real style service, so nothing may assume the basemap is there
+        // when the view is created.
+        await new Promise((resolve) => setTimeout(resolve, STAND_IN_DELAY_MS));
+        return route.fulfill({
+          json: {
+            version: '2.31',
+            spatialReference: { wkid: 102100, latestWkid: 3857 },
+            operationalLayers: [],
+            baseMap: {
+              title: 'Stand-in basemap',
+              baseMapLayers: [
+                {
+                  id: 'stand-in',
+                  layerType: 'WebTiledLayer',
+                  templateUrl: 'https://tiles.invalid/{level}/{col}/{row}.png',
+                  tileInfo: /\/imagery/.test(url) ? IMAGERY_TILE_INFO : VECTOR_TILE_INFO,
+                  visibility: true,
+                  opacity: 1,
+                },
+              ],
+            },
           },
-        },
-      });
-    }
-    return route.abort();
-  });
+        });
+      }
+      return route.abort();
+    },
+  );
 }

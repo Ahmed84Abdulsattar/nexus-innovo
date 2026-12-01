@@ -15,11 +15,15 @@ import {
   fitPadding,
   formatCenter,
   formatPinPoints,
-  selectZoom,
+  nextScaleOut,
+  pointsInside,
+  selectScale,
   shouldAnimate,
+  snapScaleOut,
   type DrawnFeature,
   type MapReport,
 } from './camera';
+import { PIN_SIZE } from './pinSvg';
 import { clusterReduction, markerRenderer } from './symbols';
 import { readTokenColor } from '../colors';
 import type { MapExtent, MapFocus, MapLayerSpec, MapMarker } from '../types';
@@ -28,13 +32,13 @@ import { isAbortError, basemapStatusFor, type BasemapStatus } from './basemapSta
 import {
   BASEMAP_BY_MODE,
   BUILDINGS_3D_URL,
-  FIT_MAX_ZOOM,
+  FIT_MIN_SCALE,
   GROUND_3D,
   LABEL_HALO_SIZE,
   LABEL_MIN_SCALE,
   LABEL_HALO_TOKEN,
-  SELECT_MAX_ZOOM,
-  SELECT_MIN_ZOOM,
+  SELECT_CLOSEST_SCALE,
+  SELECT_FURTHEST_SCALE,
   TILT_3D,
   WIDGET_CORNER,
 } from './settings';
@@ -44,6 +48,8 @@ type EsriMapViewClass = typeof EsriMapView;
 /** Report where each pin is on screen (`data-pin-points`) in dev and e2e runs only. */
 const REPORT_PIN_POINTS = import.meta.env.DEV;
 type EsriSceneViewClass = typeof EsriSceneView;
+/** How many levels a 2D fit may step out when the drawn pins do not all fit (see fitToMarkers). */
+const FIT_CHECK_STEPS = 4;
 
 /** Returned when a request went stale before anything was built. */
 const noopSurface: MapSurface = {
@@ -366,8 +372,29 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
 
       let allMarkers = new Map<string, MapMarker>();
 
-      // 2D and satellite: the zoom and centre from fitCamera (every pin, its badge and its label
-      // inside the padded view). 3D: the SDK fits the tilted camera to the features.
+      // The view's own levels as scales (2D). Never zoom numbers: they mean a different scale on
+      // each basemap. SceneView has none.
+      const lodScales = (): number[] =>
+        (
+          (view as { constraints?: { effectiveLODs?: { scale: number }[] | null } }).constraints
+            ?.effectiveLODs ?? []
+        ).map((lod) => lod.scale);
+      const viewPadding = () => {
+        const p = view.padding;
+        return { top: p.top ?? 0, right: p.right ?? 0, bottom: p.bottom ?? 0, left: p.left ?? 0 };
+      };
+      const markerScreenPoints = () =>
+        [...allMarkers.values()].flatMap((m) => {
+          const screen = view.toScreen(
+            new Point({ longitude: m.lng, latitude: m.lat, spatialReference: { wkid: 4326 } }),
+          );
+          return screen ? [screen] : [];
+        });
+
+      // 2D and satellite: centre and scale from fitCamera (every pin, its badge and its label inside
+      // the padded view), moved out to one of the basemap's levels. Then check what the view really
+      // shows with toScreen and step out a level until every pin is inside: the fit holds on any
+      // basemap, tiling scheme or snapping. 3D: the SDK fits the tilted camera to the features.
       const fitToMarkers = async (first: boolean) => {
         if (is3d) {
           const graphics = (
@@ -377,23 +404,25 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           await goTo({ target: graphics, tilt: TILT_3D }, { animate: !first });
           return;
         }
-        const padding = view.padding;
         const camera = fitCamera(
           [...allMarkers.values()],
           { width: view.width, height: view.height },
-          {
-            top: padding.top ?? 0,
-            right: padding.right ?? 0,
-            bottom: padding.bottom ?? 0,
-            left: padding.left ?? 0,
-          },
-          { maxZoom: FIT_MAX_ZOOM },
+          viewPadding(),
+          { minScale: FIT_MIN_SCALE, lodScales: lodScales() },
         );
         if (!camera) return;
         await goTo(
-          { center: [camera.lng, camera.lat], zoom: camera.zoom },
-          { animate: shouldAnimate(first, view.zoom, camera.zoom) },
+          { center: [camera.lng, camera.lat], scale: camera.scale },
+          { animate: shouldAnimate(first, view.scale, camera.scale) },
         );
+        for (let step = 0; step < FIT_CHECK_STEPS && !destroyed; step++) {
+          const size = { width: view.width, height: view.height };
+          if (pointsInside(markerScreenPoints(), size, viewPadding(), PIN_SIZE / 2)) return;
+          await goTo(
+            { center: view.center, scale: nextScaleOut(view.scale, lodScales()) },
+            { animate: false },
+          );
+        }
       };
 
       const clickHandle = view.on('click', (event) => {
@@ -465,13 +494,11 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           // selection, a filter) animate. See shouldAnimate for why long moves never animate.
           const first = !focusRequested;
           focusRequested = true;
-          const moveTo = (lng: number, lat: number, zoom: number) =>
-            goTo(
-              is3d && first
-                ? { center: [lng, lat], zoom, tilt: TILT_3D }
-                : { center: [lng, lat], zoom },
-              { animate: shouldAnimate(first, view.zoom, zoom) },
-            );
+          // A camera target with the 3D tilt on a fresh 3D view.
+          const at = (lng: number, lat: number, where: { zoom: number } | { scale: number }) =>
+            is3d && first
+              ? { center: [lng, lat], ...where, tilt: TILT_3D }
+              : { center: [lng, lat], ...where };
           const run = async () => {
             await view.when();
             if (destroyed) return;
@@ -479,15 +506,26 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
               await syncPending();
               await fitToMarkers(first);
             } else if ('centerOn' in focus) {
-              // A fresh view (a mode switch) has no site zoom yet: it opens at the closest one.
-              const zoom = selectZoom(
-                first ? SELECT_MAX_ZOOM : view.zoom,
-                SELECT_MIN_ZOOM,
-                SELECT_MAX_ZOOM,
+              // Keep the current scale inside the site range; a fresh view (a mode switch) opens
+              // at the closest. Moved out to a basemap level, never in past the range.
+              const scale = snapScaleOut(
+                selectScale(
+                  first ? undefined : view.scale,
+                  SELECT_CLOSEST_SCALE,
+                  SELECT_FURTHEST_SCALE,
+                ),
+                lodScales(),
               );
-              await moveTo(focus.centerOn.lng, focus.centerOn.lat, zoom);
+              await goTo(at(focus.centerOn.lng, focus.centerOn.lat, { scale }), {
+                animate: shouldAnimate(first, view.scale, scale),
+              });
             } else {
-              await moveTo(focus.lng, focus.lat, focus.zoom);
+              // A page-chosen zoom: the move animates when it is short (two levels or fewer).
+              const { lng, lat, zoom } = focus;
+              const levels = Number.isFinite(view.zoom) ? Math.abs(zoom - view.zoom) : Infinity;
+              await goTo(at(lng, lat, { zoom }), {
+                animate: shouldAnimate(first, view.scale, view.scale * 2 ** levels),
+              });
             }
           };
           void run().catch(ignoreAbort);
