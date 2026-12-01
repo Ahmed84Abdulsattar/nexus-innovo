@@ -210,4 +210,15 @@ describe('formatPinPoints', () => {
       '[{"id":"a","x":10,"y":21,"selected":true}]',
     );
   });
+
+  it('adds whether the marker is drawn alone once that is known', () => {
+    expect(
+      formatPinPoints([
+        { id: 'a', x: 1, y: 2, selected: false, single: true },
+        { id: 'b', x: 3, y: 4, selected: false, single: false },
+      ]),
+    ).toBe(
+      '[{"id":"a","x":1,"y":2,"selected":false,"single":true},{"id":"b","x":3,"y":4,"selected":false,"single":false}]',
+    );
+  });
 });

@@ -57,14 +57,18 @@ describe('asset type icons (S4-05)', () => {
 });
 
 describe('pin symbols', () => {
-  it('keys an asset symbol by status token, icon and selection; a project by its state token only', () => {
+  it('keys an asset symbol by status token, icon and selection; a project by state and selection', () => {
     expect(symbolKey(asset(), 'status-running')).toBe('status-running|tower-crane');
     expect(symbolKey(asset({ selected: true }), 'status-running')).toBe(
       'status-running|tower-crane|sel',
     );
     expect(symbolKey(asset({ icon: 'something-new' }), 'status-off')).toBe('status-off|generic');
+    // A project has one site glyph whatever its icon, and a prefix so it never meets an asset key.
     expect(symbolKey(asset({ kind: 'project', icon: 'generic' }), 'state-active')).toBe(
-      'state-active',
+      'project|state-active',
+    );
+    expect(symbolKey(asset({ kind: 'project', icon: 'bus', selected: true }), 'state-active')).toBe(
+      'project|state-active|sel',
     );
   });
 

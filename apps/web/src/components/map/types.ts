@@ -15,7 +15,8 @@ export interface MapMarker {
   lng: number;
   /**
    * Asset-type icon key (see `iconForAssetType` in ./icons: `'tower-crane'`, `'generator'`, ...) or
-   * `'generic'`. A key the adapter has no glyph for is drawn with the generic one.
+   * `'generic'`. A key the adapter has no glyph for is drawn with the generic one. Ignored for a
+   * project: every project marker draws the same construction-site glyph (pass `'site'`).
    */
   icon: string;
   /**
@@ -25,7 +26,10 @@ export interface MapMarker {
    */
   colorKey: string;
   label: string;
-  /** The asset the page has selected: drawn with a ring so it stands out from its neighbours. */
+  /**
+   * The asset or project the page has selected: drawn with a ring so it stands out from its
+   * neighbours. Only the changed features are updated (`applyEdits`).
+   */
   selected?: boolean;
   /** Recent status change. 2D only; 3D never pulses (ADR 0008). Not drawn until the live task. */
   pulse?: boolean;

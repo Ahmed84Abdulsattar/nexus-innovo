@@ -29,7 +29,7 @@ import { PIN_SIZE } from './pinSvg';
 import { clusterReduction, markerRenderer } from './symbols';
 import { readTokenColor } from '../colors';
 import type { MapExtent, MapFocus, MapLayerSpec, MapMarker } from '../types';
-import { diffMarkers, toFeatureSpec } from './features';
+import { diffMarkers, markerIdOf, toFeatureSpec, type FeatureRef } from './features';
 import { isAbortError, basemapStatusFor, type BasemapStatus } from './basemapStatus';
 import {
   BASEMAP_BY_MODE,
@@ -194,25 +194,68 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
       };
       const layerViews = new Map<
         string,
-        { updating: boolean; queryFeatures(): Promise<unknown> }
+        {
+          updating: boolean;
+          queryFeatures(): Promise<unknown>;
+          queryAggregates?(): Promise<{ features: FeatureRef[] }>;
+          queryObjectIds(query: { aggregateIds: unknown[] }): Promise<unknown[]>;
+        }
       >();
+      // Markers the layer views draw as themselves (not inside a cluster), from the last report.
+      let singles: ReadonlySet<string> | undefined;
+      // Test hook only: a marker is alone unless a drawn cluster of two or more holds it. The
+      // layer view's features are the markers themselves (clusters or not), so the clusters come
+      // from queryAggregates and their members from queryObjectIds.
+      const findSingles = async (): Promise<Set<string>> => {
+        const alone = new Set<string>();
+        for (const [specId, lv] of layerViews) {
+          const state = layers.get(specId);
+          if (!state) continue;
+          const clustered = new Set<number>();
+          if (state.cluster && !is3d && lv.queryAggregates) {
+            const { features } = await lv.queryAggregates();
+            for (const cluster of features) {
+              if (Number(cluster.attributes?.['cluster_count']) < 2) continue;
+              const members = await lv.queryObjectIds({ aggregateIds: [cluster.getObjectId?.()] });
+              for (const oid of members) clustered.add(Number(oid));
+            }
+          }
+          for (const [oid, id] of state.ids) if (!clustered.has(oid)) alone.add(id);
+        }
+        return alone;
+      };
       const reportPins = async () => {
         const lvs = [...layerViews.values()];
         if (destroyed || lvs.length === 0 || lvs.some((lv) => lv.updating)) return;
         const results = (await Promise.all(lvs.map((lv) => lv.queryFeatures()))) as {
           features: DrawnFeature[];
         }[];
+        if (destroyed) return;
         report({ pins: countPins(results.flatMap((r) => r.features)) });
+        if (REPORT_PIN_POINTS) {
+          singles = await findSingles();
+          reportPinPoints();
+        }
       };
-      // Test hook: where each marker is on screen, so an e2e can check it is inside the map and
-      // read the pixels drawn there. Dev builds only (REPORT_PIN_POINTS).
+      // Test hook: where each marker is on screen, and whether it is drawn alone, so an e2e can
+      // check it is inside the map and read the pixels drawn there. Dev builds only.
       const reportPinPoints = () => {
         if (!REPORT_PIN_POINTS || destroyed || !view.ready) return;
         const points = [...allMarkers.values()].flatMap((m) => {
           const screen = view.toScreen(
             new Point({ longitude: m.lng, latitude: m.lat, spatialReference: { wkid: 4326 } }),
           );
-          return screen ? [{ id: m.id, x: screen.x, y: screen.y, selected: !!m.selected }] : [];
+          return screen
+            ? [
+                {
+                  id: m.id,
+                  x: screen.x,
+                  y: screen.y,
+                  selected: !!m.selected,
+                  single: singles?.has(m.id),
+                },
+              ]
+            : [];
         });
         report({ points: formatPinPoints(points) });
       };
@@ -262,7 +305,9 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
       interface LayerState {
         layer: EsriFeatureLayer;
         markers: Map<string, MapMarker>;
+        /** Marker id to object id, and back (a hit or drawn feature carries only its oid). */
         oids: Map<string, number>;
+        ids: Map<number, string>;
         nextOid: number;
         pending: Promise<unknown>;
         /** The clustering the layer has now; featureReduction is set only when it changes. */
@@ -345,6 +390,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           layer,
           markers: new Map(),
           oids: new Map(),
+          ids: new Map(),
           nextOid: 1,
           pending: Promise.resolve(),
           cluster: spec.cluster,
@@ -356,6 +402,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         const addFeatures = add.map((m) => {
           const oid = state.nextOid++;
           state.oids.set(m.id, oid);
+          state.ids.set(oid, m.id);
           return toGraphic(m, oid);
         });
         const updateFeatures = update.flatMap((m) => {
@@ -365,6 +412,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         const deleteFeatures = remove.flatMap((id) => {
           const oid = state.oids.get(id);
           state.oids.delete(id);
+          if (oid !== undefined) state.ids.delete(oid);
           return oid === undefined ? [] : [{ objectId: oid }];
         });
         state.markers = new Map(spec.markers.map((m) => [m.id, m]));
@@ -439,7 +487,10 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
               // A cluster: zoom in two levels instead of opening anything.
               return goTo({ target: graphic.geometry, scale: view.scale / 4 });
             }
-            const marker = allMarkers.get(String(graphic.attributes.id));
+            // The hit graphic carries its object id, not the marker id (see markerIdOf).
+            const state = [...layers.values()].find((s) => s.layer === hit.layer);
+            const id = markerIdOf(graphic as FeatureRef, state?.ids ?? new Map());
+            const marker = id === undefined ? undefined : allMarkers.get(id);
             if (marker) getHandlers().onMarkerClick?.(marker);
             return undefined;
           })

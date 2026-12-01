@@ -241,11 +241,22 @@ export interface PinPoint {
   x: number;
   y: number;
   selected: boolean;
+  /**
+   * Drawn as its own symbol, not inside a cluster (from the features the layer view draws). Only
+   * known once the layer view has drawn; a marker in a cluster has no pixels of its own to check.
+   */
+  single?: boolean | undefined;
 }
 
-/** The value of `data-pin-points`: JSON with whole pixels. */
+/** The value of `data-pin-points`: JSON with whole pixels (and `single` when it is known). */
 export function formatPinPoints(points: readonly PinPoint[]): string {
   return JSON.stringify(
-    points.map((p) => ({ id: p.id, x: Math.round(p.x), y: Math.round(p.y), selected: p.selected })),
+    points.map((p) => ({
+      id: p.id,
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+      selected: p.selected,
+      ...(p.single === undefined ? {} : { single: p.single }),
+    })),
   );
 }

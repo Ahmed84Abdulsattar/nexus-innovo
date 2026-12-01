@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diffMarkers, toFeatureSpec } from '../src/components/map/arcgis/features';
+import { diffMarkers, markerIdOf, toFeatureSpec } from '../src/components/map/arcgis/features';
 import { markerToken } from '../src/components/map/colors';
 import type { MapMarker } from '../src/components/map/types';
 import { STATE_STATUS_TOKENS } from '../src/styles/tokens';
@@ -52,6 +52,25 @@ describe('toFeatureSpec', () => {
     const spec = toFeatureSpec(marker({ id: 'p1', colorKey: 'in_bid', lat: 25.1, lng: 55.2 }));
     expect(spec.attributes).toMatchObject({ id: 'p1', token: 'state-in-bid', kind: 'project' });
     expect([spec.lat, spec.lng]).toEqual([25.1, 55.2]);
+  });
+});
+
+describe('markerIdOf (a click on a marker)', () => {
+  const ids = new Map([
+    [1, 'p1'],
+    [2, 'p2'],
+  ]);
+
+  it('finds the marker of a hit feature from its object id: a hit carries no `id` field', () => {
+    // What a client-side layer hands back: the object id and the fields it draws with.
+    expect(markerIdOf({ attributes: { oid: 2, symbol: 'project|state-active' } }, ids)).toBe('p2');
+    expect(markerIdOf({ attributes: {}, getObjectId: () => 1 }, ids)).toBe('p1');
+  });
+
+  it('uses the id attribute when there is one, and gives nothing for an unknown feature', () => {
+    expect(markerIdOf({ attributes: { id: 'p9' } }, ids)).toBe('p9');
+    expect(markerIdOf({ attributes: { oid: 7 } }, ids)).toBeUndefined();
+    expect(markerIdOf({ attributes: null }, ids)).toBeUndefined();
   });
 });
 

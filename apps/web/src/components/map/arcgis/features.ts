@@ -14,17 +14,27 @@ export interface FeatureAttributes {
   icon: string;
   /** The state or status token (`state-active`, `status-running`, ...) that colours the symbol. */
   token: string;
-  /** Renderer key: the token for a project, `token|icon` (plus `|sel` when selected) for an asset. */
+  /**
+   * Renderer key: `project|token` for a project, `token|icon` for an asset, plus `|sel` when
+   * selected (`projectKey` and `pinKey` in symbols.ts).
+   */
   symbol: string;
 }
 
-/** The unique-value key of a marker's symbol: what colour, and for an asset which icon and ring. */
+/** The `icon` attribute of a project feature: every project draws the same site glyph. */
+export const PROJECT_ICON = 'site';
+
+/**
+ * The unique-value key of a marker's symbol: what colour, whether it is ringed and, for an asset,
+ * which icon. A project's key has no icon (one site glyph for all) and a `project|` prefix.
+ */
 export function symbolKey(
   marker: Pick<MapMarker, 'kind' | 'icon' | 'selected'>,
   token: string,
 ): string {
-  if (marker.kind === 'project') return token;
-  return `${token}|${normalizeIconKey(marker.icon)}${marker.selected ? '|sel' : ''}`;
+  const sel = marker.selected ? '|sel' : '';
+  if (marker.kind === 'project') return `project|${token}${sel}`;
+  return `${token}|${normalizeIconKey(marker.icon)}${sel}`;
 }
 
 export interface FeatureSpec {
@@ -41,13 +51,36 @@ export function toFeatureSpec(marker: MapMarker): FeatureSpec {
       kind: marker.kind,
       label: marker.label,
       colorKey: marker.colorKey,
-      icon: normalizeIconKey(marker.icon),
+      icon: marker.kind === 'project' ? PROJECT_ICON : normalizeIconKey(marker.icon),
       token,
       symbol: symbolKey(marker, token),
     },
     lat: marker.lat,
     lng: marker.lng,
   };
+}
+
+/** A drawn or hit feature, as far as finding its marker goes. */
+export interface FeatureRef {
+  attributes?: Record<string, unknown> | null | undefined;
+  getObjectId?: (() => unknown) | undefined;
+}
+
+/**
+ * The marker id of a feature the layer drew or a click hit, found through its object id (`oid`),
+ * which every feature carries. A client-side layer hands back only the fields it draws with (the
+ * symbol key, the label), not `id`, so reading `attributes.id` alone found no marker and a click on
+ * a marker did nothing. `ids` maps the layer's object ids to marker ids.
+ */
+export function markerIdOf(
+  feature: FeatureRef,
+  ids: ReadonlyMap<number, string>,
+): string | undefined {
+  const raw = feature.getObjectId?.() ?? feature.attributes?.['oid'];
+  const byOid = raw == null ? undefined : ids.get(Number(raw));
+  if (byOid) return byOid;
+  const id = feature.attributes?.['id'];
+  return typeof id === 'string' && id !== '' ? id : undefined;
 }
 
 export interface MarkerDiff {
