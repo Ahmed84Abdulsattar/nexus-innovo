@@ -191,7 +191,7 @@ Current nav (`apps/web/src/app/navigation.ts`, `router.tsx`): Portfolio, Notific
 | Project | `/projects/:projectId` | Keep | Positions, statuses and values exist. No "coming later" slots on the page (R-26). |
 | Equipment | `/projects/:projectId/equipment` | Keep | Asset List and bulk data exist for every asset (R-30). The placeholder page stays only until S6-06 ships. |
 | Energy | `/projects/:projectId/energy` | Keep | 22 energy assets with status and parameters (R-31). The placeholder page stays only until S5-06 to S5-08 ship. |
-| Data explorer | `/explorer` | Keep | The main place where every DATOMS value appears (R-50). The placeholder stays only until S7-03 ships. |
+| Data explorer | `/explorer` | Keep | The main place where every DATOMS value appears (R-50). Built in S7-03 (docs/11 "Data explorer screen"); the placeholder is gone. |
 | Notifications | `/notifications` | **Remove** | No alert data in the DATOMS API (R-40, R-41 not built). |
 | Header bell | (`NotificationBell`, S1-05) | **Remove** | Same reason. |
 | Admin menu | `/admin/*` | Keep | Nexus functions (R-60 to R-63). |
