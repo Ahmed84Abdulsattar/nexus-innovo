@@ -1,10 +1,16 @@
-import type { EquipmentItem, EquipmentSort, ProjectAssetItem } from '@nexus/shared';
+import type {
+  DeviceCard,
+  EquipmentItem,
+  EquipmentSort,
+  ProjectAssetItem,
+  Timeline,
+} from '@nexus/shared';
 import { http, HttpResponse } from 'msw';
-import { mockAssets } from './projectLive';
+import { mockAssets, mockEnergySummary } from './projectLive';
 import { SAMPLE_PROJECTS } from './sampleProjects';
 
 /**
- * TEST DATA ONLY. The equipment table (S6-01) of the MSW mock, built on
+ * TEST DATA ONLY. The equipment table (S6-01) and the device card (S6-02) of the MSW mock, built on
  * the project-page mock assets so every screen of a sample project agrees. Nameplates, categories
  * and values are fictional; nulls are as the API sends them for a field DATOMS did not report.
  */
@@ -124,4 +130,137 @@ export const equipmentHandler = (items: (projectId: string) => EquipmentItem[] =
     return HttpResponse.json({ items: sorted.slice(offset, offset + limit), nextCursor: next });
   });
 
-export const equipmentHandlers = () => [equipmentHandler()];
+/** Today in Dubai as the API computes it, and its UTC bounds (Dubai is UTC+4 all year). */
+export function dubaiDay(date?: string): Pick<Timeline, 'date' | 'from' | 'to'> {
+  const day =
+    date ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai' }).format(new Date());
+  const from = new Date(Date.parse(`${day}T00:00:00+04:00`));
+  return {
+    date: day,
+    from: from.toISOString(),
+    to: new Date(from.getTime() + 86_400_000).toISOString(),
+  };
+}
+
+/** A device card of a mock asset: today's timeline has a gap before the current status. */
+export function mockDeviceCard(
+  projectId: string,
+  asset: ProjectAssetItem,
+  date?: string,
+): DeviceCard {
+  const item = toEquipment(asset);
+  const day = dubaiDay(date);
+  const energy = mockEnergySummary(projectId).assets.find((a) => a.name === asset.name);
+  const ts = asset.lastPacketAt;
+  const from = Date.parse(day.from);
+  const segments: Timeline['segments'] =
+    asset.statusSourceValue === null
+      ? []
+      : [
+          {
+            sourceValue: 'stopped',
+            display: 'off',
+            startedAt: new Date(from - 3_600_000).toISOString(),
+            endedAt: new Date(from + 2 * 3_600_000).toISOString(),
+          },
+          {
+            sourceValue: asset.statusSourceValue,
+            display: asset.statusDisplay,
+            startedAt: new Date(from + 3 * 3_600_000).toISOString(),
+            endedAt: null,
+          },
+        ];
+  return {
+    id: item.id,
+    externalId: item.externalId,
+    name: item.name,
+    projectId,
+    assetType: item.assetType,
+    assetTypeName: item.assetTypeName,
+    category: item.category,
+    categoryName: item.categoryName,
+    siteName: null,
+    lifecycleStatus: item.lifecycleStatus,
+    createdAt: item.createdAt,
+    nameplate: item.nameplate,
+    status: {
+      sourceValue: asset.statusSourceValue,
+      display: asset.statusDisplay,
+      since: asset.statusSince,
+      observedAt: asset.statusSince,
+      details: asset.statusSourceValue === null ? null : { mode: 'auto' },
+      detailsTruncated: false,
+    },
+    latest: {
+      ts,
+      receivedAt: ts,
+      stale: asset.stale,
+      offline: asset.offline,
+      values:
+        ts === null
+          ? []
+          : [
+              ...(energy?.values ?? []).map((v) => ({
+                ...v,
+                category: 'energy',
+                dataType: 'number',
+                ts,
+              })),
+              {
+                key: 'fault_low_oil',
+                displayName: 'Low oil pressure',
+                unit: null,
+                category: 'fault_flags',
+                dataType: 'boolean',
+                value: false,
+                ts,
+              },
+              {
+                key: 'raw_key_7',
+                displayName: null,
+                unit: null,
+                category: null,
+                dataType: null,
+                value: 0,
+                ts,
+              },
+            ],
+    },
+    location:
+      asset.latitude === null || asset.longitude === null || asset.locationAt === null
+        ? null
+        : {
+            latitude: asset.latitude,
+            longitude: asset.longitude,
+            altitudeM: null,
+            headingDeg: null,
+            observedAt: asset.locationAt,
+          },
+    timeline: { origin: 'observed', timezone: 'Asia/Dubai', ...day, segments },
+    thresholds: { staleAfterSeconds: 300, offlineAfterSeconds: 86_400 },
+  };
+}
+
+/** A mock asset of any sample project, by id, with its project. */
+function findAsset(id: string) {
+  for (const project of SAMPLE_PROJECTS) {
+    const asset = mockAssets(project.id).find((a) => a.id === id);
+    if (asset) return { projectId: project.id, asset };
+  }
+  return undefined;
+}
+
+/**
+ * GET /v1/assets/{id}: the card of a mock asset, 404 for any other id. `canSeeHistory` stands in for
+ * `telemetry.history`: without it a `date` other than today is 403, as the API does (Q68).
+ */
+export const deviceCardHandler = (canSeeHistory: () => boolean = () => true) =>
+  http.get('*/v1/assets/:assetId', ({ params, request }) => {
+    const found = findAsset(String(params['assetId']));
+    if (!found) return problem(404, 'Not found');
+    const date = new URL(request.url).searchParams.get('date') ?? undefined;
+    if (date && date !== dubaiDay().date && !canSeeHistory()) return problem(403, 'Forbidden');
+    return HttpResponse.json(mockDeviceCard(found.projectId, found.asset, date));
+  });
+
+export const equipmentHandlers = () => [equipmentHandler(), deviceCardHandler()];

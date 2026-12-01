@@ -363,6 +363,11 @@ describe('asset side panel (S4-07)', () => {
       'href',
       `/projects/${project.id}/equipment`,
     );
+    // S6-07: the panel opens the asset's device card.
+    expect(within(panel).getByRole('link', { name: 'Open device card' })).toHaveAttribute(
+      'href',
+      `/assets/${byName('Diesel generator DG-01').id}`,
+    );
   });
 
   it('says plainly that values for other assets arrive with the device card (S6-02), and invents none', async () => {

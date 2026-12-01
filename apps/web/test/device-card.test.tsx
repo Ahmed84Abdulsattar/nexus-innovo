@@ -1,0 +1,364 @@
+import type { PermissionKey } from '@nexus/shared';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { http, HttpResponse } from 'msw';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccessProvider, type Access } from '../src/auth';
+import { DeviceCardPage } from '../src/features/equipment/DeviceCardPage';
+import { timelinePieces } from '../src/features/equipment/timeline';
+import { deviceCardHandler, mockDeviceCard } from '../src/test/equipment';
+import { mockAssets } from '../src/test/projectLive';
+import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
+import { server } from '../src/test/server';
+
+/**
+ * S6-07: the device card at /assets/:assetId against the MSW fake of GET /v1/assets/{id}
+ * (src/test/equipment.ts). The clock is fixed at 30 Nov 2026 14:00 in Dubai, so "today" and the
+ * timeline are the same on every run; timers stay real.
+ */
+const NOW = new Date('2026-11-30T10:00:00Z');
+const TODAY = '2026-11-30';
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  server.events.removeAllListeners();
+});
+
+const project = SAMPLE_PROJECTS[0]!;
+const asset = (name: string) => mockAssets(project.id).find((a) => a.name === name)!;
+
+const VIEWER: PermissionKey[] = ['portfolio.read', 'project.read', 'asset.read'];
+const withHistory: Access = {
+  status: 'signed-in',
+  permissions: [...VIEWER, 'telemetry.history'],
+  allProjects: false,
+};
+const viewer: Access = { status: 'signed-in', permissions: VIEWER, allProjects: false };
+
+let currentSearch = '';
+function Where() {
+  currentSearch = useLocation().search;
+  return null;
+}
+
+function renderCard(name: string, { access = withHistory, query = '' } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const url = `/assets/${name.startsWith('/') ? name.slice(1) : asset(name).id}${query}`;
+  return render(
+    <AccessProvider access={access}>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[url]}>
+          <Where />
+          <Routes>
+            <Route path="assets/:assetId" element={<DeviceCardPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AccessProvider>,
+  );
+}
+
+function recordDates() {
+  const seen: (string | null)[] = [];
+  server.events.on('request:start', ({ request }) => {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/v1/assets/')) seen.push(url.searchParams.get('date'));
+  });
+  return seen;
+}
+
+/** ICU versions differ on "29 Nov 23:00" and "29 Nov, 23:00" for en-GB; the test reads both. */
+const withoutIcuComma = (text: string | null) => text?.replace(/(\d{2} [A-Z][a-z]{2}), /g, '$1 ');
+
+const heading = (name: string) => screen.findByRole('heading', { name, level: 1 });
+const region = (name: string) => screen.getByRole('region', { name });
+const band = () => screen.getByRole('group', { name: /^Status timeline/ });
+
+describe('device card: identity, status and values as reported', () => {
+  it('shows identity and the whole nameplate, with every asset_info key and nulls as "—"', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const identity = region('Identity and nameplate');
+    expect(within(identity).getByText('DG Set')).toBeInTheDocument(); // DATOMS category
+    expect(within(identity).getAllByText('Cummins')).toHaveLength(2); // the make column and asset_info
+    expect(within(identity).getByText('C500 D5')).toBeInTheDocument();
+    expect(within(identity).getByText('DG-500-0042')).toBeInTheDocument();
+    expect(within(identity).getByText('01 Mar 2025, 10:00')).toBeInTheDocument(); // In DATOMS since
+    const plate = within(identity).getByLabelText('Nameplate fields');
+    for (const key of ['kva', 'make', 'phase', 'emission_norm', 'sl_no']) {
+      expect(within(plate).getByText(key)).toBeInTheDocument();
+    }
+    expect(within(plate).getByText('CPCB II')).toBeInTheDocument();
+    expect(within(plate).getByText('No data yet')).toBeInTheDocument(); // sl_no: null
+    // The DATOMS site row appears only when the API sends a name (null today, Q67).
+    expect(within(identity).queryByText('DATOMS site')).toBeNull();
+  });
+
+  it('shows the DATOMS status, its display group, details and the freshness labels', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const status = region('Status');
+    // The DATOMS label, and the display group (config has no label for it here, so its key).
+    expect(within(status).getAllByText('running')).toHaveLength(2);
+    expect(within(status).getByText('Nexus display group')).toBeInTheDocument();
+    expect(within(status).getByText('observed by Nexus')).toBeInTheDocument();
+    expect(within(status).getByText('Updated')).toBeInTheDocument();
+    expect(within(status).getByText(/Stale after 5 min without a packet, offline after 24 h/));
+    const details = within(status).getByLabelText('Status details');
+    expect(within(details).getByText('mode')).toBeInTheDocument();
+    expect(within(details).getByText('auto')).toBeInTheDocument();
+  });
+
+  it('groups every latest value by the category the API gives, with name, unit and time', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const values = region('Latest values');
+    const energy = within(values).getByLabelText('Diesel generator DG-01 Energy');
+    expect(within(energy).getByText('Active power')).toBeInTheDocument();
+    expect(within(energy).getByText('312.5 kW')).toBeInTheDocument();
+    expect(within(energy).getByText('18,432.25 kWh')).toBeInTheDocument();
+    // A DG fault flag is an ordinary reading in its own data-driven group; false stays false.
+    const flags = within(values).getByLabelText('Diesel generator DG-01 Fault flags');
+    expect(within(flags).getByText('Low oil pressure')).toBeInTheDocument();
+    expect(within(flags).getByText('false')).toBeInTheDocument();
+    // No dictionary row: the raw key, no unit, and a reported 0 stays 0.
+    const other = within(values).getByLabelText('Diesel generator DG-01 Other values');
+    expect(within(other).getByText('raw_key_7')).toBeInTheDocument();
+    expect(within(other).getByText('0')).toBeInTheDocument();
+    // Every value carries the time of its packet.
+    expect(values.querySelectorAll('dd time').length).toBe(4);
+    // No alerts section: DATOMS sends none (ADR 0014).
+    expect(screen.queryByText(/alert/i)).toBeNull();
+  });
+
+  it('shows "—" and "No data yet" when there is no packet and no status', async () => {
+    renderCard('Tower crane TC-02');
+    await heading('Tower crane TC-02');
+    expect(within(region('Status')).getByText('No status yet')).toBeInTheDocument();
+    expect(within(region('Latest values')).getByText('No data yet')).toBeInTheDocument();
+    expect(within(region('Identity and nameplate')).getAllByText('No data yet').length).toBe(7);
+    expect(
+      within(region('Status timeline')).getByText(/Nexus observed no DATOMS status/),
+    ).toBeInTheDocument();
+  });
+
+  it('marks stale and offline data with the label and the last data time', async () => {
+    renderCard('Diesel generator DG-02');
+    await heading('Diesel generator DG-02');
+    const values = region('Latest values');
+    expect(within(values).getByText('Offline')).toBeInTheDocument();
+    expect(within(values).getByText('last data')).toBeInTheDocument();
+    expect(values.querySelector('[data-stale]')).not.toBeNull();
+    expect(within(values).getByText('0 kW')).toBeInTheDocument();
+  });
+
+  it('shows the location only when the API returns one', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const location = region('Location');
+    expect(
+      within(location).getByText(String(asset('Diesel generator DG-01').latitude)),
+    ).toBeInTheDocument();
+    expect(within(location).getByText('Read at')).toBeInTheDocument();
+
+    renderCard('Truck T-01');
+    await heading('Truck T-01');
+    expect(screen.queryAllByRole('region', { name: 'Location' })).toHaveLength(1);
+  });
+
+  it('says so when the nameplate or the status details were too large to send', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(project.id, asset('Diesel generator DG-01'));
+        return HttpResponse.json({
+          ...card,
+          nameplate: { ...card.nameplate, info: {}, infoTruncated: true },
+          status: { ...card.status, details: null, detailsTruncated: true },
+        });
+      }),
+    );
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    expect(within(region('Identity and nameplate')).getByText(/Too large to show here/));
+    expect(within(region('Status')).getByText(/Too large to show here/));
+  });
+
+  it('links back to the project equipment table and the project page', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    expect(screen.getByRole('link', { name: 'Back to equipment' })).toHaveAttribute(
+      'href',
+      `/projects/${project.id}/equipment`,
+    );
+    expect(screen.getByRole('link', { name: 'Show on project page' })).toHaveAttribute(
+      'href',
+      `/projects/${project.id}?asset=${asset('Diesel generator DG-01').id}`,
+    );
+  });
+
+  it('shows not-found for an unknown or out-of-scope asset (404)', async () => {
+    renderCard('/a0000000-0000-4000-8000-0000000000ff');
+    expect(await heading('Asset not found')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Status' })).toBeNull();
+  });
+
+  it('shows the error with a retry for a server problem', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () =>
+        HttpResponse.json({ title: 'Server error', status: 500 }, { status: 500 }),
+      ),
+    );
+    renderCard('Diesel generator DG-01');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Service problem');
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
+
+describe('device card: status timeline (observed by Nexus)', () => {
+  it('draws the segments in their colours and the uncovered time as a gap, never filled', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    expect(within(region('Status timeline')).getByText(/observed by Nexus/)).toBeInTheDocument();
+    const pieces = within(band()).getAllByRole('button');
+    expect(pieces.map((p) => withoutIcuComma(p.getAttribute('aria-label')))).toEqual([
+      'stopped, 29 Nov 23:00 to 02:00',
+      'No observed status, 02:00 to 03:00',
+      'running, 03:00 to still in force',
+    ]);
+    expect(pieces.map((p) => p.dataset['kind'])).toEqual(['segment', 'gap', 'segment']);
+    // Colours only from the display bucket; the gap has a hatch and no status colour.
+    expect(pieces[0]!.style.background).toBe('var(--status-off)');
+    expect(pieces[2]!.style.background).toBe('var(--status-running)');
+    expect(pieces[1]!.style.background).toBe('');
+    expect(pieces[1]!.style.backgroundImage).toContain('repeating-linear-gradient');
+    // The legend names every status and the gap in words.
+    const legend = within(region('Status timeline')).getByRole('list', { name: 'Legend' });
+    expect(legend).toHaveTextContent('stopped');
+    expect(legend).toHaveTextContent('running');
+    expect(legend).toHaveTextContent('No observed status');
+  });
+
+  it('shows the times of a piece on hover, focus or tap', async () => {
+    const user = userEvent.setup();
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const [, gap, running] = within(band()).getAllByRole('button');
+    await user.hover(gap!);
+    expect(screen.getByText(/02:00 to 03:00/, { selector: 'p' })).toBeInTheDocument();
+    await user.click(running!);
+    expect(running).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/03:00 to still in force/, { selector: 'p' })).toBeInTheDocument();
+  });
+
+  it('lists the periods of the day in text', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const list = screen.getByRole('list', { name: 'Status periods' });
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((li) => withoutIcuComma(li.textContent)),
+    ).toEqual([
+      'stopped29 Nov 23:00 to 02:00',
+      'No observed status02:00 to 03:00',
+      'running03:00 to still in force',
+    ]);
+  });
+
+  it('offers a date picker with telemetry.history and loads that day', async () => {
+    const seen = recordDates();
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const picker = screen.getByLabelText('Day');
+    expect(picker).toHaveAttribute('max', TODAY);
+    expect(picker).toHaveAttribute('min', '2000-01-01');
+    fireEvent.change(picker, { target: { value: '2026-11-20' } });
+    await waitFor(() => expect(currentSearch).toBe('?date=2026-11-20'));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('group', { name: 'Status timeline, Fri, 20 Nov 2026' }),
+      ).toBeVisible(),
+    );
+    expect(seen).toContain('2026-11-20');
+    // A past day has no "later today": the segment still in force runs to the end of the day.
+    expect(within(band()).getAllByRole('button').at(-1)).toHaveAttribute(
+      'aria-label',
+      'running, 03:00 to still in force',
+    );
+    // "Today" goes back and drops the date from the URL.
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+    await waitFor(() => expect(currentSearch).toBe(''));
+  });
+
+  it('has no date picker without telemetry.history: today only', async () => {
+    const seen = recordDates();
+    renderCard('Diesel generator DG-01', { access: viewer });
+    await heading('Diesel generator DG-01');
+    expect(screen.queryByLabelText('Day')).toBeNull();
+    expect(band()).toBeInTheDocument();
+    expect(seen).toEqual([null]);
+  });
+
+  it('explains a 403 for an earlier day and keeps the rest of the card', async () => {
+    server.use(deviceCardHandler(() => false));
+    renderCard('Diesel generator DG-01', { access: viewer, query: '?date=2026-11-20' });
+    await heading('Diesel generator DG-01');
+    const timeline = region('Status timeline');
+    expect(
+      await within(timeline).findByText('Earlier days are not available to your role'),
+    ).toBeInTheDocument();
+    expect(within(region('Latest values')).getByText('312.5 kW')).toBeInTheDocument();
+    fireEvent.click(within(timeline).getByRole('button', { name: 'Show today' }));
+    await waitFor(() => expect(currentSearch).toBe(''));
+    expect(band()).toBeInTheDocument();
+  });
+
+  it('has no axe violations', async () => {
+    const { container } = renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
+    expect(results.violations.map((v) => v.id)).toEqual([]);
+  });
+});
+
+describe('timelinePieces', () => {
+  const day = {
+    origin: 'observed' as const,
+    timezone: 'Asia/Dubai' as const,
+    date: TODAY,
+    from: '2026-11-29T20:00:00.000Z',
+    to: '2026-11-30T20:00:00.000Z',
+  };
+  const at = (h: number) => new Date(Date.parse(day.from) + h * 3_600_000).toISOString();
+
+  it('is one gap up to now and "later" after it when nothing was observed', () => {
+    const pieces = timelinePieces({ ...day, segments: [] }, Date.parse(at(14)));
+    expect(pieces.map((p) => [p.kind, p.start, p.end])).toEqual([
+      ['gap', Date.parse(at(0)), Date.parse(at(14))],
+      ['later', Date.parse(at(14)), Date.parse(at(24))],
+    ]);
+  });
+
+  it('cuts segments to the day and leaves the space between them as gaps', () => {
+    const segments = [
+      { sourceValue: 'b', display: 'off' as const, startedAt: at(6), endedAt: at(8) },
+      { sourceValue: 'a', display: 'running' as const, startedAt: at(-5), endedAt: at(2) },
+      { sourceValue: 'c', display: 'idle' as const, startedAt: at(20), endedAt: at(30) },
+    ];
+    const pieces = timelinePieces({ ...day, segments }, Date.parse(at(40)));
+    expect(pieces.map((p) => [p.kind, (p.end - p.start) / 3_600_000])).toEqual([
+      ['segment', 2],
+      ['gap', 4],
+      ['segment', 2],
+      ['gap', 12],
+      ['segment', 4],
+    ]);
+  });
+});

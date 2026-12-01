@@ -15,6 +15,7 @@ export {
   type AdminUserFilters,
 } from './useAdminAccess';
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
+export { assetQueryKey, fetchDeviceCard, useDeviceCard } from './useDeviceCard';
 export {
   EQUIPMENT_PAGE_SIZE,
   NO_EQUIPMENT_FILTERS,
