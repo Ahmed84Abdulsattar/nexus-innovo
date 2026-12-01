@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDatomsConfig, type DatomsConfig } from './config.js';
 import {
@@ -34,8 +35,28 @@ interface Recorded<T> {
   body: T;
 }
 
+/** A plain fixture file name: letters, digits, `.`, `_`, `-`, ending in `.json`; no folder, no `..` (L4). */
+const FIXTURE_NAME = /^[A-Za-z0-9._-]+\.json$/;
+
+/**
+ * The full path of a fixture file inside `dir`. Throws for a name that is not a plain `*.json` file name, contains
+ * `..`, or resolves outside `dir` (security review L4 of Q67: a caller-chosen name must never read another file).
+ */
+export function fixturePath(dir: string, name: string): string {
+  if (!FIXTURE_NAME.test(name) || name.includes('..')) {
+    throw new Error('fixture name must be a plain *.json file name');
+  }
+  const root = resolve(dir);
+  const full = resolve(root, name);
+  const rel = relative(root, full);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error('fixture file must be inside the fixtures folder');
+  }
+  return full;
+}
+
 function load<T>(dir: string, name: string): Recorded<T> {
-  return JSON.parse(readFileSync(`${dir}${name}`, 'utf8')) as Recorded<T>;
+  return JSON.parse(readFileSync(fixturePath(dir, name), 'utf8')) as Recorded<T>;
 }
 
 export interface FixtureNames {

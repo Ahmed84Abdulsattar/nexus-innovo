@@ -5,7 +5,7 @@ import {
 } from '@nexus/shared';
 import type { SourceConnector } from '../connector.js';
 import { sanitizeErrorText } from '../safe-error.js';
-import type { SourceAsset } from '../types.js';
+import type { NameplateColumns, ReportedSiteFields, SourceAsset } from '../types.js';
 import { emptySiteLinkCounts, type AssetPlacement, type ReportedSite } from './linking.js';
 import type {
   AssetPatch,
@@ -19,6 +19,20 @@ import type {
 
 /** The code of the fallback asset type (seeded; docs/07 section 6). */
 export const GENERIC_ASSET_TYPE_CODE = 'generic';
+
+/** What a new asset stores when the source states no site (Q67). */
+export const NO_REPORTED_SITE: Readonly<ReportedSiteFields> = Object.freeze({
+  externalId: null,
+  name: null,
+});
+/** What a new asset stores when the source states no typed nameplate (Q67). Never 0 or "". */
+export const NO_NAMEPLATE_COLUMNS: Readonly<NameplateColumns> = Object.freeze({
+  make: null,
+  model: null,
+  serialNo: null,
+  ratedKva: null,
+  capacity: null,
+});
 
 export interface CatalogueSyncDeps {
   connector: Pick<SourceConnector, 'sourceSystem' | 'listAssets'>;
@@ -55,6 +69,10 @@ export interface CatalogueSyncResult {
  *   never moved by the source (ADR 0012 section 4.2).
  * - Existing asset: update only fields the source states and that differ. An absent field never
  *   overwrites a stored value. `source_lifecycle_status` is stored as reported and used for nothing.
+ * - The asset's own site (`reportedSite`) and the typed nameplate columns (`nameplateColumns`, Q67) are stored as
+ *   the connector maps them. A connector that states them with nulls clears the stored values (the source
+ *   stopped sending them); one that leaves them absent keeps them. The project still comes only from the
+ *   site link (ADR 0012), never from `reportedSite`.
  * - Every asset in the walk gets `last_seen_at` = this sync's time.
  * - Retire: only after a COMPLETE walk, only for assets missing from `retireAfterMisses` consecutive
  *   complete walks, and never more than `retireMaxFraction` of the active assets in one sync.
@@ -151,6 +169,8 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
           sourceCreatedAt: a.createdAt ?? null,
           kind: a.kind ?? null,
           sourceLifecycleStatus: a.lifecycleStatus ?? null,
+          reportedSite: { ...(a.reportedSite ?? NO_REPORTED_SITE) },
+          nameplateColumns: { ...(a.nameplateColumns ?? NO_NAMEPLATE_COLUMNS) },
           seenAt: at,
         });
         typeTodo(a, type.known, addTodo);
@@ -384,6 +404,21 @@ function diff(
     p.kind = a.kind;
     changed = true;
   }
+  if (
+    a.reportedSite !== undefined &&
+    (a.reportedSite.externalId !== row.reportedSite.externalId ||
+      a.reportedSite.name !== row.reportedSite.name)
+  ) {
+    p.reportedSite = { externalId: a.reportedSite.externalId, name: a.reportedSite.name };
+    changed = true;
+  }
+  if (
+    a.nameplateColumns !== undefined &&
+    !sameNameplateColumns(a.nameplateColumns, row.nameplateColumns)
+  ) {
+    p.nameplateColumns = { ...a.nameplateColumns };
+    changed = true;
+  }
   // Re-resolve the type when the source's type name changed, or while the asset is still on
   // generic (an admin may have mapped the name since). A manual type on a settled asset stays.
   const typeNameChanged = a.sourceTypeName !== undefined && a.sourceTypeName !== row.sourceTypeName;
@@ -401,6 +436,39 @@ function diff(
     if (typeNameChanged) typeTodo(a, type.known, addTodo);
   }
   return changed ? p : undefined;
+}
+
+const PLAIN_DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+
+/**
+ * Plain decimal text in one canonical form, so two texts of the same `numeric` value compare equal: leading zeros
+ * of the integer part and trailing zeros of the fraction are dropped, and `-0` is `0` ("007" = "7",
+ * "650.00" = "650"). Exact for any number of digits (no conversion to a double, QA L-2). A text that is not a
+ * plain decimal is returned unchanged (it then compares as text).
+ */
+export function canonicalDecimal(v: string): string {
+  const m = PLAIN_DECIMAL.exec(v);
+  if (!m) return v;
+  const int = m[2]!.replace(/^0+(?=\d)/, '');
+  const frac = (m[3] ?? '').replace(/0+$/, '');
+  const abs = frac ? `${int}.${frac}` : int;
+  return m[1] && abs !== '0' ? `-${abs}` : abs;
+}
+
+/** `rated_kva` is numeric in the database ("650" and "650.0" are the same value); the rest compare as text. */
+export function sameNameplateColumns(a: NameplateColumns, b: NameplateColumns): boolean {
+  const sameNumber =
+    a.ratedKva === b.ratedKva ||
+    (a.ratedKva !== null &&
+      b.ratedKva !== null &&
+      canonicalDecimal(a.ratedKva) === canonicalDecimal(b.ratedKva));
+  return (
+    a.make === b.make &&
+    a.model === b.model &&
+    a.serialNo === b.serialNo &&
+    a.capacity === b.capacity &&
+    sameNumber
+  );
 }
 
 function jsonEqual(a: unknown, b: unknown): boolean {

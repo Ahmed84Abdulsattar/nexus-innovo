@@ -98,7 +98,8 @@ export type Timeline = z.infer<typeof timelineSchema>;
 /**
  * GET /v1/assets/{assetId}: the device card of a physical asset. `projectId` is the asset's current project
  * (null for an asset not yet assigned, which only an all-projects admin can open, Q66).
- * `siteName` is the DATOMS site name; null until Nexus stores it per asset (docs/10).
+ * `siteName` is the asset's own DATOMS site name (`site_name`) exactly as the catalogue sync stored it
+ * (`core.asset.source_site_name`, Q67), or null when DATOMS reports none. It is not the name of the project.
  */
 export const deviceCardSchema = z.object({
   id: z.uuid(),

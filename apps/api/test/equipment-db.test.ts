@@ -34,6 +34,8 @@ interface NewAsset {
   lifecycle?: string;
   createdAt?: string;
   retired?: boolean;
+  /** The asset's own DATOMS site (core.asset.source_site_id / source_site_name, Q67). */
+  site?: { id: string | null; name: string | null };
 }
 
 describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on PostgreSQL', () => {
@@ -48,9 +50,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
     const { rows } = await admin.query<{ id: string }>(
       `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id,
                                source_type_name, make, model, serial_no, rated_kva, capacity, ownership,
-                               asset_info, source_lifecycle_status, source_created_at, retired_at)
+                               asset_info, source_lifecycle_status, source_created_at, retired_at,
+                               source_site_id, source_site_name)
        VALUES ($1, (SELECT id FROM core.asset_type WHERE code = $2), $3, $4, 'sample', $5,
-               $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, CASE WHEN $16::boolean THEN now() END)
+               $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, CASE WHEN $16::boolean THEN now() END,
+               $17, $18)
        RETURNING id`,
       [
         a.project,
@@ -69,6 +73,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
         a.lifecycle ?? null,
         a.createdAt ?? null,
         a.retired ?? false,
+        a.site?.id ?? null,
+        a.site?.name ?? null,
       ],
     );
     const id = (rows[0] as { id: string }).id;
@@ -136,6 +142,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       lifecycle: 'active',
       createdAt: '2026-01-02T03:04:05Z',
       info: { kva: null, capacity: '12 t', phase: '3', nested: { a: [1, 2] }, make: 'Liebherr' },
+      site: { id: '1270', name: 'GHAFWOODS' },
     });
     await addAsset({
       project: P1,
@@ -210,7 +217,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
         categoryName: 'Tower Crane',
         lifecycleStatus: 'active',
         createdAt: '2026-01-02T03:04:05.000Z',
-        siteName: null,
+        // The asset's own DATOMS site as the catalogue sync stored it (Q67), not the project name.
+        siteName: 'GHAFWOODS',
         nameplate: {
           make: 'Liebherr',
           model: '280 EC',
@@ -229,10 +237,21 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       });
     });
 
+    it('a rated kVA the response cannot carry is null, never a failed page (the value stays in info)', async () => {
+      await admin.query(`UPDATE core.asset SET rated_kva = 1e15 WHERE name = 'Crane A'`);
+      try {
+        const crane = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`)).items[0];
+        expect(crane?.nameplate.ratedKva).toBeNull();
+      } finally {
+        await admin.query(`UPDATE core.asset SET rated_kva = 12.5 WHERE name = 'Crane A'`);
+      }
+    });
+
     it('returns nulls, not zeros or guesses, for what DATOMS did not send', async () => {
       const fork = (await list(`/v1/projects/${P1}/equipment?q=Forklift`)).items[0];
       expect(fork).toMatchObject({
         categoryName: null,
+        siteName: null,
         lifecycleStatus: null,
         createdAt: null,
         statusSourceValue: null,
@@ -385,6 +404,53 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       }
       const p2 = await list(`/v1/projects/${P2}/equipment`, 'site_user');
       expect(p2.items.map((i) => i.name)).toEqual(['Other project crane']);
+    });
+
+    it('siteName of a moved asset (its site is linked to another project): null for a scoped user, the name for all projects (L1)', async () => {
+      // Crane A is in P1 and reports site 1270, which is linked to P2: an admin moved it.
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+         VALUES ($1, 'sample', '1270', 'auto_name')`,
+        [P2],
+      );
+      try {
+        const scoped = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`, 'project_manager'))
+          .items[0];
+        expect(scoped?.siteName).toBeNull();
+        const all = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`, 'admin')).items[0];
+        expect(all?.siteName).toBe('GHAFWOODS');
+      } finally {
+        await admin.query(
+          `DELETE FROM core.project_source WHERE source_system = 'sample' AND external_id = '1270'`,
+        );
+      }
+    });
+
+    it('siteName of an asset whose site is linked to its own project: shown to a scoped user, until unlinked (L1)', async () => {
+      await admin.query(
+        `UPDATE core.asset SET source_site_id = 'p2-site', source_site_name = 'P2 SITE'
+          WHERE name = 'Other project crane'`,
+      );
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+         VALUES ($1, 'sample', 'p2-site', 'auto_name')`,
+        [P2],
+      );
+      try {
+        const linked = (await list(`/v1/projects/${P2}/equipment`, 'site_user')).items[0];
+        expect(linked?.siteName).toBe('P2 SITE');
+        await admin.query(
+          `UPDATE core.project_source SET unlinked_at = now() WHERE external_id = 'p2-site'`,
+        );
+        const unlinked = (await list(`/v1/projects/${P2}/equipment`, 'site_user')).items[0];
+        expect(unlinked?.siteName).toBeNull();
+      } finally {
+        await admin.query(`DELETE FROM core.project_source WHERE external_id = 'p2-site'`);
+        await admin.query(
+          `UPDATE core.asset SET source_site_id = NULL, source_site_name = NULL
+            WHERE name = 'Other project crane'`,
+        );
+      }
     });
 
     it('a retired project is 404 for everyone', async () => {

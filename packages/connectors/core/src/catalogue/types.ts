@@ -1,5 +1,5 @@
 import type { CatalogueSyncDetails, LinkingSettings } from '@nexus/shared';
-import type { AssetKind } from '../types.js';
+import type { AssetKind, NameplateColumns, ReportedSiteFields } from '../types.js';
 import type { AssetPlacement, ReportedSite, SiteResolution } from './linking.js';
 
 /** Settings (from `core.setting`), passed in as config, never constants. */
@@ -34,6 +34,10 @@ export interface StoredAsset {
   kind: AssetKind;
   /** `core.asset.source_lifecycle_status`: display only (the catalogue_sync_details migration). */
   sourceLifecycleStatus: string | null;
+  /** `core.asset.source_site_id` / `source_site_name` (Q67). */
+  reportedSite: ReportedSiteFields;
+  /** `core.asset.make`, `model`, `serial_no`, `rated_kva` (as text), `capacity`. */
+  nameplateColumns: NameplateColumns;
   retiredAt: Date | null;
   /** When a catalogue walk last contained it. The safe-retire rule compares this with run start times. */
   lastSeenAt: Date;
@@ -52,6 +56,9 @@ export interface NewAssetRow {
   kind: AssetKind | null;
   /** The source's lifecycle label as reported; display only. */
   sourceLifecycleStatus: string | null;
+  /** All null when the source does not state them. */
+  reportedSite: ReportedSiteFields;
+  nameplateColumns: NameplateColumns;
   seenAt: Date;
 }
 
@@ -66,6 +73,10 @@ export interface AssetPatch {
   sourceCreatedAt?: Date;
   kind?: AssetKind;
   sourceLifecycleStatus?: string;
+  /** Both columns are written together (a null clears one). */
+  reportedSite?: ReportedSiteFields;
+  /** All five columns are written together (a null clears one). */
+  nameplateColumns?: NameplateColumns;
 }
 
 export type LinkTodoReason = 'unknown_asset_type' | 'no_type' | 'no_site' | 'site_not_linked';

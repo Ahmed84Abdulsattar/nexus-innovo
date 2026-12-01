@@ -59,7 +59,8 @@ export type EquipmentQuery = z.infer<typeof equipmentQuerySchema>;
 /**
  * One physical asset of the project. No latest values and no position (the device card has them).
  * `categoryName` is the DATOMS category name as reported (`assetType` is the Nexus type it is mapped to).
- * `siteName` is the DATOMS site name; null until Nexus stores it per asset (docs/10).
+ * `siteName` is the asset's own DATOMS site name (`site_name`) exactly as the catalogue sync stored it
+ * (`core.asset.source_site_name`, Q67), or null when DATOMS reports none. It is not the name of the project.
  */
 export const equipmentItemSchema = z.object({
   id: z.uuid(),

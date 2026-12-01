@@ -6,7 +6,13 @@ import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
-import { boundedInfo, nameplateInfo, num } from '../equipment/equipment.repository.js';
+import {
+  boundedInfo,
+  nameplateInfo,
+  num,
+  ratedKvaOf,
+  siteNameSql,
+} from '../equipment/equipment.repository.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 import {
   asDisplay,
@@ -129,6 +135,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
+        siteNameSql(access).as('source_site_name'),
         't.code as asset_type',
         't.display_name as asset_type_name',
         't.category',
@@ -179,14 +186,14 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
       assetTypeName: clip(row.asset_type_name),
       category: clip(row.category),
       categoryName: clip(row.source_type_name),
-      siteName: null,
+      siteName: clip(row.source_site_name),
       lifecycleStatus: clip(row.source_lifecycle_status),
       createdAt: iso(row.source_created_at),
       nameplate: {
         make: clip(row.make),
         model: clip(row.model),
         serialNo: clip(row.serial_no),
-        ratedKva: num(row.rated_kva),
+        ratedKva: ratedKvaOf(row.rated_kva),
         capacity: clip(row.capacity),
         ...nameplateInfo(row.asset_info, !row.loc_shown),
       },
