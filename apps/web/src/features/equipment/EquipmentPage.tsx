@@ -8,6 +8,7 @@ import { Button, PageHeading } from '../../components/ui';
 import { EquipmentCards, EquipmentTable } from './components/EquipmentRows';
 import { FilterBar } from './components/FilterBar';
 import { hasActiveFilters, useEquipmentFilters } from './filters';
+import { isUuid } from './ids';
 import { useFilterOptions } from './options';
 
 const projectNotFound = (
@@ -25,7 +26,16 @@ const projectNotFound = (
  * No owned/hired column, no idle count, no alert: DATOMS sends none of them (ADR 0014).
  */
 export function EquipmentPage() {
-  const { projectId = '' } = useParams();
+  const { projectId } = useParams();
+  // Not a UUID: not-found at once, with no request (the API would answer 404 anyway).
+  return isUuid(projectId) ? (
+    <EquipmentView key={projectId} projectId={projectId} />
+  ) : (
+    projectNotFound
+  );
+}
+
+function EquipmentView({ projectId }: { projectId: string }) {
   const project = useProject(projectId);
   const { filters, search, update, clear } = useEquipmentFilters();
   const list = useEquipmentList(projectId, filters);

@@ -9,7 +9,9 @@ import { Button, PageHeading } from '../../components/ui';
 import { Field, Freshness, InfoList, Missing, OrDash, StatusTag } from './components/display';
 import { LatestValues } from './components/LatestValues';
 import { StatusTimeline } from './components/StatusTimeline';
+import { parseFilters, toSearchParams } from './filters';
 import { formatDay, formatDubaiFull, formatNumber, formatSeconds } from './format';
+import { isUuid } from './ids';
 
 /** The first day the API accepts for the timeline (docs/10). */
 const FIRST_DAY = '2000-01-01';
@@ -158,18 +160,36 @@ function LocationPanel({ location }: { location: NonNullable<DeviceCard['locatio
   );
 }
 
+/** Said when another day's timeline is not available: no `telemetry.history`, or the API's 403. */
+function EarlierDaysDenied({ onToday }: { onToday: () => void }) {
+  return (
+    <div role="alert" className="rounded-md border border-border bg-surface p-3 text-sm">
+      <p className="font-semibold">Earlier days are not available to your role</p>
+      <p className="mt-1">
+        You can see today's status timeline only. Ask an administrator for telemetry history if you
+        need earlier days.
+      </p>
+      <Button variant="secondary" className="mt-2" onClick={onToday}>
+        Show today
+      </Button>
+    </div>
+  );
+}
+
 /**
  * The status timeline panel. Today's timeline comes with the card. Another day is a second request
- * (`?date=`), made only when the URL asks for one; the date picker is offered only with
- * `telemetry.history` (docs/10, Q68). Without it the API answers 403 for any other day, and the
- * panel says so instead of drawing anything.
+ * (`?date=`), made only when the URL asks for one AND the user holds `telemetry.history` (docs/10,
+ * Q68); the date picker is offered only then. Without the key no request is made and the panel says
+ * so; cached data of another day is never drawn without it. The API's own 403 (a key revoked since
+ * `/v1/me` was read) shows the same notice.
  */
 function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefined }) {
   const access = useAccess();
   const [, setParams] = useSearchParams();
   const history = hasPermission(access, 'telemetry.history');
   const today = card.timeline.date;
-  const otherDay = date !== undefined && date !== today ? date : undefined;
+  const otherDay = history && date !== undefined && date !== today ? date : undefined;
+  const deniedDay = !history && date !== undefined && date !== today;
   const dated = useDeviceCard(card.id, otherDay, otherDay !== undefined);
 
   const setDate = (next: string) =>
@@ -184,24 +204,16 @@ function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefi
     );
 
   let body: ReactNode;
-  if (otherDay === undefined) {
+  if (deniedDay) {
+    body = <EarlierDaysDenied onToday={() => setDate(today)} />;
+  } else if (otherDay === undefined) {
     body = <StatusTimeline timeline={card.timeline} now={Date.now()} />;
   } else if (dated.isPending) {
     body = <LoadingState label="Loading the timeline" />;
   } else if (dated.isError) {
-    const view = describeError(dated.error);
     body =
-      view.kind === 'forbidden' ? (
-        <div role="alert" className="rounded-md border border-border bg-surface p-3 text-sm">
-          <p className="font-semibold">Earlier days are not available to your role</p>
-          <p className="mt-1">
-            You can see today's status timeline only. Ask an administrator for telemetry history if
-            you need earlier days.
-          </p>
-          <Button variant="secondary" className="mt-2" onClick={() => setDate(today)}>
-            Show today
-          </Button>
-        </div>
+      describeError(dated.error).kind === 'forbidden' ? (
+        <EarlierDaysDenied onToday={() => setDate(today)} />
       ) : (
         <ErrorState
           error={dated.error}
@@ -213,7 +225,8 @@ function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefi
     body = <StatusTimeline timeline={dated.data.timeline} now={Date.now()} />;
   }
 
-  const shownDay = otherDay ?? today;
+  // The heading names the day the URL asks for, also when it is denied, so the notice reads right.
+  const shownDay = otherDay ?? (deniedDay && date !== undefined ? date : today);
   return (
     <Panel
       title="Status timeline"
@@ -258,8 +271,13 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
   const location = useLocation();
   const from = (location.state as { from?: unknown } | null)?.from;
   const project = card.projectId === null ? null : encodeURIComponent(card.projectId);
-  // The equipment table passes its own query string, so "Back" returns to the same filters.
-  const query = typeof from === 'string' && from !== '' ? `?${from}` : '';
+  // The equipment table passes its own query string, so "Back" returns to the same filters. It is
+  // history state anyone can set, so it is parsed again and only the known filter keys survive.
+  const kept =
+    typeof from === 'string'
+      ? toSearchParams(parseFilters(new URLSearchParams(from))).toString()
+      : '';
+  const query = kept === '' ? '' : `?${kept}`;
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
@@ -316,8 +334,20 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
  * position when the API returns one, and today's status timeline. An asset out of scope, retired or
  * unknown answers 404 and shows the not-found page. No recent alerts: DATOMS sends none (ADR 0014).
  */
+const assetNotFound = (
+  <NotFound
+    title="Asset not found"
+    message="This asset does not exist, or it is not available to you."
+  />
+);
+
 export function DeviceCardPage() {
-  const { assetId = '' } = useParams();
+  const { assetId } = useParams();
+  // Not a UUID: not-found at once, with no request (the API would answer 404 anyway).
+  return isUuid(assetId) ? <DeviceCardLoader key={assetId} assetId={assetId} /> : assetNotFound;
+}
+
+function DeviceCardLoader({ assetId }: { assetId: string }) {
   const [params] = useSearchParams();
   const raw = params.get(DATE_PARAM);
   const date = raw && DAY.test(raw) ? raw : undefined;
@@ -334,14 +364,7 @@ export function DeviceCardPage() {
     );
   }
   if (card.isError) {
-    if (describeError(card.error).kind === 'not-found') {
-      return (
-        <NotFound
-          title="Asset not found"
-          message="This asset does not exist, or it is not available to you."
-        />
-      );
-    }
+    if (describeError(card.error).kind === 'not-found') return assetNotFound;
     return (
       <main className="mx-auto w-full max-w-[110rem] p-4 md:p-6">
         <PageHeading eyebrow="Device card" title="Asset" />

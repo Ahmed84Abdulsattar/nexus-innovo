@@ -47,21 +47,32 @@ function Where() {
   return null;
 }
 
-function renderCard(name: string, { access = withHistory, query = '' } = {}) {
+function renderCard(
+  name: string,
+  {
+    access = withHistory,
+    query = '',
+    routerState,
+  }: { access?: Access; query?: string; routerState?: unknown } = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const url = `/assets/${name.startsWith('/') ? name.slice(1) : asset(name).id}${query}`;
-  return render(
-    <AccessProvider access={access}>
+  const pathname = `/assets/${name.startsWith('/') ? name.slice(1) : asset(name).id}`;
+  const tree = (current: Access, state?: unknown) => (
+    <AccessProvider access={current}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[url]}>
+        <MemoryRouter initialEntries={[{ pathname, search: query, state }]}>
           <Where />
           <Routes>
             <Route path="assets/:assetId" element={<DeviceCardPage />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
-    </AccessProvider>,
+    </AccessProvider>
   );
+  const result = render(tree(access, routerState));
+  /** The same page, router and cache with another `/v1/me` answer (a permission removed). */
+  const setAccess = (next: Access) => result.rerender(tree(next, routerState));
+  return { ...result, setAccess };
 }
 
 function recordDates() {
@@ -208,6 +219,81 @@ describe('device card: identity, status and values as reported', () => {
     expect(screen.queryByRole('region', { name: 'Status' })).toBeNull();
   });
 
+  it.each(['not-a-uuid', '..%2F..%2Fv1%2Fadmin%2Fusers', "1' OR '1'='1"])(
+    'shows not-found for the id %s without asking the API',
+    async (id) => {
+      const seen = recordDates();
+      renderCard(`/${id}`);
+      expect(await heading('Asset not found')).toBeInTheDocument();
+      expect(seen).toEqual([]);
+    },
+  );
+
+  it('rebuilds "Back to equipment" from the known filter keys only', async () => {
+    renderCard('Diesel generator DG-01', {
+      routerState: { from: 'status=running&sort=-name&evil=1&q=%3Cscript%3E' },
+    });
+    await heading('Diesel generator DG-01');
+    const href = screen.getByRole('link', { name: 'Back to equipment' }).getAttribute('href')!;
+    const url = new URL(href, 'http://localhost');
+    expect(url.pathname).toBe(`/projects/${project.id}/equipment`);
+    expect([...url.searchParams.keys()].sort()).toEqual(['q', 'sort', 'status']);
+    expect(url.searchParams.get('q')).toBe('<script>');
+    expect(url.searchParams.get('evil')).toBeNull();
+
+    // State that is not a string, or a malformed sort, adds nothing.
+    renderCard('Diesel generator DG-01', { routerState: { from: { q: 'x' } } });
+    renderCard('Diesel generator DG-01', { routerState: { from: 'sort=drop' } });
+    await waitFor(() =>
+      expect(screen.getAllByRole('link', { name: 'Back to equipment' })).toHaveLength(3),
+    );
+    const [, objectState, badSort] = screen.getAllByRole('link', { name: 'Back to equipment' });
+    expect(objectState).toHaveAttribute('href', `/projects/${project.id}/equipment`);
+    expect(badSort).toHaveAttribute('href', `/projects/${project.id}/equipment`);
+  });
+
+  it('renders hostile vendor text literally: nameplate keys and values, parameter names and units', async () => {
+    const HOSTILE = '<img src=x onerror=alert(1)>';
+    const LONG_KEY = 'k'.repeat(500);
+    // JSON.parse makes `__proto__` an own key, as a parsed API body would.
+    const info = JSON.parse(
+      JSON.stringify({ [HOSTILE]: HOSTILE, '0': 'zero', [LONG_KEY]: 'long' }).replace(
+        /^\{/,
+        '{"__proto__":{"polluted":"yes"},',
+      ),
+    ) as Record<string, unknown>;
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(project.id, asset('Diesel generator DG-01'));
+        const body = {
+          ...card,
+          nameplate: { ...card.nameplate, info },
+          latest: {
+            ...card.latest,
+            values: [{ ...card.latest.values[0]!, key: 'x1', displayName: HOSTILE, unit: HOSTILE }],
+          },
+        };
+        // `__proto__` is an own key of `info`, so JSON.stringify sends it as data.
+        return HttpResponse.json(body);
+      }),
+    );
+    const { container } = renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const plate = within(region('Identity and nameplate')).getByLabelText('Nameplate fields');
+    expect(within(plate).getAllByText(HOSTILE)).toHaveLength(2); // the key and the value
+    expect(within(plate).getByText('0')).toBeInTheDocument();
+    expect(within(plate).getByText('zero')).toBeInTheDocument();
+    expect(within(plate).getByText(LONG_KEY)).toBeInTheDocument();
+    // The shared zod record schema drops a `__proto__` key (it never becomes the prototype either).
+    expect(within(plate).queryByText('__proto__')).toBeNull();
+    const values = region('Latest values');
+    expect(within(values).getByText(HOSTILE)).toBeInTheDocument(); // display name
+    expect(within(values).getByText(`312.5 ${HOSTILE}`)).toBeInTheDocument(); // value and unit
+    // Nothing became markup, and nothing leaked onto Object.prototype.
+    expect(container.querySelector('img')).toBeNull();
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+
   it('shows the error with a retry for a server problem', async () => {
     server.use(
       http.get('*/v1/assets/:assetId', () =>
@@ -306,18 +392,52 @@ describe('device card: status timeline (observed by Nexus)', () => {
     expect(seen).toEqual([null]);
   });
 
-  it('explains a 403 for an earlier day and keeps the rest of the card', async () => {
-    server.use(deviceCardHandler(() => false));
+  it('without telemetry.history, says another day is not available and asks for none', async () => {
+    const seen = recordDates();
     renderCard('Diesel generator DG-01', { access: viewer, query: '?date=2026-11-20' });
     await heading('Diesel generator DG-01');
     const timeline = region('Status timeline');
     expect(
       await within(timeline).findByText('Earlier days are not available to your role'),
     ).toBeInTheDocument();
+    expect(within(timeline).queryByRole('group', { name: /^Status timeline/ })).toBeNull();
     expect(within(region('Latest values')).getByText('312.5 kW')).toBeInTheDocument();
+    // Only today's card was requested: the dated request is never sent without the key.
+    expect(seen).toEqual([null]);
     fireEvent.click(within(timeline).getByRole('button', { name: 'Show today' }));
     await waitFor(() => expect(currentSearch).toBe(''));
     expect(band()).toBeInTheDocument();
+    expect(seen).toEqual([null]);
+  });
+
+  it('shows the same notice when the API answers 403 for another day', async () => {
+    // The key was in /v1/me, but the API refuses (for example it was revoked since).
+    server.use(deviceCardHandler(() => false));
+    renderCard('Diesel generator DG-01', { query: '?date=2026-11-20' });
+    await heading('Diesel generator DG-01');
+    expect(
+      await within(region('Status timeline')).findByText(
+        'Earlier days are not available to your role',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('stops drawing a cached past day when telemetry.history is gone', async () => {
+    const seen = recordDates();
+    const { setAccess } = renderCard('Diesel generator DG-01', { query: '?date=2026-11-20' });
+    await heading('Diesel generator DG-01');
+    const pastBand = await screen.findByRole('group', {
+      name: 'Status timeline, Fri, 20 Nov 2026',
+    });
+    expect(pastBand).toBeInTheDocument();
+    const before = seen.length;
+    setAccess(viewer);
+    expect(screen.queryByRole('group', { name: 'Status timeline, Fri, 20 Nov 2026' })).toBeNull();
+    expect(
+      within(region('Status timeline')).getByText('Earlier days are not available to your role'),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('Day')).toBeNull();
+    expect(seen.slice(before)).not.toContain('2026-11-20');
   });
 
   it('has no axe violations', async () => {

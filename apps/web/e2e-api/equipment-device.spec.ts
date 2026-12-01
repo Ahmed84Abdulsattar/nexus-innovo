@@ -375,6 +375,11 @@ for (const viewport of [
         const timeline = page.getByRole('region', { name: 'Status timeline' });
         await expect(timeline.getByRole('group', { name: /^Status timeline/ })).toBeVisible();
         await expect(timeline.getByLabel('Day')).toHaveCount(0);
+        // A link with another day: the page asks for none (no telemetry.history) and says why.
+        const dated: string[] = [];
+        page.on('request', (r) => {
+          if (r.url().includes(`/v1/assets/${generatorId}?`)) dated.push(r.url());
+        });
         await page.goto(`/assets/${generatorId}?date=${YESTERDAY}`, {
           waitUntil: 'domcontentloaded',
         });
@@ -382,7 +387,26 @@ for (const viewport of [
           'Earlier days are not available to your role',
         );
         await expect(page.getByRole('region', { name: 'Latest values' })).toContainText('250.5 kW');
+        expect(dated).toEqual([]);
         await shot(page, `device-card-${viewport.name}-viewer-403`);
+
+        // The API itself refuses another day to the viewer, in scope: 403 (Q68), today stays 200.
+        const viewerToken = await request.post(`${apiOrigin}/v1/dev/token`, {
+          data: { user: 'viewer' },
+        });
+        const { accessToken: viewerAccess } = (await viewerToken.json()) as {
+          accessToken: string;
+        };
+        const auth = { Authorization: `Bearer ${viewerAccess}` };
+        const pastDay = await request.get(
+          `${apiOrigin}/v1/assets/${generatorId}?date=${YESTERDAY}`,
+          { headers: auth },
+        );
+        expect(pastDay.status()).toBe(403);
+        const today = await request.get(`${apiOrigin}/v1/assets/${generatorId}`, {
+          headers: auth,
+        });
+        expect(today.status()).toBe(200);
       } finally {
         await clearViewerGrants(request);
       }

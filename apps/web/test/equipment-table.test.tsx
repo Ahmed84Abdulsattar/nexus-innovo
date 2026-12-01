@@ -373,6 +373,49 @@ describe('equipment table: states', () => {
     expect(screen.queryByRole('table')).toBeNull();
   });
 
+  it.each(['abc', 'not-a-uuid', '..%2Fadmin'])(
+    'shows not-found for the project id %s without asking the API',
+    async (id) => {
+      const seen: string[] = [];
+      server.events.on('request:start', ({ request }) => {
+        if (new URL(request.url).pathname.startsWith('/v1/projects')) seen.push(request.url);
+      });
+      renderPage(`/projects/${id}/equipment`);
+      expect(await screen.findByRole('heading', { name: 'Project not found' })).toBeInTheDocument();
+      expect(seen).toEqual([]);
+    },
+  );
+
+  it('renders hostile nameplate keys and values literally', async () => {
+    const user = userEvent.setup();
+    const HOSTILE = '<img src=x onerror=alert(1)>';
+    const LONG_KEY = 'k'.repeat(500);
+    // JSON.parse makes `__proto__` an own key, as a parsed API body would; JSON.stringify sends it.
+    const info = JSON.parse(
+      `{"__proto__":{"polluted":"yes"},${JSON.stringify({ [HOSTILE]: HOSTILE, '0': 'zero', [LONG_KEY]: 'long' }).slice(1)}`,
+    ) as Record<string, unknown>;
+    server.use(
+      equipmentHandler((id) =>
+        mockEquipment(id).map((item) => ({
+          ...item,
+          name: item.name === 'Truck T-01' ? HOSTILE : item.name,
+          nameplate: { ...item.nameplate, info },
+        })),
+      ),
+    );
+    const { container } = renderPage();
+    await table();
+    expect(screen.getByRole('link', { name: HOSTILE })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: `Show nameplate of ${HOSTILE}` }));
+    const plate = screen.getByLabelText(`${HOSTILE} nameplate`);
+    expect(within(plate).getAllByText(HOSTILE)).toHaveLength(2);
+    expect(within(plate).getByText('zero')).toBeInTheDocument();
+    expect(within(plate).getByText(LONG_KEY)).toBeInTheDocument();
+    expect(within(plate).queryByText('__proto__')).toBeNull(); // dropped by the zod record schema
+    expect(container.querySelector('img')).toBeNull();
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+
   it('uses cards instead of a table on a phone', async () => {
     setWidth(390);
     renderPage();
