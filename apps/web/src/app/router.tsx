@@ -8,6 +8,7 @@ import {
 } from '../features/admin';
 import { ComingLaterPage } from '../features/coming-later/ComingLaterPage';
 import { devRoutes } from '../features/dev';
+import { explorerRoutes } from '../features/explorer';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
@@ -51,12 +52,7 @@ export const routes: RouteObject[] = [
           },
           {
             element: <RequirePermission anyOf={[EXPLORER.permission]} />,
-            children: [
-              {
-                path: 'explorer',
-                element: <ComingLaterPage eyebrow="Data" title="Data explorer" />,
-              },
-            ],
+            children: explorerRoutes,
           },
           {
             element: <RequirePermission anyOf={ADMIN_PERMISSIONS} />,
