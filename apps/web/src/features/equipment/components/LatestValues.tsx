@@ -1,5 +1,6 @@
 import type { DeviceCard, DeviceValue } from '@nexus/shared';
-import { formatDubai, formatReported } from '../format';
+import { ReportedValue } from '../../../components/data/ReportedValue';
+import { formatDubai } from '../format';
 import { Freshness } from './display';
 
 type Latest = DeviceCard['latest'];
@@ -93,16 +94,13 @@ export function LatestValues({
               {group.values.map((entry) => (
                 <div
                   key={entry.key}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 py-1.5 text-sm"
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-baseline gap-x-3 py-1.5 text-sm"
                 >
                   <dt className="min-w-0 [overflow-wrap:anywhere]">
                     {entry.displayName ?? <code className="font-mono text-xs">{entry.key}</code>}
                   </dt>
-                  <dd className="text-right">
-                    <span className="font-medium">
-                      {formatReported(entry.value)}
-                      {entry.unit ? ` ${entry.unit}` : ''}
-                    </span>
+                  <dd className="min-w-0 text-right [overflow-wrap:anywhere]">
+                    <ReportedValue value={entry.value} unit={entry.unit} className="font-medium" />
                     <time dateTime={entry.ts} className="ml-2 text-xs text-fg-muted">
                       {formatDubai(entry.ts)}
                     </time>

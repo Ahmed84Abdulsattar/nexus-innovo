@@ -1,9 +1,9 @@
 import type { EquipmentItem, EquipmentSort } from '@nexus/shared';
 import { Fragment, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useParams } from 'react-router';
 import { Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
-import { formatDubai, formatDubaiFull, formatNumber } from '../format';
-import { Field, Freshness, InfoList, Missing, OrDash, StatusTag } from './display';
+import { formatDubai, formatDubaiFull } from '../format';
+import { Field, Freshness, InfoList, Missing, NumberOrDash, OrDash, StatusTag } from './display';
 
 /** Where a row links to. The table's own URL travels along, so the card can link back to this view. */
 export const deviceCardPath = (id: string) => `/assets/${encodeURIComponent(id)}`;
@@ -104,11 +104,13 @@ export function NameplateDetails({ item }: { item: EquipmentItem }) {
 }
 
 function NameCell({ item, search }: { item: EquipmentItem; search: string }) {
+  // The project travels along, so the card keeps the project items in the main nav.
+  const { projectId } = useParams();
   return (
     <>
       <Link
         to={deviceCardPath(item.id)}
-        state={{ from: search }}
+        state={{ from: search, projectId }}
         className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2 [overflow-wrap:anywhere]"
       >
         {item.name}
@@ -187,7 +189,7 @@ export function EquipmentTable({
                   <OrDash value={item.nameplate.serialNo} />
                 </Td>
                 <Td className="text-right align-top">
-                  <OrDash value={formatNumber(item.nameplate.ratedKva)} />
+                  <NumberOrDash value={item.nameplate.ratedKva} />
                 </Td>
                 <Td className="align-top">
                   <StatusTag sourceValue={item.statusSourceValue} display={item.statusDisplay} />
@@ -282,7 +284,7 @@ export function EquipmentCards({
               <OrDash value={item.nameplate.serialNo} />
             </CardField>
             <CardField label="kVA">
-              <OrDash value={formatNumber(item.nameplate.ratedKva)} />
+              <NumberOrDash value={item.nameplate.ratedKva} />
             </CardField>
             <CardField label="Status since (observed by Nexus)">
               <Since iso={item.statusSince} />

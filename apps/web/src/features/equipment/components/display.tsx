@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { markerToken } from '../../../components/map';
+import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Tag } from '../../../components/ui';
 import { formatDubai, formatInfoValue, NO_STATUS_LABEL } from '../format';
 
@@ -12,6 +13,11 @@ export function Missing({ children }: { children?: ReactNode }) {
       {children}
     </span>
   );
+}
+
+/** A reported number (lib/format-reported) with its unit, or "—" when the API sent null. */
+export function NumberOrDash({ value, unit }: { value: number | null; unit?: string }) {
+  return value === null ? <Missing /> : <ReportedValue value={value} unit={unit ?? null} />;
 }
 
 /** The text, or "—" when it is null or blank. */

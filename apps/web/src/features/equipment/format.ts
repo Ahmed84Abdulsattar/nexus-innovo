@@ -1,7 +1,12 @@
+import { formatReported, formatReportedNumber } from '../../lib/format-reported';
+
+export { formatReported };
+
 /**
  * Display helpers of the equipment table and the device card. Time is always shown in Asia/Dubai
- * (CLAUDE.md rule 9); numbers with `en-AE` and at most 2 decimals (docs/11 rule 5). Nothing here
- * works out a status, a threshold or a value: it only turns what the API sent into text.
+ * (CLAUDE.md rule 9); numbers through `lib/format-reported` (docs/11 rule 5: at most 2 decimals, and
+ * a value that is not zero never reads as zero). Nothing here works out a status, a threshold or a
+ * value: it only turns what the API sent into text.
  */
 const DUBAI = 'Asia/Dubai';
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: DUBAI });
@@ -35,7 +40,6 @@ const longDate = new Intl.DateTimeFormat('en-GB', {
   year: 'numeric',
   timeZone: 'UTC',
 });
-const numbers = new Intl.NumberFormat('en-AE', { maximumFractionDigits: 2 });
 
 const parse = (iso: string | null | undefined): Date | null => {
   if (!iso) return null;
@@ -58,6 +62,11 @@ export function formatDubaiFull(iso: string | null | undefined): string | null {
   return when ? dateTime.format(when) : null;
 }
 
+/** Always with the day: "05 Oct 08:28" (Dubai), also when the instant is today. */
+export function formatDubaiDayTime(iso: string | Date): string {
+  return shortDateTime.format(typeof iso === 'string' ? new Date(iso) : iso);
+}
+
 /** "08:28" (Dubai), for the timeline of one day. */
 export function formatDubaiTime(iso: string | Date): string {
   return timeOnly.format(typeof iso === 'string' ? new Date(iso) : iso);
@@ -69,14 +78,9 @@ export function formatDay(day: string): string {
   return Number.isNaN(when.getTime()) ? day : longDate.format(when);
 }
 
-/** A reported value as text: numbers with at most 2 decimals, text and booleans exactly as sent. */
-export function formatReported(value: string | number | boolean): string {
-  return typeof value === 'number' ? numbers.format(value) : String(value);
-}
-
 /** A number as reported (kVA, coordinates); `null` stays `null` so the caller shows "—". */
 export function formatNumber(value: number | null): string | null {
-  return value === null ? null : numbers.format(value);
+  return value === null ? null : formatReportedNumber(value);
 }
 
 /**
@@ -94,9 +98,9 @@ export function formatInfoValue(value: unknown): string | null {
 
 /** "300 s" as "5 min", "86400 s" as "24 h": only exact conversions, otherwise seconds. */
 export function formatSeconds(seconds: number): string {
-  if (seconds % 3600 === 0) return `${numbers.format(seconds / 3600)} h`;
-  if (seconds % 60 === 0) return `${numbers.format(seconds / 60)} min`;
-  return `${numbers.format(seconds)} s`;
+  if (seconds % 3600 === 0) return `${formatReportedNumber(seconds / 3600)} h`;
+  if (seconds % 60 === 0) return `${formatReportedNumber(seconds / 60)} min`;
+  return `${formatReportedNumber(seconds)} s`;
 }
 
 /** The label of a missing DATOMS status (an asset with no stored status). */

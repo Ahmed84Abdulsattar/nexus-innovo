@@ -137,6 +137,7 @@ export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; pr
         <div className="flex flex-wrap gap-x-4">
           <Link
             to={`/assets/${encodeURIComponent(asset.id)}`}
+            state={{ projectId }}
             className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
           >
             Open device card

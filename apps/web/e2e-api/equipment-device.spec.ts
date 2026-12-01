@@ -221,6 +221,8 @@ test.afterAll(async ({ request }) => {
 
 for (const viewport of [
   { name: '1440', width: 1440, height: 900 },
+  // 1024: the tablet layout, where the table scrolls inside its own region, never the page.
+  { name: '1024', width: 1024, height: 768 },
   { name: '390', width: 390, height: 844 },
 ]) {
   test.describe(`at ${viewport.name} px`, () => {
@@ -310,7 +312,7 @@ for (const viewport of [
       // Today: the running status has been in force since yesterday 10:00.
       const timeline = page.getByRole('region', { name: 'Status timeline' });
       await expect(timeline).toContainText('observed by Nexus');
-      const band = timeline.getByRole('group', { name: /^Status timeline/ });
+      const band = timeline.getByRole('toolbar', { name: /^Status timeline/ });
       await expect(band.getByRole('button')).toHaveCount(1);
       await expect(band.getByRole('button').first()).toHaveAttribute(
         'aria-label',
@@ -336,7 +338,21 @@ for (const viewport of [
         'aria-label',
         `${RUNNING}, 10:00 to still in force`,
       );
-      await labels.nth(2).click();
+      // Every hit area is at least 44 x 44 px, inside the band.
+      const bandBox = (await band.boundingBox())!;
+      for (const box of await Promise.all((await labels.all()).map((l) => l.boundingBox()))) {
+        expect(box!.width).toBeGreaterThanOrEqual(44);
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+        expect(box!.x).toBeGreaterThanOrEqual(bandBox.x - 0.5);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(bandBox.x + bandBox.width + 0.5);
+      }
+      // One tab stop: the arrow keys move from piece to piece and show the times.
+      await labels.nth(0).focus();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await expect(labels.nth(2)).toBeFocused();
+      await expect(labels.nth(2)).toHaveAttribute('tabindex', '0');
+      await expect(labels.nth(0)).toHaveAttribute('tabindex', '-1');
       await expect(timeline.getByText('09:00 to 10:00', { exact: false }).first()).toBeVisible();
       const cardAxe = await new AxeBuilder({ page }).analyze();
       expect(cardAxe.violations.map((v) => v.id)).toEqual([]);
@@ -373,7 +389,7 @@ for (const viewport of [
       try {
         await page.goto(`/assets/${generatorId}`, { waitUntil: 'domcontentloaded' });
         const timeline = page.getByRole('region', { name: 'Status timeline' });
-        await expect(timeline.getByRole('group', { name: /^Status timeline/ })).toBeVisible();
+        await expect(timeline.getByRole('toolbar', { name: /^Status timeline/ })).toBeVisible();
         await expect(timeline.getByLabel('Day')).toHaveCount(0);
         // A link with another day: the page asks for none (no telemetry.history) and says why.
         const dated: string[] = [];

@@ -1,7 +1,7 @@
 import type { Timeline } from '@nexus/shared';
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { markerToken } from '../../../components/map';
-import { formatDay, formatDubai, formatDubaiTime } from '../format';
+import { formatDay, formatDubaiDayTime, formatDubaiTime } from '../format';
 import { percentOf, timelinePieces, type TimelinePiece } from '../timeline';
 
 /** The end of the day on the axis (the next midnight). */
@@ -27,13 +27,30 @@ function pieceStyle(timeline: Timeline, piece: TimelinePiece): CSSProperties {
     : { ...place, background: color };
 }
 
-/** A time on the day: "08:15", or with the date when it lies outside the day ("29 Nov 22:10"). */
+/**
+ * A time on the shown day: "08:15". An instant outside that day always carries its date
+ * ("29 Nov 22:10"), also when it falls on today, so a past day's view never shows a bare time of
+ * another day.
+ */
 function edge(timeline: Timeline, at: number): string {
   const to = Date.parse(timeline.to);
   if (at === to) return END_OF_DAY;
   const inside = at >= Date.parse(timeline.from) && at < to;
-  const iso = new Date(at).toISOString();
-  return inside ? formatDubaiTime(iso) : (formatDubai(iso) ?? iso);
+  const when = new Date(at);
+  return inside ? formatDubaiTime(when) : formatDubaiDayTime(when);
+}
+
+/** Hit areas are at least this wide (WCAG 2.5.5 target size, docs/11: 44 px touch targets). */
+const MIN_TARGET_PX = 44;
+
+/** The hit area of a piece: its own span, widened to 44 px and kept inside the band. */
+function targetStyle(timeline: Timeline, piece: TimelinePiece): CSSProperties {
+  const left = percentOf(timeline, piece.start);
+  const width = percentOf(timeline, piece.end) - left;
+  return {
+    left: `min(${left}%, calc(100% - ${MIN_TARGET_PX}px))`,
+    width: `max(${width}%, ${MIN_TARGET_PX}px)`,
+  };
 }
 
 /** The words for one piece, used by the detail line, the button name and the list. */
@@ -81,36 +98,70 @@ export function StatusTimeline({ timeline, now }: { timeline: Timeline; now: num
   }));
   const dayLabel = formatDay(timeline.date);
 
+  // One tab stop for the band (roving tabindex): Tab enters on the current piece, the arrow keys,
+  // Home and End move between pieces.
+  const focusable = pieces.flatMap((piece, index) => (piece.kind === 'later' ? [] : [index]));
+  const current = active !== null && focusable.includes(active) ? active : (focusable[0] ?? null);
+  const buttons = useRef(new Map<number, HTMLButtonElement>());
+  const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const at = focusable.indexOf(index);
+    const next =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? focusable[Math.min(at + 1, focusable.length - 1)]
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? focusable[Math.max(at - 1, 0)]
+          : event.key === 'Home'
+            ? focusable[0]
+            : event.key === 'End'
+              ? focusable[focusable.length - 1]
+              : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    setActive(next);
+    buttons.current.get(next)?.focus();
+  };
+
   return (
     <div className="min-w-0">
-      <div
-        role="group"
-        aria-label={`Status timeline, ${dayLabel}`}
-        className="relative h-11 overflow-hidden rounded-md border border-border bg-surface"
-      >
-        {pieces.map((piece, index) =>
-          piece.kind === 'later' ? (
+      <div role="toolbar" aria-label={`Status timeline, ${dayLabel}`} className="relative h-11">
+        {/* The drawing: the API's pieces in place. The hit areas sit on top of it. */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 overflow-hidden rounded-md border border-border bg-surface"
+        >
+          {pieces.map((piece) => (
             <div
-              key={`later-${piece.start}`}
-              aria-hidden="true"
+              key={`${piece.kind}-${piece.start}`}
+              data-piece={piece.kind}
               className="absolute inset-y-0"
               style={pieceStyle(timeline, piece)}
             />
-          ) : (
+          ))}
+        </div>
+        {pieces.map((piece, index) => {
+          if (piece.kind === 'later') return null;
+          const text = describe(timeline, piece);
+          return (
             <button
               key={`${piece.kind}-${piece.start}`}
+              ref={(node) => {
+                if (node) buttons.current.set(index, node);
+                else buttons.current.delete(index);
+              }}
               type="button"
               data-kind={piece.kind}
-              aria-label={`${describe(timeline, piece).title}, ${describe(timeline, piece).times}`}
+              tabIndex={index === current ? 0 : -1}
+              aria-label={`${text.title}, ${text.times}`}
               aria-pressed={active === index}
               onMouseEnter={() => setActive(index)}
               onFocus={() => setActive(index)}
               onClick={() => setActive(index)}
-              className="absolute inset-y-0 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-fg aria-pressed:z-10 aria-pressed:outline-2 aria-pressed:outline-offset-[-2px] aria-pressed:outline-fg"
-              style={pieceStyle(timeline, piece)}
+              onKeyDown={(event) => move(event, index)}
+              className="absolute inset-y-0 rounded-md bg-transparent focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-fg aria-pressed:z-10 aria-pressed:outline-2 aria-pressed:outline-offset-[-2px] aria-pressed:outline-fg"
+              style={targetStyle(timeline, piece)}
             />
-          ),
-        )}
+          );
+        })}
       </div>
       <div aria-hidden="true" className="relative mt-1 h-4 text-[0.7rem] text-fg-muted">
         {ticks.map((tick) => (

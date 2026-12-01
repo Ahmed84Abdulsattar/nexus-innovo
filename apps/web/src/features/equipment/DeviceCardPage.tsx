@@ -6,11 +6,19 @@ import { useConfig, useDeviceCard, useProject } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
-import { Field, Freshness, InfoList, Missing, OrDash, StatusTag } from './components/display';
+import {
+  Field,
+  Freshness,
+  InfoList,
+  Missing,
+  NumberOrDash,
+  OrDash,
+  StatusTag,
+} from './components/display';
 import { LatestValues } from './components/LatestValues';
 import { StatusTimeline } from './components/StatusTimeline';
 import { parseFilters, toSearchParams } from './filters';
-import { formatDay, formatDubaiFull, formatNumber, formatSeconds } from './format';
+import { formatDay, formatDubaiFull, formatSeconds } from './format';
 import { isUuid } from './ids';
 
 /** The first day the API accepts for the timeline (docs/10). */
@@ -122,7 +130,7 @@ function IdentityPanel({ card }: { card: DeviceCard }) {
           <OrDash value={nameplate.serialNo} />
         </Field>
         <Field label="Rated kVA">
-          <OrDash value={formatNumber(nameplate.ratedKva)} />
+          <NumberOrDash value={nameplate.ratedKva} />
         </Field>
         <Field label="Capacity">
           <OrDash value={nameplate.capacity} />
@@ -149,10 +157,14 @@ function LocationPanel({ location }: { location: NonNullable<DeviceCard['locatio
         <Field label="Latitude">{location.latitude}</Field>
         <Field label="Longitude">{location.longitude}</Field>
         {location.altitudeM !== null ? (
-          <Field label="Altitude">{formatNumber(location.altitudeM)} m</Field>
+          <Field label="Altitude">
+            <NumberOrDash value={location.altitudeM} unit="m" />
+          </Field>
         ) : null}
         {location.headingDeg !== null ? (
-          <Field label="Heading">{formatNumber(location.headingDeg)}°</Field>
+          <Field label="Heading">
+            <NumberOrDash value={location.headingDeg} unit="°" />
+          </Field>
         ) : null}
         <Field label="Read at">{time(location.observedAt)}</Field>
       </dl>
@@ -186,6 +198,8 @@ function EarlierDaysDenied({ onToday }: { onToday: () => void }) {
 function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefined }) {
   const access = useAccess();
   const [, setParams] = useSearchParams();
+  // The router state (the table's filters, the project for the nav) survives a change of day.
+  const { state: routerState } = useLocation();
   const history = hasPermission(access, 'telemetry.history');
   const today = card.timeline.date;
   const otherDay = history && date !== undefined && date !== today ? date : undefined;
@@ -200,7 +214,7 @@ function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefi
         else params.set(DATE_PARAM, next);
         return params;
       },
-      { replace: true },
+      { replace: true, state: routerState },
     );
 
   let body: ReactNode;
