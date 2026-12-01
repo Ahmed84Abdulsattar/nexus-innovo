@@ -25,6 +25,18 @@ export const BUILDINGS_3D_URL =
 export const TILT_3D = 60;
 
 export const CLUSTER_RADIUS = '60px';
+/** Cluster circle sizes (smallest cluster, largest cluster). Single pins keep their own symbol. */
+export const CLUSTER_MIN_SIZE = '24px';
+export const CLUSTER_MAX_SIZE = '44px';
+
+/**
+ * Fitting the pins (2D and satellite): never closer than this zoom, so a tight group of pins (or
+ * one) still shows the streets around it.
+ */
+export const FIT_MAX_ZOOM = 18;
+/** Selecting an asset centres on it and keeps the zoom inside this range (site context). */
+export const SELECT_MIN_ZOOM = 16;
+export const SELECT_MAX_ZOOM = 18;
 
 /** Corner for the zoom, navigation and compass widgets. The mode switch owns the top-left. */
 export const WIDGET_CORNER = 'top-right';

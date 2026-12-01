@@ -48,7 +48,15 @@ export interface MapExtent {
   zoom: number;
 }
 
-export type MapFocus = { lat: number; lng: number; zoom: number } | { fitTo: 'markers' };
+/**
+ * Where the camera goes. `fitTo: 'markers'` shows every marker with room for its symbol and label.
+ * `centerOn` (a selected asset) centres on the point and keeps the current zoom inside a site-level
+ * range, so the pins around it stay in view.
+ */
+export type MapFocus =
+  | { lat: number; lng: number; zoom: number }
+  | { fitTo: 'markers' }
+  | { centerOn: { lat: number; lng: number } };
 
 export interface MapViewProps {
   mode: MapMode;

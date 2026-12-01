@@ -45,7 +45,7 @@ export function pinSvg(spec: PinSpec): string {
     ? `<circle cx="16" cy="16" r="11.5" fill="${contrast}" fill-opacity="0.85" stroke="${color}" stroke-width="3"/>`
     : `<circle cx="16" cy="16" r="12" fill="${color}" stroke="${contrast}" stroke-width="2"/>`;
   const ring = selected
-    ? `<circle cx="16" cy="16" r="15" fill="none" stroke="${selectedColor}" stroke-width="2"/>`
+    ? `<circle cx="16" cy="16" r="14.75" fill="none" stroke="${selectedColor}" stroke-width="2.5"/>`
     : '';
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_SIZE}" height="${PIN_SIZE}" viewBox="0 0 32 32">` +

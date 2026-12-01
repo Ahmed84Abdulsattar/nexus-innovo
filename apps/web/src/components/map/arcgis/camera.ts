@@ -54,4 +54,128 @@ export interface MapReport {
   center?: string | undefined;
   /** Features drawn after the layer views stopped updating, or undefined before that. */
   pins?: number | undefined;
+  /** Where each marker is on screen (`formatPinPoints`), dev builds only. */
+  points?: string | undefined;
+}
+
+/** A point in WGS84 degrees. */
+export interface LngLat {
+  lng: number;
+  lat: number;
+}
+
+/** A view size in CSS pixels. */
+export interface ViewSize {
+  width: number;
+  height: number;
+}
+
+const EARTH_RADIUS = 6378137;
+/** Metres per pixel at zoom 0 in Web Mercator with 256 px tiles (ArcGIS zoom levels). */
+export const RESOLUTION_Z0 = (2 * Math.PI * EARTH_RADIUS) / 256;
+
+/** Web Mercator metres of a WGS84 point. */
+export function toMercator({ lng, lat }: LngLat): { x: number; y: number } {
+  const x = (EARTH_RADIUS * lng * Math.PI) / 180;
+  const y = EARTH_RADIUS * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+  return { x, y };
+}
+
+function fromMercator(x: number, y: number): LngLat {
+  return {
+    lng: (x / EARTH_RADIUS) * (180 / Math.PI),
+    lat: (2 * Math.atan(Math.exp(y / EARTH_RADIUS)) - Math.PI / 2) * (180 / Math.PI),
+  };
+}
+
+/** Metres per pixel at a zoom level (2D). */
+export const resolutionAt = (zoom: number) => RESOLUTION_Z0 / 2 ** zoom;
+
+/**
+ * Room around fitted pins, in pixels, inside the view padding: half a 32 px badge on every side,
+ * plus the name label above a pin and part of a label to the sides.
+ */
+export const PIN_FIT_MARGIN: ViewPadding = { top: 40, right: 48, bottom: 24, left: 48 };
+
+export interface Camera {
+  lng: number;
+  lat: number;
+  zoom: number;
+}
+
+/**
+ * The 2D camera that shows every point: the closest whole zoom (a basemap level, so the drawing
+ * is sharp) at which their bounding box fits the view minus the padding and the pin margin,
+ * centred in that box. Never closer than `maxZoom` (one pin, or pins on one spot) and never further
+ * than `minZoom`. Undefined when there are no points or the view has no size yet.
+ */
+export function fitCamera(
+  points: readonly LngLat[],
+  size: ViewSize,
+  padding: ViewPadding,
+  options: { maxZoom: number; minZoom?: number; margin?: ViewPadding },
+): Camera | undefined {
+  if (points.length === 0 || size.width <= 0 || size.height <= 0) return undefined;
+  const margin = options.margin ?? PIN_FIT_MARGIN;
+  const minZoom = options.minZoom ?? 0;
+  const xy = points.map(toMercator);
+  const xs = xy.map((p) => p.x);
+  const ys = xy.map((p) => p.y);
+  const xmin = Math.min(...xs);
+  const xmax = Math.max(...xs);
+  const ymin = Math.min(...ys);
+  const ymax = Math.max(...ys);
+  const availW = size.width - padding.left - padding.right - margin.left - margin.right;
+  const availH = size.height - padding.top - padding.bottom - margin.top - margin.bottom;
+  let zoom = minZoom;
+  if (availW > 0 && availH > 0) {
+    const fitW = xmax > xmin ? Math.log2((availW * RESOLUTION_Z0) / (xmax - xmin)) : Infinity;
+    const fitH = ymax > ymin ? Math.log2((availH * RESOLUTION_Z0) / (ymax - ymin)) : Infinity;
+    zoom = Math.max(minZoom, Math.min(options.maxZoom, Math.floor(Math.min(fitW, fitH))));
+  }
+  // The view centre is the middle of the padded area; the pins' box goes in the middle of the
+  // padded area minus the margin. Shift by the difference so an uneven margin still centres them.
+  const res = resolutionAt(zoom);
+  const dx = ((margin.left - margin.right) / 2) * res;
+  const dy = ((margin.top - margin.bottom) / 2) * res;
+  const centre = fromMercator((xmin + xmax) / 2 - dx, (ymin + ymax) / 2 + dy);
+  return { ...centre, zoom };
+}
+
+/** The largest zoom change a camera move animates; a longer one jumps. */
+export const MAX_ANIMATED_ZOOM_STEP = 2;
+
+/**
+ * Whether a camera move animates. The first move of a view jumps, and so does any move across more
+ * than `MAX_ANIMATED_ZOOM_STEP` levels: an animated flight from the country to a street left the
+ * clustered 2D layer undrawn until the next pan (S4-05 fix, seen at 1440 px).
+ */
+export function shouldAnimate(
+  first: boolean,
+  fromZoom: number | undefined,
+  toZoom: number,
+): boolean {
+  if (first || fromZoom === undefined || !Number.isFinite(fromZoom)) return false;
+  return Math.abs(toZoom - fromZoom) <= MAX_ANIMATED_ZOOM_STEP;
+}
+
+/** The zoom after selecting an asset: the current one, kept inside `[min, max]`. */
+export function selectZoom(current: number | undefined, min: number, max: number): number {
+  if (current === undefined || !Number.isFinite(current) || current < min) return min;
+  return Math.min(current, max);
+}
+
+/** Where one marker is drawn, for the e2e hooks: pixels from the map's top-left corner. */
+export interface PinPoint {
+  id: string;
+  x: number;
+  y: number;
+  selected: boolean;
+}
+
+/** The value of `data-pin-points`: JSON with whole pixels. */
+export function formatPinPoints(points: readonly PinPoint[]): string {
+  return JSON.stringify(
+    points.map((p) => ({ id: p.id, x: Math.round(p.x), y: Math.round(p.y), selected: p.selected })),
+  );
 }
