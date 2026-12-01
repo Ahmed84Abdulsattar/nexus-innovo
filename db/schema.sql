@@ -410,7 +410,8 @@ CREATE TABLE core.asset (
   -- retirement. Added by the catalogue_sync_details migration, so it is the last column (pg_dump lists columns in creation order).
   source_lifecycle_status text,
   -- The DATOMS category id as the Asset List gives it (S3-03, written by the asset-state job). Used with the setting
-  -- privacy.location_withheld_category_ids; the category NAME is source_type_name.
+  -- privacy.location_reviewed_category_ids and privacy.location_withheld_category_ids (Q55, Q71); the category NAME
+  -- is source_type_name.
   source_type_id text,
   -- The asset's own site exactly as the source reports it (DATOMS site_id, site_name; Q67, ADR 0014), written by the
   -- catalogue sync, cleared to null when the source stops sending it. Display only: the project comes from
@@ -1256,7 +1257,8 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
   ('poll.subset_external_ids',    'null','null = poll the full fleet (prod). A JSON array of DATOMS ids = poll only these in id mode (non-prod; ADR 0005). Set per environment in db/seeds.'),
   ('poll.asset_list_interval_seconds', '300', 'How often the Asset List is read to write asset status and location (on change only). Minimum 60. The Asset List allows 60 requests per 60 s per IP (docs/07 section 5, Q54).'),
-  ('privacy.location_withheld_category_ids', '["67","132","98"]', 'DATOMS category ids (Car, Bus, Truck) whose position is never stored: the asset-list position and the lat/long parameters of the bulk rows are dropped. Empty list = nothing withheld. Q55.'),
+  ('privacy.location_withheld_category_ids', '["67","132","98"]', 'DATOMS category ids (Car, Bus, Truck) whose position is never stored: the asset-list position and the lat/long parameters of the bulk rows are dropped. Applies on top of privacy.location_reviewed_category_ids: an empty list withholds nothing more, but a category still needs a review (Q71). Q55.'),
+  ('privacy.location_reviewed_category_ids', '["18","71","79","93","133","135"]', 'DATOMS category ids (DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter, Construction Equipment, Tower Crane) whose positions an admin has reviewed. A position is stored and shown only for a category in this list and not in privacy.location_withheld_category_ids; an unknown, unreviewed or missing category id, or an invalid list, hides it. Q71, Q55.'),
   ('budget.max_share',            '1.0', 'Share of every DATOMS credit/request cap this environment may use (ADR 0005). Prod 1.0; dev seed sets a small share.'),
   ('rollup.close_grace_intervals','2',   'A 5-minute bucket is rolled up once, this many poll intervals after it ends (ADR 0007).'),
   ('telemetry.expected_packets_per_minute','1','Used only to show data coverage on charts (packets / expected). INTERIM from the DATOMS PDF ("typically once per minute") until Q12.'),
