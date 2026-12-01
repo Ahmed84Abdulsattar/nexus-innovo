@@ -66,6 +66,7 @@ describe('settings allowlist (Q53)', () => {
       'poll.subset_external_ids',
       'poll.interval_seconds',
       'privacy.location_withheld_category_ids',
+      'privacy.location_reviewed_category_ids',
       'retention.packet_days',
       'catalogue.retire_after_misses',
       'linking.anything',

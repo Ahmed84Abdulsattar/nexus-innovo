@@ -43,6 +43,10 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'poll.subset_external_ids',
   'poll.asset_list_interval_seconds',
   'privacy.location_withheld_category_ids',
+  // The DATOMS categories whose positions an admin has reviewed (Q71, migration 0013). Deploy-only like the
+  // withheld list: it decides which positions are stored and shown, and the database guard (0011) allows the
+  // API numbers only. An admin review screen needs its own migration and review (S9 backlog note, docs/06).
+  'privacy.location_reviewed_category_ids',
   // Which parameter category feeds the energy box: seeded by migration 0010 from the list Ahmed
   // approved (Q60); a product decision, not an admin setting.
   'display.energy_parameter_category',
