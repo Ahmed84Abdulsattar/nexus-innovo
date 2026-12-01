@@ -7,18 +7,26 @@ import type EsriExtent from '@arcgis/core/geometry/Extent';
 import type EsriFeatureLayer from '@arcgis/core/layers/FeatureLayer';
 import type EsriMapView from '@arcgis/core/views/MapView';
 import type EsriSceneView from '@arcgis/core/views/SceneView';
-import { STATE_STATUS_TOKENS } from '../../../styles/tokens';
-import { ASSET_ICON_KEYS } from '../icons';
-import { PIN_SIZE, pinDataUri } from './pinSvg';
 import { UAE_EXTENT, UAE_VIEW } from '../defaults';
 import {
   UAE_FIT_EXTENT,
   countPins,
+  fitCamera,
   fitPadding,
   formatCenter,
+  formatPinPoints,
+  nextScaleOut,
+  pointsInside,
+  scaleForZoom,
+  selectScale,
+  shouldAnimate,
+  snapScaleOut,
+  zoomForScale,
   type DrawnFeature,
   type MapReport,
 } from './camera';
+import { PIN_SIZE } from './pinSvg';
+import { clusterReduction, markerRenderer } from './symbols';
 import { readTokenColor } from '../colors';
 import type { MapExtent, MapFocus, MapLayerSpec, MapMarker } from '../types';
 import { diffMarkers, toFeatureSpec } from './features';
@@ -26,18 +34,24 @@ import { isAbortError, basemapStatusFor, type BasemapStatus } from './basemapSta
 import {
   BASEMAP_BY_MODE,
   BUILDINGS_3D_URL,
-  CLUSTER_RADIUS,
+  FIT_MIN_SCALE,
   GROUND_3D,
   LABEL_HALO_SIZE,
   LABEL_MIN_SCALE,
   LABEL_HALO_TOKEN,
+  SELECT_CLOSEST_SCALE,
+  SELECT_FURTHEST_SCALE,
   TILT_3D,
   WIDGET_CORNER,
 } from './settings';
 import type { MapSurface, SurfaceFactory } from './viewManager';
 
 type EsriMapViewClass = typeof EsriMapView;
+/** Report where each pin is on screen (`data-pin-points`) in dev and e2e runs only. */
+const REPORT_PIN_POINTS = import.meta.env.DEV;
 type EsriSceneViewClass = typeof EsriSceneView;
+/** How many levels a 2D fit may step out when the drawn pins do not all fit (see fitToMarkers). */
+const FIT_CHECK_STEPS = 4;
 
 /** Returned when a request went stale before anything was built. */
 const noopSurface: MapSurface = {
@@ -75,6 +89,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         { default: FeatureLayer },
         { default: Graphic },
         { default: Extent },
+        { default: Point },
         reactiveUtils,
         webMercatorUtils,
         viewModule,
@@ -84,6 +99,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         import('@arcgis/core/layers/FeatureLayer'),
         import('@arcgis/core/Graphic'),
         import('@arcgis/core/geometry/Extent'),
+        import('@arcgis/core/geometry/Point'),
         import('@arcgis/core/core/reactiveUtils'),
         import('@arcgis/core/geometry/support/webMercatorUtils'),
         is3d
@@ -116,7 +132,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           container: element,
           map,
           center: [UAE_VIEW.lng, UAE_VIEW.lat],
-          zoom: UAE_VIEW.zoom,
+          scale: scaleForZoom(UAE_VIEW.zoom),
           padding: fitPadding(container.clientWidth),
           popupEnabled: false,
         });
@@ -133,7 +149,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           container: element,
           map,
           center: [UAE_VIEW.lng, UAE_VIEW.lat],
-          zoom: UAE_VIEW.zoom,
+          scale: scaleForZoom(UAE_VIEW.zoom),
           padding: fitPadding(container.clientWidth),
           popupEnabled: false,
           constraints: {
@@ -150,8 +166,9 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         );
 
       // Every mode opens on the whole UAE, kept clear of the overlays by the view padding; 3D also
-      // takes the tilt from settings. Done after when(), so the view has its real size. A focus
-      // from the page (setFocus) runs later and overrides it.
+      // takes the tilt from settings. Done after when(), so the view has its real size. Skipped
+      // when the page already asked for a focus, so the two camera moves never race.
+      let focusRequested = false;
       const uaeExtent = new Extent({ ...UAE_FIT_EXTENT, spatialReference: { wkid: 4326 } });
       const fitUae = () =>
         goTo(is3d ? { target: uaeExtent, tilt: TILT_3D } : { target: uaeExtent }, {
@@ -159,7 +176,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         });
       void view
         .when(async () => {
-          if (destroyed || isStale?.()) return;
+          if (destroyed || isStale?.() || focusRequested) return;
           await fitUae();
         })
         .catch(ignoreAbort);
@@ -187,6 +204,18 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         }[];
         report({ pins: countPins(results.flatMap((r) => r.features)) });
       };
+      // Test hook: where each marker is on screen, so an e2e can check it is inside the map and
+      // read the pixels drawn there. Dev builds only (REPORT_PIN_POINTS).
+      const reportPinPoints = () => {
+        if (!REPORT_PIN_POINTS || destroyed || !view.ready) return;
+        const points = [...allMarkers.values()].flatMap((m) => {
+          const screen = view.toScreen(
+            new Point({ longitude: m.lng, latitude: m.lat, spatialReference: { wkid: 4326 } }),
+          );
+          return screen ? [{ id: m.id, x: screen.x, y: screen.y, selected: !!m.selected }] : [];
+        });
+        report({ points: formatPinPoints(points) });
+      };
       const handles: { remove(): void }[] = [];
       // A phone and a desktop need different padding; follow the container, not the first guess.
       handles.push(
@@ -201,6 +230,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           (stationary) => {
             if (!stationary) return;
             reportCenter();
+            reportPinPoints();
             void reportPins().catch(ignoreAbort);
           },
         ),
@@ -227,55 +257,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
 
       // Colours come from tokens.css at creation time (docs/09 section 2).
       const tok = (token: string) => readTokenColor(token);
-      const ring = tok('bg');
-      const stateSymbol = (token: string) => {
-        const hollow = token === 'status-unknown';
-        return {
-          type: 'simple-marker' as const,
-          // Shape also carries meaning, so colour is never the only cue: square = project state,
-          // hollow = unknown (docs/11 rule 4). Asset pins are the round icon badges below.
-          style: 'square' as const,
-          size: 14,
-          color: hollow ? [0, 0, 0, 0] : tok(token),
-          outline: { color: hollow ? tok(token) : ring, width: hollow ? 3 : 2 },
-        };
-      };
-      // Asset pin: the type icon in a badge coloured by the DATOMS status token (hollow = unknown).
-      const pinSymbol = (
-        token: string,
-        icon: (typeof ASSET_ICON_KEYS)[number],
-        selected: boolean,
-      ) => ({
-        type: 'picture-marker' as const,
-        url: pinDataUri({
-          icon,
-          color: tok(token),
-          contrast: ring,
-          selectedColor: tok('fg'),
-          hollow: token === 'status-unknown',
-          selected,
-        }),
-        width: PIN_SIZE,
-        height: PIN_SIZE,
-      });
-      const stateTokens = STATE_STATUS_TOKENS.filter((token) => token.startsWith('state-'));
-      const statusTokens = STATE_STATUS_TOKENS.filter((token) => token.startsWith('status-'));
-      const renderer = {
-        type: 'unique-value' as const,
-        field: 'symbol',
-        defaultSymbol: pinSymbol('status-unknown', 'generic', false),
-        uniqueValueInfos: [
-          ...stateTokens.map((token) => ({ value: token, symbol: stateSymbol(token) })),
-          ...statusTokens.flatMap((token) =>
-            ASSET_ICON_KEYS.flatMap((icon) =>
-              [false, true].map((selected) => ({
-                value: `${token}|${icon}${selected ? '|sel' : ''}`,
-                symbol: pinSymbol(token, icon, selected),
-              })),
-            ),
-          ),
-        ],
-      };
+      const renderer = markerRenderer(tok);
 
       interface LayerState {
         layer: EsriFeatureLayer;
@@ -283,6 +265,8 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         oids: Map<string, number>;
         nextOid: number;
         pending: Promise<unknown>;
+        /** The clustering the layer has now; featureReduction is set only when it changes. */
+        cluster: boolean;
       }
       const layers = new Map<string, LayerState>();
       const toGraphic = (marker: MapMarker, oid: number) => {
@@ -292,43 +276,9 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           attributes: { oid, ...spec.attributes },
         });
       };
+      // No clustering in 3D (ADR 0008).
       const featureReduction = (cluster: boolean) =>
-        cluster && !is3d
-          ? {
-              type: 'cluster' as const,
-              clusterRadius: CLUSTER_RADIUS,
-              renderer: {
-                type: 'simple' as const,
-                symbol: {
-                  type: 'simple-marker' as const,
-                  color: tok('surface-raised'),
-                  outline: { color: tok('border-strong'), width: 2 },
-                },
-                visualVariables: [
-                  {
-                    type: 'size' as const,
-                    field: 'cluster_count',
-                    stops: [
-                      { value: 2, size: 22 },
-                      { value: 100, size: 44 },
-                    ],
-                  },
-                ],
-              },
-              labelingInfo: [
-                {
-                  deconflictionStrategy: 'none' as const,
-                  labelExpressionInfo: { expression: "Text($feature.cluster_count, '#,###')" },
-                  symbol: {
-                    type: 'text' as const,
-                    color: tok('fg'),
-                    font: { size: 12, weight: 'bold' as const },
-                  },
-                  labelPlacement: 'center-center' as const,
-                },
-              ],
-            }
-          : null;
+        cluster && !is3d ? clusterReduction(tok) : null;
 
       const createLayer = (spec: MapLayerSpec): LayerState => {
         const layer = new FeatureLayer({
@@ -382,7 +332,9 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
               reactiveUtils.watch(
                 () => lv.updating,
                 (updating) => {
-                  if (!updating) void reportPins().catch(ignoreAbort);
+                  if (updating) return;
+                  reportPinPoints();
+                  void reportPins().catch(ignoreAbort);
                 },
                 { initial: true },
               ),
@@ -395,6 +347,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           oids: new Map(),
           nextOid: 1,
           pending: Promise.resolve(),
+          cluster: spec.cluster,
         };
       };
 
@@ -421,12 +374,57 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
 
       let allMarkers = new Map<string, MapMarker>();
 
-      const fitToMarkers = async () => {
-        const graphics = (
-          await Promise.all([...layers.values()].map((s) => s.layer.queryFeatures()))
-        ).flatMap((r) => r.features);
-        if (graphics.length === 0) return;
-        await goTo(is3d ? { target: graphics, tilt: TILT_3D } : graphics);
+      // The view's own levels as scales (2D). Never zoom numbers: they mean a different scale on
+      // each basemap. SceneView has none.
+      const lodScales = (): number[] =>
+        (
+          (view as { constraints?: { effectiveLODs?: { scale: number }[] | null } }).constraints
+            ?.effectiveLODs ?? []
+        ).map((lod) => lod.scale);
+      const viewPadding = () => {
+        const p = view.padding;
+        return { top: p.top ?? 0, right: p.right ?? 0, bottom: p.bottom ?? 0, left: p.left ?? 0 };
+      };
+      const markerScreenPoints = () =>
+        [...allMarkers.values()].flatMap((m) => {
+          const screen = view.toScreen(
+            new Point({ longitude: m.lng, latitude: m.lat, spatialReference: { wkid: 4326 } }),
+          );
+          return screen ? [screen] : [];
+        });
+
+      // 2D and satellite: centre and scale from fitCamera (every pin, its badge and its label inside
+      // the padded view), moved out to one of the basemap's levels. Then check what the view really
+      // shows with toScreen and step out a level until every pin is inside: the fit holds on any
+      // basemap, tiling scheme or snapping. 3D: the SDK fits the tilted camera to the features.
+      const fitToMarkers = async (first: boolean) => {
+        if (is3d) {
+          const graphics = (
+            await Promise.all([...layers.values()].map((s) => s.layer.queryFeatures()))
+          ).flatMap((r) => r.features);
+          if (graphics.length === 0) return;
+          await goTo({ target: graphics, tilt: TILT_3D }, { animate: !first });
+          return;
+        }
+        const camera = fitCamera(
+          [...allMarkers.values()],
+          { width: view.width, height: view.height },
+          viewPadding(),
+          { minScale: FIT_MIN_SCALE, lodScales: lodScales() },
+        );
+        if (!camera) return;
+        await goTo(
+          { center: [camera.lng, camera.lat], scale: camera.scale },
+          { animate: shouldAnimate(first, view.scale, camera.scale) },
+        );
+        for (let step = 0; step < FIT_CHECK_STEPS && !destroyed; step++) {
+          const size = { width: view.width, height: view.height };
+          if (pointsInside(markerScreenPoints(), size, viewPadding(), PIN_SIZE / 2)) return;
+          await goTo(
+            { center: view.center, scale: nextScaleOut(view.scale, lodScales()) },
+            { animate: false },
+          );
+        }
       };
 
       const clickHandle = view.on('click', (event) => {
@@ -438,8 +436,8 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
             if (hit?.type !== 'graphic') return;
             const graphic = hit.graphic;
             if (graphic.isAggregate) {
-              // A cluster: zoom in instead of opening anything.
-              return goTo({ target: graphic.geometry, zoom: (view.zoom ?? UAE_VIEW.zoom) + 2 });
+              // A cluster: zoom in two levels instead of opening anything.
+              return goTo({ target: graphic.geometry, scale: view.scale / 4 });
             }
             const marker = allMarkers.get(String(graphic.attributes.id));
             if (marker) getHandlers().onMarkerClick?.(marker);
@@ -460,7 +458,8 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
             ymin: geographic.ymin,
             xmax: geographic.xmax,
             ymax: geographic.ymax,
-            zoom: view.zoom,
+            // The standard web-map zoom, the same on every basemap (not the view's own level).
+            zoom: zoomForScale(view.scale),
           });
         },
       );
@@ -483,20 +482,54 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
               state = createLayer(spec);
               layers.set(spec.id, state);
             }
-            state.layer.featureReduction = featureReduction(spec.cluster) as never;
+            // Only when clustering changes: re-setting featureReduction rebuilds the layer's
+            // drawing, which a selection or a live status change does not need.
+            if (state.cluster !== spec.cluster) {
+              state.cluster = spec.cluster;
+              state.layer.featureReduction = featureReduction(spec.cluster) as never;
+            }
             state.pending = syncLayer(state, spec).catch(ignoreAbort);
           }
         },
         setFocus(focus: MapFocus | undefined) {
           if (!focus) return;
+          // The first camera move of this view jumps (and takes the 3D tilt); later short ones (a
+          // selection, a filter) animate. See shouldAnimate for why long moves never animate.
+          const first = !focusRequested;
+          focusRequested = true;
+          // A camera target with the 3D tilt on a fresh 3D view.
+          const at = (lng: number, lat: number, where: { scale: number }) =>
+            is3d && first
+              ? { center: [lng, lat], ...where, tilt: TILT_3D }
+              : { center: [lng, lat], ...where };
           const run = async () => {
             await view.when();
             if (destroyed) return;
             if ('fitTo' in focus) {
               await syncPending();
-              await fitToMarkers();
+              await fitToMarkers(first);
+            } else if ('centerOn' in focus) {
+              // Keep the current scale inside the site range; a fresh view (a mode switch) opens
+              // at the closest. Moved out to a basemap level, never in past the range.
+              const scale = snapScaleOut(
+                selectScale(
+                  first ? undefined : view.scale,
+                  SELECT_CLOSEST_SCALE,
+                  SELECT_FURTHEST_SCALE,
+                ),
+                lodScales(),
+              );
+              await goTo(at(focus.centerOn.lng, focus.centerOn.lat, { scale }), {
+                animate: shouldAnimate(first, view.scale, scale),
+              });
             } else {
-              await goTo({ center: [focus.lng, focus.lat], zoom: focus.zoom });
+              // A page-chosen zoom is a standard web-map zoom: turn it into its scale, so it shows
+              // the same area on every basemap (the 2D vector basemap numbers its levels one
+              // higher), then move out to one of the view's levels, never in.
+              const scale = snapScaleOut(scaleForZoom(focus.zoom), lodScales());
+              await goTo(at(focus.lng, focus.lat, { scale }), {
+                animate: shouldAnimate(first, view.scale, scale),
+              });
             }
           };
           void run().catch(ignoreAbort);
