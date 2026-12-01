@@ -1,9 +1,18 @@
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /** Migration 0012_asset_source_site (Q67): the asset's own DATOMS site, stored for display. */
+
+/** 0012 and every migration after it: the down test reverts them all, so a later migration does not break it. */
+const FROM_0012 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
+  .filter((f) => /^\d{4}_.+\.sql$/.test(f))
+  .map((f) => f.replace(/\.sql$/, ''))
+  .filter((name) => name >= '0012_asset_source_site')
+  .sort();
 
 const sqlState = async (p: Promise<unknown>): Promise<string | undefined> =>
   p.then(
@@ -101,8 +110,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0012_asset_source_site (Pos
     try {
       await c.connect();
       expect(await columns(c)).toEqual(['source_site_id', 'source_site_name']);
-      const down = await migrate({ url: fresh.adminUrl, direction: 'down', count: 1, confirmDatabase: fresh.name });
-      expect(down.applied).toEqual(['0012_asset_source_site']);
+      const down = await migrate({
+        url: fresh.adminUrl,
+        direction: 'down',
+        count: FROM_0012.length,
+        confirmDatabase: fresh.name,
+      });
+      expect([...down.applied].sort()).toEqual(FROM_0012);
       expect(await columns(c)).toEqual([]);
       // The typed nameplate columns of 0001 are untouched.
       const kept = await c.query(
@@ -112,7 +126,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0012_asset_source_site (Pos
       );
       expect(kept.rows[0].n).toBe(5);
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
-      expect(up.applied).toEqual(['0012_asset_source_site']);
+      expect(up.applied).toEqual(FROM_0012);
       expect(await columns(c)).toEqual(['source_site_id', 'source_site_name']);
     } finally {
       await c.end();
