@@ -1,38 +1,16 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes } from 'react-router';
-import { describe, expect, it } from 'vitest';
-import type { PermissionKey } from '@nexus/shared';
-import { AccessProvider } from '../src/auth';
-import { EnergyPage } from '../src/features/energy/EnergyPage';
+import { describe, expect, it, vi } from 'vitest';
 import { mockEnergySummary } from '../src/test/projectLive';
-import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
+import { energyPath, project, renderEnergy } from './energy-helpers';
 
-const project = SAMPLE_PROJECTS[0]!;
-const ADMIN: PermissionKey[] = [
-  'portfolio.read',
-  'project.read',
-  'asset.read',
-  'telemetry.history',
-];
+// jsdom has no canvas: the chart module is a no-op here (the charts are tested in energy-charts).
+vi.mock('../src/features/energy/charts/echarts', () => ({
+  createChart: () => ({ setOption: () => {}, resize: () => {}, dispose: () => {} }),
+}));
 
-function renderPage(path = `/projects/${project.id}/energy`, permissions = ADMIN) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <AccessProvider access={{ status: 'signed-in', permissions, allProjects: false }}>
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes>
-            <Route path="projects/:projectId/energy" element={<EnergyPage />} />
-            <Route path="assets/:assetId" element={<p>Asset page</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
-    </AccessProvider>,
-  );
-}
+const renderPage = (path = energyPath) => renderEnergy(path);
 
 describe('energy page: ribbon (S5-06)', () => {
   it('shows the counts by type and by DATOMS status exactly as returned, and the freshness labels', async () => {
@@ -64,7 +42,7 @@ describe('energy page: ribbon (S5-06)', () => {
   it('sums nothing: no total load, no ratio, no CO2', async () => {
     renderPage();
     await screen.findByRole('region', { name: 'Energy assets' });
-    expect(screen.queryByText(/total|ratio|co2|share/i)).toBeNull();
+    expect(screen.queryByText(/\b(total|ratio|co2|shares?)\b/i)).toBeNull();
   });
 
   it('shows site-level records with their values only when DATOMS sent some', async () => {

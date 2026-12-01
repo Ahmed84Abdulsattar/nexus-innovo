@@ -55,6 +55,12 @@
   --status-off: #75807f; /* grey */
   --status-unknown: #44585c; /* neutral outline */
 
+  /* Chart series (trend charts, one per overlaid asset; never a status). At least 3:1 on white. */
+  --chart-1: #122023; /* brand slate */
+  --chart-2: #208aae; /* brand blue */
+  --chart-3: #857a5e; /* brand sand, darkened for AA */
+  --chart-4: #6f8695; /* brand steel */
+
   /* Type: Poppins (self-hosted, @fontsource), Calibri as the brand fallback */
   --font-sans: 'Poppins', Calibri, ui-sans-serif, system-ui, 'Segoe UI', Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -112,6 +118,11 @@
   --status-maintenance: #ff6666;
   --status-off: #8497a3;
   --status-unknown: #a2acab;
+
+  --chart-1: #9ef3ee; /* brand aqua */
+  --chart-2: #91a6ff; /* brand periwinkle */
+  --chart-3: #bab1a0; /* brand sand */
+  --chart-4: #8ba8c8; /* brand sky */
 
   color-scheme: dark;
 }

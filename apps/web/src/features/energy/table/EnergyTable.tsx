@@ -1,7 +1,7 @@
 import type { EnergySummary } from '@nexus/shared';
 import { useId, useMemo, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ENERGY_REFRESH_MS, useEnergyAssets, useProjectAssets } from '../../../api/queries';
+import { ENERGY_REFRESH_MS, useProjectAssets, type useEnergyAssets } from '../../../api/queries';
 import { useLayoutMode } from '../../../app/layout';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { Button, Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
@@ -271,13 +271,15 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 export function EnergyTable({
   projectId,
   summary,
+  energy,
 }: {
   projectId: string;
   summary: EnergySummary | undefined;
+  /** The page's `useEnergyAssets` query (one per page, shared with the trends). */
+  energy: ReturnType<typeof useEnergyAssets>;
 }) {
   const ids = useId();
   const phone = useLayoutMode() === 'mobile';
-  const energy = useEnergyAssets(projectId);
   const listed = useProjectAssets(projectId, true, { refetchInterval: ENERGY_REFRESH_MS });
   const [search, setSearch] = useSearchParams();
   const params = readParams(search);

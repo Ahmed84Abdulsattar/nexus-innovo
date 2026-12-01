@@ -11,6 +11,11 @@ import {
   watt,
 } from './energy-helpers';
 
+// jsdom has no canvas: the chart module is a no-op here (the charts are tested in energy-charts).
+vi.mock('../src/features/energy/charts/echarts', () => ({
+  createChart: () => ({ setOption: () => {}, resize: () => {}, dispose: () => {} }),
+}));
+
 afterEach(() => vi.unstubAllGlobals());
 
 const table = (name: string) => screen.findByRole('region', { name: `${name} energy assets` });

@@ -1,6 +1,11 @@
-import { useInfiniteQuery, useQueries } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries, type UseQueryResult } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { energyAssetPageSchema, trendResponseSchema, type TrendRange } from '@nexus/shared';
+import {
+  energyAssetPageSchema,
+  trendResponseSchema,
+  type TrendRange,
+  type TrendResponse,
+} from '@nexus/shared';
 import { api } from '../client';
 import { projectsQueryKey } from './useProjects';
 
@@ -62,6 +67,22 @@ export async function fetchAssetTrend(assetId: string, parameter: string, range:
 export const assetTrendKey = (assetId: string, parameter: string, range: TrendRange) =>
   ['assets', assetId, 'trend', parameter, range] as const;
 
+type TrendResult = UseQueryResult<TrendResponse>;
+
+/** What a chart needs from its trend requests. Module level, so useQueries can keep the result stable. */
+function combineTrends(results: TrendResult[]) {
+  const ok = results.every((result) => result.isSuccess);
+  return {
+    /** Every response, in the order asked, once all of them have arrived. */
+    data: ok ? results.map((result) => result.data as TrendResponse) : undefined,
+    error: results.find((result) => result.isError)?.error,
+    fetching: results.some((result) => result.isFetching),
+    /** Asks again for the requests that failed. */
+    retry: () =>
+      results.filter((result) => result.isError).forEach((result) => void result.refetch()),
+  };
+}
+
 /**
  * One trend request per (asset, parameter) for one range. Each series is fetched on its own: the API
  * never combines assets (ADR 0014), and the chart overlays them. `enabled: false` (no
@@ -78,5 +99,6 @@ export function useAssetTrends(
       queryFn: () => fetchAssetTrend(assetId, parameter, range),
       enabled,
     })),
+    combine: combineTrends,
   });
 }

@@ -1,11 +1,17 @@
 import type { ProjectDetail } from '@nexus/shared';
-import { type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { describeError } from '../../api/errors';
-import { ENERGY_REFRESH_MS, useEnergySummary, useProject } from '../../api/queries';
+import {
+  ENERGY_REFRESH_MS,
+  useEnergyAssets,
+  useEnergySummary,
+  useProject,
+} from '../../api/queries';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { EnergyRibbon } from './components/EnergyRibbon';
+import { EnergyTrends } from './charts/EnergyTrends';
 import { EnergyTable } from './table/EnergyTable';
 
 function Shell({ title, children }: { title: string; children: ReactNode }) {
@@ -19,6 +25,13 @@ function Shell({ title, children }: { title: string; children: ReactNode }) {
 
 function EnergyView({ project }: { project: ProjectDetail }) {
   const summary = useEnergySummary(project.id, { refetchInterval: ENERGY_REFRESH_MS });
+  const energy = useEnergyAssets(project.id);
+  // The trends offer the assets once the whole list is in (the table shows its own loading state).
+  const complete = energy.isSuccess && !energy.hasNextPage;
+  const assets = useMemo(
+    () => (complete ? energy.data.pages.flatMap((page) => page.items) : undefined),
+    [complete, energy.data],
+  );
   return (
     <main className="mx-auto flex w-full max-w-[110rem] min-w-0 flex-col gap-6 p-4 md:p-6">
       <PageHeading
@@ -54,7 +67,19 @@ function EnergyView({ project }: { project: ProjectDetail }) {
         <h2 id="energy-table-heading" className="mb-4 text-lg font-semibold tracking-tight">
           Energy equipment
         </h2>
-        <EnergyTable projectId={project.id} summary={summary.data} />
+        <EnergyTable projectId={project.id} summary={summary.data} energy={energy} />
+      </section>
+      <section
+        aria-labelledby="energy-trends-heading"
+        className="min-w-0 rounded-lg border border-border bg-surface p-4 md:p-6"
+      >
+        <h2 id="energy-trends-heading" className="text-lg font-semibold tracking-tight">
+          Trends
+        </h2>
+        <p className="mb-4 text-sm text-fg-muted">
+          Per asset, from the values Nexus stored. Assets are drawn over each other, never added up.
+        </p>
+        <EnergyTrends assets={assets} unavailable={energy.isError} />
       </section>
     </main>
   );
