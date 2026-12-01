@@ -4,12 +4,13 @@ import { Link, useSearchParams } from 'react-router';
 import { describeError } from '../../../api/errors';
 import { stoppedEarly, type useEnergyAssets, type useProjectAssets } from '../../../api/queries';
 import { useLayoutMode } from '../../../app/layout';
+import { ReportedValue } from '../../../components/data/ReportedValue';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { Button, Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
 import { Freshness } from '../components/Freshness';
 import { StatusTag } from '../components/StatusTag';
-import { formatCount, formatDubai, formatReported, NO_STATUS_LABEL } from '../format';
+import { formatCount, formatDubai, NO_STATUS_LABEL } from '../format';
 import {
   buildRows,
   columnsByType,
@@ -21,6 +22,7 @@ import {
   readParams,
   sortRows,
   statusLabel,
+  withKnownValues,
   writeParams,
   type EnergyRow,
   type ParamColumn,
@@ -40,15 +42,11 @@ function Missing() {
   );
 }
 
-function ReportedValue({ row, column }: { row: EnergyRow; column: ParamColumn }) {
+/** A cell: the value as reported with the API's unit (shared formatting, never rounded to 0). */
+function ValueCell({ row, column }: { row: EnergyRow; column: ParamColumn }) {
   const value = row.values.get(column.key);
   if (!value) return <Missing />;
-  return (
-    <>
-      {formatReported(value.value)}
-      {value.unit ? ` ${value.unit}` : ''}
-    </>
-  );
+  return <ReportedValue value={value.value} unit={value.unit} />;
 }
 
 function StatusSince({ value }: { value: string | null | undefined }) {
@@ -192,7 +190,7 @@ function GroupTable({
             </Td>
             {columns.map((column) => (
               <Td key={column.key} className="text-right tabular-nums">
-                <ReportedValue row={row} column={column} />
+                <ValueCell row={row} column={column} />
               </Td>
             ))}
           </Tr>
@@ -238,7 +236,7 @@ function GroupCards({ rows, columns }: { rows: EnergyRow[]; columns: ParamColumn
               <div key={column.key} className="col-span-2 grid grid-cols-subgrid">
                 <dt className="min-w-0 text-fg-muted [overflow-wrap:anywhere]">{column.label}</dt>
                 <dd className="text-right font-medium tabular-nums">
-                  <ReportedValue row={row} column={column} />
+                  <ValueCell row={row} column={column} />
                 </dd>
               </div>
             ))}
@@ -273,12 +271,15 @@ export function EnergyTable({
   summary,
   energy,
   listed,
+  accessLost = false,
 }: {
   summary: EnergySummary | undefined;
   /** The page's `useEnergyAssets` query (one per page, shared with the trends). */
   energy: ReturnType<typeof useEnergyAssets>;
   /** The page's `useProjectAssets` query: "Status since" and type names (not in energy/assets). */
   listed: ReturnType<typeof useProjectAssets>;
+  /** A 403 or 404 from any of the page's lists (summary, energy assets, asset list). */
+  accessLost?: boolean;
 }) {
   const ids = useId();
   const phone = useLayoutMode() === 'mobile';
@@ -313,15 +314,30 @@ export function EnergyTable({
     return buildRows(assets, typeNames, since, listedLoaded);
   }, [assets, summary, listed.data, listedLoaded]);
   const columns = useMemo(() => columnsByType(rows), [rows]);
-  // A `v:<key>` sort for a parameter no type has (an old link) falls back to the name.
+  const typeOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const row of sortRows(rows, 'name', false)) {
+      if (!seen.has(row.typeKey)) seen.set(row.typeKey, row.typeName);
+    }
+    return [...seen].map(([key, name]) => ({ value: key === '' ? NONE_PARAM : key, name }));
+  }, [rows]);
+  const statusOptions = useMemo(() => {
+    const labels = new Set(rows.map((row) => statusLabel(row.asset)));
+    return [...labels]
+      .sort((a, b) => a.localeCompare(b))
+      .map((label) => ({ value: label === NO_STATUS_LABEL ? NONE_PARAM : label, label }));
+  }, [rows]);
+  // A URL value that matches nothing loaded (an old or edited link) falls back to the default: an
+  // unknown type or status shows all rows (as the selects do), an unknown `v:<key>` sorts by name.
   const known = useMemo(
-    () => new Set([...columns.values()].flat().map((column) => column.key)),
-    [columns],
+    () => ({
+      types: new Set(typeOptions.map((option) => option.value)),
+      statuses: new Set(statusOptions.map((option) => option.value)),
+      parameters: new Set([...columns.values()].flat().map((column) => column.key)),
+    }),
+    [typeOptions, statusOptions, columns],
   );
-  const params: TableParams =
-    asked.sort.startsWith('v:') && !known.has(asked.sort.slice(2))
-      ? { ...asked, sort: 'name', desc: false }
-      : asked;
+  const params = withKnownValues(asked, known);
   const { type, status, q, sort, desc } = params;
   const onSort = (next: SortKey) =>
     update({ sort: next, desc: params.sort === next ? !params.desc : false });
@@ -336,19 +352,6 @@ export function EnergyTable({
     return totals;
   }, [sorted]);
 
-  const typeOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const row of sortRows(rows, 'name', false)) {
-      if (!seen.has(row.typeKey)) seen.set(row.typeKey, row.typeName);
-    }
-    return [...seen].map(([key, name]) => ({ value: key === '' ? NONE_PARAM : key, name }));
-  }, [rows]);
-  const statusOptions = useMemo(() => {
-    const labels = new Set(rows.map((row) => statusLabel(row.asset)));
-    return [...labels]
-      .sort((a, b) => a.localeCompare(b))
-      .map((label) => ({ value: label === NO_STATUS_LABEL ? NONE_PARAM : label, label }));
-  }, [rows]);
   const sortOptions = useMemo(() => {
     const seen = new Map<string, string>();
     for (const group of groupRows(sorted)) {
@@ -374,6 +377,15 @@ export function EnergyTable({
         retrying={energy.isFetching}
         onRetry={() => void energy.refetch()}
       />
+    );
+  }
+  // Access ended through another list (for example a 403 on the summary): the rows loaded before
+  // are not shown. The list that failed shows the error itself.
+  if (accessLost) {
+    return (
+      <p role="status" className="text-sm text-fg-muted">
+        The energy assets are hidden because your access to this project changed.
+      </p>
     );
   }
   if (energy.hasNextPage && !energy.isFetchNextPageError) {

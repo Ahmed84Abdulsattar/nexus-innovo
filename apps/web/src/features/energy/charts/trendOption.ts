@@ -1,5 +1,6 @@
 import type { HistoryPoint, TrendRange, TrendResponse } from '@nexus/shared';
 import type { EChartsOption, SeriesOption } from 'echarts';
+import { formatReportedNumber } from '../../../lib/format-reported';
 import { DUBAI } from '../format';
 
 /**
@@ -75,11 +76,45 @@ export const DASHES: readonly ('solid' | 'dashed' | 'dotted' | number[])[] = [
   [10, 4, 2, 4],
 ];
 
-const numbers = new Intl.NumberFormat('en-AE', { maximumFractionDigits: 2 });
-const axisNumbers = new Intl.NumberFormat('en-AE', {
+const compactTicks = new Intl.NumberFormat('en-AE', {
   notation: 'compact',
   maximumFractionDigits: 1,
 });
+const significantTicks = new Intl.NumberFormat('en-AE', { maximumSignificantDigits: 3 });
+
+/**
+ * The y-axis tick labels for values spanning `span` (max minus min of what is drawn). The decimals
+ * follow the span, so a small range (0.001 to 0.009) gets enough of them; large values use the compact
+ * form (12.3K). A non-zero tick is never shown as "0" or "-0" (hard rule 1): if the rounding would
+ * do that, it is shown with 3 significant digits instead. A tick label is an axis mark, not a value.
+ */
+export function axisTickFormatter(span: number): (value: number) => string {
+  const decimals =
+    Number.isFinite(span) && span > 0
+      ? Math.min(12, Math.max(0, Math.ceil(-Math.log10(span / 5))))
+      : 2;
+  const fixed = new Intl.NumberFormat('en-AE', { maximumFractionDigits: decimals });
+  return (value: number) => {
+    if (value === 0) return '0';
+    const text = span >= 10_000 ? compactTicks.format(value) : fixed.format(value);
+    return /^-?0$/.test(text) ? significantTicks.format(value) : text;
+  };
+}
+
+/** Smallest min and largest max over every bucket drawn (for the tick decimals). */
+function valueSpan(
+  series: readonly { trend: { points: readonly { min: number; max: number }[] } }[],
+) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const entry of series) {
+    for (const point of entry.trend.points) {
+      low = Math.min(low, point.min);
+      high = Math.max(high, point.max);
+    }
+  }
+  return high >= low ? high - low : 0;
+}
 const formats = {
   time: new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
@@ -128,8 +163,6 @@ export function bucketLabel(bucketSeconds: number, t: number): string {
     : formats.full.format(new Date(t));
 }
 
-export const formatNumber = (value: number) => numbers.format(value);
-
 /** A window edge with the date and year in Dubai time ("02 Dec 2025, 00:00"). */
 export const formatWindow = (iso: string) => formats.full.format(new Date(iso));
 
@@ -146,10 +179,10 @@ function tooltip(series: readonly ChartSeries[], t: number, bucketSeconds: numbe
     const samples =
       point.expectedPackets === null
         ? `${point.packets} samples`
-        : `${point.packets} of ${formatNumber(point.expectedPackets)} samples`;
+        : `${point.packets} of ${formatReportedNumber(point.expectedPackets)} samples`;
     return [
       `<b>${escapeHtml(entry.name)}</b>`,
-      `avg ${formatNumber(point.avg)}${escapeHtml(unit)} · min ${formatNumber(point.min)} · max ${formatNumber(point.max)}`,
+      `avg ${formatReportedNumber(point.avg)}${escapeHtml(unit)} · min ${formatReportedNumber(point.min)} · max ${formatReportedNumber(point.max)}`,
       `${point.count} readings · ${samples}`,
     ].join('<br>');
   });
@@ -278,7 +311,7 @@ export function buildTrendOption({
         nameTextStyle: { color: colours.muted, align: 'right' },
         axisLabel: {
           color: colours.muted,
-          formatter: (value: number) => axisNumbers.format(value),
+          formatter: axisTickFormatter(valueSpan(series)),
         },
         splitLine: { lineStyle: { color: colours.grid, type: 'dashed' } },
       },

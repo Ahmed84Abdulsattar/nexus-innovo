@@ -5,7 +5,11 @@ import type { EChartsOption } from 'echarts';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import type { HistoryPoint, TrendResponse } from '@nexus/shared';
-import { buildTrendOption, withGaps } from '../src/features/energy/charts/trendOption';
+import {
+  axisTickFormatter,
+  buildTrendOption,
+  withGaps,
+} from '../src/features/energy/charts/trendOption';
 import { server } from '../src/test/server';
 import { MIXED, renderEnergy, serveEnergyData, VIEWER } from './energy-helpers';
 
@@ -117,6 +121,19 @@ describe('withGaps', () => {
       [START + 2 * HOUR, 102],
       [START + 3 * HOUR, 103],
     ]);
+  });
+
+  it('never labels a non-zero y-axis tick as 0, and fits the decimals to the range', () => {
+    const tiny = axisTickFormatter(0.008);
+    expect([0.001, 0.002, 0.004, -0.004].map(tiny)).toEqual(['0.001', '0.002', '0.004', '-0.004']);
+    expect(tiny(0)).toBe('0');
+    // A flat line (span 0) of a small value.
+    expect(axisTickFormatter(0)(0.004)).toBe('0.004');
+    // Large values use the compact form; a small tick on that axis is still not 0.
+    const large = axisTickFormatter(50_000);
+    expect(large(120_000)).toBe('120K');
+    expect(large(0.04)).toBe('0.04');
+    expect(axisTickFormatter(40)(250)).toBe('250');
   });
 
   it('renders the tooltip as HTML with every API text escaped', () => {

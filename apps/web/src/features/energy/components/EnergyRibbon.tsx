@@ -1,6 +1,7 @@
 import type { EnergySummary, EnergyValues, StatusCount } from '@nexus/shared';
 import { type ReactNode } from 'react';
-import { formatCount, formatDubai, formatReported, UNMAPPED_TYPE_LABEL } from '../format';
+import { ReportedValue } from '../../../components/data/ReportedValue';
+import { formatCount, formatDubai, UNMAPPED_TYPE_LABEL } from '../format';
 import { ClockIcon, Freshness } from './Freshness';
 import { StatusTag } from './StatusTag';
 
@@ -87,8 +88,7 @@ function SiteRecord({ item }: { item: EnergyValues }) {
                 {entry.displayName ?? entry.key}
               </dt>
               <dd className="text-right font-medium">
-                {formatReported(entry.value)}
-                {entry.unit ? ` ${entry.unit}` : ''}
+                <ReportedValue value={entry.value} unit={entry.unit} />
               </dd>
             </div>
           ))}

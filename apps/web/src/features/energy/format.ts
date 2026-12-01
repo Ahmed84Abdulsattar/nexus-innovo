@@ -1,6 +1,7 @@
 /**
  * Display helpers of the energy page. Time is always shown in Asia/Dubai (CLAUDE.md rule 9).
  * The same rules as the project page's helpers (features never import each other's internals).
+ * Reported values are formatted by the shared `lib/format-reported` (never rounded to zero).
  */
 export const DUBAI = 'Asia/Dubai';
 
@@ -19,7 +20,6 @@ const timeOnly = new Intl.DateTimeFormat('en-GB', {
   hour12: false,
   timeZone: DUBAI,
 });
-const numbers = new Intl.NumberFormat('en-AE', { maximumFractionDigits: 2 });
 const counts = new Intl.NumberFormat('en-AE');
 
 /** "14:32" for today, "05 Oct 08:28" for another day (Dubai time). `null` or an invalid date is `null`. */
@@ -30,11 +30,6 @@ export function formatDubai(iso: string | null | undefined): string | null {
   return dayKey.format(when) === dayKey.format(new Date())
     ? timeOnly.format(when)
     : dateTime.format(when);
-}
-
-/** A reported value as text: numbers with at most 2 decimals, text and booleans exactly as sent. */
-export function formatReported(value: string | number | boolean): string {
-  return typeof value === 'number' ? numbers.format(value) : String(value);
 }
 
 /** A count of records (assets, buckets), never a measured value. */

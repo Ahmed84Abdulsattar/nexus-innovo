@@ -78,6 +78,28 @@ export function readParams(search: URLSearchParams): TableParams {
   };
 }
 
+/**
+ * The state with every value that matches nothing loaded replaced by its default: a type or status
+ * that is not among the options (the select then shows "All ..." and so must the rows), and a
+ * `v:<key>` sort for a parameter no row reports (sorted by name instead).
+ */
+export function withKnownValues(
+  params: TableParams,
+  known: {
+    types: ReadonlySet<string>;
+    statuses: ReadonlySet<string>;
+    parameters: ReadonlySet<string>;
+  },
+): TableParams {
+  const unknownSort = params.sort.startsWith('v:') && !known.parameters.has(params.sort.slice(2));
+  return {
+    ...params,
+    type: params.type !== '' && !known.types.has(params.type) ? '' : params.type,
+    status: params.status !== '' && !known.statuses.has(params.status) ? '' : params.status,
+    ...(unknownSort ? { sort: 'name' as const, desc: false } : {}),
+  };
+}
+
 /** Writes the table state back, leaving out defaults so a plain link stays plain. */
 export function writeParams(previous: URLSearchParams, next: TableParams): URLSearchParams {
   const out = new URLSearchParams(previous);

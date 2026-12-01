@@ -9,7 +9,9 @@ import { useSearchParams } from 'react-router';
 import { useAssetTrends } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
+import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Button } from '../../../components/ui';
+import { formatReportedNumber } from '../../../lib/format-reported';
 import { cn } from '../../../components/ui/cn';
 import { formatCount } from '../format';
 import {
@@ -26,7 +28,6 @@ import {
   buildTrendOption,
   coverage,
   DASHES,
-  formatNumber,
   formatWindow,
   type ChartSeries,
 } from './trendOption';
@@ -149,14 +150,14 @@ function DataTable({ series }: { series: readonly ChartSeries[] }) {
                   </td>
                   {[point.min, point.avg, point.max, point.last].map((value, i) => (
                     <td key={i} className="px-3 py-1 text-right tabular-nums">
-                      {formatNumber(value)}
+                      <ReportedValue value={value} />
                     </td>
                   ))}
                   <td className="px-3 py-1 text-right tabular-nums">{point.count}</td>
                   <td className="px-3 py-1 text-right tabular-nums">
                     {point.expectedPackets === null
                       ? point.packets
-                      : `${point.packets} of ${formatNumber(point.expectedPackets)}`}
+                      : `${point.packets} of ${formatReportedNumber(point.expectedPackets)}`}
                   </td>
                 </tr>
               ))}

@@ -89,7 +89,7 @@ function EnergyView({ project, onGone }: { project: ProjectDetail; onGone: () =>
         <h2 id="energy-table-heading" className="mb-4 text-lg font-semibold tracking-tight">
           Energy equipment
         </h2>
-        <EnergyTable summary={summary.data} energy={energy} listed={listed} />
+        <EnergyTable summary={summary.data} energy={energy} listed={listed} accessLost={lost} />
       </section>
       <section
         aria-labelledby="energy-trends-heading"
