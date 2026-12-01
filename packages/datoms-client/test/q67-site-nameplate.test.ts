@@ -298,6 +298,19 @@ describe('unsafe characters (L2): removed from free text, refused in ids', () =>
     ['bidi override U+202E', '‮'],
     ['bidi isolate U+2066', '⁦'],
     ['zero-width no-break space U+FEFF', '﻿'],
+    // Security follow-up (Q55): more invisible and format characters.
+    ['soft hyphen U+00AD', String.fromCharCode(0xad)],
+    ['Mongolian vowel separator U+180E', String.fromCharCode(0x180e)],
+    ['word joiner U+2060', String.fromCharCode(0x2060)],
+    ['invisible plus U+2064', String.fromCharCode(0x2064)],
+    ['inhibit symmetric swapping U+206A', String.fromCharCode(0x206a)],
+    ['nominal digit shapes U+206F', String.fromCharCode(0x206f)],
+    ['interlinear annotation anchor U+FFF9', String.fromCharCode(0xfff9)],
+    ['interlinear annotation terminator U+FFFB', String.fromCharCode(0xfffb)],
+    ['tag space U+E0020', String.fromCodePoint(0xe0020)],
+    ['tag latin small a U+E0061', String.fromCodePoint(0xe0061)],
+    ['cancel tag U+E007F', String.fromCodePoint(0xe007f)],
+    ['language tag U+E0001', String.fromCodePoint(0xe0001)],
   ];
 
   it.each(cases)('%s is stripped from a site name and a nameplate text', (_label, ch) => {
@@ -318,6 +331,24 @@ describe('unsafe characters (L2): removed from free text, refused in ids', () =>
 
   it('ordinary text is untouched: Arabic letters, accents, U+00A0 and U+2010', () => {
     for (const t of ['مشروع', 'Café', 'A B', 'A‐B']) expect(hasUnsafeChars(t)).toBe(false);
+  });
+});
+
+describe('unsafe characters, security follow-up of Q55: neighbours and tag sequences', () => {
+  it('keeps the neighbours of the new ranges and other astral characters (an emoji, U+E0080)', () => {
+    for (const cp of [0xac, 0xae, 0x180d, 0x180f, 0x205f, 0x2065, 0x2070, 0xfff8, 0xfffc]) {
+      expect(hasUnsafeChars(`A${String.fromCharCode(cp)}B`), cp.toString(16)).toBe(false);
+    }
+    for (const cp of [0x1f600, 0xe0080, 0xe0100]) {
+      expect(hasUnsafeChars(`A${String.fromCodePoint(cp)}B`), cp.toString(16)).toBe(false);
+    }
+  });
+
+  it('removes a whole tag sequence and leaves no lone surrogate behind', () => {
+    const tags = [...'gbsct'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+    const flag = `${String.fromCodePoint(0x1f3f4)}${tags}${String.fromCodePoint(0xe007f)}`;
+    const a = mapAsset({ id: '1', name: `A${flag}B` } as RawAsset);
+    expect(a.name).toBe(`A${String.fromCodePoint(0x1f3f4)}B`);
   });
 });
 

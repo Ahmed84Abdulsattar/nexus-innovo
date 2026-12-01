@@ -1,4 +1,9 @@
-import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
+import {
+  isLocationKey,
+  isLocationShown,
+  LOCATION_PARAMETER_KEYS,
+  type CategoryIdList,
+} from '@nexus/shared';
 import { z } from 'zod';
 
 /**
@@ -60,12 +65,15 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
  * Characters removed from free text and refused in ids and keys (security review L2 of Q67):
  * - C0 controls U+0000-U+001F, DEL U+007F and the C1 controls U+0080-U+009F;
  * - U+061C (Arabic letter mark), U+200B-U+200F (zero-width space, joiners, LRM, RLM);
+ * - U+00AD (soft hyphen) and U+180E (Mongolian vowel separator);
  * - U+2028 / U+2029 (line and paragraph separators);
  * - the bidi embeddings and overrides U+202A-U+202E and isolates U+2066-U+2069;
- * - U+FEFF (zero-width no-break space / byte order mark).
+ * - U+2060-U+2064 (word joiner, invisible operators) and U+206A-U+206F (deprecated format characters);
+ * - U+FEFF (zero-width no-break space / byte order mark) and U+FFF9-U+FFFB (interlinear annotation);
+ * - the tag characters U+E0000-U+E007F (in UTF-16 the pair \uDB40 + \uDC00-\uDC7F; security follow-up of Q55).
  */
 const UNSAFE_CLASS =
-  '[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]';
+  '[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\u206A-\u206F\uFEFF\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F]';
 // A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
 const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
 const UNSAFE_CHARS_G = new RegExp(UNSAFE_CLASS, 'g');
@@ -258,8 +266,8 @@ export interface MappedAsset {
   nameplateColumns: NameplateColumns | undefined;
   /**
    * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. Whether a category's
-   * position may be stored is decided by the setting `privacy.location_withheld_category_ids` (the
-   * worker applies it with `sourceTypeId`; Q55), not here.
+   * position may be stored is decided by the settings `privacy.location_reviewed_category_ids` and
+   * `privacy.location_withheld_category_ids` (the worker applies them with `sourceTypeId`; Q55, Q71), not here.
    */
   location: { lat: number; lon: number } | null;
   /** DATOMS's `status` string exactly as sent (never translated or defaulted), or null. */
@@ -663,30 +671,35 @@ export function redactFixtureCoordinates<T>(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Location privacy for readings (M3, Q55)
+// Location privacy for readings (M3, Q55, Q71)
 // ---------------------------------------------------------------------------------------------
 
 /** Re-exported: the list lives in @nexus/shared so the API read path uses the same one. */
 export { LOCATION_PARAMETER_KEYS };
 
-/** Case-insensitive; the one place that decides which bulk parameters carry a position (docs/07 section 3.6). */
+/**
+ * Which bulk parameters carry a position (docs/07 section 3.6). The one matcher is `isLocationKey` in
+ * @nexus/shared, also used by the API: NFKC, only `[A-Za-z0-9_]` kept, lower case; then the listed names,
+ * `location`, `position`, `coordinates`, `geometry` and every `gps_` key.
+ */
 export function isLocationParameterKey(key: string): boolean {
-  return LOCATION_PARAMETER_KEYS.includes(key.toLowerCase());
+  return isLocationKey(key);
 }
 
 /**
- * Drops the position keys from `values` and `seenKeys` of a reading when its asset's category is in
- * `withheldCategoryIds` (the setting `privacy.location_withheld_category_ids`). When the category
- * is unknown (`null`/`undefined`) and the set is not empty, the keys are dropped too: fail closed,
- * until the category is known. The reading is returned unchanged when nothing applies.
+ * Drops the position keys from `values` and `seenKeys` of a reading unless the asset's position may be stored:
+ * `isLocationShown` (@nexus/shared, Q55 and Q71 "hide until reviewed") wants the category id in
+ * `reviewedCategoryIds` (the setting `privacy.location_reviewed_category_ids`) and not in `withheldCategoryIds`
+ * (`privacy.location_withheld_category_ids`). An unknown or unreviewed category id, or a list that is missing or
+ * invalid (`null`), drops them too: fail closed. The reading is returned unchanged when the position may be stored.
  */
 export function redactReading<T extends { values: Record<string, unknown>; seenKeys: string[] }>(
-  withheldCategoryIds: ReadonlySet<string>,
+  reviewedCategoryIds: CategoryIdList,
+  withheldCategoryIds: CategoryIdList,
   sourceCategoryId: string | null | undefined,
   reading: T,
 ): T {
-  if (withheldCategoryIds.size === 0) return reading;
-  if (sourceCategoryId != null && !withheldCategoryIds.has(sourceCategoryId)) return reading;
+  if (isLocationShown(reviewedCategoryIds, withheldCategoryIds, sourceCategoryId)) return reading;
   const values: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(reading.values)) {
     if (!isLocationParameterKey(k)) setOwn(values, k, v);
@@ -698,13 +711,16 @@ export function redactReading<T extends { values: Record<string, unknown>; seenK
   };
 }
 
-/** Is the position of an asset of this category withheld? (The asset list position, same setting.) */
+/**
+ * Is the position of an asset of this category withheld (the asset-list position)? Exactly the opposite of
+ * `isLocationShown` (@nexus/shared): true unless the category id is reviewed and not withheld.
+ */
 export function isLocationWithheld(
-  withheldCategoryIds: ReadonlySet<string>,
+  reviewedCategoryIds: CategoryIdList,
+  withheldCategoryIds: CategoryIdList,
   sourceCategoryId: string | null | undefined,
 ): boolean {
-  if (withheldCategoryIds.size === 0) return false;
-  return sourceCategoryId == null || withheldCategoryIds.has(sourceCategoryId);
+  return !isLocationShown(reviewedCategoryIds, withheldCategoryIds, sourceCategoryId);
 }
 
 /** Asset ids that an Asset List body puts in a withheld category (for redacting bulk and single-asset bodies). */

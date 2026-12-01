@@ -317,8 +317,13 @@ export class LivePoller {
           details.unchanged++;
           continue;
         }
-        // Location privacy (Q55): the position keys of withheld categories never reach the database.
-        const safe = redactReading(settings.withheldCategoryIds, asset.sourceTypeId, reading);
+        // Location privacy (Q55, Q71): position keys reach the database only for a reviewed, not withheld category.
+        const safe = redactReading(
+          settings.location.reviewedCategoryIds,
+          settings.location.withheldCategoryIds,
+          asset.sourceTypeId,
+          reading,
+        );
         const prev = best.get(asset.id);
         if (!prev || tsMs > prev.reading.ts.getTime()) best.set(asset.id, { asset, reading: safe });
       }

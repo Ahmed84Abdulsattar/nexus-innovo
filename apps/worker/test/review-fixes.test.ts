@@ -25,6 +25,8 @@ const DG = '43512';
 const AC = '42426';
 const FUEL = '43644';
 const MIN = 60_000;
+/** The seed of privacy.location_reviewed_category_ids (migration 0013, Q71). */
+const REVIEWED_SEED = ['18', '71', '79', '93', '133', '135'];
 
 describe('shared auth pause and scoped connector (L7)', () => {
   it('one gate pauses for 15 minutes and clears', () => {
@@ -123,9 +125,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
        telemetry.asset_location_history, integration.sync_run, integration.link_todo, integration.api_call`,
       );
       await rig.admin.query(`DELETE FROM telemetry.parameter WHERE key LIKE 'zz\\_%'`);
-      await rig.admin.query(`UPDATE core.asset SET source_type_id = '1'`);
+      await rig.admin.query(`UPDATE core.asset SET source_type_id = '18'`);
       await setSetting(rig.admin, 'poll.subset_external_ids', null);
       await setSetting(rig.admin, 'privacy.location_withheld_category_ids', ['67', '132', '98']);
+      // The seed of migration 0013 (Q71): the known categories that are not withheld.
+      await setSetting(rig.admin, 'privacy.location_reviewed_category_ids', REVIEWED_SEED);
       base = Date.now();
     });
 
@@ -226,8 +230,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect((await latest(FUEL))?.values).toEqual({ x: 1 });
       });
 
-      it('an empty setting withholds nothing', async () => {
+      it('an empty withheld list withholds nothing more: a reviewed category keeps its position', async () => {
         await setSetting(rig.admin, 'privacy.location_withheld_category_ids', []);
+        await setSetting(rig.admin, 'privacy.location_reviewed_category_ids', [
+          ...REVIEWED_SEED,
+          '67',
+        ]);
         await rig.admin.query(
           `UPDATE core.asset SET source_type_id = '67' WHERE external_id = $1`,
           [AC],
@@ -237,6 +245,49 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         ]);
         await run(makePoller(rig.db, c, {}, { t: base }));
         expect((await latest(AC))?.values).toEqual({ lat: 25.1, long: 55.2 });
+      });
+
+      it('Q71: with nothing withheld, an unreviewed or unknown category still gets no position', async () => {
+        await setSetting(rig.admin, 'privacy.location_withheld_category_ids', []);
+        await rig.admin.query(
+          `UPDATE core.asset SET source_type_id = '999' WHERE external_id = $1`,
+          [AC],
+        );
+        await rig.admin.query(
+          `UPDATE core.asset SET source_type_id = NULL WHERE external_id = $1`,
+          [FUEL],
+        );
+        const ts = new Date(base - 5_000);
+        const c = fakeConnector(() => [
+          batch([
+            reading(AC, ts, { lat: 25.1, long: 55.2, rpm: 1 }),
+            reading(FUEL, ts, { lat: 25.1, long: 55.2, x: 1 }),
+            reading(DG, ts, { lat: 25.1, long: 55.2, rpm: 2 }),
+          ]),
+        ]);
+        await run(makePoller(rig.db, c, {}, { t: base }));
+        expect((await latest(AC))?.values).toEqual({ rpm: 1 });
+        expect((await latest(FUEL))?.values).toEqual({ x: 1 });
+        expect((await latest(DG))?.values).toEqual({ lat: 25.1, long: 55.2, rpm: 2 });
+      });
+
+      it('Q71: a missing or malformed reviewed list stores no position but does not stop the poll', async () => {
+        for (const broken of ['missing', 'none', ['bad id']] as const) {
+          await rig.admin.query(`TRUNCATE telemetry.latest_packet, telemetry.packet`);
+          if (broken === 'missing') {
+            await rig.admin.query(
+              `DELETE FROM core.setting WHERE key = 'privacy.location_reviewed_category_ids'`,
+            );
+          } else {
+            await setSetting(rig.admin, 'privacy.location_reviewed_category_ids', broken);
+          }
+          const c = fakeConnector(() => [
+            batch([reading(DG, new Date(base - 5_000), { lat: 25.1, long: 55.2, rpm: 3 })]),
+          ]);
+          const res = await run(makePoller(rig.db, c, {}, { t: base }));
+          expect(res.status, JSON.stringify(broken)).toBe('ok');
+          expect((await latest(DG))?.values, JSON.stringify(broken)).toEqual({ rpm: 3 });
+        }
       });
 
       it('a malformed privacy setting fails the tick: the poll never guesses "nothing withheld"', async () => {

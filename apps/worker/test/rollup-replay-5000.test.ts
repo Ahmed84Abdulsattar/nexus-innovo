@@ -48,7 +48,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const categories = list.body.data.map((a) => a.category_name);
       await rig.admin.query(
         `INSERT INTO core.asset (name, source_system, external_id, source_type_name, source_type_id, asset_type_id)
-       SELECT 'Replay ' || g, 'datoms', (100000 + g)::text, c.cat, '1',
+       SELECT 'Replay ' || g, 'datoms', (100000 + g)::text, c.cat, '18',
               (SELECT id FROM core.asset_type WHERE c.cat = ANY (source_names) LIMIT 1)
        FROM generate_series(1, $1::int) g
        JOIN LATERAL (SELECT ($2::text[])[1 + (g % $3::int)] AS cat) c ON true`,
