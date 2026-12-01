@@ -11,6 +11,8 @@ import {
   type NavDestination,
 } from '../navigation';
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const linkClass =
   'inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-sm md:px-3 font-medium whitespace-nowrap text-fg hover:bg-surface aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-8';
 
@@ -30,15 +32,22 @@ function Link({ item }: { item: NavDestination }) {
  */
 export function MainNav() {
   const access = useAccess();
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const project = useMatch('/projects/:projectId/*');
+  // A device card opened from a project page keeps that project's items (the link puts its id in
+  // the router state). Only a UUID is used; anything else in the state is ignored.
+  const cardProject =
+    pathname.startsWith('/assets/') && typeof state === 'object' && state !== null
+      ? (state as { projectId?: unknown }).projectId
+      : undefined;
+  const projectId =
+    project?.params.projectId ??
+    (typeof cardProject === 'string' && UUID.test(cardProject) ? cardProject : undefined);
   if (access.status === 'loading') return null;
 
   const main =
     access.status === 'signed-out' ? [PORTFOLIO] : visible(access, [PORTFOLIO, EXPLORER]);
-  const projectItems = project?.params.projectId
-    ? visible(access, projectDestinations(project.params.projectId))
-    : [];
+  const projectItems = projectId ? visible(access, projectDestinations(projectId)) : [];
   const admin = visible(access, ADMIN_DESTINATIONS);
   const inAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
   if (main.length + projectItems.length + admin.length === 0) return null;

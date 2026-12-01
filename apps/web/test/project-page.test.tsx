@@ -305,7 +305,7 @@ describe('project page: map pins (S4-05)', () => {
     expect(markers.some((m) => m.id === byName('Truck T-01').id)).toBe(false);
   });
 
-  it('selecting a row marks that pin as selected and moves the camera to it', async () => {
+  it('selecting a row marks that pin as selected and centres the camera on it without a fixed zoom', async () => {
     withKey();
     const user = userEvent.setup();
     renderPage();
@@ -316,7 +316,7 @@ describe('project page: map pins (S4-05)', () => {
     await waitFor(() =>
       expect(last.props!.layers[0]!.markers.find((m) => m.id === crane.id)?.selected).toBe(true),
     );
-    expect(last.props!.focus).toEqual({ lat: crane.latitude, lng: crane.longitude, zoom: 17 });
+    expect(last.props!.focus).toEqual({ centerOn: { lat: crane.latitude, lng: crane.longitude } });
   });
 
   it('clicking a pin selects the asset and opens its panel', async () => {
@@ -362,6 +362,11 @@ describe('asset side panel (S4-07)', () => {
     expect(within(panel).getByRole('link', { name: 'Open the equipment page' })).toHaveAttribute(
       'href',
       `/projects/${project.id}/equipment`,
+    );
+    // S6-07: the panel opens the asset's device card.
+    expect(within(panel).getByRole('link', { name: 'Open device card' })).toHaveAttribute(
+      'href',
+      `/assets/${byName('Diesel generator DG-01').id}`,
     );
   });
 

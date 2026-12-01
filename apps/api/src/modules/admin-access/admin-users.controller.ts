@@ -25,6 +25,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { CurrentAudit, type AuditContext } from '../../common/audit/audit-context.js';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { ApiConflictCodes, ApiUnprocessableCodes } from '../../openapi/problem-responses.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { AdminUsersRepository } from './admin-users.repository.js';
 import { actorOf } from './support.js';
@@ -72,6 +73,10 @@ export class AdminUsersController {
   @Patch(':userId')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The user after the change.', type: UserDetailDto })
+  @ApiConflictCodes(
+    ['cannot_deactivate_self', 'last_admin'],
+    'Deactivating yourself, or leaving Nexus without an admin.',
+  )
   async update(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
@@ -86,6 +91,8 @@ export class AdminUsersController {
   @Post(':userId/roles')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 201, description: 'The user after the change.', type: UserDetailDto })
+  @ApiConflictCodes(['role_already_held'], 'The user already holds the role.')
+  @ApiUnprocessableCodes(['unknown_role'], 'Unknown role.')
   async grantRole(
     @CurrentAudit() audit: AuditContext,
     @Param() params: UserParamsDto,
@@ -99,6 +106,7 @@ export class AdminUsersController {
   @Delete(':userId/roles/:roleCode')
   @HttpCode(204)
   @ApiResponse({ status: 204, description: 'The role was revoked.' })
+  @ApiConflictCodes(['last_admin'], 'It would leave Nexus without an admin.')
   async revokeRole(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,

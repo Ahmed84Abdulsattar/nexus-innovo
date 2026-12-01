@@ -45,17 +45,40 @@ export const EXPORT_DEADLINE_MS = 60_000;
 /** Reads of one request that run at the same time (A-M2a). */
 const READ_CONCURRENCY = 2;
 
-/** Runs `tasks` with at most `limit` at a time; the results keep the order of the tasks. */
-async function mapLimit<T>(tasks: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
+/**
+ * Runs `tasks` with at most `limit` at a time; the results keep the order of the tasks.
+ *
+ * After the first failure no new task is started (`failed`), and the call settles only when every task that
+ * already started has finished (`Promise.allSettled` over the workers): no read outlives the call, so the
+ * request's connection or transaction is never used by a read the caller no longer waits for (S5-03 L-2).
+ * Then the first error is thrown.
+ */
+export async function mapLimit<T>(
+  tasks: readonly (() => Promise<T>)[],
+  limit: number,
+): Promise<T[]> {
   const results = new Array<T>(tasks.length);
   let next = 0;
+  let failed = false;
+  let firstError: unknown;
   const worker = async (): Promise<void> => {
-    while (next < tasks.length) {
+    while (!failed && next < tasks.length) {
       const i = next++;
-      results[i] = await (tasks[i] as () => Promise<T>)();
+      try {
+        results[i] = await (tasks[i] as () => Promise<T>)();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  await Promise.allSettled(
+    Array.from({ length: Math.max(0, Math.min(limit, tasks.length)) }, worker),
+  );
+  if (failed) throw firstError;
   return results;
 }
 
@@ -417,6 +440,14 @@ export class ExplorerService {
    * Parameters one asset reports (telemetry.asset_parameter) with the metadata of its own source type
    * (ADR 0011). Hidden parameters and, for a withheld category, position keys are left out. Null when
    * the asset is unknown or out of the caller's scope.
+   *
+   * `lastSeenAt` is computed per row in SQL over the caller's in-scope (and, unless they may see retired
+   * projects, non-retired) periods (S5-03 L-3, docs/08 section 4). Only periods that started at or before the
+   * key's last sighting count, and each is cut at its end, so
+   * `max(least(ap.last_seen_at, coalesce(pp.valid_to, 'infinity')))` never names a time outside the caller's
+   * periods, and a key last seen before the caller's first period is not listed. An all-projects admin (who sees
+   * every period, retired ones too) gets the stored time unclamped. A key first seen after a move can still be
+   * listed for the old project (Q70: needs `first_seen_at`).
    */
   async parameters(
     access: AccessContext,
@@ -424,24 +455,32 @@ export class ExplorerService {
   ): Promise<AssetParametersResponse | null> {
     const asset = (await this.reader.visibleAssets(access, [assetId])).get(assetId);
     if (!asset) return null;
+    const unclamped = seesRetiredProjects(access);
+    const lastSeen = unclamped
+      ? sql<Date>`max(ap.last_seen_at)`
+      : sql<Date>`max(least(ap.last_seen_at, coalesce(pp.valid_to, 'infinity'::timestamptz)))`;
     const rows = await withProjectScope(
       this.db
         .selectFrom('telemetry.asset_parameter as ap')
         .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
         .innerJoin('core.asset_project_period as pp', 'pp.asset_id', 'ap.asset_id')
         .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
-        .$if(!seesRetiredProjects(access), (q) => q.where('pr.retired_at', 'is', null))
+        .$if(!unclamped, (q) =>
+          q
+            .where('pr.retired_at', 'is', null)
+            .where(sql<boolean>`pp.valid_from <= ap.last_seen_at`),
+        )
         .select([
           'p.key',
           'p.display_name',
           'p.unit',
           'p.data_type',
           'p.category',
-          'ap.last_seen_at',
+          lastSeen.as('last_seen_at'),
         ])
-        .distinct()
         .where('ap.asset_id', '=', assetId)
         .where('p.is_hidden', '=', false)
+        .groupBy(['p.id', 'p.key', 'p.display_name', 'p.unit', 'p.data_type', 'p.category'])
         .orderBy('p.key')
         .limit(1_000),
       access,
@@ -457,12 +496,8 @@ export class ExplorerService {
           unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
           dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
           category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
-          // Not the caller's after the asset left their project (A-M3): never later than the end of their period.
-          lastSeenAt: new Date(
-            asset.seenUntil && asset.seenUntil < new Date(r.last_seen_at)
-              ? asset.seenUntil
-              : r.last_seen_at,
-          ).toISOString(),
+          // Clamped in SQL to the caller's own periods (A-M3, L-3).
+          lastSeenAt: new Date(r.last_seen_at).toISOString(),
         })),
     };
   }

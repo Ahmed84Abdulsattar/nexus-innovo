@@ -412,6 +412,11 @@ CREATE TABLE core.asset (
   -- The DATOMS category id as the Asset List gives it (S3-03, written by the asset-state job). Used with the setting
   -- privacy.location_withheld_category_ids; the category NAME is source_type_name.
   source_type_id text,
+  -- The asset's own site exactly as the source reports it (DATOMS site_id, site_name; Q67, ADR 0014), written by the
+  -- catalogue sync, cleared to null when the source stops sending it. Display only: the project comes from
+  -- core.project_source (ADR 0012), never from these columns. Added by the asset_source_site migration (last columns).
+  source_site_id   text CONSTRAINT asset_source_site_id_len_chk CHECK (char_length(source_site_id) BETWEEN 1 AND 128),
+  source_site_name text CONSTRAINT asset_source_site_name_len_chk CHECK (char_length(source_site_name) BETWEEN 1 AND 512),
   UNIQUE (source_system, external_id),
   CONSTRAINT asset_spatial_needs_project_chk
     CHECK (project_id IS NOT NULL OR (building_id IS NULL AND level_id IS NULL AND zone_id IS NULL)),

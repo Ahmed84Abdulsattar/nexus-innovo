@@ -7,6 +7,7 @@ import {
   type SampleProject,
 } from './sampleProjects';
 import { energyHandlers } from './energy';
+import { equipmentHandlers } from './equipment';
 import { projectLiveHandlers } from './projectLive';
 
 type ConfigBody = components['schemas']['ConfigResponseDto_Output'];
@@ -85,4 +86,5 @@ export const handlers = [
   projectsHandler(),
   ...energyHandlers(),
   ...projectLiveHandlers(),
+  ...equipmentHandlers(),
 ];

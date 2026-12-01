@@ -50,7 +50,7 @@ function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId
   if (!item) {
     return (
       <p className="text-sm text-fg-muted">
-        Latest values for this asset are not available here yet. They arrive with the device card.
+        Latest values for this asset are not available here yet. Open the device card to see them.
       </p>
     );
   }
@@ -134,12 +134,21 @@ export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; pr
         <LatestValues asset={asset} projectId={projectId} />
       </section>
       {access.allowed ? (
-        <Link
-          to={`/projects/${projectId}/equipment`}
-          className="inline-flex min-h-11 items-center self-start font-semibold underline underline-offset-2"
-        >
-          Open the equipment page
-        </Link>
+        <div className="flex flex-wrap gap-x-4">
+          <Link
+            to={`/assets/${encodeURIComponent(asset.id)}`}
+            state={{ projectId }}
+            className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
+          >
+            Open device card
+          </Link>
+          <Link
+            to={`/projects/${projectId}/equipment`}
+            className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
+          >
+            Open the equipment page
+          </Link>
+        </div>
       ) : null}
     </div>
   );

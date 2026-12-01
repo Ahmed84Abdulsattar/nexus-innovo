@@ -152,6 +152,11 @@ export const projectAssetItemSchema = z.object({
   name: text,
   assetType: orNull(text),
   assetTypeName: orNull(text),
+  /**
+   * `core.asset_type.icon` of the asset's Nexus type (data, never hard-coded); null when the asset has no type.
+   * Always sent by the API; optional in the schema only so older clients and fixtures stay valid (additive).
+   */
+  icon: orNull(text).optional(),
   category: orNull(text),
   make: orNull(text),
   model: orNull(text),

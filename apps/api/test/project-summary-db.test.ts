@@ -484,6 +484,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           offline: false,
         });
         expect(stale?.lastPacketAt).not.toBeNull();
+        // `icon` is core.asset_type.icon as stored (data, never hard-coded); null without a type.
+        const icons = new Map(
+          (
+            await admin.query<{ code: string; icon: string }>(
+              'SELECT code, icon FROM core.asset_type',
+            )
+          ).rows.map((r) => [r.code, r.icon]),
+        );
+        for (const i of page.items) {
+          expect(i.icon, i.name).toBe(i.assetType === null ? null : icons.get(i.assetType));
+        }
+        expect(stale?.icon).toBe(icons.get('tower_crane'));
         expect(byName(page.items, 'Hoist offline')).toMatchObject({ stale: true, offline: true });
         expect(byName(page.items, 'Hoist unmapped')).toMatchObject({
           statusSourceValue: 'Weird Label',

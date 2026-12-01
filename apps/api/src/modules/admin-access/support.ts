@@ -1,5 +1,6 @@
-import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
+import { UnprocessableEntityException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { conflict, unprocessableWithCode } from '../../common/http/problem-code.js';
 import { hasNoControlCharacters } from '@nexus/shared';
 import { sql } from 'kysely';
 import { normalizeGroupIds } from '../../common/auth/postgres-access-directory.js';
@@ -110,7 +111,8 @@ export async function assertAdminRemains(
   const groupMappings = rows[0]?.group_mappings ?? 0;
   const effective = rows[0]?.effective === true;
   if (!effective || (needGroupMapping && groupMappings === 0)) {
-    throw new ConflictException(
+    throw conflict(
+      needGroupMapping && groupMappings === 0 ? 'last_admin_group_mapping' : 'last_admin',
       needGroupMapping && groupMappings === 0
         ? 'This is the last mapping that gives the admin role. Map another group to it first.'
         : 'This would leave Nexus without an admin that anyone holds. Give the admin role to a user or a group with members first.',
@@ -125,7 +127,7 @@ export async function assertRoleExists(db: Database, roleCode: string): Promise<
     .select('code')
     .where('code', '=', roleCode)
     .executeTakeFirst();
-  if (!row) throw new UnprocessableEntityException(`Unknown role "${roleCode}".`);
+  if (!row) throw unprocessableWithCode('unknown_role', `Unknown role "${roleCode}".`);
 }
 
 /** Ids of users whose last token carried the group (for the access-changed signal). */

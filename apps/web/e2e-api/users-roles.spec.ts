@@ -61,7 +61,9 @@ for (const viewport of [
       await page.getByRole('tab', { name: 'Group mappings' }).click();
       const mappings = page.getByRole('list', { name: 'Mappings' });
       await expect(mappings).toContainText('Demo: Nexus-Viewers');
-      await expect(mappings).toContainText('Not seen in any token');
+      // The viewer group may or may not have been seen already: other specs sign in as Viewer against
+      // the same e2e database, and "seen" is never reset. Either text shows the column is rendered.
+      await expect(mappings).toContainText(/Not seen in any token|Seen in \d+ users?/);
       await shot(page, `users-${viewport.name}-groups`);
 
       // 2. Grant sample project 01 to the viewer group.

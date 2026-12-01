@@ -15,7 +15,6 @@ const timeOnly = new Intl.DateTimeFormat('en-GB', {
   hour12: false,
   timeZone: dubai,
 });
-const numbers = new Intl.NumberFormat('en-AE', { maximumFractionDigits: 2 });
 
 /** "14:32" for today, "05 Oct 08:28" for another day (Dubai time). `null` or an invalid date is `null`. */
 export function formatDubai(iso: string | null | undefined): string | null {
@@ -27,10 +26,11 @@ export function formatDubai(iso: string | null | undefined): string | null {
     : dateTime.format(when);
 }
 
-/** A reported value as text: numbers with at most 2 decimals, text and booleans exactly as sent. */
-export function formatReported(value: string | number | boolean): string {
-  return typeof value === 'number' ? numbers.format(value) : String(value);
-}
+/**
+ * A reported value as text: the shared rules of `lib/format-reported` (at most 2 decimals, a value
+ * that is not zero never reads as zero, scientific from 1e15), text and booleans exactly as sent.
+ */
+export { formatReported } from '../../lib/format-reported';
 
 /** The label of a missing DATOMS status (an asset with no stored status). */
 export const NO_STATUS_LABEL = 'No status yet';

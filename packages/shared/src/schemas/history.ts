@@ -64,10 +64,10 @@ export const historyPointSchema = z.object({
   avg: z.number(),
   max: z.number(),
   last: z.number(),
-  /** Readings of this parameter in the bucket (`n` of the rollup). */
-  count: z.number().int().min(0),
-  /** Packets Nexus stored in the bucket (coverage, ADR 0007). */
-  packets: z.number().int().min(0),
+  /** Readings of this parameter in the bucket (`n` of the rollup); 0 .. 2^53-1, else the bucket is absent. */
+  count: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  /** Packets Nexus stored in the bucket (coverage, ADR 0007); a row with a negative count is dropped. */
+  packets: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   /** Bucket width x `telemetry.expected_packets_per_minute`; null for raw readings. */
   expectedPackets: orNull(z.number().min(0)),
 });

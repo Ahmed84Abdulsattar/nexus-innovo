@@ -1,10 +1,12 @@
 import {
   BudgetTracker,
+  DEFAULT_FIXTURES,
   DatomsApi,
   DatomsClient,
   InMemoryBudgetStore,
   InMemoryPageSizeStore,
   type BudgetStore,
+  type FixtureNames,
   type PageSizeStore,
   assertLive,
   createFixtureConfig,
@@ -35,6 +37,11 @@ export interface CreateDatomsConnectorOptions {
   /** Number of assets in the fleet, for the credit caps. Default 500. */
   fleetSize?: number;
   log?: Logger;
+  /**
+   * Fixtures mode only (ignored live): which recorded files answer. Default `DEFAULT_FIXTURES` (the 22-asset
+   * list); tests pick the 74-asset recording with `{ assetList: 'assets-list-page1.json' }`.
+   */
+  fixtures?: Partial<FixtureNames>;
 }
 
 export type DatomsMode = 'live' | 'fixtures';
@@ -82,7 +89,12 @@ export function createDatomsConnector(
     maxShareCeiling: options.maxShareCeiling,
   });
   const api = new DatomsApi({
-    client: new DatomsClient(config, live ? undefined : createFixtureFetch()),
+    client: new DatomsClient(
+      config,
+      live
+        ? undefined
+        : createFixtureFetch(undefined, { ...DEFAULT_FIXTURES, ...options.fixtures }),
+    ),
     budget,
     callStore,
     pageSizes: options.pageSizes ?? new InMemoryPageSizeStore(),

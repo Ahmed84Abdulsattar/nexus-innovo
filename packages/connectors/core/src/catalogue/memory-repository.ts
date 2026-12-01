@@ -32,7 +32,13 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
   }
 
   loadAssets(): Promise<StoredAsset[]> {
-    return Promise.resolve([...this.assets.values()].map((a) => ({ ...a })));
+    return Promise.resolve(
+      [...this.assets.values()].map((a) => ({
+        ...a,
+        reportedSite: { ...a.reportedSite },
+        nameplateColumns: { ...a.nameplateColumns },
+      })),
+    );
   }
 
   insertAssets(_sys: string, rows: NewAssetRow[]): Promise<void> {
@@ -49,6 +55,8 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         sourceCreatedAt: r.sourceCreatedAt,
         kind: r.kind ?? 'physical',
         sourceLifecycleStatus: r.sourceLifecycleStatus,
+        reportedSite: { ...r.reportedSite },
+        nameplateColumns: { ...r.nameplateColumns },
         retiredAt: null,
         lastSeenAt: r.seenAt,
       });
@@ -67,6 +75,8 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       if (p.sourceCreatedAt !== undefined) a.sourceCreatedAt = p.sourceCreatedAt;
       if (p.kind !== undefined) a.kind = p.kind;
       if (p.sourceLifecycleStatus !== undefined) a.sourceLifecycleStatus = p.sourceLifecycleStatus;
+      if (p.reportedSite !== undefined) a.reportedSite = { ...p.reportedSite };
+      if (p.nameplateColumns !== undefined) a.nameplateColumns = { ...p.nameplateColumns };
     }
     return Promise.resolve();
   }

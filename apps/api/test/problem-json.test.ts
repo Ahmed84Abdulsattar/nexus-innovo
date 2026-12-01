@@ -1,6 +1,7 @@
-import { problemDetailsSchema } from '@nexus/shared';
-import { HttpException, Logger } from '@nestjs/common';
+import { problemCodeSchema, problemDetailsSchema } from '@nexus/shared';
+import { ConflictException, HttpException, Logger } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { conflict, unprocessableWithCode } from '../src/common/http/problem-code.js';
 import { ProblemJsonFilter } from '../src/common/http/problem-json.filter.js';
 import { createTestApp, type TestApp } from './helpers/auth.js';
 
@@ -115,6 +116,48 @@ describe('error details do not leak', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('adds a known machine-readable `code` and keeps `detail` as it was (docs/10 Errors)', () => {
+    const filter = new ProblemJsonFilter();
+    const sent: Record<string, unknown>[] = [];
+    const reply = {
+      status: () => reply,
+      header: () => reply,
+      send: (b: Record<string, unknown>) => (sent.push(b), reply),
+    };
+    const host = {
+      switchToHttp: () => ({ getResponse: () => reply, getRequest: () => ({ headers: {} }) }),
+    };
+    filter.catch(conflict('link_todo_not_open', 'The item is not open.'), host as never);
+    filter.catch(unprocessableWithCode('unknown_role', 'Unknown role "x".'), host as never);
+    filter.catch(new ConflictException('No code here.'), host as never);
+    // A code that is not in PROBLEM_CODES is never echoed, and a 5xx never carries one.
+    filter.catch(new ConflictException({ message: 'Odd.', code: 'made_up' }), host as never);
+    const quiet = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      filter.catch(new HttpException({ message: 'x', code: 'data_busy' }, 503), host as never);
+    } finally {
+      quiet.mockRestore();
+    }
+    expect(sent[0]).toMatchObject({
+      status: 409,
+      title: 'Conflict',
+      detail: 'The item is not open.',
+      code: 'link_todo_not_open',
+    });
+    // 422 keeps its fixed detail; the code tells the case.
+    expect(sent[1]).toMatchObject({
+      status: 422,
+      detail: 'Unprocessable Entity.',
+      code: 'unknown_role',
+    });
+    expect(sent[2]).toMatchObject({ status: 409, detail: 'No code here.' });
+    expect(sent[2]).not.toHaveProperty('code');
+    expect(sent[3]).not.toHaveProperty('code');
+    expect(sent[4]).not.toHaveProperty('code');
+    const coded = problemDetailsSchema.extend({ code: problemCodeSchema.optional() }).strict();
+    for (const body of sent) expect(() => coded.parse(body)).not.toThrow();
   });
 
   it('turns malformed JSON into a 400 problem, not a 500', async () => {

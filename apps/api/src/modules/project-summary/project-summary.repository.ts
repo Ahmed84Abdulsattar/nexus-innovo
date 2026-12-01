@@ -80,6 +80,8 @@ export function freshnessSql(s: LiveSettings) {
 /**
  * Whether the asset's position may be shown (Q55): the setting is readable and the asset's DATOMS category id
  * is known and not withheld (or nothing is withheld). Unreadable setting = false, so position keys are dropped.
+ * With nothing withheld, an asset with no category id is shown too (open question Q71). The TypeScript copy is
+ * `locationShown` in trends/history-reader.ts; `apps/api/test/location-rule-db.test.ts` keeps the two in step.
  */
 export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
   const withheld = s.withheldCategoryIds;
@@ -488,6 +490,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
         'a.model',
         't.code as asset_type',
         't.display_name as asset_type_name',
+        't.icon',
         't.category',
         's.source_value',
         sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
@@ -514,6 +517,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
         name: r.name.slice(0, MAX_TEXT),
         assetType: clip(r.asset_type),
         assetTypeName: clip(r.asset_type_name),
+        icon: clip(r.icon),
         category: clip(r.category),
         make: clip(r.make),
         model: clip(r.model),

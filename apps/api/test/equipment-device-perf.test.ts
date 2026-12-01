@@ -11,6 +11,8 @@ const BIG_PROJECT_ASSETS = 5_000; // plus one project with 5,000 assets
 const RUNS = 60;
 const BIG = '00000000-0000-4000-8000-00000000e001';
 const PM_GROUP = '00000000-0000-4000-8000-00000000a003';
+/** The DATOMS site every asset of the big project reports, actively linked to it. */
+const BIG_SITE = 'perf-big-site';
 
 function p95(samples: number[]): number {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -67,6 +69,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       };
       await makeAssets(`p.code ~ '^PRF-'`, ASSETS_PER_PROJECT, 'pa-');
       await makeAssets(`p.id = '${BIG}'`, BIG_PROJECT_ASSETS, 'big-');
+      // Every asset of the big project reports one DATOMS site, linked to that project (Q67), so a scoped caller's
+      // siteName goes through the EXISTS on core.project_source for every row (security review L1).
+      await admin.query(
+        `UPDATE core.asset SET source_site_id = $2, source_site_name = 'Perf big site'
+          WHERE project_id = $1 AND source_system = 'sample'`,
+        [BIG, BIG_SITE],
+      );
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+         VALUES ($1, 'sample', $2, 'auto_name')`,
+        [BIG, BIG_SITE],
+      );
       await admin.query(
         `INSERT INTO telemetry.latest_packet (asset_id, ts, values)
          SELECT a.id, now() - make_interval(secs => (random() * 1000)::int),
@@ -199,6 +213,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         `  ${label.padEnd(54)} p50 ${sorted[RUNS / 2]?.toFixed(1)}  p95 ${p95(samples).toFixed(1)}  max ${sorted[RUNS - 1]?.toFixed(1)}`,
       );
       expect(p95(samples)).toBeLessThan(P95_LIMIT_MS);
+    });
+
+    it('the timed scoped requests take the linked-site path: siteName is returned for every row', async () => {
+      const page = (
+        await api.get(`/v1/projects/${BIG}/equipment?limit=500`, 'project_manager')
+      ).json() as {
+        items: { siteName: string | null }[];
+      };
+      expect(page.items).toHaveLength(500);
+      expect(page.items.every((i) => i.siteName === 'Perf big site')).toBe(true);
+      const card = (await api.get(`/v1/assets/${bigDg}`, 'project_manager')).json() as {
+        siteName: string | null;
+      };
+      expect(card.siteName).toBe('Perf big site');
     });
 
     it('a scoped user outside the project gets 404 at scale', async () => {
