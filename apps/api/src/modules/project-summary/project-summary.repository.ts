@@ -80,6 +80,8 @@ export function freshnessSql(s: LiveSettings) {
 /**
  * Whether the asset's position may be shown (Q55): the setting is readable and the asset's DATOMS category id
  * is known and not withheld (or nothing is withheld). Unreadable setting = false, so position keys are dropped.
+ * With nothing withheld, an asset with no category id is shown too (open question Q71). The TypeScript copy is
+ * `locationShown` in trends/history-reader.ts; `apps/api/test/location-rule-db.test.ts` keeps the two in step.
  */
 export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
   const withheld = s.withheldCategoryIds;

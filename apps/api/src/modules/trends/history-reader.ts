@@ -90,6 +90,19 @@ const numberSetting = (v: unknown, fallback: number, min: number, max: number): 
   return typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max ? n : fallback;
 };
 
+/**
+ * The TypeScript copy of `locationShownSql` (project-summary.repository.ts), for the history reads (Q55): an
+ * unreadable setting (null) shows nothing; an empty list shows every position, also for an asset with no category
+ * id; otherwise the category id must be known and not listed (exact, case-sensitive match). The two must not drift:
+ * `apps/api/test/location-rule-db.test.ts` runs the same truth table through both. Whether "nothing withheld" should
+ * still hide an unknown category is open question Q71.
+ */
+export function locationShown(withheld: readonly string[] | null, typeId: string | null): boolean {
+  return (
+    withheld !== null && (withheld.length === 0 || (typeId !== null && !withheld.includes(typeId)))
+  );
+}
+
 /** True for a bulk key that carries a position (shared with the worker's redaction, Q55). */
 export function isPositionKey(key: string): boolean {
   return LOCATION_PARAMETER_KEYS.includes(key.toLowerCase());
@@ -174,10 +187,7 @@ export class HistoryReader {
         name: r.name.slice(0, MAX_TEXT),
         sourceSystem: r.source_system,
         sourceTypeName: r.source_type_name,
-        locationShown:
-          withheld !== null &&
-          (withheld.length === 0 ||
-            (r.source_type_id !== null && !withheld.includes(r.source_type_id))),
+        locationShown: locationShown(withheld, r.source_type_id),
       });
     }
     return out;
