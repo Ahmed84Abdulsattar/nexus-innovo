@@ -1,6 +1,6 @@
 import { Outlet } from 'react-router';
 import type { PermissionKey } from '@nexus/shared';
-import { hasAnyPermission, useAccess } from '../auth';
+import { hasAnyPermission, hasPermission, useAccess } from '../auth';
 import { NotFound, PageLoading } from '../components/feedback';
 
 /**
@@ -12,10 +12,13 @@ import { NotFound, PageLoading } from '../components/feedback';
  */
 export function RequirePermission({
   anyOf,
+  allOf = [],
   allowSignedOut = false,
   allProjects = false,
 }: {
   anyOf: readonly PermissionKey[];
+  /** Also needs every one of these (a page that reads data under more than one key). */
+  allOf?: readonly PermissionKey[];
   allowSignedOut?: boolean;
   /** Also needs a role with all projects. */
   allProjects?: boolean;
@@ -23,7 +26,9 @@ export function RequirePermission({
   const access = useAccess();
   if (access.status === 'loading') return <PageLoading />;
   if (access.status === 'signed-out' && allowSignedOut) return <Outlet />;
-  return hasAnyPermission(access, anyOf) && (!allProjects || access.allProjects) ? (
+  return hasAnyPermission(access, anyOf) &&
+    allOf.every((key) => hasPermission(access, key)) &&
+    (!allProjects || access.allProjects) ? (
     <Outlet />
   ) : (
     <NotFound />

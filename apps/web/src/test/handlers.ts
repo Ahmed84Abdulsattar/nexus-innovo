@@ -6,6 +6,7 @@ import {
   summarize,
   type SampleProject,
 } from './sampleProjects';
+import { energyHandlers } from './energy';
 import { equipmentHandlers } from './equipment';
 import { projectLiveHandlers } from './projectLive';
 
@@ -83,6 +84,7 @@ export const handlers = [
   configHandler(),
   projectsSummaryHandler(),
   projectsHandler(),
+  ...energyHandlers(),
   ...projectLiveHandlers(),
   ...equipmentHandlers(),
 ];

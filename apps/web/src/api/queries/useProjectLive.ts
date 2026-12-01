@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { energySummarySchema, equipmentSummarySchema, projectAssetPageSchema } from '@nexus/shared';
 import { api } from '../client';
+import { nextCursor } from './paging';
 import { projectsQueryKey } from './useProjects';
 
 /** Rows per request of GET /v1/projects/{id}/assets. The API allows 500. */
@@ -34,10 +35,12 @@ export async function fetchEnergySummary(projectId: string) {
   return energySummarySchema.parse(data);
 }
 
-export function useEnergySummary(projectId: string) {
+/** `refetchInterval` (ms) asks again while the page is open; the project page leaves it off. */
+export function useEnergySummary(projectId: string, options: { refetchInterval?: number } = {}) {
   return useQuery({
     queryKey: [...liveKey(projectId), 'energy'],
     queryFn: () => fetchEnergySummary(projectId),
+    ...(options.refetchInterval ? { refetchInterval: options.refetchInterval } : {}),
   });
 }
 
@@ -64,7 +67,8 @@ export function useProjectAssets(projectId: string, enabled = true) {
     enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchProjectAssets(projectId, pageParam),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    // At most MAX_AUTO_PAGES pages, and never a cursor the API already gave (no endless loop).
+    getNextPageParam: nextCursor,
   });
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
   // The page count is a dependency on purpose: a fast page can finish inside one render, so the

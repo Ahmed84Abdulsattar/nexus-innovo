@@ -8,6 +8,7 @@ import {
 } from '../features/admin';
 import { ComingLaterPage } from '../features/coming-later/ComingLaterPage';
 import { devRoutes } from '../features/dev';
+import { energyRoutes } from '../features/energy';
 import { equipmentRoutes } from '../features/equipment';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
@@ -38,14 +39,8 @@ export const routes: RouteObject[] = [
             children: projectRoutes,
           },
           {
-            element: <RequirePermission anyOf={['asset.read']} />,
-            children: [
-              ...equipmentRoutes,
-              {
-                path: 'projects/:projectId/energy',
-                element: <ComingLaterPage eyebrow="Project" title="Energy" />,
-              },
-            ],
+            element: <RequirePermission anyOf={['asset.read']} allOf={['project.read']} />,
+            children: [...equipmentRoutes, ...energyRoutes],
           },
           {
             element: <RequirePermission anyOf={[EXPLORER.permission]} />,
