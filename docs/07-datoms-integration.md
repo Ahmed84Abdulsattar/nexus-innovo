@@ -1,6 +1,8 @@
 # 07 · DATOMS integration
 
-**Source of truth:** `docs/source/datoms-api-v4.pdf` (DATOMS Public API v4, 16 Sep 2026), the DATOMS parameter list `docs/source/datoms-parameters.md` (copy of `datoms-parameters.xlsx`, 12 Oct 2026), plus what DATOMS has confirmed in writing (section 3). If this file and the PDF disagree, the PDF wins unless section 3 records a newer DATOMS confirmation. Fix this file in the same PR.
+> **Newer DATOMS reference (2026-12-04):** DATOMS sent the v4 reference of **21 Oct 2026** (`docs/source/datoms-api-v4-2026-10-21.pdf`, markdown copy `docs/source/datoms-api-v4.md`). It supersedes the 16 Sep 2026 PDF below. This file has **not** been rewritten against it yet. Where they differ (for example: rate limits are per API key and organisation, not per IP; there is no 30-day bulk cap; List Sites and Customer Events exist; status values are documented), see `docs/scope/datoms-api-2026-10-21-gap.md` and its proposed tasks (questions Q76 to Q86).
+
+**Source of truth:** `docs/source/datoms-api-v4.pdf` (DATOMS Public API v4, 16 Sep 2026; superseded, see the note above), the DATOMS parameter list `docs/source/datoms-parameters.md` (copy of `datoms-parameters.xlsx`, 12 Oct 2026), plus what DATOMS has confirmed in writing (section 3). If this file and the PDF disagree, the PDF wins unless section 3 records a newer DATOMS confirmation. Fix this file in the same PR.
 
 **Where the code lives:** all DATOMS knowledge is in `packages/datoms-client` (URLs, field names, limits, errors). **All field mapping (DATOMS JSON → Nexus `Source*` types) lives in one file: `packages/datoms-client/src/mapping.ts`.** `packages/connectors/datoms` turns it into the generic `SourceConnector`. `apps/worker` is the only process that runs it.
 
