@@ -106,29 +106,40 @@ const LOWER = 'abcdefghijklmnopqrstuvwxyz';
  *   - Otherwise only `[A-Za-z0-9_]` is kept and A-Z become a-z with `translate` (never `lower`, whose result depends
  *     on the collation, for example a Turkish one), the key is split on `_` and digits
  *     (`regexp_split_to_array(norm, '[_0-9]+')`), and it matches when a token or the whole key without `_` is one of
- *     LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or `gnss`.
+ *     LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or `gnss` (`starts_with`);
+ *   - and, like `locationKeyWords`, the raw key is split into words before anything is stripped or lower-cased
+ *     (`regexp_replace` for the camelCase boundaries, `translate` for A-Z, then `regexp_split_to_array(.., '[^a-z]+')`),
+ *     so `vehicleLat`, `lat-deg` and `geo.lat` match (second review round, M-1).
  * `location-rule-db.test.ts` compares the two on the same keys.
  *
  * Cost: it runs once per key of every hidden asset's values (15,000 keys for 500 DG sets), so the usual key, already
  * lower-case `[a-z0-9_]`, takes a fast branch that skips the normalisation (one anchored regex, one split, one
- * replace); only the rare key with other characters pays for `regexp_replace` and `translate`. The callers test
- * whether the location is shown first, so a shown asset never evaluates this.
+ * replace); for such a key the word split equals the split on `_` and digits, so the fast branch needs no extra
+ * step. Only the rare key with other characters pays for `regexp_replace` and `translate`. The callers test whether
+ * the location is shown first, so a shown asset never evaluates this.
  */
 export function locationKeySql(key: RawBuilder<unknown>) {
   const tokens = [...LOCATION_KEY_TOKENS];
-  const prefixes = LOCATION_KEY_PREFIXES.map((p) => `${p}%`);
   // COLLATE "C" as well as `translate` (L1): neither the regex classes nor the case mapping depend on the database
   // collation (a Turkish one maps I and i differently).
   const raw = sql`((${key})::text COLLATE "C")`;
+  const startsWithPrefix = (n: RawBuilder<unknown>) =>
+    sql.join(
+      LOCATION_KEY_PREFIXES.map((p) => sql`starts_with(${n}, ${p}::text)`),
+      sql` OR `,
+    );
   const test = (n: RawBuilder<unknown>) =>
     sql`(regexp_split_to_array(${n}, '[_0-9]+') && ${tokens}::text[]
       OR replace(${n}, '_', '') = ANY(${tokens}::text[])
-      OR replace(${n}, '_', '') LIKE ANY(${prefixes}::text[]))`;
+      OR ${startsWithPrefix(sql`replace(${n}, '_', '')`)})`;
   const norm = sql`translate(regexp_replace(${raw}, '[^A-Za-z0-9_]', '', 'g'), ${UPPER}, ${LOWER})`;
+  const words = sql`regexp_split_to_array(translate(
+      regexp_replace(regexp_replace(${raw}, '([A-Z]+)([A-Z][a-z])', '\\1_\\2', 'g'), '([a-z0-9])([A-Z])', '\\1_\\2', 'g'),
+      ${UPPER}, ${LOWER}), '[^a-z]+')`;
   return sql<boolean>`(CASE
     WHEN ${raw} ~ '^[a-z0-9_]*$' THEN ${test(raw)}
     WHEN ${raw} ~ ${NON_ASCII_SQL_PATTERN} THEN true
-    ELSE ${test(norm)} END)`;
+    ELSE (${test(norm)} OR ${words} && ${tokens}::text[]) END)`;
 }
 
 export function cleanValues(v: unknown): LiveValue[] {
@@ -168,7 +179,7 @@ function foldStatuses(rows: GroupRow[]): StatusCount[] {
   }
   return [...map.values()].sort(
     (a, b) =>
-      (a.sourceValue ?? '￿').localeCompare(b.sourceValue ?? '￿') ||
+      (a.sourceValue ?? '\uFFFF').localeCompare(b.sourceValue ?? '\uFFFF') ||
       a.display.localeCompare(b.display),
   );
 }
@@ -207,7 +218,7 @@ function foldGroups(rows: GroupRow[]): {
         freshness: foldFreshness(group),
       };
     })
-    .sort((a, b) => (a.assetType ?? '￿').localeCompare(b.assetType ?? '￿'));
+    .sort((a, b) => (a.assetType ?? '\uFFFF').localeCompare(b.assetType ?? '\uFFFF'));
   return {
     total: rows.reduce((t, r) => t + r.n, 0),
     byType,

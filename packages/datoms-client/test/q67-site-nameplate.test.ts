@@ -352,15 +352,30 @@ describe('unsafe characters (L2): removed from free text, refused in ids', () =>
 });
 
 describe('unsafe characters, security follow-up of Q55: neighbours and tag sequences', () => {
-  it('keeps the neighbours of the new ranges and other astral characters (an emoji, U+E0080)', () => {
+  it('keeps the neighbours of the new ranges and other astral characters (an emoji, U+E1000)', () => {
     for (const cp of [
-      0xac, 0xae, 0x34e, 0x350, 0x115e, 0x1161, 0x17b3, 0x17b6, 0x180a, 0x1810, 0x205f, 0x2065,
-      0x2070, 0x3163, 0x3165, 0xfdff, 0xfe10, 0xff9f, 0xffa1, 0xfff8, 0xfffc,
+      0xac, 0xae, 0x34e, 0x350, 0x115e, 0x1161, 0x17b3, 0x17b6, 0x180a, 0x1810, 0x205f, 0x2070,
+      0x3163, 0x3165, 0xfdff, 0xfe10, 0xff9f, 0xffa1, 0xffef, 0xfffc,
     ]) {
       expect(hasUnsafeChars(`A${String.fromCharCode(cp)}B`), cp.toString(16)).toBe(false);
     }
-    for (const cp of [0x1f600, 0xe0080, 0xe00ff, 0xe01f0, 0x1d172, 0x1d17b]) {
+    for (const cp of [
+      0x1f600, 0xdffff, 0xe1000, 0x1d172, 0x1d17b, 0x1bc9f, 0x1bca4, 0x1342f, 0x13440,
+    ]) {
       expect(hasUnsafeChars(`A${String.fromCodePoint(cp)}B`), cp.toString(16)).toBe(false);
+    }
+  });
+
+  it('second review round (L-e): the whole U+2060-U+206F and U+E0000-U+E0FFF blocks and the new controls', () => {
+    for (const cp of [0x2060, 0x2065, 0x206f, 0xfff0, 0xfff8, 0xfffb]) {
+      expect(hasUnsafeChars(`A${String.fromCharCode(cp)}B`), cp.toString(16)).toBe(true);
+    }
+    for (const cp of [
+      0xe0000, 0xe0080, 0xe00ff, 0xe01f0, 0xe0fff, 0x1bca0, 0x1bca3, 0x13430, 0x1343f,
+    ]) {
+      const ch = String.fromCodePoint(cp);
+      expect(hasUnsafeChars(`A${ch}B`), cp.toString(16)).toBe(true);
+      expect(mapAsset({ id: '1', name: `A${ch}B` } as RawAsset).name, cp.toString(16)).toBe('AB');
     }
   });
 

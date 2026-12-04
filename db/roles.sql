@@ -113,6 +113,23 @@ GRANT SELECT ON public.nexus_environment TO nexus_api, nexus_worker;
 GRANT INSERT, UPDATE, DELETE ON telemetry.status_map TO nexus_api;
 GRANT UPDATE (display_name, unit, category, is_hidden) ON telemetry.parameter TO nexus_api;           -- fill gaps only
 GRANT UPDATE ON integration.link_todo TO nexus_api;
+-- Location history is not the API's (Q71 security review, second round L-b). Positions stored before a category was
+-- withheld, or before Q71 hid unreviewed categories, stay in this table (rows are never deleted; the purge is open
+-- question Q74), and no endpoint reads it (apps/api/test/location-history-guard.test.ts). The database enforces
+-- that: nexus_api has no SELECT on the parent or on any partition that exists now. Partitions created later get no
+-- grants at all (no default privileges), and a read through the parent needs the parent's privilege. The worker
+-- keeps SELECT (it writes the history and its maintenance prunes it).
+REVOKE ALL ON telemetry.asset_location_history FROM nexus_api;
+DO $$
+DECLARE child regclass;
+BEGIN
+  FOR child IN
+    SELECT i.inhrelid::regclass FROM pg_inherits i
+     WHERE i.inhparent = 'telemetry.asset_location_history'::regclass
+  LOOP
+    EXECUTE format('REVOKE ALL ON %s FROM nexus_api', child);
+  END LOOP;
+END $$;
 
 -- ---------------------------------------------------------------------
 -- Worker writes: synced data, telemetry, events, integration bookkeeping. No DELETE except where a job needs it.

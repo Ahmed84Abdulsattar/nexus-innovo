@@ -124,6 +124,31 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
     }
   });
 
+  it('Q71 L-b: the api cannot read the location history, in the parent or in any partition; the worker can', async () => {
+    const children = await admin.query<{ n: string }>(
+      `SELECT i.inhrelid::regclass::text AS n FROM pg_inherits i
+        WHERE i.inhparent = 'telemetry.asset_location_history'::regclass`,
+    );
+    expect(children.rowCount).toBeGreaterThan(0);
+    for (const table of ['telemetry.asset_location_history', ...children.rows.map((r) => r.n)]) {
+      const priv = await admin.query<{ api: boolean; worker: boolean }>(
+        `SELECT has_table_privilege('nexus_api', $1::regclass, 'SELECT') AS api,
+                has_table_privilege('nexus_worker', $1::regclass, 'SELECT') AS worker`,
+        [table],
+      );
+      expect(priv.rows[0]?.api, table).toBe(false);
+      if (table === 'telemetry.asset_location_history') expect(priv.rows[0]?.worker, table).toBe(true);
+    }
+    const api = await connectAs(db.adminUrl, 'nexus_api');
+    try {
+      expect(await sqlState(api.query(`SELECT * FROM telemetry.asset_location_history`))).toBe('42501');
+      // The current position stays readable (the API filters it with the location rule).
+      await api.query(`SELECT 1 FROM telemetry.asset_location_current LIMIT 1`);
+    } finally {
+      await api.end();
+    }
+  });
+
   it('M1: the api still manages read state through the parent', async () => {
     const api = await connectAs(db.adminUrl, 'nexus_api');
     try {

@@ -5,6 +5,7 @@ import {
   isLocationShown,
   LOCATION_KEY_NAMES,
   LOCATION_KEY_TOKENS,
+  locationKeyWords,
   normaliseLocationKey,
   stripPositionKeys,
 } from '../src/location-keys.js';
@@ -98,8 +99,16 @@ describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
       // Decided (M1): `mlat` is not a position name; matching `lat` inside a word would also hide
       // `calculated_*` and `platform`, and there is no `_` or digit to split on.
       'mlat',
-      'locations',
+      'MLAT',
       'geometric_mean',
+      // Second round, M-1: the camelCase split must not invent position words.
+      'LATency', // words `la`, `tency`
+      'Latency',
+      'PLATFORM',
+      'ABCDe', // words `abc`, `de`
+      // Keys with nothing but separators or numbers.
+      '_',
+      '123',
       '',
     ]) {
       expect(isLocationKey(k), k).toBe(false);
@@ -109,6 +118,57 @@ describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
   it('any token decides: a position word anywhere in the key matches', () => {
     expect(isLocationKey('position_count2x')).toBe(true);
     expect(isLocationKey('fuel_lat_x')).toBe(true);
+    expect(isLocationKey('__lat__')).toBe(true);
+  });
+
+  it('splits words on separators and camelCase before stripping them (second round, M-1)', () => {
+    for (const k of [
+      'vehicleLat',
+      'lat-deg',
+      'pos-x',
+      'Vehicle Latitude',
+      'device.position',
+      'geo.lat',
+      'GPSLat',
+      'GNSS-Fix',
+      'vehicleGeoHash',
+      'siteUTMEasting',
+    ]) {
+      expect(isLocationKey(k), k).toBe(true);
+    }
+    expect(locationKeyWords('GPSLat')).toEqual(['gps', 'lat']);
+    expect(locationKeyWords('vehicleLat')).toEqual(['vehicle', 'lat']);
+    expect(locationKeyWords('LATency')).toEqual(['la', 'tency']);
+    expect(locationKeyWords('ABCDe')).toEqual(['abc', 'de']);
+    expect(locationKeyWords('geo.lat')).toEqual(['geo', 'lat']);
+  });
+
+  it('matches a key whose `_`-less form is a token, even when the parts are not (whole-key check)', () => {
+    for (const k of ['la_t', 'g_eo', 'co_ords']) expect(isLocationKey(k), k).toBe(true);
+  });
+
+  it('includes the second-round words; plurals are position words too (L-a)', () => {
+    // Decided: `locations` and `positions` (and `lats`, `lngs`, `lons`) name lists of positions, which are
+    // positions all the same, so they are hidden like the singular. Over-matching only hides values of categories
+    // that are not reviewed.
+    for (const k of [
+      'coordinate',
+      'loc',
+      'locations',
+      'positions',
+      'lats',
+      'lngs',
+      'geom',
+      'geohash',
+      'geojson',
+      'easting',
+      'northing',
+      'utm',
+      'mgrs',
+      'wkt',
+    ]) {
+      expect(isLocationKey(k), k).toBe(true);
+    }
   });
 });
 

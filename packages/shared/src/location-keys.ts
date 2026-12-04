@@ -63,6 +63,24 @@ export const LOCATION_KEY_TOKENS: readonly string[] = [
   'coords',
   'coordinates',
   'geometry',
+  // Second review round (L-a): more position words. Over-matching only hides values of categories that are not
+  // reviewed (or withheld), so the list leans towards including a word. Plurals are included on purpose:
+  // `locations`, `positions`, `lats`, `lngs`, `lons` name lists of positions, which are positions all the same.
+  'coordinate',
+  'loc',
+  'locations',
+  'positions',
+  'lats',
+  'lngs',
+  'lons',
+  'geom',
+  'geohash',
+  'geojson',
+  'easting',
+  'northing',
+  'utm',
+  'mgrs',
+  'wkt',
 ];
 
 /**
@@ -82,7 +100,7 @@ export const LOCATION_KEY_NAMES: readonly string[] = [
  * True when the key holds any character outside ASCII (U+0000-U+007F). Written as the complement range so the
  * pattern holds no control character: every UTF-16 code unit from U+0080 up, surrogates included.
  */
-const NON_ASCII = /[\u0080-￿]/;
+const NON_ASCII = /[\u0080-\uFFFF]/;
 
 /**
  * The form an ASCII key is compared in: only the ASCII letters, digits and `_` are kept (spaces, `-`, `.` and every
@@ -103,7 +121,10 @@ export function normaliseLocationKey(key: string): string {
  *      depending on the Unicode version or the database encoding for look-alike and invisible characters);
  *   2. otherwise the key is normalised (`normaliseLocationKey`) and split on `_` and digits; it matches when any
  *      token, or the whole key with `_` removed, is in LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or
- *      `gnss`.
+ *      `gnss`;
+ *   3. and the RAW key is split into words before anything is stripped or lower-cased (`locationKeyWords`), so
+ *      separators and camelCase still separate words: `vehicleLat`, `lat-deg`, `pos-x`, `Vehicle Latitude`,
+ *      `geo.lat` and `device.position` match (second review round, M-1); it matches when any word is a token.
  * Over-matching only hides a value; a new variant is added to LOCATION_KEY_TOKENS.
  */
 export function isLocationKey(key: string): boolean {
@@ -113,8 +134,24 @@ export function isLocationKey(key: string): boolean {
   return (
     LOCATION_KEY_TOKENS.includes(whole) ||
     LOCATION_KEY_PREFIXES.some((p) => whole.startsWith(p)) ||
-    k.split(/[_0-9]+/).some((t) => LOCATION_KEY_TOKENS.includes(t))
+    k.split(/[_0-9]+/).some((t) => LOCATION_KEY_TOKENS.includes(t)) ||
+    locationKeyWords(key).some((w) => LOCATION_KEY_TOKENS.includes(w))
   );
+}
+
+/**
+ * The words of an ASCII key, split before it is stripped or lower-cased: an upper-case run followed by a capitalised
+ * word is split (`GPSLat` -> `GPS_Lat`), a lower-case letter or digit followed by a capital is split
+ * (`vehicleLat` -> `vehicle_Lat`), A-Z become a-z (ASCII only, like the SQL copy), and the result is split on every
+ * character that is not a-z. `LATency` gives `la`, `tency` and `ABCDe` gives `abc`, `de`: neither is a position word.
+ */
+export function locationKeyWords(key: string): string[] {
+  return key
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[A-Z]/g, (c) => c.toLowerCase())
+    .split(/[^a-z]+/)
+    .filter((w) => w !== '');
 }
 
 /** A DATOMS category id as the privacy settings list it (the same rule as `mapCategoryId` in the worker). */

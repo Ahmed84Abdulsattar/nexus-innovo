@@ -251,7 +251,17 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
       await this.tx(async (trx) => {
         await trx
           .updateTable('core.asset')
-          .set({ last_seen_at: at, retired_at: null })
+          // A retired asset that comes back loses its stored DATOMS category id (Q71 second review round, L-c):
+          // its category may have changed while it was away, and the id decides whether its position is shown.
+          // With no id it is hidden (fail closed) until the next asset-state run writes the current one.
+          // SET sees the row as it was, so only rows that were retired are cleared.
+          .set({
+            last_seen_at: at,
+            retired_at: null,
+            source_type_id: sql<
+              string | null
+            >`CASE WHEN retired_at IS NOT NULL THEN NULL ELSE source_type_id END`,
+          })
           .where('source_system', '=', sourceSystem)
           .where('external_id', 'in', batch)
           .execute();

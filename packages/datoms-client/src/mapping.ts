@@ -67,17 +67,22 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
  * - U+061C (Arabic letter mark), U+200B-U+200F (zero-width space, joiners, LRM, RLM);
  * - U+00AD (soft hyphen) and U+180E (Mongolian vowel separator);
  * - U+2028 / U+2029 (line and paragraph separators);
- * - the bidi embeddings and overrides U+202A-U+202E and isolates U+2066-U+2069;
- * - U+2060-U+2064 (word joiner, invisible operators) and U+206A-U+206F (deprecated format characters);
- * - U+FEFF (zero-width no-break space / byte order mark) and U+FFF9-U+FFFB (interlinear annotation);
- * - the tag characters U+E0000-U+E007F (in UTF-16 the pair \uDB40 + \uDC00-\uDC7F; security follow-up of Q55);
+ * - the bidi embeddings and overrides U+202A-U+202E;
+ * - the whole block U+2060-U+206F (word joiner, invisible operators, the bidi isolates U+2066-U+2069, the
+ *   deprecated format characters; second review round, L-e);
+ * - U+FEFF (zero-width no-break space / byte order mark) and U+FFF0-U+FFFB (unassigned specials and the
+ *   interlinear annotation characters);
+ * - the whole block U+E0000-U+E0FFF: tags, variation selectors U+E0100-U+E01EF and the rest of the plane-14 block
+ *   (in UTF-16 \uDB40-\uDB43 followed by a low surrogate; L-e);
  * - more invisible or blank-looking characters (Q71 security review L4): U+034F (combining grapheme joiner),
  *   the Hangul fillers U+115F, U+1160, U+3164, U+FFA0, the Khmer vowels U+17B4, U+17B5, the Mongolian free
- *   variation selectors U+180B-U+180D and U+180F, the variation selectors U+FE00-U+FE0F and U+E0100-U+E01EF
- *   (the pair \uDB40 + \uDD00-\uDDEF), and the musical format characters U+1D173-U+1D17A (\uD834 + \uDD73-\uDD7A).
+ *   variation selectors U+180B-U+180D and U+180F, the variation selectors U+FE00-U+FE0F, and the musical format
+ *   characters U+1D173-U+1D17A (\uD834 + \uDD73-\uDD7A);
+ * - the shorthand format controls U+1BCA0-U+1BCA3 (\uD82F + \uDCA0-\uDCA3) and the Egyptian hieroglyph format
+ *   controls U+13430-U+1343F (\uD80D + \uDC30-\uDC3F) (L-e).
  */
 const UNSAFE_CLASS =
-  '[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\u206A-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F\uDD00-\uDDEF]|\uD834[\uDD73-\uDD7A]';
+  '[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|[\uDB40-\uDB43][\uDC00-\uDFFF]|\uD834[\uDD73-\uDD7A]|\uD82F[\uDCA0-\uDCA3]|\uD80D[\uDC30-\uDC3F]';
 // A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
 const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
 // The class lists combining marks (U+034F, the variation selectors U+FE00-U+FE0F) on purpose, one code unit at a
@@ -691,9 +696,8 @@ export function redactFixtureCoordinates<T>(
 export { LOCATION_PARAMETER_KEYS };
 
 /**
- * Which bulk parameters carry a position (docs/07 section 3.6). The one matcher is `isLocationKey` in
- * @nexus/shared, also used by the API: NFKC, only `[A-Za-z0-9_]` kept, lower case; then the listed names,
- * `location`, `position`, `coordinates`, `geometry` and every `gps_` key.
+ * Which bulk parameters carry a position (docs/07 section 3.6). Only a name kept for the callers here: the rule is
+ * `isLocationKey` in @nexus/shared (see its docstring), which the API uses too.
  */
 export function isLocationParameterKey(key: string): boolean {
   return isLocationKey(key);

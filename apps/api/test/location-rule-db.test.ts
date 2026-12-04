@@ -127,10 +127,64 @@ const KEYS: string[] = [
   'calculated_idle_hour',
   'geometric_mean',
   'mlat',
-  'locations',
   'mc_st',
   '',
 ];
+
+/**
+ * Second review round (M-1, L-a, L-d): keys whose answer is fixed, checked against both the TypeScript rule and SQL.
+ * Decided (L-a): `locations` and `positions` match. They name lists of positions, which are positions all the same,
+ * and over-matching only hides values of categories that are not reviewed.
+ */
+const MUST_MATCH: string[] = [
+  // Separators and camelCase split words before anything is stripped (M-1).
+  'vehicleLat',
+  'lat-deg',
+  'pos-x',
+  'Vehicle Latitude',
+  'device.position',
+  'geo.lat',
+  // Whole-key-only matches: no single part is a token.
+  'la_t',
+  'g_eo',
+  'co_ords',
+  // Slow-path prefix matches.
+  'GPSLat',
+  'GNSS-Fix',
+  // Only separators around a token.
+  '__lat__',
+  // The second-round words.
+  'coordinate',
+  'loc',
+  'locations',
+  'positions',
+  'lats',
+  'lngs',
+  'geom',
+  'geohash',
+  'geojson',
+  'easting',
+  'northing',
+  'utm',
+  'mgrs',
+  'wkt',
+  'siteUTMEasting',
+];
+const MUST_NOT_MATCH: string[] = [
+  'LATency',
+  'ABCDe',
+  // Slow-path negatives.
+  'Latency',
+  'PLATFORM',
+  'MLAT',
+  // Only separators or digits.
+  '_',
+  '123',
+];
+KEYS.push(...MUST_MATCH, ...MUST_NOT_MATCH);
+
+/** A non-C collation that maps I and i differently from ASCII (the first one the server has). */
+const TURKISH_COLLATIONS = ['tr-TR-x-icu', 'tr-x-icu', 'tr_TR', 'tr-TR'];
 
 describe('isLocationShown, through locationShown (TypeScript)', () => {
   it.each(CASES)('%s', (_label, reviewed, withheld, typeId, shown) => {
@@ -177,6 +231,44 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)(
       const { rows } = await sql<{ hit: boolean }>`
           SELECT ${locationKeySql(sql`${key}::text`)} AS hit`.execute(db);
       expect(rows[0]?.hit).toBe(isLocationKey(key));
+    });
+
+    it.each([
+      ...MUST_MATCH.map((k) => [JSON.stringify(k), k, true] as const),
+      ...MUST_NOT_MATCH.map((k) => [JSON.stringify(k), k, false] as const),
+    ])('fixed answer (second round): %s', async (_label, key, hit) => {
+      expect(isLocationKey(key)).toBe(hit);
+      const { rows } = await sql<{ hit: boolean }>`
+          SELECT ${locationKeySql(sql`${key}::text`)} AS hit`.execute(db);
+      expect(rows[0]?.hit).toBe(hit);
+    });
+
+    it('ignores the collation of its input: a Turkish collation gives the same answers (L-d, L1)', async () => {
+      const { rows: found } = await sql<{ collname: string }>`
+          SELECT collname FROM pg_collation WHERE collname = ANY(${TURKISH_COLLATIONS}::text[])
+          ORDER BY array_position(${TURKISH_COLLATIONS}::text[], collname::text) LIMIT 1`.execute(
+        db,
+      );
+      const coll = found[0]?.collname;
+      expect(coll, 'a Turkish collation on the test server').toBeDefined();
+      const quoted = sql.raw(`"${coll as string}"`);
+      // The collation really differs: lower('I') is a dotless i there, not i.
+      const { rows: probe } = await sql<{ l: string }>`
+          SELECT lower('I'::text COLLATE ${quoted}) AS l`.execute(db);
+      expect(probe[0]?.l).not.toBe('i');
+      for (const key of [
+        'LATITUDE',
+        'POSITION',
+        'GPSLat',
+        'Vehicle Latitude',
+        'LATency',
+        'PLATFORM',
+        'I',
+      ]) {
+        const { rows } = await sql<{ hit: boolean }>`
+            SELECT ${locationKeySql(sql`(${key}::text COLLATE ${quoted})`)} AS hit`.execute(db);
+        expect(rows[0]?.hit, key).toBe(isLocationKey(key));
+      }
     });
 
     it('the key table covers both answers', () => {

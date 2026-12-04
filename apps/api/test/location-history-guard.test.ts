@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 /**
  * Q71 security review L5: positions stored before a category was withheld (or before Q71 hid unreviewed ones) are
  * still in `telemetry.asset_location_history` (rows are never deleted, CLAUDE.md rule 8; the one-off purge is open
- * question Q72). No endpoint reads that table today, so those old positions cannot leave the API. This guard keeps
+ * question Q74). No endpoint reads that table today, so those old positions cannot leave the API. This guard keeps
  * it that way: a module that starts to read the table must first apply the location rule (`isLocationShown` /
  * `locationShownSql`) and then update this test on purpose.
  */
