@@ -41,10 +41,12 @@ export function Freshness({
       data-offline={offline || undefined}
     >
       {label ? <ClockIcon /> : null}
-      {label ? <span className="font-semibold text-fg">{label}</span> : null}
+      {label ? <span className="font-semibold whitespace-nowrap text-fg">{label}</span> : null}
       {label ? <span aria-hidden="true">·</span> : null}
       <span>{label ? FRESHNESS_LABELS.lastData : FRESHNESS_LABELS.updated}</span>
-      <time dateTime={new Date(lastPacketAt as string).toISOString()}>{when}</time>
+      <time dateTime={new Date(lastPacketAt as string).toISOString()} className="whitespace-nowrap">
+        {when}
+      </time>
     </span>
   );
 }

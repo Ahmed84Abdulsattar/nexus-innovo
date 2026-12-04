@@ -87,7 +87,10 @@ function TileValue({ tile, state, stale }: { tile: Tile; state: ValueState; stal
   return (
     <span className="flex flex-col">
       <span
-        className={cn('text-xl font-semibold break-words', stale && 'text-fg-muted')}
+        className={cn(
+          'text-xl font-semibold min-w-0 [overflow-wrap:anywhere]',
+          stale && 'text-fg-muted',
+        )}
         data-stale={stale || undefined}
       >
         <ReportedValue value={tile.value.value} />
@@ -122,7 +125,7 @@ function TileCard({
   const name = tile.displayName ?? tile.key;
   const body = (
     <>
-      <span className="block text-sm font-medium break-words">{name}</span>
+      <span className="block text-sm font-medium min-w-0 [overflow-wrap:anywhere]">{name}</span>
       <span className="block font-mono text-xs break-all text-fg-muted">
         {tile.displayName ? tile.key : 'raw key, no name yet'}
       </span>

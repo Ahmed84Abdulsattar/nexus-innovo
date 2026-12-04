@@ -1,6 +1,7 @@
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
 import { formatCount, unitSuffix } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
+import { Missing } from '../../../components/data/Missing';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 import { seriesColorVar } from '../chart/palette';
 import { SERIES_SYMBOLS } from '../chart/option';
@@ -42,7 +43,7 @@ function Pick({
   unit: string | null;
   daily: boolean;
 }) {
-  if (!point) return <span>—</span>;
+  if (!point) return <Missing />;
   const when = daily ? formatDubaiDay(point.t) : formatDubaiDateTime(point.t);
   return (
     <span>
@@ -100,7 +101,7 @@ export function WindowSummary({
           const e = extremes(row.points);
           return (
             <li key={row.key} className="rounded-md border border-border p-3 text-sm">
-              <p className="flex items-start gap-2 font-medium break-words">
+              <p className="flex items-start gap-2 font-medium min-w-0 [overflow-wrap:anywhere]">
                 <span
                   aria-hidden="true"
                   className="mt-1.5 inline-block size-2.5 shrink-0 rounded-full"

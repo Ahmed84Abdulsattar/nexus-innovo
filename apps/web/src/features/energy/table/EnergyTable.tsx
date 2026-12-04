@@ -161,7 +161,7 @@ function GroupTable({
       <TBody>
         {rows.map((row) => (
           <Tr key={row.asset.assetId}>
-            <Td className="sticky left-0 z-10 max-w-64 bg-surface-raised py-1 whitespace-normal">
+            <Td className="sticky left-0 z-10 max-w-64 min-w-48 bg-surface-raised py-1 whitespace-normal">
               <AssetLink row={row} />
             </Td>
             <Td>

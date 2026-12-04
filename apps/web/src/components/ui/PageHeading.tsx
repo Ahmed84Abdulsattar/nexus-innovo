@@ -27,7 +27,10 @@ export function PageHeading({
             {eyebrow}
           </p>
         ) : null}
-        <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">{title}</h1>
+        {/* A long DATOMS name wraps anywhere rather than widen the page (S7-06). */}
+        <h1 className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] md:text-3xl">
+          {title}
+        </h1>
         {description ? (
           <p className="mt-1 max-w-prose text-sm text-fg-muted">{description}</p>
         ) : null}
