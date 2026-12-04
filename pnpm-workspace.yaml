@@ -96,3 +96,6 @@ overrides:
   'glob@>=13.0.0 <13.0.7': 13.0.7
   # eslint-plugin-react-hooks and kysely-codegen allow the fixed zod; keep one zod copy (GHSA-mrhx-c7xc-m3w5).
   'zod@>=4.0.0 <4.6.6': 4.6.6
+  # Dev only (jsdom for web tests). jsdom 30.x allows the fixed undici but no jsdom 30 release requires it
+  # (GHSA-xjj6-f33q-929c, GHSA-4w7w-5xrc-9h26, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm and four moderates).
+  'undici@>=8.0.0 <8.12.2': 8.12.2
