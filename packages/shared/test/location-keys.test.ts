@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   categoryIdListSchema,
@@ -5,11 +7,46 @@ import {
   isLocationShown,
   LOCATION_KEY_MAX_CHARS,
   LOCATION_KEY_NAMES,
+  LOCATION_KEY_SUBSTRINGS,
   LOCATION_KEY_TOKENS,
   locationKeyWords,
   normaliseLocationKey,
   stripPositionKeys,
 } from '../src/location-keys.js';
+
+/**
+ * Q75 (Ahmed 2026-12-04): the long position words match inside run-together keys; `location`, `position` and the
+ * short tokens do not. apps/api/test/location-rule-db.test.ts checks the same rows against the SQL copy.
+ */
+export const RUN_TOGETHER_MATCH: readonly string[] = [
+  'vehiclelatitude',
+  'vehicleLATitude', // camelCase split gives `vehicle`, `la`, `titude`; the substring rule still sees `latitude`
+  'gpslongitudedeg',
+  'sitelongitude',
+  'devicegeolocation',
+  'DeviceGeoLocation',
+  'coordinatex',
+  'xcoordinates',
+  'cellgeohash',
+  'shapegeojson',
+  'gridnorthing',
+  'utmnorthing2',
+  'lat_itude', // the `_`-less form is `latitude`
+];
+export const RUN_TOGETHER_NO_MATCH: readonly string[] = [
+  'devicelocation', // `location` stays whole-word only
+  'allocation',
+  'allocation_pct',
+  'composition',
+  'devicepositionx',
+  'latency',
+  'platform',
+  'calculated_energy',
+  'mlat',
+  'geostationary',
+  'northbound',
+  'coordinat', // not the whole word
+];
 
 describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
   const ch = (cp: number) => String.fromCodePoint(cp);
@@ -167,6 +204,34 @@ describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
     expect(locationKeyWords(`${capitals}b`)).toEqual([`${'a'.repeat(39_999)}`, 'ab']);
     expect(locationKeyWords(capitals)).toEqual(['a'.repeat(40_000)]);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it('matches the long position words inside run-together keys (Q75, Ahmed 2026-12-04)', () => {
+    for (const k of RUN_TOGETHER_MATCH) expect(isLocationKey(k), k).toBe(true);
+    for (const k of RUN_TOGETHER_NO_MATCH) expect(isLocationKey(k), k).toBe(false);
+    // Every listed long word is a substring rule, and each is still a whole-word token too.
+    for (const w of LOCATION_KEY_SUBSTRINGS) {
+      expect(isLocationKey(`zz${w}zz`), w).toBe(true);
+      expect(LOCATION_KEY_TOKENS, w).toContain(w);
+    }
+    // `location`, `position` and the short tokens are never part of the substring rule.
+    for (const w of ['location', 'position', 'lat', 'lon', 'lng', 'long', 'pos', 'geo', 'gps']) {
+      expect(LOCATION_KEY_SUBSTRINGS, w).not.toContain(w);
+    }
+  });
+
+  it('classifies every DATOMS parameter key exactly as before Q75: only `lat` and `long` match', () => {
+    const md = readFileSync(
+      fileURLToPath(new URL('../../../docs/source/datoms-parameters.md', import.meta.url)),
+      'utf8',
+    );
+    // Every key cell of the four category tables (`| name | `key` | unit |`) and of the shared-keys table.
+    const keys = new Set(
+      [...md.matchAll(/^\|(?:[^|\n]*\|)?\s*`([^`]+)`\s*\|/gm)].map((m) => m[1]!),
+    );
+    // 164 rows over four categories, 120 distinct keys (the docs called it "the 121 keys").
+    expect(keys.size).toBe(120);
+    expect([...keys].filter((k) => isLocationKey(k)).sort()).toEqual(['lat', 'long']);
   });
 
   it('matches a key whose `_`-less form is a token, even when the parts are not (whole-key check)', () => {

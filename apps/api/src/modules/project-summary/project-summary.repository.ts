@@ -1,6 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { LOCATION_KEY_MAX_CHARS, LOCATION_KEY_PREFIXES, LOCATION_KEY_TOKENS } from '@nexus/shared';
+import {
+  LOCATION_KEY_MAX_CHARS,
+  LOCATION_KEY_PREFIXES,
+  LOCATION_KEY_SUBSTRINGS,
+  LOCATION_KEY_TOKENS,
+} from '@nexus/shared';
 import type {
   DisplayStatus,
   EnergySummary,
@@ -110,7 +115,8 @@ const REPLACE_BOTH_WITH_UNDERSCORE = '\\1_\\2';
  *   - Otherwise only `[A-Za-z0-9_]` is kept and A-Z become a-z with `translate` (never `lower`, whose result depends
  *     on the collation, for example a Turkish one), the key is split on `_` and digits
  *     (`regexp_split_to_array(norm, '[_0-9]+')`), and it matches when a token or the whole key without `_` is one of
- *     LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or `gnss` (`starts_with`);
+ *     LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or `gnss` (`starts_with`), or the `_`-less key
+ *     contains one of LOCATION_KEY_SUBSTRINGS (`strpos`; Q75);
  *   - and, like `locationKeyWords`, the raw key is split into words before anything is stripped or lower-cased
  *     (`regexp_replace` for the camelCase boundaries, `translate` for A-Z, then `regexp_split_to_array(.., '[^a-z]+')`),
  *     so `vehicleLat`, `lat-deg` and `geo.lat` match (second review round, M-1).
@@ -132,10 +138,16 @@ export function locationKeySql(key: RawBuilder<unknown>) {
       LOCATION_KEY_PREFIXES.map((p) => sql`starts_with(${n}, ${p}::text)`),
       sql` OR `,
     );
+  const containsWord = (n: RawBuilder<unknown>) =>
+    sql.join(
+      LOCATION_KEY_SUBSTRINGS.map((w) => sql`strpos(${n}, ${w}::text) > 0`),
+      sql` OR `,
+    );
   const test = (n: RawBuilder<unknown>) =>
     sql`(regexp_split_to_array(${n}, '[_0-9]+') && ${tokens}::text[]
       OR replace(${n}, '_', '') = ANY(${tokens}::text[])
-      OR ${startsWithPrefix(sql`replace(${n}, '_', '')`)})`;
+      OR ${startsWithPrefix(sql`replace(${n}, '_', '')`)}
+      OR ${containsWord(sql`replace(${n}, '_', '')`)})`;
   const norm = sql`translate(regexp_replace(${raw}, '[^A-Za-z0-9_]', '', 'g'), ${UPPER}, ${LOWER})`;
   // The camelCase split, linear like `locationKeyWords` (a single capital with a lookahead, final review Low-1). The
   // replacement strings are bound parameters, so `standard_conforming_strings` cannot change their backslashes (Low-2).
