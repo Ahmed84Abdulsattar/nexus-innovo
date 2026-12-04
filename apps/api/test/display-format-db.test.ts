@@ -129,13 +129,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ).rejects.toThrow(/parameter_display_format_chk/);
     });
 
-    it('neither service role may change a hint', async () => {
+    it('neither service role may set a hint, on update or on insert (security review M1)', async () => {
       for (const role of ['nexus_api', 'nexus_worker']) {
-        const { rows } = await admin.query<{ ok: boolean }>(
-          `SELECT has_column_privilege($1, 'telemetry.parameter', 'display_format', 'UPDATE') AS ok`,
-          [role],
-        );
-        expect(rows[0]?.ok, role).toBe(false);
+        for (const priv of ['UPDATE', 'INSERT']) {
+          for (const col of ['display_format', 'energy_role']) {
+            const { rows } = await admin.query<{ ok: boolean }>(
+              `SELECT has_column_privilege($1, 'telemetry.parameter', $2, $3) AS ok`,
+              [role, col, priv],
+            );
+            expect(rows[0]?.ok, `${role} ${priv} ${col}`).toBe(false);
+          }
+        }
       }
     });
 

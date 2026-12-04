@@ -178,6 +178,11 @@ GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA integration TO nexus_worker;
 REVOKE UPDATE ON integration.api_call FROM nexus_worker;
 REVOKE UPDATE ON telemetry.parameter FROM nexus_worker;
 GRANT UPDATE (data_type, last_seen_at) ON telemetry.parameter TO nexus_worker;
+-- The poll inserts a new dictionary row with only its identity and data type (apps/worker/src/poll/poll-store.ts);
+-- display name, unit, category, hidden flag, display_format and energy_role are admin or migration data the worker
+-- may not set, not even on insert (0017 security review M1). The REVOKE also removes any older column INSERT grant.
+REVOKE INSERT ON telemetry.parameter FROM nexus_worker;
+GRANT INSERT (source_system, source_type_name, key, data_type) ON telemetry.parameter TO nexus_worker;
 -- The linking writes only these columns of a to-do item: it never changes who an item is about (source system,
 -- entity type, id), nor who resolved it (resolved_by is cleared when a retired project reopens an item).
 REVOKE INSERT, UPDATE ON integration.link_todo FROM nexus_worker;

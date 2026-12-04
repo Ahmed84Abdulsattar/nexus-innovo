@@ -30,6 +30,10 @@
 --     the two pairs the web chart offered under that key) as `load`; Solar Inverter `inv_power` and `sol_enrg` as
 --     `generation`. These are the R-25 keys of docs/proposals/energy-parameters.md (approved 2026-11-27), all tagged
 --     `energy` by migration 0010, so only the role is set here. Like the hint, no service role can change it.
+--   * Security review M1: nexus_worker inserts dictionary rows with only (source_system, source_type_name, key,
+--     data_type); the table-level INSERT is replaced by that column list, so the worker cannot set a hint, a role,
+--     a category or a name on insert either. db/roles.sql holds the same grant (re-applied after every `up`); the
+--     DO blocks below keep it true after this migration alone and restore the table-level INSERT on `down`, like 0015.
 --
 -- Rows are never deleted (CLAUDE.md rule 8): the down migration drops the new columns (and with them the hints) and
 -- the reference table it created, but keeps the dictionary rows it inserted. db:migrate runs every migration in one
@@ -95,8 +99,25 @@ UPDATE telemetry.parameter p
   ) AS x(t, k, role)
  WHERE p.source_system = 'datoms' AND p.source_type_name = x.t AND p.key = x.k;
 
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
+    REVOKE INSERT ON telemetry.parameter FROM nexus_worker;
+    GRANT INSERT (source_system, source_type_name, key, data_type) ON telemetry.parameter TO nexus_worker;
+  END IF;
+END $$;
+
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
+
+-- The table-level INSERT of the schema-wide telemetry grant comes back (db/roles.sql of a branch without 0017).
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
+    REVOKE INSERT ON telemetry.parameter FROM nexus_worker;
+    GRANT INSERT ON telemetry.parameter TO nexus_worker;
+  END IF;
+END $$;
 
 ALTER TABLE telemetry.parameter DROP COLUMN IF EXISTS energy_role;
 DROP TABLE IF EXISTS core.nameplate_field;

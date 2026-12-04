@@ -99,12 +99,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await expect(
         admin.query(`UPDATE telemetry.parameter SET energy_role = 'solar' WHERE key = 'watt'`),
       ).rejects.toThrow(/parameter_energy_role_chk/);
+      // Neither service role may set a role or a hint, on update or on insert (security review M1).
       for (const role of ['nexus_api', 'nexus_worker']) {
-        const r = await admin.query<{ ok: boolean }>(
-          `SELECT has_column_privilege($1, 'telemetry.parameter', 'energy_role', 'UPDATE') AS ok`,
-          [role],
-        );
-        expect(r.rows[0]?.ok, role).toBe(false);
+        for (const priv of ['UPDATE', 'INSERT']) {
+          for (const col of ['energy_role', 'display_format']) {
+            const r = await admin.query<{ ok: boolean }>(
+              `SELECT has_column_privilege($1, 'telemetry.parameter', $2, $3) AS ok`,
+              [role, col, priv],
+            );
+            expect(r.rows[0]?.ok, `${role} ${priv} ${col}`).toBe(false);
+          }
+        }
       }
     });
 
