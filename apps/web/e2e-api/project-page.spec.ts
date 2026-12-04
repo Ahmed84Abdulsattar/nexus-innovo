@@ -1,12 +1,10 @@
 import { mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import process from 'node:process';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import type * as PgModule from 'pg';
+import { type Query, withDb } from './db';
 
-// The project page (S4-04, S4-05, S4-07) against the REAL local API (AUTH_MODE=dev) and the
-// dedicated `nexus_e2e_api` database. The spec seeds three assets into sample project 01 (tagged,
+// The project page (S4-04, S4-05, S4-07) against the REAL local API (AUTH_MODE=dev) and this
+// run's own database (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds three assets into sample project 01 (tagged,
 // and removed afterwards), because the worker only writes live state while it runs. The page reads
 // the Nexus API only. No ArcGIS key is set in this run, so the map says "Map key not configured";
 // the pins are checked through "N on the map", the count of markers handed to the map.
@@ -14,8 +12,6 @@ import type * as PgModule from 'pg';
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-s4-04';
-const ADMIN_URL =
-  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 const apiOrigin = `http://localhost:${process.env['E2E_API_PORT'] ?? 3300}`;
 const PROJECT_01 = '00000000-0000-4000-8000-00000000e001';
 const VIEWER_GROUP = '00000000-0000-4000-8000-00000000a005';
@@ -24,31 +20,6 @@ const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 const shot = (page: Page, name: string) =>
   shotsDir ? page.screenshot({ path: `${shotsDir}/${name}.png`, fullPage: true }) : undefined;
-
-/** `pg` is a dependency of the API, not of the web app: resolve it from there. */
-async function withDb<T>(
-  work: (query: (text: string, args?: unknown[]) => Promise<unknown>) => Promise<T>,
-) {
-  // The spec writes and deletes rows: it only ever talks to a database on this machine.
-  const url = new URL(ADMIN_URL);
-  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
-  }
-  if (url.pathname !== '/nexus_e2e_api' || url.search !== '') {
-    throw new Error('The e2e spec seeds only the dedicated nexus_e2e_api database.');
-  }
-  const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
-  const { Client } = requireFromApi('pg') as typeof PgModule;
-  const client = new Client({ connectionString: ADMIN_URL });
-  await client.connect();
-  try {
-    return await work((text, args) => client.query(text, args));
-  } finally {
-    await client.end();
-  }
-}
-
-type Query = (text: string, args?: unknown[]) => Promise<unknown>;
 
 async function cleanup(q: Query) {
   const assetLike = [`${TAG}-%`];
@@ -116,6 +87,16 @@ const ASSETS: NewAsset[] = [
 async function seed() {
   await withDb(async (q) => {
     await cleanup(q);
+    // The counts below ("3 assets, 2 on the map", "2 assets") are exact: this run's database is created fresh (the
+    // seed puts no asset in any project) and every spec removes its own rows. Say so plainly if one did not.
+    const { rows: others } = await q('SELECT external_id FROM core.asset WHERE project_id = $1', [
+      PROJECT_01,
+    ]);
+    if (others.length > 0) {
+      throw new Error(
+        `Sample project 01 already has ${others.length} asset(s) (${JSON.stringify(others)}): an earlier spec of this run left them.`,
+      );
+    }
     await q(
       `INSERT INTO telemetry.status_map (source_system, source_value, display_status)
        VALUES ('sample', $1, 'running')`,
@@ -166,7 +147,7 @@ async function signInAs(page: Page, who: 'Admin' | 'Viewer') {
   await expect(header.getByText(`Demo ${who}`)).toBeAttached();
 }
 
-/** Removes any grant on the viewer group (an earlier crashed run could leave one), as the admin. */
+/** Removes any grant on the viewer group (an earlier spec or a failed attempt in this run could leave one), as the admin. */
 async function clearViewerGrants(request: APIRequestContext) {
   const token = await request.post(`${apiOrigin}/v1/dev/token`, { data: { user: 'admin' } });
   const { accessToken } = (await token.json()) as { accessToken: string };

@@ -1,21 +1,17 @@
 import { mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import type * as PgModule from 'pg';
+import { type Query, withDb } from './db';
 
-// The equipment table (S6-06) and the device card (S6-07) against the REAL local API (AUTH_MODE=dev) and the
-// dedicated `nexus_e2e_api` database. The spec seeds two assets into sample project 01 with a nameplate
+// The equipment table (S6-06) and the device card (S6-07) against the REAL local API (AUTH_MODE=dev) and this
+// run's own database (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds two assets into sample project 01 with a nameplate
 // (`asset_info`), a latest packet, a current status and observed status history (tagged, and removed afterwards),
 // because the worker only writes live state while it runs. The page reads the Nexus API only.
 // Needs PostgreSQL on localhost:5432 (docker compose up -d, or scripts/pg-local.ps1 start).
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-s6-06';
-const ADMIN_URL =
-  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 const apiOrigin = `http://localhost:${process.env['E2E_API_PORT'] ?? 3300}`;
 const PROJECT_01 = '00000000-0000-4000-8000-00000000e001';
 const VIEWER_GROUP = '00000000-0000-4000-8000-00000000a005';
@@ -27,31 +23,6 @@ const shot = (page: Page, name: string) =>
 
 /** Yesterday in Dubai (UTC+4 all year), the day the seeded history is on. */
 const YESTERDAY = new Date(Date.now() + 4 * 3_600_000 - 86_400_000).toISOString().slice(0, 10);
-
-/** `pg` is a dependency of the API, not of the web app: resolve it from there. */
-async function withDb<T>(
-  work: (query: (text: string, args?: unknown[]) => Promise<unknown>) => Promise<T>,
-) {
-  // The spec writes and deletes rows: it only ever talks to a database on this machine.
-  const url = new URL(ADMIN_URL);
-  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
-  }
-  if (url.pathname !== '/nexus_e2e_api' || url.search !== '') {
-    throw new Error('The e2e spec seeds only the dedicated nexus_e2e_api database.');
-  }
-  const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
-  const { Client } = requireFromApi('pg') as typeof PgModule;
-  const client = new Client({ connectionString: ADMIN_URL });
-  await client.connect();
-  try {
-    return await work((text, args) => client.query(text, args));
-  } finally {
-    await client.end();
-  }
-}
-
-type Query = (text: string, args?: unknown[]) => Promise<unknown>;
 
 async function cleanup(q: Query) {
   const assetLike = [`${TAG}-%`];
@@ -190,7 +161,7 @@ async function adminHeaders(request: APIRequestContext) {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
-/** Removes any grant on the viewer group (an earlier crashed run could leave one), as the admin. */
+/** Removes any grant on the viewer group (an earlier spec or a failed attempt in this run could leave one), as the admin. */
 async function clearViewerGrants(request: APIRequestContext) {
   const headers = await adminHeaders(request);
   const list = await request.get(`${apiOrigin}/v1/admin/project-access?groupId=${VIEWER_GROUP}`, {

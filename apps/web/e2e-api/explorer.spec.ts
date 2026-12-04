@@ -1,21 +1,17 @@
 import { mkdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import type * as PgModule from 'pg';
+import { type Query, withDb } from './db';
 
-// The data explorer (S7-03) against the REAL local API (AUTH_MODE=dev) and the dedicated
-// `nexus_e2e_api` database. The spec seeds one generator in sample project 01 with its parameters,
+// The data explorer (S7-03) against the REAL local API (AUTH_MODE=dev) and this
+// run's own database (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds one generator in sample project 01 with its parameters,
 // a latest packet and 5-minute, hourly and daily rollups (tagged, and removed afterwards), because
 // the worker only writes them while it runs. The page reads the Nexus API only.
 // Needs PostgreSQL on localhost:5432 (docker compose up -d, or scripts/pg-local.ps1 start).
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-s7-03';
-const ADMIN_URL =
-  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 const PROJECT_01 = '00000000-0000-4000-8000-00000000e001';
 const DG_NAME = 'E2E explorer DG';
 /** A long asset name (DATOMS names are free text) for the tooltip width check. */
@@ -26,31 +22,6 @@ const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 const shot = (page: Page, name: string) =>
   shotsDir ? page.screenshot({ path: `${shotsDir}/${name}.png`, fullPage: true }) : undefined;
-
-/** `pg` is a dependency of the API, not of the web app: resolve it from there. */
-async function withDb<T>(
-  work: (query: (text: string, args?: unknown[]) => Promise<unknown>) => Promise<T>,
-) {
-  // The spec writes and deletes rows: it only ever talks to a database on this machine.
-  const url = new URL(ADMIN_URL);
-  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
-  }
-  if (url.pathname !== '/nexus_e2e_api' || url.search !== '') {
-    throw new Error('The e2e spec seeds only the dedicated nexus_e2e_api database.');
-  }
-  const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
-  const { Client } = requireFromApi('pg') as typeof PgModule;
-  const client = new Client({ connectionString: ADMIN_URL });
-  await client.connect();
-  try {
-    return await work((text, args) => client.query(text, args));
-  } finally {
-    await client.end();
-  }
-}
-
-type Query = (text: string, args?: unknown[]) => Promise<unknown>;
 
 async function cleanup(q: Query) {
   const assetLike = [`${TAG}-%`];

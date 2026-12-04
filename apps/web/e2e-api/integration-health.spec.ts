@@ -1,45 +1,21 @@
 import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import process from 'node:process';
 import { expect, test, type Page } from '@playwright/test';
-import type * as PgModule from 'pg';
+import { withDb } from './db';
 
-// Integration health (S3-06) against the REAL local API (AUTH_MODE=dev) and the local database. The spec
+// Integration health (S3-06) against the REAL local API (AUTH_MODE=dev) and this run's own database. The spec
 // seeds `integration.sync_run`, `api_call` and `link_todo` rows (tagged, and removed afterwards), because
 // the worker only writes them while it runs. The page reads Nexus's API only. Needs PostgreSQL on
 // localhost:5432.
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-s3-06';
-const ADMIN_URL =
-  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 
 const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 const shot = (page: Page, name: string) =>
   shotsDir ? page.screenshot({ path: `${shotsDir}/${name}.png`, fullPage: true }) : undefined;
-
-/** `pg` is a dependency of the API, not of the web app: resolve it from there. */
-async function withDb<T>(
-  work: (query: (text: string, args?: unknown[]) => Promise<unknown>) => Promise<T>,
-) {
-  // The spec writes and deletes rows: it only ever talks to a database on this machine.
-  const host = new URL(ADMIN_URL).hostname;
-  if (host !== 'localhost' && host !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${host}: the e2e database must be on localhost.`);
-  }
-  const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
-  const { Client } = requireFromApi('pg') as typeof PgModule;
-  const client = new Client({ connectionString: ADMIN_URL });
-  await client.connect();
-  try {
-    return await work((text, args) => client.query(text, args));
-  } finally {
-    await client.end();
-  }
-}
 
 const pollDetails = {
   e2eTag: TAG,

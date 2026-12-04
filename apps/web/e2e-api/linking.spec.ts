@@ -1,51 +1,21 @@
 import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import process from 'node:process';
 import { expect, test, type Page } from '@playwright/test';
-import type * as PgModule from 'pg';
+import { withDb } from './db';
 
-// Device linking to-do list (S3-05) against the REAL local API (AUTH_MODE=dev) and the `nexus_e2e_api` database.
+// Device linking to-do list (S3-05) against the REAL local API (AUTH_MODE=dev) and this run's own database.
 // The spec seeds two site to-dos with a suggested project (the worker writes them in production), confirms
 // one as the admin and dismisses the other, and checks what the API now holds. Rows are tagged and removed
 // afterwards. Needs PostgreSQL on localhost:5432.
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-s3-05';
-const ADMIN_URL =
-  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 
 const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 const shot = (page: Page, name: string) =>
   shotsDir ? page.screenshot({ path: `${shotsDir}/${name}.png`, fullPage: true }) : undefined;
-
-/** `pg` is a dependency of the API, not of the web app: resolve it from there. */
-async function withDb<T>(
-  work: (query: (text: string, args?: unknown[]) => Promise<{ rows: unknown[] }>) => Promise<T>,
-) {
-  // The spec seeds and deletes rows: only the dedicated e2e database on this machine, never `nexus`.
-  const url = new URL(ADMIN_URL);
-  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
-  }
-  if (url.pathname !== '/nexus_e2e_api') {
-    throw new Error('Refusing to seed: the database must be nexus_e2e_api.');
-  }
-  if (url.search !== '') {
-    throw new Error('Refusing to seed: the connection string must carry no query parameters.');
-  }
-  const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
-  const { Client } = requireFromApi('pg') as typeof PgModule;
-  const client = new Client({ connectionString: ADMIN_URL });
-  await client.connect();
-  try {
-    return await work((text, args) => client.query(text, args));
-  } finally {
-    await client.end();
-  }
-}
 
 const NAMES = {
   confirm: { site: `${TAG}-site-confirm`, project: `${TAG} Marina Block` },

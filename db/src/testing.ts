@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
 import { migrate } from './admin/migrate.js';
 import { MIGRATIONS_DIR, ROLES_FILE, SEEDS_DIR } from './admin/paths.js';
+import { SERVER_ROLE_LOCK } from './locks.js';
 import { seed } from './admin/seed.js';
 import { withDatabaseName } from './urls.js';
 
@@ -32,9 +33,6 @@ export interface TestDatabase {
   /** Drops the database (connections are terminated). */
   drop: () => Promise<void>;
 }
-
-/** Serialises template builds and clones between processes that share the server (parallel packages). */
-const TEMPLATE_LOCK = 7_241_865_325_823_966n;
 
 /**
  * Changes whenever a migration, roles.sql or a seed changes, and every UTC day. The day matters:
@@ -73,7 +71,7 @@ async function createFromTemplate(admin: pg.Client, name: string, template: stri
   }
 }
 
-/** Builds the template if it does not exist yet. Call with TEMPLATE_LOCK held. The seeded one starts from the bare one. */
+/** Builds the template if it does not exist yet. Call with SERVER_ROLE_LOCK held. The seeded one starts from the bare one. */
 async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, hash: string): Promise<string> {
   const template = `nexus_tpl_${withSeed ? 'seeded' : 'bare'}_${hash}`;
   const exists = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [template]);
@@ -110,13 +108,14 @@ async function cloneTemplate(name: string, withSeed: boolean): Promise<void> {
   const admin = new pg.Client({ connectionString: testDatabaseAdminUrl });
   await admin.connect();
   try {
-    // Only the build is serialised; once the template exists, copies run in parallel.
-    await admin.query('SELECT pg_advisory_lock($1)', [TEMPLATE_LOCK.toString()]);
+    // Only the build is serialised; once the template exists, copies run in parallel. The lock serialises builds
+    // whose admin connection is on the same database (`postgres`, as docs/14 says), see SERVER_ROLE_LOCK.
+    await admin.query('SELECT pg_advisory_lock($1)', [SERVER_ROLE_LOCK.toString()]);
     let template: string;
     try {
       template = await ensureTemplate(admin, testDatabaseAdminUrl, withSeed, schemaHash());
     } finally {
-      await admin.query('SELECT pg_advisory_unlock($1)', [TEMPLATE_LOCK.toString()]);
+      await admin.query('SELECT pg_advisory_unlock($1)', [SERVER_ROLE_LOCK.toString()]);
     }
     await createFromTemplate(admin, name, template);
   } finally {
