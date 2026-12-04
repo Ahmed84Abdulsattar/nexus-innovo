@@ -73,6 +73,8 @@ export class AssetStateJob implements OnModuleInit {
         connector: this.connector,
         mode: this.mode,
         subset,
+        onSettingInvalid: (setting) =>
+          this.logger.warn(JSON.stringify({ event: 'nexus.sync.setting_invalid', setting })),
         onLabelsCapped: (n) =>
           this.logger.warn(
             JSON.stringify({

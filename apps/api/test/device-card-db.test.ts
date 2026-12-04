@@ -10,6 +10,8 @@ const P1 = sample(1); // project manager: yes; site user: no; viewer: no
 const P2 = sample(2); // project manager: yes; site user: yes
 const P5 = sample(5); // project manager: no; site user: yes
 const NO_SUCH = '99999999-0000-4000-8000-000000000001';
+/** privacy.location_reviewed_category_ids in these tests (Q71): 12 is shown, 67 is reviewed but withheld. */
+const REVIEWED = ['12', '67', '18'];
 
 interface NewAsset {
   project: string | null;
@@ -191,6 +193,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
     );
     await admin.query(`UPDATE telemetry.parameter SET is_hidden = true WHERE key = 'secret'`);
     await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+    // Q71: positions are shown only for reviewed categories; the tests use 12 (and 67, which is also withheld).
+    await setSetting('privacy.location_reviewed_category_ids', REVIEWED);
     // March 2026 for the history rows; the seeded partitions cover the months around today.
     await admin.query(
       `SELECT core.create_range_partitions('telemetry.asset_status_history', 'month', '2026-03-01', 1)`,
@@ -501,12 +505,98 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       }
     });
 
-    it('shows every position when nothing is withheld', async () => {
+    it('shows the position of a reviewed category when nothing is withheld', async () => {
       await setSetting('privacy.location_withheld_category_ids', []);
       try {
         expect((await card(truck)).location).toMatchObject({ latitude: 25.2 });
       } finally {
         await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+      }
+    });
+
+    it('Q71: hides an unreviewed category, and an unknown one, even when nothing is withheld', async () => {
+      await setSetting('privacy.location_withheld_category_ids', []);
+      await setSetting('privacy.location_reviewed_category_ids', ['67']);
+      try {
+        expect((await card(truck)).location).toMatchObject({ latitude: 25.2 });
+        expect((await card(dg)).location).toBeNull(); // 12 is not reviewed now
+        expect((await card(unknownCat)).location).toBeNull();
+      } finally {
+        await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+        await setSetting('privacy.location_reviewed_category_ids', REVIEWED);
+      }
+    });
+
+    it('Q71 review M2: an asset whose category id was cleared (DATOMS sent null) gets no position', async () => {
+      expect((await card(dg)).location).not.toBeNull();
+      await admin.query(`UPDATE core.asset SET source_type_id = NULL WHERE id = $1`, [dg]);
+      try {
+        const c = await card(dg);
+        expect(c.location).toBeNull();
+        expect(c.latest.values.map((v) => v.key)).not.toContain('lat');
+      } finally {
+        await admin.query(`UPDATE core.asset SET source_type_id = '12' WHERE id = $1`, [dg]);
+      }
+    });
+
+    it('Q71: fails closed when the reviewed setting is missing or invalid', async () => {
+      expect((await card(dg)).location).not.toBeNull();
+      try {
+        await admin.query(
+          `DELETE FROM core.setting WHERE key = 'privacy.location_reviewed_category_ids'`,
+        );
+        expect((await card(dg)).location).toBeNull();
+        await setSetting('privacy.location_reviewed_category_ids', 'all');
+        expect((await card(dg)).location).toBeNull();
+        await setSetting('privacy.location_reviewed_category_ids', ['12', 'not valid']);
+        expect((await card(dg)).location).toBeNull();
+      } finally {
+        await setSetting('privacy.location_reviewed_category_ids', REVIEWED);
+      }
+    });
+
+    it('the shared key matcher: padded, invisible-character and object-name keys are dropped when hidden', async () => {
+      const odd = [
+        ' LAT ',
+        `la${String.fromCharCode(0x200b)}t`,
+        'gps_speed',
+        'Position',
+        'geometry',
+      ];
+      await admin.query(
+        `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, data_type)
+         SELECT 'sample', 'DGX', k, k, 'number' FROM unnest($1::text[]) k`,
+        [odd],
+      );
+      const [before] = (
+        await admin.query<{ values: Record<string, unknown> }>(
+          `SELECT values FROM telemetry.latest_packet WHERE asset_id = $1`,
+          [dg],
+        )
+      ).rows;
+      await admin.query(
+        `UPDATE telemetry.latest_packet SET values = values || $2::jsonb WHERE asset_id = $1`,
+        [dg, JSON.stringify(Object.fromEntries(odd.map((k, i) => [k, i + 1])))],
+      );
+      try {
+        // Shown (12 is reviewed): the keys are ordinary values.
+        const shown = (await card(dg)).latest.values.map((v) => v.key);
+        for (const k of odd) expect(shown, JSON.stringify(k)).toContain(k);
+        // Hidden: every one of them is dropped in SQL.
+        await setSetting('privacy.location_reviewed_category_ids', ['67']);
+        const hidden = (await card(dg)).latest.values.map((v) => v.key);
+        for (const k of odd) expect(hidden, JSON.stringify(k)).not.toContain(k);
+        expect(hidden).toContain('kw');
+      } finally {
+        await setSetting('privacy.location_reviewed_category_ids', REVIEWED);
+        await admin.query(
+          `UPDATE telemetry.latest_packet SET values = $2::jsonb WHERE asset_id = $1`,
+          [dg, JSON.stringify(before?.values ?? {})],
+        );
+        await admin.query(
+          `DELETE FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = ANY($1::text[])`,
+          [odd],
+        );
       }
     });
   });
@@ -654,12 +744,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       GPS_X: 1,
       ' Lon ': 3,
       location: { lat: 1, lng: 2 },
-      position: 'text stays',
+      position: 'Gate 3', // removed too: position, location, coordinates and geometry are position keys
+      Coordinates: [55.2, 25.1],
       ok: 1,
     };
     const CLEAN = {
       nested: { keep: 'a', deeper: [{ ok: true }] },
-      position: 'text stays',
       ok: 1,
     };
 

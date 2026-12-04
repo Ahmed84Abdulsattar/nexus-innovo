@@ -56,8 +56,9 @@ export async function seedFixtureCatalogue(db: Database): Promise<void> {
     repo: new KyselyCatalogueRepository(db),
     settings: (await loadCatalogueSettings(db)).retire,
   });
-  // The asset-state job writes the DATOMS category id; tests use one that is not withheld (Q55).
-  await sql`UPDATE core.asset SET source_type_id = '1'`.execute(db);
+  // The asset-state job writes the DATOMS category id; tests use DG Set (18), which the seed lists as reviewed and
+  // not withheld, so positions are kept (Q55, Q71).
+  await sql`UPDATE core.asset SET source_type_id = '18'`.execute(db);
 }
 
 export const reading = (

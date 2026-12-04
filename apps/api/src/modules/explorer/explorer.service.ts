@@ -13,6 +13,7 @@ import {
   EXPLORER_MAX_SERIES_POINTS,
   HISTORY_MIN_TIME,
   HISTORY_TIMEZONE,
+  isLocationKey,
   MAX_RANGE_SECONDS,
   type AssetParametersResponse,
   type ExplorerQuery,
@@ -29,7 +30,6 @@ import type { AuditContext } from '../../common/audit/audit-context.js';
 import { DB } from '../../common/db/database.module.js';
 import {
   HistoryReader,
-  isPositionKey,
   seesRetiredProjects,
   TooManyPointsError,
   type HistorySettings,
@@ -57,6 +57,10 @@ export async function mapLimit<T>(
   tasks: readonly (() => Promise<T>)[],
   limit: number,
 ): Promise<T[]> {
+  // A limit below 1 would start no worker and return holes for every task (L4): a programming error.
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError(`mapLimit needs a whole limit of at least 1, got ${String(limit)}.`);
+  }
   const results = new Array<T>(tasks.length);
   let next = 0;
   let failed = false;
@@ -75,9 +79,7 @@ export async function mapLimit<T>(
       }
     }
   };
-  await Promise.allSettled(
-    Array.from({ length: Math.max(0, Math.min(limit, tasks.length)) }, worker),
-  );
+  await Promise.allSettled(Array.from({ length: Math.min(limit, tasks.length) }, worker));
   if (failed) throw firstError;
   return results;
 }
@@ -200,7 +202,7 @@ export class ExplorerService {
     const loaded = body.series.map((s) => {
       const asset = visible.get(s.assetId.toLowerCase()) as VisibleAsset;
       const m = meta.get(`${asset.id}|${s.parameter}`);
-      const withheld = isPositionKey(s.parameter) && !asset.locationShown;
+      const withheld = isLocationKey(s.parameter) && !asset.locationShown;
       const series: LoadedSeries = {
         asset,
         key: s.parameter,
@@ -442,12 +444,16 @@ export class ExplorerService {
    * the asset is unknown or out of the caller's scope.
    *
    * `lastSeenAt` is computed per row in SQL over the caller's in-scope (and, unless they may see retired
-   * projects, non-retired) periods (S5-03 L-3, docs/08 section 4). Only periods that started at or before the
-   * key's last sighting count, and each is cut at its end, so
-   * `max(least(ap.last_seen_at, coalesce(pp.valid_to, 'infinity')))` never names a time outside the caller's
-   * periods, and a key last seen before the caller's first period is not listed. An all-projects admin (who sees
-   * every period, retired ones too) gets the stored time unclamped. A key first seen after a move can still be
-   * listed for the old project (Q70: needs `first_seen_at`).
+   * projects, non-retired) periods (S5-03 L-3, docs/08 section 4). A period is `[valid_from, valid_to)`. Only
+   * periods that are not empty (`valid_to > valid_from`; an empty one holds no time at all) and that started at or
+   * before the key's last sighting count. A period gives the stored `last_seen_at` only when that time lies inside
+   * it (`last_seen_at < valid_to`, or the period is open); otherwise it gives nothing (L1): the end of a period is
+   * never returned as a sighting, because the key was not necessarily seen then. So `lastSeenAt` is the stored time
+   * when it lies in one of the caller's periods, else null (the key was reported while the asset was in the
+   * caller's project, but its newest sighting is outside the caller's periods). A key last seen before the caller's
+   * first period is not listed. An all-projects admin (who sees every period, retired ones too) gets the stored
+   * time unclamped. A key first seen after a move can still be listed for the old project (Q70: needs
+   * `first_seen_at`).
    */
   async parameters(
     access: AccessContext,
@@ -457,8 +463,9 @@ export class ExplorerService {
     if (!asset) return null;
     const unclamped = seesRetiredProjects(access);
     const lastSeen = unclamped
-      ? sql<Date>`max(ap.last_seen_at)`
-      : sql<Date>`max(least(ap.last_seen_at, coalesce(pp.valid_to, 'infinity'::timestamptz)))`;
+      ? sql<Date | null>`max(ap.last_seen_at)`
+      : sql<Date | null>`max(CASE WHEN pp.valid_to IS NULL OR ap.last_seen_at < pp.valid_to
+                                  THEN ap.last_seen_at END)`;
     const rows = await withProjectScope(
       this.db
         .selectFrom('telemetry.asset_parameter as ap')
@@ -468,6 +475,7 @@ export class ExplorerService {
         .$if(!unclamped, (q) =>
           q
             .where('pr.retired_at', 'is', null)
+            .where(sql<boolean>`(pp.valid_to IS NULL OR pp.valid_to > pp.valid_from)`)
             .where(sql<boolean>`pp.valid_from <= ap.last_seen_at`),
         )
         .select([
@@ -489,15 +497,15 @@ export class ExplorerService {
     return {
       assetId,
       items: rows
-        .filter((r) => asset.locationShown || !isPositionKey(r.key))
+        .filter((r) => asset.locationShown || !isLocationKey(r.key))
         .map((r) => ({
           key: r.key.slice(0, 200),
           displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
           unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
           dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
           category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
-          // Clamped in SQL to the caller's own periods (A-M3, L-3).
-          lastSeenAt: new Date(r.last_seen_at).toISOString(),
+          // The stored time only when it lies in one of the caller's periods, else null (A-M3, L-3, L1).
+          lastSeenAt: r.last_seen_at === null ? null : new Date(r.last_seen_at).toISOString(),
         })),
     };
   }

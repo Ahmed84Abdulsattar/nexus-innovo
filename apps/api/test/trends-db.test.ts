@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createHistoryFixture,
   type HistoryFixture,
+  HISTORY_REVIEWED,
   P1,
   NO_SUCH,
   DAY,
@@ -203,6 +204,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('trend API on PostgreSQL (S5
         expect(trendResponseSchema.parse(res.json()).withheld).toBe(true);
       } finally {
         await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+      }
+    });
+
+    it('Q71: withholds the position keys of an unreviewed category, also with nothing withheld', async () => {
+      const unreviewed = await addAsset({ project: P1, name: 'Unreviewed', sourceTypeId: '555' });
+      await rollup1d(unreviewed, [1], 'lat');
+      const url = `/v1/assets/${unreviewed}/trend?parameter=lat&range=month`;
+      await setSetting('privacy.location_withheld_category_ids', []);
+      try {
+        expect(trendResponseSchema.parse((await get(url, 'project_manager')).json())).toMatchObject(
+          { withheld: true, points: [] },
+        );
+        // Reviewed: the same key is an ordinary series.
+        await setSetting('privacy.location_reviewed_category_ids', [...HISTORY_REVIEWED, '555']);
+        expect(trendResponseSchema.parse((await get(url, 'project_manager')).json()).withheld).toBe(
+          false,
+        );
+        // A missing reviewed list hides it again (fail closed).
+        await admin.query(
+          `DELETE FROM core.setting WHERE key = 'privacy.location_reviewed_category_ids'`,
+        );
+        expect(trendResponseSchema.parse((await get(url, 'project_manager')).json()).withheld).toBe(
+          true,
+        );
+      } finally {
+        await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+        await setSetting('privacy.location_reviewed_category_ids', HISTORY_REVIEWED);
       }
     });
 

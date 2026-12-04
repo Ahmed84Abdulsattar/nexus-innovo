@@ -20,7 +20,8 @@ jobs:
     # The password below is only for this disposable CI container; it protects nothing.
     services:
       postgres:
-        image: postgres:16
+        # Debian (bookworm), not Alpine: it ships the ICU collations the location truth table needs (Q71 final review).
+        image: postgres:16-bookworm
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

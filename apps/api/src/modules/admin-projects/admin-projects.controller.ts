@@ -116,7 +116,9 @@ export class AdminProjectsController {
 
   /**
    * Edit fields, or retire / restore with `{ retired }` on its own. 404 unknown; 409 for a retired project, a
-   * duplicate name or code, or a retire that the worker owns; 422 for bad fields.
+   * duplicate name or code, or a retire that the worker owns (`project_has_created_link`, also on a restore); 422 for
+   * bad fields; 403 "Needs a role with all projects." when a caller without all projects changes the name or the
+   * code, or restores a project (L7).
    */
   @RequirePermission('admin.projects.manage')
   @Patch(':projectId')
@@ -131,14 +133,16 @@ export class AdminProjectsController {
     'Unknown district or time zone.',
   )
   async update(
+    @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
     @Param() params: AdminProjectParamsDto,
     @Body() body: AdminProjectUpdateDto,
   ): Promise<AdminProjectDto> {
+    const caller = { allProjects: auth.access.allProjects };
     if (body.retired !== undefined) {
-      return this.projects.setRetired(params.projectId, body.retired, audit);
+      return this.projects.setRetired(params.projectId, body.retired, audit, caller);
     }
-    return this.projects.update(params.projectId, body, audit);
+    return this.projects.update(params.projectId, body, audit, caller);
   }
 
   /** Every link of the project, newest first, with unlinked history. */

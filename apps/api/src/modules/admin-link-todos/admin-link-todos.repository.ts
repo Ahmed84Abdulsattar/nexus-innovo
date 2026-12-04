@@ -24,7 +24,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function todoQuery(db: Database) {
   return db
     .selectFrom('integration.link_todo as t')
-    .leftJoin('core.project as p', 'p.id', 't.suggested_project_id')
     .select([
       't.id',
       't.source_system',
@@ -34,7 +33,6 @@ function todoQuery(db: Database) {
       't.suggested_project_id',
       't.resolved_by',
       't.payload',
-      'p.name as suggested_project_name',
       isoTs('t.created_at').as('created_at'),
       isoTs('t.resolved_at').as('resolved_at'),
     ]);
@@ -61,7 +59,8 @@ function toTodo(row: TodoRow): AdminLinkTodo {
     reason: payloadText(row.payload, 'reason'),
     name: payloadText(row.payload, 'name'),
     suggestedProjectId: row.suggested_project_id,
-    suggestedProjectName: clip(row.suggested_project_name),
+    // Filled by withProjectNames through the scoped read (L6), like candidateProjects.
+    suggestedProjectName: null,
     candidateProjectIds: Array.isArray(candidates)
       ? candidates.filter((c): c is string => typeof c === 'string' && UUID.test(c)).slice(0, 20)
       : [],
@@ -91,33 +90,46 @@ export class AdminLinkTodosRepository {
   ) {}
 
   /**
-   * Adds `candidateProjects` (id and name, in the order of `candidateProjectIds`) to the items, with ONE scoped read.
-   * The routes are for all-projects admins only, so the scope never hides a candidate in practice; it is applied
-   * anyway (CLAUDE.md rule 6). Ids that name no project are left out.
+   * Adds `suggestedProjectName` and `candidateProjects` (id, name and `retired`, in the order of
+   * `candidateProjectIds`) to the items, with ONE scoped read of every project they name (L6). The routes are for
+   * all-projects admins only, so the scope never hides a project in practice; it is applied anyway (CLAUDE.md
+   * rule 6). A candidate id that names no project (or none in scope) is left out; such a suggestion has no name.
    */
-  private async withCandidates(
+  private async withProjectNames(
     executor: Database,
     access: AccessContext,
     items: AdminLinkTodo[],
   ): Promise<AdminLinkTodo[]> {
-    const ids = [...new Set(items.flatMap((i) => i.candidateProjectIds))];
-    const names = new Map<string, string>();
+    const ids = [
+      ...new Set(
+        items.flatMap((i) =>
+          i.suggestedProjectId === null
+            ? i.candidateProjectIds
+            : [i.suggestedProjectId, ...i.candidateProjectIds],
+        ),
+      ),
+    ];
+    const projects = new Map<string, { name: string; retired: boolean }>();
     if (ids.length > 0) {
       const rows = await withProjectScope(
         executor
           .selectFrom('core.project as p')
-          .select(['p.id', 'p.name'])
+          .select(['p.id', 'p.name', sql<boolean>`(p.retired_at IS NOT NULL)`.as('retired')])
           .where('p.id', 'in', ids),
         access,
         'p.id',
       ).execute();
-      for (const r of rows) names.set(r.id, r.name.slice(0, 600));
+      for (const r of rows) {
+        projects.set(r.id, { name: r.name.slice(0, 600), retired: r.retired });
+      }
     }
     return items.map((i) => ({
       ...i,
+      suggestedProjectName:
+        i.suggestedProjectId === null ? null : (projects.get(i.suggestedProjectId)?.name ?? null),
       candidateProjects: i.candidateProjectIds.flatMap((id) => {
-        const name = names.get(id);
-        return name === undefined ? [] : [{ id, name }];
+        const p = projects.get(id);
+        return p === undefined ? [] : [{ id, name: p.name, retired: p.retired }];
       }),
     }));
   }
@@ -155,14 +167,14 @@ export class AdminLinkTodosRepository {
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
     return {
-      items: await this.withCandidates(this.db, access, page.map(toTodo)),
+      items: await this.withProjectNames(this.db, access, page.map(toTodo)),
       next: rows.length > query.limit && last ? encodeCursor(last.created_at, last.id) : null,
     };
   }
 
   private async find(trx: Database, access: AccessContext, id: string): Promise<AdminLinkTodo> {
     const item = toTodo(await todoQuery(trx).where('t.id', '=', id).executeTakeFirstOrThrow());
-    return (await this.withCandidates(trx, access, [item]))[0] as AdminLinkTodo;
+    return (await this.withProjectNames(trx, access, [item]))[0] as AdminLinkTodo;
   }
 
   /**

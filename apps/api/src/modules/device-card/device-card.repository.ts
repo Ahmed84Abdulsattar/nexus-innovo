@@ -1,6 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
 import type { DeviceCard, DeviceValue, TimelineSegment } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
@@ -19,6 +18,7 @@ import {
   clip,
   freshnessSql,
   iso,
+  locationKeySql,
   locationShownSql,
   MAX_TEXT,
 } from '../project-summary/project-summary.repository.js';
@@ -94,9 +94,8 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
     const allAdmin = isAllProjectsAdmin(access);
     const { stale, offline } = freshnessSql(settings);
     // Position keys are dropped from the values, and the position itself is not returned, unless this asset's
-    // location may be shown (Q55, fail closed).
+    // location may be shown (Q55, Q71 "hide until reviewed", fail closed).
     const shown = locationShownSql(settings, sql.raw('a.source_type_id'));
-    const positionKeys = [...LOCATION_PARAMETER_KEYS];
 
     const row = await withProjectScope(
       this.db
@@ -161,7 +160,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
              AND p.source_type_name IS NOT DISTINCT FROM a.source_type_name
              AND p.key = e.key
            WHERE coalesce(p.is_hidden, false) = false
-             AND (${shown} OR (p.id IS NOT NULL AND NOT (lower(e.key) = ANY(${positionKeys}::text[]))))
+             AND (${shown} OR (p.id IS NOT NULL AND NOT ${locationKeySql(sql.raw('e.key'))}))
              AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
         sql<boolean>`${shown}`.as('loc_shown'),
         sql<string | null>`CASE WHEN ${shown} THEN l.latitude::text END`.as('latitude'),

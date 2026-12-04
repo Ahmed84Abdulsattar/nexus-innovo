@@ -1,4 +1,5 @@
 import type { Database } from '@nexus/db';
+import { categoryIdListSchema } from '@nexus/shared';
 import { z } from 'zod';
 
 /** `core.setting` keys the poll reads (docs/06 seed data). */
@@ -15,26 +16,47 @@ const subsetSchema = z
   .max(20_000)
   .nullable();
 
-/** `privacy.location_withheld_category_ids`: DATOMS category ids whose position is never stored (Q55). */
-const withheldSchema = z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(1_000);
+/**
+ * The two location privacy settings (Q55, Q71). A position is stored only for a category id that is in `reviewed`
+ * and not in `withheld` (`isLocationShown` in @nexus/shared, applied by `redactReading` / `isLocationWithheld`).
+ */
+export interface LocationPrivacy {
+  /** `privacy.location_reviewed_category_ids`; null = missing or invalid: no position is stored at all. */
+  reviewedCategoryIds: ReadonlySet<string> | null;
+  /** `privacy.location_withheld_category_ids`: DATOMS category ids whose position is never stored. */
+  withheldCategoryIds: ReadonlySet<string>;
+}
 
 /**
- * Reads the privacy setting. A missing or malformed value FAILS (the caller stops): guessing "nothing
- * withheld" could store a position that must not be stored.
+ * Reads both privacy settings. A missing or malformed WITHHELD list fails (the caller stops): guessing "nothing
+ * withheld" could store a position that must not be stored. A missing or malformed REVIEWED list does not stop the
+ * job: it means "nothing reviewed", so no position is stored (fail closed, Q71) and `onInvalid` reports it.
  */
-export async function loadWithheldCategoryIds(db: Database): Promise<Set<string>> {
-  const row = await db
+export async function loadLocationPrivacy(
+  db: Database,
+  onInvalid?: (setting: string) => void,
+): Promise<LocationPrivacy> {
+  const rows = await db
     .selectFrom('core.setting')
-    .select('value')
-    .where('key', '=', 'privacy.location_withheld_category_ids')
-    .executeTakeFirst();
-  const parsed = withheldSchema.safeParse(row?.value);
-  if (!parsed.success) {
+    .select(['key', 'value'])
+    .where('key', 'in', [
+      'privacy.location_withheld_category_ids',
+      'privacy.location_reviewed_category_ids',
+    ])
+    .execute();
+  const v = new Map(rows.map((r) => [r.key, r.value]));
+  const withheld = categoryIdListSchema.safeParse(v.get('privacy.location_withheld_category_ids'));
+  if (!withheld.success) {
     throw new PollSettingsError(
       'privacy.location_withheld_category_ids is missing or invalid (a list of category ids): the job refuses to run',
     );
   }
-  return new Set(parsed.data);
+  const reviewed = categoryIdListSchema.safeParse(v.get('privacy.location_reviewed_category_ids'));
+  if (!reviewed.success) onInvalid?.('privacy.location_reviewed_category_ids');
+  return {
+    reviewedCategoryIds: reviewed.success ? new Set(reviewed.data) : null,
+    withheldCategoryIds: new Set(withheld.data),
+  };
 }
 
 export interface PollSettings {
@@ -42,8 +64,8 @@ export interface PollSettings {
   /** null = full fleet. */
   subset: string[] | null;
   closeGraceIntervals: number;
-  /** Category ids whose position is not stored. */
-  withheldCategoryIds: Set<string>;
+  /** Which categories' positions may be stored (Q55, Q71). */
+  location: LocationPrivacy;
   /** `core.asset_type.poll_interval_seconds` by asset type id (null = the default). */
   typeIntervals: Map<string, number | null>;
 }
@@ -89,7 +111,7 @@ export async function loadPollSettings(
     intervalSeconds: interval.success ? interval.data : DEFAULT_POLL_SECONDS,
     subset: subset.data,
     closeGraceIntervals: grace.success ? grace.data : DEFAULT_CLOSE_GRACE_INTERVALS,
-    withheldCategoryIds: await loadWithheldCategoryIds(db),
+    location: await loadLocationPrivacy(db, onInvalid),
     typeIntervals: new Map(types.map((t) => [t.id, t.poll_interval_seconds])),
   };
 }

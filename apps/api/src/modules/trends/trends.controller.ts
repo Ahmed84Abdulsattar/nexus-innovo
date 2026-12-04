@@ -12,6 +12,7 @@ import { ApiTags } from '@nestjs/swagger';
 import {
   BUCKET_SECONDS,
   HISTORY_TIMEZONE,
+  isLocationKey,
   trendQuerySchema,
   trendResponseSchema,
   type HistoryResolution,
@@ -21,7 +22,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
-import { HistoryReader, isPositionKey, TooManyPointsError } from './history-reader.js';
+import { HistoryReader, TooManyPointsError } from './history-reader.js';
 
 class TrendQueryDto extends createZodDto(trendQuerySchema) {}
 class TrendResponseDto extends createDto(trendResponseSchema) {}
@@ -94,7 +95,7 @@ export class TrendsController {
     const meta = (await this.reader.parameterMeta([asset], [query.parameter])).get(
       `${asset.id}|${query.parameter}`,
     );
-    const withheld = isPositionKey(query.parameter) && !asset.locationShown;
+    const withheld = isLocationKey(query.parameter) && !asset.locationShown;
     let points: TrendResponseDto['points'] = [];
     if (!withheld && !meta?.isHidden) {
       try {

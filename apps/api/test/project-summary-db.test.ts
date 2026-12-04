@@ -22,6 +22,8 @@ const P1 = sample(1); // project manager: yes; site user: no; viewer: no
 const P2 = sample(2); // project manager: yes; site user: yes
 const P5 = sample(5); // project manager: no; site user: yes
 const NO_SUCH = '99999999-0000-4000-8000-000000000001';
+/** privacy.location_reviewed_category_ids in these tests (Q71): 12 is shown, 67 is reviewed but withheld. */
+const REVIEWED = ['12', '67', '18'];
 
 interface NewAsset {
   project: string;
@@ -123,6 +125,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       await admin.query(`UPDATE telemetry.parameter SET is_hidden = true WHERE key = 'secret_kw'`);
       await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+      // Q71: only reviewed categories show a position; 12 is shown, 67 is reviewed but withheld.
+      await setSetting('privacy.location_reviewed_category_ids', REVIEWED);
 
       // Project 1: hand-seeded equipment.
       await addAsset({
@@ -545,13 +549,42 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(byName(page.items, 'Loc unknown cat')?.latitude).toBeNull();
           await setSetting('privacy.location_withheld_category_ids', []);
           const open = await list('?limit=500');
-          expect(byName(open.items, 'Loc unknown cat')).toMatchObject({ latitude: 25.3 });
+          // Q71 (hide until reviewed): nothing withheld still shows only reviewed categories.
+          expect(byName(open.items, 'Loc unknown cat')).toMatchObject({
+            latitude: null,
+            longitude: null,
+          });
+          expect(byName(open.items, 'Loc truck')).toMatchObject({ latitude: 25.2 });
           await deleteSetting('privacy.location_withheld_category_ids');
           const closed = await list('?limit=500');
           expect(closed.items.every((i) => i.latitude === null && i.longitude === null)).toBe(true);
         } finally {
           await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
         }
+      });
+
+      it('Q71: shows only reviewed categories, and nothing when the reviewed list is missing or invalid', async () => {
+        try {
+          await setSetting('privacy.location_reviewed_category_ids', ['18']);
+          const page = await list('?limit=500');
+          // 12 is not reviewed any more: its stored position is no longer returned.
+          expect(byName(page.items, 'Loc crane')).toMatchObject({
+            latitude: null,
+            longitude: null,
+          });
+          for (const broken of [undefined, 'all', ['12', '']] as const) {
+            if (broken === undefined) await deleteSetting('privacy.location_reviewed_category_ids');
+            else await setSetting('privacy.location_reviewed_category_ids', broken);
+            const closed = await list('?limit=500');
+            expect(
+              closed.items.every((i) => i.latitude === null && i.longitude === null),
+              JSON.stringify(broken),
+            ).toBe(true);
+          }
+        } finally {
+          await setSetting('privacy.location_reviewed_category_ids', REVIEWED);
+        }
+        expect(byName((await list('?limit=500')).items, 'Loc crane')?.latitude).not.toBeNull();
       });
 
       it('filters by type, category, status and name, and pages by cursor without gaps', async () => {

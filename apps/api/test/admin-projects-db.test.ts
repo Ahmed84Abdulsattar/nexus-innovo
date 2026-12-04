@@ -30,6 +30,7 @@ import {
   type AccessChanged,
 } from '../src/modules/admin-access/access-changed.js';
 import { PROJECT_STATE_KEYS } from '../src/modules/config/client-config.js';
+import { assertTimeZoneKnown, knownTimeZones } from '../src/modules/admin-projects/support.js';
 
 const SAMPLE = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
@@ -276,6 +277,61 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect([await projectCount(), await auditTotal()]).toEqual(before);
     });
 
+    it('PATCH of a project in scope: a new name or code, or a restore, is 403 for a scoped admin (L7)', async () => {
+      const own = SAMPLE(1);
+      const [row] = (await q(`SELECT name, code FROM core.project WHERE id = $1`, own)) as {
+        name: string;
+        code: string | null;
+      }[];
+      const before = await auditTotal();
+      // Names and codes are global: a duplicate check would answer 409 for a project outside the scope.
+      for (const body of [
+        { name: 'Sample project 05' },
+        { name: 'A fresh name' },
+        { code: 'SMP-05' },
+        { name: 'A fresh name', address: 'Somewhere' },
+      ]) {
+        const res = await call('PATCH', `/admin/projects/${own}`, 'project_manager', body);
+        expect(res.statusCode, JSON.stringify(body)).toBe(403);
+        expect(res.headers['content-type']).toContain('application/problem+json');
+        expect(res.json()).toMatchObject({ detail: 'Needs a role with all projects.' });
+        expect(res.body).not.toContain('Sample project 05');
+      }
+      expect(await q(`SELECT name, code FROM core.project WHERE id = $1`, own)).toEqual([row]);
+      expect(await auditTotal()).toBe(before);
+      // Sending the stored name and code again changes nothing, so it is not refused.
+      const same = await call('PATCH', `/admin/projects/${own}`, 'project_manager', {
+        name: row!.name,
+        ...(row!.code === null ? {} : { code: row!.code }),
+      });
+      expect(same.statusCode, same.body).toBe(200);
+      expect(await auditTotal()).toBe(before);
+
+      // A restore checks the name against every active project: 403 for a scoped admin, and it stays retired.
+      const retiredOwn = SAMPLE(2);
+      await q(`UPDATE core.project SET retired_at = now() WHERE id = $1`, retiredOwn);
+      try {
+        const restore = await call('PATCH', `/admin/projects/${retiredOwn}`, 'project_manager', {
+          retired: false,
+        });
+        expect(restore.statusCode, restore.body).toBe(403);
+        expect(
+          await q(
+            `SELECT retired_at IS NOT NULL AS retired FROM core.project WHERE id = $1`,
+            retiredOwn,
+          ),
+        ).toEqual([{ retired: true }]);
+        expect(await auditTotal()).toBe(before);
+        // Asking for the state it already has is a no-op, not a 403.
+        const again = await call('PATCH', `/admin/projects/${retiredOwn}`, 'project_manager', {
+          retired: true,
+        });
+        expect(again.statusCode, again.body).toBe(200);
+      } finally {
+        await q(`UPDATE core.project SET retired_at = NULL WHERE id = $1`, retiredOwn);
+      }
+    });
+
     it('assets: only those of the projects in scope are listed or movable; unassigned ones are not visible', async () => {
       const mine = await makeAsset({ projectId: SAMPLE(2) });
       const theirs = await makeAsset({ projectId: SAMPLE(5) });
@@ -493,6 +549,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
           .statusCode,
       ).toBe(422);
       expect([await projectCount(), await auditTotal()]).toEqual([before[0]! + 1, before[1]! + 1]);
+    });
+
+    it('reads the zone list once, outside the transaction, and keeps it (QA note)', async () => {
+      const first = knownTimeZones(apiDb);
+      expect(knownTimeZones(apiDb)).toBe(first);
+      const zones = await first;
+      expect(zones.has('Asia/Dubai')).toBe(true);
+      expect(zones.has('Mars/Olympus')).toBe(false);
+      expect(() => assertTimeZoneKnown(zones, 'Mars/Olympus')).toThrow(/Unknown time zone/);
+      expect(() => assertTimeZoneKnown(zones, 'Asia/Dubai')).not.toThrow();
     });
   });
 

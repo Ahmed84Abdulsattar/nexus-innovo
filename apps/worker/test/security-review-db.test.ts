@@ -104,6 +104,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(row.rows[0]).toEqual({ mode: 'fixtures' });
     });
 
+    it('Q71 L-c: a retired asset that comes back loses its stored category id; an active one keeps it', async () => {
+      const repo = new KyselyCatalogueRepository(db);
+      await admin.query(
+        `INSERT INTO core.asset (name, source_system, external_id, source_type_id, retired_at)
+         VALUES ('Q71 revived', 'datoms', 'q71-revived', '18', now()),
+                ('Q71 active', 'datoms', 'q71-active', '18', NULL)`,
+      );
+      await repo.markSeen('datoms', ['q71-revived', 'q71-active'], new Date());
+      const rows = await admin.query<{ external_id: string; t: string | null; retired: boolean }>(
+        `SELECT external_id, source_type_id AS t, retired_at IS NOT NULL AS retired
+           FROM core.asset WHERE external_id IN ('q71-revived', 'q71-active') ORDER BY external_id`,
+      );
+      expect(rows.rows).toEqual([
+        { external_id: 'q71-active', t: '18', retired: false },
+        // Hidden (no category id) until the next asset-state run writes the current id.
+        { external_id: 'q71-revived', t: null, retired: false },
+      ]);
+    });
+
     it('L1: a repository bound to an aborted signal writes nothing', async () => {
       const ctl = new AbortController();
       ctl.abort(new Error('lock lost'));

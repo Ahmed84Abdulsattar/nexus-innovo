@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
+import { LOCATION_KEY_MAX_CHARS, LOCATION_KEY_PREFIXES, LOCATION_KEY_TOKENS } from '@nexus/shared';
 import type {
   DisplayStatus,
   EnergySummary,
@@ -78,16 +78,76 @@ export function freshnessSql(s: LiveSettings) {
 }
 
 /**
- * Whether the asset's position may be shown (Q55): the setting is readable and the asset's DATOMS category id
- * is known and not withheld (or nothing is withheld). Unreadable setting = false, so position keys are dropped.
- * With nothing withheld, an asset with no category id is shown too (open question Q71). The TypeScript copy is
- * `locationShown` in trends/history-reader.ts; `apps/api/test/location-rule-db.test.ts` keeps the two in step.
+ * Whether the asset's position may be shown: the SQL copy of `isLocationShown` (@nexus/shared; Q55, Q71 "hide until
+ * reviewed"). True only when both settings are readable, the asset's DATOMS category id is known, it is in
+ * `privacy.location_reviewed_category_ids` and it is not in `privacy.location_withheld_category_ids` (exact,
+ * case-sensitive match). An unreadable setting gives a constant false, so position keys are dropped.
+ * `apps/api/test/location-rule-db.test.ts` runs one truth table through this and the TypeScript rule.
  */
 export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
   const withheld = s.withheldCategoryIds;
-  if (withheld === null) return sql<boolean>`false`;
-  return sql<boolean>`(cardinality(${withheld}::text[]) = 0
-    OR (${typeId} IS NOT NULL AND NOT (${typeId} = ANY(${withheld}::text[]))))`;
+  const reviewed = s.reviewedCategoryIds;
+  if (withheld === null || reviewed === null) return sql<boolean>`false`;
+  return sql<boolean>`coalesce(${typeId} IS NOT NULL
+    AND ${typeId} = ANY(${reviewed}::text[])
+    AND NOT (${typeId} = ANY(${withheld}::text[])), false)`;
+}
+
+/** Any character outside ASCII (a PostgreSQL text value never holds U+0000). Bound as a parameter. */
+const NON_ASCII_SQL_PATTERN = '[^\\x01-\\x7F]';
+const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const LOWER = 'abcdefghijklmnopqrstuvwxyz';
+/** `regexp_replace` replacements: `\1_` and `\1_\2` (back-references), bound as parameters (final review Low-2). */
+const REPLACE_FIRST_THEN_UNDERSCORE = '\\1_';
+const REPLACE_BOTH_WITH_UNDERSCORE = '\\1_\\2';
+
+/**
+ * The SQL copy of `isLocationKey` (@nexus/shared; Q71 security review M1, L1, L2): true when the jsonb key `key`
+ * carries a position.
+ *   - A key longer than LOCATION_KEY_MAX_CHARS (256) is a position key, unchecked (fail closed, final review Low-1).
+ *   - Any non-ASCII character makes it a position key (fail closed; no dependency on the Unicode tables of the
+ *     server or its encoding).
+ *   - Otherwise only `[A-Za-z0-9_]` is kept and A-Z become a-z with `translate` (never `lower`, whose result depends
+ *     on the collation, for example a Turkish one), the key is split on `_` and digits
+ *     (`regexp_split_to_array(norm, '[_0-9]+')`), and it matches when a token or the whole key without `_` is one of
+ *     LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or `gnss` (`starts_with`);
+ *   - and, like `locationKeyWords`, the raw key is split into words before anything is stripped or lower-cased
+ *     (`regexp_replace` for the camelCase boundaries, `translate` for A-Z, then `regexp_split_to_array(.., '[^a-z]+')`),
+ *     so `vehicleLat`, `lat-deg` and `geo.lat` match (second review round, M-1).
+ * `location-rule-db.test.ts` compares the two on the same keys.
+ *
+ * Cost: it runs once per key of every hidden asset's values (15,000 keys for 500 DG sets), so the usual key, already
+ * lower-case `[a-z0-9_]`, takes a fast branch that skips the normalisation (one anchored regex, one split, one
+ * replace); for such a key the word split equals the split on `_` and digits, so the fast branch needs no extra
+ * step. Only the rare key with other characters pays for `regexp_replace` and `translate`. The callers test whether
+ * the location is shown first, so a shown asset never evaluates this.
+ */
+export function locationKeySql(key: RawBuilder<unknown>) {
+  const tokens = [...LOCATION_KEY_TOKENS];
+  // COLLATE "C" as well as `translate` (L1): neither the regex classes nor the case mapping depend on the database
+  // collation (a Turkish one maps I and i differently).
+  const raw = sql`((${key})::text COLLATE "C")`;
+  const startsWithPrefix = (n: RawBuilder<unknown>) =>
+    sql.join(
+      LOCATION_KEY_PREFIXES.map((p) => sql`starts_with(${n}, ${p}::text)`),
+      sql` OR `,
+    );
+  const test = (n: RawBuilder<unknown>) =>
+    sql`(regexp_split_to_array(${n}, '[_0-9]+') && ${tokens}::text[]
+      OR replace(${n}, '_', '') = ANY(${tokens}::text[])
+      OR ${startsWithPrefix(sql`replace(${n}, '_', '')`)})`;
+  const norm = sql`translate(regexp_replace(${raw}, '[^A-Za-z0-9_]', '', 'g'), ${UPPER}, ${LOWER})`;
+  // The camelCase split, linear like `locationKeyWords` (a single capital with a lookahead, final review Low-1). The
+  // replacement strings are bound parameters, so `standard_conforming_strings` cannot change their backslashes (Low-2).
+  const words = sql`regexp_split_to_array(translate(
+      regexp_replace(regexp_replace(${raw}, '([A-Z])(?=[A-Z][a-z])', ${REPLACE_FIRST_THEN_UNDERSCORE}::text, 'g'),
+                     '([a-z0-9])([A-Z])', ${REPLACE_BOTH_WITH_UNDERSCORE}::text, 'g'),
+      ${UPPER}, ${LOWER}), '[^a-z]+')`;
+  return sql<boolean>`(CASE
+    WHEN char_length(${raw}) > ${LOCATION_KEY_MAX_CHARS}::int THEN true
+    WHEN ${raw} ~ '^[a-z0-9_]*$' THEN ${test(raw)}
+    WHEN ${raw} ~ ${NON_ASCII_SQL_PATTERN} THEN true
+    ELSE (${test(norm)} OR ${words} && ${tokens}::text[]) END)`;
 }
 
 export function cleanValues(v: unknown): LiveValue[] {
@@ -127,7 +187,7 @@ function foldStatuses(rows: GroupRow[]): StatusCount[] {
   }
   return [...map.values()].sort(
     (a, b) =>
-      (a.sourceValue ?? '￿').localeCompare(b.sourceValue ?? '￿') ||
+      (a.sourceValue ?? '\uFFFF').localeCompare(b.sourceValue ?? '\uFFFF') ||
       a.display.localeCompare(b.display),
   );
 }
@@ -166,7 +226,7 @@ function foldGroups(rows: GroupRow[]): {
         freshness: foldFreshness(group),
       };
     })
-    .sort((a, b) => (a.assetType ?? '￿').localeCompare(b.assetType ?? '￿'));
+    .sort((a, b) => (a.assetType ?? '\uFFFF').localeCompare(b.assetType ?? '\uFFFF'));
   return {
     total: rows.reduce((t, r) => t + r.n, 0),
     byType,
@@ -284,7 +344,6 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
     const { stale, offline } = freshnessSql(settings);
     const cats = settings.energyParameterCategories;
     const shown = locationShownSql(settings, sql.raw('a.source_type_id'));
-    const positionKeys = [...LOCATION_PARAMETER_KEYS];
 
     let query = this.liveAssets(access, projectId).where(sql<boolean>`t.category = 'energy'`);
     if (afterId !== null) {
@@ -321,7 +380,9 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                  AND p.key = e.key
                WHERE p.category = ANY(${cats}::text[])
                  AND NOT p.is_hidden
-                 AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
+                 -- p.key equals e.key (inner join). Testing p.key lets PostgreSQL check each dictionary row once
+                 -- instead of every key of every re-read jsonb_each (2,000 checks, not 60,000, per 200 assets).
+                 AND (${shown} OR NOT ${locationKeySql(sql.raw('p.key'))})
                  AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
       ])
       .orderBy('a.name')
@@ -353,7 +414,6 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       settings,
       sql.raw('(SELECT source_type_id FROM core.asset WHERE id = v.asset_id)'),
     );
-    const positionKeys = [...LOCATION_PARAMETER_KEYS];
 
     const assetRows = await this.energyAssetRows(
       access,
@@ -381,7 +441,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                AND p.source_type_name IS NOT DISTINCT FROM v.source_type_name
                AND p.key = e.key
              WHERE coalesce(p.is_hidden, false) = false
-               AND (${shown} OR NOT (lower(e.key) = ANY(${positionKeys}::text[])))
+               AND (${shown} OR NOT ${locationKeySql(sql.raw('e.key'))})
                AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
           sql<Date | null>`(SELECT received_at FROM telemetry.latest_packet WHERE asset_id = v.asset_id)`.as(
             'received_at',

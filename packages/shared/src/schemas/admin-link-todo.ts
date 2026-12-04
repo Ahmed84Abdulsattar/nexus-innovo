@@ -32,10 +32,11 @@ export const adminLinkTodoSchema = z.object({
   candidateProjectIds: z.array(z.uuid()).max(20),
   /**
    * The same candidates with their names, in the order of `candidateProjectIds` (ids that name no project are left
-   * out). The caller is always an all-projects admin. Always sent; optional only for older clients (additive).
+   * out). `retired` says the project is retired (restore it before linking). The caller is always an all-projects
+   * admin. Always sent; optional only for older clients (additive).
    */
   candidateProjects: z
-    .array(z.object({ id: z.uuid(), name: boundedText }))
+    .array(z.object({ id: z.uuid(), name: boundedText, retired: z.boolean() }))
     .max(20)
     .optional(),
   status: z.enum(LINK_TODO_STATUSES),

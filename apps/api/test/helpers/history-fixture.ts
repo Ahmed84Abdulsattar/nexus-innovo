@@ -22,6 +22,8 @@ export const P2 = sample(2); // project manager: yes; site user: yes
 export const P5 = sample(5); // project manager: no; site user: yes
 export const NO_SUCH = '99999999-0000-4000-8000-000000000001';
 export const DAY = 86_400_000;
+/** privacy.location_reviewed_category_ids of the history tests (Q71). */
+export const HISTORY_REVIEWED = ['1', '67'];
 
 interface NewAsset {
   project: string | null;
@@ -181,6 +183,8 @@ export async function createHistoryFixture(): Promise<HistoryFixture> {
   );
   await admin.query(`UPDATE telemetry.parameter SET is_hidden = true WHERE key = 'secret'`);
   await setSetting('privacy.location_withheld_category_ids', ['67', '132', '98']);
+  // Q71: the history assets use category 1 (reviewed, shown) unless a test says otherwise; 67 is withheld.
+  await setSetting('privacy.location_reviewed_category_ids', HISTORY_REVIEWED);
 
   dg = await addAsset({ project: P1, name: 'DG north', createdDaysAgo: 400 });
   dgLoc = await addAsset({ project: P1, name: 'Truck 7', sourceTypeId: '67' });

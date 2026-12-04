@@ -6,7 +6,7 @@ import { isLocationWithheld } from '@nexus/connectors-datoms';
 import { sql } from 'kysely';
 import { shortTx } from '../db/tx.js';
 import { roundCoordinate } from '../poll/poll-rules.js';
-import { loadWithheldCategoryIds } from '../poll/poll-settings.js';
+import { loadLocationPrivacy } from '../poll/poll-settings.js';
 
 /** Rows per statement. */
 const BATCH = 1_000;
@@ -24,6 +24,8 @@ export interface AssetStateDeps {
    * stores the rest of the organisation's fleet. null/undefined = every asset.
    */
   subset?: readonly string[] | null;
+  /** Called when a setting is invalid but the run goes on (the reviewed list: no position is stored, Q71). */
+  onSettingInvalid?: (setting: string) => void;
   /** Called when labels beyond the cap were not recorded. */
   onLabelsCapped?: (skipped: number) => void;
 }
@@ -51,8 +53,11 @@ function chunks<T>(items: readonly T[]): T[][] {
  * - `asset_status_current.observed_at` and `since` are the time Nexus read the list, and are written
  *   only when the label changes, together with one `asset_status_history` row (the open one is closed).
  * - A location is written when the position differs (rounded to 6 decimals, as stored). The mapping
- *   gives `null` for a missing, invalid, 0,0 or withheld position (vehicles, Q55): nothing is written.
- * - A source value that is absent (null) never clears a stored one. Retired assets are not touched.
+ *   gives `null` for a missing, invalid or 0,0 position: nothing is written. Nothing is written either for a
+ *   category that is withheld (vehicles, Q55), not reviewed, or unknown (Q71 "hide until reviewed").
+ * - A source value that is absent (null) never clears a stored status or location. The category id is the
+ *   exception: it decides privacy, so an absent or invalid id clears the stored one (fail closed, Q71 review M2).
+ *   Retired assets are not touched.
  * - It reads one list walk (one request per 1,000 assets) and makes no per-run UPDATE of unchanged rows.
  */
 export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStateResult> {
@@ -62,7 +67,7 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
   const sourceSystem = connector.sourceSystem;
   const catalogue = await connector.listAssets(signal ? { signal } : {});
   signal?.throwIfAborted();
-  const withheld = await loadWithheldCategoryIds(db);
+  const privacy = await loadLocationPrivacy(db, deps.onSettingInvalid);
   const inScope = deps.subset ? new Set(deps.subset) : undefined;
 
   const assets = await db
@@ -103,7 +108,7 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
   // One change per asset (M1): a duplicate row in the walk is ignored, the first one wins.
   const statusChanges = new Map<string, { id: string; value: string }>();
   const locationChanges = new Map<string, { id: string; lat: number; lon: number }>();
-  const typeIdChanges = new Map<string, { id: string; t: string }>();
+  const typeIdChanges = new Map<string, { id: string; t: string | null }>();
   const done = new Set<string>();
   const labels = new Set<string>();
   let unknown = 0;
@@ -116,15 +121,21 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
     }
     if (done.has(id)) continue;
     done.add(id);
-    if (a.sourceTypeId !== undefined && storedTypeId.get(id) !== a.sourceTypeId) {
-      typeIdChanges.set(id, { id, t: a.sourceTypeId });
-    }
+    // The category id decides privacy (Q55, Q71), so it follows the source exactly, null included: a row that stops
+    // sending a valid id clears the stored one, and the old reviewed id cannot keep the asset visible (security
+    // review M2). Unlike the status, where an absent value never clears a stored one.
+    const typeId = a.sourceTypeId ?? null;
+    if (storedTypeId.get(id) !== typeId) typeIdChanges.set(id, { id, t: typeId });
     if (a.sourceStatus && currentStatus.get(id) !== a.sourceStatus) {
       statusChanges.set(id, { id, value: a.sourceStatus });
     }
     if (a.sourceStatus && !mapped.has(a.sourceStatus)) labels.add(a.sourceStatus);
-    // Location privacy (Q55): a withheld category (or an unknown one, fail closed) never gets a position.
-    if (a.location && !isLocationWithheld(withheld, a.sourceTypeId ?? null)) {
+    // Location privacy (Q55, Q71): only a reviewed, not withheld category gets a position; an unknown or
+    // unreviewed one does not (fail closed).
+    if (
+      a.location &&
+      !isLocationWithheld(privacy.reviewedCategoryIds, privacy.withheldCategoryIds, a.sourceTypeId)
+    ) {
       const lat = roundCoordinate(a.location.lat);
       const lon = roundCoordinate(a.location.lon);
       const cur = currentLocation.get(id);
@@ -143,7 +154,7 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
     await tx((trx) =>
       sql`
         UPDATE core.asset a SET source_type_id = x.t
-        FROM jsonb_to_recordset(${payload}::jsonb) AS x(id uuid, t text)
+        FROM jsonb_to_recordset(${payload}::jsonb) AS x(id uuid, t text) -- t may be null: the id is cleared
         WHERE a.id = x.id AND a.source_type_id IS DISTINCT FROM x.t`.execute(trx),
     );
   }

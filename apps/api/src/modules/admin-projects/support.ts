@@ -5,6 +5,9 @@ import { sql } from 'kysely';
 
 const IDENTITY_LOCK_NAME = 'nexus.admin_projects.identity';
 
+/** The 403 detail for project changes that only an all-projects admin may make (names and codes are global). */
+export const NEEDS_ALL_PROJECTS = 'Needs a role with all projects.';
+
 /**
  * Serialises every change that can create a duplicate project name or code (create, rename, restore), for the
  * length of the transaction. The "name or code is free" check runs after it, so it sees what the previous
@@ -59,11 +62,36 @@ export async function assertDistrictExists(trx: Database, districtId: string): P
   if (!row) throw unprocessableWithCode('unknown_district', 'Unknown district.');
 }
 
-/** 422 unless the name is an IANA zone the database knows (a made-up name would break every AT TIME ZONE). */
-export async function assertTimeZoneKnown(trx: Database, timeZone: string): Promise<void> {
-  const { rows } = await sql<{ name: string }>`
-    SELECT name FROM pg_timezone_names WHERE name = ${timeZone} LIMIT 1`.execute(trx);
-  if (rows.length === 0) {
+/** How long the zone list of a database is reused. Zones change only with the server's time zone data. */
+export const TIME_ZONE_CACHE_MS = 60 * 60_000;
+const zoneCache = new WeakMap<Database, { at: number; zones: Promise<ReadonlySet<string>> }>();
+
+/**
+ * The IANA zone names the database knows (`pg_timezone_names`), read once and cached per database for
+ * TIME_ZONE_CACHE_MS. `pg_timezone_names` scans the zone files on disk and can be slow, so it is read OUTSIDE the
+ * admin transaction (QA note): a slow scan must never hold the project locks and turn into a `data_busy` 409.
+ * A failed read is not cached.
+ */
+export function knownTimeZones(db: Database): Promise<ReadonlySet<string>> {
+  const hit = zoneCache.get(db);
+  if (hit && Date.now() - hit.at < TIME_ZONE_CACHE_MS) return hit.zones;
+  const zones = sql<{ name: string }>`SELECT name FROM pg_timezone_names`
+    .execute(db)
+    .then(({ rows }) => new Set(rows.map((r) => r.name)) as ReadonlySet<string>);
+  const entry = { at: Date.now(), zones };
+  zoneCache.set(db, entry);
+  zones.catch(() => {
+    if (zoneCache.get(db) === entry) zoneCache.delete(db);
+  });
+  return zones;
+}
+
+/**
+ * 422 unless the name is an IANA zone the database knows (a made-up name would break every AT TIME ZONE). `zones`
+ * comes from `knownTimeZones`, read before the transaction starts.
+ */
+export function assertTimeZoneKnown(zones: ReadonlySet<string>, timeZone: string): void {
+  if (!zones.has(timeZone)) {
     throw unprocessableWithCode(
       'unknown_time_zone',
       `Unknown time zone "${timeZone.slice(0, 64)}".`,

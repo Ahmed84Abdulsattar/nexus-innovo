@@ -6,13 +6,21 @@ export const PG_QUERY_CANCELED = '57014'; // statement_timeout, or a cancel
 export const PG_LOCK_NOT_AVAILABLE = '55P03'; // lock_timeout, or NOWAIT
 export const PG_DEADLOCK_DETECTED = '40P01';
 
-const BUSY_DETAIL: Record<string, string> = {
-  [PG_QUERY_CANCELED]:
-    'The change took too long because other work held the same data. Nothing was changed. Try again.',
-  [PG_LOCK_NOT_AVAILABLE]:
-    'The data this change needs is locked by another change. Nothing was changed. Try again.',
-  [PG_DEADLOCK_DETECTED]: 'Another change is in progress. Nothing was changed. Try again.',
-};
+/**
+ * The PostgreSQL codes that mean "the data was busy". A Set, not an object: a code such as `constructor` or
+ * `__proto__` must not match an inherited property (L3).
+ */
+const BUSY_CODES: ReadonlySet<string> = new Set([
+  PG_QUERY_CANCELED,
+  PG_LOCK_NOT_AVAILABLE,
+  PG_DEADLOCK_DETECTED,
+]);
+
+/**
+ * One text for every busy code (L3): which of the three it was is an internal detail, and the advice is the same.
+ */
+export const BUSY_DETAIL =
+  'Other work was using the same data. Nothing was changed. Try again.';
 
 function pgCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
@@ -26,8 +34,7 @@ function pgCode(error: unknown): string | undefined {
  */
 export function busyConflict(error: unknown): ConflictException | null {
   const code = pgCode(error);
-  const detail = code === undefined ? undefined : BUSY_DETAIL[code];
-  return detail === undefined ? null : conflict('data_busy', detail);
+  return code !== undefined && BUSY_CODES.has(code) ? conflict('data_busy', BUSY_DETAIL) : null;
 }
 
 /**

@@ -1,10 +1,13 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertMayRevert, isLocalHost } from '../src/admin/guards.js';
-import { migrate } from '../src/admin/migrate.js';
+import { applyRoles, migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /** Security review of PR #16: one test per finding. */
+
+/** In CI the database suite must fail, not skip, when the test database is missing (Q71 final review Low-3). */
+const IN_CI = process.env['CI'] === 'true' || process.env['GITHUB_ACTIONS'] === 'true';
 
 async function connectAs(url: string, role: string): Promise<pg.Client> {
   const client = new pg.Client({ connectionString: url });
@@ -82,7 +85,7 @@ describe('L1: the local-only seed', () => {
 
 });
 
-describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (PostgreSQL)', () => {
+describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardening (PostgreSQL)', () => {
   let db: TestDatabase;
   let admin: pg.Client;
 
@@ -121,6 +124,60 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database hardening (Postgre
       );
     } finally {
       await worker.end();
+    }
+  });
+
+  it('Q71 L-b: the api has no privilege on the location history, in the parent or any partition, also after a re-run and a new partition', async () => {
+    // db:migrate re-applies roles.sql after every run: a second run must not hand the privileges back.
+    const migrator = await connectAs(db.adminUrl, 'nexus_migrator');
+    try {
+      await applyRoles(migrator);
+    } finally {
+      await migrator.end();
+    }
+    // A partition the worker's maintenance creates later gets no grants either (no default privileges).
+    const worker = await connectAs(db.adminUrl, 'nexus_worker');
+    try {
+      await worker.query(
+        `SELECT core.create_range_partitions('telemetry.asset_location_history', 'month', DATE '2031-07-01', 1)`,
+      );
+      // The worker still reads the history through the parent.
+      await worker.query(`SELECT 1 FROM telemetry.asset_location_history LIMIT 1`);
+    } finally {
+      await worker.end();
+    }
+    const tree = await admin.query<{ n: string; leaf: boolean }>(
+      `SELECT relid::text AS n, isleaf AS leaf FROM pg_partition_tree('telemetry.asset_location_history'::regclass)`,
+    );
+    expect(tree.rows.map((r) => r.n)).toContain('telemetry.asset_location_history_p203107');
+    expect(tree.rows.filter((r) => r.leaf).length).toBeGreaterThan(1);
+    for (const { n: table } of tree.rows) {
+      const priv = await admin.query<{ p: string; api: boolean }>(
+        `SELECT p, has_table_privilege('nexus_api', $1::regclass, p) AS api
+           FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p`,
+        [table],
+      );
+      for (const row of priv.rows) expect(row.api, `${table} ${row.p}`).toBe(false);
+      const columns = await admin.query<{ api: boolean }>(
+        `SELECT has_any_column_privilege('nexus_api', $1::regclass, 'SELECT') AS api`,
+        [table],
+      );
+      expect(columns.rows[0]?.api, `${table} column SELECT`).toBe(false);
+    }
+    const workerPriv = await admin.query<{ w: boolean }>(
+      `SELECT has_table_privilege('nexus_worker', 'telemetry.asset_location_history', 'SELECT') AS w`,
+    );
+    expect(workerPriv.rows[0]?.w).toBe(true);
+    const api = await connectAs(db.adminUrl, 'nexus_api');
+    try {
+      expect(await sqlState(api.query(`SELECT * FROM telemetry.asset_location_history`))).toBe('42501');
+      expect(
+        await sqlState(api.query(`SELECT * FROM telemetry.asset_location_history_p203107`)),
+      ).toBe('42501');
+      // The current position stays readable (the API filters it with the location rule).
+      await api.query(`SELECT 1 FROM telemetry.asset_location_current LIMIT 1`);
+    } finally {
+      await api.end();
     }
   });
 

@@ -613,7 +613,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       }
     });
 
-    it('lastSeenAt of a parameter is clamped to the end of the caller period after a move (A-M3)', async () => {
+    it('lastSeenAt of a parameter seen after a move is null for the old project, never the period end (A-M3, L1)', async () => {
       await admin.query(
         `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
          SELECT $1, id FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = 'kw'`,
@@ -621,9 +621,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       );
       const t = (await dubaiMidnight(10)).toISOString();
       const old = (await get(`/v1/assets/${moved}/parameters`, 'project_manager')).json<{
-        items: { lastSeenAt: string }[];
+        items: { lastSeenAt: string | null }[];
       }>();
-      expect(old.items.map((i) => i.lastSeenAt)).toEqual([t]);
+      expect(old.items.map((i) => i.lastSeenAt)).toEqual([null]);
       const all = (await get(`/v1/assets/${moved}/parameters`, 'admin')).json<{
         items: { lastSeenAt: string }[];
       }>();
@@ -670,7 +670,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         expect(await lastSeen(id, 'admin')).toEqual({ hz: at(1), kw: at(20) });
       });
 
-      it('a gap, then back in scope: a sighting in the gap is cut at the end of the period before it', async () => {
+      it('a gap, then back in scope: a sighting in the gap or in another project is null, never a period end (L1)', async () => {
         const id = await assetWith(
           'DG away and back',
           [
@@ -682,14 +682,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
           { kw: 17, hz: 12, lat: 5 },
         );
         expect(await lastSeen(id, 'project_manager')).toEqual({
-          kw: at(20),
-          hz: at(20),
+          kw: null,
+          hz: null,
           lat: at(5),
         });
         expect(await lastSeen(id, 'admin')).toEqual({ kw: at(17), hz: at(12), lat: at(5) });
       });
 
-      it('several periods: the latest in-scope period that started before the sighting wins, never a time outside them', async () => {
+      it('several periods: the stored time only when it lies in an in-scope period, else null', async () => {
         const id = await assetWith(
           'DG three projects',
           [
@@ -699,9 +699,34 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
           ],
           { kw: 2, hz: 25, lat: 31 },
         );
-        // kw after the move to P5: the end of the P2 period; hz inside P1: as stored; lat before every period: absent.
-        expect(await lastSeen(id, 'project_manager')).toEqual({ kw: at(10), hz: at(25) });
+        // kw after the move to P5: null; hz inside P1: as stored; lat before every period: absent.
+        expect(await lastSeen(id, 'project_manager')).toEqual({ kw: null, hz: at(25) });
         expect(await lastSeen(id, 'admin')).toEqual({ kw: at(2), hz: at(25), lat: at(31) });
+      });
+
+      it('a sighting exactly at the end of a period is outside it (periods are [from, to)); empty periods are ignored (L1)', async () => {
+        const id = await assetWith(
+          'DG boundary',
+          [
+            [P1, 30, 20],
+            // An empty period of P2 at 20 days ago, then P5.
+            [P2, 20, 20],
+            [P5, 20, null],
+          ],
+          { kw: 20, hz: 21 },
+        );
+        // kw at the end of the P1 period: null (not inside); the empty P2 period lists nothing by itself.
+        expect(await lastSeen(id, 'project_manager')).toEqual({ kw: null, hz: at(21) });
+        const empty = await assetWith(
+          'DG empty period only',
+          [
+            [P1, 9, 9],
+            [P5, 9, null],
+          ],
+          { kw: 5 },
+        );
+        expect(await lastSeen(empty, 'project_manager')).toEqual({});
+        expect(await lastSeen(empty, 'admin')).toEqual({ kw: at(5) });
       });
     });
 
@@ -868,7 +893,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
 
     it('boundedCount keeps whole counts in 0 .. 2^53-1 and nothing else', () => {
       expect(boundedCount(0)).toBe(0);
-      expect(boundedCount(2.4)).toBe(2);
+      expect(boundedCount(2.4)).toBeNull(); // L5: a fraction is not rounded into a count
+      expect(boundedCount(0.5)).toBeNull();
+      expect(boundedCount(-0)).toBe(0);
       expect(boundedCount(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
       expect(boundedCount(2 ** 53)).toBeNull();
       expect(boundedCount(1e299)).toBeNull();

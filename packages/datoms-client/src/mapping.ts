@@ -1,4 +1,9 @@
-import { LOCATION_PARAMETER_KEYS } from '@nexus/shared';
+import {
+  isLocationKey,
+  isLocationShown,
+  LOCATION_PARAMETER_KEYS,
+  type CategoryIdList,
+} from '@nexus/shared';
 import { z } from 'zod';
 
 /**
@@ -60,21 +65,42 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
  * Characters removed from free text and refused in ids and keys (security review L2 of Q67):
  * - C0 controls U+0000-U+001F, DEL U+007F and the C1 controls U+0080-U+009F;
  * - U+061C (Arabic letter mark), U+200B-U+200F (zero-width space, joiners, LRM, RLM);
+ * - U+00AD (soft hyphen) and U+180E (Mongolian vowel separator);
  * - U+2028 / U+2029 (line and paragraph separators);
- * - the bidi embeddings and overrides U+202A-U+202E and isolates U+2066-U+2069;
- * - U+FEFF (zero-width no-break space / byte order mark).
+ * - the bidi embeddings and overrides U+202A-U+202E;
+ * - the whole block U+2060-U+206F (word joiner, invisible operators, the bidi isolates U+2066-U+2069, the
+ *   deprecated format characters; second review round, L-e);
+ * - U+FEFF (zero-width no-break space / byte order mark) and U+FFF0-U+FFFB (unassigned specials and the
+ *   interlinear annotation characters);
+ * - the whole block U+E0000-U+E0FFF: tags, variation selectors U+E0100-U+E01EF and the rest of the plane-14 block
+ *   (in UTF-16 \uDB40-\uDB43 followed by a low surrogate; L-e);
+ * - more invisible or blank-looking characters (Q71 security review L4): U+034F (combining grapheme joiner),
+ *   the Hangul fillers U+115F, U+1160, U+3164, U+FFA0, the Khmer vowels U+17B4, U+17B5, the Mongolian free
+ *   variation selectors U+180B-U+180D and U+180F, the variation selectors U+FE00-U+FE0F, and the musical format
+ *   characters U+1D173-U+1D17A (\uD834 + \uDD73-\uDD7A);
+ * - the shorthand format controls U+1BCA0-U+1BCA3 (\uD82F + \uDCA0-\uDCA3) and the Egyptian hieroglyph format
+ *   controls U+13430-U+1343F (\uD80D + \uDC30-\uDC3F) (L-e).
  */
 const UNSAFE_CLASS =
-  '[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]';
+  '[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|[\uDB40-\uDB43][\uDC00-\uDFFF]|\uD834[\uDD73-\uDD7A]|\uD82F[\uDCA0-\uDCA3]|\uD80D[\uDC30-\uDC3F]';
 // A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
 const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
+// The class lists combining marks (U+034F, the variation selectors U+FE00-U+FE0F) on purpose, one code unit at a
+// time: they are what it removes, so the "misleading character class" warning does not apply.
+// eslint-disable-next-line no-misleading-character-class
 const UNSAFE_CHARS_G = new RegExp(UNSAFE_CLASS, 'g');
 const LONE_SURROGATE_G = new RegExp(LONE_SURROGATE, 'g');
+// eslint-disable-next-line no-misleading-character-class
 const UNSAFE_CHARS = new RegExp(`${UNSAFE_CLASS}|${LONE_SURROGATE}`);
 
-/** Strips unsafe characters and turns a lone surrogate into U+FFFD. */
+/**
+ * Turns a lone surrogate into U+FFFD, THEN strips unsafe characters (Q71 security review L3). In the other order,
+ * removing a character between two lone halves (`\uDB40` + U+200B + `\uDC41`, or a tag pair between them) would
+ * join the halves into a new character, such as a tag character, after the check. Once every surrogate is paired,
+ * stripping removes whole pairs or BMP characters only, so it cannot create a new pair.
+ */
 function cleanString(v: string): string {
-  return v.replace(UNSAFE_CHARS_G, '').replace(LONE_SURROGATE_G, '\uFFFD');
+  return v.replace(LONE_SURROGATE_G, '\uFFFD').replace(UNSAFE_CHARS_G, '');
 }
 
 /** Sets an OWN property, also for the key `__proto__` (a plain assignment would change the prototype; L5). */
@@ -125,8 +151,13 @@ export function sanitizeJson(value: unknown, depth = 0): unknown {
   if (depth >= 6) return null;
   if (Array.isArray(value)) return value.map((v) => sanitizeJson(v, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value))
-    setOwn(out, cleanString(k), sanitizeJson(v, depth + 1));
+  for (const [k, v] of Object.entries(value)) {
+    const key = cleanString(k);
+    // A key longer than a parameter key may be is dropped with its value (Q71 final review Low-1): no real key is
+    // that long, and the position matcher never has to look at an attacker-sized key.
+    if (key.length > MAX_KEY_CHARS) continue;
+    setOwn(out, key, sanitizeJson(v, depth + 1));
+  }
   return out;
 }
 
@@ -258,8 +289,8 @@ export interface MappedAsset {
   nameplateColumns: NameplateColumns | undefined;
   /**
    * `latitude` / `longitude`, or null when missing, out of range or exactly 0,0. Whether a category's
-   * position may be stored is decided by the setting `privacy.location_withheld_category_ids` (the
-   * worker applies it with `sourceTypeId`; Q55), not here.
+   * position may be stored is decided by the settings `privacy.location_reviewed_category_ids` and
+   * `privacy.location_withheld_category_ids` (the worker applies them with `sourceTypeId`; Q55, Q71), not here.
    */
   location: { lat: number; lon: number } | null;
   /** DATOMS's `status` string exactly as sent (never translated or defaulted), or null. */
@@ -663,30 +694,34 @@ export function redactFixtureCoordinates<T>(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Location privacy for readings (M3, Q55)
+// Location privacy for readings (M3, Q55, Q71)
 // ---------------------------------------------------------------------------------------------
 
 /** Re-exported: the list lives in @nexus/shared so the API read path uses the same one. */
 export { LOCATION_PARAMETER_KEYS };
 
-/** Case-insensitive; the one place that decides which bulk parameters carry a position (docs/07 section 3.6). */
+/**
+ * Which bulk parameters carry a position (docs/07 section 3.6). Only a name kept for the callers here: the rule is
+ * `isLocationKey` in @nexus/shared (see its docstring), which the API uses too.
+ */
 export function isLocationParameterKey(key: string): boolean {
-  return LOCATION_PARAMETER_KEYS.includes(key.toLowerCase());
+  return isLocationKey(key);
 }
 
 /**
- * Drops the position keys from `values` and `seenKeys` of a reading when its asset's category is in
- * `withheldCategoryIds` (the setting `privacy.location_withheld_category_ids`). When the category
- * is unknown (`null`/`undefined`) and the set is not empty, the keys are dropped too: fail closed,
- * until the category is known. The reading is returned unchanged when nothing applies.
+ * Drops the position keys from `values` and `seenKeys` of a reading unless the asset's position may be stored:
+ * `isLocationShown` (@nexus/shared, Q55 and Q71 "hide until reviewed") wants the category id in
+ * `reviewedCategoryIds` (the setting `privacy.location_reviewed_category_ids`) and not in `withheldCategoryIds`
+ * (`privacy.location_withheld_category_ids`). An unknown or unreviewed category id, or a list that is missing or
+ * invalid (`null`), drops them too: fail closed. The reading is returned unchanged when the position may be stored.
  */
 export function redactReading<T extends { values: Record<string, unknown>; seenKeys: string[] }>(
-  withheldCategoryIds: ReadonlySet<string>,
+  reviewedCategoryIds: CategoryIdList,
+  withheldCategoryIds: CategoryIdList,
   sourceCategoryId: string | null | undefined,
   reading: T,
 ): T {
-  if (withheldCategoryIds.size === 0) return reading;
-  if (sourceCategoryId != null && !withheldCategoryIds.has(sourceCategoryId)) return reading;
+  if (isLocationShown(reviewedCategoryIds, withheldCategoryIds, sourceCategoryId)) return reading;
   const values: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(reading.values)) {
     if (!isLocationParameterKey(k)) setOwn(values, k, v);
@@ -698,13 +733,16 @@ export function redactReading<T extends { values: Record<string, unknown>; seenK
   };
 }
 
-/** Is the position of an asset of this category withheld? (The asset list position, same setting.) */
+/**
+ * Is the position of an asset of this category withheld (the asset-list position)? Exactly the opposite of
+ * `isLocationShown` (@nexus/shared): true unless the category id is reviewed and not withheld.
+ */
 export function isLocationWithheld(
-  withheldCategoryIds: ReadonlySet<string>,
+  reviewedCategoryIds: CategoryIdList,
+  withheldCategoryIds: CategoryIdList,
   sourceCategoryId: string | null | undefined,
 ): boolean {
-  if (withheldCategoryIds.size === 0) return false;
-  return sourceCategoryId == null || withheldCategoryIds.has(sourceCategoryId);
+  return !isLocationShown(reviewedCategoryIds, withheldCategoryIds, sourceCategoryId);
 }
 
 /** Asset ids that an Asset List body puts in a withheld category (for redacting bulk and single-asset bodies). */

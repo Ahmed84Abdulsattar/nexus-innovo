@@ -6,6 +6,7 @@ import {
   withheldAssetIdsOf,
   redactReading,
   safeErrorText,
+  MAX_KEY_CHARS,
   MAX_PARAMETER_KEYS,
   STATUS_MAX_CHARS,
   mapAsset,
@@ -43,6 +44,12 @@ describe('L7: one sanitiser for DATOMS strings', () => {
   it('sanitizeJson cleans every string and nested key, and leaves numbers and booleans alone', () => {
     const out = sanitizeJson({ [`k${NUL}`]: [`a${LRI}b`, 1, false, null], n: { s: `x${NUL}` } });
     expect(out).toEqual({ k: ['ab', 1, false, null], n: { s: 'x' } });
+  });
+
+  it('sanitizeJson drops a nested key longer than MAX_KEY_CHARS with its value (Q71 final review Low-1)', () => {
+    const long = 'k'.repeat(MAX_KEY_CHARS + 1);
+    const ok = 'k'.repeat(MAX_KEY_CHARS);
+    expect(sanitizeJson({ n: { [long]: 1, [ok]: 2 }, [long]: 3 })).toEqual({ n: { [ok]: 2 } });
   });
 
   it('asset names, category, lifecycle, site name and nameplate are cleaned; a NUL never reaches the database', () => {
@@ -184,8 +191,10 @@ describe('bulk rows are validated (zod and size)', () => {
   });
 });
 
-describe('location privacy is a setting by category id (M3, Q55) and fixtures are redacted (L6)', () => {
+describe('location privacy is a setting by category id (M3, Q55, Q71) and fixtures are redacted (L6)', () => {
   const withheld = new Set(['67', '132', '98']);
+  // Q71: a position is stored only for a reviewed category. 67 is reviewed AND withheld (withheld wins).
+  const reviewed = new Set(['18', '71', '67']);
   const reading = {
     externalAssetId: '1',
     ts: new Date(),
@@ -203,23 +212,34 @@ describe('location privacy is a setting by category id (M3, Q55) and fixtures ar
     });
     expect(a.location).toEqual({ lat: 25.2, lon: 55.3 });
     expect(a.sourceTypeId).toBe('67');
-    expect(isLocationWithheld(withheld, a.sourceTypeId)).toBe(true);
-    expect(isLocationWithheld(withheld, '18')).toBe(false);
-    expect(isLocationWithheld(new Set(), '67')).toBe(false); // an empty setting withholds nothing
+    expect(isLocationWithheld(reviewed, withheld, a.sourceTypeId)).toBe(true);
+    expect(isLocationWithheld(reviewed, withheld, '18')).toBe(false);
+    // Q71: nothing withheld still needs a review; an unreviewed category is withheld.
+    expect(isLocationWithheld(reviewed, new Set(), '67')).toBe(false);
+    expect(isLocationWithheld(reviewed, new Set(), '133')).toBe(true);
+    expect(isLocationWithheld(new Set(), new Set(), '18')).toBe(true);
+    expect(isLocationWithheld(null, new Set(), '18')).toBe(true); // reviewed list unreadable
+    expect(isLocationWithheld(reviewed, new Set(), null)).toBe(true); // no category id
   });
 
   it('redactReading drops lat and long from values AND seenKeys for a withheld category', () => {
-    const out = redactReading(withheld, '67', reading);
+    const out = redactReading(reviewed, withheld, '67', reading);
     expect(out.values).toEqual({ rpm: 1500 });
     expect(out.seenKeys).toEqual(['rpm', 'mc_st']);
     expect(reading.values).toHaveProperty('lat'); // the input is not changed
   });
 
-  it('other categories are untouched (same object); an unknown category fails closed', () => {
-    expect(redactReading(withheld, '18', reading)).toBe(reading);
-    expect(redactReading(new Set(), '67', reading)).toBe(reading);
-    expect(redactReading(withheld, null, reading).values).toEqual({ rpm: 1500 });
-    expect(redactReading(withheld, undefined, reading).seenKeys).not.toContain('lat');
+  it('reviewed categories are untouched (same object); unknown and unreviewed ones fail closed', () => {
+    expect(redactReading(reviewed, withheld, '18', reading)).toBe(reading);
+    expect(redactReading(reviewed, new Set(), '67', reading)).toBe(reading);
+    expect(redactReading(reviewed, withheld, null, reading).values).toEqual({ rpm: 1500 });
+    expect(redactReading(reviewed, withheld, undefined, reading).seenKeys).not.toContain('lat');
+    // Q71: an unreviewed id, an empty reviewed list or an unreadable one (null) hide the position.
+    expect(redactReading(reviewed, new Set(), '133', reading).values).toEqual({ rpm: 1500 });
+    expect(redactReading(new Set(), new Set(), '18', reading).values).toEqual({ rpm: 1500 });
+    expect(redactReading(null, new Set(), '18', reading).values).toEqual({ rpm: 1500 });
+    // A case variant of a reviewed id is another id.
+    expect(redactReading(new Set(['ab']), new Set(), 'AB', reading).values).toEqual({ rpm: 1500 });
   });
 
   it('redaction rounds to 3 decimals, removes vehicles and nulls an off-site outlier', () => {
@@ -358,7 +378,7 @@ describe('N1: the category id is validated, never cleaned', () => {
     const a = mapAsset({ id: '1', category_id: `7${String.fromCharCode(0)}`, name: 'ok' });
     expect(a.sourceTypeId).toBeUndefined();
     expect(a.name).toBe('ok');
-    expect(isLocationWithheld(new Set(['67']), a.sourceTypeId)).toBe(true); // unknown: fail closed
+    expect(isLocationWithheld(new Set(['7']), new Set(['67']), a.sourceTypeId)).toBe(true); // unknown: fail closed
   });
 });
 
@@ -379,15 +399,33 @@ describe('location parameter keys are matched case-insensitively, with common va
     ]) {
       expect(isLocationParameterKey(k)).toBe(true);
     }
-    for (const k of ['rpm', 'platform', 'longevity', 'lat2', 'mc_st']) {
+    // lat2 is a position key since the Q71 security review (M1: keys are split on `_` and numbers).
+    expect(isLocationParameterKey('lat2')).toBe(true);
+    for (const k of ['rpm', 'platform', 'longevity', 'latency', 'calculated_energy', 'mc_st']) {
       expect(isLocationParameterKey(k)).toBe(false);
     }
   });
 
+  it('is the shared matcher: padding, invisible characters, full-width forms and the object names', () => {
+    for (const k of [
+      ' lat ',
+      `la${String.fromCharCode(0x200b)}t`,
+      `lat${String.fromCharCode(0xad)}`,
+      'ＬＡＴ', // full-width LAT
+      'gps_speed',
+      'location',
+      'Position',
+      'coordinates',
+      'geometry',
+    ]) {
+      expect(isLocationParameterKey(k), JSON.stringify(k)).toBe(true);
+    }
+  });
+
   it('redactReading drops every variant from values and seenKeys', () => {
-    const r = redactReading(new Set(['67']), '67', {
-      values: { LAT: 1, Lng: 2, gps_long: 3, rpm: 4 },
-      seenKeys: ['LAT', 'Lng', 'gps_long', 'rpm', 'Latitude'],
+    const r = redactReading(new Set(['18']), new Set(['67']), '67', {
+      values: { LAT: 1, Lng: 2, gps_long: 3, rpm: 4, location: { lat: 1 }, ' Long ': 5 },
+      seenKeys: ['LAT', 'Lng', 'gps_long', 'rpm', 'Latitude', 'location', ' Long '],
     });
     expect(r.values).toEqual({ rpm: 4 });
     expect(r.seenKeys).toEqual(['rpm']);

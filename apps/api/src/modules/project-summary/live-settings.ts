@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { categoryIdListSchema } from '@nexus/shared';
 import { z } from 'zod';
 
 /** ADR 0013 defaults, used when a setting is missing or invalid (warning logged). */
@@ -19,6 +20,11 @@ export interface LiveSettings {
    * at all (fail closed, like the worker, Q55).
    */
   withheldCategoryIds: string[] | null;
+  /**
+   * privacy.location_reviewed_category_ids: the categories an admin has reviewed (Q71, "hide until reviewed"). Only
+   * their positions are returned (and only when not withheld). null = missing or invalid: no positions at all.
+   */
+  reviewedCategoryIds: string[] | null;
 }
 
 const KEYS = [
@@ -27,6 +33,7 @@ const KEYS = [
   'poll.interval_seconds',
   'display.energy_parameter_category',
   'privacy.location_withheld_category_ids',
+  'privacy.location_reviewed_category_ids',
 ] as const;
 
 const logger = new Logger('LiveSettings');
@@ -62,7 +69,6 @@ const categoriesSchema = z.union([
     .transform((s) => [s]),
   z.array(z.string().min(1).max(100)).max(50),
 ]);
-const withheldSchema = z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(1_000);
 
 /**
  * Reads the settings the live endpoints need, once per request (a few rows; no cache, so a privacy
@@ -100,7 +106,9 @@ export async function loadLiveSettings(db: Database): Promise<LiveSettings> {
   }
 
   const categories = categoriesSchema.safeParse(byKey.get('display.energy_parameter_category'));
-  const withheld = withheldSchema.safeParse(byKey.get('privacy.location_withheld_category_ids'));
+  const withheld = categoryIdListSchema.safeParse(
+    byKey.get('privacy.location_withheld_category_ids'),
+  );
   if (!withheld.success) {
     warnOnce(
       'withheld',
@@ -108,6 +116,16 @@ export async function loadLiveSettings(db: Database): Promise<LiveSettings> {
       'privacy.location_withheld_category_ids is missing or invalid: no positions are returned',
     );
   } else clearWarning('withheld');
+  const reviewed = categoryIdListSchema.safeParse(
+    byKey.get('privacy.location_reviewed_category_ids'),
+  );
+  if (!reviewed.success) {
+    warnOnce(
+      'reviewed',
+      JSON.stringify(byKey.get('privacy.location_reviewed_category_ids') ?? null),
+      'privacy.location_reviewed_category_ids is missing or invalid: no positions are returned',
+    );
+  } else clearWarning('reviewed');
   const rawPoll = byKey.get('poll.interval_seconds');
   const poll = boundedNumber(rawPoll, POLL_BOUNDS.min, POLL_BOUNDS.max);
   if (rawPoll !== undefined && poll === undefined) {
@@ -123,5 +141,6 @@ export async function loadLiveSettings(db: Database): Promise<LiveSettings> {
     pollIntervalSeconds: poll ?? DEFAULT_POLL_INTERVAL_SECONDS,
     energyParameterCategories: categories.success ? categories.data : [],
     withheldCategoryIds: withheld.success ? withheld.data : null,
+    reviewedCategoryIds: reviewed.success ? reviewed.data : null,
   };
 }

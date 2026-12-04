@@ -206,5 +206,59 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await count('telemetry.asset_location_current')).toBe(0);
       expect(await count('telemetry.asset_location_history')).toBe(0);
     });
+
+    it('Q71: only a reviewed, not withheld category stores its position; an unreviewed or unknown one does not', async () => {
+      const at = { lat: 25.1, lon: 55.1 };
+      await sync([
+        { externalId: DG, location: at }, // 18: reviewed (the seed of migration 0013)
+        { externalId: AC, sourceTypeId: '999', location: at }, // nobody has reviewed 999
+        { externalId: FUEL, sourceTypeId: '67', location: at }, // Car: withheld
+      ]);
+      const stored = await rig.admin.query<{ external_id: string }>(
+        `SELECT a.external_id FROM telemetry.asset_location_current l JOIN core.asset a ON a.id = l.asset_id`,
+      );
+      expect(stored.rows).toEqual([{ external_id: DG }]);
+    });
+
+    it('Q71: an unreadable reviewed list stores no position, reports it and does not stop the job', async () => {
+      const saved = await rig.admin.query<{ value: unknown }>(
+        `SELECT value FROM core.setting WHERE key = 'privacy.location_reviewed_category_ids'`,
+      );
+      await rig.admin.query(
+        `UPDATE core.setting SET value = '"all"' WHERE key = 'privacy.location_reviewed_category_ids'`,
+      );
+      try {
+        const invalid: string[] = [];
+        clock += 300_000;
+        const r = await runAssetStateSync({
+          db: rig.db,
+          connector: {
+            sourceSystem: 'datoms',
+            listAssets: () =>
+              Promise.resolve(
+                walk([
+                  {
+                    externalId: DG,
+                    sourceTypeId: '18',
+                    sourceStatus: 'running',
+                    location: { lat: 25.1, lon: 55.1 },
+                  },
+                ]),
+              ),
+          },
+          mode: 'fixtures',
+          now: () => new Date(clock),
+          onSettingInvalid: (s) => invalid.push(s),
+        });
+        expect(invalid).toEqual(['privacy.location_reviewed_category_ids']);
+        expect(r.details).toMatchObject({ statusChanged: 1, locationChanged: 0 });
+        expect(await count('telemetry.asset_location_current')).toBe(0);
+      } finally {
+        await rig.admin.query(
+          `UPDATE core.setting SET value = $1::jsonb WHERE key = 'privacy.location_reviewed_category_ids'`,
+          [JSON.stringify(saved.rows[0]?.value)],
+        );
+      }
+    });
   },
 );

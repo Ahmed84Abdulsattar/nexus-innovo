@@ -4,7 +4,7 @@ import {
   BUCKET_SECONDS,
   EXPLORER_MAX_SERIES_POINTS,
   HISTORY_TIMEZONE,
-  LOCATION_PARAMETER_KEYS,
+  isLocationShown,
   MAX_RANGE_SECONDS,
   type HistoryPoint,
   type HistoryResolution,
@@ -13,7 +13,7 @@ import { type RawBuilder, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
-import { loadLiveSettings } from '../project-summary/live-settings.js';
+import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 
 const MAX_TEXT = 500;
 const clip = (v: string | null): string | null => (v === null ? null : v.slice(0, MAX_TEXT));
@@ -50,12 +50,12 @@ export const jsonNumber = (expr: RawBuilder<unknown>) =>
 
 /**
  * A rollup's reading count (`n`) as a response count: a whole number in 0 .. 2^53-1 (S5-03 L-4), else null
- * (the bucket is then absent, never 0).
+ * (the bucket is then absent, never 0). A fraction is not a count and is never rounded into one (L5): null.
  */
 export function boundedCount(n: number | null): number | null {
-  if (n === null || !Number.isFinite(n)) return null;
-  const rounded = Math.round(n);
-  return rounded >= 0 && rounded <= Number.MAX_SAFE_INTEGER ? rounded : null;
+  if (n === null || !Number.isSafeInteger(n)) return null;
+  if (n < 0) return null;
+  return n === 0 ? 0 : n; // never -0
 }
 
 export interface ParameterMeta {
@@ -91,21 +91,16 @@ const numberSetting = (v: unknown, fallback: number, min: number, max: number): 
 };
 
 /**
- * The TypeScript copy of `locationShownSql` (project-summary.repository.ts), for the history reads (Q55): an
- * unreadable setting (null) shows nothing; an empty list shows every position, also for an asset with no category
- * id; otherwise the category id must be known and not listed (exact, case-sensitive match). The two must not drift:
- * `apps/api/test/location-rule-db.test.ts` runs the same truth table through both. Whether "nothing withheld" should
- * still hide an unknown category is open question Q71.
+ * Whether an asset's position may be shown in the history reads (Q55, Q71 "hide until reviewed"): the shared
+ * `isLocationShown` (@nexus/shared) applied to the live settings. The category id must be reviewed and not withheld;
+ * an unreadable setting (null), an unknown or unreviewed id hide it. The SQL copy is `locationShownSql`
+ * (project-summary.repository.ts); `apps/api/test/location-rule-db.test.ts` runs the same truth table through both.
  */
-export function locationShown(withheld: readonly string[] | null, typeId: string | null): boolean {
-  return (
-    withheld !== null && (withheld.length === 0 || (typeId !== null && !withheld.includes(typeId)))
-  );
-}
-
-/** True for a bulk key that carries a position (shared with the worker's redaction, Q55). */
-export function isPositionKey(key: string): boolean {
-  return LOCATION_PARAMETER_KEYS.includes(key.toLowerCase());
+export function locationShown(
+  settings: Pick<LiveSettings, 'reviewedCategoryIds' | 'withheldCategoryIds'>,
+  typeId: string | null,
+): boolean {
+  return isLocationShown(settings.reviewedCategoryIds, settings.withheldCategoryIds, typeId);
 }
 
 /**
@@ -179,7 +174,6 @@ export class HistoryReader {
     ).execute();
     await this.guard?.();
     const settings = await loadLiveSettings(this.db);
-    const withheld = settings.withheldCategoryIds;
     const out = new Map<string, VisibleAsset>();
     for (const r of rows) {
       out.set(r.id, {
@@ -187,7 +181,7 @@ export class HistoryReader {
         name: r.name.slice(0, MAX_TEXT),
         sourceSystem: r.source_system,
         sourceTypeName: r.source_type_name,
-        locationShown: locationShown(withheld, r.source_type_id),
+        locationShown: locationShown(settings, r.source_type_id),
       });
     }
     return out;
