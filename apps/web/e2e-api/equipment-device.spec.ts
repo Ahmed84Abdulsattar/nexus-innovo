@@ -83,7 +83,7 @@ async function seed() {
         `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id,
                                  source_type_name, source_type_id, make, model, serial_no, rated_kva,
                                  asset_info, source_lifecycle_status, source_created_at)
-         VALUES ($1, (SELECT id FROM core.asset_type WHERE code = $2), 'physical', $3, 'sample', $4, $5, '1001',
+         VALUES ($1, (SELECT id FROM core.asset_type WHERE code = $2), 'physical', $3, 'sample', $4, $5, '18',
                  $6, $7, $8, $9, $10::jsonb, $11, $12)
          RETURNING id`,
         [

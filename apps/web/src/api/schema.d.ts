@@ -1567,6 +1567,7 @@ export interface components {
                     /** Format: uuid */
                     id: string;
                     name: string;
+                    retired: boolean;
                 }[];
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
@@ -1594,6 +1595,7 @@ export interface components {
                     /** Format: uuid */
                     id: string;
                     name: string;
+                    retired: boolean;
                 }[];
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
@@ -1644,6 +1646,7 @@ export interface components {
                 /** Format: uuid */
                 id: string;
                 name: string;
+                retired: boolean;
             }[];
             /** @enum {string} */
             status: "open" | "linked" | "ignored";
@@ -1692,8 +1695,7 @@ export interface components {
                 /** @enum {string} */
                 dataType: "number" | "text" | "boolean" | "json";
                 category: string | null;
-                /** Format: date-time */
-                lastSeenAt: string;
+                lastSeenAt: string | null;
             }[];
         };
         ExplorerQueryDto: {

@@ -72,7 +72,7 @@ async function seedAsset(q: Query, name: string, n: number, slots = 287): Promis
     `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id,
                                source_type_name, source_type_id, created_at)
        VALUES ($1, (SELECT id FROM core.asset_type WHERE code = 'diesel_generator'), 'physical', $2,
-               'sample', $3, $4, '1001', now() - interval '60 days')
+               'sample', $3, $4, '18', now() - interval '60 days')
        RETURNING id`,
     [PROJECT_01, name, `${TAG}-${n}`, `${TAG} DG`],
   )) as { rows: { id: string }[] };
