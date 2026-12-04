@@ -16,7 +16,7 @@ catalog:
   '@fastify/helmet': ^13.0.2
   '@fastify/static': ^10.1.2
   '@nestjs/platform-fastify': ^11.2.7
-  '@nestjs/swagger': ^11.4.7
+  '@nestjs/swagger': ^11.4.8
   '@nestjs/testing': ^11.2.7
   '@swc/core': ^1.16.13
   '@testing-library/jest-dom': ^7.0.1
@@ -48,7 +48,7 @@ catalog:
   prettier: ^3.9.9
   react: ^19.3.0
   react-dom: ^19.3.0
-  react-router: ^7.18.4
+  react-router: ^7.18.5
   reflect-metadata: ^0.2.2
   rxjs: ^7.8.2
   tailwindcss: ^4.3.3
@@ -59,7 +59,7 @@ catalog:
   unplugin-swc: ^2.0.0
   vite: ^7.3.7
   vitest: ^3.2.7
-  zod: ^4.6.5
+  zod: ^4.6.6
   '@radix-ui/react-dialog': ^1.2.0
   '@radix-ui/react-slot': ^1.4.0
   '@radix-ui/react-tabs': ^1.1.22
@@ -81,6 +81,18 @@ allowBuilds:
   esbuild: true
   unrs-resolver: true
 
-# Security: platform-fastify pins an older fastify; advisories fixed in 5.12.5 (S1-03 review).
+# Security overrides. Each one exists because no parent bump forces the fixed version.
+# The transitive ones only match the vulnerable range, so they never hold a package back;
+# drop an entry once `pnpm why <pkg>` shows every path already on the fixed version.
 overrides:
-  fastify: ^5.12.5
+  # @nestjs/platform-fastify pins an older fastify. 5.12.6 fixes GHSA-389g-gv7q-r4x8 (header validation bypass).
+  fastify: ^5.12.6
+  # fastify's ajv / fast-json-stringify / ajv-compiler allow the fixed fast-uri but the lockfile kept the old one
+  # (GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp). 4.2.4 is under 14 days old.
+  'fast-uri@>=3.0.0 <3.1.9': 3.1.9
+  'fast-uri@>=4.0.0 <4.2.3': 4.2.3
+  # @fastify/static and node-pg-migrate use glob 13; 13.0.7 fixes GHSA-3g3m-2fjr-6pw4.
+  # GHSA-qxr8-q827-836c is fixed only in glob 14 (major), so it stays open for now.
+  'glob@>=13.0.0 <13.0.7': 13.0.7
+  # eslint-plugin-react-hooks and kysely-codegen allow the fixed zod; keep one zod copy (GHSA-mrhx-c7xc-m3w5).
+  'zod@>=4.0.0 <4.6.6': 4.6.6
