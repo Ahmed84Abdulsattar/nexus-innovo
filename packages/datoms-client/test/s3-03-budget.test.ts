@@ -16,8 +16,8 @@ describe('M4: a Retry-After is remembered and every attempt is checked', () => {
   it('blockUntil refuses every call until then, and never shortens a pause', () => {
     let t = NOW;
     const b = new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => t });
-    b.blockUntil(NOW + 300_000);
-    b.blockUntil(NOW + 10_000);
+    b.blockUntil('bulk', NOW + 300_000);
+    b.blockUntil('bulk', NOW + 10_000);
     const d = b.check(1);
     expect(d).toMatchObject({ allowed: false, waitMs: 300_000 });
     t = NOW + 299_999;
@@ -48,7 +48,7 @@ describe('M4: a Retry-After is remembered and every attempt is checked', () => {
     let r!: ReturnType<typeof rig>;
     const f = fakeFetch((_call, n) => {
       if (n === 1) {
-        r.budget.blockUntil(r.clock.t + 3_600_000); // another consumer made us stop meanwhile
+        r.budget.blockUntil('bulk', r.clock.t + 3_600_000); // another consumer made us stop meanwhile
         return errorReply(503, 'UNAVAILABLE');
       }
       return { body: { success: true, data: [] }, headers: credits };
@@ -104,12 +104,18 @@ describe('M5: the tracker and its restore scale', () => {
   it('restores 30 days (about 500k calls) in well under a second and keeps check() fast', async () => {
     const { store, calls } = bigStore();
     expect(calls).toBeGreaterThan(450_000);
-    const b = new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => NOW });
+    // The 30 days are read for the optional monthly allowance (DATOMS itself has no 30-day cap since 21 Oct 2026).
+    const b = new BudgetTracker({
+      fleetSize: 500,
+      maxShare: 1,
+      monthlyAllowance: 1e12,
+      now: () => NOW,
+    });
     const t0 = performance.now();
     await b.restore(store);
     const restoreMs = performance.now() - t0;
     expect(restoreMs).toBeLessThan(1_000);
-    const used = b.usage().find((u) => u.name === '30d')!.used;
+    const used = b.usage().find((u) => u.name === 'monthly-allowance')!.used;
     expect(used).toBeGreaterThan(450_000 * 22 * 0.99);
 
     const t1 = performance.now();

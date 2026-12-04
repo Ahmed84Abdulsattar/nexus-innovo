@@ -15,6 +15,12 @@ const envSchema = z.object({
     blankToUndefined,
     z.coerce.number().min(0.001).max(1).optional(),
   ),
+  // The contract's monthly credit allowance (Q5). Blank counts as unset: no monthly bound. Otherwise a finite number
+  // above 0 (fails at start-up), passed to the budget tracker (docs/07 section 4 item 2).
+  DATOMS_MONTHLY_CREDIT_ALLOWANCE: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.number().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  ),
   DATABASE_POOL_MAX: z.preprocess(
     blankToUndefined,
     z.coerce.number().int().min(1).max(100).default(10),
@@ -36,6 +42,8 @@ export interface WorkerConfig {
    * Required in every environment; prod sets 1 explicitly (S8-01).
    */
   maxShareCeiling: number;
+  /** `DATOMS_MONTHLY_CREDIT_ALLOWANCE` (Q5): credits per month, or undefined when unset (no monthly bound). */
+  monthlyCreditAllowance: number | undefined;
 }
 
 export class WorkerConfigError extends Error {}
@@ -77,6 +85,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
   }
   return {
     maxShareCeiling: ceiling,
+    monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     appEnv: parsed.data.APP_ENV,
     database: {
       url: database.url,

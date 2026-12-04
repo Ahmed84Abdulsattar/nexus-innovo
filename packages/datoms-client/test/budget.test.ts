@@ -29,7 +29,8 @@ describe('budget tracker', () => {
     expect(caps['5m']).toBe(8 * 500 * 0.1);
     expect(caps['1h']).toBe(100 * 500 * 0.1);
     expect(caps['24h']).toBe(2500 * 500 * 0.1);
-    expect(caps['30d']).toBe(60000 * 500 * 0.1);
+    // D21-01: the 30-day cap was dropped by the 21 Oct 2026 reference ("no weekly or monthly rate limit").
+    expect(caps['30d']).toBeUndefined();
   });
 
   it('allows a full 500-row poll in prod, then waits when the 1m window would pass 90%', () => {
@@ -91,11 +92,9 @@ describe('budget tracker', () => {
     expect(d.waitMs).toBe(45_000);
   });
 
-  it('ignores Limit/Remaining when there is no Unit header or the unit is requests', () => {
+  it('ignores a bulk Limit/Remaining with no Unit header (it does not say what it counts)', () => {
     const { b } = tracker();
     b.applyHeaders({ limit: '8', remaining: '0', reset: '300' }); // per-asset latest style
-    expect(b.check(100).allowed).toBe(true);
-    b.applyHeaders({ unit: 'requests', limit: '240', remaining: '0', reset: '30' });
     expect(b.check(100).allowed).toBe(true);
   });
 

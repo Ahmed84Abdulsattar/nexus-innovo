@@ -4,7 +4,7 @@
 **Design target without redesign:** 5,000 users, 500 sites, 20,000 assets. Storage and DATOMS credits grow through the **planned** steps in section 2 (N-02).
 **Rule:** build for now, but never make a choice that blocks the target. Scale by turning knobs, not by rewriting.
 
-> **Credits are not a constraint for the pilot.** DATOMS sizes its caps by F, the fleet rounded up to 500 with a **minimum of 500**. With under 500 assets, F = 500, and one full-fleet 60 s poll uses at most 72% of the 30-day cap (less while the fleet is below 500). Credits become a planning item when the fleet grows (monthly allowance Q5, growth policy Q14) or if a second environment polls the full fleet (ADR 0005 prevents this).
+> **Credits are not a constraint for the pilot.** DATOMS sizes its caps by F, the fleet rounded up to 500 with a **minimum of 500**. With under 500 assets, F = 500, and one full-fleet 60 s poll uses at most 62.5% of the 5-minute cap, the tightest one (less while the fleet is below 500; the 30-day cap was dropped by the DATOMS reference of 21 Oct 2026). Credits become a planning item when the fleet grows (monthly allowance Q5, growth policy Q14) or if a second environment polls the full fleet (ADR 0005 prevents this).
 
 ## 1. Why this design scales
 | Pressure | Why it doesn't break |

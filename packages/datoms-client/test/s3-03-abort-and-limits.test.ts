@@ -245,7 +245,7 @@ describe('persisted usage restores the windows (L3)', () => {
     await fresh.restore(r.callStore);
     expect(fresh.usage().find((u) => u.name === '1h')!.used).toBe(4_500);
     expect(fresh.usage().find((u) => u.name === '24h')!.used).toBe(4_500);
-    expect(fresh.usage().find((u) => u.name === '30d')!.used).toBe(4_500);
+    expect(fresh.usage().find((u) => u.name === '30d')).toBeUndefined(); // no 30-day cap (D21-01)
   });
 });
 

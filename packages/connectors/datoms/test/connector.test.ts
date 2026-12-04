@@ -79,7 +79,8 @@ describe('DatomsConnector', () => {
     expect(c.sourceSystem).toBe('datoms');
     expect(cat).toMatchObject({ total: 22, complete: true });
     expect(cat.assets).toHaveLength(22);
-    expect(calls).toEqual(['/v4/orgs/20283/assets?page=1&limit=1000']);
+    // D21-07 (Q80): deactivated assets are listed too.
+    expect(calls).toEqual(['/v4/orgs/20283/assets?page=1&limit=1000&lifecycle_status=all']);
     // site, kind and status are absent, not defaulted
     expect(cat.assets.every((a) => a.siteExternalId === undefined && a.kind === undefined)).toBe(
       true,

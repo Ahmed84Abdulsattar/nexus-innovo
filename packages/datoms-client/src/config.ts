@@ -17,6 +17,20 @@ export const DATOMS_HOST = 'api.datoms.io';
 export const EXTRA_ALLOWED_HOSTS: readonly string[] = [];
 
 const TOKEN_CHARS = /^[\x21-\x7E]+$/;
+/**
+ * The DATOMS organisation id is numeric and must match the key's organisation (21 Oct 2026 reference: a mismatch
+ * is 403). A typo is refused when the config is built, so it never becomes a 403 that pauses every DATOMS job.
+ */
+const ORG_ID = /^[0-9]{1,18}$/;
+
+/** The trimmed org id, or '' when not set. Throws for anything that is not a number (the message names no value). */
+export function normaliseOrgId(raw: string): string {
+  const orgId = raw.trim();
+  if (orgId !== '' && !ORG_ID.test(orgId)) {
+    throw new Error('DATOMS_ORG_ID must be the numeric DATOMS organisation id.');
+  }
+  return orgId;
+}
 
 export interface ConfigOptions {
   /** Extra hosts for this call only (tests). Never read from the environment. */
@@ -59,7 +73,7 @@ export function createDatomsConfig(
 ): DatomsConfig {
   const cfg = {
     baseUrl: validateBaseUrl(input.baseUrl ?? DEFAULT_BASE_URL, opts),
-    orgId: input.orgId ?? '',
+    orgId: normaliseOrgId(input.orgId ?? ''),
     live: input.live === true,
   } as { baseUrl: string; orgId: string; live: boolean; token: string };
   Object.defineProperty(cfg, 'token', {

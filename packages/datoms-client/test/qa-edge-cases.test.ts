@@ -129,20 +129,22 @@ describe('QA: 422 resume page (odd limits, limit 1, no gap)', () => {
     expect(s.calls).toHaveLength(1);
   });
 
-  it('a walk that ends at limit 1 completes and remembers 1', async () => {
+  it('a walk that ends at limit 1 completes and remembers the floor of 50 (M2), not 1', async () => {
     const store = new InMemoryPageSizeStore({ limit: 3, learnedAt: T0 });
     const s = bulkServer(7, (limit) => limit > 1);
     const r = rig(s.impl, { pageSizes: store });
     const pages = await drain(r.api.walkFleet());
     expect(pages.flatMap((p) => p.readings)).toHaveLength(7);
-    expect((await store.get())?.limit).toBe(1);
+    expect((await store.get())?.limit).toBe(50);
   });
 
-  it('a 422 with another error code is not treated as "too large"', async () => {
+  it('D21-01: a 422 with another error code (or none) still halves, down to limit 1, then fails', async () => {
     const { impl, calls } = fakeFetch(() => errorReply(422, 'SOMETHING_ELSE'));
     const err = await drain(rig(impl).api.walkFleet()).catch((e) => e);
     expect(err).toBeInstanceOf(DatomsApiError);
-    expect(calls).toHaveLength(1);
+    expect(calls.map((c) => (c.body as { limit: number }).limit)).toEqual([
+      500, 250, 125, 62, 31, 15, 7, 3, 1,
+    ]);
   });
 });
 
@@ -349,7 +351,6 @@ describe('QA: budget tracker at 90% of EVERY cap, max_share, adaptive interval',
     ['5m', 5 * MIN, 8 * 500],
     ['1h', HOUR, 100 * 500],
     ['24h', DAY, 2500 * 500],
-    ['30d', 30 * DAY, 60000 * 500],
   ];
 
   describe.each([1, 0.5, 0.1])('max_share %s', (share) => {
@@ -429,12 +430,11 @@ describe('QA: budget tracker at 90% of EVERY cap, max_share, adaptive interval',
     expect(b.slowdownFactor()).toBe(2);
   });
 
-  it('no Unit header: Limit/Remaining are ignored, so Remaining 0 does not block', () => {
+  it('no Unit header on a bulk answer: Limit/Remaining are ignored, so Remaining 0 does not block', () => {
     const { b } = mk();
     b.applyHeaders({ limit: '60', remaining: '0', reset: '60' });
     expect(b.check(100).allowed).toBe(true);
-    b.applyHeaders({ unit: 'requests', limit: '240', remaining: '0', reset: '60' });
-    expect(b.check(100).allowed).toBe(true);
+    // D21-01: Unit `requests` is the request window; Remaining 0 waits for the reset (d21-01-limits.test.ts).
   });
 
   it('Unit asset-read-credits with Remaining 0 waits for Reset, then is allowed again', () => {
@@ -603,7 +603,18 @@ describe('QA: fixtures contain no secrets', () => {
     const { meta } = JSON.parse(readFileSync(join(dir, f), 'utf8')) as {
       meta: { rateLimit: Record<string, string> } & Record<string, unknown>;
     };
-    expect(Object.keys(meta).sort()).toEqual(['date', 'endpoint', 'method', 'rateLimit', 'status']);
+    // `synthetic` (D21-02) marks values that were NOT recorded; it is written by hand, never by record.ts.
+    const keys = Object.keys(meta).filter((k) => k !== 'synthetic');
+    if ('synthetic' in meta) {
+      expect(Object.keys(meta['synthetic'] as object).sort()).toEqual([
+        'added',
+        'fields',
+        'note',
+        'source',
+        'task',
+      ]);
+    }
+    expect(keys.sort()).toEqual(['date', 'endpoint', 'method', 'rateLimit', 'status']);
     for (const k of Object.keys(meta.rateLimit))
       expect(['unit', 'limit', 'remaining', 'reset', 'retryAfter']).toContain(k);
     expect(String(meta['endpoint'])).not.toMatch(/^https?:/);

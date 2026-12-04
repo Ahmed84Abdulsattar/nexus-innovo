@@ -15,7 +15,7 @@ import { WorkerConnector } from './worker-connector.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 import { subsetForWrites } from '../poll/poll-settings.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
-import { isAuthFailure } from '../poll/live-poller.js';
+import { isSharedAuthFailure } from '../poll/live-poller.js';
 import { scopeConnector } from './scoped-connector.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 
@@ -111,7 +111,7 @@ export class CatalogueSyncJob implements OnModuleInit {
         onWarning: (w) => this.onWarning(w),
       }));
     } catch (error) {
-      if (isAuthFailure(error)) this.authGate?.trip();
+      if (isSharedAuthFailure(error)) this.authGate?.trip();
       throw error;
     }
     this.logger.log(

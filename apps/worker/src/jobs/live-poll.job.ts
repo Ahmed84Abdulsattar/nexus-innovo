@@ -6,7 +6,7 @@ import { ApiCallLog } from '../budget/api-call-store.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 import { DB } from '../db/database.module.js';
 import { Metrics } from '../observability/metrics.js';
-import { LivePoller, isAuthFailure } from '../poll/live-poller.js';
+import { LivePoller, isSharedAuthFailure } from '../poll/live-poller.js';
 import { DEFAULT_POLL_SECONDS } from '../poll/poll-settings.js';
 import { PollStore } from '../poll/poll-store.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
@@ -91,7 +91,7 @@ export class LivePollJob implements OnModuleInit {
           `slowdown x${d.slowdown}, ${d.durationMs} ms`,
       );
     } catch (error) {
-      if (isAuthFailure(error)) {
+      if (isSharedAuthFailure(error)) {
         this.authGate?.trip();
         this.logger.error(
           'DATOMS refused the credentials (401/403): polling pauses for 15 minutes; fix the key',

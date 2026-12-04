@@ -64,9 +64,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await admin.query(
         `INSERT INTO telemetry.status_map VALUES ('datoms','Running','running'),('datoms','Run','running'),('datoms','Off','off')`,
       );
+      // Migration 0014 seeds the DATOMS labels into running, idle, unknown and off (D21-02, Q78).
       expect(await new PostgresClientConfigRepository(db).displayStatusKeys()).toEqual([
+        'idle',
         'off',
         'running',
+        'unknown',
       ]);
     });
 

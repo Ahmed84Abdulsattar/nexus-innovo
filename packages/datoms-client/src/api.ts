@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { BudgetStore, BudgetTracker, ApiCallRecord } from './budget.js';
+import {
+  UNIT_CREDITS,
+  UNIT_REQUESTS,
+  groupOfMode,
+  type ApiCallRecord,
+  type BudgetStore,
+  type BudgetTracker,
+  type CallGroup,
+} from './budget.js';
 import type { DatomsClient } from './client.js';
 import type { DatomsResponse } from './http.js';
 import {
@@ -15,6 +23,7 @@ import {
 import {
   DEFAULT_RETRY_AFTER_MS,
   MAX_RETRY_AFTER_MS,
+  MIN_RETRY_AFTER_MS,
   defaultSleep,
   parseRetryAfter,
   withRetry,
@@ -54,16 +63,49 @@ export class InMemoryPageSizeStore implements PageSizeStore {
 
 export type ApiErrorKind = 'validation' | 'auth' | 'rate_limited' | 'server' | 'unexpected';
 
+/**
+ * What a refused key (`kind: 'auth'`) stops:
+ * - `all`: every DATOMS job (the shared 15-minute pause in the worker). A 401 (the key is missing or invalid), and
+ *   a 403 from the Asset List or the bulk endpoint (the org id does not match the key, or the key lacks the core
+ *   permissions): nothing would work.
+ * - `endpoint`: only the feature behind that endpoint. A 403 from List Sites or Customer Events means the key lacks
+ *   the sites read or `events_read` permission (21 Oct 2026 reference); the poll and the catalogue go on.
+ */
+export type AuthScope = 'all' | 'endpoint';
+
+/** Logical endpoint names (what `integration.api_call.endpoint` stores); no URLs outside mapping.ts. */
+export const ENDPOINT_ASSETS = 'assets.list';
+export const ENDPOINT_BULK = 'telemetry.bulk';
+/** Not called yet (D21-06): named here so its limits, groups and errors are settled in one place. */
+export const ENDPOINT_SITES = 'sites.list';
+/** Not called yet (D21-03). */
+export const ENDPOINT_EVENTS = 'events.list';
+
+/** Endpoints that need their own key permission: a 403 there disables only that feature. */
+const FEATURE_ENDPOINTS: ReadonlySet<string> = new Set([ENDPOINT_SITES, ENDPOINT_EVENTS]);
+
+/** The scope of an auth failure (undefined when the status is not 401 or 403). */
+export function authScopeOf(status: number, endpoint: string): AuthScope | undefined {
+  if (status === 401) return 'all';
+  if (status === 403) return FEATURE_ENDPOINTS.has(endpoint) ? 'endpoint' : 'all';
+  return undefined;
+}
+
 /** A non-recoverable DATOMS answer. 400 is a bug (alert); 401/403 is config (alert and stop). */
 export class DatomsApiError extends Error {
   override name = 'DatomsApiError';
+  /** Set when `kind` is `auth`: whether the shared pause of every DATOMS job applies (see `AuthScope`). */
+  readonly authScope: AuthScope | undefined;
   constructor(
     readonly status: number,
     readonly code: string | undefined,
     readonly kind: ApiErrorKind,
     message: string,
+    /** The logical endpoint (`ENDPOINT_*`). */
+    readonly endpoint?: string,
   ) {
     super(message);
+    this.authScope = kind === 'auth' ? (authScopeOf(status, endpoint ?? '') ?? 'all') : undefined;
   }
 }
 
@@ -78,11 +120,16 @@ export class BudgetSkippedError extends Error {
   }
 }
 
-/** Logical endpoint names (what `integration.api_call.endpoint` stores); no URLs outside mapping.ts. */
-export const ENDPOINT_ASSETS = 'assets.list';
-export const ENDPOINT_BULK = 'telemetry.bulk';
-
 export const MAX_BULK_LIMIT = 500;
+/** The longest pause a 503 Retry-After may start (security review L2); a 429 may ask for up to a day. */
+export const MAX_503_PAUSE_MS = 15 * 60_000;
+/** Header values in logs are cut to this many characters (security review L7). */
+export const MAX_LOGGED_HEADER_CHARS = 64;
+/**
+ * The smallest bulk page size ever remembered (security review M2). A walk may still halve below it for the rest
+ * of that walk, but a broken or hostile run of 422s can never leave the next polls starting at 1 row a page.
+ */
+export const MIN_LEARNED_PAGE_LIMIT = 50;
 export const MAX_CATALOGUE_ASSETS = 20_000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -104,6 +151,15 @@ interface CallInfo {
   endpoint: string;
   mode: ApiCallRecord['mode'];
   page?: number;
+}
+
+/** The rate-limit headers with every value cut to MAX_LOGGED_HEADER_CHARS (L7): a hostile header cannot flood logs. */
+function clipHeaders(rl: DatomsResponse['rateLimit']): DatomsResponse['rateLimit'] {
+  const out: DatomsResponse['rateLimit'] = {};
+  for (const [k, v] of Object.entries(rl) as [keyof typeof rl, string | undefined][]) {
+    if (v !== undefined) out[k] = v.slice(0, MAX_LOGGED_HEADER_CHARS);
+  }
+  return out;
 }
 
 function errorKind(status: number): ApiErrorKind {
@@ -161,7 +217,7 @@ export class DatomsApi {
     // Checked before EVERY attempt, also the retries (M4), and also for the catalogue (0 credits):
     // the request window counts, and so does a Retry-After that is still running.
     const gate = async (): Promise<void> => {
-      const d = this.o.budget.check(estimatedCredits, info.mode === 'assets' ? 'assets' : 'bulk');
+      const d = this.o.budget.check(estimatedCredits, groupOfMode(info.mode));
       if (d.allowed) return;
       const max = this.o.maxBudgetWaitMs ?? 10_000;
       // A non-finite wait means the call can never fit: always skip.
@@ -227,20 +283,43 @@ export class DatomsApi {
   ): void {
     const rl = res.rateLimit;
     const at = this.now();
-    this.o.budget.record(at, credits, 1, info.mode === 'assets' ? 'assets' : 'bulk');
-    this.o.budget.applyHeaders(rl);
-    // Every 429 starts a pause that lasts the whole Retry-After, even when this tick gives up (M4).
+    const group: CallGroup = groupOfMode(info.mode);
+    this.o.budget.record(at, credits, 1, group);
+    this.o.budget.applyHeaders(rl, group);
+    // Every 429 starts a pause that lasts the whole Retry-After, even when this tick gives up (M4); so does a 503
+    // that names one ("retry after Retry-After", 21 Oct 2026). The pause holds only this endpoint's group: a 429
+    // from the Asset List never stops the bulk poll.
     let retryAfterMs: number | undefined;
+    const asked = parseRetryAfter(rl.retryAfter);
     if (res.status === 429) {
-      retryAfterMs = Math.min(parseRetryAfter(rl.retryAfter) ?? DEFAULT_RETRY_AFTER_MS, DAY_MS);
-      this.o.budget.blockUntil(at + retryAfterMs);
+      // L6: at least 1 s, so `Retry-After: 0` can never cause a burst.
+      retryAfterMs = Math.min(
+        Math.max(MIN_RETRY_AFTER_MS, asked ?? DEFAULT_RETRY_AFTER_MS),
+        DAY_MS,
+      );
+    } else if (res.status === 503 && asked !== undefined) {
+      // L2: a 503 is an outage, not a quota: its pause is capped at 15 minutes.
+      retryAfterMs = Math.min(asked, MAX_503_PAUSE_MS);
+    }
+    if (retryAfterMs !== undefined) {
+      this.o.budget.blockUntil(group, at + retryAfterMs);
+      if (retryAfterMs > MAX_RETRY_AFTER_MS) {
+        // A pause longer than a tick waits: the worker logs it as an operational warning (L2).
+        this.log.warn('nexus.sync.warning', {
+          code: 'datoms_retry_after',
+          group,
+          status: res.status,
+          pauseMs: retryAfterMs,
+          correlationId,
+        });
+      }
     }
     this.log.info('DATOMS call', {
       ...info,
       status: res.status,
       durationMs: res.durationMs,
       credits,
-      rateLimit: rl,
+      rateLimit: clipHeaders(rl),
       correlationId,
     });
     const num = (v: string | undefined): number | undefined =>
@@ -257,7 +336,10 @@ export class DatomsApi {
     };
     if (retryAfterMs !== undefined) record.retryAfterMs = retryAfterMs;
     if (info.page !== undefined) record.page = info.page;
-    if (rl.unit !== undefined) record.unit = rl.unit;
+    // L7: only the two documented units are stored as sent; anything else is 'other'.
+    if (rl.unit !== undefined) {
+      record.unit = rl.unit === UNIT_CREDITS || rl.unit === UNIT_REQUESTS ? rl.unit : 'other';
+    }
     const limit = num(rl.limit);
     if (limit !== undefined) record.limit = limit;
     const remaining = num(rl.remaining);
@@ -277,8 +359,9 @@ export class DatomsApi {
     const code = res.error?.code;
     const msg = `DATOMS ${info.endpoint} failed: HTTP ${res.status}${code ? ` ${code}` : ''}`;
     // 400 is a bug and 401/403 is config: log loudly, and never retried (see withRetry).
-    this.log.error(msg, { ...info, status: res.status, code, kind });
-    throw new DatomsApiError(res.status, code, kind, msg);
+    const error = new DatomsApiError(res.status, code, kind, msg, info.endpoint);
+    this.log.error(msg, { ...info, status: res.status, code, kind, authScope: error.authScope });
+    throw error;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -393,8 +476,9 @@ export class DatomsApi {
   }
 
   /**
-   * Fleet-mode walk (`{page, limit}`): yields one mapped page at a time. On 422
-   * PAGE_RESPONSE_TOO_LARGE it halves the page size and resumes from the right page:
+   * Fleet-mode walk (`{page, limit}`): yields one mapped page at a time. The smaller size is stored (at least
+   * MIN_LEARNED_PAGE_LIMIT) only after a page at it succeeded, and only when the 422s said PAGE_RESPONSE_TOO_LARGE or
+   * gave no code (M2). On a 422 (whatever the body says) it halves the page size and resumes from the right page:
    * `new_limit = max(1, floor(old_limit / 2))`,
    * `resume_page = floor(((old_page - 1) * old_limit) / new_limit) + 1`.
    */
@@ -405,6 +489,10 @@ export class DatomsApi {
     // fleet fits a small budget share; the server's pagination total replaces it after the first page.
     let total: number | undefined =
       expectedCount !== undefined && expectedCount > 0 ? Math.floor(expectedCount) : undefined;
+    // M2: a halved size is remembered only once a page at that size SUCCEEDED, and only when every 422 of the walk
+    // said "page too large" (or gave no code). A walk that ends in fail() remembers nothing.
+    let halved = false;
+    let learnable = true;
     for (;;) {
       signal?.throwIfAborted();
       // Hard stop for a server that reports absurd pagination (L6), as the catalogue walk does.
@@ -422,11 +510,17 @@ export class DatomsApi {
         bulkRowCount,
         signal,
       );
-      if (res.status === 422 && res.error?.code === CODE_PAGE_RESPONSE_TOO_LARGE) {
+      // Any 422 from bulk is "page too large": it is the only 422 the reference lists, and the 21 Oct 2026
+      // reference no longer documents the error body, so the code is logged but not required.
+      if (res.status === 422) {
         if (limit <= 1) this.fail(res, info);
         const newLimit = Math.max(1, Math.floor(limit / 2));
         const resume = Math.floor(((page - 1) * limit) / newLimit) + 1;
+        const code = res.error?.code;
+        halved = true;
+        if (code !== undefined && code !== CODE_PAGE_RESPONSE_TOO_LARGE) learnable = false;
         this.log.warn('DATOMS 422 page too large: halving', {
+          code: code ?? null,
           oldLimit: limit,
           newLimit,
           oldPage: page,
@@ -434,7 +528,6 @@ export class DatomsApi {
         });
         limit = newLimit;
         page = resume;
-        await this.o.pageSizes.set({ limit, learnedAt: this.now() });
         continue;
       }
       if (!res.ok || !res.body) this.fail(res, info);
@@ -443,11 +536,28 @@ export class DatomsApi {
         // Never a silent single-page walk: the rest of the fleet would look like "no data".
         const msg = 'DATOMS fleet-mode response has no pagination';
         this.log.error(msg, { ...info });
-        throw new DatomsApiError(res.status, 'MISSING_PAGINATION', 'unexpected', msg);
+        throw new DatomsApiError(
+          res.status,
+          'MISSING_PAGINATION',
+          'unexpected',
+          msg,
+          info.endpoint,
+        );
       }
-      const learned = await this.o.pageSizes.get();
-      if (limit === MAX_BULK_LIMIT && learned && learned.limit < MAX_BULK_LIMIT) {
-        await this.o.pageSizes.set({ limit, learnedAt: this.now() });
+      if (halved) {
+        // The first page that succeeded after a halving: remember its size (never below the floor), once a walk.
+        halved = false;
+        if (learnable) {
+          await this.o.pageSizes.set({
+            limit: Math.max(MIN_LEARNED_PAGE_LIMIT, limit),
+            learnedAt: this.now(),
+          });
+        }
+      } else if (limit === MAX_BULK_LIMIT) {
+        const learned = await this.o.pageSizes.get();
+        if (learned && learned.limit < MAX_BULK_LIMIT) {
+          await this.o.pageSizes.set({ limit, learnedAt: this.now() });
+        }
       }
       total = mapped.pagination?.total ?? total;
       yield mapped;
@@ -503,10 +613,14 @@ export class DatomsApi {
       bulkRowCount,
       signal,
     );
-    if (res.status === 422 && res.error?.code === CODE_PAGE_RESPONSE_TOO_LARGE) {
+    // Any 422 from bulk splits the list (see walkFleet).
+    if (res.status === 422) {
       if (ids.length <= 1) this.fail(res, info);
       const mid = Math.floor(ids.length / 2);
-      this.log.warn('DATOMS 422 page too large: splitting id list', { ids: ids.length });
+      this.log.warn('DATOMS 422 page too large: splitting id list', {
+        code: res.error?.code ?? null,
+        ids: ids.length,
+      });
       const a = await this.idChunk(ids.slice(0, mid), signal);
       const b = await this.idChunk(ids.slice(mid), signal);
       return {

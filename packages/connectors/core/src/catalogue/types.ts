@@ -32,7 +32,7 @@ export interface StoredAsset {
   nameplate: Record<string, unknown>;
   sourceCreatedAt: Date | null;
   kind: AssetKind;
-  /** `core.asset.source_lifecycle_status`: display only (the catalogue_sync_details migration). */
+  /** `core.asset.source_lifecycle_status`: as reported (the catalogue_sync_details migration); never decides retirement. */
   sourceLifecycleStatus: string | null;
   /** `core.asset.source_site_id` / `source_site_name` (Q67). */
   reportedSite: ReportedSiteFields;
@@ -54,7 +54,7 @@ export interface NewAssetRow {
   sourceCreatedAt: Date | null;
   /** Only set when the source states it; otherwise the database default applies. */
   kind: AssetKind | null;
-  /** The source's lifecycle label as reported; display only. */
+  /** The source's lifecycle label as reported; shown as is, never a reason to retire (Q80). */
   sourceLifecycleStatus: string | null;
   /** All null when the source does not state them. */
   reportedSite: ReportedSiteFields;

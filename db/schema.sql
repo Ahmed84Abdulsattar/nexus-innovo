@@ -835,8 +835,8 @@ CREATE TABLE telemetry.rollup_1d (
 ALTER TABLE telemetry.rollup_1d ALTER COLUMN stats SET COMPRESSION lz4;
 
 -- Status as the source reports it, plus mapping to the 4 display colours.
--- status_map rows translate source labels (e.g. DATOMS 'Running', 'Idle', 'Under Maintenance', 'Off')
--- to display buckets. Nexus never derives status from values.
+-- status_map rows translate source labels (DATOMS 'running', 'connected', 'stopped', 'disconnected', 'offline';
+-- seeded by migration 0014) to display buckets. Nexus never derives status from values.
 CREATE TABLE telemetry.status_map (
   source_system   text NOT NULL REFERENCES core.source_system(code),
   source_value    text NOT NULL,
@@ -1256,7 +1256,7 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
   ('poll.subset_external_ids',    'null','null = poll the full fleet (prod). A JSON array of DATOMS ids = poll only these in id mode (non-prod; ADR 0005). Set per environment in db/seeds.'),
-  ('poll.asset_list_interval_seconds', '300', 'How often the Asset List is read to write asset status and location (on change only). Minimum 60. The Asset List allows 60 requests per 60 s per IP (docs/07 section 5, Q54).'),
+  ('poll.asset_list_interval_seconds', '60', 'How often the Asset List is read to write asset status and location (on change only). Minimum 60. One walk is one request per 1,000 assets against the Asset List limit of 60 requests per rolling minute per API key and organisation; no bulk credits (docs/07 section 5; Q54: 60 s, Ahmed 2026-12-04).'),
   ('privacy.location_withheld_category_ids', '["67","132","98"]', 'DATOMS category ids (Car, Bus, Truck) whose position is never stored: the asset-list position and the lat/long parameters of the bulk rows are dropped. Applies on top of privacy.location_reviewed_category_ids: an empty list withholds nothing more, but a category still needs a review (Q71). Q55.'),
   ('privacy.location_reviewed_category_ids', '["18","71","79","93","133","135"]', 'DATOMS category ids (DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter, Construction Equipment, Tower Crane) whose positions an admin has reviewed. A position is stored and shown only for a category in this list and not in privacy.location_withheld_category_ids; an unknown, unreviewed or missing category id, or an invalid list, hides it. Q71, Q55.'),
   ('budget.max_share',            '1.0', 'Share of every DATOMS credit/request cap this environment may use (ADR 0005). Prod 1.0; dev seed sets a small share.'),
@@ -1284,6 +1284,15 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('linking.max_projects_created_per_run', '10', 'The most projects the worker creates from source sites in one catalogue run (linking.create_projects_for_new_sites). Sites above the cap stay in the linking to-do and the run records a creation_capped warning. Not editable through the settings API (ADR 0012).'),
   ('display.energy_parameter_category', '"energy"', 'telemetry.parameter.category value (a string or a list of strings) whose parameters the energy box returns (docs/10, Q60). Tagged by migration 0010 from docs/proposals/energy-parameters.md.'),
   ('linking.create_projects_for_new_sites', 'false', 'When true, the worker creates a project for a source site that has no exact-name candidate. Default false: new sites wait in the linking to-do until an admin links or creates them (ADR 0012 section 4.1).');
+
+-- The documented DATOMS status labels (21 Oct 2026 reference) and their colour bucket (migration 0014, Q78 (a)).
+-- The label is stored and shown exactly as reported; this only picks the colour. Never a label list in code.
+INSERT INTO telemetry.status_map (source_system, source_value, display_status) VALUES
+  ('datoms', 'running',      'running'),
+  ('datoms', 'connected',    'running'),
+  ('datoms', 'stopped',      'idle'),
+  ('datoms', 'disconnected', 'unknown'),
+  ('datoms', 'offline',      'off');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),

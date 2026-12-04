@@ -8,6 +8,7 @@ import {
   type BudgetStore,
   type FixtureNames,
   type PageSizeStore,
+  type WindowUsage,
   assertLive,
   createFixtureConfig,
   createFixtureFetch,
@@ -36,6 +37,12 @@ export interface CreateDatomsConnectorOptions {
   pageSizes?: PageSizeStore;
   /** Number of assets in the fleet, for the credit caps. Default 500. */
   fleetSize?: number;
+  /**
+   * The contract's monthly credit allowance (Q5), a cap over 30 days like the DATOMS windows (times the share),
+   * with a warning at 80%. Default: `DATOMS_MONTHLY_CREDIT_ALLOWANCE` from `env` (`parseMonthlyAllowance`). Unset
+   * means no monthly bound (DATOMS itself has none since 21 Oct 2026).
+   */
+  monthlyAllowance?: number;
   log?: Logger;
   /**
    * Fixtures mode only (ignored live): which recorded files answer. Default `DEFAULT_FIXTURES` (the 22-asset
@@ -62,6 +69,23 @@ export interface DatomsConnectorHandle {
   restoreBudget(): Promise<void>;
   /** 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). */
   slowdownFactor(): 1 | 2 | 5;
+  /** Every budget window with its cap and use (read only; for checks and the health page). */
+  usage(): WindowUsage[];
+}
+
+/**
+ * `DATOMS_MONTHLY_CREDIT_ALLOWANCE` (Q5): blank or absent = unset (no monthly bound); otherwise a finite number
+ * above 0, or it throws, so a typo fails at start-up and never silently means "no bound". The message names no value.
+ */
+export function parseMonthlyAllowance(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value) || value <= 0 || value > Number.MAX_SAFE_INTEGER) {
+    throw new RangeError(
+      'DATOMS_MONTHLY_CREDIT_ALLOWANCE must be a number above 0 (credits per month), or blank for none.',
+    );
+  }
+  return value;
 }
 
 /**
@@ -82,11 +106,15 @@ export function createDatomsConnector(
   const live = datomsMode(options.env) === 'live';
   const config = live ? loadDatomsConfig(options.env) : createFixtureConfig();
   if (live) assertLive(config);
+  const monthlyAllowance =
+    options.monthlyAllowance ??
+    parseMonthlyAllowance(options.env['DATOMS_MONTHLY_CREDIT_ALLOWANCE']);
   const callStore = options.callStore ?? new InMemoryBudgetStore();
   const budget = new BudgetTracker({
     fleetSize: options.fleetSize ?? 500,
     maxShare: options.maxShare,
     maxShareCeiling: options.maxShareCeiling,
+    ...(monthlyAllowance !== undefined ? { monthlyAllowance } : {}),
   });
   const api = new DatomsApi({
     client: new DatomsClient(
@@ -107,5 +135,6 @@ export function createDatomsConnector(
     setFleetSize: (n) => budget.setFleetSize(n),
     restoreBudget: () => budget.restore(callStore),
     slowdownFactor: () => api.slowdownFactor(),
+    usage: () => budget.usage(),
   };
 }

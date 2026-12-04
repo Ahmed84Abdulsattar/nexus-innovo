@@ -5,7 +5,10 @@ import { createDatomsConfig, type DatomsConfig } from './config.js';
 import {
   ASSET_LIST_PATH,
   BULK_LATEST_PATH,
+  LIFECYCLE_QUERY_PARAM,
+  assetListForLifecycle,
   bulkRowId,
+  deactivatedAssetIds,
   noDataRow,
   parseBulkRequest,
   withoutRows,
@@ -27,7 +30,7 @@ export function fixturesDir(): string {
 
 /** A config that passes `assertLive` but holds no secret. Only usable with `createFixtureFetch`. */
 export function createFixtureConfig(): DatomsConfig {
-  return createDatomsConfig({ orgId: 'fixture', token: 'fixture-no-secret', live: true });
+  return createDatomsConfig({ orgId: '0', token: 'fixture-no-secret', live: true });
 }
 
 interface Recorded<T> {
@@ -67,6 +70,8 @@ export interface FixtureNames {
 /**
  * The default asset list is the legacy 22-asset recording (2026-10-12): the bulk fixtures cover
  * exactly those 22 ids, and the catalogue, safe-retire (asset 33850) and dev-seed tests rely on it.
+ * Its `status` values are SYNTHETIC (D21-02, `meta.synthetic`): the recording predates the field, so each asset
+ * carries a label the 21 Oct 2026 reference lists for its category, and all five labels appear.
  * `assets-list-page1.json` is the 2026-10-22 recording (74 assets, with site/location/status) and
  * is used by the mapping contract tests.
  */
@@ -77,9 +82,11 @@ export const DEFAULT_FIXTURES: FixtureNames = {
 
 /**
  * A `fetch` that serves the Asset List and the bulk endpoint from fixtures:
- * - `GET /assets` returns the recorded list (page 1; later pages are empty).
- * - `POST .../telemetry/latest/query` in fleet mode returns the recorded fleet page; in id mode it
- *   returns one row per requested id from the same recording, `success: false` for unknown ids.
+ * - `GET /assets` returns the recorded list (page 1; later pages are empty), filtered by the lifecycle query like
+ *   DATOMS (active by default; `all` adds the deactivated assets; D21-07).
+ * - `POST .../telemetry/latest/query` in fleet mode returns the recorded fleet page without the assets the list
+ *   marks deactivated (fleet mode serves active assets only); in id mode it returns one row per requested id from
+ *   the same recording (deactivated ones too), `success: false` for unknown ids.
  * Anything else is a 404 with the DATOMS error shape.
  */
 export function createFixtureFetch(
@@ -111,7 +118,8 @@ export function createFixtureFetch(
     const path = url.pathname.replace(/^.*\/orgs\/[^/]+/, '');
     if (method === 'GET' && path === ASSET_LIST_PATH) {
       const page = Number(url.searchParams.get('page') ?? '1');
-      return Promise.resolve(reply(page > 1 ? withoutRows(list.body) : list.body, list));
+      const body = assetListForLifecycle(list.body, url.searchParams.get(LIFECYCLE_QUERY_PARAM));
+      return Promise.resolve(reply(page > 1 ? withoutRows(body) : body, list));
     }
     if (method === 'POST' && path === BULK_LATEST_PATH) {
       const req = parseBulkRequest(init?.body ? JSON.parse(String(init.body)) : undefined);
@@ -120,7 +128,12 @@ export function createFixtureFetch(
         const data = req.ids.map((id) => byId.get(id) ?? noDataRow(id));
         return Promise.resolve(reply({ success: true, status: 'success', data }, fleet));
       }
-      return Promise.resolve(reply(req.page > 1 ? withoutRows(fleet.body) : fleet.body, fleet));
+      const deactivated = deactivatedAssetIds(list.body);
+      const active = {
+        ...fleet.body,
+        data: fleet.body.data.filter((r) => !deactivated.has(bulkRowId(r))),
+      };
+      return Promise.resolve(reply(req.page > 1 ? withoutRows(active) : active, fleet));
     }
     return Promise.resolve(notFound());
   }) as typeof fetch;

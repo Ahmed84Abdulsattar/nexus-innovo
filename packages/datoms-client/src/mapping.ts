@@ -227,8 +227,29 @@ export interface RawBulkResponse {
 export const ASSET_LIST_PATH = '/assets';
 export const BULK_LATEST_PATH = '/assets/telemetry/latest/query';
 
+/**
+ * The Asset List returns only `active` assets unless asked otherwise; `all` adds the deactivated ones (21 Oct 2026
+ * reference). Nexus always walks `all` (Q80, answered by Ahmed 2026-12-04: keep deactivated assets, marked
+ * deactivated): a deactivated asset stays in the walk, so the safe-retire rule never retires it for being
+ * deactivated; only an asset missing from the `all` walk (deleted in DATOMS: never listed) can be retired.
+ */
+export const ASSET_LIST_LIFECYCLE = 'all';
+/** The `lifecycle_status` value of a deactivated asset (21 Oct 2026: `active` or `inactive`). */
+export const LIFECYCLE_INACTIVE = 'inactive';
+
+/** The Asset List query parameter that selects active, deactivated or all assets. */
+export const LIFECYCLE_QUERY_PARAM = 'lifecycle_status';
+
 export function assetListQuery(page: number, limit: number): string {
-  return `${ASSET_LIST_PATH}?page=${page}&limit=${limit}`;
+  return `${ASSET_LIST_PATH}?page=${page}&limit=${limit}&${LIFECYCLE_QUERY_PARAM}=${ASSET_LIST_LIFECYCLE}`;
+}
+
+/**
+ * Is this `lifecycle_status` the label of a deactivated asset? Only the exact label counts. Used by the fixture
+ * server (fleet mode serves active assets only); the product shows the label as reported and decides nothing on it.
+ */
+export function isDeactivatedLifecycle(label: string | null | undefined): boolean {
+  return label === LIFECYCLE_INACTIVE;
 }
 
 /** Fleet mode body. Never mixed with id mode (that gives 400). */
@@ -241,7 +262,10 @@ export function bulkIdRequest(ids: readonly string[]): unknown {
   return { asset_ids: ids };
 }
 
-/** Error code of a 422 that asks for a smaller page (docs/07 section 2.3). */
+/**
+ * Error code of a 422 that asks for a smaller page (docs/07 section 2.3). Logged only: every bulk 422 halves the
+ * page, whatever the body says (the 21 Oct 2026 reference documents no error body, Q83).
+ */
 export const CODE_PAGE_RESPONSE_TOO_LARGE = 'PAGE_RESPONSE_TOO_LARGE';
 
 // ---------------------------------------------------------------------------------------------
@@ -593,6 +617,32 @@ export function noDataRow(id: string): RawBulkRow {
 /** The same response with no rows (a page past the end). */
 export function withoutRows<T extends { data: unknown[] }>(body: T): T {
   return { ...body, data: [] };
+}
+
+/**
+ * The Asset List as DATOMS answers a `lifecycle_status` query (21 Oct 2026): `active` (the default, also for a
+ * missing value), `inactive` or `all`. A row with no `lifecycle_status` counts as active. The pagination total
+ * follows the rows kept.
+ */
+export function assetListForLifecycle(body: RawAssetList, lifecycle: string | null): RawAssetList {
+  const want = lifecycle ?? 'active';
+  if (want === 'all') return body;
+  const rows = (Array.isArray(body.data) ? body.data : []).filter(
+    (r) => (r.lifecycle_status === LIFECYCLE_INACTIVE ? 'inactive' : 'active') === want,
+  );
+  return {
+    ...body,
+    data: rows,
+    pagination: { ...body.pagination, total: rows.length, total_pages: rows.length > 0 ? 1 : 0 },
+  };
+}
+
+/** The ids of an Asset List body that DATOMS reports as deactivated. */
+export function deactivatedAssetIds(body: RawAssetList): Set<string> {
+  const rows = Array.isArray(body.data) ? body.data : [];
+  return new Set(
+    rows.filter((r) => isDeactivatedLifecycle(r.lifecycle_status)).map((r) => String(r.id)),
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

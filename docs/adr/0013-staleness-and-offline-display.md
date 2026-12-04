@@ -45,6 +45,7 @@ DG 42485, DG 42484 and AC Sub-Meter 33851 are stored and shown like any other as
   - A missing or `null` value gives no location ("Not on map", `09` §4), never 0.
   - The DG Set parameters `lat` and `long` in the bulk rows stay ordinary parameters. They are not assumed to be the location (Q22).
 - **DATOMS `status` field (S3-03).** S3-03 maps the Asset List `status` into `telemetry.asset_status_current` in `mapping.ts`. The display bucket comes from `telemetry.status_map`; a new label gets `unknown` plus a linking to-do until an admin maps it (`07` §6). This ADR changes no status rule.
+- **Update 2026-12-04 (D21-02, DATOMS reference of 21 Oct 2026).** The status is read every **60 s** (Q54; it was 300 s). The five documented labels are seeded in `status_map` (migration 0014, Q78 (a); `07` §3.6). DATOMS's own rule is "a reading is recent if it is no older than the asset's offline timeout, 300 s unless set otherwise" (Q8 answered for the default timeout): it equals `display.stale_after_seconds`, so rule 6 needs no change, and the stale and offline rules of this ADR are unchanged. Per-asset timeouts are Q82. The clash between DATOMS `offline` (300 s) and the Nexus "Offline" label (24 h) is Q78 (b), still open (see "To watch").
 
 ## Options considered
 | Option | Pros | Cons |

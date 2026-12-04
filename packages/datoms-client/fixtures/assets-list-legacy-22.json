@@ -8,6 +8,13 @@
       "limit": "60",
       "remaining": "59",
       "reset": "60"
+    },
+    "synthetic": {
+      "fields": ["data[].status"],
+      "added": "2026-12-04",
+      "task": "D21-02",
+      "source": "docs/source/datoms-api-v4.md (DATOMS reference of 21 Oct 2026), List Assets \"Status by category\" and its sample response (DG Set \"running\", AC Sub-Meter \"disconnected\")",
+      "note": "NOT recorded. This 2026-10-12 recording had no status field. Each value is one of the labels the reference lists for the asset category (DG Set: running, stopped, disconnected, offline; Fuel Tank, AC Sub-Meter, Solar Inverter: connected, disconnected, offline), chosen so that all five labels appear; the three frozen assets (42485, 42484, 33851) are offline. Replace with a real recording once a valid key exists (Q77)."
     }
   },
   "body": {
@@ -26,7 +33,8 @@
           "model": null,
           "sl_no": null,
           "capacity": 20000
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "43514",
@@ -45,7 +53,8 @@
           "rated_current": null,
           "load_power_factor": null,
           "system_capacity_kwp": 400
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "43512",
@@ -74,7 +83,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "running"
       },
       {
         "id": "43510",
@@ -103,7 +113,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "stopped"
       },
       {
         "id": "43508",
@@ -132,7 +143,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "running"
       },
       {
         "id": "43507",
@@ -161,7 +173,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "disconnected"
       },
       {
         "id": "42485",
@@ -190,7 +203,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "offline"
       },
       {
         "id": "42484",
@@ -219,7 +233,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "offline"
       },
       {
         "id": "42483",
@@ -248,7 +263,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "stopped"
       },
       {
         "id": "42482",
@@ -277,7 +293,8 @@
           "engine_make": null,
           "alias_name": null,
           "no_of_poles": null
-        }
+        },
+        "status": "running"
       },
       {
         "id": "42426",
@@ -291,7 +308,8 @@
           "model": null,
           "sl_no": null,
           "max_current": null
-        }
+        },
+        "status": "disconnected"
       },
       {
         "id": "42425",
@@ -305,7 +323,8 @@
           "model": null,
           "sl_no": null,
           "max_current": null
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "42424",
@@ -319,7 +338,8 @@
           "model": null,
           "sl_no": null,
           "max_current": null
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33902",
@@ -333,7 +353,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 2500
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33903",
@@ -347,7 +368,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 150
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33899",
@@ -361,7 +383,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 750
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33900",
@@ -375,7 +398,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 150
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33852",
@@ -389,7 +413,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 750
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33854",
@@ -403,7 +428,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 2500
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33853",
@@ -417,7 +443,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 2500
-        }
+        },
+        "status": "connected"
       },
       {
         "id": "33851",
@@ -431,7 +458,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 750
-        }
+        },
+        "status": "offline"
       },
       {
         "id": "33850",
@@ -445,7 +473,8 @@
           "model": null,
           "sl_no": null,
           "max_current": 2500
-        }
+        },
+        "status": "connected"
       }
     ],
     "pagination": {
