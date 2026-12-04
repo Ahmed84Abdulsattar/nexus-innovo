@@ -487,8 +487,9 @@ describe('explorer: access and accessibility', () => {
     // A key only the latest packet holds has a tile of its own.
     expect(screen.getByRole('button', { name: /^oil_temp/ })).toHaveTextContent('88');
     expect(screen.getByText(/^Latest packet/)).toBeInTheDocument();
-    expect(screen.getByText('Stale')).toBeInTheDocument();
+    // The shared freshness line: an offline asset (also stale) shows the offline label, not both.
     expect(screen.getByText('Offline')).toBeInTheDocument();
+    expect(screen.getByText('last data')).toBeInTheDocument();
     expect(document.querySelector('[data-stale]')).not.toBeNull();
 
     withPermissions(['portfolio.read', 'project.read', 'explorer.use', 'explorer.export']);

@@ -100,7 +100,7 @@ nexus/
 │   │       │   │   ├── arcgis/               # the ONLY place @arcgis/* is imported: view setup, layers, renderers, clustering
 │   │       │   │   └── legend/
 │   │       │   ├── charts/           # TrendChart, Timeline, Gauge (ECharts wrappers)
-│   │       │   ├── data/             # ParameterList, ValueWithUnit, StatusBadge, StaleIndicator
+│   │       │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ClockIcon; labels.ts (freshness words, one place)
 │   │       │   └── feedback/         # Loading, Empty, Error, ComingSoon
 │   │       ├── features/             # one folder per screen area; each has components/, hooks/, routes
 │   │       │   ├── portfolio/        # top-level map, project list, summary tiles, filters

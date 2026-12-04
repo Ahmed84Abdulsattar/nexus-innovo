@@ -6,15 +6,10 @@ import { useConfig, useDeviceCard, useProject } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
-import {
-  Field,
-  Freshness,
-  InfoList,
-  Missing,
-  NumberOrDash,
-  OrDash,
-  StatusTag,
-} from './components/display';
+import { Freshness } from '../../components/data/Freshness';
+import { Missing } from '../../components/data/Missing';
+import { StatusTag } from '../../components/data/StatusTag';
+import { Field, InfoList, NumberOrDash, OrDash } from './components/display';
 import { LatestValues } from './components/LatestValues';
 import { StatusTimeline } from './components/StatusTimeline';
 import { parseFilters, toSearchParams } from './filters';

@@ -3,11 +3,11 @@ import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
 import { ErrorState, LoadingState } from '../../../components/feedback';
 import { useAssetAccess } from '../useAssetAccess';
-import { Freshness } from './Freshness';
+import { Freshness } from '../../../components/data/Freshness';
 import { FreshnessSummary } from './EquipmentBox';
 import { LiveBox } from './LiveBox';
 import { ReportedValues } from './ReportedValues';
-import { StatusTag } from './StatusTag';
+import { StatusTag } from '../../../components/data/StatusTag';
 import { StatusCounts, TypeBreakdown } from './TypeBreakdown';
 
 /** One energy asset (or site-level record) with its status, freshness and the values as reported. */
@@ -19,9 +19,11 @@ function EnergyRow({ item }: { item: EnergyValues }) {
         <StatusTag sourceValue={item.statusSourceValue} display={item.statusDisplay} />
       </div>
       <Freshness lastPacketAt={item.ts} stale={item.stale} offline={item.offline} />
-      <div className="mt-2">
-        <ReportedValues values={item.values} ts={item.ts} label={`${item.name} latest values`} />
-      </div>
+      {item.ts === null ? null : (
+        <div className="mt-2">
+          <ReportedValues values={item.values} ts={item.ts} label={`${item.name} latest values`} />
+        </div>
+      )}
     </li>
   );
 }

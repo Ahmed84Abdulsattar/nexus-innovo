@@ -67,7 +67,8 @@ describe('energy table (S5-07)', () => {
 
     // A fuel tank with no packet and no status: no parameter columns, "No data yet".
     const tank = await table('Fuel Tank');
-    expect(within(tank).getByText('No data yet')).toBeInTheDocument();
+    // The shared freshness line says "— No data yet"; the missing "Status since" is "—" too.
+    expect(within(tank).getByText('No data yet', { selector: '[data-freshness]' })).toBeVisible();
     expect(within(tank).getByText('No status yet')).toBeInTheDocument();
 
     // Rows link to the device card.

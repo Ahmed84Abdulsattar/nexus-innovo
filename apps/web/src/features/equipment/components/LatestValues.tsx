@@ -1,7 +1,7 @@
 import type { DeviceCard, DeviceValue } from '@nexus/shared';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubai } from '../format';
-import { Freshness } from './display';
+import { Freshness } from '../../../components/data/Freshness';
 
 type Latest = DeviceCard['latest'];
 

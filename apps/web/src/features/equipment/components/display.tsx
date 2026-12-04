@@ -1,19 +1,7 @@
 import type { ReactNode } from 'react';
-import { markerToken } from '../../../components/map';
+import { Missing } from '../../../components/data/Missing';
 import { ReportedValue } from '../../../components/data/ReportedValue';
-import { Tag } from '../../../components/ui';
-import { formatDubai, formatInfoValue, NO_STATUS_LABEL } from '../format';
-
-/** "—" for a value the API sent as null, with "No data yet" for screen readers (docs/11 rule 3). */
-export function Missing({ children }: { children?: ReactNode }) {
-  return (
-    <span className="text-fg-muted">
-      <span aria-hidden="true">—</span>
-      <span className="sr-only">No data yet</span>
-      {children}
-    </span>
-  );
-}
+import { formatInfoValue } from '../format';
 
 /** A reported number (lib/format-reported) with its unit, or "—" when the API sent null. */
 export function NumberOrDash({ value, unit }: { value: number | null; unit?: string }) {
@@ -23,83 +11,6 @@ export function NumberOrDash({ value, unit }: { value: number | null; unit?: str
 /** The text, or "—" when it is null or blank. */
 export function OrDash({ value }: { value: string | null | undefined }) {
   return value && value.trim() !== '' ? <>{value}</> : <Missing />;
-}
-
-/**
- * A DATOMS status: the label exactly as DATOMS reported it (`sourceValue`) with the colour of the
- * Nexus display bucket (`display`, from the status map). No status yet, or a label nobody mapped,
- * is the neutral hollow dot. The text is always there, so colour is never the only signal (docs/11).
- */
-export function StatusTag({
-  sourceValue,
-  display,
-}: {
-  sourceValue: string | null;
-  display: string;
-}) {
-  const token = markerToken({ kind: 'asset', colorKey: display });
-  return (
-    <Tag
-      label={sourceValue && sourceValue.trim() !== '' ? sourceValue : NO_STATUS_LABEL}
-      token={token}
-      hollow={token === 'status-unknown'}
-    />
-  );
-}
-
-export function ClockIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 16 16"
-      className="size-3.5 shrink-0"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-    >
-      <circle cx="8" cy="8" r="6.5" />
-      <path d="M8 4v4l2.5 1.5" />
-    </svg>
-  );
-}
-
-/**
- * Freshness of an asset's data (ADR 0013, docs/11 rule 3): "Offline", "Stale" or "Updated hh:mm",
- * with the time of the last packet. These are labels about the age of the data, never statuses, and
- * they never change a colour. The flags come from the API; nothing is worked out here. No packet at
- * all is "—" with "No data yet".
- */
-export function Freshness({
-  lastPacketAt,
-  stale,
-  offline,
-}: {
-  lastPacketAt: string | null;
-  stale: boolean;
-  offline: boolean;
-}) {
-  const when = formatDubai(lastPacketAt);
-  if (when === null) {
-    return (
-      <span className="text-xs text-fg-muted">
-        <span aria-hidden="true">— </span>No data yet
-      </span>
-    );
-  }
-  const label = offline ? 'Offline' : stale ? 'Stale' : null;
-  return (
-    <span
-      className="inline-flex flex-wrap items-center gap-x-1 text-xs text-fg-muted"
-      data-stale={stale || undefined}
-      data-offline={offline || undefined}
-    >
-      {label ? <ClockIcon /> : null}
-      {label ? <span className="font-semibold text-fg">{label}</span> : null}
-      {label ? <span aria-hidden="true">·</span> : null}
-      <span>{label ? 'last data' : 'Updated'}</span>
-      <time dateTime={new Date(lastPacketAt as string).toISOString()}>{when}</time>
-    </span>
-  );
 }
 
 /** A label and value row of a definition list. */

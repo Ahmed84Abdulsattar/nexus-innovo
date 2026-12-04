@@ -5,19 +5,13 @@ import { useEnergySummary } from '../../../api/queries';
 import { ErrorState, LoadingState } from '../../../components/feedback';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
-import { Freshness } from './Freshness';
+import { Freshness } from '../../../components/data/Freshness';
+import { Missing } from '../../../components/data/Missing';
 import { ReportedValues } from './ReportedValues';
-import { StatusTag } from './StatusTag';
+import { StatusTag } from '../../../components/data/StatusTag';
 
 const dash = (value: string | null | undefined) =>
-  value && value.trim() !== '' ? (
-    value
-  ) : (
-    <>
-      <span aria-hidden="true">—</span>
-      <span className="sr-only">No data yet</span>
-    </>
-  );
+  value && value.trim() !== '' ? value : <Missing />;
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (

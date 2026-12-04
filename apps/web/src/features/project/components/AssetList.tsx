@@ -3,8 +3,8 @@ import { memo, useMemo, useState } from 'react';
 import { EmptyState } from '../../../components/feedback';
 import { Button } from '../../../components/ui';
 import { NO_STATUS_LABEL } from '../format';
-import { Freshness } from './Freshness';
-import { StatusTag } from './StatusTag';
+import { Freshness } from '../../../components/data/Freshness';
+import { StatusTag } from '../../../components/data/StatusTag';
 
 /** Rows drawn before "Show more": a 5,000-asset project must not paint 5,000 rows at once. */
 export const ASSET_ROWS_STEP = 100;

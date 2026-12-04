@@ -1,18 +1,18 @@
 import type { EquipmentSummary, FreshnessCounts } from '@nexus/shared';
 import { ErrorState, LoadingState } from '../../../components/feedback';
 import { useEquipmentSummary } from '../../../api/queries';
+import { freshnessCountParts } from '../../../components/data/labels';
 import { formatDubai } from '../format';
 import { LiveBox } from './LiveBox';
 import { StatusCounts, TypeBreakdown } from './TypeBreakdown';
 
-/** "Newest data 14:02 · 2 stale · 1 offline · 3 no data yet": only the counts above zero. */
+/**
+ * "Newest data 14:02 · 2 stale · 1 offline · 3 no data yet": only the counts above zero, with the
+ * shared freshness labels (`components/data/labels`, ADR 0013).
+ */
 export function FreshnessSummary({ freshness }: { freshness: FreshnessCounts }) {
   const newest = formatDubai(freshness.newestPacketAt);
-  const parts = [
-    freshness.stale - freshness.offline > 0 ? `${freshness.stale - freshness.offline} stale` : null,
-    freshness.offline > 0 ? `${freshness.offline} offline` : null,
-    freshness.noData > 0 ? `${freshness.noData} no data yet` : null,
-  ].filter((part): part is string => part !== null);
+  const parts = freshnessCountParts(freshness).map((part) => `${part.count} ${part.label}`);
   return (
     <>
       {newest === null ? 'No data yet' : `Newest data ${newest}`}

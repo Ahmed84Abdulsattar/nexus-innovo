@@ -2,8 +2,10 @@ import type { EnergySummary, EnergyValues, StatusCount } from '@nexus/shared';
 import { type ReactNode } from 'react';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatCount, formatDubai, UNMAPPED_TYPE_LABEL } from '../format';
-import { ClockIcon, Freshness } from './Freshness';
-import { StatusTag } from './StatusTag';
+import { ClockIcon } from '../../../components/data/ClockIcon';
+import { Freshness } from '../../../components/data/Freshness';
+import { freshnessCountParts } from '../../../components/data/labels';
+import { StatusTag } from '../../../components/data/StatusTag';
 
 function Tile({
   title,
@@ -49,13 +51,9 @@ function StatusCounts({ items, label }: { items: readonly StatusCount[]; label: 
  * labels about the age of the data, never statuses, and they change no colour or count.
  */
 function FreshnessCounts({ freshness }: { freshness: EnergySummary['equipment']['freshness'] }) {
-  const parts = [
-    { key: 'stale', count: freshness.stale - freshness.offline, label: 'stale' },
-    { key: 'offline', count: freshness.offline, label: 'offline' },
-    { key: 'noData', count: freshness.noData, label: 'no data yet' },
-  ].filter((part) => part.count > 0);
+  const parts = freshnessCountParts(freshness);
   if (parts.length === 0) {
-    return <p className="text-sm text-fg-muted">No asset is stale or offline.</p>;
+    return <p className="text-sm text-fg-muted">Every energy asset has recent data.</p>;
   }
   return (
     <ul aria-label="Data freshness counts" className="flex flex-col gap-1 text-sm">
