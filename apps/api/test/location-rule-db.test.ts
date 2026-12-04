@@ -137,6 +137,8 @@ const KEYS: string[] = [
  * and over-matching only hides values of categories that are not reviewed.
  */
 const MUST_MATCH: string[] = [
+  // Over 256 characters: a position key, unchecked (final review Low-1).
+  'r'.repeat(300),
   // Separators and camelCase split words before anything is stripped (M-1).
   'vehicleLat',
   'lat-deg',
@@ -180,6 +182,8 @@ const MUST_NOT_MATCH: string[] = [
   // Only separators or digits.
   '_',
   '123',
+  // Exactly 256 characters is still checked.
+  'r'.repeat(256),
 ];
 KEYS.push(...MUST_MATCH, ...MUST_NOT_MATCH);
 
@@ -243,6 +247,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)(
       expect(rows[0]?.hit).toBe(hit);
     });
 
+    it('final review Low-1: a 40,000-character run of capitals returns fast, and so does the word split itself', async () => {
+      const capitals = 'A'.repeat(40_000);
+      const started = performance.now();
+      const { rows } = await sql<{ hit: boolean }>`
+          SELECT ${locationKeySql(sql`${capitals}::text`)} AS hit`.execute(db);
+      expect(rows[0]?.hit).toBe(true);
+      // Under the length limit the slow branch runs the linear camelCase split on a run of capitals.
+      const run = `x${'A'.repeat(250)}b`;
+      const { rows: short } = await sql<{ hit: boolean }>`
+          SELECT ${locationKeySql(sql`${run}::text`)} AS hit`.execute(db);
+      expect(short[0]?.hit).toBe(isLocationKey(run));
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
+
     it('ignores the collation of its input: a Turkish collation gives the same answers (L-d, L1)', async () => {
       const { rows: found } = await sql<{ collname: string }>`
           SELECT collname FROM pg_collation WHERE collname = ANY(${TURKISH_COLLATIONS}::text[])
@@ -250,7 +268,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)(
         db,
       );
       const coll = found[0]?.collname;
-      expect(coll, 'a Turkish collation on the test server').toBeDefined();
+      expect(
+        coll,
+        'no Turkish collation on the test server: install ICU / use the Debian postgres image (postgres:16-bookworm)',
+      ).toBeDefined();
       const quoted = sql.raw(`"${coll as string}"`);
       // The collation really differs: lower('I') is a dotless i there, not i.
       const { rows: probe } = await sql<{ l: string }>`

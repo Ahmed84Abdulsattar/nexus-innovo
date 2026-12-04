@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { LOCATION_KEY_PREFIXES, LOCATION_KEY_TOKENS } from '@nexus/shared';
+import { LOCATION_KEY_MAX_CHARS, LOCATION_KEY_PREFIXES, LOCATION_KEY_TOKENS } from '@nexus/shared';
 import type {
   DisplayStatus,
   EnergySummary,
@@ -97,10 +97,14 @@ export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
 const NON_ASCII_SQL_PATTERN = '[^\\x01-\\x7F]';
 const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const LOWER = 'abcdefghijklmnopqrstuvwxyz';
+/** `regexp_replace` replacements: `\1_` and `\1_\2` (back-references), bound as parameters (final review Low-2). */
+const REPLACE_FIRST_THEN_UNDERSCORE = '\\1_';
+const REPLACE_BOTH_WITH_UNDERSCORE = '\\1_\\2';
 
 /**
  * The SQL copy of `isLocationKey` (@nexus/shared; Q71 security review M1, L1, L2): true when the jsonb key `key`
  * carries a position.
+ *   - A key longer than LOCATION_KEY_MAX_CHARS (256) is a position key, unchecked (fail closed, final review Low-1).
  *   - Any non-ASCII character makes it a position key (fail closed; no dependency on the Unicode tables of the
  *     server or its encoding).
  *   - Otherwise only `[A-Za-z0-9_]` is kept and A-Z become a-z with `translate` (never `lower`, whose result depends
@@ -133,10 +137,14 @@ export function locationKeySql(key: RawBuilder<unknown>) {
       OR replace(${n}, '_', '') = ANY(${tokens}::text[])
       OR ${startsWithPrefix(sql`replace(${n}, '_', '')`)})`;
   const norm = sql`translate(regexp_replace(${raw}, '[^A-Za-z0-9_]', '', 'g'), ${UPPER}, ${LOWER})`;
+  // The camelCase split, linear like `locationKeyWords` (a single capital with a lookahead, final review Low-1). The
+  // replacement strings are bound parameters, so `standard_conforming_strings` cannot change their backslashes (Low-2).
   const words = sql`regexp_split_to_array(translate(
-      regexp_replace(regexp_replace(${raw}, '([A-Z]+)([A-Z][a-z])', '\\1_\\2', 'g'), '([a-z0-9])([A-Z])', '\\1_\\2', 'g'),
+      regexp_replace(regexp_replace(${raw}, '([A-Z])(?=[A-Z][a-z])', ${REPLACE_FIRST_THEN_UNDERSCORE}::text, 'g'),
+                     '([a-z0-9])([A-Z])', ${REPLACE_BOTH_WITH_UNDERSCORE}::text, 'g'),
       ${UPPER}, ${LOWER}), '[^a-z]+')`;
   return sql<boolean>`(CASE
+    WHEN char_length(${raw}) > ${LOCATION_KEY_MAX_CHARS}::int THEN true
     WHEN ${raw} ~ '^[a-z0-9_]*$' THEN ${test(raw)}
     WHEN ${raw} ~ ${NON_ASCII_SQL_PATTERN} THEN true
     ELSE (${test(norm)} OR ${words} && ${tokens}::text[]) END)`;

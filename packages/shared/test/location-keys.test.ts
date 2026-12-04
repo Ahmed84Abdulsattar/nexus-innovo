@@ -3,6 +3,7 @@ import {
   categoryIdListSchema,
   isLocationKey,
   isLocationShown,
+  LOCATION_KEY_MAX_CHARS,
   LOCATION_KEY_NAMES,
   LOCATION_KEY_TOKENS,
   locationKeyWords,
@@ -141,6 +142,20 @@ describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
     expect(locationKeyWords('LATency')).toEqual(['la', 'tency']);
     expect(locationKeyWords('ABCDe')).toEqual(['abc', 'de']);
     expect(locationKeyWords('geo.lat')).toEqual(['geo', 'lat']);
+  });
+
+  it('final review Low-1: a key over 256 characters is a position key, and long capital runs stay fast', () => {
+    expect(isLocationKey('k'.repeat(LOCATION_KEY_MAX_CHARS))).toBe(false);
+    expect(isLocationKey('k'.repeat(LOCATION_KEY_MAX_CHARS + 1))).toBe(true);
+    expect(isLocationKey('r'.repeat(300))).toBe(true);
+    const capitals = 'A'.repeat(40_000);
+    expect(isLocationKey(capitals)).toBe(true);
+    expect(isLocationKey(`${capitals}b`)).toBe(true);
+    // The word split itself is linear too (no early return involved).
+    const started = performance.now();
+    expect(locationKeyWords(`${capitals}b`)).toEqual([`${'a'.repeat(39_999)}`, 'ab']);
+    expect(locationKeyWords(capitals)).toEqual(['a'.repeat(40_000)]);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it('matches a key whose `_`-less form is a token, even when the parts are not (whole-key check)', () => {

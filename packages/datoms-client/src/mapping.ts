@@ -151,8 +151,13 @@ export function sanitizeJson(value: unknown, depth = 0): unknown {
   if (depth >= 6) return null;
   if (Array.isArray(value)) return value.map((v) => sanitizeJson(v, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value))
-    setOwn(out, cleanString(k), sanitizeJson(v, depth + 1));
+  for (const [k, v] of Object.entries(value)) {
+    const key = cleanString(k);
+    // A key longer than a parameter key may be is dropped with its value (Q71 final review Low-1): no real key is
+    // that long, and the position matcher never has to look at an attacker-sized key.
+    if (key.length > MAX_KEY_CHARS) continue;
+    setOwn(out, key, sanitizeJson(v, depth + 1));
+  }
   return out;
 }
 

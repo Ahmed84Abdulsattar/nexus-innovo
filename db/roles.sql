@@ -123,9 +123,10 @@ REVOKE ALL ON telemetry.asset_location_history FROM nexus_api;
 DO $$
 DECLARE child regclass;
 BEGIN
+  -- pg_partition_tree lists partitions at every level (pg_inherits only the direct children; final review Low-3).
   FOR child IN
-    SELECT i.inhrelid::regclass FROM pg_inherits i
-     WHERE i.inhparent = 'telemetry.asset_location_history'::regclass
+    SELECT t.relid FROM pg_partition_tree('telemetry.asset_location_history'::regclass) t
+     WHERE t.relid <> 'telemetry.asset_location_history'::regclass
   LOOP
     EXECUTE format('REVOKE ALL ON %s FROM nexus_api', child);
   END LOOP;

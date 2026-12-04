@@ -6,6 +6,7 @@ import {
   withheldAssetIdsOf,
   redactReading,
   safeErrorText,
+  MAX_KEY_CHARS,
   MAX_PARAMETER_KEYS,
   STATUS_MAX_CHARS,
   mapAsset,
@@ -43,6 +44,12 @@ describe('L7: one sanitiser for DATOMS strings', () => {
   it('sanitizeJson cleans every string and nested key, and leaves numbers and booleans alone', () => {
     const out = sanitizeJson({ [`k${NUL}`]: [`a${LRI}b`, 1, false, null], n: { s: `x${NUL}` } });
     expect(out).toEqual({ k: ['ab', 1, false, null], n: { s: 'x' } });
+  });
+
+  it('sanitizeJson drops a nested key longer than MAX_KEY_CHARS with its value (Q71 final review Low-1)', () => {
+    const long = 'k'.repeat(MAX_KEY_CHARS + 1);
+    const ok = 'k'.repeat(MAX_KEY_CHARS);
+    expect(sanitizeJson({ n: { [long]: 1, [ok]: 2 }, [long]: 3 })).toEqual({ n: { [ok]: 2 } });
   });
 
   it('asset names, category, lifecycle, site name and nameplate are cleaned; a NUL never reaches the database', () => {

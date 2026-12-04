@@ -103,6 +103,12 @@ export const LOCATION_KEY_NAMES: readonly string[] = [
 const NON_ASCII = /[\u0080-\uFFFF]/;
 
 /**
+ * A key longer than this is a position key, unchecked (fail closed; final review Low-1). DATOMS keys are short (the
+ * longest of the 121 listed keys has 36 characters) and the worker refuses keys over 128 characters.
+ */
+export const LOCATION_KEY_MAX_CHARS = 256;
+
+/**
  * The form an ASCII key is compared in: only the ASCII letters, digits and `_` are kept (spaces, `-`, `.` and every
  * other character are dropped), then A-Z become a-z. The case mapping is ASCII only, so JavaScript and PostgreSQL
  * agree whatever the database collation (the SQL copy uses `translate`, not `lower`, Q71 review L1). NFKC is
@@ -126,8 +132,11 @@ export function normaliseLocationKey(key: string): string {
  *      separators and camelCase still separate words: `vehicleLat`, `lat-deg`, `pos-x`, `Vehicle Latitude`,
  *      `geo.lat` and `device.position` match (second review round, M-1); it matches when any word is a token.
  * Over-matching only hides a value; a new variant is added to LOCATION_KEY_TOKENS.
+ *   0. A key longer than LOCATION_KEY_MAX_CHARS is a position key without any further check (fail closed, final review
+ *      Low-1): no real key is that long, and the regexes never run on an attacker-sized string.
  */
 export function isLocationKey(key: string): boolean {
+  if (key.length > LOCATION_KEY_MAX_CHARS) return true;
   if (NON_ASCII.test(key)) return true;
   const k = normaliseLocationKey(key);
   const whole = k.replace(/_/g, '');
@@ -144,10 +153,12 @@ export function isLocationKey(key: string): boolean {
  * word is split (`GPSLat` -> `GPS_Lat`), a lower-case letter or digit followed by a capital is split
  * (`vehicleLat` -> `vehicle_Lat`), A-Z become a-z (ASCII only, like the SQL copy), and the result is split on every
  * character that is not a-z. `LATency` gives `la`, `tency` and `ABCDe` gives `abc`, `de`: neither is a position word.
+ * The first step is a single capital with a lookahead, linear in the key's length (a `([A-Z]+)([A-Z][a-z])` form
+ * backtracks quadratically on a long run of capitals; final review Low-1).
  */
 export function locationKeyWords(key: string): string[] {
   return key
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1_')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/[A-Z]/g, (c) => c.toLowerCase())
     .split(/[^a-z]+/)
