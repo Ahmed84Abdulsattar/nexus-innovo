@@ -21,7 +21,7 @@ export class DatomsClient {
     this.http = new DatomsHttp(config, fetchImpl, timeoutMs);
   }
 
-  /** Catalogue only (limit 1-1000; 60 requests per 60 s per IP). */
+  /** Catalogue only (limit 1-1000; 60 requests per rolling minute per API key and organisation). */
   listAssets(page = 1, limit = 1000, signal?: AbortSignal): Promise<DatomsResponse<RawAssetList>> {
     return this.http.request('GET', assetListQuery(page, limit), undefined, signal);
   }

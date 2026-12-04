@@ -4,7 +4,7 @@ import type { Database } from '@nexus/db';
 import { DB } from '../db/database.module.js';
 import { loadAssetListSeconds, subsetForWrites } from '../poll/poll-settings.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
-import { isAuthFailure } from '../poll/live-poller.js';
+import { isSharedAuthFailure } from '../poll/live-poller.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 import { runAssetStateSync } from '../state/asset-state.js';
@@ -17,7 +17,8 @@ export const ASSET_STATE_JOB_NAME = 'asset-state';
  * Status and location from the DATOMS Asset List (S3-03, ADR 0013), every
  * `poll.asset_list_interval_seconds` (300 s) and right after each catalogue sync. Leader only, never
  * overlapping. One list walk costs one request per 1,000 assets and no bulk credits; the Asset List
- * allows 60 requests per 60 s per IP and the budget tracker counts them in their own window.
+ * allows 60 requests per rolling minute per API key and organisation, and the budget tracker counts them in
+ * their own window.
  */
 @Injectable()
 export class AssetStateJob implements OnModuleInit {
@@ -87,7 +88,7 @@ export class AssetStateJob implements OnModuleInit {
         ...(signal ? { signal } : {}),
       });
     } catch (error) {
-      if (isAuthFailure(error)) this.authGate?.trip();
+      if (isSharedAuthFailure(error)) this.authGate?.trip();
       throw error;
     }
     this.logger.log(

@@ -3,9 +3,11 @@ import type { RateLimitHeaders } from './http.js';
 /**
  * Budget tracker (docs/07 section 4 item 2, ADR 0005).
  *
- * Sliding windows of credits spent and requests made. Caps follow the DATOMS bulk limits with
- * F = fleet size rounded up to 500 (minimum 500), each multiplied by `maxShare`. The quota is
- * organisation-wide, so the server's headers are the truth and are folded in after every call.
+ * Sliding windows of credits spent and requests made, per the DATOMS reference of 21 Oct 2026
+ * (`docs/source/datoms-api-v4.md`). Credit caps follow the bulk limits with F = fleet size rounded up to 500
+ * (minimum 500); request caps follow each endpoint's own limit. Every cap is multiplied by `maxShare`. The
+ * bulk credit quota is organisation-wide and the request limits are per API key and organisation (never per IP),
+ * so other consumers share them: the server's headers are the truth and are folded in after every call.
  */
 
 const MIN = 60_000;
@@ -13,9 +15,11 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 /**
- * How far back `restore()` reads the usage log after a restart. The maintenance job must keep at least
- * this many days of `integration.api_call` (its `retention.api_call_days` minimum), or the 30-day
- * budget window would restart from a partial history.
+ * How far back `restore()` reads the usage log after a restart. DATOMS has no 30-day limit (21 Oct 2026: "There is
+ * no weekly or monthly rate limit"); the 30 days are for the optional monthly allowance of the contract
+ * (`DATOMS_MONTHLY_CREDIT_ALLOWANCE`, Q5), which is not a DATOMS limit. The maintenance job must keep at least this
+ * many days of `integration.api_call` (its `retention.api_call_days` minimum), or that window would restart from a
+ * partial history.
  */
 export const BUDGET_RESTORE_DAYS = 30;
 
@@ -26,21 +30,73 @@ export interface WindowSpec {
   perF: number;
 }
 
+/**
+ * The bulk credit caps (21 Oct 2026): 4F per minute, 8F per 5 minutes, 100F per hour and 2,500F per 24 hours,
+ * rolling. The 30-day cap of the 16 Sep 2026 reference no longer exists.
+ */
 export const CREDIT_WINDOWS: readonly WindowSpec[] = [
   { name: '1m', ms: MIN, perF: 4 },
   { name: '5m', ms: 5 * MIN, perF: 8 },
   { name: '1h', ms: HOUR, perF: 100 },
   { name: '24h', ms: DAY, perF: 2_500 },
-  { name: '30d', ms: 30 * DAY, perF: 60_000 },
 ];
 
-/** Request limit for bulk: 240 per 60 s per credential and organisation. */
+/** Request limit for bulk: 240 per rolling minute per API key and organisation. */
 export const REQUESTS_PER_MINUTE = 240;
-/** Request limit for GET /assets: 60 per 60 s per IP (docs/07 section 2.1). A separate window. */
+/** Request limit for GET /assets: 60 per rolling minute per API key and organisation; no hourly or daily cap. */
 export const ASSET_LIST_REQUESTS_PER_MINUTE = 60;
+/** Request limit for GET /sites: 60 per rolling minute per API key and organisation (not called yet, D21-06). */
+export const SITES_REQUESTS_PER_MINUTE = 60;
+/**
+ * Customer Events: one quota per API key and organisation, shared by all four events endpoints (not called yet,
+ * D21-03): 30 per 5 minutes, 300 per hour, 4,000 per 24 hours.
+ */
+export const EVENTS_REQUEST_LIMITS = { '5m': 30, '1h': 300, '24h': 4_000 } as const;
+/** At most this many events requests at once per key (a third gets 429). Nexus runs one at a time. */
+export const EVENTS_MAX_CONCURRENT = 2;
+/**
+ * Per-asset latest (the CLI-only single-asset read, never counted here): per key and per asset, 8 per 5 minutes, 80 per
+ * hour, 1,500 per 24 hours. The CLI makes one call per id and run (`scripts/guards.ts`).
+ */
+export const PER_ASSET_LATEST_LIMITS = { '5m': 8, '1h': 80, '24h': 1_500 } as const;
 
-/** Which request window a call counts against. Credits are shared by all groups. */
-export type CallGroup = 'bulk' | 'assets';
+/**
+ * Which request limit a call counts against. Credits are spent by bulk calls only. A 429 (or a 503 with
+ * Retry-After) pauses only its own group, never the others.
+ */
+export type CallGroup = 'bulk' | 'assets' | 'sites' | 'events';
+export const CALL_GROUPS: readonly CallGroup[] = ['bulk', 'assets', 'sites', 'events'];
+
+export interface RequestWindowSpec {
+  name: string;
+  ms: number;
+  /** Request cap before `maxShare`. */
+  requests: number;
+}
+
+/** The request windows of each group (21 Oct 2026 reference). */
+export const REQUEST_WINDOWS: Readonly<Record<CallGroup, readonly RequestWindowSpec[]>> = {
+  bulk: [{ name: 'requests-1m', ms: MIN, requests: REQUESTS_PER_MINUTE }],
+  assets: [{ name: 'assets-requests-1m', ms: MIN, requests: ASSET_LIST_REQUESTS_PER_MINUTE }],
+  sites: [{ name: 'sites-requests-1m', ms: MIN, requests: SITES_REQUESTS_PER_MINUTE }],
+  events: [
+    { name: 'events-requests-5m', ms: 5 * MIN, requests: EVENTS_REQUEST_LIMITS['5m'] },
+    { name: 'events-requests-1h', ms: HOUR, requests: EVENTS_REQUEST_LIMITS['1h'] },
+    { name: 'events-requests-24h', ms: DAY, requests: EVENTS_REQUEST_LIMITS['24h'] },
+  ],
+};
+
+/** The call modes stored in `integration.api_call.rate_limit.mode`. */
+export type CallMode = 'fleet' | 'id' | 'assets' | 'sites' | 'events';
+
+/** The request group of a call mode: both bulk modes share one group. */
+export function groupOfMode(mode: CallMode | string | undefined): CallGroup {
+  return mode === 'assets' || mode === 'sites' || mode === 'events' ? mode : 'bulk';
+}
+
+/** `X-RateLimit-Unit` values (bulk): rows were counted as credits, or nothing was counted (an empty page). */
+export const UNIT_CREDITS = 'asset-read-credits';
+export const UNIT_REQUESTS = 'requests';
 
 /** Wait or skip when a call would go past this share of any cap. */
 export const CALL_THRESHOLD = 0.9;
@@ -56,7 +112,8 @@ export interface ApiCallRecord {
   /** Epoch ms. */
   at: number;
   endpoint: string;
-  mode: 'fleet' | 'id' | 'assets';
+  /** Also decides the request group (`groupOfMode`). */
+  mode: CallMode;
   page?: number;
   status: number;
   durationMs: number;
@@ -66,7 +123,10 @@ export interface ApiCallRecord {
   limit?: number;
   remaining?: number;
   reset?: number;
-  /** Set on a 429: how long DATOMS asked us to wait (ms). Persisted so a restart still honours it. */
+  /**
+   * Set on a 429, and on a 503 that carried Retry-After: how long DATOMS asked us to wait (ms). Persisted so a
+   * restart still honours it, for this call's group only.
+   */
   retryAfterMs?: number;
   correlationId: string;
 }
@@ -75,7 +135,7 @@ export interface ApiCallRecord {
 export interface UsageBucket {
   /** Epoch ms at the start of the minute. */
   minuteMs: number;
-  group: 'bulk' | 'assets';
+  group: CallGroup;
   requests: number;
   credits: number;
 }
@@ -90,8 +150,11 @@ export interface BudgetStore {
    * never reads 30 days of raw rows. Preferred over `loadSince` when present.
    */
   loadBuckets?(sinceMs: number): Promise<UsageBucket[]>;
-  /** The latest still-running 429 pause (epoch ms), if any, so a restart does not forget a long Retry-After. */
-  loadBlockUntil?(): Promise<number | undefined>;
+  /**
+   * The latest still-running pause (epoch ms) of each group, from the 429s (and the 503s with Retry-After), so a
+   * restart does not forget a long Retry-After. A group with no running pause is absent.
+   */
+  loadBlocks?(): Promise<Partial<Record<CallGroup, number>>>;
 }
 
 export class InMemoryBudgetStore implements BudgetStore {
@@ -107,7 +170,7 @@ export class InMemoryBudgetStore implements BudgetStore {
     const map = new Map<string, UsageBucket>();
     for (const r of this.records) {
       if (r.at < sinceMs) continue;
-      const group = r.mode === 'assets' ? 'assets' : 'bulk';
+      const group = groupOfMode(r.mode);
       const minuteMs = Math.floor(r.at / MIN) * MIN;
       const key = `${minuteMs}|${group}`;
       const b = map.get(key) ?? { minuteMs, group, requests: 0, credits: 0 };
@@ -117,12 +180,14 @@ export class InMemoryBudgetStore implements BudgetStore {
     }
     return Promise.resolve([...map.values()].sort((a, b) => a.minuteMs - b.minuteMs));
   }
-  loadBlockUntil(): Promise<number | undefined> {
-    let until: number | undefined;
+  loadBlocks(): Promise<Partial<Record<CallGroup, number>>> {
+    const out: Partial<Record<CallGroup, number>> = {};
     for (const r of this.records) {
-      if (r.retryAfterMs !== undefined) until = Math.max(until ?? 0, r.at + r.retryAfterMs);
+      if (r.retryAfterMs === undefined) continue;
+      const g = groupOfMode(r.mode);
+      out[g] = Math.max(out[g] ?? 0, r.at + r.retryAfterMs);
     }
-    return Promise.resolve(until);
+    return Promise.resolve(out);
   }
 }
 
@@ -154,8 +219,8 @@ export type BudgetDecision =
   /** The call can never fit inside the cap: skip it, do not wait. */
   | { allowed: false; waitMs: typeof Infinity; reason: string };
 
+/** What the server said is left, from its headers. */
 interface ServerView {
-  unit: string;
   remaining: number;
   /** Epoch ms when the server window resets. */
   resetAt: number;
@@ -167,6 +232,7 @@ export function fleetUnit(fleetSize: number): number {
 
 /** Calls newer than this are kept one by one (exact 1 m and 5 m windows); older usage lives in minute slots. */
 const EXACT_MS = 5 * MIN;
+/** 30 days of minute slots: the longest window is the optional monthly allowance (not a DATOMS limit). */
 const RING_MINUTES = 30 * 24 * 60;
 
 interface Call {
@@ -176,21 +242,37 @@ interface Call {
   group: CallGroup;
 }
 
+interface Window {
+  name: string;
+  ms: number;
+  cap: number;
+  kind: 'credits' | 'requests';
+  /** Set for request windows: only calls of this group count. Credit windows count every call. */
+  group?: CallGroup;
+}
+
 /**
  * Usage ledger. The 1 m and 5 m windows are exact (the last five minutes of calls, one by one: that
- * is where the request limit and the fast credit caps bite). The 1 h, 24 h and 30 d windows read a
- * ring of one slot per minute (43,200 slots), so memory and the cost of `check()` do not grow with
- * the number of calls, and a restart restores from per-minute SQL aggregates (M5).
+ * is where the request limits and the fast credit caps bite). Longer windows (the 1 h and 24 h credit caps, the
+ * monthly allowance and the events request quota) read a ring of one slot per minute (43,200 slots), so memory and
+ * the cost of `check()` do not grow with the number of calls, and a restart restores from per-minute SQL aggregates
+ * (M5).
  */
 export class BudgetTracker {
   private recent: Call[] = [];
   private recentSorted = true;
   private readonly ringCredits = new Float64Array(RING_MINUTES);
+  /** Requests per minute slot and group (allocated for a group on its first call). */
+  private readonly ringRequests = new Map<CallGroup, Float64Array>();
   private readonly ringStamp = new Int32Array(RING_MINUTES).fill(-1);
   private readonly now: () => number;
   private f: number;
-  private server: ServerView | undefined;
-  private blockedUntil = 0;
+  /** Credits left by the server's count (a bulk response with Unit `asset-read-credits`). */
+  private creditView: ServerView | undefined;
+  /** Requests left by the server's count, per group (Unit `requests`, or no Unit outside bulk). */
+  private readonly requestViews = new Map<CallGroup, ServerView>();
+  /** A 429 (or a 503 with Retry-After) pauses its own group only, until this epoch ms. */
+  private readonly blockedUntil = new Map<CallGroup, number>();
 
   /** `budget.max_share` can change while the worker runs (ADR 0005): the caps follow it. */
   setMaxShare(maxShare: number): void {
@@ -240,7 +322,7 @@ export class BudgetTracker {
     this.f = fleetUnit(opts.fleetSize);
   }
 
-  /** Load earlier usage after a restart: per-minute aggregates when the store has them (M5), plus a running 429 pause. */
+  /** Load earlier usage after a restart: per-minute aggregates when the store has them (M5), plus running pauses. */
   async restore(store: BudgetStore): Promise<void> {
     const since = this.now() - BUDGET_RESTORE_DAYS * DAY;
     if (store.loadBuckets) {
@@ -251,24 +333,30 @@ export class BudgetTracker {
       }
     } else {
       for (const r of await store.loadSince(since)) {
-        this.record(r.at, r.credits, r.requests, r.mode === 'assets' ? 'assets' : 'bulk');
+        this.record(r.at, r.credits, r.requests, groupOfMode(r.mode));
       }
     }
-    const until = await store.loadBlockUntil?.();
-    if (until !== undefined) this.blockUntil(until);
+    const blocks = (await store.loadBlocks?.()) ?? {};
+    for (const group of CALL_GROUPS) {
+      const until = blocks[group];
+      if (until !== undefined) this.blockUntil(group, until);
+    }
   }
 
   /**
-   * DATOMS answered 429 with a Retry-After: no call is allowed before `untilMs` (epoch ms), also not
-   * after a restart (the store persists it). Never shortens an existing pause.
+   * DATOMS answered 429 (or 503) with a Retry-After: no call of this group is allowed before `untilMs` (epoch ms),
+   * also not after a restart (the store persists it). The other groups go on: each endpoint has its own limit, so a
+   * 429 from the Asset List never stops the bulk poll. Never shortens an existing pause.
    */
-  blockUntil(untilMs: number): void {
-    if (Number.isFinite(untilMs)) this.blockedUntil = Math.max(this.blockedUntil, untilMs);
+  blockUntil(group: CallGroup, untilMs: number): void {
+    if (Number.isFinite(untilMs)) {
+      this.blockedUntil.set(group, Math.max(this.blockedUntil.get(group) ?? 0, untilMs));
+    }
   }
 
-  /** Epoch ms until which calls are paused by a 429 (0 when none). */
-  get blockedUntilMs(): number {
-    return this.blockedUntil;
+  /** Epoch ms until which calls of this group are paused by a Retry-After (0 when none). */
+  blockedUntilMs(group: CallGroup): number {
+    return this.blockedUntil.get(group) ?? 0;
   }
 
   record(at: number, credits: number, requests = 1, group: CallGroup = 'bulk'): void {
@@ -284,27 +372,46 @@ export class BudgetTracker {
     if (this.ringStamp[slot] !== minute) {
       this.ringStamp[slot] = minute;
       this.ringCredits[slot] = 0;
+      for (const ring of this.ringRequests.values()) ring[slot] = 0;
     }
     this.ringCredits[slot] = (this.ringCredits[slot] ?? 0) + credits;
+    if (requests !== 0) {
+      let ring = this.ringRequests.get(group);
+      if (!ring) {
+        ring = new Float64Array(RING_MINUTES);
+        this.ringRequests.set(group, ring);
+      }
+      ring[slot] = (ring[slot] ?? 0) + requests;
+    }
     this.prune();
   }
 
   /**
-   * Fold the server's rate-limit headers in. The Unit is read FIRST: Limit/Remaining only mean
-   * credits when Unit is `asset-read-credits`. `GET /assets` and the per-asset latest call send no Unit at
-   * all (seen 2026-10-12); those headers are ignored here, the local estimate stays in charge.
+   * Fold the server's rate-limit headers in. `X-RateLimit-Unit` is read FIRST: it says what Limit/Remaining count.
+   * - `asset-read-credits` (bulk): credits left; the credit check uses it.
+   * - `requests` (bulk, for example an empty page that counted nothing): requests left in the group's window. It
+   *   never replaces the credit view.
+   * - No Unit: every bulk response sends one, so a bulk response without it is ignored. GET /assets sends no Unit
+   *   and its Limit/Remaining count requests (seen on 2026-10-12; 21 Oct 2026 reference), so outside bulk they are
+   *   read as the group's requests left.
+   * - Any other Unit is unknown and ignored.
    */
-  applyHeaders(h: RateLimitHeaders): void {
-    const unit = h.unit;
-    if (unit === undefined) return;
+  applyHeaders(h: RateLimitHeaders, group: CallGroup = 'bulk'): void {
+    if (h.remaining === undefined || h.remaining.trim() === '') return;
     const remaining = Number(h.remaining);
-    const resetS = Number(h.reset);
     if (!Number.isFinite(remaining)) return;
-    this.server = {
-      unit,
+    const resetS = h.reset === undefined || h.reset.trim() === '' ? NaN : Number(h.reset);
+    const view: ServerView = {
       remaining,
-      resetAt: this.now() + (Number.isFinite(resetS) ? resetS * 1000 : 60_000),
+      resetAt: this.now() + (Number.isFinite(resetS) && resetS >= 0 ? resetS * 1000 : MIN),
     };
+    if (h.unit === UNIT_CREDITS) {
+      if (group === 'bulk') this.creditView = view;
+      return;
+    }
+    if (h.unit === UNIT_REQUESTS || (h.unit === undefined && group !== 'bulk')) {
+      this.requestViews.set(group, view);
+    }
   }
 
   /** Drops exact calls older than five minutes. Does not assume any order (restore and record can interleave). */
@@ -327,20 +434,26 @@ export class BudgetTracker {
     return spec.perF * this.f * this.maxShare;
   }
 
-  /** Credits in the ring for the last `minutes` minutes (including the current one). */
-  private ringSum(minutes: number): number {
+  /** The ring value of one minute slot: the credits of every call, or the requests of one group. */
+  private slotValue(slot: number, kind: 'credits' | 'requests', group?: CallGroup): number {
+    if (kind === 'credits') return this.ringCredits[slot] ?? 0;
+    return group === undefined ? 0 : (this.ringRequests.get(group)?.[slot] ?? 0);
+  }
+
+  /** Ring total for the last `minutes` minutes (including the current one). */
+  private ringSum(minutes: number, kind: 'credits' | 'requests', group?: CallGroup): number {
     const nowMinute = Math.floor(this.now() / MIN);
     let total = 0;
     // One minute more than the window: the partial minute at its start counts (an over-count, never an under-count, N2).
     for (let m = nowMinute - minutes; m <= nowMinute; m++) {
       const slot = ((m % RING_MINUTES) + RING_MINUTES) % RING_MINUTES;
-      if (this.ringStamp[slot] === m) total += this.ringCredits[slot] ?? 0;
+      if (this.ringStamp[slot] === m) total += this.slotValue(slot, kind, group);
     }
     return total;
   }
 
   private usedIn(ms: number, kind: 'credits' | 'requests', group?: CallGroup): number {
-    if (kind === 'credits' && ms > EXACT_MS) return this.ringSum(Math.round(ms / MIN));
+    if (ms > EXACT_MS) return this.ringSum(Math.round(ms / MIN), kind, group);
     const from = this.now() - ms;
     let total = 0;
     for (const c of this.recent) {
@@ -349,29 +462,41 @@ export class BudgetTracker {
     return total;
   }
 
-  usage(): WindowUsage[] {
-    const out: WindowUsage[] = CREDIT_WINDOWS.map((w) => {
-      const cap = this.cap(w);
-      const used = this.usedIn(w.ms, 'credits');
-      return { name: w.name, cap, used, fraction: used / cap };
-    });
+  /** Every window: the credit caps, the monthly allowance (when set) and the request caps of every group. */
+  private windows(): Window[] {
+    const out: Window[] = CREDIT_WINDOWS.map((w) => ({
+      name: w.name,
+      ms: w.ms,
+      cap: this.cap(w),
+      kind: 'credits',
+    }));
     if (this.opts.monthlyAllowance !== undefined) {
-      const cap = this.opts.monthlyAllowance * this.maxShare;
-      const used = this.usedIn(30 * DAY, 'credits');
-      out.push({ name: 'monthly-allowance', cap, used, fraction: used / cap });
+      out.push({
+        name: 'monthly-allowance',
+        ms: 30 * DAY,
+        cap: this.opts.monthlyAllowance * this.maxShare,
+        kind: 'credits',
+      });
     }
-    const reqCap = REQUESTS_PER_MINUTE * this.maxShare;
-    const reqUsed = this.usedIn(MIN, 'requests', 'bulk');
-    out.push({ name: 'requests-1m', cap: reqCap, used: reqUsed, fraction: reqUsed / reqCap });
-    const listCap = ASSET_LIST_REQUESTS_PER_MINUTE * this.maxShare;
-    const listUsed = this.usedIn(MIN, 'requests', 'assets');
-    out.push({
-      name: 'assets-requests-1m',
-      cap: listCap,
-      used: listUsed,
-      fraction: listUsed / listCap,
-    });
+    for (const group of CALL_GROUPS) {
+      for (const w of REQUEST_WINDOWS[group]) {
+        out.push({
+          name: w.name,
+          ms: w.ms,
+          cap: w.requests * this.maxShare,
+          kind: 'requests',
+          group,
+        });
+      }
+    }
     return out;
+  }
+
+  usage(): WindowUsage[] {
+    return this.windows().map((w) => {
+      const used = this.usedIn(w.ms, w.kind, w.group);
+      return { name: w.name, cap: w.cap, used, fraction: used / w.cap };
+    });
   }
 
   /** 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). */
@@ -389,62 +514,27 @@ export class BudgetTracker {
   }
 
   /**
-   * Before a call: may `estimatedCredits` be spent now? Waits or skips if a 429 pause is running, if
-   * it would pass 90% of any cap, or if it exceeds what the server says is left.
+   * Before a call of `group`: may `estimatedCredits` be spent now? Waits or skips if a Retry-After pause of this
+   * group is running, if it would pass 90% of any credit cap or of one of the group's request caps, or if it
+   * exceeds what the server says is left.
    */
   check(estimatedCredits: number, group: CallGroup = 'bulk'): BudgetDecision {
     const now = this.now();
-    if (now < this.blockedUntil) {
+    const blocked = this.blockedUntilMs(group);
+    if (now < blocked) {
       return {
         allowed: false,
-        waitMs: Math.ceil(this.blockedUntil - now),
-        reason: 'DATOMS asked us to wait (Retry-After) and the pause is still running',
+        waitMs: Math.ceil(blocked - now),
+        reason: `DATOMS asked us to wait (Retry-After) for ${group} calls and the pause is still running`,
       };
     }
     let waitMs = 0;
     let reason = '';
 
-    const windows: {
-      name: string;
-      ms: number;
-      cap: number;
-      kind: 'credits' | 'requests';
-      group?: CallGroup;
-    }[] = CREDIT_WINDOWS.map((w) => ({
-      name: w.name,
-      ms: w.ms,
-      cap: this.cap(w),
-      kind: 'credits',
-    }));
-    if (this.opts.monthlyAllowance !== undefined) {
-      windows.push({
-        name: 'monthly-allowance',
-        ms: 30 * DAY,
-        cap: this.opts.monthlyAllowance * this.maxShare,
-        kind: 'credits',
-      });
-    }
-    windows.push(
-      group === 'assets'
-        ? {
-            name: 'assets-requests-1m',
-            ms: MIN,
-            cap: ASSET_LIST_REQUESTS_PER_MINUTE * this.maxShare,
-            kind: 'requests',
-            group,
-          }
-        : {
-            name: 'requests-1m',
-            ms: MIN,
-            cap: REQUESTS_PER_MINUTE * this.maxShare,
-            kind: 'requests',
-            group,
-          },
-    );
-
-    for (const w of windows) {
+    for (const w of this.windows()) {
+      if (w.kind === 'requests' && w.group !== group) continue;
       const est = w.kind === 'credits' ? estimatedCredits : 1;
-      // A call that spends no credits (the catalogue) only counts against the request window.
+      // A call that spends no credits (the catalogue) only counts against its request windows.
       if (w.kind === 'credits' && est <= 0) continue;
       const limit = CALL_THRESHOLD * w.cap;
       if (est > limit) {
@@ -458,13 +548,13 @@ export class BudgetTracker {
       if (used + est <= limit) continue;
       // Find when enough of the oldest usage leaves the window.
       let t = now;
-      if (w.kind === 'credits' && w.ms > EXACT_MS) {
+      if (w.ms > EXACT_MS) {
         const minutes = Math.round(w.ms / MIN);
         const nowMinute = Math.floor(now / MIN);
         for (let m = nowMinute - minutes; m <= nowMinute; m++) {
           const slot = ((m % RING_MINUTES) + RING_MINUTES) % RING_MINUTES;
           if (this.ringStamp[slot] !== m) continue;
-          used -= this.ringCredits[slot] ?? 0;
+          used -= this.slotValue(slot, w.kind, w.group);
           t = (m + minutes) * MIN;
           if (used + est <= limit) break;
         }
@@ -484,12 +574,25 @@ export class BudgetTracker {
     }
 
     // The server's own count wins when it says less is left than we need.
-    const s = this.server;
-    if (s && s.unit === 'asset-read-credits' && now < s.resetAt && estimatedCredits > s.remaining) {
-      const w = s.resetAt - now;
+    const credits = this.creditView;
+    if (
+      credits &&
+      now < credits.resetAt &&
+      estimatedCredits > 0 &&
+      estimatedCredits > credits.remaining
+    ) {
+      const w = credits.resetAt - now;
       if (w > waitMs) {
         waitMs = w;
-        reason = `server reports ${s.remaining} credits left until reset`;
+        reason = `server reports ${credits.remaining} credits left until reset`;
+      }
+    }
+    const requests = this.requestViews.get(group);
+    if (requests && now < requests.resetAt && requests.remaining < 1) {
+      const w = requests.resetAt - now;
+      if (w > waitMs) {
+        waitMs = w;
+        reason = `server reports no ${group} requests left until reset`;
       }
     }
 

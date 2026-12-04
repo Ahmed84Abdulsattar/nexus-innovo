@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { BudgetStore, BudgetTracker, ApiCallRecord } from './budget.js';
+import {
+  groupOfMode,
+  type ApiCallRecord,
+  type BudgetStore,
+  type BudgetTracker,
+  type CallGroup,
+} from './budget.js';
 import type { DatomsClient } from './client.js';
 import type { DatomsResponse } from './http.js';
 import {
-  CODE_PAGE_RESPONSE_TOO_LARGE,
   bulkRowCount,
   mapAssetListPage,
   mapBulkPage,
@@ -54,16 +59,49 @@ export class InMemoryPageSizeStore implements PageSizeStore {
 
 export type ApiErrorKind = 'validation' | 'auth' | 'rate_limited' | 'server' | 'unexpected';
 
+/**
+ * What a refused key (`kind: 'auth'`) stops:
+ * - `all`: every DATOMS job (the shared 15-minute pause in the worker). A 401 (the key is missing or invalid), and
+ *   a 403 from the Asset List or the bulk endpoint (the org id does not match the key, or the key lacks the core
+ *   permissions): nothing would work.
+ * - `endpoint`: only the feature behind that endpoint. A 403 from List Sites or Customer Events means the key lacks
+ *   the sites read or `events_read` permission (21 Oct 2026 reference); the poll and the catalogue go on.
+ */
+export type AuthScope = 'all' | 'endpoint';
+
+/** Logical endpoint names (what `integration.api_call.endpoint` stores); no URLs outside mapping.ts. */
+export const ENDPOINT_ASSETS = 'assets.list';
+export const ENDPOINT_BULK = 'telemetry.bulk';
+/** Not called yet (D21-06): named here so its limits, groups and errors are settled in one place. */
+export const ENDPOINT_SITES = 'sites.list';
+/** Not called yet (D21-03). */
+export const ENDPOINT_EVENTS = 'events.list';
+
+/** Endpoints that need their own key permission: a 403 there disables only that feature. */
+const FEATURE_ENDPOINTS: ReadonlySet<string> = new Set([ENDPOINT_SITES, ENDPOINT_EVENTS]);
+
+/** The scope of an auth failure (undefined when the status is not 401 or 403). */
+export function authScopeOf(status: number, endpoint: string): AuthScope | undefined {
+  if (status === 401) return 'all';
+  if (status === 403) return FEATURE_ENDPOINTS.has(endpoint) ? 'endpoint' : 'all';
+  return undefined;
+}
+
 /** A non-recoverable DATOMS answer. 400 is a bug (alert); 401/403 is config (alert and stop). */
 export class DatomsApiError extends Error {
   override name = 'DatomsApiError';
+  /** Set when `kind` is `auth`: whether the shared pause of every DATOMS job applies (see `AuthScope`). */
+  readonly authScope: AuthScope | undefined;
   constructor(
     readonly status: number,
     readonly code: string | undefined,
     readonly kind: ApiErrorKind,
     message: string,
+    /** The logical endpoint (`ENDPOINT_*`). */
+    readonly endpoint?: string,
   ) {
     super(message);
+    this.authScope = kind === 'auth' ? (authScopeOf(status, endpoint ?? '') ?? 'all') : undefined;
   }
 }
 
@@ -77,10 +115,6 @@ export class BudgetSkippedError extends Error {
     super(`DATOMS call skipped by the budget tracker: ${reason}`);
   }
 }
-
-/** Logical endpoint names (what `integration.api_call.endpoint` stores); no URLs outside mapping.ts. */
-export const ENDPOINT_ASSETS = 'assets.list';
-export const ENDPOINT_BULK = 'telemetry.bulk';
 
 export const MAX_BULK_LIMIT = 500;
 export const MAX_CATALOGUE_ASSETS = 20_000;
@@ -161,7 +195,7 @@ export class DatomsApi {
     // Checked before EVERY attempt, also the retries (M4), and also for the catalogue (0 credits):
     // the request window counts, and so does a Retry-After that is still running.
     const gate = async (): Promise<void> => {
-      const d = this.o.budget.check(estimatedCredits, info.mode === 'assets' ? 'assets' : 'bulk');
+      const d = this.o.budget.check(estimatedCredits, groupOfMode(info.mode));
       if (d.allowed) return;
       const max = this.o.maxBudgetWaitMs ?? 10_000;
       // A non-finite wait means the call can never fit: always skip.
@@ -227,13 +261,17 @@ export class DatomsApi {
   ): void {
     const rl = res.rateLimit;
     const at = this.now();
-    this.o.budget.record(at, credits, 1, info.mode === 'assets' ? 'assets' : 'bulk');
-    this.o.budget.applyHeaders(rl);
-    // Every 429 starts a pause that lasts the whole Retry-After, even when this tick gives up (M4).
+    const group: CallGroup = groupOfMode(info.mode);
+    this.o.budget.record(at, credits, 1, group);
+    this.o.budget.applyHeaders(rl, group);
+    // Every 429 starts a pause that lasts the whole Retry-After, even when this tick gives up (M4); so does a 503
+    // that names one ("retry after Retry-After", 21 Oct 2026). The pause holds only this endpoint's group: a 429
+    // from the Asset List never stops the bulk poll.
     let retryAfterMs: number | undefined;
-    if (res.status === 429) {
-      retryAfterMs = Math.min(parseRetryAfter(rl.retryAfter) ?? DEFAULT_RETRY_AFTER_MS, DAY_MS);
-      this.o.budget.blockUntil(at + retryAfterMs);
+    const asked = parseRetryAfter(rl.retryAfter);
+    if (res.status === 429 || (res.status === 503 && asked !== undefined)) {
+      retryAfterMs = Math.min(asked ?? DEFAULT_RETRY_AFTER_MS, DAY_MS);
+      this.o.budget.blockUntil(group, at + retryAfterMs);
     }
     this.log.info('DATOMS call', {
       ...info,
@@ -277,8 +315,9 @@ export class DatomsApi {
     const code = res.error?.code;
     const msg = `DATOMS ${info.endpoint} failed: HTTP ${res.status}${code ? ` ${code}` : ''}`;
     // 400 is a bug and 401/403 is config: log loudly, and never retried (see withRetry).
-    this.log.error(msg, { ...info, status: res.status, code, kind });
-    throw new DatomsApiError(res.status, code, kind, msg);
+    const error = new DatomsApiError(res.status, code, kind, msg, info.endpoint);
+    this.log.error(msg, { ...info, status: res.status, code, kind, authScope: error.authScope });
+    throw error;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -393,8 +432,8 @@ export class DatomsApi {
   }
 
   /**
-   * Fleet-mode walk (`{page, limit}`): yields one mapped page at a time. On 422
-   * PAGE_RESPONSE_TOO_LARGE it halves the page size and resumes from the right page:
+   * Fleet-mode walk (`{page, limit}`): yields one mapped page at a time. On a 422
+   * (PAGE_RESPONSE_TOO_LARGE, whatever the body says) it halves the page size and resumes from the right page:
    * `new_limit = max(1, floor(old_limit / 2))`,
    * `resume_page = floor(((old_page - 1) * old_limit) / new_limit) + 1`.
    */
@@ -422,11 +461,14 @@ export class DatomsApi {
         bulkRowCount,
         signal,
       );
-      if (res.status === 422 && res.error?.code === CODE_PAGE_RESPONSE_TOO_LARGE) {
+      // Any 422 from bulk is "page too large": it is the only 422 the reference lists, and the 21 Oct 2026
+      // reference no longer documents the error body, so the code is logged but not required.
+      if (res.status === 422) {
         if (limit <= 1) this.fail(res, info);
         const newLimit = Math.max(1, Math.floor(limit / 2));
         const resume = Math.floor(((page - 1) * limit) / newLimit) + 1;
         this.log.warn('DATOMS 422 page too large: halving', {
+          code: res.error?.code ?? null,
           oldLimit: limit,
           newLimit,
           oldPage: page,
@@ -443,7 +485,13 @@ export class DatomsApi {
         // Never a silent single-page walk: the rest of the fleet would look like "no data".
         const msg = 'DATOMS fleet-mode response has no pagination';
         this.log.error(msg, { ...info });
-        throw new DatomsApiError(res.status, 'MISSING_PAGINATION', 'unexpected', msg);
+        throw new DatomsApiError(
+          res.status,
+          'MISSING_PAGINATION',
+          'unexpected',
+          msg,
+          info.endpoint,
+        );
       }
       const learned = await this.o.pageSizes.get();
       if (limit === MAX_BULK_LIMIT && learned && learned.limit < MAX_BULK_LIMIT) {
@@ -503,10 +551,14 @@ export class DatomsApi {
       bulkRowCount,
       signal,
     );
-    if (res.status === 422 && res.error?.code === CODE_PAGE_RESPONSE_TOO_LARGE) {
+    // Any 422 from bulk splits the list (see walkFleet).
+    if (res.status === 422) {
       if (ids.length <= 1) this.fail(res, info);
       const mid = Math.floor(ids.length / 2);
-      this.log.warn('DATOMS 422 page too large: splitting id list', { ids: ids.length });
+      this.log.warn('DATOMS 422 page too large: splitting id list', {
+        code: res.error?.code ?? null,
+        ids: ids.length,
+      });
       const a = await this.idChunk(ids.slice(0, mid), signal);
       const b = await this.idChunk(ids.slice(mid), signal);
       return {

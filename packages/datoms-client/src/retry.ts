@@ -62,7 +62,10 @@ export function backoffMs(attempt: number, random: () => number): number {
 /**
  * docs/07 section 4 item 4.
  * - 429: wait `Retry-After`, then retry.
- * - 500, 502, 503, 504 and network errors or timeouts: back off with jitter, at most `maxTries`.
+ * - 500, 502, 503, 504 and network errors or timeouts: back off with jitter, at most `maxTries`. A 503 that sends
+ *   `Retry-After` ("temporarily unavailable, or latest readings can't be read; retry after Retry-After", 21 Oct
+ *   2026) waits the longer of the backoff and the Retry-After.
+ * - A 429 or 503 whose Retry-After is above `MAX_RETRY_AFTER_MS` is returned at once (no wait).
  * - 400, 401, 403 and every other status (including 422 and 404): returned at once, never retried.
  * After the last try the last response is returned (or the last network error is thrown).
  */
@@ -87,12 +90,16 @@ export async function withRetry<T>(
     }
     const retryable = res.status === 429 || [500, 502, 503, 504].includes(res.status);
     if (!retryable || attempt >= maxTries) return res;
+    const asked = parseRetryAfter(res.rateLimit.retryAfter);
     const waitMs =
       res.status === 429
-        ? (parseRetryAfter(res.rateLimit.retryAfter) ?? DEFAULT_RETRY_AFTER_MS)
-        : backoffMs(attempt, random);
-    // A Retry-After above the cap: do not wait, hand the 429 back (the poll skips this tick).
-    if (res.status === 429 && waitMs > MAX_RETRY_AFTER_MS) return res;
+        ? (asked ?? DEFAULT_RETRY_AFTER_MS)
+        : res.status === 503 && asked !== undefined
+          ? Math.max(backoffMs(attempt, random), asked)
+          : backoffMs(attempt, random);
+    // A Retry-After above the cap: do not wait, hand the answer back (a 429 skips the tick, a 503 fails it; the
+    // caller's budget keeps the pause).
+    if ((res.status === 429 || res.status === 503) && waitMs > MAX_RETRY_AFTER_MS) return res;
     opts.onWait?.({ attempt, waitMs, why: `HTTP ${res.status}` });
     await sleep(waitMs, opts.signal);
   }

@@ -7,6 +7,7 @@ export { BUDGET_RESTORE_DAYS } from '@nexus/datoms-client';
 export type {
   ApiCallRecord,
   BudgetStore,
+  CallGroup,
   LearnedPageSize,
   PageSizeStore,
   UsageBucket,

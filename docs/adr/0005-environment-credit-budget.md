@@ -5,11 +5,13 @@
 - **Deciders:** Ahmed (architecture review 1, concern 2)
 
 ## Context
-- The DATOMS bulk credit quota is **organisation-wide** (DATOMS v4 PDF, p. 11). Every credential in Innovo's org spends from the same caps: 4F per minute, 8F per 5 min, 100F per hour, 2,500F per 24 h and 60,000F per 30 days. F is the fleet size rounded up to 500, with a minimum of 500.
-- One environment polling the full fleet every 60 s uses 43,200 credits per asset per month. When N = F, that is **72% of the 30-day cap**.
-- A second environment doing the same would use 144% of the 30-day cap, 115% of the 24 h cap, 120% of the 1 h cap and 125% of the 5 min cap. Prod would be throttled with it, so prod freshness would suffer.
+> **Facts updated 2026-12-04 (D21-01), from the DATOMS reference of 21 Oct 2026** (`docs/source/datoms-api-v4.md`, gap analysis `docs/scope/datoms-api-2026-10-21-gap.md` §5). The 30-day cap of 60,000F is gone ("There is no weekly or monthly rate limit"), and the request limits are per API key and organisation, not per IP. The decision below is unchanged: a second full-fleet poller still breaks the 5 min, 1 h and 24 h caps. The original figures (with the 30-day cap) are in git history.
+
+- The DATOMS bulk credit quota is **organisation-wide**. Every credential in Innovo's org spends from the same caps: 4F per minute, 8F per 5 min, 100F per hour and 2,500F per 24 h, rolling. F is the fleet size (active and deactivated assets) rounded up to 500, with a minimum of 500. The request limits (bulk 240 per minute, Asset List 60 per minute, and for later features List Sites 60 per minute and Customer Events 30 per 5 min, 300 per hour and 4,000 per 24 h) are **per API key and organisation**: every process using the same key shares them.
+- One environment polling the full fleet every 60 s uses, when N = F, 25% of the 1 min cap, **62.5% of the 5 min cap** (the binding one), 60% of the 1 h cap and 57.6% of the 24 h cap.
+- A second environment doing the same would use 125% of the 5 min cap, 120% of the 1 h cap and 115% of the 24 h cap. Prod would be throttled with it, so prod freshness would suffer.
 - The CLI (`poll --minutes N`), nightly contract tests and any developer with `DATOMS_LIVE=true` spend from the same quota.
-- Today the fleet is a small demo set of under 500 assets, so F = 500 (`12-scalability.md`). At pilot size, two full-fleet environments would already use about 72% of the 30-day cap, close to the 80% slow-down threshold.
+- Today the fleet is a small demo set of under 500 assets, so F = 500 (`12-scalability.md`). At pilot size, two full-fleet environments would already pass the 80% slow-down threshold of the 5 min cap.
 - Q7 (a DATOMS test org) and Q10 (separate quota for non-prod) are still open.
 
 ## Decision

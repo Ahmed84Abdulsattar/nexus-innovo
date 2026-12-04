@@ -4,8 +4,8 @@
 //   DATOMS_LIVE=true pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> <command>
 //
 // Commands:
-//   list                 GET /assets, at most 5 pages (limit 60 per 60 s per IP)
-//   latest <id>...       exactly ONE data/latest call per id (limit 8 per 5 min per asset)
+//   list                 GET /assets, at most 5 pages (limit 60 per minute per API key and organisation)
+//   latest <id>...       exactly ONE data/latest call per id (per key and asset: 8 per 5 min, 80 per h, 1,500 per 24 h)
 //   bulk <id>...         exactly ONE bulk call, id mode, 1 to 10 ids; add --fleet for fleet mode
 //                        (page 1, limit 500; spends credits, use sparingly)
 //
@@ -54,7 +54,7 @@ function show(label: string, res: DatomsResponse): void {
 }
 
 if (cmd === 'list') {
-  // At most 5 requests in total (limit: 60 per 60 s per IP).
+  // At most 5 requests in total (limit: 60 per minute per API key and organisation).
   let page = 1;
   let totalPages = 1;
   const all: Record<string, unknown>[] = [];

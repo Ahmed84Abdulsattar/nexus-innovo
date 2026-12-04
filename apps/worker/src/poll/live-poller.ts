@@ -61,6 +61,15 @@ export function isBudgetSkip(error: unknown): boolean {
 export function isAuthFailure(error: unknown): boolean {
   return errorName(error) === 'DatomsApiError' && (error as { kind?: unknown }).kind === 'auth';
 }
+/**
+ * An auth failure that trips the shared 15-minute pause of every DATOMS job (`DatomsAuthGate`): a 401, or a 403
+ * from the Asset List or the bulk endpoint. A 403 from an endpoint that needs its own key permission (the client
+ * marks it `authScope: 'endpoint'`; List Sites, Customer Events) disables only that feature and never stops the
+ * poll or the catalogue.
+ */
+export function isSharedAuthFailure(error: unknown): boolean {
+  return isAuthFailure(error) && (error as { authScope?: unknown }).authScope !== 'endpoint';
+}
 export function isAbort(error: unknown): boolean {
   return errorName(error) === 'AbortError';
 }

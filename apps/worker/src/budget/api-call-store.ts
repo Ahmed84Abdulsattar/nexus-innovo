@@ -1,6 +1,7 @@
 import type {
   ApiCallRecord,
   BudgetStore,
+  CallGroup,
   LearnedPageSize,
   PageSizeStore,
   UsageBucket,
@@ -9,13 +10,28 @@ import type { Database } from '@nexus/db';
 import { sql } from 'kysely';
 import { z } from 'zod';
 
+/** The request groups of the budget tracker, as stored in `rate_limit.mode` (both bulk modes are `bulk`). */
+const GROUPS: readonly CallGroup[] = ['bulk', 'assets', 'sites', 'events'];
+const MODES = ['fleet', 'id', 'assets', 'sites', 'events'] as const;
+type Mode = (typeof MODES)[number];
+
+/** The group of a stored call: from `rate_limit.mode` (the client wrote it), else the old endpoint rule. */
+function groupOf(mode: unknown, endpoint: string): CallGroup {
+  if (mode === 'assets' || mode === 'sites' || mode === 'events') return mode;
+  if (mode === 'fleet' || mode === 'id') return 'bulk';
+  return endpoint === 'assets.list' ? 'assets' : 'bulk';
+}
+
 /**
  * `integration.api_call` as the budget tracker's memory (L3, ADR 0005). Every call is written; at
- * start the last 30 days are read back, so a restart (or a crash loop) never resets the 1 h, 24 h
- * and 30 d windows. The quota is organisation-wide, so the server's headers stay the truth.
+ * start the last 30 days are read back, so a restart (or a crash loop) never resets the 1 h and 24 h
+ * windows or the optional monthly allowance. The bulk credit quota is organisation-wide and the request limits
+ * are per API key and organisation, so the server's headers stay the truth.
  *
  * Column use: `endpoint` is the logical name (`assets.list`, `telemetry.bulk`); `rate_limit` holds the
- * X-RateLimit-* values as received plus `mode` and `page`; `credits` is the credits charged.
+ * X-RateLimit-* values as received plus `mode` and `page`; `credits` is the credits charged. The request group of
+ * a row (bulk, assets, sites, events) comes from `rate_limit.mode`, so a 429 pause and the usage are restored per
+ * group (a 429 on one endpoint never pauses the others).
  */
 export class ApiCallLog implements BudgetStore {
   private bulkCalls = 0;
@@ -44,8 +60,9 @@ export class ApiCallLog implements BudgetStore {
   }
 
   async append(record: ApiCallRecord): Promise<void> {
-    if (record.mode === 'assets') this.listCalls += record.requests;
-    else {
+    const group = groupOf(record.mode, record.endpoint);
+    if (group === 'assets') this.listCalls += record.requests;
+    else if (group === 'bulk') {
       this.bulkCalls += record.requests;
       this.bulkCredits += record.credits;
     }
@@ -80,7 +97,10 @@ export class ApiCallLog implements BudgetStore {
   async loadBuckets(sinceMs: number): Promise<UsageBucket[]> {
     const res = await sql<{ m: Date; g: string; n: number; credits: string }>`
       SELECT date_trunc('minute', at) AS m,
-             CASE WHEN endpoint = 'assets.list' THEN 'assets' ELSE 'bulk' END AS g,
+             CASE WHEN rate_limit->>'mode' IN ('assets', 'sites', 'events') THEN rate_limit->>'mode'
+                  WHEN rate_limit->>'mode' IN ('fleet', 'id') THEN 'bulk'
+                  WHEN endpoint = 'assets.list' THEN 'assets'
+                  ELSE 'bulk' END AS g,
              count(*)::int AS n,
              coalesce(sum(credits), 0)::bigint AS credits
       FROM integration.api_call
@@ -89,21 +109,33 @@ export class ApiCallLog implements BudgetStore {
       ORDER BY 1, 2`.execute(this.db);
     return res.rows.map((r) => ({
       minuteMs: r.m.getTime(),
-      group: r.g === 'assets' ? 'assets' : 'bulk',
+      group: GROUPS.find((g) => g === r.g) ?? 'bulk',
       requests: r.n,
       credits: Number(r.credits),
     }));
   }
 
-  /** The latest 429 pause that is still running (a Retry-After longer than one tick must survive a restart). */
-  async loadBlockUntil(): Promise<number | undefined> {
-    const res = await sql<{ until: Date | null }>`
-      SELECT max(at + ((rate_limit->>'retryAfterMs')::bigint * interval '1 millisecond')) AS until
+  /**
+   * The latest still-running pause of each group, from the 429s and the 503s with Retry-After (a Retry-After longer
+   * than one tick must survive a restart). Only the group of the endpoint that answered is paused.
+   */
+  async loadBlocks(): Promise<Partial<Record<CallGroup, number>>> {
+    const res = await sql<{ mode: string | null; endpoint: string; until: Date | null }>`
+      SELECT rate_limit->>'mode' AS mode, endpoint,
+             max(at + ((rate_limit->>'retryAfterMs')::bigint * interval '1 millisecond')) AS until
       FROM integration.api_call
-      WHERE source_system = ${this.sourceSystem} AND http_status = 429
-        AND at >= now() - interval '1 day' AND rate_limit ? 'retryAfterMs'`.execute(this.db);
-    const until = res.rows[0]?.until;
-    return until && until.getTime() > Date.now() ? until.getTime() : undefined;
+      WHERE source_system = ${this.sourceSystem} AND http_status IN (429, 503)
+        AND at >= now() - interval '1 day' AND rate_limit ? 'retryAfterMs'
+      GROUP BY 1, 2`.execute(this.db);
+    const out: Partial<Record<CallGroup, number>> = {};
+    const now = Date.now();
+    for (const r of res.rows) {
+      const until = r.until?.getTime();
+      if (until === undefined || until <= now) continue;
+      const g = groupOf(r.mode, r.endpoint);
+      out[g] = Math.max(out[g] ?? 0, until);
+    }
+    return out;
   }
 
   async loadSince(sinceMs: number): Promise<ApiCallRecord[]> {
@@ -123,7 +155,7 @@ export class ApiCallLog implements BudgetStore {
       .execute();
     return rows.map((r) => {
       const rl = (r.rate_limit ?? {}) as { mode?: unknown };
-      const mode = rl.mode === 'fleet' || rl.mode === 'id' || rl.mode === 'assets' ? rl.mode : 'id';
+      const mode: Mode = MODES.find((m) => m === rl.mode) ?? 'id';
       return {
         at: r.at.getTime(),
         endpoint: r.endpoint,

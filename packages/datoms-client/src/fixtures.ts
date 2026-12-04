@@ -27,7 +27,7 @@ export function fixturesDir(): string {
 
 /** A config that passes `assertLive` but holds no secret. Only usable with `createFixtureFetch`. */
 export function createFixtureConfig(): DatomsConfig {
-  return createDatomsConfig({ orgId: 'fixture', token: 'fixture-no-secret', live: true });
+  return createDatomsConfig({ orgId: '0', token: 'fixture-no-secret', live: true });
 }
 
 interface Recorded<T> {

@@ -551,7 +551,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     describe('M5: the usage restore is an SQL aggregate', () => {
-      it('loadBuckets sums per minute and group; loadBlockUntil returns a running 429 pause', async () => {
+      it('loadBuckets sums per minute and group; loadBlocks returns a running 429 pause per group', async () => {
         const log = new ApiCallLog(rig.db);
         const now = Date.now();
         await rig.admin.query(
@@ -571,8 +571,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           credits: 0,
         });
         expect(buckets.every((b) => b.minuteMs % 60_000 === 0)).toBe(true);
-        const until = await log.loadBlockUntil();
-        expect(until).toBeGreaterThan(now + 500_000);
+        const blocks = await log.loadBlocks();
+        expect(blocks.bulk).toBeGreaterThan(now + 500_000);
+        // D21-01: the pause belongs to the bulk group only; the Asset List is not paused.
+        expect(blocks.assets).toBeUndefined();
       });
 
       it('a restart over 100,000 stored calls reads a few hundred aggregate rows, fast', async () => {

@@ -241,7 +241,10 @@ export function bulkIdRequest(ids: readonly string[]): unknown {
   return { asset_ids: ids };
 }
 
-/** Error code of a 422 that asks for a smaller page (docs/07 section 2.3). */
+/**
+ * Error code of a 422 that asks for a smaller page (docs/07 section 2.3). Logged only: every bulk 422 halves the
+ * page, whatever the body says (the 21 Oct 2026 reference documents no error body, Q83).
+ */
 export const CODE_PAGE_RESPONSE_TOO_LARGE = 'PAGE_RESPONSE_TOO_LARGE';
 
 // ---------------------------------------------------------------------------------------------

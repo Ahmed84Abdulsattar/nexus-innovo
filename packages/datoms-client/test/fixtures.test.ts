@@ -29,7 +29,7 @@ describe('fixture mode (DATOMS_LIVE=false)', () => {
     const cat = await api.collectAssets(1000);
     expect(cat).toMatchObject({ total: 22, complete: true });
     expect(cat.assets).toHaveLength(22);
-    expect(fetchCalls).toEqual(['GET /v4/orgs/fixture/assets']);
+    expect(fetchCalls).toEqual(['GET /v4/orgs/0/assets']);
   });
 
   it('serves fleet mode and id mode from the recorded fleet page', async () => {
