@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   asDisplayFormat,
+  asEnergyRole,
   LOCATION_KEY_MAX_CHARS,
   LOCATION_KEY_PREFIXES,
   LOCATION_KEY_SUBSTRINGS,
@@ -169,6 +170,7 @@ export function cleanValues(v: unknown): LiveValue[] {
     displayName: clip(x.displayName),
     unit: clip(x.unit),
     displayFormat: asDisplayFormat(x.displayFormat),
+    energyRole: asEnergyRole(x.energyRole),
     value: typeof x.value === 'string' ? x.value.slice(0, MAX_TEXT) : x.value,
   }));
 }
@@ -386,7 +388,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
           : sql<LiveValue[]>`(
               SELECT coalesce(jsonb_agg(jsonb_build_object('key', p.key, 'displayName', p.display_name,
                                                            'unit', p.unit, 'displayFormat', p.display_format,
-                                                           'value', e.value)
+                                                           'energyRole', p.energy_role, 'value', e.value)
                                         ORDER BY coalesce(p.display_name, p.key), p.key), '[]'::jsonb)
                 FROM jsonb_each(lp.values) e
                 JOIN telemetry.parameter p
@@ -449,7 +451,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
           sql<LiveValue[]>`(
             SELECT coalesce(jsonb_agg(jsonb_build_object('key', e.key, 'displayName', p.display_name,
                                                          'unit', p.unit, 'displayFormat', p.display_format,
-                                                           'value', e.value)
+                                                         'energyRole', p.energy_role, 'value', e.value)
                                       ORDER BY coalesce(p.display_name, e.key), e.key), '[]'::jsonb)
               FROM jsonb_each(v.latest_values) e
               LEFT JOIN telemetry.parameter p

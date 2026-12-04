@@ -204,12 +204,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       for (const list of [summary.assets, page.items]) {
         const asset = list.find((a) => a.assetId === energy);
         expect(asset?.values).toEqual([
-          { key: 'kw', displayName: 'Power', unit: 'kW', displayFormat: null, value: 3 },
+          {
+            key: 'kw',
+            displayName: 'Power',
+            unit: 'kW',
+            displayFormat: null,
+            energyRole: null,
+            value: 3,
+          },
           {
             key: 'run_secs',
             displayName: 'Run time',
             unit: 's',
             displayFormat: 'duration_seconds',
+            energyRole: null,
             value: 7260,
           },
         ]);

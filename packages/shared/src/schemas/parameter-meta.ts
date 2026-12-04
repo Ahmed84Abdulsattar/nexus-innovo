@@ -31,3 +31,25 @@ export const displayFormatField = z
   .describe(
     'How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.',
   );
+
+/**
+ * `telemetry.parameter.energy_role` (Q72, Ahmed 2026-12-04): the role of an approved energy parameter in the energy
+ * charts. `load` = a load the site draws (DG output, mains power); `generation` = solar generation. Which parameter has
+ * which role is data (migration 0017), so a chart picks its series by role and names no key. Null = no chart role.
+ */
+export const ENERGY_ROLES = ['load', 'generation'] as const;
+export const energyRoleSchema = z.enum(ENERGY_ROLES);
+export type EnergyRole = z.infer<typeof energyRoleSchema>;
+
+/** The energy role of a response, from a stored value: anything that is not a known role is null. */
+export function asEnergyRole(v: unknown): EnergyRole | null {
+  return (ENERGY_ROLES as readonly unknown[]).includes(v) ? (v as EnergyRole) : null;
+}
+
+/** The `energyRole` property of an energy value. Always sent by the API; optional only for older clients (additive). */
+export const energyRoleField = z
+  .union([energyRoleSchema, z.null()])
+  .optional()
+  .describe(
+    'Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role.',
+  );

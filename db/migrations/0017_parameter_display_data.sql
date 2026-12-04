@@ -24,6 +24,12 @@
 --     default categories' `kva` is not listed, the reference gives them no unit). Category names are the
 --     reference's; the four live categories (DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter) match the recordings.
 --     Read by the API only (SELECT through db/roles.sql); no service role writes it, so a change is a migration.
+--   * Q72 telemetry.parameter.energy_role (load | generation | NULL): the role of an approved energy parameter in the
+--     energy charts, so the charts follow the data and name no key. Tagged: DG Set `watt` (Generator Total Active
+--     Power) and the mains power `mt_power` (DG Set "Mains Total Active Power" and AC Sub-Meter "Total Active Power",
+--     the two pairs the web chart offered under that key) as `load`; Solar Inverter `inv_power` and `sol_enrg` as
+--     `generation`. These are the R-25 keys of docs/proposals/energy-parameters.md (approved 2026-11-27), all tagged
+--     `energy` by migration 0010, so only the role is set here. Like the hint, no service role can change it.
 --
 -- Rows are never deleted (CLAUDE.md rule 8): the down migration drops the new columns (and with them the hints) and
 -- the reference table it created, but keeps the dictionary rows it inserted. db:migrate runs every migration in one
@@ -74,8 +80,24 @@ INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, u
   ('datoms', 'Appliance (Single Phase)', 'power',               NULL,                        'kW',  NULL),
   ('datoms', 'Appliance (Single Phase)', 'current',             NULL,                        'A',   NULL);
 
+ALTER TABLE telemetry.parameter
+  ADD COLUMN energy_role text
+    CONSTRAINT parameter_energy_role_chk CHECK (energy_role IN ('load', 'generation'));
+
+UPDATE telemetry.parameter p
+   SET energy_role = x.role
+  FROM (VALUES
+    ('DG Set',         'watt',      'load'),
+    ('DG Set',         'mt_power',  'load'),
+    ('AC Sub-Meter',   'mt_power',  'load'),
+    ('Solar Inverter', 'inv_power', 'generation'),
+    ('Solar Inverter', 'sol_enrg',  'generation')
+  ) AS x(t, k, role)
+ WHERE p.source_system = 'datoms' AND p.source_type_name = x.t AND p.key = x.k;
+
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
 
+ALTER TABLE telemetry.parameter DROP COLUMN IF EXISTS energy_role;
 DROP TABLE IF EXISTS core.nameplate_field;
 ALTER TABLE telemetry.parameter DROP COLUMN IF EXISTS display_format;

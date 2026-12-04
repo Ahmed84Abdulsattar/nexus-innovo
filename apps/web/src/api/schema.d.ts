@@ -844,6 +844,8 @@ export interface components {
                     unit: string | null;
                     /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
                     displayFormat?: ("unix_seconds" | "duration_seconds") | null;
+                    /** @description Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role. */
+                    energyRole?: ("load" | "generation") | null;
                     value: number | string | boolean;
                 }[];
             }[];
@@ -867,6 +869,8 @@ export interface components {
                     unit: string | null;
                     /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
                     displayFormat?: ("unix_seconds" | "duration_seconds") | null;
+                    /** @description Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role. */
+                    energyRole?: ("load" | "generation") | null;
                     value: number | string | boolean;
                 }[];
             }[];
@@ -896,6 +900,8 @@ export interface components {
                     unit: string | null;
                     /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
                     displayFormat?: ("unix_seconds" | "duration_seconds") | null;
+                    /** @description Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role. */
+                    energyRole?: ("load" | "generation") | null;
                     value: number | string | boolean;
                 }[];
             }[];

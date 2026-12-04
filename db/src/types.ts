@@ -443,6 +443,7 @@ export interface TelemetryParameter {
   data_type: Generated<string>;
   display_format: string | null;
   display_name: string | null;
+  energy_role: string | null;
   first_seen_at: Generated<Timestamp>;
   id: Generated<number>;
   is_hidden: Generated<boolean>;

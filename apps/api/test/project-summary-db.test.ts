@@ -419,9 +419,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
               displayName: 'Active power',
               unit: 'kW',
               displayFormat: null,
+              energyRole: null,
               value: 12.5,
             },
-            { key: 'kwh', displayName: 'Energy', unit: 'kWh', displayFormat: null, value: 0 },
+            {
+              key: 'kwh',
+              displayName: 'Energy',
+              unit: 'kWh',
+              displayFormat: null,
+              energyRole: null,
+              value: 0,
+            },
           ]);
           // An asset with no packet has no values and no time: nothing is filled in.
           const dg2 = s.assets.find((a) => a.name === 'DG 2 nodata');
@@ -445,12 +453,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const site = s.siteMetrics[0];
         expect(site?.name).toBe('Site solar');
         expect([...(site?.values ?? [])].sort((a, b) => a.key.localeCompare(b.key))).toEqual([
-          { key: 'other', displayName: null, unit: null, displayFormat: null, value: 7 },
+          {
+            key: 'other',
+            displayName: null,
+            unit: null,
+            displayFormat: null,
+            energyRole: null,
+            value: 7,
+          },
           {
             key: 'solar_total',
             displayName: 'Solar total',
             unit: 'kW',
             displayFormat: null,
+            energyRole: null,
             value: 42.5,
           },
         ]);

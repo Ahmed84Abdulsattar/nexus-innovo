@@ -782,6 +782,9 @@ CREATE TABLE telemetry.parameter (
   -- NULL = show as reported. Data, never a key list in code.
   display_format   text CONSTRAINT parameter_display_format_chk
                      CHECK (display_format IN ('unix_seconds', 'duration_seconds')),
+  -- Role of an approved energy parameter in the energy charts (migration 0017, Q72): 'load' or 'generation';
+  -- NULL = no chart role. Data, so the charts name no key.
+  energy_role      text CONSTRAINT parameter_energy_role_chk CHECK (energy_role IN ('load', 'generation')),
   CONSTRAINT parameter_source_type_key_uq UNIQUE NULLS NOT DISTINCT (source_system, source_type_name, key)
 );
 
@@ -1416,6 +1419,18 @@ INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_n
   ('datoms', 'DG Set', 'fuel_drain_start_time',   'Fuel Drain Start Time',   NULL,  'unix_seconds'),
   ('datoms', 'DG Set', 'fuel_drain_end_time',     'Fuel Drain End Time',     NULL,  'unix_seconds'),
   ('datoms', 'DG Set', 'calculated_idle_hour',    'Idle Run Hour',           'Sec', 'duration_seconds');
+
+-- Energy chart roles (migration 0017, Q72): the R-25 load and solar generation keys of the approved energy list.
+UPDATE telemetry.parameter p
+   SET energy_role = x.role
+  FROM (VALUES
+    ('DG Set',         'watt',      'load'),
+    ('DG Set',         'mt_power',  'load'),
+    ('AC Sub-Meter',   'mt_power',  'load'),
+    ('Solar Inverter', 'inv_power', 'generation'),
+    ('Solar Inverter', 'sol_enrg',  'generation')
+  ) AS x(t, k, role)
+ WHERE p.source_system = 'datoms' AND p.source_type_name = x.t AND p.key = x.k;
 
 -- Nameplate labels and units (migration 0017, Q85; "Asset info by category" of the 21 Oct 2026 reference).
 INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, unit, unit_key) VALUES
