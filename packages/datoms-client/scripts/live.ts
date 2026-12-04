@@ -10,7 +10,13 @@
 //                        (page 1, limit 500; spends credits, use sparingly)
 //
 // `pnpm live` compiles src/ and scripts/ first (tsc, no new dependency), then runs this file.
-import { DatomsClient, assertLive, loadDatomsConfig, type DatomsResponse } from '../src/index.js';
+import {
+  DatomsClient,
+  assertLive,
+  assetListQuery,
+  loadDatomsConfig,
+  type DatomsResponse,
+} from '../src/index.js';
 import { DatomsHttp } from '../src/http.js';
 import {
   MAX_BULK_IDS,
@@ -64,7 +70,7 @@ if (cmd === 'list') {
     saveFixture(
       `assets-list-page${page}.json`,
       'GET',
-      `/assets?page=${page}&limit=1000`,
+      assetListQuery(page, 1000),
       res,
       config.token,
     );

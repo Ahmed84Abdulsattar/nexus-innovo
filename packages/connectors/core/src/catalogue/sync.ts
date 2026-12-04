@@ -68,7 +68,9 @@ export interface CatalogueSyncResult {
  *   period); otherwise it stays without a project plus a link_todo. An asset that already has a project is
  *   never moved by the source (ADR 0012 section 4.2).
  * - Existing asset: update only fields the source states and that differ. An absent field never
- *   overwrites a stored value. `source_lifecycle_status` is stored as reported and used for nothing.
+ *   overwrites a stored value. `source_lifecycle_status` is stored as reported (and flips back when the source
+ *   reactivates the asset); it never decides retirement. The source lists its deactivated assets too (DATOMS:
+ *   `lifecycle_status=all`, Q80), so a deactivated asset is seen in every walk and is never "missing".
  * - The asset's own site (`reportedSite`) and the typed nameplate columns (`nameplateColumns`, Q67) are stored as
  *   the connector maps them. A connector that states them with nulls clears the stored values (the source
  *   stopped sending them); one that leaves them absent keeps them. The project still comes only from the

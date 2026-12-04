@@ -50,8 +50,9 @@ export interface SourceAsset {
   sourceTypeId?: string;
   /**
    * The source's lifecycle label (DATOMS: lifecycle_status), exactly as reported. Stored in
-   * core.asset.source_lifecycle_status; display only, never used for status, counts, poll scope or
-   * retirement.
+   * core.asset.source_lifecycle_status and shown as reported; never used for status, counts, poll scope or
+   * retirement. The source lists its deactivated assets too (DATOMS `lifecycle_status=all`, Q80, D21-07), so a
+   * deactivated asset stays in every walk and is never retired for being deactivated.
    */
   lifecycleStatus?: string;
   /** Nameplate as the source sends it (nulls included). */

@@ -183,6 +183,22 @@ describe('device card: identity, status and values as reported', () => {
     expect(screen.queryAllByRole('region', { name: 'Location' })).toHaveLength(1);
   });
 
+  it('D21-07 (Q80): a deactivated asset shows its lifecycle status exactly as DATOMS reports it', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () =>
+        HttpResponse.json({
+          ...mockDeviceCard(project.id, asset('Diesel generator DG-01')),
+          lifecycleStatus: 'inactive',
+        }),
+      ),
+    );
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const identity = region('Identity and nameplate');
+    expect(within(identity).getByText('Lifecycle status')).toBeInTheDocument();
+    expect(within(identity).getByText('inactive')).toBeInTheDocument();
+  });
+
   it('says so when the nameplate or the status details were too large to send', async () => {
     server.use(
       http.get('*/v1/assets/:assetId', () => {

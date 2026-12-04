@@ -87,9 +87,9 @@ describe('catalogue paging walker (GET /assets)', () => {
     const { api } = rig(s.impl);
     const out = await api.collectAssets(1000);
     expect(s.calls.map((c) => c.path)).toEqual([
-      '/assets?page=1&limit=1000',
-      '/assets?page=2&limit=1000',
-      '/assets?page=3&limit=1000',
+      '/assets?page=1&limit=1000&lifecycle_status=all',
+      '/assets?page=2&limit=1000&lifecycle_status=all',
+      '/assets?page=3&limit=1000&lifecycle_status=all',
     ]);
     expect(out.assets).toHaveLength(2500);
     expect(out.total).toBe(2500);

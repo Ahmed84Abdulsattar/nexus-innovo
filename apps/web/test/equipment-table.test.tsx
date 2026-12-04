@@ -158,6 +158,25 @@ describe('equipment table: columns and values as reported', () => {
     expect(screen.queryByLabelText('Diesel generator DG-01 nameplate')).toBeNull();
   });
 
+  it('D21-07 (Q80): a deactivated asset stays in the table with its lifecycle status as reported', async () => {
+    const user = userEvent.setup();
+    server.use(
+      equipmentHandler((id) =>
+        mockEquipment(id).map((item) =>
+          item.name === 'Diesel generator DG-01' ? { ...item, lifecycleStatus: 'inactive' } : item,
+        ),
+      ),
+    );
+    renderPage();
+    await table();
+    await user.click(
+      screen.getByRole('button', { name: 'Show nameplate of Diesel generator DG-01' }),
+    );
+    const fields = screen.getByLabelText('Diesel generator DG-01 DATOMS fields');
+    expect(within(fields).getByText('Lifecycle status')).toBeInTheDocument();
+    expect(within(fields).getByText('inactive')).toBeInTheDocument();
+  });
+
   it('says so when the nameplate was too large to send', async () => {
     const user = userEvent.setup();
     server.use(

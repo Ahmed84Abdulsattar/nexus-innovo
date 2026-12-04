@@ -247,6 +247,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       });
     });
 
+    it('D21-07 (Q80): a deactivated asset stays in the table, with the lifecycle status as DATOMS reports it', async () => {
+      await admin.query(
+        `UPDATE core.asset SET source_lifecycle_status = 'inactive' WHERE name = 'Crane A'`,
+      );
+      try {
+        const all = (await list(`/v1/projects/${P1}/equipment?limit=500`)).items;
+        expect(all.find((i) => i.name === 'Crane A')).toMatchObject({
+          lifecycleStatus: 'inactive',
+        });
+      } finally {
+        await admin.query(
+          `UPDATE core.asset SET source_lifecycle_status = 'active' WHERE name = 'Crane A'`,
+        );
+      }
+    });
+
     it('a rated kVA the response cannot carry is null, never a failed page (the value stays in info)', async () => {
       await admin.query(`UPDATE core.asset SET rated_kva = 1e15 WHERE name = 'Crane A'`);
       try {

@@ -322,6 +322,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       });
     });
 
+    it('D21-07 (Q80): a deactivated asset still has its card, with the lifecycle status as DATOMS reports it', async () => {
+      await admin.query(
+        `UPDATE core.asset SET source_lifecycle_status = 'inactive' WHERE id = $1`,
+        [dg],
+      );
+      try {
+        const c = await card(dg, 'project_manager');
+        expect(c).toMatchObject({ id: dg, name: 'DG 1', lifecycleStatus: 'inactive' });
+      } finally {
+        await admin.query(
+          `UPDATE core.asset SET source_lifecycle_status = 'active' WHERE id = $1`,
+          [dg],
+        );
+      }
+    });
+
     it('siteName after an admin moved the asset (its site is linked to another project): null for a scoped user, the name for all projects (L1)', async () => {
       await admin.query(
         `UPDATE core.project_source SET project_id = $1 WHERE source_system = 'sample' AND external_id = '1270'`,
