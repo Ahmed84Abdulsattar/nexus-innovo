@@ -55,6 +55,17 @@
   --status-off: #75807f; /* grey */
   --status-unknown: #44585c; /* neutral outline */
 
+  /* Chart series (S7-03 explorer): identity only, never a status. Brand support colours, darkened
+     in light where needed for 3:1 on the card. Each series also has its own marker shape. */
+  --chart-1: #157a6e;
+  --chart-2: #d14848;
+  --chart-3: #5a6fd8;
+  --chart-4: #a15c00;
+  --chart-5: #208aae;
+  --chart-6: #857a5e;
+  --chart-7: #122023;
+  --chart-8: #6f8695;
+
   /* Type: Poppins (self-hosted, @fontsource), Calibri as the brand fallback */
   --font-sans: 'Poppins', Calibri, ui-sans-serif, system-ui, 'Segoe UI', Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -112,6 +123,15 @@
   --status-maintenance: #ff6666;
   --status-off: #8497a3;
   --status-unknown: #a2acab;
+
+  --chart-1: #9ef3ee;
+  --chart-2: #ff6666;
+  --chart-3: #91a6ff;
+  --chart-4: #f5f2b8;
+  --chart-5: #3fa9cf;
+  --chart-6: #bab1a0;
+  --chart-7: #f2f7f7;
+  --chart-8: #8ba8c8;
 
   color-scheme: dark;
 }
