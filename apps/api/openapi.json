@@ -5800,6 +5800,21 @@
                           }
                         ]
                       },
+                      "displayFormat": {
+                        "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "unix_seconds",
+                              "duration_seconds"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "value": {
                         "type": [
                           "number",
@@ -5942,6 +5957,21 @@
                           {
                             "type": "string",
                             "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "displayFormat": {
+                        "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "unix_seconds",
+                              "duration_seconds"
+                            ]
                           },
                           {
                             "type": "null"
@@ -6126,6 +6156,21 @@
                           {
                             "type": "string",
                             "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "displayFormat": {
+                        "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "unix_seconds",
+                              "duration_seconds"
+                            ]
                           },
                           {
                             "type": "null"
@@ -7022,6 +7067,21 @@
                         {
                           "type": "string",
                           "maxLength": 500
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "displayFormat": {
+                      "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "unix_seconds",
+                            "duration_seconds"
+                          ]
                         },
                         {
                           "type": "null"
@@ -11400,6 +11460,21 @@
               }
             ]
           },
+          "displayFormat": {
+            "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unix_seconds",
+                  "duration_seconds"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "range": {
             "type": "string",
             "enum": [
@@ -11547,6 +11622,21 @@
                     {
                       "type": "string",
                       "maxLength": 500
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "displayFormat": {
+                  "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "unix_seconds",
+                        "duration_seconds"
+                      ]
                     },
                     {
                       "type": "null"
@@ -11731,6 +11821,21 @@
                     {
                       "type": "string",
                       "maxLength": 500
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "displayFormat": {
+                  "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "unix_seconds",
+                        "duration_seconds"
+                      ]
                     },
                     {
                       "type": "null"

@@ -761,6 +761,11 @@ CREATE TABLE telemetry.parameter (
   is_hidden        boolean NOT NULL DEFAULT false,
   first_seen_at    timestamptz NOT NULL DEFAULT now(),
   last_seen_at     timestamptz NOT NULL DEFAULT now(),
+  -- How a client SHOWS the value (migration 0017, Q84); the value itself is never changed. unix_seconds = Unix
+  -- time in seconds (an Asia/Dubai date-time), duration_seconds = seconds (hours and minutes); 0 stays 0.
+  -- NULL = show as reported. Data, never a key list in code.
+  display_format   text CONSTRAINT parameter_display_format_chk
+                     CHECK (display_format IN ('unix_seconds', 'duration_seconds')),
   CONSTRAINT parameter_source_type_key_uq UNIQUE NULLS NOT DISTINCT (source_system, source_type_name, key)
 );
 
@@ -1386,6 +1391,15 @@ INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_n
   ('datoms', 'Fuel Tank', 'fuel',             'Fuel Level',                    '%',    'energy'),
   ('datoms', 'Fuel Tank', 'fuel_litre',       'Fuel (Litre)',                  'L',    'energy'),
   ('datoms', 'Fuel Tank', 'fuel_consumption', 'Fuel Consumption (Dispensed)',  'L',    'energy');
+
+-- Display hints (migration 0017, Q84; 21 Oct 2026 reference, Appendix A): the fuel-event times are integer Unix
+-- seconds and calculated_idle_hour is integer seconds. Names and units from docs/source/datoms-parameters.md.
+INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, display_format) VALUES
+  ('datoms', 'DG Set', 'fuel_filling_start_time', 'Fuel Filling Start Time', NULL,  'unix_seconds'),
+  ('datoms', 'DG Set', 'fuel_filling_end_time',   'Fuel Filling End Time',   NULL,  'unix_seconds'),
+  ('datoms', 'DG Set', 'fuel_drain_start_time',   'Fuel Drain Start Time',   NULL,  'unix_seconds'),
+  ('datoms', 'DG Set', 'fuel_drain_end_time',     'Fuel Drain End Time',     NULL,  'unix_seconds'),
+  ('datoms', 'DG Set', 'calculated_idle_hour',    'Idle Run Hour',           'Sec', 'duration_seconds');
 
 INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('tower_crane',      'Tower crane',      'equipment', 'tower-crane'),

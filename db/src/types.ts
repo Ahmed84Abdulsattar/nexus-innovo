@@ -432,6 +432,7 @@ export interface TelemetryPacket {
 export interface TelemetryParameter {
   category: string | null;
   data_type: Generated<string>;
+  display_format: string | null;
   display_name: string | null;
   first_seen_at: Generated<Timestamp>;
   id: Generated<number>;

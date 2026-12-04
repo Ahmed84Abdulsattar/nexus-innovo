@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hasNoControlCharacters } from '../safe-text.js';
+import { displayFormatField } from './parameter-meta.js';
 
 // ---- History reads: trends (S5-03) and the data explorer (S7-01), docs/10 ----
 // Everything here is a Nexus summary of numbers DATOMS reported (CLAUDE.md hard rule 1): per bucket the
@@ -94,6 +95,7 @@ export const trendResponseSchema = z.object({
   /** From telemetry.parameter of the asset's own source type; null = no entry (show the raw key). */
   displayName: orNull(text),
   unit: orNull(text),
+  displayFormat: displayFormatField,
   range: trendRangeSchema,
   from: z.iso.datetime(),
   to: z.iso.datetime(),

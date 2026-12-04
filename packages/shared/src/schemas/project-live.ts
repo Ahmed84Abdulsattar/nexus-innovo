@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { cursorPageQuerySchema, pageSchema } from '../paging.js';
 import { safeText } from '../safe-text.js';
+import { displayFormatField } from './parameter-meta.js';
 
 // ---- Live state of one project (S4-03, docs/10): equipment box, energy box, asset list ----
 // Everything here is read from Nexus's database exactly as DATOMS reported it (CLAUDE.md hard rule 1):
@@ -77,6 +78,7 @@ export const liveValueSchema = z.object({
   key: z.string().max(200),
   displayName: orNull(text),
   unit: orNull(text),
+  displayFormat: displayFormatField,
   value: z.union([z.number(), z.string(), z.boolean()]),
 });
 export type LiveValue = z.infer<typeof liveValueSchema>;

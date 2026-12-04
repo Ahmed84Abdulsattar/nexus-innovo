@@ -1,6 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import type { DeviceCard, DeviceValue, TimelineSegment } from '@nexus/shared';
+import {
+  asDisplayFormat,
+  type DeviceCard,
+  type DeviceValue,
+  type TimelineSegment,
+} from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
@@ -76,6 +81,7 @@ function cleanValues(raw: unknown, ts: string): DeviceValue[] {
     unit: clip(x.unit),
     category: clip(x.category),
     dataType: clip(x.dataType),
+    displayFormat: asDisplayFormat(x.displayFormat),
     value: typeof x.value === 'string' ? x.value.slice(0, MAX_TEXT) : x.value,
     ts,
   }));
@@ -152,7 +158,8 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         sql<unknown>`(
           SELECT coalesce(jsonb_agg(jsonb_build_object('key', e.key, 'displayName', p.display_name,
                                                        'unit', p.unit, 'category', p.category,
-                                                       'dataType', p.data_type, 'value', e.value)
+                                                       'dataType', p.data_type,
+                                                       'displayFormat', p.display_format, 'value', e.value)
                                     ORDER BY coalesce(p.display_name, e.key), e.key), '[]'::jsonb)
             FROM jsonb_each(lp.values) e
             LEFT JOIN telemetry.parameter p
