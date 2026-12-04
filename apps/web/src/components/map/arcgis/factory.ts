@@ -303,9 +303,19 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         if (!destroyed) getHandlers().onBasemapStatus?.(status);
       };
       reportBasemap('loading');
-      void map.basemap
+      const basemap = map.basemap;
+      void basemap
         ?.load()
-        .then(() => basemapStatusFor(undefined))
+        .then(() => {
+          // A basemap's reference layers (the place labels of the imagery style) are drawn above
+          // every operational layer, so a city label covered the project or asset marker on it
+          // (the real-key "Al Ain" failure). Move them to the top of the base layers: labels stay
+          // over the imagery, markers stay over the labels.
+          if (!destroyed && basemap.referenceLayers.length > 0) {
+            basemap.baseLayers.addMany(basemap.referenceLayers.removeAll());
+          }
+          return basemapStatusFor(undefined);
+        })
         .catch((error: unknown) => basemapStatusFor(error))
         .then((status) => {
           if (status) reportBasemap(status);

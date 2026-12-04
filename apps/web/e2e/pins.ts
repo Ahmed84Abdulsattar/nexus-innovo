@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mockAssets } from '../src/test/projectLive';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 
@@ -332,6 +332,8 @@ export async function expectPinColours(
   }
   const fg = colours.get('fg')!;
   const logged = new Set<string>();
+  // What the last attempt saw, printed if the check fails (the real-key runs cannot be shared).
+  let last: Diagnostics = { points: '', clusters: '', pins: [] };
   const logOnce = (line: string) => {
     if (logged.has(line)) return;
     logged.add(line);
@@ -343,6 +345,11 @@ export async function expectPinColours(
         const box = await hookElement(map).boundingBox();
         if (!box) return 'no map box';
         const reported = await readPinPoints(map);
+        last = {
+          points: (await hookElement(map).getAttribute('data-pin-points')) ?? '',
+          clusters: (await hookElement(map).getAttribute('data-cluster-points')) ?? '',
+          pins: [],
+        };
         // Boxes of the elements over the map, in map pixels, with room for a whole badge.
         const covers = (
           await Promise.all(avoid.map(async (locator) => locator.boundingBox().catch(() => null)))
@@ -404,6 +411,7 @@ export async function expectPinColours(
         const patches = await readPatches(page, map, points);
         const problems: string[] = [];
         points.forEach((p, k) => {
+          const before = problems.length;
           const patch = patches[k]!;
           const look = looks.get(p.id)!;
           const want = colours.get(look.token)!;
@@ -435,6 +443,35 @@ export async function expectPinColours(
             });
             if (ring < 0.75) problems.push(`${name} is selected but has no ring (${pct(ring)})`);
           }
+          if (problems.length > before) {
+            last.pins.push({
+              name,
+              point: p,
+              centre,
+              glyph,
+              band: bandColours(
+                patch,
+                centre.x,
+                centre.y,
+                look.hollow ? OUTLINE_BAND : FILL_BAND,
+                shape,
+              ),
+              patch,
+              others: reported
+                .filter((q) => q.id !== p.id)
+                .map(
+                  (q) =>
+                    `${q.id.slice(-2)}${q.single === false ? ' (in a cluster)' : ''} ${Math.round(Math.hypot(q.x - p.x, q.y - p.y))} px`,
+                )
+                .join(', '),
+              clusters: clusters
+                .map(
+                  (c) =>
+                    `${c.count} at ${c.x},${c.y}: ${Math.round(Math.hypot(c.x - p.x, c.y - p.y))} px`,
+                )
+                .join(', '),
+            });
+          }
         });
         return problems.length === 0 ? 'ok' : problems.join('; ');
       },
@@ -443,7 +480,99 @@ export async function expectPinColours(
         message: 'every pin must show its status or state colour and glyph badge',
       },
     )
-    .toBe('ok');
+    .toBe('ok')
+    .catch(async (error: unknown) => {
+      await printDiagnostics(page, last);
+      throw error;
+    });
+}
+
+/** One failing pin as the last attempt saw it. */
+interface PinDiagnostics {
+  name: string;
+  point: PinPoint;
+  centre: { x: number; y: number; share: number };
+  glyph: number;
+  /** The commonest colours in the band the check reads. */
+  band: string;
+  patch: (Rgb | null)[];
+  /** Distance to every other marker, and to every drawn cluster bubble. */
+  others: string;
+  clusters: string;
+}
+
+interface Diagnostics {
+  points: string;
+  clusters: string;
+  pins: PinDiagnostics[];
+}
+
+const hex = (c: Rgb) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
+/** The four commonest colours (with their share) at `radii` around the centre, 32 angles. */
+function bandColours(
+  patch: (Rgb | null)[],
+  cx: number,
+  cy: number,
+  radii: number[],
+  shape: Shape,
+): string {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (let i = 0; i < 32; i++) {
+    const a = (i * 2 * Math.PI) / 32;
+    const k = shape === 'square' ? 1 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))) : 1;
+    for (const r of radii) {
+      const x = Math.round(cx + r * k * Math.cos(a)) + PATCH;
+      const y = Math.round(cy + r * k * Math.sin(a)) + PATCH;
+      const c = x >= 0 && y >= 0 && x < SIDE && y < SIDE ? patch[y * SIDE + x] : null;
+      const key = c ? hex(c) : 'outside';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      total++;
+    }
+  }
+  return [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([key, n]) => `${key} ${Math.round((n / total) * 100)}%`)
+    .join(', ');
+}
+
+/**
+ * Prints what the failed check saw: the two hook attributes, and for each failing pin its point,
+ * the drawn centre found, the colours in its band and its distance to the other markers and the
+ * clusters. Each pin's patch is attached as an 8x PNG (map pixels only; no key is in them).
+ */
+async function printDiagnostics(page: Page, last: Diagnostics): Promise<void> {
+  console.log(`pixel check diagnostics: data-pin-points=${last.points}`);
+  console.log(`pixel check diagnostics: data-cluster-points=${last.clusters || '(none)'}`);
+  for (const pin of last.pins) {
+    console.log(
+      `pixel check diagnostics: ${pin.name} at ${pin.point.x},${pin.point.y}; drawn centre offset ` +
+        `${pin.centre.x},${pin.centre.y} (${Math.round(pin.centre.share * 100)}% in colour); glyph ` +
+        `${Math.round(pin.glyph * 100)}%; band colours ${pin.band}; markers ${pin.others || '(none)'}; ` +
+        `clusters ${pin.clusters || '(none)'}`,
+    );
+    const dataUrl = await page.evaluate(
+      ({ pixels, side }) => {
+        const scale = 8;
+        const canvas = document.createElement('canvas');
+        canvas.width = side * scale;
+        canvas.height = side * scale;
+        const ctx = canvas.getContext('2d')!;
+        pixels.forEach((c, i) => {
+          ctx.fillStyle = c ? `rgb(${c[0]},${c[1]},${c[2]})` : '#000';
+          ctx.fillRect((i % side) * scale, Math.floor(i / side) * scale, scale, scale);
+        });
+        return canvas.toDataURL('image/png');
+      },
+      { pixels: pin.patch, side: SIDE },
+    );
+    await test.info().attach(`pin-${pin.point.id.slice(-2)}-patch.png`, {
+      body: Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'),
+      contentType: 'image/png',
+    });
+  }
 }
 
 /** How late the stand-in basemap answers (ms). */
@@ -480,6 +609,12 @@ const IMAGERY_TILE_INFO = tileInfo(256, 591657527.591555, 24);
  * tiling scheme and answers late, like the real service. The SDK's own files on js.arcgis.com and
  * static.arcgis.com load as normal; every other Esri service (elevation, 3D buildings) is refused.
  * No request with a key leaves the browser.
+ *
+ * The imagery style (satellite and 3D) also has a reference layer, like the real `arcgis/imagery`
+ * style's place labels: a translucent magenta veil over the whole map. The SDK draws a basemap's
+ * reference layers above the operational layers, so a marker under a real place label ("Al Ain"
+ * over its project, the real-key failure) lost part of its colour. The adapter moves reference
+ * layers under the markers; if it did not, the veil would tint every pin and the pixel checks fail.
  */
 
 export async function useStandInBasemap(page: Page): Promise<void> {
@@ -487,11 +622,19 @@ export async function useStandInBasemap(page: Page): Promise<void> {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgYGBgAAAABQABeqhXUAAAAABJRU5ErkJggg==',
     'base64',
   );
+  // One translucent magenta pixel (alpha 166), stretched over each reference tile.
+  const veil = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z/B/GQAGpQKlycbMKgAAAABJRU5ErkJggg==',
+    'base64',
+  );
   await page.route(
     /^https:\/\/[^/]*(arcgis\.com|arcgisonline\.com|tiles\.invalid)\//,
     async (route) => {
       const url = route.request().url();
       if (/^https:\/\/(js|static)\.arcgis\.com\//.test(url)) return route.continue();
+      if (/^https:\/\/tiles\.invalid\/reference\//.test(url)) {
+        return route.fulfill({ contentType: 'image/png', body: veil });
+      }
       if (/^https:\/\/tiles\.invalid\//.test(url)) {
         return route.fulfill({ contentType: 'image/png', body: tile });
       }
@@ -500,6 +643,16 @@ export async function useStandInBasemap(page: Page): Promise<void> {
         // Answered late, like a real style service, so nothing may assume the basemap is there
         // when the view is created.
         await new Promise((resolve) => setTimeout(resolve, STAND_IN_DELAY_MS));
+        const imagery = /\/imagery/.test(url);
+        const reference = {
+          id: 'stand-in-reference',
+          layerType: 'WebTiledLayer',
+          templateUrl: 'https://tiles.invalid/reference/{level}/{col}/{row}.png',
+          tileInfo: IMAGERY_TILE_INFO,
+          visibility: true,
+          opacity: 1,
+          isReference: true,
+        };
         return route.fulfill({
           json: {
             version: '2.31',
@@ -512,10 +665,11 @@ export async function useStandInBasemap(page: Page): Promise<void> {
                   id: 'stand-in',
                   layerType: 'WebTiledLayer',
                   templateUrl: 'https://tiles.invalid/{level}/{col}/{row}.png',
-                  tileInfo: /\/imagery/.test(url) ? IMAGERY_TILE_INFO : VECTOR_TILE_INFO,
+                  tileInfo: imagery ? IMAGERY_TILE_INFO : VECTOR_TILE_INFO,
                   visibility: true,
                   opacity: 1,
                 },
+                ...(imagery ? [reference] : []),
               ],
             },
           },
