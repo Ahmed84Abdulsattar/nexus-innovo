@@ -103,6 +103,10 @@ describe('eventsSyncDetailsSchema', () => {
       { ...ok, calls: 1.5 },
       { ...ok, windows: Array.from({ length: 21 }, () => ok.windows[1]) },
       { ...ok, readThrough: 'x'.repeat(101) },
+      // ISO 8601 with an offset only (L7).
+      { ...ok, readThrough: '2026-12-04 10:00' },
+      { ...ok, windows: [{ ...ok.windows[0], from: 'yesterday' }] },
+      { ...ok, windows: [{ ...ok.windows[0], to: '2026-12-04T10:00:00' }] },
     ];
     for (const b of bad)
       expect(syncRunDetailsSchema.safeParse(b).success, JSON.stringify(b).slice(0, 80)).toBe(false);

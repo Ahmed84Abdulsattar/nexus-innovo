@@ -99,6 +99,7 @@
   - The dev seed sets `events.enabled = false`.
   - When a developer turns it on for a live check: `events.poll_interval_seconds = 600`, `events.sweep_interval_minutes = 360` and `events.max_calls_per_tick = 1`. That is about 150 calls a day (38% of 400).
   - Whether dev and prod keys share one events quota is Q81 (b).
+  - **Explicit opt-in outside prod (D21-03d security review L4).** When `APP_ENV` is not `prod` and `DATOMS_LIVE=true`, the events job calls DATOMS only when the worker's environment also has `DATOMS_EVENTS_NONPROD=true` **and** `events.enabled = true`. Otherwise it reads nothing and records `events_disabled`. Chosen over a seed rule because it does not depend on database values: a prod dump restored into dev keeps `events.enabled = true`, and a database whose dev seed never ran has the production value. Fixture mode (`DATOMS_LIVE=false`) makes no DATOMS call and is not affected.
 - **The settings are deploy-only** (`DEPLOY_ONLY_SETTING_KEYS`, `packages/shared/src/settings.ts`; the 0011 trigger refuses them to the API role). An admin cannot raise the call rate from a screen, just as with `budget.*` (Q53).
 
 ### 3. Storage: upsert by event id; events never change
@@ -112,7 +113,7 @@
    | `category` | as reported |
    | `source_state` | `trigger_type`, as reported |
    | `message` | as reported (`""` stays `""`) |
-   | `title` | an internal search column: the rule name when present, else the message (unless withheld, section 7), else `""`. The API returns the rule name and the message separately, never `title`. |
+   | `title` | an internal search column: the rule name (after section 7), else `""`. **Never the message** (D21-03d security review L5), so a future text search cannot reach a message whose location is not shown. The API returns the rule name and the message separately, never `title`. |
    | `severity` | always **NULL** |
    | `cleared_at` | always **NULL** |
    | `payload` | `{ entityType, entityExternalId, recordedAt, ruleName, ruleParams, redaction? }`, in Nexus names |
@@ -188,12 +189,14 @@
 ### 7. Location privacy (Q55, Q71)
 - A rule can watch a position key, so `rule_params[].param` may be `lat`, `long` or similar, and its `value` and `threshold` are then positions. One shared function in `@nexus/shared`, `redactEventPositions(event, locationShown)`, applies `isLocationKey` and `isLocationShown`. It is used in two places:
   1. **The worker, before storing.** For an asset event whose category may not show a position (`isLocationShown` is false: withheld, unreviewed or unknown category), and for every site event and unresolved event (no category, so fail closed):
-     - Every `rule_params` element whose `param` is a position key is removed.
+     - Every `rule_params` element whose `param` is a position key is removed. The position words include `geofence`, `fence`, `address` and `altitude` (D21-03d security review M1).
+     - Free text is checked too (`containsCoordinates`, security review M1; Ahmed's Q71 rule "hide until reviewed"): the `message`, the rule name and every text `value` or `threshold` that holds a decimal coordinate pair, a degree or DMS form, or a position word followed by a number is removed (null). Over-matching only hides text of events whose location may not be shown.
      - If any element was removed, the `message` is not stored either, because a position rule's message is likely to contain the position (Q87).
+     - For an asset of a **withheld** category (Car, Bus, Truck today), the `message` is withheld entirely, with or without a position element, until Q87 is answered (security review M1).
      - `payload.redaction` records only the counts.
   2. **The API, when reading.** The API applies the same function again with the asset's current category and the current settings, so an event stored while a category was shown is hidden once it becomes withheld (stored rows are never deleted, rule 8).
 - The UI shows "Position details withheld" where the API says so. A truth-table test covers the worker and the API, like `location-rule-db.test.ts`.
-- Free-text messages without a position parameter are shown as reported. Whether that is acceptable for vehicles is asked in Q87.
+- Other free-text messages are shown as reported: those of reviewed categories, and those of unreviewed categories, site events and unresolved events when no position was found in them. Whether withheld categories (vehicles) may show their messages again, and whether the detector is enough for the others, is asked in Q87.
 
 ### 8. A key without `events_read`: events switched off quietly
 - A **403 from the events endpoint** switches off **only** the events job:
@@ -206,12 +209,16 @@
 - `events.enabled = false` stops the job, which records one `skipped` run with `events_disabled` so the health page can say so.
 
 ### 9. Live push
-- **Later, through Web PubSub (ADR 0008),** once S4-02 exists. After each run the worker publishes a slim `event.created` to `project:{id}`:
+- **Later, through Web PubSub (ADR 0008),** once S4-02 exists. After each run the worker publishes a slim `event.created` to a **separate group `project-events:{id}`**, never to `project:{id}` (D21-03d security review M2):
+  - The viewer role has `project.read` but not `events.read`, so it joins `project:{id}`. Event data must never reach it.
+  - `POST /v1/live/subscriptions` joins a connection to `project-events:{id}` only after checking **`events.read` and the project scope** on the server. A client can never join a group itself (ADR 0008).
+  - Any access change that removes `events.read` or the project (a role, a role permission, project access) closes the connection, as for project groups today, so it subscribes again through the check.
   - The message is `{ projectId, at, events: [{ id, occurredAt, category }] }`, with at most 200 events per message.
-  - It carries no message text and no rule values.
+  - It carries no message text, no rule name and no rule values.
   - It is never sent to `portfolio`.
   - The project of an asset event is found by the period rule at `occurred_at`.
-  - Server-side subscriptions already check `project.read` and scope (ADR 0008, `08` §4).
+  - **Why a group and not a payload-free `events.changed` ping on `project:{id}`:** a ping still tells every viewer of the project that, and when, events happen. A separate group sends nothing at all to a connection without `events.read`. It is the safer choice.
+  - **Test (D21-04f):** a viewer connection subscribed to the project never receives `event.created` or any other event data, and its request to join `project-events:{id}` is refused.
 - **Until then**, and for the bell in any case, the browser asks Nexus's API: the unread count every 60 s while the tab is visible, and open lists when they are opened or every 60 s. These are database reads only, so rule 4 holds. Push only lowers the number of API reads.
 
 ## Options considered
@@ -237,7 +244,7 @@
 - **Quota sharing (Q81).** The events quota is per key and organisation. A CLI check with the same key shares it, and other Innovo integrations do too if they use the key. The tracker uses the server's `X-RateLimit-*` headers as the truth (ADR 0005).
 - **Noise.** `activity` events (DG on/off, online/offline) may be frequent. Whether the bell counts every category is Q88; until then it counts all, as reported.
 - **API load at scale.** The bell polls the unread count. At 5,000 users that is up to about 80 reads a second. The count is capped at 100 and limited to `events.unread_window_days` (30), and QA measures it with the S5-04 harness. If p95 passes 300 ms (N-04), add a short per-user cache or move the bell to push (a decision, not a silent change).
-- **The reviewer checklist** (`14`) gains a line: "event endpoints scope asset events by `asset_project_period` at `occurred_at`, site events by `e.project_id`; unresolved events are never returned".
+- **The reviewer checklist** (`14`) gains a line: "event endpoints scope asset events by `asset_project_period` at `occurred_at`, site events by `e.asset_id IS NULL AND e.project_id` in scope; unresolved events are never returned".
 
 **Docs changed with this ADR** (made by the D21 tasks; list in `docs/sprints/D21-events.md` §8)
 - `00-README.md` (ADR list), `02` (R-23, R-33, R-40, R-41), `05` (routes and folders), `06` (§3, §4 write paths, §9 grants, settings), `07` (§2.5 Customer Events, §4 budget group and auth gate, §5 job)
@@ -254,5 +261,5 @@
   - (b) Is the quota per key? Do other Innovo integrations share Nexus's key?
   - (c) When will the feed arrive, and in what form?
   - (d) How late can `recorded_at` be? The answer sizes `events.lookback_minutes` and `events.sweep_hours`, which are settings, so it needs no code change.
-- **Q87 (Innovo, new; extends Q55):** may event messages and rule parameters of withheld or unreviewed categories, mainly vehicles, be shown when they might name a place? Section 7 is the interim rule (fail closed when a position parameter is present).
+- **Q87 (Innovo, new; extends Q55; interim rule tightened by the D21-03d security review, M1):** may event messages and rule parameters of withheld or unreviewed categories, mainly vehicles, be shown when they might name a place? Section 7 is the interim rule (fail closed when a position parameter is present).
 - **Q88 (Ahmed, new):** should the bell's unread count include every category, `activity` included, or only some? If only some, it becomes a deploy-only setting `events.bell_categories`, never code. Until then: all categories, as reported.

@@ -158,6 +158,19 @@ REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- displa
 GRANT INSERT ON events.event TO nexus_worker;
 REVOKE UPDATE ON events.event FROM nexus_worker;
 GRANT UPDATE (asset_id, project_id) ON events.event TO nexus_worker;
+-- The partitions of events.event are tables of their own: neither app role may write them directly (D21-03d security
+-- review L2), so every write goes through the parent, its column grant and the fill-once trigger. SELECT on them comes
+-- from the schema-wide grant above. Partitions created later get no grants at all (no default privileges).
+DO $$
+DECLARE child regclass;
+BEGIN
+  FOR child IN
+    SELECT t.relid FROM pg_partition_tree('events.event'::regclass) t
+     WHERE t.relid <> 'events.event'::regclass
+  LOOP
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %s FROM nexus_worker, nexus_api', child);
+  END LOOP;
+END $$;
 -- (no access to the read-state tables events.event_read and its partitions, below)
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA integration TO nexus_worker;
 -- Least privilege (S3-03 security review): the call log is append-only for the worker, and the live poll

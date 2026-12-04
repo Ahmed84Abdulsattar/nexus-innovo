@@ -1072,14 +1072,16 @@ CREATE TABLE events.event (
   zone_id        uuid,                         -- BIM-ready (nullable)
   category       text,                         -- as reported (DATOMS category; any value is kept)
   severity       text,                         -- never set for DATOMS (ADR 0015: DATOMS has no severity)
-  title          text NOT NULL,                -- internal search column: rule name, else message, else '' (never returned by the API)
+  title          text NOT NULL,                -- internal search column: the rule name, else '' (never the message: security review L5; never returned by the API)
   message        text,                         -- as reported ('' stays ''); NULL when withheld (ADR 0015 section 7)
   source_state   text,                         -- as reported (DATOMS trigger_type; any value is kept)
   cleared_at     timestamptz,                  -- never set for DATOMS (ADR 0015: no cleared state, no pairing)
   payload        jsonb NOT NULL DEFAULT '{}'::jsonb,
   received_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id, occurred_at),
-  UNIQUE (source_system, external_id, occurred_at)
+  UNIQUE (source_system, external_id, occurred_at),
+  -- An asset event links the asset only, a site event the project only (ADR 0015 section 4; migration 0015).
+  CONSTRAINT event_one_link_check CHECK (asset_id IS NULL OR project_id IS NULL)
 ) PARTITION BY RANGE (occurred_at);
 CREATE INDEX event_project_time_idx ON events.event (project_id, occurred_at DESC);
 CREATE INDEX event_asset_time_idx   ON events.event (asset_id, occurred_at DESC);
@@ -1087,7 +1089,7 @@ CREATE INDEX event_title_trgm_idx   ON events.event USING gin (title gin_trgm_op
 
 -- Events never change (ADR 0015 section 3.3; migration 0015_customer_events). A worker session (role MEMBERSHIP of
 -- current_user or session_user in nexus_worker, the 0011 pattern) may fill an empty link but never change a set one,
--- nor any other column. A session that is also a member of nexus_migrator passes. Cloned to every partition.
+-- never set both links, nor change any other column. A session that is also a member of nexus_migrator passes. Cloned to every partition.
 CREATE FUNCTION events.guard_event_worker_update() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog
@@ -1102,6 +1104,10 @@ BEGIN
         AND NOT (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
      ) THEN
     RETURN NEW;
+  END IF;
+  IF NEW.asset_id IS NOT NULL AND NEW.project_id IS NOT NULL THEN
+    RAISE EXCEPTION 'events.event %: an event links to an asset or to a site project, never both (ADR 0015)', OLD.id
+      USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF (OLD.asset_id IS NOT NULL AND NEW.asset_id IS DISTINCT FROM OLD.asset_id)
      OR (OLD.project_id IS NOT NULL AND NEW.project_id IS DISTINCT FROM OLD.project_id) THEN
@@ -1325,10 +1331,10 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('events.enabled',                 'true', 'Read DATOMS Customer Events (ADR 0015). The dev seed sets false. A 403 from the events endpoint switches the job off by itself (events_forbidden); stored events stay readable either way.'),
   ('events.poll_interval_seconds',   '60',   'Poll interval of the recent events window (ADR 0015 section 2), times the budget slow-down. Minimum 60.'),
   ('events.lookback_minutes',        '15',   'Each poll re-reads this many minutes before the end of the last complete window, for events DATOMS records late (recorded_at after generated_at). 1 to 1,440. Q81 (d).'),
-  ('events.sweep_interval_minutes',  '60',   'How often the last events.sweep_hours are read again. 0 = off; else 15 to 1,440.'),
-  ('events.sweep_hours',             '24',   'Length of the sweep window (hours). 1 to 168.'),
+  ('events.sweep_interval_minutes',  '60',   'How often the last events.sweep_hours are read again. 0 = off; else 15 to 1,440. With events.sweep_hours, at most 48 sweeps may read an event again (sweep_hours * 60 / this), or both fall back to their defaults.'),
+  ('events.sweep_hours',             '24',   'Length of the sweep window (hours). 1 to 168, and at most 48 sweeps per event with events.sweep_interval_minutes.'),
   ('events.backfill_days',           '7',    'Furthest catch-up after an outage or on the first run (days). 1 to 31.'),
-  ('events.max_calls_per_tick',      '3',    'DATOMS events calls per tick: poll pages first, then catch-up, then sweep pages. 1 to 10.'),
+  ('events.max_calls_per_tick',      '3',    'DATOMS events calls per tick: poll pages first, then catch-up, then sweep pages. 1 to 5.'),
   ('events.forbidden_retry_minutes', '60',   'After a 403 from the events endpoint (the key lacks events_read, Q77), try one call again this often. 15 to 1,440.'),
   ('events.unread_window_days',      '30',   'The bell and unread=true count only events this recent (days). 1 to 365. Read by the API.');
 

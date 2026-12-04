@@ -376,8 +376,9 @@ export const eventsSyncDetailsSchema = z.object({
     .array(
       z.object({
         kind: z.enum(EVENTS_WINDOW_KINDS),
-        from: z.string().max(100),
-        to: z.string().max(100),
+        /** ISO 8601 with an offset (security review L7). */
+        from: z.iso.datetime({ offset: true }),
+        to: z.iso.datetime({ offset: true }),
         pages: z.number().int().min(0),
         /** Every page of the window was read. Only a complete window moves `readThrough`. */
         complete: z.boolean(),
@@ -407,7 +408,7 @@ export const eventsSyncDetailsSchema = z.object({
   /** Known ids that came back with another `generated_at`. */
   timeChanged: z.number().int().min(0),
   /** End of the last window read completely (ISO); null before the first one. */
-  readThrough: z.string().max(100).nullable(),
+  readThrough: z.iso.datetime({ offset: true }).nullable(),
   warnings: z.array(eventsSyncWarningSchema),
 });
 export type EventsSyncDetails = z.infer<typeof eventsSyncDetailsSchema>;

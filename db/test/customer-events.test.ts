@@ -194,6 +194,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
       });
     });
 
+    it('leaves both app roles SELECT only on every partition of events.event (L2)', async () => {
+      // A partition created after roles.sql ran gets no grants at all.
+      await as('nexus_worker', async (c) => {
+        await c.query(
+          `SELECT core.create_range_partitions('events.event', 'month', (date_trunc('month', current_date) + interval '8 months')::date, 1)`,
+        );
+      });
+      const r = await admin.query<{ rel: string; role: string; priv: string }>(`
+        SELECT t.relid::regclass::text AS rel, r.role, p.priv
+          FROM pg_partition_tree('events.event'::regclass) t
+         CROSS JOIN (VALUES ('nexus_worker'), ('nexus_api')) r(role)
+         CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')) p(priv)
+         WHERE t.relid <> 'events.event'::regclass AND has_table_privilege(r.role, t.relid, p.priv)
+         ORDER BY 1, 2, 3`);
+      const parts = await admin.query(
+        `SELECT count(*)::int AS n FROM pg_partition_tree('events.event'::regclass) WHERE relid <> 'events.event'::regclass`,
+      );
+      expect(parts.rows[0].n).toBeGreaterThanOrEqual(4);
+      expect(r.rows.filter((x) => x.priv !== 'SELECT')).toEqual([]);
+      // The partitions that existed when roles.sql ran keep SELECT (schema-wide grant); the new one has nothing.
+      expect(new Set(r.rows.map((x) => x.priv))).toEqual(new Set(['SELECT']));
+      // Direct column privileges on the partitions: none for writing either.
+      const cols = await admin.query(`
+        SELECT count(*)::int AS n FROM pg_partition_tree('events.event'::regclass) t
+          JOIN pg_attribute a ON a.attrelid = t.relid AND a.attnum > 0 AND NOT a.attisdropped
+         CROSS JOIN (VALUES ('nexus_worker'), ('nexus_api')) r(role)
+         CROSS JOIN (VALUES ('INSERT'), ('UPDATE')) p(priv)
+         WHERE t.relid <> 'events.event'::regclass AND has_column_privilege(r.role, t.relid, a.attname, p.priv)`);
+      expect(cols.rows[0].n).toBe(0);
+    });
+
     it.each(['nexus_api', 'entra'])('refuses %s every write on events.event', async (who) => {
       const id = await seedEvent();
       await as(who === 'nexus_api' ? 'nexus_api' : entraApi, async (c) => {
@@ -212,49 +243,90 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
   });
 
   describe('fill-once trigger', () => {
-    it.each(['nexus_worker', 'entra'])('lets %s insert an event and fill each empty link once', async (who) => {
+    it.each(['nexus_worker', 'entra'])('lets %s insert an event and fill its one empty link once', async (who) => {
       const role = who === 'nexus_worker' ? 'nexus_worker' : entraWorker;
-      const id = `ev_${randomBytes(5).toString('hex')}`;
+      const assetEvent = `ev_${randomBytes(5).toString('hex')}`;
+      const siteEvent = `ev_${randomBytes(5).toString('hex')}`;
       await as(role, async (c) => {
-        await c.query(
-          `INSERT INTO events.event (occurred_at, source_system, external_id, title, message) VALUES (now(), 'datoms', $1, '', '')`,
-          [id],
-        );
-        const a = await c.query(`UPDATE events.event SET asset_id = gen_random_uuid() WHERE external_id = $1 AND asset_id IS NULL`, [id]);
+        for (const id of [assetEvent, siteEvent]) {
+          await c.query(
+            `INSERT INTO events.event (occurred_at, source_system, external_id, title, message) VALUES (now(), 'datoms', $1, '', '')`,
+            [id],
+          );
+        }
+        const a = await c.query(`UPDATE events.event SET asset_id = gen_random_uuid() WHERE external_id = $1 AND asset_id IS NULL`, [assetEvent]);
         expect(a.rowCount).toBe(1);
-        const p = await c.query(`UPDATE events.event SET project_id = gen_random_uuid() WHERE external_id = $1 AND project_id IS NULL`, [id]);
+        const p = await c.query(`UPDATE events.event SET project_id = gen_random_uuid() WHERE external_id = $1 AND project_id IS NULL`, [siteEvent]);
         expect(p.rowCount).toBe(1);
         // Setting a link to the value it already has changes nothing and is allowed (an idempotent re-run).
-        await c.query(`UPDATE events.event SET asset_id = asset_id, project_id = project_id WHERE external_id = $1`, [id]);
+        await c.query(`UPDATE events.event SET asset_id = asset_id, project_id = project_id WHERE external_id IN ($1, $2)`, [assetEvent, siteEvent]);
       });
-      const r = await row(id);
-      expect(r['asset_id']).not.toBeNull();
-      expect(r['project_id']).not.toBeNull();
+      expect(await row(assetEvent)).toMatchObject({ asset_id: expect.any(String), project_id: null });
+      expect(await row(siteEvent)).toMatchObject({ asset_id: null, project_id: expect.any(String) });
     });
 
     it.each(['nexus_worker', 'entra'])('refuses %s a change of a set link, to another value or to NULL (42501)', async (who) => {
       const role = who === 'nexus_worker' ? 'nexus_worker' : entraWorker;
-      const id = await seedEvent({ asset: true, project: true });
-      const before = await row(id);
+      const assetEvent = await seedEvent({ asset: true });
+      const siteEvent = await seedEvent({ project: true });
+      const before = [await row(assetEvent), await row(siteEvent)];
       await as(role, async (c) => {
-        for (const set of ['asset_id = gen_random_uuid()', 'asset_id = NULL', 'project_id = gen_random_uuid()', 'project_id = NULL']) {
-          expect(await sqlState(c.query(`UPDATE events.event SET ${set} WHERE external_id = $1`, [id])), set).toBe('42501');
+        for (const set of ['asset_id = gen_random_uuid()', 'asset_id = NULL']) {
+          expect(await sqlState(c.query(`UPDATE events.event SET ${set} WHERE external_id = $1`, [assetEvent])), set).toBe('42501');
+        }
+        for (const set of ['project_id = gen_random_uuid()', 'project_id = NULL']) {
+          expect(await sqlState(c.query(`UPDATE events.event SET ${set} WHERE external_id = $1`, [siteEvent])), set).toBe('42501');
         }
         await expect(
-          c.query(`UPDATE events.event SET asset_id = gen_random_uuid() WHERE external_id = $1`, [id]),
+          c.query(`UPDATE events.event SET asset_id = gen_random_uuid() WHERE external_id = $1`, [assetEvent]),
         ).rejects.toThrow(/may fill an empty link, never change a set one/);
       });
-      expect(await row(id)).toEqual(before);
+      expect([await row(assetEvent), await row(siteEvent)]).toEqual(before);
     });
 
-    it('fills one link while the other is set, but never touches the set one', async () => {
-      const id = await seedEvent({ asset: true });
-      await as('nexus_worker', async (c) => {
-        await c.query(`UPDATE events.event SET project_id = gen_random_uuid() WHERE external_id = $1`, [id]);
+    it.each(['nexus_worker', 'entra'])('refuses %s a second link: an event links an asset or a site project, never both (L1)', async (who) => {
+      const role = who === 'nexus_worker' ? 'nexus_worker' : entraWorker;
+      const assetEvent = await seedEvent({ asset: true });
+      const siteEvent = await seedEvent({ project: true });
+      const empty = await seedEvent();
+      await as(role, async (c) => {
+        // The trigger refuses an UPDATE (42501) before the CHECK is reached.
+        expect(await sqlState(c.query(`UPDATE events.event SET project_id = gen_random_uuid() WHERE external_id = $1`, [assetEvent]))).toBe('42501');
+        expect(await sqlState(c.query(`UPDATE events.event SET asset_id = gen_random_uuid() WHERE external_id = $1`, [siteEvent]))).toBe('42501');
         expect(
-          await sqlState(c.query(`UPDATE events.event SET asset_id = NULL, project_id = project_id WHERE external_id = $1`, [id])),
+          await sqlState(c.query(`UPDATE events.event SET asset_id = gen_random_uuid(), project_id = gen_random_uuid() WHERE external_id = $1`, [empty])),
         ).toBe('42501');
+        await expect(
+          c.query(`UPDATE events.event SET project_id = gen_random_uuid() WHERE external_id = $1`, [assetEvent]),
+        ).rejects.toThrow(/never both/);
+        // An INSERT with both links meets the CHECK (23514).
+        expect(
+          await sqlState(
+            c.query(
+              `INSERT INTO events.event (occurred_at, source_system, external_id, title, asset_id, project_id)
+               VALUES (now(), 'datoms', 'both', '', gen_random_uuid(), gen_random_uuid())`,
+            ),
+          ),
+        ).toBe('23514');
       });
+      expect((await row(empty))['asset_id']).toBeNull();
+    });
+
+    it('holds the one-link CHECK for everybody, the administrator included (L1)', async () => {
+      expect(
+        await sqlState(
+          admin.query(
+            `INSERT INTO events.event (occurred_at, source_system, external_id, title, asset_id, project_id)
+             VALUES (now(), 'datoms', 'both-admin', '', gen_random_uuid(), gen_random_uuid())`,
+          ),
+        ),
+      ).toBe('23514');
+      const id = await seedEvent({ asset: true });
+      expect(await sqlState(admin.query(`UPDATE events.event SET project_id = gen_random_uuid() WHERE external_id = $1`, [id]))).toBe('23514');
+      const def = await admin.query(
+        `SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'events.event'::regclass AND conname = 'event_one_link_check'`,
+      );
+      expect(def.rows[0]?.d).toBe('CHECK (((asset_id IS NULL) OR (project_id IS NULL)))');
     });
 
     it('also refuses a DATOMS column change to a worker member that holds a wider grant (trigger, not grant)', async () => {
@@ -295,14 +367,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
     });
 
     it('lets an administrator through: nexus_migrator, a member of both roles, and the superuser', async () => {
-      const id = await seedEvent({ asset: true, project: true });
+      const id = await seedEvent({ asset: true });
       await as('nexus_migrator', async (c) => {
         await c.query(`UPDATE events.event SET asset_id = gen_random_uuid(), category = 'm1' WHERE external_id = $1`, [id]);
       });
       await login(workerAndMigrator, async (c) => {
-        await c.query(`UPDATE events.event SET project_id = gen_random_uuid(), category = 'm2' WHERE external_id = $1`, [id]);
+        await c.query(`UPDATE events.event SET asset_id = NULL, project_id = gen_random_uuid(), category = 'm2' WHERE external_id = $1`, [id]);
       });
-      await admin.query(`UPDATE events.event SET asset_id = NULL, category = 'm3' WHERE external_id = $1`, [id]);
+      await admin.query(`UPDATE events.event SET project_id = NULL, category = 'm3' WHERE external_id = $1`, [id]);
       expect((await row(id))['category']).toBe('m3');
     });
 
@@ -356,7 +428,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
                  (SELECT count(*)::int FROM pg_trigger WHERE tgname = 'event_guard_worker_update' AND tgrelid = 'events.event'::regclass) AS triggers,
                  to_regprocedure('events.guard_event_worker_update()') IS NOT NULL AS fn,
                  has_column_privilege('nexus_worker', 'events.event', 'category', 'UPDATE') AS category_update,
-                 has_column_privilege('nexus_worker', 'events.event', 'asset_id', 'UPDATE') AS asset_update`)
+                 has_column_privilege('nexus_worker', 'events.event', 'asset_id', 'UPDATE') AS asset_update,
+                 (SELECT count(*)::int FROM pg_constraint WHERE conname = 'event_one_link_check'
+                     AND conrelid = 'events.event'::regclass) AS one_link`)
       ).rows[0];
     try {
       await c.connect();
@@ -367,6 +441,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
         fn: true,
         category_update: false,
         asset_update: true,
+        one_link: 1,
       });
       const down = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0015.length, confirmDatabase: fresh.name });
       expect([...down.applied].sort()).toEqual(FROM_0015);
@@ -377,10 +452,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
         fn: false,
         category_update: true,
         asset_update: true,
+        one_link: 0,
       });
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(up.applied).toEqual(FROM_0015);
-      expect(await state()).toMatchObject({ settings: 9, triggers: 1, fn: true, category_update: false, asset_update: true });
+      expect(await state()).toMatchObject({
+        settings: 9,
+        triggers: 1,
+        fn: true,
+        category_update: false,
+        asset_update: true,
+        one_link: 1,
+      });
     } finally {
       await c.end();
       await fresh.drop();

@@ -6,6 +6,7 @@ import {
   EVENTS_NUMBER_RANGES,
   EVENTS_SETTING_KEYS,
   parseEventsSettings,
+  SWEEP_REREAD_MAX,
 } from '../src/events-settings.js';
 import { classifySettingKey, isAdminEditableSettingKey } from '../src/settings.js';
 
@@ -90,7 +91,7 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
     ['events.lookback_minutes', 1, 1_440, [0, 1_441]],
     ['events.sweep_hours', 1, 168, [0, 169]],
     ['events.backfill_days', 1, 31, [0, 32, 365]],
-    ['events.max_calls_per_tick', 1, 10, [0, 11]],
+    ['events.max_calls_per_tick', 1, 5, [0, 6, 10]],
     ['events.forbidden_retry_minutes', 15, 1_440, [14, 0, 1_441]],
     ['events.unread_window_days', 1, 365, [0, 366]],
     ['events.sweep_interval_minutes', 15, 1_440, [1, 14, 1_441, -15]],
@@ -98,8 +99,15 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
     '%s accepts %i to %i and falls back to the default outside',
     (key, min, max, outside) => {
       const range = EVENTS_NUMBER_RANGES[key];
+      // The sweep pair is also checked together (L3): test each sweep key next to a partner that keeps the ratio low.
+      const partner: Record<string, number> =
+        key === 'events.sweep_hours'
+          ? { 'events.sweep_interval_minutes': 1_440 }
+          : key === 'events.sweep_interval_minutes'
+            ? { 'events.sweep_hours': 1 }
+            : {};
       for (const ok of [min, max]) {
-        const r = parseEventsSettings({ [key]: ok });
+        const r = parseEventsSettings({ ...partner, [key]: ok });
         expect(r.invalid).toEqual([]);
         expect(r.settings[range.field]).toBe(ok);
       }
@@ -112,7 +120,7 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
         Number.NaN,
         Number.POSITIVE_INFINITY,
       ]) {
-        const r = parseEventsSettings({ [key]: bad });
+        const r = parseEventsSettings({ ...partner, [key]: bad });
         expect(r.invalid, `${key}=${String(bad)}`).toEqual([key]);
         expect(r.settings[range.field]).toBe(DEFAULT_EVENTS_SETTINGS[range.field]);
       }
@@ -130,6 +138,42 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
         DEFAULT_EVENTS_SETTINGS[range.field],
       );
     }
+  });
+
+  it('falls back to both sweep defaults when one event would be read again by more than 48 sweeps (L3)', () => {
+    expect(SWEEP_REREAD_MAX).toBe(48);
+    // 48 re-reads is the limit itself: allowed.
+    expect(
+      parseEventsSettings({ 'events.sweep_hours': 12, 'events.sweep_interval_minutes': 15 }),
+    ).toMatchObject({ settings: { sweepHours: 12, sweepIntervalMinutes: 15 }, invalid: [] });
+    for (const [hours, interval] of [
+      [168, 60],
+      [24, 15],
+      [13, 15],
+      [168, 209],
+    ] as const) {
+      const r = parseEventsSettings({
+        'events.sweep_hours': hours,
+        'events.sweep_interval_minutes': interval,
+      });
+      expect(r.settings, `${hours} h every ${interval} min`).toMatchObject({
+        sweepHours: DEFAULT_EVENTS_SETTINGS.sweepHours,
+        sweepIntervalMinutes: DEFAULT_EVENTS_SETTINGS.sweepIntervalMinutes,
+      });
+      expect(r.invalid.sort()).toEqual(['events.sweep_hours', 'events.sweep_interval_minutes']);
+    }
+    // One sweep key alone against the other's default: 168 h every 60 min is 168 re-reads.
+    expect(parseEventsSettings({ 'events.sweep_hours': 168 }).settings.sweepHours).toBe(24);
+    // A sweep that is off is not checked.
+    expect(
+      parseEventsSettings({ 'events.sweep_hours': 168, 'events.sweep_interval_minutes': 0 }),
+    ).toMatchObject({ settings: { sweepHours: 168, sweepIntervalMinutes: 0 }, invalid: [] });
+    // The seeded production and dev values pass.
+    expect(parseEventsSettings(seededEventsSettings()).invalid).toEqual([]);
+    expect(
+      parseEventsSettings({ 'events.sweep_hours': 24, 'events.sweep_interval_minutes': 360 })
+        .invalid,
+    ).toEqual([]);
   });
 
   it('ignores other keys and inherited names, and reports only present invalid keys', () => {

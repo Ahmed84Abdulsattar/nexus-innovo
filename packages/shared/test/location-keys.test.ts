@@ -53,6 +53,15 @@ describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
       // starting with `gps` or `gnss` matches (fail closed).
       'gpslat',
       'gnssfix',
+      // D21-03d security review M1 (ADR 0015 section 7): place and height words.
+      'geofence',
+      'Geofence_ID',
+      'fence',
+      'virtual_fence',
+      'address',
+      'site_address',
+      'altitude',
+      'gpsAltitude',
     ]) {
       expect(isLocationKey(k), k).toBe(true);
     }
@@ -97,6 +106,8 @@ describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
       'calculated_energy',
       'calculated_idle_hour',
       'mc_st',
+      'fenced_area_count', // `fenced` is not the word `fence`
+      'addressable',
       // Decided (M1): `mlat` is not a position name; matching `lat` inside a word would also hide
       // `calculated_*` and `platform`, and there is no `_` or digit to split on.
       'mlat',

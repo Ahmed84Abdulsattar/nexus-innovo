@@ -8,6 +8,9 @@
  *   - a number outside its range, not whole, or not a number falls back to its default (the production value);
  *   - `events.enabled` falls back to **false** (off) when it is missing or not a boolean. Off makes no DATOMS call, so
  *     it is the safe side; the migration seeds `true` for production and the dev seed sets `false`.
+ *   - the sweep pair is also checked together (security review L3): when `sweep_hours * 60 / sweep_interval_minutes`
+ *     is above SWEEP_REREAD_MAX (48, each event read again by more than 48 sweeps), both sweep keys fall back to their
+ *     defaults and both are reported. A sweep that is off (interval 0) is not checked.
  * Every key that was present but invalid is listed in `invalid` so the caller can log the key name (never the value).
  */
 
@@ -37,7 +40,7 @@ export interface EventsSettings {
   sweepHours: number;
   /** Furthest catch-up in days after an outage or on the first run. 1 to 31 (DATOMS allows 31 days per call). */
   backfillDays: number;
-  /** DATOMS events calls per tick. 1 to 10. */
+  /** DATOMS events calls per tick. 1 to 5 (security review L3: at most 5 calls a minute, a sixth of the 30 per 5 min cap). */
   maxCallsPerTick: number;
   /** Minutes between retries after a 403 (the key lacks `events_read`). 15 to 1,440. */
   forbiddenRetryMinutes: number;
@@ -77,10 +80,13 @@ export const EVENTS_NUMBER_RANGES: Readonly<
   },
   'events.sweep_hours': { field: 'sweepHours', min: 1, max: 168 },
   'events.backfill_days': { field: 'backfillDays', min: 1, max: 31 },
-  'events.max_calls_per_tick': { field: 'maxCallsPerTick', min: 1, max: 10 },
+  'events.max_calls_per_tick': { field: 'maxCallsPerTick', min: 1, max: 5 },
   'events.forbidden_retry_minutes': { field: 'forbiddenRetryMinutes', min: 15, max: 1_440 },
   'events.unread_window_days': { field: 'unreadWindowDays', min: 1, max: 365 },
 });
+
+/** The most sweeps that may read the same event again: `sweep_hours * 60 / sweep_interval_minutes` (security review L3). */
+export const SWEEP_REREAD_MAX = 48;
 
 export interface ParsedEventsSettings {
   settings: EventsSettings;
@@ -111,6 +117,16 @@ export function parseEventsSettings(
       ((raw >= range.min && raw <= range.max) || (raw === 0 && range.zeroAllowed === true));
     if (ok) settings[range.field] = raw;
     else invalid.push(key);
+  }
+  if (
+    settings.sweepIntervalMinutes > 0 &&
+    (settings.sweepHours * 60) / settings.sweepIntervalMinutes > SWEEP_REREAD_MAX
+  ) {
+    settings.sweepHours = DEFAULT_EVENTS_SETTINGS.sweepHours;
+    settings.sweepIntervalMinutes = DEFAULT_EVENTS_SETTINGS.sweepIntervalMinutes;
+    for (const key of ['events.sweep_hours', 'events.sweep_interval_minutes'] as const) {
+      if (!invalid.includes(key)) invalid.push(key);
+    }
   }
   return { settings, invalid };
 }

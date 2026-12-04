@@ -1,4 +1,9 @@
-import { isLocationKey, isLocationShown, type CategoryIdList } from './location-keys.js';
+import {
+  isLocationKey,
+  isLocationShown,
+  LOCATION_KEY_TOKENS,
+  type CategoryIdList,
+} from './location-keys.js';
 
 /**
  * Location privacy for DATOMS events (ADR 0015 section 7; Q55, Q71; message rule interim until Q87).
@@ -12,7 +17,9 @@ import { isLocationKey, isLocationShown, type CategoryIdList } from './location-
  *
  * Fail closed: the position of an event may be shown only when the event is linked to an asset whose category is
  * reviewed and not withheld (`isLocationShown`). A site event, an unresolved event (no asset), an asset of an unknown,
- * unreviewed or withheld category and a missing or invalid privacy setting all hide it.
+ * unreviewed or withheld category and a missing or invalid privacy setting all hide it. Hidden means: position
+ * elements removed, free text that looks like a position (`containsCoordinates`) removed, and the whole message of a
+ * withheld category removed (D21-03d security review M1; Ahmed's Q71 rule "hide until reviewed"; Q87 still open).
  */
 
 /** A `rule_params` value or threshold as the source reports it: a scalar (the DATOMS client drops anything else). */
@@ -27,10 +34,12 @@ export interface EventRuleParam {
   unit: string | null;
 }
 
-/** What the redaction needs of an event: its rule parameters and its message. Other fields pass through unchanged. */
+/** What the redaction needs of an event. Other fields pass through unchanged. */
 export interface RedactableEvent {
-  ruleParams: readonly { param: string }[];
+  ruleParams: readonly { param: string; value?: unknown; threshold?: unknown }[];
   message: string | null;
+  /** The DATOMS rule template name, when the event type carries it. */
+  ruleName?: string | null;
 }
 
 export interface EventRedactionResult<T extends RedactableEvent> {
@@ -38,8 +47,15 @@ export interface EventRedactionResult<T extends RedactableEvent> {
   event: T;
   /** `rule_params` elements removed because their `param` is a position key. */
   positionParamsRemoved: number;
-  /** True when a non-empty message was set to null because a position element was removed. */
+  /** String `value` / `threshold` fields of the kept elements set to null because they look like a position. */
+  positionValuesRemoved: number;
+  /**
+   * True when a non-empty message was set to null: a position element was removed, the message looks like a position,
+   * or the category is withheld.
+   */
   messageWithheld: boolean;
+  /** True when a non-empty rule name was set to null because it looks like a position. */
+  ruleNameWithheld: boolean;
 }
 
 export interface EventLocationContext {
@@ -63,41 +79,126 @@ export function isEventLocationShown(ctx: EventLocationContext): boolean {
 }
 
 /**
- * Applies ADR 0015 section 7. When `locationShown` is anything but `true`:
+ * Is the event's asset in a WITHHELD category (Car, Bus, Truck today; `privacy.location_withheld_category_ids`)? Then
+ * its message is withheld entirely while its location is not shown (D21-03d security review M1, interim until Q87).
+ * A missing or invalid withheld list counts as withheld (fail closed). Site and unresolved events have no category:
+ * false here. The coordinate detector still applies to them, and the API applies this rule again with the asset's
+ * current category once an unresolved event is linked.
+ */
+export function isEventCategoryWithheld(ctx: EventLocationContext): boolean {
+  if (ctx.assetId == null || ctx.assetId === '') return false;
+  const list = ctx.withheld;
+  if (list == null) return true;
+  if (ctx.categoryId == null) return false;
+  return list instanceof Set
+    ? list.has(ctx.categoryId)
+    : (list as readonly string[]).includes(ctx.categoryId);
+}
+
+/** The two answers `redactEventPositions` needs, from one context. */
+export function eventLocationDecision(ctx: EventLocationContext): {
+  locationShown: boolean;
+  categoryWithheld: boolean;
+} {
+  return {
+    locationShown: isEventLocationShown(ctx),
+    categoryWithheld: isEventCategoryWithheld(ctx),
+  };
+}
+
+/** Text longer than this is treated as carrying a position, unchecked (fail closed; DATOMS messages are at most 4,096). */
+export const COORDINATE_SCAN_MAX_CHARS = 16_384;
+
+/** Two decimal numbers with at least three decimals, side by side: `25.2048, 55.2708`, `25.204;55.270`, `-1.234 / 2.345`. */
+const DECIMAL_PAIR = /-?\d{1,3}\.\d{3,}\s*[,;/ ]\s*-?\d{1,3}\.\d{3,}/;
+
+/**
+ * A degree sign after a number (`25°`, `25 ° 12' N`, DMS), as the degree, masculine-ordinal or ring-above sign. A
+ * temperature is not a position: `95 °C` and `120°F` do not match.
+ */
+const DEGREES = /\d{1,3}\s*[°º˚](?!\s*[CF](?![A-Za-z]))/;
+
+/**
+ * A position word (LOCATION_KEY_TOKENS, as a whole word, any case) followed, within five characters that are not
+ * letters, digits or line breaks, by a number: `lat 25.2`, `Latitude: 25`, `GPS=25.2`, `address 12`, `geofence #3`.
+ * The longest words come first in the alternation.
+ */
+const TOKEN_NUMBER = new RegExp(
+  `(?<![A-Za-z])(?:${[...LOCATION_KEY_TOKENS].sort((a, b) => b.length - a.length).join('|')})(?![A-Za-z])[^A-Za-z0-9\\r\\n]{0,5}[-+]?\\d`,
+  'i',
+);
+
+/**
+ * Does this free text look like it carries a position (D21-03d security review M1)? True for a decimal coordinate
+ * pair, a degree or DMS form, a position word followed by a number, and any text longer than COORDINATE_SCAN_MAX_CHARS.
+ * Over-matching only hides text of events whose location may not be shown.
+ */
+export function containsCoordinates(text: string): boolean {
+  if (text.length > COORDINATE_SCAN_MAX_CHARS) return true;
+  return DECIMAL_PAIR.test(text) || DEGREES.test(text) || TOKEN_NUMBER.test(text);
+}
+
+/**
+ * Applies ADR 0015 section 7 and the D21-03d security review (M1). When `locationShown` is `true` the event comes back
+ * unchanged (a copy). Otherwise (fail closed for anything but `true`):
  *   - every `ruleParams` element whose `param` is a position key (`isLocationKey`) is removed; a `param` that is not a
- *     string is treated as a position key (fail closed);
- *   - when at least one element was removed, `message` is set to null (a position rule's message likely names the
- *     position). The rule name is kept. `messageWithheld` is true only when a non-empty message was dropped (an
- *     empty or null message hid nothing, but it is null afterwards all the same).
- * Elements that are not position keys are kept exactly, in order. Values are not inspected: `rule_params` values are
- * scalars (the DATOMS client drops any other shape).
- * Pure: returns a copy and the counts; the input is not changed.
+ *     string counts as a position key;
+ *   - in the kept elements, a string `value` or `threshold` that `containsCoordinates` is set to null;
+ *   - `message` is set to null when an element was removed, when the message `containsCoordinates`, or when
+ *     `options.categoryWithheld` is true (a withheld category such as a vehicle: its messages are withheld entirely
+ *     until Q87 is answered);
+ *   - `ruleName`, when the event has one, is set to null when it `containsCoordinates`.
+ * Elements keep their order; numbers and booleans are not inspected. Pure: returns a copy and the counts.
  */
 export function redactEventPositions<T extends RedactableEvent>(
   event: T,
   locationShown: boolean,
+  options: { categoryWithheld?: boolean } = {},
 ): EventRedactionResult<T> {
   if (locationShown === true) {
     return {
       event: { ...event, ruleParams: [...event.ruleParams] },
       positionParamsRemoved: 0,
+      positionValuesRemoved: 0,
       messageWithheld: false,
+      ruleNameWithheld: false,
     };
   }
-  const kept = event.ruleParams.filter(
-    (p) => typeof p?.param === 'string' && !isLocationKey(p.param),
-  );
-  const removed = event.ruleParams.length - kept.length;
-  if (removed === 0) {
-    return {
-      event: { ...event, ruleParams: kept },
-      positionParamsRemoved: 0,
-      messageWithheld: false,
-    };
+  type Param = T['ruleParams'][number];
+  let positionValuesRemoved = 0;
+  const scrub = (v: unknown): unknown => {
+    if (typeof v === 'string' && containsCoordinates(v)) {
+      positionValuesRemoved += 1;
+      return null;
+    }
+    return v;
+  };
+  const kept: Param[] = [];
+  for (const p of event.ruleParams as readonly (Param | null | undefined)[]) {
+    if (typeof p?.param !== 'string' || isLocationKey(p.param)) continue;
+    const copy: Param = { ...p };
+    if ('value' in copy) copy.value = scrub(copy.value);
+    if ('threshold' in copy) copy.threshold = scrub(copy.threshold);
+    kept.push(copy);
   }
+  const positionParamsRemoved = event.ruleParams.length - kept.length;
+
+  const message = event.message;
+  const hideMessage =
+    positionParamsRemoved > 0 ||
+    options.categoryWithheld === true ||
+    (typeof message === 'string' && containsCoordinates(message));
+  const ruleName = event.ruleName;
+  const hideRuleName = typeof ruleName === 'string' && containsCoordinates(ruleName);
+
+  const out: T = { ...event, ruleParams: kept };
+  if (hideMessage) out.message = null;
+  if (hideRuleName) out.ruleName = null;
   return {
-    event: { ...event, ruleParams: kept, message: null },
-    positionParamsRemoved: removed,
-    messageWithheld: typeof event.message === 'string' && event.message !== '',
+    event: out,
+    positionParamsRemoved,
+    positionValuesRemoved,
+    messageWithheld: hideMessage && typeof message === 'string' && message !== '',
+    ruleNameWithheld: hideRuleName && ruleName !== '',
   };
 }

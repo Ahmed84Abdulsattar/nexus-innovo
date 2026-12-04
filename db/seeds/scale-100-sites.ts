@@ -228,9 +228,14 @@ await runScript(async () => {
     if (options.events > 0) {
       await client.query(`CREATE TEMP TABLE alist AS SELECT (row_number() OVER (ORDER BY external_id) - 1) AS n, id, project_id FROM core.asset WHERE kind = 'physical'`);
       await step(client, `events (${options.events})`, `
-        INSERT INTO events.event (occurred_at, source_system, external_id, project_id, asset_id, category, severity, title, source_state)
-        SELECT now() - random() * interval '180 days', 'datoms', 'scale-e' || g, a.project_id, a.id,
-               (ARRAY['alarm','fault','info','maintenance'])[1 + g % 4], (ARRAY['high','medium','low'])[1 + g % 3], 'Event ' || g, 'active'
+        -- ADR 0015 section 4 (migration 0015, CHECK event_one_link_check): an asset event links its asset only (its
+        -- project is found at read time through core.asset_project_period), a site event its project only. One event
+        -- in ten is a site event here. No severity: DATOMS has none.
+        INSERT INTO events.event (occurred_at, source_system, external_id, project_id, asset_id, category, title, source_state)
+        SELECT now() - random() * interval '180 days', 'datoms', 'scale-e' || g,
+               CASE WHEN g % 10 = 0 THEN a.project_id END, CASE WHEN g % 10 = 0 THEN NULL ELSE a.id END,
+               (ARRAY['activity','fault','maintenance','violation'])[1 + g % 4], 'Event ' || g,
+               (ARRAY['violation','revocation'])[1 + g % 2]
         FROM generate_series(1, ${options.events}) g
         JOIN alist a ON a.n = g % (SELECT count(*) FROM alist)`);
     }
