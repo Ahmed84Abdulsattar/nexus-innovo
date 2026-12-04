@@ -2306,7 +2306,8 @@
                 "asset_state",
                 "live_poll",
                 "rollup",
-                "maintenance"
+                "maintenance",
+                "events_sync"
               ]
             }
           },
@@ -8339,7 +8340,8 @@
                     "asset_state",
                     "live_poll",
                     "rollup",
-                    "maintenance"
+                    "maintenance",
+                    "events_sync"
                   ]
                 },
                 "lastRun": {
@@ -8358,7 +8360,8 @@
                             "asset_state",
                             "live_poll",
                             "rollup",
-                            "maintenance"
+                            "maintenance",
+                            "events_sync"
                           ]
                         },
                         "status": {
@@ -8950,7 +8953,8 @@
                     "asset_state",
                     "live_poll",
                     "rollup",
-                    "maintenance"
+                    "maintenance",
+                    "events_sync"
                   ]
                 },
                 "status": {

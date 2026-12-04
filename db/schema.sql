@@ -1055,6 +1055,10 @@ END $$;
 
 -- =====================================================================
 -- EVENTS (alerts / notifications exactly as the source raises them)
+-- DATOMS: Customer Events, read by the worker's events-sync job (ADR 0015). An event never changes once stored:
+-- the worker inserts it and may later fill an empty asset_id / project_id, nothing else (grant in db/roles.sql,
+-- trigger event_guard_worker_update below). Asset events keep project_id NULL: their project is found at read time
+-- through core.asset_project_period at occurred_at. Site events carry the project of the site's active link.
 -- =====================================================================
 CREATE TABLE events.event (
   id             uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -1066,12 +1070,12 @@ CREATE TABLE events.event (
   building_id    uuid,                         -- BIM-ready (nullable)
   level_id       uuid,                         -- BIM-ready (nullable)
   zone_id        uuid,                         -- BIM-ready (nullable)
-  category       text,                         -- as reported (alarm, fault, info, maintenance…)
-  severity       text,                         -- as reported
-  title          text NOT NULL,
-  message        text,
-  source_state   text,                         -- as reported (active, acknowledged, cleared…)
-  cleared_at     timestamptz,
+  category       text,                         -- as reported (DATOMS category; any value is kept)
+  severity       text,                         -- never set for DATOMS (ADR 0015: DATOMS has no severity)
+  title          text NOT NULL,                -- internal search column: rule name, else message, else '' (never returned by the API)
+  message        text,                         -- as reported ('' stays ''); NULL when withheld (ADR 0015 section 7)
+  source_state   text,                         -- as reported (DATOMS trigger_type; any value is kept)
+  cleared_at     timestamptz,                  -- never set for DATOMS (ADR 0015: no cleared state, no pairing)
   payload        jsonb NOT NULL DEFAULT '{}'::jsonb,
   received_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id, occurred_at),
@@ -1080,6 +1084,40 @@ CREATE TABLE events.event (
 CREATE INDEX event_project_time_idx ON events.event (project_id, occurred_at DESC);
 CREATE INDEX event_asset_time_idx   ON events.event (asset_id, occurred_at DESC);
 CREATE INDEX event_title_trgm_idx   ON events.event USING gin (title gin_trgm_ops);  -- notification search
+
+-- Events never change (ADR 0015 section 3.3; migration 0015_customer_events). A worker session (role MEMBERSHIP of
+-- current_user or session_user in nexus_worker, the 0011 pattern) may fill an empty link but never change a set one,
+-- nor any other column. A session that is also a member of nexus_migrator passes. Cloned to every partition.
+CREATE FUNCTION events.guard_event_worker_update() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF to_regrole('nexus_worker') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+        AND NOT (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+        AND NOT (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF (OLD.asset_id IS NOT NULL AND NEW.asset_id IS DISTINCT FROM OLD.asset_id)
+     OR (OLD.project_id IS NOT NULL AND NEW.project_id IS DISTINCT FROM OLD.project_id) THEN
+    RAISE EXCEPTION 'events.event %: the worker may fill an empty link, never change a set one (ADR 0015)', OLD.id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (to_jsonb(NEW) - 'asset_id' - 'project_id') IS DISTINCT FROM (to_jsonb(OLD) - 'asset_id' - 'project_id') THEN
+    RAISE EXCEPTION 'events.event %: events never change; the worker may only fill asset_id and project_id (ADR 0015)', OLD.id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER event_guard_worker_update
+  BEFORE UPDATE ON events.event
+  FOR EACH ROW EXECUTE FUNCTION events.guard_event_worker_update();
 
 -- Per-user read state for the bell (docs/06 section 3, item 11).
 -- "Mark all read" moves a read_marker; event_read holds only events read one by one AFTER the marker.
@@ -1108,7 +1146,7 @@ CREATE TABLE events.event_read (
 CREATE TABLE integration.sync_run (
   id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   source_system  text NOT NULL,
-  job            text NOT NULL,                -- catalogue_sync, live_poll, asset_state, rollup, maintenance
+  job            text NOT NULL,                -- catalogue_sync, live_poll, asset_state, rollup, maintenance, events_sync
   started_at     timestamptz NOT NULL DEFAULT now(),
   finished_at    timestamptz,
   status         text NOT NULL DEFAULT 'running' CHECK (status IN ('running','ok','partial','failed','skipped')),
@@ -1273,7 +1311,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('retention.audit_days',        '730', 'Audit log kept (days)'),
   ('access.admin_check_recent_days', '7', 'A user counts as an effective admin in the last-admin check (docs/08 section 2a) only if they were seen in a token within this many days: there is no sync of departed Entra users, so old group lists are not trusted forever. Lower = refuses more. Default 7.'),
   ('audit.sign_in_gap_minutes',   '60',  'A sign-in is audited (auth.sign_in) when the access cache misses and the user previous last_seen_at is older than this many minutes (docs/08 section 2 step 6). TODO: switch to the Entra sid claim if S0-04 confirms tokens carry it (Q38).'),
-  ('retention.event_days',        '730', 'Events kept (days)'),
+  ('retention.event_days',        '730', 'Nexus keeps its copy of source events this many days (ADR 0015; DATOMS keeps 365). Floor 730 in the database.'),
   ('retention.status_history_days','730','Status change history kept (days)'),
   ('retention.location_history_days','400','Location history kept (days)'),
   ('display.stale_after_seconds', '300', 'Asset stale label after this many seconds without a newer packet (ADR 0013). Never less than twice the asset type poll interval (ADR 0006). Freshness label only, never a status. Q8: follows DATOMS if it states its own rule.'),
@@ -1283,7 +1321,16 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('linking.name_match', '"suggest"', 'How a DATOMS site is matched to an existing project by exact name (ADR 0012 section 4.1): off | suggest | auto. suggest (default): the worker only proposes the match in the linking to-do and an admin confirms it. auto: the worker links it (link_method auto_name, feeds_fields false); turn it on only after the existing projects were reviewed.'),
   ('linking.max_projects_created_per_run', '10', 'The most projects the worker creates from source sites in one catalogue run (linking.create_projects_for_new_sites). Sites above the cap stay in the linking to-do and the run records a creation_capped warning. Not editable through the settings API (ADR 0012).'),
   ('display.energy_parameter_category', '"energy"', 'telemetry.parameter.category value (a string or a list of strings) whose parameters the energy box returns (docs/10, Q60). Tagged by migration 0010 from docs/proposals/energy-parameters.md.'),
-  ('linking.create_projects_for_new_sites', 'false', 'When true, the worker creates a project for a source site that has no exact-name candidate. Default false: new sites wait in the linking to-do until an admin links or creates them (ADR 0012 section 4.1).');
+  ('linking.create_projects_for_new_sites', 'false', 'When true, the worker creates a project for a source site that has no exact-name candidate. Default false: new sites wait in the linking to-do until an admin links or creates them (ADR 0012 section 4.1).'),
+  ('events.enabled',                 'true', 'Read DATOMS Customer Events (ADR 0015). The dev seed sets false. A 403 from the events endpoint switches the job off by itself (events_forbidden); stored events stay readable either way.'),
+  ('events.poll_interval_seconds',   '60',   'Poll interval of the recent events window (ADR 0015 section 2), times the budget slow-down. Minimum 60.'),
+  ('events.lookback_minutes',        '15',   'Each poll re-reads this many minutes before the end of the last complete window, for events DATOMS records late (recorded_at after generated_at). 1 to 1,440. Q81 (d).'),
+  ('events.sweep_interval_minutes',  '60',   'How often the last events.sweep_hours are read again. 0 = off; else 15 to 1,440.'),
+  ('events.sweep_hours',             '24',   'Length of the sweep window (hours). 1 to 168.'),
+  ('events.backfill_days',           '7',    'Furthest catch-up after an outage or on the first run (days). 1 to 31.'),
+  ('events.max_calls_per_tick',      '3',    'DATOMS events calls per tick: poll pages first, then catch-up, then sweep pages. 1 to 10.'),
+  ('events.forbidden_retry_minutes', '60',   'After a 403 from the events endpoint (the key lacks events_read, Q77), try one call again this often. 15 to 1,440.'),
+  ('events.unread_window_days',      '30',   'The bell and unread=true count only events this recent (days). 1 to 365. Read by the API.');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),

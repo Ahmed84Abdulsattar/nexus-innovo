@@ -201,6 +201,8 @@ nexus/
 │   │       ├── types/                # Project, Asset, Reading, Event, Status, Permission …
 │   │       ├── schemas/              # zod schemas (DTOs) shared by API and web
 │   │       ├── sync-run.ts           # integration.sync_run.details: SyncRunDetails (zod union per job), sync warnings
+│   │       ├── events-settings.ts    # events.* settings (ADR 0015): parseEventsSettings, ranges, safe fallbacks
+│   │       ├── event-redaction.ts    # redactEventPositions: position rule_params and messages of events (ADR 0015 §7)
 │   │       ├── permissions.ts        # permission keys (single source of truth)
 │   │       └── constants.ts          # project states, status display names (labels only, from data)
 │   ├── datoms-client/                # ALL DATOMS knowledge lives here

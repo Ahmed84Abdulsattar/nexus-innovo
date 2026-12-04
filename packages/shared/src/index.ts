@@ -1,5 +1,7 @@
 // Types, zod schemas and permission keys shared by web, api and worker.
 export const PACKAGE_NAME = '@nexus/shared';
+export * from './event-redaction.js';
+export * from './events-settings.js';
 export * from './health.js';
 export * from './linking-settings.js';
 export * from './location-keys.js';

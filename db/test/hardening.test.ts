@@ -386,7 +386,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       for (const col of ["occurred_at = now() - interval '800 days'", "id = gen_random_uuid()", "source_system = 'x'", "external_id = 'y'", 'received_at = now()']) {
         expect(await sqlState(worker.query(`UPDATE events.event SET ${col} WHERE external_id = 'n1'`)), col).toBe('42501');
       }
-      await worker.query(`UPDATE events.event SET title = 'changed', severity = 'high', cleared_at = now(), payload = '{}' WHERE external_id = 'n1'`);
+      // Events never change (ADR 0015, migration 0015): the worker may only fill the two links.
+      for (const col of ["title = 'changed'", "severity = 'high'", 'cleared_at = now()', "payload = '{}'"]) {
+        expect(await sqlState(worker.query(`UPDATE events.event SET ${col} WHERE external_id = 'n1'`)), col).toBe('42501');
+      }
+      await worker.query(`UPDATE events.event SET asset_id = gen_random_uuid() WHERE external_id = 'n1'`);
       for (const [parent, step] of [['events.event', 'month'], ['events.event_read', 'month'], ['audit.log', 'month']] as const) {
         await expect(
           worker.query(`SELECT core.create_range_partitions('${parent}', '${step}', DATE '2020-01-01', 1)`),
@@ -441,9 +445,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
     const cols = await admin.query<{ a: string }>(`
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'events.event'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'events.event', attname, 'UPDATE') ORDER BY 1`);
-    expect(cols.rows.map((x) => x.a)).toEqual(
-      ['asset_id','building_id','category','cleared_at','level_id','message','payload','project_id','severity','source_state','title','zone_id'],
-    );
+    expect(cols.rows.map((x) => x.a)).toEqual(['asset_id', 'project_id']); // ADR 0015: events never change, links fill once
     const param = await admin.query<{ a: string }>(`
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'telemetry.parameter'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'telemetry.parameter', attname, 'UPDATE') ORDER BY 1`);

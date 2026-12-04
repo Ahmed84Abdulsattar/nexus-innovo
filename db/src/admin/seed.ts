@@ -32,7 +32,7 @@ export const SEEDS: readonly SeedFile[] = [
     file: 'dev-datoms-scope.sql',
     envs: ['local', 'dev'],
     asAdmin: false,
-    why: 'small DATOMS budget share and a four-asset poll subset for non-production (ADR 0005)',
+    why: 'small DATOMS budget share, a four-asset poll subset, and DATOMS events off and slowed for non-production (ADR 0005, ADR 0015)',
   },
   {
     file: 'dev-roles.sql',

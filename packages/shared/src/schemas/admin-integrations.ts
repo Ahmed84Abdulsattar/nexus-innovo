@@ -17,6 +17,8 @@ export const SYNC_RUN_JOBS = [
   'live_poll',
   'rollup',
   'maintenance',
+  // DATOMS Customer Events (ADR 0015). The job itself is D21-03f; until it runs, its card shows "never ran".
+  'events_sync',
 ] as const;
 export type SyncRunJob = (typeof SYNC_RUN_JOBS)[number];
 export const syncRunJobSchema = z.enum(SYNC_RUN_JOBS);

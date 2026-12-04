@@ -223,6 +223,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           'live_poll',
           'rollup',
           'maintenance',
+          'events_sync', // ADR 0015 (D21-03d); "never ran" until the job exists (D21-03f)
         ]);
         for (const j of h.jobs) {
           expect(j.lastRun).toBeNull();
