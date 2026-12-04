@@ -10,3 +10,9 @@ export const notificationsRoutes: RouteObject[] = [
     lazy: async () => ({ Component: (await import('./NotificationsPage')).NotificationsPage }),
   },
 ];
+
+/**
+ * The recent-events lists other screens show (D21-04e): the device card, the asset side panel and the
+ * project page. Each renders nothing and asks nothing without `events.read`.
+ */
+export { AssetRecentEvents, ProjectRecentEvents } from './components/RecentEvents';

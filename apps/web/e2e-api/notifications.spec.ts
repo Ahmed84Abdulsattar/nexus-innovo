@@ -1,0 +1,284 @@
+import { mkdirSync } from 'node:fs';
+import process from 'node:process';
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { type Query, withDb } from './db';
+
+// Notifications (D21-04c to D21-04e) against the REAL local API (AUTH_MODE=dev) and this run's own database
+// (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds DATOMS events straight into events.event across two sample
+// projects: a moved asset (project 01 until T, then 02), a site event of 02, an unresolved event (visible to nobody),
+// an unknown category and a withheld message, because the worker's events job needs a DATOMS key with events_read
+// (Q77). The page reads the Nexus API only.
+//
+// TODO-D21-04a: written against the planned API (docs/sprints/D21-events.md section 3, D21-04a and D21-04b) while
+// that branch is built. Remove the `test.skip(true, ...)` line below once D21-04a/04b are merged, run it, and fix
+// whatever the real contract says differently.
+test.skip(true, 'TODO-D21-04a: enable when the events API (D21-04a/04b) is merged.');
+test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
+
+const TAG = 'e2e-d21-04';
+const PROJECT_01 = '00000000-0000-4000-8000-00000000e001';
+const PROJECT_02 = '00000000-0000-4000-8000-00000000e002';
+const MOVED = 'E2E D21 moved generator';
+const STAYS = 'E2E D21 crane';
+
+const shotsDir = process.env['E2E_SHOTS_DIR'];
+if (shotsDir) mkdirSync(shotsDir, { recursive: true });
+const shot = (page: Page, name: string) =>
+  shotsDir ? page.screenshot({ path: `${shotsDir}/${name}.png`, fullPage: true }) : undefined;
+
+let movedId = '';
+
+async function cleanup(q: Query) {
+  await q("DELETE FROM events.event WHERE source_system = 'sample' AND external_id LIKE $1", [
+    `${TAG}-%`,
+  ]);
+  const ids = '(SELECT id FROM core.asset WHERE external_id LIKE $1)';
+  await q(`DELETE FROM core.asset_project_period WHERE asset_id IN ${ids}`, [`${TAG}-%`]);
+  await q('DELETE FROM core.asset WHERE external_id LIKE $1', [`${TAG}-%`]);
+  // Read state is per user and keyed by event id; markers are moved by the test itself.
+  await q('DELETE FROM events.read_marker');
+}
+
+async function seed() {
+  await withDb(async (q) => {
+    await cleanup(q);
+    await q("SELECT core.create_range_partitions('events.event', 'month', current_date - 3, 2)");
+    await q(
+      "SELECT core.create_range_partitions('events.event_read', 'month', current_date - 3, 2)",
+    );
+    const insertAsset = async (n: number, name: string, project: string) => {
+      const result = (await q(
+        `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id, source_type_name,
+                                 source_type_id)
+         VALUES ($1, (SELECT id FROM core.asset_type WHERE code = 'diesel_generator'), 'physical', $2, 'sample', $3,
+                 'E2E DG', '18')
+         RETURNING id`,
+        [project, name, `${TAG}-${n}`],
+      )) as { rows: { id: string }[] };
+      return result.rows[0]!.id;
+    };
+    movedId = await insertAsset(1, MOVED, PROJECT_02);
+    const craneId = await insertAsset(2, STAYS, PROJECT_01);
+    // The moved asset: in project 01 from 3 days ago until T (1 day ago), then in project 02.
+    await q('DELETE FROM core.asset_project_period WHERE asset_id = $1', [movedId]);
+    await q(
+      `INSERT INTO core.asset_project_period (asset_id, project_id, valid_from, valid_to)
+       VALUES ($1, $2, now() - interval '3 days', now() - interval '1 day'),
+              ($1, $3, now() - interval '1 day', NULL)`,
+      [movedId, PROJECT_01, PROJECT_02],
+    );
+    await q(
+      "UPDATE core.asset_project_period SET valid_from = now() - interval '3 days' WHERE asset_id = $1",
+      [craneId],
+    );
+
+    const event = async (
+      n: number,
+      hoursAgo: number,
+      fields: {
+        assetId?: string | null;
+        projectId?: string | null;
+        category: string;
+        trigger: string;
+        rule: string | null;
+        message: string | null;
+        params?: unknown[];
+      },
+    ) =>
+      q(
+        `INSERT INTO events.event (occurred_at, source_system, external_id, project_id, asset_id, category, title,
+                                   message, source_state, payload)
+         VALUES (now() - make_interval(hours => $1), 'sample', $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+        [
+          hoursAgo,
+          `${TAG}-${n}`,
+          fields.projectId ?? null,
+          fields.assetId ?? null,
+          fields.category,
+          fields.rule ?? '',
+          fields.message,
+          fields.trigger,
+          JSON.stringify({
+            entityType: fields.assetId ? 'asset' : 'site',
+            entityExternalId: `${TAG}-entity-${n}`,
+            recordedAt: null,
+            ruleName: fields.rule,
+            ruleParams: fields.params ?? [],
+          }),
+        ],
+      );
+    // Moved asset: two events while in 01 (a violation and its revocation), one after the move (02).
+    await event(1, 40, {
+      assetId: movedId,
+      category: 'violation',
+      trigger: 'violation',
+      rule: 'E2E fuel low',
+      message: 'E2E fuel below 20 %',
+      params: [{ param: 'fuel_lvl', value: 0, operator: '<', threshold: 20, unit: '%' }],
+    });
+    await event(2, 30, {
+      assetId: movedId,
+      category: 'violation',
+      trigger: 'revocation',
+      rule: 'E2E fuel low',
+      message: 'E2E fuel back above 20 %',
+    });
+    await event(3, 2, {
+      assetId: movedId,
+      category: 'fault',
+      trigger: 'violation',
+      rule: 'E2E low oil',
+      message: 'E2E low oil pressure',
+    });
+    await event(4, 3, {
+      assetId: craneId,
+      category: 'e2e_unknown_category',
+      trigger: 'e2e_unknown_trigger',
+      rule: null,
+      message: null,
+    });
+    // A site event of project 02, and an unresolved event that nobody may see.
+    await event(5, 4, {
+      projectId: PROJECT_02,
+      category: 'maintenance',
+      trigger: 'violation',
+      rule: 'E2E site check',
+      message: '',
+    });
+    await event(6, 5, {
+      category: 'fault',
+      trigger: 'violation',
+      rule: 'E2E unresolved',
+      message: 'E2E nobody sees this',
+    });
+    // Enough events in project 01 for a second page (50 a page).
+    for (let n = 100; n < 160; n += 1) {
+      await event(n, 6 + (n - 100) / 10, {
+        assetId: craneId,
+        category: 'activity',
+        trigger: 'violation',
+        rule: null,
+        message: `E2E crane activity ${n}`,
+      });
+    }
+  });
+}
+
+async function signInAs(page: Page, who: 'Admin' | 'Site user' | 'Viewer') {
+  const header = page.getByRole('banner');
+  await header.getByRole('button', { name: 'User menu' }).click();
+  await page.getByRole('menuitem', { name: `Sign in as ${who}` }).click();
+  await expect(header.getByText(`Demo ${who}`)).toBeAttached();
+}
+
+async function checkPage(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  const small = await page
+    .locator('main button:visible, main a:visible, main select:visible')
+    .evaluateAll((elements) =>
+      elements.filter((el) => el.getBoundingClientRect().height < 44).map((el) => el.outerHTML),
+    );
+  expect(small).toEqual([]);
+  const axe = await new AxeBuilder({ page }).include('main').analyze();
+  expect(axe.violations.map((v) => v.id)).toEqual([]);
+}
+
+test.beforeAll(seed);
+test.afterAll(async () => withDb(cleanup));
+
+for (const viewport of [
+  { name: '1440', width: 1440, height: 900 },
+  { name: '390', width: 390, height: 844 },
+]) {
+  test.describe(`at ${viewport.name} px`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test('admin: filter, page, mark one read (the bell drops), mark all read for one project', async ({
+      page,
+    }) => {
+      await page.goto('/');
+      await signInAs(page, 'Admin');
+      const bell = page.getByRole('banner').getByRole('link', { name: /^Notifications/ });
+      await expect(bell).toBeVisible();
+      const before = (await bell.getAttribute('aria-label')) ?? '';
+      await bell.click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Notifications' })).toBeVisible();
+      await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
+      await expect(page.getByText('e2e_unknown_category').first()).toBeVisible();
+      await checkPage(page);
+      await shot(page, `notifications-admin-${viewport.name}`);
+
+      await page
+        .getByRole('combobox', { name: 'Project' })
+        .selectOption({ label: 'Sample project 01' });
+      await expect(page).toHaveURL(new RegExp(`project=${PROJECT_01}`));
+      await page.getByRole('button', { name: 'Load more' }).click();
+      await expect(page.getByText('E2E crane activity 100')).toBeVisible();
+
+      await page.getByRole('combobox', { name: 'Category' }).selectOption('violation');
+      await expect(page.getByText('E2E fuel below 20 %')).toBeVisible();
+      await expect(page.getByText('E2E fuel back above 20 %')).toBeVisible();
+      await page.getByRole('button', { name: 'Mark read' }).first().click();
+      await expect(bell).not.toHaveAttribute('aria-label', before);
+
+      await page.getByRole('button', { name: 'Mark all read' }).click();
+      await page
+        .getByRole('alertdialog', { name: 'Mark all read?' })
+        .getByRole('button', { name: 'Mark all read' })
+        .click();
+      await expect(page.getByText('Unread', { exact: true })).toHaveCount(0);
+    });
+
+    test('site user: only project 02, and none of the moved asset from before the move', async ({
+      page,
+    }) => {
+      await page.goto('/');
+      await signInAs(page, 'Site user');
+      await page
+        .getByRole('navigation', { name: 'Main' })
+        .getByRole('link', { name: 'Notifications' })
+        .click();
+      await expect(page.getByText('E2E low oil pressure')).toBeVisible();
+      await expect(page.getByText('E2E site check').first()).toBeVisible();
+      await expect(page.getByText('E2E fuel below 20 %')).toHaveCount(0);
+      await expect(page.getByText(/E2E crane activity/)).toHaveCount(0);
+      await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
+    });
+
+    test('the device card shows recent events', async ({ page }) => {
+      await page.goto('/');
+      await signInAs(page, 'Admin');
+      await page.goto(`/assets/${movedId}`);
+      const panel = page.getByRole('region', { name: 'Recent DATOMS events' });
+      await expect(panel.getByText('E2E low oil pressure')).toBeVisible();
+      await checkPage(page);
+      await shot(page, `device-card-events-${viewport.name}`);
+    });
+
+    test('a viewer has no bell, no item, a not-found page and the API answers 403', async ({
+      page,
+      request,
+    }) => {
+      await page.goto('/');
+      await signInAs(page, 'Viewer');
+      await expect(
+        page.getByRole('banner').getByRole('link', { name: /^Notifications/ }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Notifications' }),
+      ).toHaveCount(0);
+      await page.goto('/notifications');
+      await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
+      const apiOrigin = `http://localhost:${process.env['E2E_API_PORT'] ?? 3300}`;
+      const token = await request.post(`${apiOrigin}/v1/dev/token`, { data: { user: 'viewer' } });
+      const { accessToken } = (await token.json()) as { accessToken: string };
+      const response = await request.get(`${apiOrigin}/v1/events`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      expect(response.status()).toBe(403);
+    });
+  });
+}

@@ -6,6 +6,8 @@ import { useProject, useProjectAssets } from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { MapView, ModeSwitch, iconForAssetType } from '../../components/map';
+import { hasPermission, useAccess } from '../../auth';
+import { ProjectRecentEvents } from '../notifications';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { Button, PageHeading, SidePanel } from '../../components/ui';
 import { AssetDetails } from './components/AssetDetails';
@@ -46,6 +48,7 @@ function toMarkers(assets: readonly ProjectAssetItem[], selectedId: string | und
 function ProjectView({ project }: { project: ProjectDetail }) {
   const layout = useLayoutMode();
   const access = useAssetAccess();
+  const canReadEvents = hasPermission(useAccess(), 'events.read');
   const assets = useProjectAssets(project.id, access.allowed && !access.resolving);
   const [params, setParams] = useSearchParams();
   const [mode, setMode] = useState<MapMode>('2d');
@@ -186,6 +189,17 @@ function ProjectView({ project }: { project: ProjectDetail }) {
           >
             <EquipmentBox projectId={project.id} />
             <EnergyBox projectId={project.id} />
+            {canReadEvents ? (
+              <section
+                aria-labelledby="recent-events-title"
+                className="min-w-0 rounded-lg border border-border bg-surface-raised p-4 shadow-card md:col-span-2 lg:col-span-1"
+              >
+                <h2 id="recent-events-title" className="mb-3 text-lg font-semibold tracking-tight">
+                  Recent events
+                </h2>
+                <ProjectRecentEvents projectId={project.id} limit={5} />
+              </section>
+            ) : null}
           </div>
           <section
             id={panelId('list')}
