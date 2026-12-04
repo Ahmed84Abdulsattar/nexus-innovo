@@ -59,7 +59,7 @@
 | **D21-04c** | Web: restore the Notifications nav item, the `/notifications` route and the header bell (unread count) | frontend | `apps/web/src/app/navigation.ts`, `apps/web/src/app/router.tsx`, `apps/web/src/app/layout/{Header,NotificationBell}.tsx`, `apps/web/src/features/events/index.ts` (route export), `apps/web/src/api/queries/useEvents.ts` (count), `apps/web/test/{nav-by-role,notification-bell}.test.tsx`, `apps/web/e2e-nav/`, `docs/11` (navigation), `docs/05` (routes, web tree) | D21-04b (contract; MSW until merged) | The item and the bell show exactly for roles with `events.read` (viewer: neither, and `/notifications` is not-found); badge hidden at 0, "99+" when capped; accessible name "Notifications, n unread"; count polled every 60 s only while visible; 44 px targets; nav fits or scrolls at 390 px | R-41, R-04, N-09 |
 | **D21-04d** | Web: Notifications list page (filters in the URL, paging, mark read / mark all read, rows as reported) | frontend | `apps/web/src/features/events/` (`NotificationsPage.tsx`, `components/`, `hooks/`), `apps/web/src/components/data/{EventItem,RuleParamsTable}.tsx`, `apps/web/src/api/queries/useEvents.ts`, `apps/web/src/test/events.ts` (MSW), `apps/web/test/notifications.test.tsx`, `docs/11` (new "Notifications" section) | D21-04b, D21-04c | Every field shown as returned with "—" for missing; unknown category shown raw; both violation and revocation rows shown, never paired; filter options from the data; URL reproduces the view; completeness note shown; position-withheld notice; axe clean; phone cards at 390 px | R-40, R-41, N-08, N-09 |
 | **D21-04e** | Web: recent events on the device card, the asset side panel and the project page | frontend | `apps/web/src/features/equipment/DeviceCardPage.tsx`, `apps/web/src/features/project/` (side panel, right column), `apps/web/src/components/data/EventItem.tsx` (shared), `apps/web/src/api/queries/useEvents.ts`, `apps/web/test/{device-card,project-page}.test.tsx`, `docs/11` (device card, project page) | D21-04a, D21-04d (shared `EventItem`) | Without `events.read`: no section and no request; with it: the newest 10 (card) / 5 (panel, project) events as reported, a link to `/notifications` with the filter; "No events recorded" when empty; refreshed every 60 s while open | R-23, R-33, R-40 |
-| **D21-04f** | Live push `event.created` to `project:{id}` after each events run (later) | backend-api / datoms-integration | `apps/worker/src/publish/`, `apps/worker/src/events/events-runner.ts`, `apps/web/src/live/`, `docs/10` (live push), `docs/11` (live updates) | **S4-02** (Web PubSub), S4-06, D21-03f | Message carries ids, times and category only, ≤ 200 per message, never to `portfolio` (test); an open project page refetches its recent events on the message; access revocation closes it like other project messages | R-22, R-40 |
+| **D21-04f** | Live push `event.created` to `project-events:{id}` (joined only with `events.read`) after each events run (later) | backend-api / datoms-integration | `apps/worker/src/publish/`, `apps/worker/src/events/events-runner.ts`, `apps/web/src/live/`, `docs/10` (live push), `docs/11` (live updates) | **S4-02** (Web PubSub), S4-06, D21-03f | Message carries ids, times and category only, ≤ 200 per message, never to `portfolio` (test); an open project page refetches its recent events on the message; access revocation closes it like other project messages | R-22, R-40 |
 | **D21-04g** | QA: end-to-end, performance and rule-4 checks; live contract check once Q77 gives a key | qa | `apps/web/e2e-api/notifications.spec.ts`, `db/bench/screens.ts` (if not done), `tests/load/` (bell scenario), `tests/contract/` (events shape), `docs/14` (checklist line), `docs/06` §6c (bench rows) | D21-04a to D21-04e, D21-03f | §7 QA plan passes; results pasted in the PR | N-04, N-07, R-40, R-41 |
 
 **Estimate:**
@@ -207,7 +207,7 @@
    | `events.sweep_interval_minutes` | `60` | How often the last `events.sweep_hours` are read again. 0 = off; else 15 to 1,440. |
    | `events.sweep_hours` | `24` | Length of the sweep window. 1 to 168. |
    | `events.backfill_days` | `7` | Furthest catch-up after an outage or on the first run. 1 to 31. |
-   | `events.max_calls_per_tick` | `3` | DATOMS events calls per tick. 1 to 10. |
+   | `events.max_calls_per_tick` | `3` | DATOMS events calls per tick. 1 to 5 (security review L3). |
    | `events.forbidden_retry_minutes` | `60` | After a 403 (no `events_read`), try again this often. 15 to 1,440. |
    | `events.unread_window_days` | `30` | The bell and `unread=true` count only events this recent. 1 to 365 (read by the API). |
 
@@ -237,7 +237,13 @@
      - `warnings[]` with the codes `events_forbidden`, `events_disabled`, `unresolved_entities`, `history_skipped`, `window_shrunk`, `total_capped`, `invalid_events`, `event_time_changed`, `backfill_limited`
    - Add it to `syncRunDetailsSchema`.
 3. `schemas/admin-integrations.ts`: `events_sync` is added to `SYNC_RUN_JOBS`.
-4. `event-redaction.ts`: `redactEventPositions(event, locationShown: boolean)` applies ADR 0015 §7. It returns the event without position-key elements (`isLocationKey`) when `locationShown` is false, and with `message` set to null when at least one element was removed (the rule name is kept). It also returns `{ positionParamsRemoved, messageWithheld }`.
+4. `event-redaction.ts`: `redactEventPositions(event, locationShown: boolean, { categoryWithheld })` applies ADR 0015 §7. It returns the event without position-key elements (`isLocationKey`) when `locationShown` is false, and with `message` set to null when at least one element was removed (the rule name is kept). It also returns `{ positionParamsRemoved, messageWithheld }`.
+   - **Security review M1 (as built):** when `locationShown` is not `true`, `containsCoordinates` also checks the message, the rule name and every text `value` / `threshold` (decimal pairs, degree and DMS forms, a position word followed by a number) and nulls a match (`positionValuesRemoved`, `ruleNameWithheld`); and `categoryWithheld` (from `eventLocationDecision`, true for a withheld category or an unreadable withheld list) withholds the whole message until Q87 is answered. `geofence`, `fence`, `address` and `altitude` are position words (`LOCATION_KEY_TOKENS`, also bound by `locationKeySql`).
+   - **Re-check (as built):** M-a: `containsCoordinates` also finds pairs of any precision (first number a latitude, bounded separators), hemisphere forms, camelCase and suffixed position words, plus codes, what3words, MGRS, UTM and DMS without a degree sign; the accepted over-matches are listed in ADR 0015 §7. M-b: for a withheld category all free text (message, rule name, text values) is withheld, and the rule name goes with the message when a position element was removed. L-a: an asset of unknown category counts as withheld. L-c: `categoryWithheld` wins over `locationShown = true`. L-d: `parseEventsSettings` also falls back to both poll defaults when `lookback_minutes * 60 / poll_interval_seconds > 48`.
+   - **Backlog (re-check):** if DATOMS sends keys such as `modbus_address` or `slave_address`, add an exact-key exception list next to `LOCATION_KEY_TOKENS` (shared with `locationKeySql`) rather than removing the `address` or `fence` tokens.
+   - **Backlog (re-check):** the `events.event_read` partition loop in `db/roles.sql` still walks `pg_inherits`; switch it to `pg_partition_tree`, like the `events.event` and `asset_location_history` loops.
+   - **Settings (security review L3, as built):** `events.max_calls_per_tick` is 1 to 5, and `parseEventsSettings` falls back to both sweep defaults when `sweep_hours * 60 / sweep_interval_minutes > 48`.
+   - **One link (security review L1, as built):** CHECK `event_one_link_check (asset_id IS NULL OR project_id IS NULL)`, and the worker branch of the trigger refuses setting both links (42501). **Partitions (L2):** `db/roles.sql` revokes INSERT, UPDATE, DELETE and TRUNCATE on every `events.event` partition from both app roles.
    - It is pure and has a truth table: reviewed, withheld, unreviewed, unknown and null category; site; unresolved; zero, one and several position elements; non-position elements kept; nested values never inspected (rule_params values are scalars).
 
 **Tests:**
@@ -254,9 +260,9 @@
    - One query for the site entities: the active `core.project_source` (`unlinked_at IS NULL`, same `source_system`) returning `project_id`. Identity only; never a name match.
    - Read the two privacy lists once per run (`privacy.location_reviewed_category_ids`, `privacy.location_withheld_category_ids`) and compute `isLocationShown` per asset (the worker's existing helper). An unreadable list means not shown (fail closed).
 2. **`events-rules.ts` (pure):**
-   - Builds the row from `SourceEvent`: the columns of ADR 0015 §3.1. `title` = `ruleName ?? message ?? ''` **after** redaction.
+   - Builds the row from `SourceEvent`: the columns of ADR 0015 §3.1. `title` = `ruleName ?? ''` **after** redaction, **never the message** (D21-03d security review L5: a future text search must not reach a message whose location is not shown).
    - `payload` = `{ entityType, entityExternalId, recordedAt, ruleName, ruleParams, redaction? }`.
-   - It applies `redactEventPositions`.
+   - It applies `redactEventPositions` with `eventLocationDecision` (`locationShown` and `categoryWithheld`).
    - It decides the links: asset → `asset_id`; site → `project_id`; otherwise both NULL (unresolved).
 3. **`events-store.ts`:** one transaction per page (at most 1,000 events). It checks the term signal first (`07` §4 item 22).
    - Partition guard: drop rows older than the oldest `events.event` partition (read once per run from the catalog, as the live poll does) and count them `historySkipped`.
@@ -305,7 +311,8 @@
    - The same scheduler rules: leader only, no overlap, the next run one interval after the previous one finished, the interval times the events budget slow-down (×2, ×5 above 80%).
    - `refreshBudgetShare('events')` first (`07` §4 item 18).
    - `DATOMS_LIVE=false` uses the fixtures.
-   - Outside prod with `DATOMS_LIVE=true`: the job runs only when `events.enabled = true`. The events list has no id mode, so the poll subset cannot limit it: say so in `07` and keep dev off by default.
+   - Outside prod with `DATOMS_LIVE=true`: the job calls DATOMS only when the worker's environment has **`DATOMS_EVENTS_NONPROD=true`** and `events.enabled = true` (D21-03d security review L4, ADR 0015 §2: an explicit opt-in that does not depend on database values). Otherwise it records `events_disabled` and reads nothing. The events list has no id mode, so the poll subset cannot limit it: say so in `07` and keep dev off by default. Test: `APP_ENV=dev`, `DATOMS_LIVE=true`, `events.enabled = true` and no `DATOMS_EVENTS_NONPROD` makes no events call.
+   - `DATOMS_EVENTS_NONPROD` is parsed in the worker env schema as a strict `'true' | 'false'` enum (default `'false'`; any other value fails the boot), and the worker logs once at boot whether it is on. It is never set in the default dev pipeline, the GitHub Actions workflows or the Bicep app settings: a developer sets it by hand for a live check (D21-03d security re-check).
 6. **403 switch-off (`datoms-auth-gate.ts`, P14):**
    - The gate trips only on 401, or on a 403 whose endpoint is `assets.list` or `telemetry.bulk`.
    - An events 403 sets `forbiddenSince`, writes a `skipped` run with `events_forbidden` and logs `nexus.datoms.events_forbidden` once per state change.
@@ -327,6 +334,7 @@
 - budget skip; leader loss mid-window (pages written stay, `readThrough` does not move past an incomplete window);
 - restart restores the cursor and the budget;
 - **a simulated 24 h run reproduces ADR 0015 §2** (≤ 1,600 calls, never more than 8 in 5 min, ≤ 70 in an hour at 1 to 3 sweep pages; the busy-day script stays ≤ 15 in 5 min);
+- **the same simulation at the most aggressive in-range settings** (D21-03d security review L3: `poll_interval_seconds` 60 with `lookback_minutes` 48 (48 re-reads, the poll cross-field limit of L-d), `sweep_interval_minutes` 15 with `sweep_hours` 12 (48 re-reads, the cross-field limit), `max_calls_per_tick` 5, `backfill_days` 31), at share **1.0 and 0.1**, asserts at most **90%** of each events cap (5 min, 1 h, 24 h) in every window;
 - **rule 4:** API traffic does not change the number of `events.list` rows in `integration.api_call` (the API has no DATOMS dependency; the existing boundary test is extended to the events module).
 
 **Docs:**
@@ -400,7 +408,7 @@ Further rules:
 - Leadership (all projects, no `admin.projects.manage`) gets (a) and (b) without the project filter but **not** (c) (Q66).
 
 **Location redaction at read:**
-- For each asset event, compute `locationShown` with `locationShownSql` (`project-summary.repository.ts`) on the asset's **current** `source_type_id`, then apply `redactEventPositions` (shared).
+- For each asset event, compute `locationShown` with `locationShownSql` (`project-summary.repository.ts`) on the asset's **current** `source_type_id`, then apply `redactEventPositions` (shared) with `categoryWithheld` from the current withheld list (`eventLocationDecision`; an unreadable list counts as withheld). `positionWithheld` is true when any of the counts or flags it returns is set (D21-03d security review M1).
 - Site events have no category, so `locationShown` is false for them: position elements are removed and the message is withheld when one was removed (fail closed, matching the worker). Unresolved events are never returned.
 
 **Steps:**
@@ -545,13 +553,16 @@ Each user sees exactly the expected set, and `project` is always one of the call
 ### D21-04f · Live push `event.created` (later; blocked by S4-02)
 
 **Steps**
-1. After each events run, for each new event with a visible project, publish `event.created` `{ projectId, at, events: [{ id, occurredAt, category }] }` to `project:{id}`.
+1. After each events run, for each new event with a visible project, publish `event.created` `{ projectId, at, events: [{ id, occurredAt, category }] }` to the separate group **`project-events:{id}`**, never to `project:{id}` (ADR 0015 §9, D21-03d security review M2).
+   - `POST /v1/live/subscriptions` joins `project-events:{id}` only after a server-side check of `events.read` and the project scope; a viewer (no `events.read`) is joined to `project:{id}` only.
+   - An access change that removes `events.read` or the project closes the connection (the existing revocation path).
    - The project is the period's project at `occurred_at`, or the site link's.
+   - **Retired projects (security re-check):** the `project-events:{id}` subscription check and the choice of the project to publish to follow the same retired-project rule as the read endpoints (D21-04a, `/assets/{id}/trend`): a retired project's group is joinable only by an all-projects admin, and an event whose period project is retired is published only to that group.
    - At most 200 events per message, chunked under 1 MB.
-   - Never to `portfolio`, never with message text or rule values.
+   - Never to `portfolio` or `project:{id}`, never with message text, rule names or rule values.
 2. Web: in `live/`, an open project page and device card invalidate their recent-events queries on the message. The bell stays on its 60 s poll (ADR 0015 §9).
 
-**Tests:** publisher unit tests (chunking; never `portfolio`, the existing test extended); web query invalidation.
+**Tests:** publisher unit tests (chunking; never `portfolio` or `project:{id}`, the existing test extended); the subscription endpoint joins `project-events:{id}` only with `events.read` and scope; **a viewer connection never receives event data** (subscribed to the project, it gets no `event.created` and its join to `project-events:{id}` is refused); removing `events.read` from a role closes the connection; a retired project's group is joined only by an all-projects admin and a scoped user subscribed to it gets no `event.created` (the retired-project rule of the read endpoints); web query invalidation.
 
 **Docs:** `docs/10` "Live push" (restore `event.created` in the slim form); `docs/11` "Live updates".
 
@@ -596,7 +607,7 @@ D21-03a: as soon as Ahmed merges ADR 0015 (docs only, first)
 | ADR 0012 | Site events through active `core.project_source` links (identity only). Asset events use periods (ADR 0015 amends §6 for asset events). |
 | ADR 0013 | Freshness labels are never events. The DATOMS `offline` activity events are shown as reported, separate from Nexus's label. |
 | ADR 0014 | Superseded only for Notifications. Everything else (no derived values, no placeholders) applies to the new screens. |
-| Q55 / Q71 location | One shared redaction (`redactEventPositions`) at ingest and at read. Fail closed for withheld, unreviewed, unknown, site and unresolved. Fixtures redacted. Q87 asks about message text. |
+| Q55 / Q71 location | One shared redaction (`redactEventPositions`) at ingest and at read, with a coordinate detector for free text and the whole message withheld for withheld categories (security review M1). Fail closed for withheld, unreviewed, unknown, site and unresolved. Fixtures redacted. Q87 asks about message text. |
 
 ## 6. Security review points (for the security-reviewer on each PR)
 
@@ -629,7 +640,7 @@ D21-03a: as soon as Ahmed merges ADR 0015 (docs only, first)
    - `category` filter values are bound parameters.
 6. **Location privacy.**
    - The truth table at both ends; a category withheld after ingest is hidden at read.
-   - Messages withheld when a position element was removed (Q87 interim).
+   - Messages withheld when a position element was removed, when free text looks like a position (`containsCoordinates`), and always for withheld categories (Q87 interim, security review M1).
    - Recorded fixtures redact positions, and withheld categories' free text.
 7. **Availability.**
    - An events 403 does not pause the bulk poll (P14).
@@ -639,7 +650,7 @@ D21-03a: as soon as Ahmed merges ADR 0015 (docs only, first)
    - The existing per-user and per-IP rate limits apply.
 8. **Budget abuse.** `events.*` settings are deploy-only (the 0011 trigger), so no admin request can raise DATOMS call volume. The share ceiling applies to the events group.
 9. **Boundaries.** The per-asset, per-site and single-event DATOMS paths are reachable only from `scripts/`. `apps/api` and `apps/web` never import DATOMS code.
-10. **Live push (D21-04f).** Ids, times and category only. Never `portfolio`. Revocation closes project groups as today.
+10. **Live push (D21-04f).** Ids, times and category only, to the separate group `project-events:{id}`, which the subscription endpoint joins only after checking `events.read` plus scope (security review M2; a payload-free ping on `project:{id}` was rejected because it still tells viewers when events happen). Never `portfolio` or `project:{id}`. A viewer connection never receives event data (test). Revocation, including losing `events.read`, closes the connection as today.
 
 ## 7. QA plan (D21-04g plus each task's own tests)
 
@@ -777,11 +788,11 @@ D21-03a: as soon as Ahmed merges ADR 0015 (docs only, first)
 - S4-07 and S6-07: append to the scope step: "Recent DATOMS events come back (D21-04e, ADR 0015)."
 - New section "D21 · Notifications from DATOMS Customer Events (ADR 0015)" with one row per task of §2 (ID, title, work package "Notifications", owner, steps "see `docs/sprints/D21-events.md`", depends on, estimate, acceptance check, requirement).
 
-**Behaviour docs, with their tasks:** `docs/05` [D21-03f, D21-04a, D21-04c], `docs/06` [D21-03d, D21-03e, D21-03f, D21-04g], `docs/07` [D21-03b, D21-03f], `docs/14` [D21-04g: the checklist line "event endpoints scope asset events by `asset_project_period` at `occurred_at` and site events by `e.project_id`; unresolved events are never returned (ADR 0015)"], `docs/03` §4.2 [D21-03f, only if it still says alerts come from the bulk rows].
+**Behaviour docs, with their tasks:** `docs/05` [D21-03f, D21-04a, D21-04c], `docs/06` [D21-03d, D21-03e, D21-03f, D21-04g], `docs/07` [D21-03b, D21-03f], `docs/14` [D21-04g: the checklist line "event endpoints scope asset events by `asset_project_period` at `occurred_at` and site events by `e.asset_id IS NULL AND e.project_id` in scope; unresolved events are never returned (ADR 0015)"], `docs/03` §4.2 [D21-03f, only if it still says alerts come from the bulk rows].
 
 ## 9. New open questions (to add with D21-03a)
 
 | # | Question | For | Blocks | Status |
 |---|---|---|---|---|
-| Q87 | **Event text and positions for withheld or unreviewed categories.** A DATOMS event can carry a rule parameter that is a position (`lat`, `long`, …), and its `message` may then name the position or a place (for example a geofence rule on a vehicle). ADR 0015 §7 drops position parameters for withheld, unreviewed or unknown categories, and withholds the message of such an event. Messages of events with no position parameter are shown as reported, also for vehicles (Car, Bus, Truck and the pickups in Construction Equipment). Is that acceptable under Innovo's data classification and the UAE PDPL (Q55), or should every event message of a withheld category be hidden too? | Innovo (with Q55) | D21-03e, D21-04a (redaction rule; a change is one shared function) | Open (raised 2026-12-04, ADR 0015) |
+| Q87 | **Event text and positions for withheld or unreviewed categories.** A DATOMS event can carry a rule parameter that is a position (`lat`, `long`, …), and its `message` may then name the position or a place (for example a geofence rule on a vehicle). ADR 0015 §7 drops position parameters for withheld, unreviewed or unknown categories (and site and unresolved events), and withholds the message of such an event. Interim rule since the D21-03d security review (M1, re-check M-a, M-b, L-a): free text that looks like a position (a coordinate pair of any precision, a degree, DMS or hemisphere form, a position word with a number, a plus code, what3words, MGRS or UTM) is removed for those events too; the rule name goes with the message when a position element was removed; and all free text (message, rule name, text values) of a **withheld** category (Car, Bus, Truck) or of an asset of unknown category is withheld. The detector over-matches on purpose (for example `DG 1, 2 running`, `Load 10-20 %`, `12V AC 230`, `2d12m`), which hides such text for those events only. Messages of unreviewed but known categories (for example the pickups in Construction Equipment once unreviewed), site events and unresolved events with no detected position are shown as reported. Is that acceptable under Innovo's data classification and the UAE PDPL (Q55)? May withheld categories show their messages again, or should unreviewed categories lose theirs too? | Innovo (with Q55) | D21-03e, D21-04a (redaction rule; a change is one shared function) | Open (raised 2026-12-04, ADR 0015) |
 | Q88 | **Which events count on the bell?** DATOMS `activity` events (a DG turning on or off, an asset going offline or coming back) may be frequent, so the unread count could be dominated by them. Should the bell count every category (as built: all, as reported), or only some (for example `fault`, `violation`, `maintenance`)? If only some, it becomes a deploy-only setting `events.bell_categories` (data, never code); the list always shows every category. | Ahmed | D21-04b, D21-04c | Open (raised 2026-12-04, ADR 0015) |

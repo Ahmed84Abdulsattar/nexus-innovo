@@ -30,9 +30,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 
 -- ---------------------------------------------------------------------
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
--- Trigger functions (core.touch_updated_at, access.notify_access_change) need no grant.
+-- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update) need no grant.
 -- ---------------------------------------------------------------------
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry FROM PUBLIC, nexus_api, nexus_worker;
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
@@ -149,12 +149,28 @@ GRANT INSERT (name) ON core.project TO nexus_worker;
 -- with the feeding of descriptive fields by a source (ADR 0012 section 4.4), and then name_changed_at stays out of it.
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
--- events.event: INSERT, and UPDATE only on the columns a later alert update changes. Not id, occurred_at
--- (the partition key: moving a row into an old partition would defeat the retention floor in
--- core.drop_partitions_before), source_system, external_id or received_at.
+-- events.event: events never change (ADR 0015 section 3.3, migration 0015). The worker inserts an event once and may
+-- later fill only the links that were unknown when it was stored (asset_id, project_id); every DATOMS column, the BIM
+-- links, id, occurred_at (the partition key: moving a row into an old partition would defeat the retention floor in
+-- core.drop_partitions_before), source_system, external_id and received_at stay as written. The trigger
+-- event_guard_worker_update also refuses a change of a link that is already set (fill once). The REVOKE removes the
+-- older, wider column list too (revoking a table privilege revokes the column privileges of the same kind).
 GRANT INSERT ON events.event TO nexus_worker;
-GRANT UPDATE (project_id, asset_id, building_id, level_id, zone_id, category, severity, title, message,
-              source_state, cleared_at, payload) ON events.event TO nexus_worker;
+REVOKE UPDATE ON events.event FROM nexus_worker;
+GRANT UPDATE (asset_id, project_id) ON events.event TO nexus_worker;
+-- The partitions of events.event are tables of their own: neither app role may write them directly (D21-03d security
+-- review L2), so every write goes through the parent, its column grant and the fill-once trigger. SELECT on them comes
+-- from the schema-wide grant above. Partitions created later get no grants at all (no default privileges).
+DO $$
+DECLARE child regclass;
+BEGIN
+  FOR child IN
+    SELECT t.relid FROM pg_partition_tree('events.event'::regclass) t
+     WHERE t.relid <> 'events.event'::regclass
+  LOOP
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %s FROM nexus_worker, nexus_api', child);
+  END LOOP;
+END $$;
 -- (no access to the read-state tables events.event_read and its partitions, below)
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA integration TO nexus_worker;
 -- Least privilege (S3-03 security review): the call log is append-only for the worker, and the live poll

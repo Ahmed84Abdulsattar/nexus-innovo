@@ -70,6 +70,18 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'linking.max_projects_created_per_run',
   'display.timezone',
   'archive.enabled',
+  // DATOMS Customer Events (ADR 0015, migration 0015; parsed by parseEventsSettings in events-settings.ts). Deploy-only
+  // like budget.* and poll.*: they decide how many DATOMS events calls the worker makes, and the events quota is
+  // shared per key and organisation (Q81), so no admin request may raise it. The 0011 guard already refuses them.
+  'events.enabled',
+  'events.poll_interval_seconds',
+  'events.lookback_minutes',
+  'events.sweep_interval_minutes',
+  'events.sweep_hours',
+  'events.backfill_days',
+  'events.max_calls_per_tick',
+  'events.forbidden_retry_minutes',
+  'events.unread_window_days',
 ] as const;
 
 /**

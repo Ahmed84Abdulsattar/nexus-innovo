@@ -5,6 +5,7 @@
 - **Task:** S3-10 (docs only), architect agent, 2026-11-27.
 - **Evidence used:** the recorded responses in `packages/datoms-client/fixtures/` (Asset List of 2026-10-22, 74 assets; four bulk fleet runs of 2026-10-14, 22 assets), `docs/07` sections 2 to 3.6, `docs/source/datoms-parameters.md`, `docs/open-questions.md` and the approved energy parameter list (`docs/proposals/energy-parameters.md`, on branch `S4-03-project-summary-apis`, Q60). No live call was made: the test key expired on 10 Nov 2026 (Q7). The v4 PDF could not be rendered in this session, so its content is taken from its summary in `docs/07` section 2.
 - **Re-run this audit** whenever DATOMS sends new fields or parameter lists (Q21, Q22, Q51, Q63, Q65) or the fixtures are re-recorded. A row moves from "Do not build" to "Build" only through a new backlog task.
+- **Re-run 2026-12-04 for ADR 0015:** Customer Events supply alerts; the rows below for R-23, R-33, R-40, R-41, S4-02, S4-07, S6-04, S6-07, S6-08, S7-04 and C5 are updated.
 
 ## 1. How to read the tables
 
@@ -32,6 +33,7 @@ What counts as "from the API":
 | Parameter list | Keys, display names and units for the four energy categories. **No CO2 key, no site total, no ownership, no area field.** The five new categories have no list (Q51) | `docs/source/datoms-parameters.md` |
 | Fault and warning flags | DG Set parameters `gt_under_fault` (Genset in fault), `com_shtdn_st` (Common shut down), `com_elec_trip_st` (Common electric trip), `com_warn_st` (Common warning), `com_notificatn_st` (Common notification), `gt_availability`, `under_maintenance`, `dg_lock_status`: ordinary parameters, `null` on all 8 DGs in all 4 runs | `bulk-fleet-summary.json` (`nullsByCategory["DG Set"].alwaysNull`); Q65 |
 | Headers | `X-RateLimit-Unit`, `-Limit`, `-Remaining`, `-Reset`, `Retry-After`; `pagination.total` | `07` §2.3, §3.3 |
+| `GET /events` (Customer Events; worker only, ADR 0015) | `id`, `category`, `trigger_type`, `entity_type`, `entity_id`, `generated_at`, `recorded_at`, `rule_template_name`, `message`, `rule_params[]`; no severity, no cleared state; 365-day retention at DATOMS | `docs/source/datoms-api-v4.md` §5; synthetic fixtures until Q77 |
 | `GET /assets/{id}/data/latest` | The same values as a bulk row. CLI checks only (ADR 0010) | `asset-latest-*.json` |
 
 ## 3. Requirements (`docs/02`)
@@ -41,7 +43,7 @@ What counts as "from the API":
 | R-01 | Entra ID sign-in | n/a (Entra ID) | `08` §1, §2 | Build |
 | R-02 | Entra groups mapped to roles | n/a (Entra ID, Nexus DB) | `08` §3; S2-06 merged | Build |
 | R-03 | Project scope | n/a (Nexus DB) | `08` §4 | Build |
-| R-04 | Navigation by role | n/a | S1-08 merged | Build. The Notifications item is removed (section 8). |
+| R-04 | Navigation by role | n/a | S1-08 merged | Build. The Notifications item was removed by S6-08 and is restored by D21-04c (ADR 0015, section 8). |
 | R-05 | Audit log | n/a | S1-04 merged | Build |
 | R-10 | A marker per project; DATOMS sites with coordinates | Partly | Asset List has `site_id` / `site_name` only (11 of 74 assets, one site); no site coordinates (section 2). Project coordinates are admin entries (R-63) | Build (built in S2-01, S2-03). Markers come from Nexus projects, linked to DATOMS sites by `site_id` (ADR 0012). Whether admin-entered project fields stay on screen under the rule is Q62. |
 | R-11 | Project state colour | No | No state field in the API (section 2); Q2 | **Ask** Ahmed (Q62). Built in S2-03 from the admin-held state (`11`, fixed Nexus list). Kept as built until Q62; nothing more is added. |
@@ -50,7 +52,7 @@ What counts as "from the API":
 | R-20 | Site map 2D / satellite / 3D | n/a (ArcGIS); positions Partly | `09`; positions as for R-21 | Build |
 | R-21 | Asset pins: position, DATOMS status, icon per type | Partly | Position and status on the 22 energy assets only; none on the 52 new-category assets (section 2, Q63); no hoist category (Q33); Car, Bus, Truck positions withheld (Q55) | **Build partly.** Built: a pin for every physical asset with a reported position (privacy setting applied), icon from `asset_type.icon` (data), colour from the DATOMS label through `status_map`, the label as text, a "Not on map" list. Dropped: the hoist icon; the promise of all four colours: amber (idle) and red (maintenance) appear only if DATOMS reports a label an admin maps to them, and no such label exists today. Pulse or blink stays Q19. |
 | R-22 | Live updates | Yes | Values: bulk poll every 60 s. Status and position: Asset List every 60 s (`07` §3.6, Q54, D21-02) | Build. A status change reaches the screen within about the Asset List interval (300 s) plus one push, not within 2 poll cycles (note added to `02`). |
-| R-23 | Side panel: all readings, last update, faults and alerts, today's timeline | Partly | Readings and `data.time` from bulk: Yes. Faults: only the DG flag parameters (section 2), always `null` so far. Alerts: none (Q22). Timeline: `asset_status_history`, written from the DATOMS status: Yes | **Build partly.** Built: every parameter with its per-type name and unit, last update, the DG fault and warning flags as ordinary readings, the timeline "observed by Nexus". Dropped: "alerts from DATOMS". |
+| R-23 | Side panel: all readings, last update, faults and alerts, today's timeline | Yes | Readings and `data.time` from bulk: Yes. Faults: only the DG flag parameters (section 2), always `null` so far. Events: DATOMS Customer Events (`GET /events`, ADR 0015). Timeline: `asset_status_history`, written from the DATOMS status: Yes | **Build.** Built: every parameter with its per-type name and unit, last update, the DG fault and warning flags as ordinary readings, the timeline "observed by Nexus", plus recent DATOMS events (ADR 0015). |
 | R-24 | Box 2: tower cranes, hoists, total equipment, each with idle | Partly | Asset counts per category: Yes (Tower Crane 5, Construction Equipment 36, Car 9, Bus 1, Truck 1). Their status is `null` (section 2). No idle label. No hoist category. The five new categories are not mapped to Nexus asset types yet (Q51), so they are `generic` | **Build partly.** Built: the count per asset type present in the project (rows come from the data, no fixed rows) and per DATOMS status label where one is reported ("no data yet" otherwise). Dropped: the idle counts and the hoist row. Tower cranes count in a project only after an admin assigns them (DATOMS gives them no site link). |
 | R-25 | Box 3: DGs with running state, total load or energy produced, solar generation, mains-to-solar ratio | Partly | Per-asset bulk values (approved list, Q60); DG labels `running`, `stopped`, `offline`; no site-level row, no ratio, no CO2 key (section 2, Q3) | **Build partly.** Built: the DG count and each DG's DATOMS status; per-asset load and energy (`watt`, `enrg`, `calculated_energy`, `mt_power`, `mt_energy`), solar generation per inverter (`inv_power`, `sol_enrg`), fuel (fuel tanks included, Q36). Dropped: total energy load (a sum), site totals, the mains-to-solar ratio (also "from both inputs", which would be a calculated value). |
 | R-26 | "Coming later" slots: weather, manpower, materials, gallery / CCTV / drone | No | No source in phase 1 (`13`) | **Do not build.** No slot, box, button or "coming later" text. The hooks in `13` stay as data model and layout room only. |
@@ -58,9 +60,9 @@ What counts as "from the API":
 | R-30 | Equipment table: ID, name, type, make/model, status, extra fields | Yes | `id`, `name`, `category_name`, `asset_info.make` / `model` (mostly `null`, shown "—"), `status` (22 of 74) | Build. The status column shows the DATOMS label or "no data yet"; the status filter offers only labels present in the data; extra nameplate keys are optional columns. |
 | R-31 | Energy page: ribbon, table with ownership and status, load / distribution / solar charts | Partly | As R-25; no ownership key in `asset_info` (section 2); nameplate `kva`, `capacity`, `system_capacity_kwp` present | **Build partly.** Built: a ribbon of reported counts and per-asset values; the table with ID, name, type, DATOMS status and nameplate columns; fuel tanks included (Q36); load and solar trends per asset from rollups. Dropped: the Ownership column; "load distribution" as computed shares. |
 | R-32 | Trend charts from rollups, with coverage | Yes | Nexus rollups of bulk values (ADR 0007), S4-01 merged | Build |
-| R-33 | Device card: latest values, today's timeline, recent alerts | Partly | Values: Yes. Timeline: Yes (status read every 60 s since D21-02, so precision about 60 s, Q54). Alerts: No | **Build partly.** Built: all latest values, the nameplate, the timeline. Dropped: "recent DATOMS alerts". |
-| R-40 | Alerts exactly as DATOMS reports them | No | No alert, event or severity field in the bulk rows or the Asset List (section 2); DATOMS has not sent alert field names (Q22, Q47) | **Do not build.** Re-open as a new task only when DATOMS supplies alert fields. |
-| R-41 | Bell with unread count, filtered list | No | Depends on R-40 | **Do not build.** Remove the placeholder bell and nav item (section 8). The `events.*` tables stay, unused (no migration). |
+| R-33 | Device card: latest values, today's timeline, recent alerts | Yes | Values: Yes. Timeline: Yes (status read every 60 s since D21-02, so precision about 60 s, Q54). Events: Yes, DATOMS Customer Events (ADR 0015) | **Build** (recent events back, ADR 0015) |
+| R-40 | Alerts exactly as DATOMS reports them | Yes (Customer Events, not the bulk rows) | DATOMS Customer Events (`GET /events`, section 2; `docs/source/datoms-api-v4.md` §5). The bulk rows and the Asset List still carry no alert field | **Build** (ADR 0015; D21-03, D21-04) |
+| R-41 | Bell with unread count, filtered list | n/a (Nexus DB over R-40 data) | Read state in `events.event_read` and `events.read_marker` (`06` §3 item 11) | **Build** (D21-04b to D21-04d) |
 | R-50 | Explorer: any site, asset, parameter, range; CSV | Yes | Every bulk key is stored in `telemetry.parameter` per source type (ADR 0011); rollups | Build. This is the main place where every DATOMS value appears. |
 | R-60 | Users and roles | n/a | S2-06, S3-07 merged | Build |
 | R-61 | Integration health | Yes | Rate-limit headers, `integration.api_call`, `sync_run` | Build (S3-06 in review) |
@@ -84,12 +86,12 @@ Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merge
 
 | ID | What it needs from data | Available from DATOMS API? | Evidence | Decision |
 |---|---|---|---|---|
-| S4-02 | Status and position changes to push | Yes | Asset-state job (`07` §5); bulk poll | Build. `asset.updated` comes from the asset-state job (60 s), `values.updated` from the poll. `event.created` is not sent (no alerts). |
+| S4-02 | Status and position changes to push | Yes | Asset-state job (`07` §5); bulk poll | Build. `asset.updated` comes from the asset-state job (60 s), `values.updated` from the poll. `event.created` comes back with D21-04f after S4-02. |
 | S4-03 | Box 2 counts, Box 3 values | Partly | As R-24, R-25 | **Build partly.** Built: counts per type and per DATOMS status label; per-asset energy values (Q60 list). Dropped: idle counts, hoist row, site totals display (`siteMetrics` stays empty and the UI shows nothing for it), the "coming later" Boxes 1 and 4 in the acceptance check. |
 | S4-04 | Project page layout | n/a (layout) | R-26 | **Build partly.** Built: site map, Box 2, Box 3, asset side panel. Dropped: the space kept for manpower and materials (R-26). |
 | S4-05 | Pins: icon per type, colour per DATOMS status | Partly | As R-21 | **Build partly.** Built and dropped as R-21. |
 | S4-06 | Live updates on pins and boxes | Yes | S4-02 | Build |
-| S4-07 | Side panel: readings, faults, last run | Partly | As R-23 | **Build partly.** Built: readings, the DG flag parameters as reported, "last run" from the stored DATOMS status history ("observed by Nexus"). Dropped: a faults and alerts list. |
+| S4-07 | Side panel: readings, faults, last run | Yes | As R-23 | **Build**: readings, flags, last run and recent DATOMS events (D21-04e) |
 | S5-01 | Generators, solar, mains, loads by area, site totals, CO2 | Partly | As R-25; no area field (section 2) | **Build partly.** Built: generators with their DATOMS status, solar inverter, mains and sub-meter values per asset (Q60 list), each sub-meter under its DATOMS name (for example "Laydown Area (sub-meter)"). Dropped: loads grouped by area, site totals, total load, CO2. |
 | S5-02 | Energy table data incl. owned / hired | Partly | No ownership key (section 2) | **Build partly.** Built: ID, name, type, DATOMS status, nameplate keys (`kva`, `capacity`, `system_capacity_kwp`), fuel tanks (Q36). Dropped: owned / hired. |
 | S5-03 | Trend endpoints | Yes | Rollups (S4-01) | Build. History scopes by `core.asset_project_period` (`08` §4). |
@@ -100,15 +102,15 @@ Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merge
 | S6-01 | Equipment API with native fields | Yes | Asset List, bulk | Build. Also return the fields in section 7 (category name, site name, lifecycle status, created time, every `asset_info` key). |
 | S6-02 | Device card API: latest values, today's timeline | Yes | Bulk; `asset_status_history` | Build. Timeline precision is the Asset List interval (60 s), not one bulk poll. |
 | S6-03 | Box 2 counts: cranes, hoists, all equipment (total / idle) | Partly | As R-24 | **Build partly.** Built and dropped as R-24. |
-| S6-04 | Notifications from the bulk response | No | As R-40 | **Do not build.** |
+| S6-04 | Notifications from the bulk response | Yes (Customer Events) | As R-40 | **Replaced** by D21-03b to D21-03f and D21-04a (Customer Events, not the bulk rows) |
 | S6-05 | Box 2 component | Partly | As R-24 | **Build partly.** Built: rows per asset type present, counts per DATOMS label. Dropped: idle column, hoist row. |
 | S6-06 | Equipment table | Yes | As R-30 | Build. Status filter: only labels present. |
-| S6-07 | Device card | Partly | As R-33 | **Build partly.** Built: all latest values, nameplate, timeline, the section 7 fields. Dropped: recent alerts. |
-| S6-08 | Bell and notifications list | No | As R-41 | **Do not build.** The task instead removes the placeholder bell, nav item and route (section 8). |
+| S6-07 | Device card | Yes | As R-33 | **Build**: all latest values, nameplate, timeline, the section 7 fields, also recent events (D21-04e) |
+| S6-08 | Bell and notifications list | n/a (Nexus DB over R-40 data) | As R-41 | **Replaced** by D21-04b to D21-04d: bell, nav item and route restored |
 | S7-01 | Explorer API | Yes | As R-50 | Build. Whether all-projects roles also see assets with no project is Q66. |
 | S7-02 | Security hardening | n/a | `08` §6 | Build |
 | S7-03 | Explorer screens | Yes | As R-50 | Build |
-| S7-04 | Permission tests per role | n/a | `08` | Build. No tests for `/events` endpoints, which are not built. |
+| S7-04 | Permission tests per role | n/a | `08` | Build. Includes `/events` endpoint tests |
 | S7-05 | Production environment | n/a | `03` | Build |
 | S7-06 | Tablet and mobile polish | n/a | `11` | Build |
 | S7-07 | Stale and missing data states | Yes | `data.time`; DATOMS `offline` label through `status_map` | Build |
@@ -136,7 +138,7 @@ Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merge
 | C2 | CO2 | No | No CO2 key in the parameter list or the fixtures. `emission_norm` (CPCB II) is a nameplate label, not an emission value | **Do not build** |
 | C3 | Mains-to-solar ratio | No | Not reported; computing it from two inputs is a calculated value (hard rule 1) | **Do not build** |
 | C4 | Energy ownership (owned / hired) | No | No ownership key in any `asset_info` (section 2); Q3 | **Do not build.** If DATOMS adds the key, it shows in the device card and the nameplate columns without code. |
-| C5 | Notifications and alarms from the bulk response | No | No alert, event or severity field in any fixture; Q21, Q22, Q47 | **Do not build** |
+| C5 | Notifications and alarms | Yes, from Customer Events (not the bulk rows) | `GET /events` (section 2); the bulk rows and the Asset List carry no alert field | **Build** (ADR 0015) |
 | C6 | DG fault and warning flags | Yes, as parameters | `gt_under_fault`, `com_*_st` and others (section 2); always `null` so far; Q65 | **Build** as ordinary readings in the side panel and device card. Never turned into an alert or a status. |
 | C7 | Running state | Yes (22 energy assets) | `status`: `connected`, `running`, `offline`, `stopped` | **Build** (shown as reported, colour through `status_map`) |
 | C8 | Idle counts | No | No idle label among the statuses; the new categories have no status | **Do not build.** DATOMS's own `calculated_idle_hour` (Idle Run Hour, DG) is a parameter and is shown as one. |
@@ -157,10 +159,12 @@ Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merge
 
 | Table | Build | Build partly | Do not build | Ask | Rows |
 |---|---|---|---|---|---|
-| Requirements (section 3) | 28 | 6 | 3 | 2 | 39 |
-| Backlog S4 to S10 (section 4) | 27 | 13 | 2 | 1 | 43 |
-| **Requirements + backlog** | **55** | **19** | **5** | **3** | **82** |
-| Specific items (section 5) | 7 | 1 | 9 | 3 | 20 |
+| Requirements (section 3) | 32 | 4 | 1 | 2 | 39 |
+| Backlog S4 to S10 (section 4) | 31 | 11 | 0 | 1 | 43 |
+| **Requirements + backlog** | **63** | **15** | **1** | **3** | **82** |
+| Specific items (section 5) | 8 | 1 | 8 | 3 | 20 |
+
+Recounted 2026-12-04 for ADR 0015. S6-04 and S6-08 ("Replaced" by the D21 tasks) are counted as Build.
 
 ## 7. Shown nowhere yet
 
@@ -192,8 +196,8 @@ Current nav (`apps/web/src/app/navigation.ts`, `router.tsx`): Portfolio, Notific
 | Equipment | `/projects/:projectId/equipment` | Keep | Asset List and bulk data exist for every asset (R-30). The placeholder page stays only until S6-06 ships. |
 | Energy | `/projects/:projectId/energy` | Keep | 22 energy assets with status and parameters (R-31). The placeholder page stays only until S5-06 to S5-08 ship. |
 | Data explorer | `/explorer` | Keep | The main place where every DATOMS value appears (R-50). Built in S7-03 (docs/11 "Data explorer screen"); the placeholder is gone. |
-| Notifications | `/notifications` | **Remove** | No alert data in the DATOMS API (R-40, R-41 not built). |
-| Header bell | (`NotificationBell`, S1-05) | **Remove** | Same reason. |
+| Notifications | `/notifications` | **Keep** (restored by D21-04c, ADR 0015) | DATOMS Customer Events supply the data (R-40, R-41). |
+| Header bell | (`NotificationBell`, S1-05) | **Keep** (restored) | Same reason. |
 | Admin menu | `/admin/*` | Keep | Nexus functions (R-60 to R-63). |
 
 Changes for the frontend task (backlog S6-08, step 3; branch for example `S6-08-remove-notifications`):
@@ -201,6 +205,8 @@ Changes for the frontend task (backlog S6-08, step 3; branch for example `S6-08-
 2. Keep the permission key `events.read` in `@nexus/shared` and the role seed (no migration), so a later alerts task can bring the item back.
 3. Update `test/nav-by-role.test.tsx`, the `e2e-nav/` specs, `docs/11` "Navigation and route guards" (destinations; at 390 px the nav row has one item fewer) and the `docs/05` routes table.
 4. Add no placeholder page, box, chip or nav item for anything marked "Do not build" above.
+
+Steps 1 to 4 were done by S6-08 and are reversed by D21-04c.
 
 ## 9. Docs changed with this audit
 - New: this file and `docs/adr/0014-api-only-scope.md`.

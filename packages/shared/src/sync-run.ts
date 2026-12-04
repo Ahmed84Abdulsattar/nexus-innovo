@@ -333,11 +333,92 @@ export const rollupDetailsSchema = z.object({
 });
 export type RollupDetails = z.infer<typeof rollupDetailsSchema>;
 
+/**
+ * Events sync (ADR 0015, D21-03f; schema D21-03d): one row per tick that read DATOMS Customer Events or changed state.
+ * Counts, windows and codes only: never an event id, message, rule value or anything else from a DATOMS body.
+ * Warnings are Nexus operational warnings (a log event and the `nexus.sync.warning` metric), like the other jobs; they
+ * are never written to `events.event`.
+ */
+export const eventsSyncWarningSchema = z.discriminatedUnion('code', [
+  /** The events endpoint answered 403 (the key lacks `events_read`, Q77): the job is off and retries now and then. */
+  z.object({ code: z.literal('events_forbidden') }),
+  /** `events.enabled` is false: the job reads nothing. */
+  z.object({ code: z.literal('events_disabled') }),
+  /** Events whose asset or site Nexus does not know yet: stored with no link (visible to nobody) and counted. */
+  z.object({ code: z.literal('unresolved_entities'), count: z.number().int().min(1) }),
+  /** Events older than the oldest `events.event` partition: not stored. */
+  z.object({ code: z.literal('history_skipped'), count: z.number().int().min(1) }),
+  /** A window was halved after a 504 (how many times in this run). */
+  z.object({ code: z.literal('window_shrunk'), count: z.number().int().min(1) }),
+  /** A window reported `total_capped` and was split (how many times in this run). */
+  z.object({ code: z.literal('total_capped'), count: z.number().int().min(1) }),
+  /** Events or `rule_params` elements failed validation and were dropped (events dropped). */
+  z.object({ code: z.literal('invalid_events'), count: z.number().int().min(1) }),
+  /** A known event id came back with another `generated_at`: both rows are kept (count of such events). */
+  z.object({ code: z.literal('event_time_changed'), count: z.number().int().min(1) }),
+  /** The catch-up started at `now - events.backfill_days`, later than the last complete window: older events are not read. */
+  z.object({ code: z.literal('backfill_limited') }),
+  /** The saved cursor could not be read (damaged value) and was replaced (D21-03f, like the rollup job). */
+  z.object({ code: z.literal('cursor_invalid') }),
+]);
+export type EventsSyncWarning = z.infer<typeof eventsSyncWarningSchema>;
+
+/** The kinds of window one run reads (ADR 0015 section 2): the recent poll, the hourly sweep, the catch-up. */
+export const EVENTS_WINDOW_KINDS = ['poll', 'sweep', 'catchup'] as const;
+
+export const eventsSyncDetailsSchema = z.object({
+  job: z.literal('events_sync'),
+  mode: z.enum(['live', 'fixtures']),
+  /** `on` = reading; `forbidden` = switched off by a 403 (retrying); `disabled` = `events.enabled` is false. */
+  state: z.enum(['on', 'forbidden', 'disabled']),
+  /** The windows read (or started) in this run, in order. */
+  windows: z
+    .array(
+      z.object({
+        kind: z.enum(EVENTS_WINDOW_KINDS),
+        /** ISO 8601 with an offset (security review L7). */
+        from: z.iso.datetime({ offset: true }),
+        to: z.iso.datetime({ offset: true }),
+        pages: z.number().int().min(0),
+        /** Every page of the window was read. Only a complete window moves `readThrough`. */
+        complete: z.boolean(),
+      }),
+    )
+    .max(20),
+  /** DATOMS events calls made. */
+  calls: z.number().int().min(0),
+  /** Events in the pages read (valid ones). */
+  received: z.number().int().min(0),
+  /** New rows in `events.event`. */
+  inserted: z.number().int().min(0),
+  /** Events read again that were already stored (nothing written). */
+  alreadyStored: z.number().int().min(0),
+  /** Stored events whose empty asset or project link was filled in this run. */
+  linked: z.number().int().min(0),
+  /** Events stored with no link (unknown asset or site, or another entity type). */
+  unresolved: z.number().int().min(0),
+  /** Events rejected whole (no usable id or time, too large). */
+  invalid: z.number().int().min(0),
+  /** `rule_params` elements dropped as invalid. */
+  paramsDropped: z.number().int().min(0),
+  /** `rule_params` elements removed as positions before storing (ADR 0015 section 7). */
+  positionRedacted: z.number().int().min(0),
+  /** Events older than the oldest partition (not stored). */
+  historySkipped: z.number().int().min(0),
+  /** Known ids that came back with another `generated_at`. */
+  timeChanged: z.number().int().min(0),
+  /** End of the last window read completely (ISO); null before the first one. */
+  readThrough: z.iso.datetime({ offset: true }).nullable(),
+  warnings: z.array(eventsSyncWarningSchema),
+});
+export type EventsSyncDetails = z.infer<typeof eventsSyncDetailsSchema>;
+
 export const syncRunDetailsSchema = z.discriminatedUnion('job', [
   catalogueSyncDetailsSchema,
   maintenanceDetailsSchema,
   livePollDetailsSchema,
   assetStateDetailsSchema,
   rollupDetailsSchema,
+  eventsSyncDetailsSchema,
 ]);
 export type SyncRunDetails = z.infer<typeof syncRunDetailsSchema>;

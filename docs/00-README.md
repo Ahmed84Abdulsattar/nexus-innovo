@@ -23,7 +23,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | — | `scope/datoms-api-2026-10-21-gap.md` | Gap analysis of the DATOMS reference of 21 Oct 2026 against Nexus (limits, List Sites, Customer Events, status rules, parameters), with proposed tasks |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API reference, DATOMS parameter list, sprint sheet (inputs; read-only; `source/README.md` says which file is current). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-api-v4.md` (the 21 Oct 2026 reference), `datoms-parameters.md`, `backlog.md`. |
-| — | `open-questions.md` | Questions waiting on Innovo, DATOMS or Ahmed (Q1–Q66, including items DATOMS has promised). Never guess these into code. |
+| — | `open-questions.md` | Questions waiting on Innovo, DATOMS or Ahmed (Q1–Q88, including items DATOMS has promised). Never guess these into code. |
 
 ## Decision records (`adr/`)
 | ADR | Decision |
@@ -42,6 +42,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0012 | Project source identity: a link table (`core.project_source`) |
 | 0013 | Stale and offline: data-freshness display rules (5 min / 24 h settings; labels, never statuses) |
 | 0014 | API-only scope: show everything the DATOMS API supplies; build nothing it cannot (no placeholders, no derived values) |
+| 0015 | DATOMS Customer Events are the source of Notifications (worker-only, 60 s poll + hourly 24 h sweep, stored as reported, scoped by period; supersedes ADR 0014 for Notifications) |
 
 ## Which docs each agent must read
 | Agent | Must read |

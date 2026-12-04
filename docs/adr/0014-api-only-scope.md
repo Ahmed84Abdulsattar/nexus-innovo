@@ -1,6 +1,6 @@
 # 0014 · API-only scope: show what the DATOMS API supplies, build nothing it cannot
 
-- **Status:** accepted (the rule: Ahmed, 2026-11-27). The item-by-item application in `docs/scope/api-availability.md` was proposed by the architect agent (task S3-10) and takes effect when Ahmed merges it.
+- **Status:** accepted (the rule: Ahmed, 2026-11-27). The item-by-item application in `docs/scope/api-availability.md` was proposed by the architect agent (task S3-10) and takes effect when Ahmed merges it. **The Notifications part (R-40, R-41, S6-04, S6-08, the alert parts of R-23, R-33, S4-07, S6-07, `event.created`) is superseded by ADR 0015 (2026-12-04).**
 - **Date:** 2026-11-27
 - **Deciders:** Ahmed, with the architect agent
 
@@ -42,7 +42,7 @@ Hard rule 1 decides **how a value is shown** inside a feature that exists: as re
 **Docs changed with this ADR:** `docs/scope/api-availability.md` (new); `02` (R-26, R-40, R-41 marked not built; dropped parts of R-21, R-23, R-24, R-25, R-31, R-33 struck; R-11 and R-13 under review; timing notes on R-22, R-33); `docs/source/backlog.md` (a "Scope (ADR 0014)" step on the affected tasks; S6-04, S6-08, S8-04 blockers; the spreadsheet needs the same edits by hand); `open-questions.md` (Q62 to Q66; updates to Q3, Q22, Q33, Q47, Q51); `10` (events endpoints and `event.created` not built); `11` (display rule 8, timeline precision, states, navigation); `13` (no visible slots in phase 1); `05` (`docs/scope/`, notifications route and folders); `00-README.md`.
 
 **To build (later tasks, no code in this change):**
-- Frontend (S6-08, step 3): remove the Notifications nav item and route and the header bell; keep the `events.read` key (no migration).
+- Frontend (S6-08, step 3): remove the Notifications nav item and route and the header bell; keep the `events.read` key (no migration). (reversed by D21-04c, ADR 0015)
 - Project page (S4-04): no "coming later" slots.
 - Box 2 (S6-03, S6-05): rows from the asset types present and counts per DATOMS label; no idle column, no hoist row.
 - Energy (S5-01 to S5-08): per-asset values only; no ownership column, totals, ratio, CO2 or computed shares.

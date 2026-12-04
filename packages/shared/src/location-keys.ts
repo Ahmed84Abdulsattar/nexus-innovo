@@ -81,6 +81,13 @@ export const LOCATION_KEY_TOKENS: readonly string[] = [
   'utm',
   'mgrs',
   'wkt',
+  // D21-03d security review M1 (ADR 0015 section 7): words for a place or a height. A DATOMS event rule may watch a
+  // geofence or an address, so these hide event rule parameters (and readings) of categories that may not show a
+  // position. The SQL copy (`locationKeySql`) binds this same list, so it follows without a change of its own.
+  'geofence',
+  'fence',
+  'address',
+  'altitude',
 ];
 
 /**

@@ -1220,11 +1220,11 @@ export interface components {
             sourceSystem: string;
             jobs: {
                 /** @enum {string} */
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
                 lastRun: {
                     id: string;
                     /** @enum {string} */
-                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
                     /** @enum {string} */
                     status: "running" | "ok" | "partial" | "failed" | "skipped";
                     /** Format: date-time */
@@ -1308,7 +1308,7 @@ export interface components {
             items: {
                 id: string;
                 /** @enum {string} */
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
                 /** @enum {string} */
                 status: "running" | "ok" | "partial" | "failed" | "skipped";
                 /** Format: date-time */
@@ -3192,7 +3192,7 @@ export interface operations {
     AdminIntegrationsController_runs: {
         parameters: {
             query: {
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
                 status?: "running" | "ok" | "partial" | "failed" | "skipped";
                 from?: string;
                 to?: string;

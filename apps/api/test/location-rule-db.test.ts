@@ -118,6 +118,15 @@ const KEYS: string[] = [
   'gpslat',
   'lat2',
   'LAT/LNG',
+  // D21-03d security review M1: place and height words.
+  'geofence',
+  'Geofence_ID',
+  'fence',
+  'virtual_fence',
+  'address',
+  'site_address',
+  'altitude',
+  'gpsAltitude',
   // Not position keys.
   'rpm',
   'latency',
