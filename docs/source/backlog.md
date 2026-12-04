@@ -576,7 +576,7 @@
 - **Steps (how to do it):** 1. When the worker sees a status or location change, publish a slim message to Azure Web PubSub (per project group): no parameter values; values.updated hint; summary.updated; chunked well under 1 MB (docs/10, ADR 0008).
   2. API gives the browser a Web PubSub token with no group-join rights. POST /v1/live/subscriptions checks permission and scope, then joins the connection to project groups on the server.
   3. On any Nexus access change, close the affected live connections so clients re-subscribe through the scope check. Settle with the security-reviewer how the API confirms a connectionId belongs to the caller.
-  4. Scope (ADR 0014, Ahmed 2026-11-27): `asset.updated` comes from the asset-state job (status and position from the Asset List every 300 s, Q54), `values.updated` from the bulk poll. `event.created` is not sent: no alert data in the DATOMS API, not built in phase 1 (docs/scope/api-availability.md).
+  4. Scope (ADR 0014, Ahmed 2026-11-27): `asset.updated` comes from the asset-state job (status and position from the Asset List every 300 s, Q54), `values.updated` from the bulk poll. `event.created` is not sent: no alert data in the DATOMS API, not built in phase 1 (docs/scope/api-availability.md). `event.created` comes back with D21-04f (ADR 0015) once this task exists.
 - **Output when done:** Changes pushed to browsers live
 - **Now done by:** You (backend)
 - **Requirement:** Brief: real-time visibility
@@ -649,7 +649,7 @@
 - **Work package:** Project page
 - **Steps (how to do it):** 1. Click a pin = side panel with the asset's latest readings, faults and last run.
   2. Link to the equipment detail page.
-  3. Scope (ADR 0014, Ahmed 2026-11-27): "faults" are the DATOMS fault and warning flag parameters, shown as reported among the readings (Q65). There is no alert list (not available from DATOMS API, not built in phase 1). "Last run" comes from the stored DATOMS status history, labelled "observed by Nexus".
+  3. Scope (ADR 0014, Ahmed 2026-11-27): "faults" are the DATOMS fault and warning flag parameters, shown as reported among the readings (Q65). There is no alert list (not available from DATOMS API, not built in phase 1). "Last run" comes from the stored DATOMS status history, labelled "observed by Nexus". Recent DATOMS events come back (D21-04e, ADR 0015).
 - **Output when done:** Asset details on click
 - **Now done by:** Colleague (frontend)
 - **Requirement:** DATOMS parity
@@ -818,13 +818,14 @@
   2. Store them; endpoint to list with filters: site, asset, type, date. "Mark all read" moves a read marker (docs/06 section 3, item 11).
   3. Show them exactly as DATOMS sends them.
   4. Scope (ADR 0014, Ahmed 2026-11-27): NOT BUILT IN PHASE 1. Neither the bulk rows nor the Asset List carry an alert, event or severity field (fixtures, docs/07 section 3.2), and the DG flag parameters are ordinary readings (Q65). Re-open as a new task when DATOMS supplies alert fields (Q22, Q47).
+  5. Scope (ADR 0015, Ahmed 2026-12-04, Q76): rebuilt from DATOMS Customer Events (`GET /events`), not the bulk response: tasks D21-03b to D21-03g and D21-04a (`docs/sprints/D21-events.md`).
 - **Output when done:** Notifications in Nexus
 - **Now done by:** You (backend)
 - **Requirement:** Innovo: alerts as they come
 - **Depends on:** S3-03
-- **External blocker:** NOT BUILT IN PHASE 1 (ADR 0014, 2026-11-27): not available from DATOMS API. Alert field names in the bulk response (Q22)
+- **External blocker:** Q77 (key permission `events_read`) for live checks only
 - **Estimate (days):** 2
-- **Status:** Blocked
+- **Status:** Replaced by D21-03 / D21-04a
 - **Acceptance check:** Same notifications as DATOMS, newest first
 
 ### S6-05 · Info box 2 component
@@ -861,7 +862,7 @@
 - **Work package:** Equipment
 - **Steps (how to do it):** 1. Card opened from a table row or a map pin.
   2. Shows all latest values and today's timeline.
-  3. Scope (ADR 0014, Ahmed 2026-11-27): no "recent DATOMS alerts" (not available from DATOMS API, not built in phase 1). Show the nameplate and the Asset List fields from S6-01 step 3.
+  3. Scope (ADR 0014, Ahmed 2026-11-27): no "recent DATOMS alerts" (not available from DATOMS API, not built in phase 1). Show the nameplate and the Asset List fields from S6-01 step 3. Recent DATOMS events come back (D21-04e, ADR 0015).
 - **Output when done:** Device card
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Sheet: L2 Equipment
@@ -876,12 +877,13 @@
 - **Steps (how to do it):** 1. Bell in header shows unread count.
   2. Click = list of notifications, newest first, with filters.
   3. Scope (ADR 0014, Ahmed 2026-11-27): NOT BUILT IN PHASE 1 (no alert data in the DATOMS API). Instead this task removes the placeholder bell (S1-05) and the Notifications nav item and route (S1-08), and updates the nav tests and docs/11 (docs/scope/api-availability.md section 8). The `events.read` permission key stays.
+  4. Scope (ADR 0015): the bell, the Notifications nav item and the route come back (D21-04b to D21-04d); step 3 is reversed.
 - **Output when done:** Notifications in the header
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Innovo: alerts as they come
 - **Depends on:** S6-04
-- **External blocker:** NOT BUILT IN PHASE 1 (ADR 0014, 2026-11-27): no alert data in the DATOMS API (Q22, Q47). Only step 3 is done.
 - **Estimate (days):** 2
+- **Status:** Replaced by D21-04b to D21-04d
 - **Acceptance check:** Unread count; filter by site and asset (ADR 0014: replaced by: no bell, no Notifications nav item or route; the nav tests pass.)
 
 ### S7-01 · Explorer API: any device, any parameter, time range, min / avg / max, compare
@@ -1165,3 +1167,142 @@
 - **Now done by:** Colleague (frontend)
 - **Estimate (days):** 3
 - **Acceptance check:** Feedback items closed
+
+### D21-03a · Docs: put the ADR 0015 scope decision into the docs (no code)
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03a details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-23, R-33, R-40, R-41
+- **Depends on:** ADR 0015 merged
+- **Estimate (days):** 0.5
+- **Acceptance check:** Section 8 edits "D21-03a" applied word for word; no "Not built (ADR 0014)" text remains for R-40, R-41, S6-04, S6-08 or the alert parts of R-23, R-33, S4-07, S6-07; `pnpm lint` (markdown format) passes
+
+### D21-03b · DATOMS client: Customer Events list endpoint, zod mapping to `SourceEvent`, `events` budget group, synthetic fixtures, CLI command
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03b details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-40, N-07, N-11
+- **Depends on:** D21-01 (per-group pause P3; CLI-only guard P21)
+- **Estimate (days):** 2
+- **Acceptance check:** Field names only in `mapping.ts` (grep test); every reference field maps; unknown category / trigger / entity type pass through; invalid events and elements counted; budget refuses the 31st call in 5 min at share 1.0 and the 4th at 0.1; a 429 on `events` leaves `bulk` callable; fixtures marked synthetic
+
+### D21-03c · Connector seam: `SourceEvent` type and `SourceConnector.readEvents?()`; DATOMS connector and fake connector implement it
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03c details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-40
+- **Depends on:** D21-03b
+- **Estimate (days):** 1
+- **Acceptance check:** The worker can read events through the interface without importing `@nexus/datoms-client`; the fake connector serves scripted windows and errors; abort signal honoured between pages
+
+### D21-03d · Migration 0015 and shared rules: `events.*` settings, worker grant narrowed to the link columns, fill-once trigger, settings classified deploy-only, `events_sync` run details schema, `redactEventPositions`
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03d details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-40, N-06, N-07, N-10
+- **Estimate (days):** 1.5
+- **Acceptance check:** `pnpm db:check` green (0001 to 0015); worker cannot UPDATE any DATOMS column (42501) and cannot change a set link column (trigger, 42501); API role cannot write `events.*` settings (0011 trigger); settings classification test passes; redaction truth table passes
+
+### D21-03e · Worker events store: resolve asset / site / project, upsert by event id (fill-once links), redaction before write, hourly resolve pass, integrity check
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03e details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-40, R-03, N-06
+- **Depends on:** D21-03c, D21-03d
+- **Estimate (days):** 2
+- **Acceptance check:** Reading the same window twice writes nothing new; an unknown asset's event is stored unresolved, then linked by the next sweep or the resolve pass; site event takes the active link's project; position elements of withheld / unreviewed / unknown categories never reach the database; `event_time_changed` warning on a changed time
+
+### D21-03f · Worker `events-sync` job: schedule, windows, cursor, sweep, catch-up, pacing, 403 switch-off, narrowed auth gate, early catalogue request, back-month partitions, `sync_run`
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03f details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-40, R-61, N-03, N-07, N-11
+- **Depends on:** D21-03e, D21-01
+- **Estimate (days):** 3
+- **Acceptance check:** Fixtures run: one call per tick at steady state, sweep hourly, budget table of ADR 0015 section 2 reproduced by a simulated 24 h clock (<= 1,600 calls, <= 8 per 5 min, <= 70 per hour); 403 from events switches off only this job (the live poll keeps running) and the health warning appears; 401 still pauses all; leader loss aborts between pages
+
+### D21-03g · Integration health: events job card, events calls in the budget panel, "events switched off" message
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-03g details in section 3).
+- **Now done by:** Both
+- **Requirement:** R-61
+- **Depends on:** D21-03d (job name and details), D21-03f (for real rows; seeded rows suffice for tests)
+- **Estimate (days):** 1
+- **Acceptance check:** Card `events_sync` shows last run, windows, inserted / unresolved counts and warnings; `events_forbidden` and `events_disabled` show the plain-words message; budget panel shows events calls per window; no cap or percentage invented
+
+### D21-04a · Events API, read side: `GET /v1/events` (filters project, asset, category, window, cursor) and `GET /v1/assets/{assetId}/events`; scope by period; redaction at read; DTOs and OpenAPI
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04a details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-40, R-41, R-23, R-33, R-03, N-04, N-06
+- **Depends on:** D21-03d (grants, redaction helper)
+- **Estimate (days):** 3
+- **Acceptance check:** Scope matrix (D21-04a tests) passes; out-of-scope `projectId` and invisible `assetId` give 404 with one body; unresolved events never returned; window > 92 days or bad cursor -> 422; default-deny test passes; OpenAPI regenerated; bench p95 < 300 ms on 1 M events
+
+### D21-04b · Events API, read state: `GET /v1/events/unread-count`, `POST /v1/events/read`, `unread=true` filter
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04b details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-41, R-03, N-04
+- **Depends on:** D21-04a
+- **Estimate (days):** 2
+- **Acceptance check:** Mark one, mark all (global and per project), idempotent; invisible or mismatched items ignored; marker never moves back or into the future; count capped at 100 (`capped: true`) and limited to `events.unread_window_days`; bench p95 < 300 ms for 20 projects / 30 days on 1 M events
+
+### D21-04c · Web: restore the Notifications nav item, the `/notifications` route and the header bell (unread count)
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04c details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-41, R-04, N-09
+- **Depends on:** D21-04b (contract; MSW until merged)
+- **Estimate (days):** 1
+- **Acceptance check:** The item and the bell show exactly for roles with `events.read` (viewer: neither, and `/notifications` is not-found); badge hidden at 0, "99+" when capped; accessible name "Notifications, n unread"; count polled every 60 s only while visible; 44 px targets; nav fits or scrolls at 390 px
+
+### D21-04d · Web: Notifications list page (filters in the URL, paging, mark read / mark all read, rows as reported)
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04d details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-40, R-41, N-08, N-09
+- **Depends on:** D21-04b, D21-04c
+- **Estimate (days):** 3
+- **Acceptance check:** Every field shown as returned with "—" for missing; unknown category shown raw; both violation and revocation rows shown, never paired; filter options from the data; URL reproduces the view; completeness note shown; position-withheld notice; axe clean; phone cards at 390 px
+
+### D21-04e · Web: recent events on the device card, the asset side panel and the project page
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04e details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-23, R-33, R-40
+- **Depends on:** D21-04a, D21-04d (shared `EventItem`)
+- **Estimate (days):** 1.5
+- **Acceptance check:** Without `events.read`: no section and no request; with it: the newest 10 (card) / 5 (panel, project) events as reported, a link to `/notifications` with the filter; "No events recorded" when empty; refreshed every 60 s while open
+
+### D21-04f · Live push `event.created` to `project:{id}` after each events run (later)
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04f details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-22, R-40
+- **Depends on:** S4-02 (Web PubSub), S4-06, D21-03f
+- **Estimate (days):** 1
+- **Acceptance check:** Message carries ids, times and category only, <= 200 per message, never to `portfolio` (test); an open project page refetches its recent events on the message; access revocation closes it like other project messages
+
+### D21-04g · QA: end-to-end, performance and rule-4 checks; live contract check once Q77 gives a key
+- **Sprint:** D21
+- **Work package:** Notifications
+- **Steps (how to do it):** See `docs/sprints/D21-events.md` (section 2 and the D21-04g details in section 3).
+- **Now done by:** Both
+- **Requirement:** N-04, N-07, R-40, R-41
+- **Depends on:** D21-04a to D21-04e, D21-03f
+- **Estimate (days):** 2
+- **Acceptance check:** Section 7 QA plan of docs/sprints/D21-events.md passes; results pasted in the PR
