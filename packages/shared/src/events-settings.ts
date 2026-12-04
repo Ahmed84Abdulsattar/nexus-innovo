@@ -10,7 +10,9 @@
  *     it is the safe side; the migration seeds `true` for production and the dev seed sets `false`.
  *   - the sweep pair is also checked together (security review L3): when `sweep_hours * 60 / sweep_interval_minutes`
  *     is above SWEEP_REREAD_MAX (48, each event read again by more than 48 sweeps), both sweep keys fall back to their
- *     defaults and both are reported. A sweep that is off (interval 0) is not checked.
+ *     defaults and both are reported. A sweep that is off (interval 0) is not checked;
+ *   - the poll pair likewise (re-check L-d): when `lookback_minutes * 60 / poll_interval_seconds` is above
+ *     SWEEP_REREAD_MAX (each event read again by more than 48 polls), both poll keys fall back to their defaults.
  * Every key that was present but invalid is listed in `invalid` so the caller can log the key name (never the value).
  */
 
@@ -85,7 +87,10 @@ export const EVENTS_NUMBER_RANGES: Readonly<
   'events.unread_window_days': { field: 'unreadWindowDays', min: 1, max: 365 },
 });
 
-/** The most sweeps that may read the same event again: `sweep_hours * 60 / sweep_interval_minutes` (security review L3). */
+/**
+ * The most reads of the same event by one kind of window: sweeps, `sweep_hours * 60 / sweep_interval_minutes`
+ * (security review L3), and polls, `lookback_minutes * 60 / poll_interval_seconds` (re-check L-d).
+ */
 export const SWEEP_REREAD_MAX = 48;
 
 export interface ParsedEventsSettings {
@@ -125,6 +130,13 @@ export function parseEventsSettings(
     settings.sweepHours = DEFAULT_EVENTS_SETTINGS.sweepHours;
     settings.sweepIntervalMinutes = DEFAULT_EVENTS_SETTINGS.sweepIntervalMinutes;
     for (const key of ['events.sweep_hours', 'events.sweep_interval_minutes'] as const) {
+      if (!invalid.includes(key)) invalid.push(key);
+    }
+  }
+  if ((settings.lookbackMinutes * 60) / settings.pollIntervalSeconds > SWEEP_REREAD_MAX) {
+    settings.lookbackMinutes = DEFAULT_EVENTS_SETTINGS.lookbackMinutes;
+    settings.pollIntervalSeconds = DEFAULT_EVENTS_SETTINGS.pollIntervalSeconds;
+    for (const key of ['events.lookback_minutes', 'events.poll_interval_seconds'] as const) {
       if (!invalid.includes(key)) invalid.push(key);
     }
   }

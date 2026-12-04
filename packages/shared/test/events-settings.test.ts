@@ -99,13 +99,16 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
     '%s accepts %i to %i and falls back to the default outside',
     (key, min, max, outside) => {
       const range = EVENTS_NUMBER_RANGES[key];
-      // The sweep pair is also checked together (L3): test each sweep key next to a partner that keeps the ratio low.
+      // The sweep pair (L3) and the poll pair (L-d) are also checked together: test those keys next to a partner
+      // that keeps the ratio low.
       const partner: Record<string, number> =
         key === 'events.sweep_hours'
           ? { 'events.sweep_interval_minutes': 1_440 }
           : key === 'events.sweep_interval_minutes'
             ? { 'events.sweep_hours': 1 }
-            : {};
+            : key === 'events.lookback_minutes'
+              ? { 'events.poll_interval_seconds': 86_400 }
+              : {};
       for (const ok of [min, max]) {
         const r = parseEventsSettings({ ...partner, [key]: ok });
         expect(r.invalid).toEqual([]);
@@ -138,6 +141,36 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
         DEFAULT_EVENTS_SETTINGS[range.field],
       );
     }
+  });
+
+  it('falls back to both poll defaults when one event would be read again by more than 48 polls (L-d)', () => {
+    // 48 re-reads is the limit itself: allowed (48 minutes looked back every 60 s).
+    expect(
+      parseEventsSettings({ 'events.lookback_minutes': 48, 'events.poll_interval_seconds': 60 }),
+    ).toMatchObject({ settings: { lookbackMinutes: 48, pollIntervalSeconds: 60 }, invalid: [] });
+    for (const [lookback, poll] of [
+      [49, 60],
+      [1_440, 60],
+      [1_440, 1_799],
+      [100, 120],
+    ] as const) {
+      const r = parseEventsSettings({
+        'events.lookback_minutes': lookback,
+        'events.poll_interval_seconds': poll,
+      });
+      expect(r.settings, `${lookback} min every ${poll} s`).toMatchObject({
+        lookbackMinutes: DEFAULT_EVENTS_SETTINGS.lookbackMinutes,
+        pollIntervalSeconds: DEFAULT_EVENTS_SETTINGS.pollIntervalSeconds,
+      });
+      expect(r.invalid.sort()).toEqual(['events.lookback_minutes', 'events.poll_interval_seconds']);
+    }
+    // One key alone against the other's default: 60 minutes looked back every 60 s is 60 re-reads.
+    expect(parseEventsSettings({ 'events.lookback_minutes': 60 }).settings.lookbackMinutes).toBe(
+      15,
+    );
+    // The production and dev values pass (15 min every 60 s or every 600 s).
+    expect(parseEventsSettings({ 'events.poll_interval_seconds': 600 }).invalid).toEqual([]);
+    expect(parseEventsSettings(seededEventsSettings()).invalid).toEqual([]);
   });
 
   it('falls back to both sweep defaults when one event would be read again by more than 48 sweeps (L3)', () => {

@@ -94,7 +94,7 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
   });
 
   it('with no position element: keeps every element and the message', () => {
-    const e = event([temp, param('fuel', 12)]);
+    const e = event([temp, param('fuel', 12)], 'Temperature high');
     const r = redactEventPositions(e, false);
     expect(r.event).toEqual(e);
     expect(r).toMatchObject({ positionParamsRemoved: 0, messageWithheld: false });
@@ -107,13 +107,17 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     expect(r).toMatchObject({ positionParamsRemoved: 0, messageWithheld: false });
   });
 
-  it('with one position element: removes it and withholds the message, keeps the rule name', () => {
+  it('with one position element: removes it and withholds the message and the rule name (re-check M-b)', () => {
     const r = redactEventPositions(event([temp, lat]), false);
     expect(r.event.ruleParams).toEqual([temp]);
     expect(r.event.message).toBeNull();
-    expect(r.event.ruleName).toBe('Geofence');
+    expect(r.event.ruleName).toBeNull();
     expect(r.event.externalId).toBe('e1');
-    expect(r).toMatchObject({ positionParamsRemoved: 1, messageWithheld: true });
+    expect(r).toMatchObject({
+      positionParamsRemoved: 1,
+      messageWithheld: true,
+      ruleNameWithheld: true,
+    });
   });
 
   it('with several position elements: removes all of them, keeps the others in order', () => {
@@ -178,7 +182,10 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     const zone = param('zone_name', 'lat 25.2');
     const speed = param('speed', 25.2);
     const limit = { ...param('zone_limit', 'north gate'), threshold: '25.2048, 55.2708' };
-    const r = redactEventPositions(event([zone, speed, limit], 'Speed high'), false);
+    const r = redactEventPositions(
+      { ...event([zone, speed, limit], 'Speed high'), ruleName: 'Overspeed' },
+      false,
+    );
     expect(r.event.ruleParams).toEqual([
       { ...zone, value: null },
       speed, // numbers and booleans are not inspected
@@ -186,6 +193,7 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     ]);
     expect(r).toMatchObject({ positionParamsRemoved: 0, positionValuesRemoved: 2 });
     expect(r.event.message).toBe('Speed high'); // nothing removed, and the message has no position
+    expect(r.event.ruleName).toBe('Overspeed');
     expect(redactEventPositions(event([zone]), true).event.ruleParams).toEqual([zone]);
   });
 
@@ -204,17 +212,40 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     expect(shown.event.ruleName).toBe(e.ruleName);
   });
 
-  it('withholds the whole message of a withheld category while the location is not shown (interim until Q87)', () => {
-    const r = redactEventPositions(event([temp], 'Vehicle stopped'), false, {
-      categoryWithheld: true,
-    });
+  it('withholds all free text of a withheld category: message, rule name, text values (M-b; interim until Q87)', () => {
+    const zone = param('zone_name', 'North gate');
+    const flag = param('door_open', true);
+    const limit = { ...param('speed', 82), threshold: '80 km/h' };
+    const e = event([temp, zone, flag, limit], 'Vehicle stopped');
+    const r = redactEventPositions(e, false, { categoryWithheld: true });
     expect(r.event.message).toBeNull();
-    expect(r.event.ruleName).toBe('Geofence');
-    expect(r).toMatchObject({ positionParamsRemoved: 0, messageWithheld: true });
-    const shown = redactEventPositions(event([temp], 'Vehicle stopped'), true, {
-      categoryWithheld: true,
+    expect(r.event.ruleName).toBeNull(); // the stored title (the rule name) is then ''
+    expect(r.event.ruleParams).toEqual([
+      temp, // numbers and booleans are kept
+      { ...zone, value: null },
+      flag,
+      { ...limit, threshold: null },
+    ]);
+    expect(r).toMatchObject({
+      positionParamsRemoved: 0,
+      positionValuesRemoved: 2,
+      messageWithheld: true,
+      ruleNameWithheld: true,
     });
-    expect(shown.event.message).toBe('Vehicle stopped');
+  });
+
+  it('a withheld category fails closed even when locationShown is true (re-check L-c)', () => {
+    const e = event([temp, lat, param('zone_name', 'North gate')], 'Vehicle stopped');
+    const r = redactEventPositions(e, true, { categoryWithheld: true });
+    expect(r.event.message).toBeNull();
+    expect(r.event.ruleName).toBeNull();
+    expect(r.event.ruleParams).toEqual([
+      temp,
+      { ...param('zone_name', 'North gate'), value: null },
+    ]);
+    expect(r).toMatchObject({ positionParamsRemoved: 1, messageWithheld: true });
+    // Only `categoryWithheld: true` changes it; false or absent keeps the shown event as it is.
+    expect(redactEventPositions(e, true, { categoryWithheld: false }).event).toEqual(e);
   });
 
   it('does not change its input', () => {
@@ -225,34 +256,125 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
   });
 
   describe('truth table: category, entity and elements together (worker and API use the same call)', () => {
+    const POS = 'Crossed 25.2, 55.3'; // a message with a position in it (a coordinate pair, M-a)
+    const PLAIN = 'DG stopped'; // a message without one
     const cases = [
-      // name, assetId, categoryId, elements, expected params kept, message kept
-      ['reviewed, one position element', 'a1', '18', [temp, lat], [temp, lat], true],
-      ['withheld, one position element', 'a1', '67', [temp, lat], [temp], false],
-      ['withheld, no position element (message withheld, M1)', 'a1', '67', [temp], [temp], false],
-      ['withheld, not reviewed, no position element', 'a1', '132', [temp], [temp], false],
-      ['reviewed, no position element', 'a1', '18', [temp], [temp], true],
-      ['unreviewed, no position element', 'a1', '999', [temp], [temp], true],
-      ['unreviewed, several position elements', 'a1', '999', [lat, lng, temp], [temp], false],
-      ['unknown category, one position element', 'a1', undefined, [lat], [], false],
-      ['null category, zero elements', 'a1', null, [], [], true],
-      ['site event, one position element', null, null, [lat, temp], [temp], false],
-      ['site event, no position element', null, null, [temp], [temp], true],
-      ['unresolved event, one position element', undefined, '18', [gps], [], false],
+      // name, assetId, categoryId, elements, params kept, message, message out, rule name out
+      [
+        'reviewed, one position element',
+        'a1',
+        '18',
+        [temp, lat],
+        [temp, lat],
+        POS,
+        POS,
+        'Geofence',
+      ],
+      ['reviewed, no position element', 'a1', '18', [temp], [temp], POS, POS, 'Geofence'],
+      ['withheld, one position element', 'a1', '67', [temp, lat], [temp], POS, null, null],
+      ['withheld, no position element (M-b)', 'a1', '67', [temp], [temp], PLAIN, null, null],
+      [
+        'withheld, not reviewed, no position element',
+        'a1',
+        '132',
+        [temp],
+        [temp],
+        PLAIN,
+        null,
+        null,
+      ],
+      [
+        'unreviewed, no position element, position in the message',
+        'a1',
+        '999',
+        [temp],
+        [temp],
+        POS,
+        null,
+        'Geofence',
+      ],
+      [
+        'unreviewed, no position element, plain message',
+        'a1',
+        '999',
+        [temp],
+        [temp],
+        PLAIN,
+        PLAIN,
+        'Geofence',
+      ],
+      [
+        'unreviewed, several position elements',
+        'a1',
+        '999',
+        [lat, lng, temp],
+        [temp],
+        PLAIN,
+        null,
+        null,
+      ],
+      ['unknown category, one position element', 'a1', undefined, [lat], [], PLAIN, null, null],
+      [
+        'null category, zero elements (counts as withheld, L-a)',
+        'a1',
+        null,
+        [],
+        [],
+        PLAIN,
+        null,
+        null,
+      ],
+      ['site event, one position element', null, null, [lat, temp], [temp], PLAIN, null, null],
+      [
+        'site event, no position element, plain message',
+        null,
+        null,
+        [temp],
+        [temp],
+        PLAIN,
+        PLAIN,
+        'Geofence',
+      ],
+      [
+        'site event, no position element, position in the message',
+        null,
+        null,
+        [temp],
+        [temp],
+        POS,
+        null,
+        'Geofence',
+      ],
+      ['unresolved event, one position element', undefined, '18', [gps], [], PLAIN, null, null],
+      [
+        'unresolved event, plain message',
+        undefined,
+        '18',
+        [temp],
+        [temp],
+        PLAIN,
+        PLAIN,
+        'Geofence',
+      ],
     ] as const;
-    it.each(cases)('%s', (_name, assetId, categoryId, elements, kept, messageKept) => {
-      const { locationShown, categoryWithheld } = eventLocationDecision({
-        assetId,
-        categoryId,
-        reviewed: REVIEWED,
-        withheld: WITHHELD,
-      });
-      const r = redactEventPositions(event([...elements]), locationShown, { categoryWithheld });
-      expect(r.event.ruleParams).toEqual(kept);
-      expect(r.event.message).toBe(messageKept ? 'Crossed 25.2, 55.3' : null);
-      expect(r.event.ruleName).toBe('Geofence');
-      expect(r.positionParamsRemoved).toBe(elements.length - kept.length);
-    });
+    it.each(cases)(
+      '%s',
+      (_name, assetId, categoryId, elements, kept, message, messageOut, ruleOut) => {
+        const { locationShown, categoryWithheld } = eventLocationDecision({
+          assetId,
+          categoryId,
+          reviewed: REVIEWED,
+          withheld: WITHHELD,
+        });
+        const r = redactEventPositions(event([...elements], message), locationShown, {
+          categoryWithheld,
+        });
+        expect(r.event.ruleParams).toEqual(kept);
+        expect(r.event.message).toBe(messageOut);
+        expect(r.event.ruleName).toBe(ruleOut);
+        expect(r.positionParamsRemoved).toBe(elements.length - kept.length);
+      },
+    );
   });
 });
 
@@ -261,7 +383,8 @@ describe('isEventCategoryWithheld (security review M1)', () => {
     ['withheld category', 'a1', '67', WITHHELD, true],
     ['reviewed category', 'a1', '18', WITHHELD, false],
     ['unreviewed category', 'a1', '999', WITHHELD, false],
-    ['null category', 'a1', null, WITHHELD, false],
+    ['null category (fail closed, L-a)', 'a1', null, WITHHELD, true],
+    ['undefined category (fail closed, L-a)', 'a1', undefined, WITHHELD, true],
     ['missing or invalid withheld list (fail closed)', 'a1', '18', null, true],
     ['site event', null, null, WITHHELD, false],
     ['unresolved event', undefined, '67', WITHHELD, false],
@@ -299,6 +422,46 @@ describe('containsCoordinates (security review M1)', () => {
     'Altitude: 120 m',
     'vehicle at long: +55',
     'x'.repeat(COORDINATE_SCAN_MAX_CHARS + 1),
+    // Re-check M-a: pairs of any precision, the first number a latitude.
+    'Crossed 25.2, 55.3',
+    'at 25 55',
+    '25.2\t55.3',
+    '25.2\n55.3',
+    '25.2\u00A055.3',
+    '25.2 | 55.3',
+    '25.2048 - 55.2708',
+    'q=25.2048%2C55.2708',
+    'q=25.2048%2c55.2708',
+    '25.2048,+55.2708',
+    '-25.2, -55.3',
+    '25,2048 55,2708',
+    '55.2708, 25.2048',
+    // Hemisphere forms.
+    'N25.2048 E55.2708',
+    'N 25.2, E 55.3',
+    'S 33.9 / E 18.4',
+    '25.2048N 55.2708E',
+    '25.2 N, 55.3 E',
+    '251217N0551615E',
+    // A position word, also inside camelCase or after `_` and a short word.
+    'vehicleLat: 25.2048',
+    'GPSLat 25',
+    'lat_deg 25',
+    'latitude_deg: 25.2',
+    'Lat Deg 25',
+    // Other systems.
+    '7HQQ67M6+XX',
+    'near 67M6+XX Dubai',
+    '///filled.count.soap',
+    '40RCN1234567890',
+    '40R CN 12345 67890',
+    '40R 327000 2789000',
+    '40R 327000mE 2789000mN',
+    // DMS without a degree sign.
+    '25 12 17N',
+    '25 12 17.5 E',
+    '25d12m',
+    '25d 12m 17s',
   ])('finds a position in %j', (text) => {
     expect(containsCoordinates(text)).toBe(true);
   });
@@ -307,7 +470,6 @@ describe('containsCoordinates (security review M1)', () => {
     '',
     'DG turned on',
     'Temperature 4.8 > 4',
-    'Crossed 25.2, 55.3', // one decimal each, so no pair; the withheld-category rule covers vehicles
     'Coolant 95 °C',
     'Oil 120°F',
     'Voltage 230.45, 231.20',
@@ -317,8 +479,25 @@ describe('containsCoordinates (security review M1)', () => {
     'fenced area 2', // `fenced` is not the word `fence`
     'lat\n25', // a line break between the word and the number
     'lat is out of range',
+    // Re-check M-a: things that look a little like coordinates but are not, and stay shown.
+    'Voltage 230.45, 231.20', // 230 is no latitude
+    'Run hours 1234',
+    'Fuel 45 %',
+    'DG on at 2026-12-04 10:30', // a date is not a pair
+    'Service due 12/04/2026',
+    'Version 1.2, build 3',
+    'S1 alarm',
+    'Load 120, 240',
   ])('finds no position in %j', (text) => {
     expect(containsCoordinates(text)).toBe(false);
+  });
+
+  it('rejects a long run of separators in linear time (re-check L-b)', () => {
+    const text = '1.111' + ' '.repeat(16_000) + 'x';
+    containsCoordinates('warm-up 1');
+    const t0 = performance.now();
+    expect(containsCoordinates(text)).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(50);
   });
 
   it('stays fast on long hostile input', () => {
@@ -327,6 +506,10 @@ describe('containsCoordinates (security review M1)', () => {
     containsCoordinates(hostile.slice(0, COORDINATE_SCAN_MAX_CHARS));
     containsCoordinates('9'.repeat(COORDINATE_SCAN_MAX_CHARS));
     containsCoordinates('1.111 '.repeat(2700));
+    containsCoordinates('1 '.repeat(8000));
+    containsCoordinates('N1'.repeat(8000));
+    containsCoordinates('///a'.repeat(4000));
+    containsCoordinates('aB'.repeat(8000));
     expect(performance.now() - t0).toBeLessThan(500);
   });
 });

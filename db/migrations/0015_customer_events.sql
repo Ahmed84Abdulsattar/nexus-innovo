@@ -16,7 +16,8 @@
 --     The ranges are enforced by the reader (parseEventsSettings, packages/shared/src/events-settings.ts), which falls
 --     back to the default for a bad number and to "off" for a bad or missing events.enabled. The sweep pair is also
 --     bounded together: more than 48 sweeps reading the same event (sweep_hours * 60 / sweep_interval_minutes) makes
---     both fall back to their defaults (security review L3).
+--     both fall back to their defaults (security review L3), and so does the poll pair when more than 48 polls would
+--     read the same event (lookback_minutes * 60 / poll_interval_seconds; security re-check L-d).
 --     retention.event_days gets a description that says what it keeps (the value and the 730-day floor are unchanged).
 --   * Events never change (ADR 0015 section 3.3). nexus_worker keeps INSERT, and its UPDATE on events.event is narrowed
 --     from twelve columns to the two link columns (asset_id, project_id): the worker fills a link that was unknown when
@@ -42,7 +43,7 @@
 INSERT INTO core.setting (key, value, description) VALUES
   ('events.enabled',                 'true', 'Read DATOMS Customer Events (ADR 0015). The dev seed sets false. A 403 from the events endpoint switches the job off by itself (events_forbidden); stored events stay readable either way.'),
   ('events.poll_interval_seconds',   '60',   'Poll interval of the recent events window (ADR 0015 section 2), times the budget slow-down. Minimum 60.'),
-  ('events.lookback_minutes',        '15',   'Each poll re-reads this many minutes before the end of the last complete window, for events DATOMS records late (recorded_at after generated_at). 1 to 1,440. Q81 (d).'),
+  ('events.lookback_minutes',        '15',   'Each poll re-reads this many minutes before the end of the last complete window, for events DATOMS records late (recorded_at after generated_at). 1 to 1,440, and at most 48 polls per event with events.poll_interval_seconds (lookback * 60 / interval), or both fall back to their defaults. Q81 (d).'),
   ('events.sweep_interval_minutes',  '60',   'How often the last events.sweep_hours are read again. 0 = off; else 15 to 1,440. With events.sweep_hours, at most 48 sweeps may read an event again (sweep_hours * 60 / this), or both fall back to their defaults.'),
   ('events.sweep_hours',             '24',   'Length of the sweep window (hours). 1 to 168, and at most 48 sweeps per event with events.sweep_interval_minutes.'),
   ('events.backfill_days',           '7',    'Furthest catch-up after an outage or on the first run (days). 1 to 31.'),
