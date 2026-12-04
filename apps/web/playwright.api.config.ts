@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { defineConfig } from '@playwright/test';
-import { E2E_DATABASE_URL_VARIABLE, e2eDatabaseName } from './e2e-api/db';
+import { assertE2eDatabaseUrl, e2ePort, runDatabaseUrl, runSuffix } from './e2e-api/db';
 import { prepareRunDatabase } from './e2e-api/run-database';
 
 // End-to-end against the REAL local API (AUTH_MODE=dev) and a local PostgreSQL, with the MSW mocks off.
@@ -9,16 +9,19 @@ import { prepareRunDatabase } from './e2e-api/run-database';
 // shared machine: both ports default to values that are likely to be free, and a running server is never reused.
 // Runs started at the same time (from several worktrees, or one) stay apart when each has its own two ports: each
 // run gets its own database and results folder (docs/14 "Real-API browser tests").
-const port = Number(process.env['E2E_PORT'] ?? 5273);
-const apiPort = Number(process.env['E2E_API_PORT'] ?? 3300);
+const port = e2ePort(process.env, 'E2E_PORT', 5273);
+const apiPort = e2ePort(process.env, 'E2E_API_PORT', 3300);
 const origin = `http://localhost:${port}`;
 
 // This run's own database, `nexus_e2e_api_<suffix>` (the suffix is E2E_DB_SUFFIX, or the API port). It is dropped
-// and created fresh below, before the servers start, and dropped again by e2e-api/global-teardown.ts. The developer's
-// own `nexus` database is never touched: a branch with unmerged migrations must not change it.
-const suffix = process.env['E2E_DB_SUFFIX'] || String(apiPort);
-const database = e2eDatabaseName(suffix);
-const databaseUrl = `postgres://nexus@localhost:5432/${database}`;
+// and created fresh below, before the servers start, and dropped again by e2e-api/global-teardown.ts. The data and
+// schema of `nexus` are never touched; cluster roles are shared: migrate and seed re-assert the roles and role
+// memberships that every database on the server uses, `nexus` included (docs/14, open question Q73).
+// runDatabaseUrl also puts the URL in E2E_DATABASE_ADMIN_URL for the specs (e2e-api/db.ts), here and in each worker
+// (which loads this file again), over any value from the shell.
+const suffix = runSuffix(process.env);
+const databaseUrl = runDatabaseUrl(process.env);
+const database = assertE2eDatabaseUrl(databaseUrl);
 
 const apiEnv = {
   APP_ENV: 'local',
@@ -30,20 +33,20 @@ const apiEnv = {
   ARCGIS_API_KEY: '',
 };
 
-// The specs reach the database only through e2e-api/db.ts, which reads this. Always set here (also in each worker,
-// which loads this file again), so a value from the shell never counts.
-process.env[E2E_DATABASE_URL_VARIABLE] = databaseUrl;
-
-// Playwright loads this file again in every worker process (and `--list` runs no teardown). Only the runner itself
-// creates the database, once; the workers inherit E2E_DB_READY from it.
+// Only the runner process of a `playwright test` run creates the database, once; the workers inherit E2E_DB_READY.
+// Playwright loads this file again in every worker (TEST_WORKER_INDEX); children of the runner inherit SETUP_MARK
+// (the runner's pid); a second load in the runner finds its own pid; other commands and `--list` run no teardown.
 const SETUP_MARK = 'E2E_DB_SET_UP_BY_PID';
 const isRunner =
+  process.argv[2] === 'test' &&
+  !process.argv.includes('--list') &&
   process.env['TEST_WORKER_INDEX'] === undefined &&
   process.env[SETUP_MARK] !== String(process.ppid) &&
-  !process.argv.includes('--list');
+  process.env[SETUP_MARK] !== String(process.pid);
 if (isRunner) {
   process.env[SETUP_MARK] = String(process.pid);
-  process.env['E2E_DB_READY'] = (await prepareRunDatabase(databaseUrl)) ? '1' : '0';
+  const ready = await prepareRunDatabase(databaseUrl, [port, apiPort]);
+  process.env['E2E_DB_READY'] = ready ? '1' : '0';
 }
 const dbReady = process.env['E2E_DB_READY'] === '1';
 

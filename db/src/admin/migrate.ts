@@ -4,7 +4,11 @@ import { assertMayMigrate, markEnvironment, parseAppEnv } from './environment.js
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
 
-/** Serialises role bootstrap between processes that share a cluster (parallel test files, two deploys). */
+/**
+ * Serialises role bootstrap between sessions connected to the SAME database (two deploys, a retry). Advisory locks
+ * belong to one database, so this does not serialise migrations of different databases on one server; callers that
+ * migrate several databases at once take SERVER_ROLE_LOCK (../locks.ts) in the `postgres` database around it.
+ */
 const BOOTSTRAP_LOCK = 7_241_865_325_823_965n;
 
 /** Table that records applied migrations. It lives in `public`, because `core` does not exist before 0001. */

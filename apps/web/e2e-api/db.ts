@@ -3,15 +3,19 @@ import process from 'node:process';
 
 // The one way the real-API e2e run (playwright.api.config.ts) and its specs reach PostgreSQL. Every run has its own
 // database, `nexus_e2e_api_<suffix>`, which the config creates fresh before the servers start and global-teardown.ts
-// drops at the end. The config passes its URL to the specs in E2E_DATABASE_ADMIN_URL (the config always sets it, so
-// a value from the shell never counts). The guard below refuses anything else: another host, another database
-// (`nexus`, `nexus_preview`, ...) or a URL with query parameters, which could point the connection elsewhere.
+// drops at the end. The config passes its URL to the specs in E2E_DATABASE_ADMIN_URL (runDatabaseUrl always sets it,
+// so a value from the shell never counts). The guard below refuses anything else: another host or port, another
+// database (`nexus`, `nexus_preview`, the old shared `nexus_e2e_api`, ...) or a URL with query parameters, which
+// could point the connection elsewhere.
 
 /** The variable the config sets for the specs: the administrator URL of this run's database. */
 export const E2E_DATABASE_URL_VARIABLE = 'E2E_DATABASE_ADMIN_URL';
 
-/** The only database names the e2e run may create, seed or drop. */
-export const E2E_DATABASE_NAME = /^nexus_e2e_api(_[a-z0-9]{1,32})?$/;
+/** The only database names the e2e run may create, seed or drop: always with a run suffix. */
+export const E2E_DATABASE_NAME = /^nexus_e2e_api_[a-z0-9]{1,32}$/;
+
+/** The local PostgreSQL port of docker-compose.yml and scripts/pg-local.ps1; the guard accepts no other. */
+export const E2E_DATABASE_PORT = '5432';
 
 /** The database name for a run suffix (E2E_DB_SUFFIX, or the API port by default). */
 export function e2eDatabaseName(suffix: string): string {
@@ -24,9 +28,37 @@ export function e2eDatabaseName(suffix: string): string {
   return name;
 }
 
+/** A port from the environment (E2E_PORT, E2E_API_PORT): digits only, 1 to 65535, or the default when unset. */
+export function e2ePort(env: NodeJS.ProcessEnv, variable: string, fallback: number): number {
+  const raw = env[variable];
+  if (raw === undefined || raw === '') return fallback;
+  const port = /^[0-9]{1,5}$/.test(raw) ? Number(raw) : NaN;
+  if (!(port >= 1 && port <= 65_535)) {
+    throw new Error(`${variable} must be a port number from 1 to 65535 (got "${raw}").`);
+  }
+  return port;
+}
+
+/** This run's suffix: E2E_DB_SUFFIX, or the API port (E2E_API_PORT, default 3300). */
+export function runSuffix(env: NodeJS.ProcessEnv): string {
+  return env['E2E_DB_SUFFIX'] || String(e2ePort(env, 'E2E_API_PORT', 3300));
+}
+
+/**
+ * This run's database URL. Also writes it to E2E_DATABASE_ADMIN_URL in `env`, over any value from the shell, which is
+ * how the config hands it to the specs.
+ */
+export function runDatabaseUrl(env: NodeJS.ProcessEnv): string {
+  const url = `postgres://nexus@localhost:${E2E_DATABASE_PORT}/${e2eDatabaseName(runSuffix(env))}`;
+  assertE2eDatabaseUrl(url);
+  env[E2E_DATABASE_URL_VARIABLE] = url;
+  return url;
+}
+
 /**
  * Checks a connection URL before anything connects with it, and returns the database name. Throws for any host but
- * localhost or 127.0.0.1, any database whose name does not match E2E_DATABASE_NAME exactly, and any query string.
+ * localhost or 127.0.0.1 (exactly), any port but 5432, any database whose name does not match E2E_DATABASE_NAME
+ * exactly, and any query string or fragment.
  */
 export function assertE2eDatabaseUrl(raw: string): string {
   let url: URL;
@@ -45,14 +77,15 @@ export function assertE2eDatabaseUrl(raw: string): string {
       `Refusing ${url.hostname}: the e2e database must be on localhost or 127.0.0.1.`,
     );
   }
+  if (url.port !== E2E_DATABASE_PORT) {
+    throw new Error(`Refusing the e2e database URL: the port must be ${E2E_DATABASE_PORT}.`);
+  }
   if (url.search !== '' || url.hash !== '') {
     throw new Error('Refusing the e2e database URL: it must carry no query parameters.');
   }
   const name = url.pathname.slice(1);
   if (url.pathname !== `/${name}` || !E2E_DATABASE_NAME.test(name)) {
-    throw new Error(
-      'Refusing the e2e database URL: the database must be nexus_e2e_api or nexus_e2e_api_<suffix>.',
-    );
+    throw new Error('Refusing the e2e database URL: the database must be nexus_e2e_api_<suffix>.');
   }
   return name;
 }
@@ -74,6 +107,8 @@ export interface PgClient {
   connect(): Promise<unknown>;
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
   end(): Promise<void>;
+  escapeIdentifier(name: string): string;
+  on(event: 'error', listener: (error: Error) => void): unknown;
 }
 
 type PgModule = { Client: new (config: { connectionString: string }) => PgClient };
