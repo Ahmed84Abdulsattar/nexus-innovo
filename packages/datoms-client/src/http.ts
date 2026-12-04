@@ -94,10 +94,18 @@ export function redact(text: string, token: string): string {
 
 /** Matches the per-asset latest endpoint. CLI-only (ADR 0010). Escaped so a text search for the path finds only the CLI. */
 const PER_ASSET_LATEST = /\/data\/latest(\?|$)/;
+/**
+ * Matches the Customer Events paths other than the organisation-wide list: one asset's or one site's events, and one
+ * event by id. CLI-only (ADR 0015 section 1, gap analysis P21): per-asset or per-site calls would grow with the fleet,
+ * and the events quota (300 calls per hour) cannot afford them. Escaped like PER_ASSET_LATEST.
+ */
+const CLI_ONLY_EVENTS = /^\/(?:asset|site)s\/[^/?]+\/events(?:[/?]|$)|^\/events\/[^?]/;
 
 export interface HttpOptions {
   /** Only the CLI sets this. The product can never reach the per-asset latest endpoint. */
   allowPerAssetLatest?: boolean;
+  /** Only the CLI sets this. The product can never reach the per-asset, per-site or single-event events paths. */
+  allowCliOnlyEvents?: boolean;
   /** Test hook; default MAX_RESPONSE_BYTES. */
   maxResponseBytes?: number;
 }
@@ -152,6 +160,9 @@ export class DatomsHttp {
     assertLive(this.#config);
     if (!this.options.allowPerAssetLatest && PER_ASSET_LATEST.test(path)) {
       throw new Error('Per-asset latest is CLI-only (ADR 0010).');
+    }
+    if (!this.options.allowCliOnlyEvents && CLI_ONLY_EVENTS.test(path)) {
+      throw new Error('Per-asset, per-site and single-event events paths are CLI-only (ADR 0015).');
     }
     const url = `${this.#baseUrl}/orgs/${encodeURIComponent(this.#orgId)}${path}`;
     const started = Date.now();

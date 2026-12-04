@@ -55,6 +55,41 @@ describe('data/latest is CLI-only', () => {
   });
 });
 
+/**
+ * DATOMS Customer Events paths other than the organisation-wide list: `/assets/<id>/events`, `/sites/<id>/events`
+ * and `/events/<id>`, with the id as a literal, a `${...}` template part, a `{name}` or a `:name` (ADR 0015 section 1,
+ * gap analysis P21). Escaped here so this file does not match itself.
+ */
+const CLI_ONLY_EVENTS_PATH = [
+  /\/(?:assets|sites)\/(?:\$\{[^}\n]*\}|\{[A-Za-z]+\}|:[A-Za-z]+|[A-Za-z0-9_-]+)\/events\b/,
+  /\/events\/(?:\$\{|\{[A-Za-z]+\}|:[A-Za-z]|[0-9]+\b)/,
+];
+
+describe('per-asset, per-site and single-event events paths are CLI-only (ADR 0015, P21)', () => {
+  // apps/api and apps/web are not scanned: they serve Nexus's own `/v1/events` routes (one of them is
+  // `/v1/assets/{assetId}/events`, same shape) and cannot reach DATOMS at all (they may not import the client or
+  // the connectors: packages/config/eslint/boundaries.js). Everything that can reach DATOMS is scanned.
+  it('no file in apps/worker or packages/ outside packages/datoms-client/scripts/ mentions them', () => {
+    const offenders: string[] = [];
+    const roots = [join(repo, 'apps', 'worker'), join(repo, 'packages')];
+    for (const root of roots) {
+      for (const file of tsFiles(root)) {
+        const r = rel(file);
+        if (r.startsWith('packages/datoms-client/scripts/')) continue;
+        if (r === 'packages/datoms-client/test/boundaries.test.ts') continue;
+        const text = readFileSync(file, 'utf8');
+        if (CLI_ONLY_EVENTS_PATH.some((re) => re.test(text))) offenders.push(r);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('the scripts do use them (so this check is not vacuous)', () => {
+    const text = readFileSync(join(pkg, 'scripts', 'guards.ts'), 'utf8');
+    for (const re of CLI_ONLY_EVENTS_PATH) expect(text).toMatch(re);
+  });
+});
+
 describe('DATOMS field names live only in src/mapping.ts', () => {
   const FIELD_NAMES = [
     'category_name',
@@ -65,6 +100,15 @@ describe('DATOMS field names live only in src/mapping.ts', () => {
     'total_pages',
     'asset_ids',
     'asset_id',
+    // Customer Events (D21-03b)
+    'trigger_type',
+    'entity_type',
+    'entity_id',
+    'generated_at',
+    'recorded_at',
+    'rule_template_name',
+    'rule_params',
+    'total_capped',
   ];
   it('no other file under src/ uses them', () => {
     const offenders: string[] = [];

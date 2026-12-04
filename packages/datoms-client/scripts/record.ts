@@ -7,8 +7,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assetIdsOf,
   redact,
   redactFixtureCoordinates,
+  redactFixtureEvents,
   withheldAssetIdsOf,
   type DatomsResponse,
 } from '../src/index.js';
@@ -58,8 +60,36 @@ export function withheldAssetIdsIn(dir: string = FIXTURES_DIR): Set<string> {
   return ids;
 }
 
-/** Redacts a recorded body; a single-asset body (`data` is an object) gets its asset id from the request path. */
-function redactBody(body: unknown, endpoint: string, withheld: ReadonlySet<string>): unknown {
+/** Every asset id of the recorded asset lists in `dir` (an events body of any other asset is redacted fail closed). */
+export function knownAssetIdsIn(dir: string = FIXTURES_DIR): Set<string> {
+  const ids = new Set<string>();
+  if (!existsSync(dir)) return ids;
+  for (const name of readdirSync(dir).filter((n) => n.startsWith('assets-list'))) {
+    const file = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { body?: unknown };
+    for (const id of assetIdsOf(file.body)) ids.add(id);
+  }
+  return ids;
+}
+
+/** A Customer Events path (the list, one asset's or site's events, or one event). */
+const EVENTS_ENDPOINT = /(?:^|\/)events(?:[/?]|$)/;
+
+/**
+ * Redacts a recorded body; a single-asset body (`data` is an object) gets its asset id from the request path. A
+ * Customer Events body goes through `redactFixtureEvents` (ADR 0015 section 7, Q87).
+ */
+function redactBody(
+  body: unknown,
+  endpoint: string,
+  withheld: ReadonlySet<string>,
+  known: ReadonlySet<string> | undefined,
+): unknown {
+  if (EVENTS_ENDPOINT.test(endpoint.split('?')[0] ?? '')) {
+    return redactFixtureEvents(body, {
+      withheldAssetIds: withheld,
+      ...(known !== undefined ? { knownAssetIds: known } : {}),
+    });
+  }
   const pathId = /\/assets\/([^/?]+)\/data\//.exec(endpoint)?.[1];
   const data = (body as { data?: unknown } | null)?.data;
   if (pathId && data && typeof data === 'object' && !Array.isArray(data)) {
@@ -80,6 +110,11 @@ export function serializeFixture(
   token = '',
   /** Withheld asset ids known from earlier recordings; the asset list being saved adds its own. */
   knownWithheldAssetIds: ReadonlySet<string> = new Set(),
+  /**
+   * Every asset id known from the recorded asset lists. Events of any other asset are redacted as withheld (fail
+   * closed). Absent: only the withheld ids decide.
+   */
+  knownAssetIds?: ReadonlySet<string>,
 ): string {
   // Bulk and single-asset bodies carry no category: the id comes from earlier asset lists, this body, or the path.
   const withheld = new Set([...knownWithheldAssetIds, ...withheldAssetIdsOf(res.body)]);
@@ -94,7 +129,7 @@ export function serializeFixture(
     // Success: the body. Failure: the DATOMS error envelope only.
     // Positions are made coarse before anything is saved (L6): rounded, vehicles removed, outliers null.
     body: res.ok
-      ? redactBody(res.body, endpoint, withheld)
+      ? redactBody(res.body, endpoint, withheld, knownAssetIds)
       : { success: false, status: 'failure', error: res.error },
   };
   const text = redact(JSON.stringify(file, null, 2), token) + '\n';
@@ -113,7 +148,14 @@ export function saveFixture(
   dir: string = FIXTURES_DIR,
 ): string {
   const path = fixturePath(name, dir);
-  const text = serializeFixture(method, endpoint, res, token, withheldAssetIdsIn(dir));
+  const text = serializeFixture(
+    method,
+    endpoint,
+    res,
+    token,
+    withheldAssetIdsIn(dir),
+    knownAssetIdsIn(dir),
+  );
   mkdirSync(dir, { recursive: true });
   writeFileSync(path, text);
   return path;

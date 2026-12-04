@@ -1,7 +1,9 @@
 import {
+  containsCoordinates,
   isLocationKey,
   isLocationShown,
   LOCATION_PARAMETER_KEYS,
+  redactEventPositions,
   type CategoryIdList,
 } from '@nexus/shared';
 import { z } from 'zod';
@@ -17,7 +19,8 @@ import { z } from 'zod';
  * - Keys and values in `parameters` pass through unchanged.
  * - A missing field maps to "absent" (undefined), never to a default value.
  * - Status, location, site, asset type (for readings), alerts and kind are ABSENT on purpose:
- *   the bulk rows seen so far carry none of them (docs/07 section 3.2, Q22). In particular
+ *   the bulk rows seen so far carry none of them (docs/07 section 3.2, Q22). Alerts are DATOMS Customer Events,
+ *   read from their own list endpoint (ADR 0015; "Customer Events" below). In particular
  *   `lat`, `long`, `mc_st` and `under_maintenance` stay ordinary parameter values and are
  *   NOT mapped to location or status.
  */
@@ -593,6 +596,396 @@ export function mapBulkPage(body: RawBulkResponse): MappedBulkPage {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Customer Events (21 Oct 2026 reference section 5; ADR 0015; docs/07 section 2.5)
+//
+// The product reads ONLY the organisation-wide list `GET /events`. The per-asset, per-site and single-event paths
+// are CLI only (scripts/guards.ts; the HTTP layer refuses them for the product, test/boundaries.test.ts).
+// An event never changes after DATOMS records it; a condition that starts and clears gives two events. Nexus adds
+// no severity, state or pairing: every value passes through as reported (sanitised), unknown categories, trigger
+// types and entity types included.
+// ---------------------------------------------------------------------------------------------
+
+export const EVENTS_LIST_PATH = '/events';
+/** The query parameter names Nexus sends. `category` is never sent: the worker reads every category. */
+export const EVENTS_QUERY_PARAMS = {
+  from: 'from',
+  to: 'to',
+  page: 'page',
+  limit: 'limit',
+} as const;
+/** Events per page: DATOMS accepts 1 to 1,000. Nexus always asks for 1,000. */
+export const EVENTS_PAGE_LIMIT = 1000;
+/** One call covers at most 31 days (`from` no more than 31 days before `to`). */
+export const EVENTS_MAX_WINDOW_DAYS = 31;
+/** `from` may be at most 365 days ago (DATOMS keeps events 365 days). */
+export const EVENTS_MAX_AGE_DAYS = 365;
+/** `pagination.total` stops counting here; `total_capped` is then true. */
+export const EVENTS_TOTAL_CAP = 100_000;
+
+/** Limits of one event (D21-03b): text longer than its limit is absent, never cut. */
+export const EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const EVENT_CATEGORY_MAX_CHARS = 64;
+export const EVENT_TRIGGER_MAX_CHARS = 64;
+export const EVENT_ENTITY_TYPE_MAX_CHARS = 32;
+export const EVENT_RULE_NAME_MAX_CHARS = 512;
+export const EVENT_MESSAGE_MAX_CHARS = 4096;
+export const EVENT_MAX_RULE_PARAMS = 100;
+export const EVENT_PARAM_TEXT_MAX_CHARS = 256;
+export const EVENT_OPERATOR_MAX_CHARS = 16;
+export const EVENT_UNIT_MAX_CHARS = 32;
+/** A whole event over this many UTF-8 bytes (as received) is invalid. */
+export const EVENT_MAX_BYTES = 16 * 1024;
+/** An event time later than now plus this is invalid (`generated_at`) or absent (`recorded_at`). */
+export const EVENT_MAX_FUTURE_MS = 10 * 60_000;
+
+const DAY_MS_EVENTS = 24 * 60 * 60 * 1000;
+
+/** The time window of one events list call. Both ends are inclusive at DATOMS, on `generated_at`. */
+export interface EventsWindow {
+  from: Date;
+  to: Date;
+}
+
+/**
+ * A window DATOMS would refuse (or Nexus never sends): thrown before any network call. Not a DatomsApiError: no
+ * request was made, nothing is retried, nothing is charged.
+ */
+export class DatomsEventsWindowError extends RangeError {
+  override name = 'DatomsEventsWindowError';
+}
+
+/**
+ * Checks a window the way DATOMS does (21 Oct 2026): real dates, `from <= to`, at most 31 days long, and `from` not
+ * more than 365 days before `nowMs`. Throws `DatomsEventsWindowError` (the message names no value).
+ */
+export function assertEventsWindow(window: EventsWindow, nowMs: number): void {
+  const from = window.from instanceof Date ? window.from.getTime() : NaN;
+  const to = window.to instanceof Date ? window.to.getTime() : NaN;
+  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+    throw new DatomsEventsWindowError('events window: from and to must be valid dates');
+  }
+  if (from > to) throw new DatomsEventsWindowError('events window: from is after to');
+  if (to - from > EVENTS_MAX_WINDOW_DAYS * DAY_MS_EVENTS) {
+    throw new DatomsEventsWindowError(`events window: longer than ${EVENTS_MAX_WINDOW_DAYS} days`);
+  }
+  if (from < nowMs - EVENTS_MAX_AGE_DAYS * DAY_MS_EVENTS) {
+    throw new DatomsEventsWindowError(
+      `events window: starts more than ${EVENTS_MAX_AGE_DAYS} days ago`,
+    );
+  }
+}
+
+/**
+ * The path and query of one events list page: `from` and `to` always in UTC with `Z` (never the DATOMS default
+ * window, "start of today in your organisation's timezone"), then `page` and `limit`. Each parameter once (a repeat
+ * is a 400 at DATOMS); never `category`. Validates the window first (`assertEventsWindow`).
+ */
+export function eventsListQuery(
+  window: EventsWindow,
+  page: number,
+  nowMs: number,
+  limit: number = EVENTS_PAGE_LIMIT,
+): string {
+  assertEventsWindow(window, nowMs);
+  if (!Number.isInteger(page) || page < 1) {
+    throw new DatomsEventsWindowError('events page must be an integer >= 1');
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > EVENTS_PAGE_LIMIT) {
+    throw new DatomsEventsWindowError(`events limit must be 1 to ${EVENTS_PAGE_LIMIT}`);
+  }
+  const q = new URLSearchParams();
+  q.set(EVENTS_QUERY_PARAMS.from, window.from.toISOString());
+  q.set(EVENTS_QUERY_PARAMS.to, window.to.toISOString());
+  q.set(EVENTS_QUERY_PARAMS.page, String(page));
+  q.set(EVENTS_QUERY_PARAMS.limit, String(limit));
+  return `${EVENTS_LIST_PATH}?${q.toString()}`;
+}
+
+/** The page number of an events list request (fixture mode); 1 when absent or not a positive integer. */
+export function eventsPageOf(params: URLSearchParams): number {
+  const n = Number(params.get(EVENTS_QUERY_PARAMS.page) ?? '1');
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+/** Raw shapes as DATOMS sends them. Every key is always present; null means "does not apply". */
+export interface RawEventRuleParam {
+  param: string;
+  value: number | string | boolean | null;
+  operator: string | null;
+  threshold: number | string | boolean | null;
+  unit: string | null;
+}
+
+export interface RawEvent {
+  id: string;
+  category: string;
+  trigger_type: string;
+  entity_type: string;
+  entity_id: string;
+  generated_at: string;
+  recorded_at: string;
+  rule_template_name: string | null;
+  message: string;
+  rule_params: RawEventRuleParam[];
+}
+
+export interface RawEventsPagination extends RawPagination {
+  total_capped: boolean;
+}
+
+export interface RawEventsList {
+  success?: boolean;
+  data: RawEvent[];
+  pagination?: RawEventsPagination;
+  window?: { from: string; to: string };
+}
+
+/** One `rule_params` element in Nexus names. Same shape as `SourceEventParam` (packages/connectors/core). */
+export interface MappedEventParam {
+  param: string;
+  value: number | string | boolean | null;
+  operator: string | null;
+  threshold: number | string | boolean | null;
+  unit: string | null;
+}
+
+/**
+ * One DATOMS event in Nexus names. Same shape as `SourceEvent` (packages/connectors/core; the DATOMS connector
+ * checks that at compile time). A field DATOMS did not give, or gave in an unusable form, is absent (undefined), or
+ * null for `ruleName` and `message`; never a default.
+ */
+export interface MappedEvent {
+  /** `id`, the identity. */
+  externalId: string;
+  /** `generated_at`: when it happened (the lists filter and sort on it). */
+  occurredAt: Date;
+  /** `recorded_at`: when DATOMS recorded it (can be later than `occurredAt`). */
+  recordedAt?: Date;
+  /** `category` as reported (`activity`, `fault`, `maintenance`, `violation`, or any new value). */
+  category?: string;
+  /** `trigger_type` as reported (`violation` when the condition started, `revocation` when it cleared, or new). */
+  triggerType?: string;
+  /** `entity_type` as reported (`asset`, `site`, or any new value). */
+  entityType?: string;
+  /** `entity_id`: the asset id (as in the Asset List) or the site id. */
+  entityExternalId?: string;
+  /** `rule_template_name`, or null (no template, or unusable). */
+  ruleName: string | null;
+  /** `message`: `""` when DATOMS recorded none; null when it was unusable (too long, not text). */
+  message: string | null;
+  ruleParams: MappedEventParam[];
+}
+
+export interface MappedEventsPage {
+  events: MappedEvent[];
+  /** `pagination.total_capped`: more than 100,000 events match; the caller narrows the window. */
+  totalCapped: boolean;
+  /** Events rejected whole (no usable id or `generated_at`, over 16 KB, not an object). Count only. */
+  invalid: number;
+  /** `rule_params` elements dropped (invalid, or beyond 100 in one event). Count only. */
+  paramsDropped: number;
+  pagination: (Pagination & { totalCapped: boolean }) | undefined;
+  /** The window DATOMS says it used, when it sent a readable one. */
+  window: { from: Date; to: Date } | undefined;
+}
+
+const EVENT_TIME_MAX_CHARS = 64;
+
+/** A DATOMS event time: an ISO string, a real date, year 2000 or later, not more than 10 minutes ahead. */
+function eventTime(v: unknown, nowMs: number): Date | undefined {
+  if (typeof v !== 'string' || v.length > EVENT_TIME_MAX_CHARS) return undefined;
+  const d = new Date(v);
+  const t = d.getTime();
+  if (Number.isNaN(t) || d.getUTCFullYear() < MIN_PACKET_YEAR) return undefined;
+  if (t > nowMs + EVENT_MAX_FUTURE_MS) return undefined;
+  return d;
+}
+
+/** The event id: 1 to 64 of `[A-Za-z0-9_-]` (a non-negative integer is read as its digits). */
+function eventId(v: unknown): string | undefined {
+  const s = typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : v;
+  return typeof s === 'string' && EVENT_ID_PATTERN.test(s) ? s : undefined;
+}
+
+/** The entity id: the asset-id rule of bulk rows (docs/07 section 4 item 14): up to 128 characters, no unsafe ones. */
+function entityId(v: unknown): string | undefined {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? String(v) : undefined;
+  if (typeof v !== 'string' || v === '' || v.length > MAX_KEY_CHARS || hasUnsafeChars(v)) {
+    return undefined;
+  }
+  return v;
+}
+
+/** The parameter key rule of bulk rows: 1 to 128 characters, no unsafe ones. */
+function paramKey(v: unknown): string | undefined {
+  return typeof v === 'string' && v !== '' && v.length <= MAX_KEY_CHARS && !hasUnsafeChars(v)
+    ? v
+    : undefined;
+}
+
+const INVALID = Symbol('invalid');
+
+/** A value or threshold: a finite number, a boolean, null, or text up to 256 characters (cleaned). */
+function paramScalar(v: unknown): number | string | boolean | null | typeof INVALID {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : INVALID;
+  if (typeof v === 'string') {
+    const cleaned = cleanString(v);
+    return cleaned.length <= EVENT_PARAM_TEXT_MAX_CHARS ? cleaned : INVALID;
+  }
+  return INVALID;
+}
+
+/** Optional short text (operator, unit): null when null or missing; INVALID when not text or too long. */
+function paramText(v: unknown, max: number): string | null | typeof INVALID {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== 'string') return INVALID;
+  const cleaned = cleanString(v).trim();
+  if (cleaned.length > max) return INVALID;
+  return cleaned === '' ? null : cleaned;
+}
+
+/** One `rule_params` element, or undefined when any field breaks its rule (the element is dropped and counted). */
+function mapEventParam(raw: unknown): MappedEventParam | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const param = paramKey(r['param']);
+  const value = paramScalar(r['value']);
+  const threshold = paramScalar(r['threshold']);
+  const operator = paramText(r['operator'], EVENT_OPERATOR_MAX_CHARS);
+  const unit = paramText(r['unit'], EVENT_UNIT_MAX_CHARS);
+  if (
+    param === undefined ||
+    value === INVALID ||
+    threshold === INVALID ||
+    operator === INVALID ||
+    unit === INVALID
+  ) {
+    return undefined;
+  }
+  return { param, value, operator, threshold, unit };
+}
+
+/** The message: `""` stays `""` (none recorded); cleaned text up to 4,096 characters; otherwise null (never cut). */
+function eventMessage(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const cleaned = cleanString(v).trim();
+  return cleaned.length <= EVENT_MESSAGE_MAX_CHARS ? cleaned : null;
+}
+
+/**
+ * One raw event, or `undefined` when it is invalid as a whole (counted by the caller). `paramsDropped` counts the
+ * `rule_params` elements that were dropped.
+ */
+export function mapEvent(
+  raw: unknown,
+  nowMs: number,
+): { event: MappedEvent; paramsDropped: number } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  let bytes: number;
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(raw), 'utf8');
+  } catch {
+    return undefined;
+  }
+  if (bytes > EVENT_MAX_BYTES) return undefined;
+  const r = raw as Record<string, unknown>;
+  const externalId = eventId(r['id']);
+  const occurredAt = eventTime(r['generated_at'], nowMs);
+  if (externalId === undefined || occurredAt === undefined) return undefined;
+
+  const rawParams = Array.isArray(r['rule_params']) ? (r['rule_params'] as unknown[]) : [];
+  const ruleParams: MappedEventParam[] = [];
+  let paramsDropped = Math.max(0, rawParams.length - EVENT_MAX_RULE_PARAMS);
+  for (const p of rawParams.slice(0, EVENT_MAX_RULE_PARAMS)) {
+    const mapped = mapEventParam(p);
+    if (mapped) ruleParams.push(mapped);
+    else paramsDropped++;
+  }
+
+  const event: MappedEvent = {
+    externalId,
+    occurredAt,
+    ruleName: sanitizeText(r['rule_template_name'], EVENT_RULE_NAME_MAX_CHARS),
+    message: eventMessage(r['message']),
+    ruleParams,
+  };
+  const recordedAt = eventTime(r['recorded_at'], nowMs);
+  if (recordedAt) event.recordedAt = recordedAt;
+  const category = sanitizeText(r['category'], EVENT_CATEGORY_MAX_CHARS);
+  if (category !== null) event.category = category;
+  const triggerType = sanitizeText(r['trigger_type'], EVENT_TRIGGER_MAX_CHARS);
+  if (triggerType !== null) event.triggerType = triggerType;
+  const entityType = sanitizeText(r['entity_type'], EVENT_ENTITY_TYPE_MAX_CHARS);
+  if (entityType !== null) event.entityType = entityType;
+  const entity = entityId(r['entity_id']);
+  if (entity !== undefined) event.entityExternalId = entity;
+  return { event, paramsDropped };
+}
+
+const nonNegativeInt = z.number().int().min(0);
+const rawEventsPaginationSchema = z.looseObject({
+  page: nonNegativeInt,
+  limit: nonNegativeInt,
+  total: nonNegativeInt,
+  total_pages: nonNegativeInt,
+  total_capped: z.boolean().optional(),
+});
+
+/**
+ * One events list page. Events are mapped one by one (an invalid one is counted, the rest kept). Rows beyond
+ * `maxRows` (more than the page size asked for) are not trusted and counted as invalid. `totalCapped` is true when
+ * DATOMS says so, and also when it sends no flag but the total is at the 100,000 cap (fail safe: the caller splits).
+ */
+export function mapEventsPage(
+  body: RawEventsList | undefined,
+  nowMs: number,
+  maxRows: number = EVENTS_PAGE_LIMIT,
+): MappedEventsPage {
+  const rows: unknown[] = Array.isArray(body?.data) ? body.data : [];
+  const events: MappedEvent[] = [];
+  let invalid = Math.max(0, rows.length - maxRows);
+  let paramsDropped = 0;
+  for (const row of rows.slice(0, maxRows)) {
+    const mapped = mapEvent(row, nowMs);
+    if (!mapped) {
+      invalid++;
+      continue;
+    }
+    events.push(mapped.event);
+    paramsDropped += mapped.paramsDropped;
+  }
+  const p = rawEventsPaginationSchema.safeParse(body?.pagination);
+  const totalCapped = p.success
+    ? p.data.total_capped === true || p.data.total >= EVENTS_TOTAL_CAP
+    : false;
+  const pagination = p.success
+    ? {
+        total: p.data.total,
+        page: p.data.page,
+        limit: p.data.limit,
+        totalPages: p.data.total_pages,
+        totalCapped,
+      }
+    : undefined;
+  const w = body?.window;
+  const wFrom = typeof w?.from === 'string' && w.from.length <= 64 ? new Date(w.from) : undefined;
+  const wTo = typeof w?.to === 'string' && w.to.length <= 64 ? new Date(w.to) : undefined;
+  const window =
+    wFrom && wTo && !Number.isNaN(wFrom.getTime()) && !Number.isNaN(wTo.getTime())
+      ? { from: wFrom, to: wTo }
+      : undefined;
+  return { events, totalCapped, invalid, paramsDropped, pagination, window };
+}
+
+/** Rows in an events list body (for the fixture server and the CLI summary). */
+export function eventRows(body: unknown): unknown[] {
+  const data = (body as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? data : [];
+}
+
+// ---------------------------------------------------------------------------------------------
 // Fixture-mode helpers (src/fixtures.ts). They live here because they touch raw field names.
 // ---------------------------------------------------------------------------------------------
 
@@ -806,4 +1199,89 @@ export function withheldAssetIdsOf(
     .filter((r): r is { id: unknown; category_id: unknown } => !!r && typeof r === 'object')
     .filter((r) => withheldIds.has(String(r.category_id ?? '')))
     .map((r) => String(r.id));
+}
+
+/** Every asset id of an Asset List body (to tell a known asset from an unknown one when redacting events). */
+export function assetIdsOf(body: unknown): string[] {
+  const rows = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r): r is { id: unknown } => !!r && typeof r === 'object' && 'id' in r)
+    .map((r) => String(r.id));
+}
+
+/** The `entity_type` values DATOMS documents (21 Oct 2026). Only the fixture redaction reads them. */
+const EVENT_ENTITY_ASSET = 'asset';
+const EVENT_ENTITY_SITE = 'site';
+
+export interface FixtureEventRedactionOptions {
+  /** Assets of a withheld category (Car, Bus, Truck) in the recorded asset lists. */
+  withheldAssetIds: ReadonlySet<string>;
+  /**
+   * Every asset id of the recorded asset lists. An asset event whose id is not in it has an unknown category and is
+   * redacted like a withheld one (fail closed). Absent: only `withheldAssetIds` decides.
+   */
+  knownAssetIds?: ReadonlySet<string>;
+}
+
+/**
+ * A copy of a recorded Customer Events body (a list, or one event in `data`) that is safe to commit (`07` section 4
+ * item 19, ADR 0015 section 7, Q87):
+ * - an event of a withheld asset, of an asset whose category is unknown, or of an unknown `entity_type` goes through
+ *   `redactEventPositions` (@nexus/shared) with the location not shown and the category withheld: position elements
+ *   removed, text values nulled, and the message (`""`) and `rule_template_name` (null) removed;
+ * - every other event (a reviewed or unreviewed known asset, a site) keeps its elements with position numbers rounded
+ *   to 3 decimals; a text value, message or rule name that looks like a position (`containsCoordinates`) is removed.
+ * Everything else is returned unchanged.
+ */
+export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOptions): T {
+  const copy = JSON.parse(JSON.stringify(body)) as T;
+  const root = (copy as { data?: unknown } | null)?.data;
+  const rows: unknown[] = Array.isArray(root) ? root : root ? [root] : [];
+  const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const e = row as Record<string, unknown>;
+    const params = Array.isArray(e['rule_params']) ? (e['rule_params'] as unknown[]) : [];
+    const entityType = e['entity_type'];
+    const entity = String(e['entity_id'] ?? '');
+    const failClosed =
+      (entityType === EVENT_ENTITY_ASSET &&
+        (options.withheldAssetIds.has(entity) ||
+          (options.knownAssetIds !== undefined && !options.knownAssetIds.has(entity)))) ||
+      (entityType !== EVENT_ENTITY_ASSET && entityType !== EVENT_ENTITY_SITE);
+    if (failClosed) {
+      const out = redactEventPositions(
+        {
+          ruleParams: params.filter((p): p is { param: string } => !!p && typeof p === 'object'),
+          message: typeof e['message'] === 'string' ? e['message'] : null,
+          ruleName: typeof e['rule_template_name'] === 'string' ? e['rule_template_name'] : null,
+        },
+        false,
+        { categoryWithheld: true },
+      ).event;
+      e['rule_params'] = out.ruleParams;
+      e['message'] = '';
+      e['rule_template_name'] = null;
+      continue;
+    }
+    for (const p of params) {
+      if (!p || typeof p !== 'object') continue;
+      const el = p as Record<string, unknown>;
+      const position = typeof el['param'] === 'string' && isLocationKey(el['param']);
+      for (const k of ['value', 'threshold']) {
+        const v = el[k];
+        if (position && typeof v === 'number') el[k] = Math.round(v * factor) / factor;
+        else if (typeof v === 'string' && (position || containsCoordinates(v))) el[k] = null;
+      }
+    }
+    if (typeof e['message'] === 'string' && containsCoordinates(e['message'])) e['message'] = '';
+    if (
+      typeof e['rule_template_name'] === 'string' &&
+      containsCoordinates(e['rule_template_name'])
+    ) {
+      e['rule_template_name'] = null;
+    }
+  }
+  return copy;
 }

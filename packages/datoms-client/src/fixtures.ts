@@ -5,15 +5,18 @@ import { createDatomsConfig, type DatomsConfig } from './config.js';
 import {
   ASSET_LIST_PATH,
   BULK_LATEST_PATH,
+  EVENTS_LIST_PATH,
   LIFECYCLE_QUERY_PARAM,
   assetListForLifecycle,
   bulkRowId,
   deactivatedAssetIds,
+  eventsPageOf,
   noDataRow,
   parseBulkRequest,
   withoutRows,
   type RawAssetList,
   type RawBulkResponse,
+  type RawEventsList,
 } from './mapping.js';
 
 /**
@@ -34,7 +37,11 @@ export function createFixtureConfig(): DatomsConfig {
 }
 
 interface Recorded<T> {
-  meta?: { rateLimit?: { unit?: string; limit?: string; remaining?: string; reset?: string } };
+  meta?: {
+    /** HTTP status of the recording (the events 403 fixture is a refusal); 200 when absent. */
+    status?: number;
+    rateLimit?: { unit?: string; limit?: string; remaining?: string; reset?: string };
+  };
   body: T;
 }
 
@@ -65,7 +72,23 @@ function load<T>(dir: string, name: string): Recorded<T> {
 export interface FixtureNames {
   assetList: string;
   fleet: string;
+  /**
+   * The Customer Events list pages, in page order (`GET /events?page=n` answers file n; a page past the last answers
+   * the last one with no rows). Read only when an events request arrives. Default `DEFAULT_EVENT_PAGES`.
+   */
+  eventPages?: readonly string[];
 }
+
+/**
+ * The default Customer Events pages: SYNTHETIC (`meta.synthetic`), made from the sample of the 21 Oct 2026 reference
+ * (section 5) with the asset and site ids of the recorded asset lists, until a key with `events_read` exists (Q77).
+ * Other files: `events-list-empty.json`, `events-list-capped.json` (more than 100,000 events match), `events-403.json` (no
+ * `events_read`).
+ */
+export const DEFAULT_EVENT_PAGES: readonly string[] = [
+  'events-list-page1.json',
+  'events-list-page2.json',
+];
 
 /**
  * The default asset list is the legacy 22-asset recording (2026-10-12): the bulk fixtures cover
@@ -87,6 +110,8 @@ export const DEFAULT_FIXTURES: FixtureNames = {
  * - `POST .../telemetry/latest/query` in fleet mode returns the recorded fleet page without the assets the list
  *   marks deactivated (fleet mode serves active assets only); in id mode it returns one row per requested id from
  *   the same recording (deactivated ones too), `success: false` for unknown ids.
+ * - `GET /events` returns the events page file of its `page` query parameter, with that file's recorded status
+ *   (ADR 0015). The window is not applied: the recorded events come back for any window, as recorded.
  * Anything else is a 404 with the DATOMS error shape.
  */
 export function createFixtureFetch(
@@ -95,6 +120,19 @@ export function createFixtureFetch(
 ): typeof fetch {
   const list = load<RawAssetList>(dir, names.assetList);
   const fleet = load<RawBulkResponse>(dir, names.fleet);
+
+  const eventPages = names.eventPages ?? DEFAULT_EVENT_PAGES;
+  const eventFiles = new Map<string, Recorded<RawEventsList>>();
+  const eventFile = (name: string): Recorded<RawEventsList> => {
+    let rec = eventFiles.get(name);
+    if (!rec) {
+      rec = load<RawEventsList>(dir, name);
+      eventFiles.set(name, rec);
+    }
+    return rec;
+  };
+  // Names are checked now (L4), the files are read on the first events request.
+  for (const name of eventPages) fixturePath(dir, name);
 
   const reply = (body: unknown, rec?: Recorded<unknown>, status = 200): Response => {
     const rl = rec?.meta?.rateLimit;
@@ -134,6 +172,17 @@ export function createFixtureFetch(
         data: fleet.body.data.filter((r) => !deactivated.has(bulkRowId(r))),
       };
       return Promise.resolve(reply(req.page > 1 ? withoutRows(active) : active, fleet));
+    }
+    if (method === 'GET' && path === EVENTS_LIST_PATH && eventPages.length > 0) {
+      const page = eventsPageOf(url.searchParams);
+      const name = eventPages[Math.min(page, eventPages.length) - 1]!;
+      const rec = eventFile(name);
+      const status = rec.meta?.status ?? 200;
+      const body =
+        page > eventPages.length && status === 200 && Array.isArray(rec.body.data)
+          ? withoutRows(rec.body)
+          : rec.body;
+      return Promise.resolve(reply(body, rec, status));
     }
     return Promise.resolve(notFound());
   }) as typeof fetch;

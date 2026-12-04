@@ -2,17 +2,21 @@ import type { DatomsConfig } from './config.js';
 import { DatomsHttp, type DatomsResponse } from './http.js';
 import {
   BULK_LATEST_PATH,
+  EVENTS_PAGE_LIMIT,
   assetListQuery,
   bulkFleetRequest,
   bulkIdRequest,
+  eventsListQuery,
+  type EventsWindow,
   type RawAssetList,
   type RawBulkResponse,
+  type RawEventsList,
 } from './mapping.js';
 
 /**
  * Single-request calls, no retry, no budget. The product uses `DatomsApi` (api.ts), which wraps
- * these. The per-asset latest call is deliberately NOT here: it exists only in
- * `scripts/` (ADR 0010; a test enforces it).
+ * these. The per-asset latest call and the per-asset, per-site and single-event events calls are
+ * deliberately NOT here: they exist only in `scripts/` (ADR 0010, ADR 0015; a test enforces it).
  */
 export class DatomsClient {
   private readonly http: DatomsHttp;
@@ -41,5 +45,20 @@ export class DatomsClient {
     signal?: AbortSignal,
   ): Promise<DatomsResponse<RawBulkResponse>> {
     return this.http.request('POST', BULK_LATEST_PATH, bulkIdRequest(ids), signal);
+  }
+
+  /**
+   * One page of Customer Events, organisation-wide (`GET /events`, ADR 0015): an explicit UTC window, never a
+   * category, `limit` 1,000. The window is checked before the request (`DatomsEventsWindowError`, no network call).
+   * The per-asset, per-site and single-event paths are CLI only and are not here.
+   */
+  listEventsPage(
+    window: EventsWindow,
+    page: number,
+    nowMs: number = Date.now(),
+    limit: number = EVENTS_PAGE_LIMIT,
+    signal?: AbortSignal,
+  ): Promise<DatomsResponse<RawEventsList>> {
+    return this.http.request('GET', eventsListQuery(window, page, nowMs, limit), undefined, signal);
   }
 }

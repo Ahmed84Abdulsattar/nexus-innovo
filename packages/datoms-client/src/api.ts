@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  EVENTS_MAX_CONCURRENT,
   UNIT_CREDITS,
   UNIT_REQUESTS,
   groupOfMode,
@@ -12,12 +13,19 @@ import type { DatomsClient } from './client.js';
 import type { DatomsResponse } from './http.js';
 import {
   CODE_PAGE_RESPONSE_TOO_LARGE,
+  EVENTS_PAGE_LIMIT,
+  EVENTS_TOTAL_CAP,
+  assertEventsWindow,
   bulkRowCount,
+  eventRows,
   mapAssetListPage,
   mapBulkPage,
+  mapEventsPage,
   type AssetListPage,
+  type EventsWindow,
   type MappedAsset,
   type MappedBulkPage,
+  type MappedEventsPage,
   type MappedReading,
 } from './mapping.js';
 import {
@@ -78,7 +86,7 @@ export const ENDPOINT_ASSETS = 'assets.list';
 export const ENDPOINT_BULK = 'telemetry.bulk';
 /** Not called yet (D21-06): named here so its limits, groups and errors are settled in one place. */
 export const ENDPOINT_SITES = 'sites.list';
-/** Not called yet (D21-03). */
+/** Customer Events, organisation-wide list (`GET /events`, ADR 0015). Stored with `credits = 0`. */
 export const ENDPOINT_EVENTS = 'events.list';
 
 /** Endpoints that need their own key permission: a 403 there disables only that feature. */
@@ -106,6 +114,18 @@ export class DatomsApiError extends Error {
   ) {
     super(message);
     this.authScope = kind === 'auth' ? (authScopeOf(status, endpoint ?? '') ?? 'all') : undefined;
+  }
+}
+
+/**
+ * DATOMS answered 504 to an events list call: "the query took too long; use a shorter window". Not retried (every
+ * try spends the events quota). The events job halves the window (ADR 0015 section 2 item 5). Recognised by `name`
+ * (the worker never imports this package); still a `DatomsApiError` (kind `server`) for generic handlers.
+ */
+export class DatomsWindowTooSlowError extends DatomsApiError {
+  override name = 'DatomsWindowTooSlowError';
+  constructor(message: string, endpoint: string) {
+    super(504, undefined, 'server', message, endpoint);
   }
 }
 
@@ -153,6 +173,46 @@ interface CallInfo {
   page?: number;
 }
 
+/**
+ * At most `limit` holders at once; the others wait in order. A waiter whose signal aborts leaves the queue. Used to
+ * keep Nexus to EVENTS_MAX_CONCURRENT events requests at a time (DATOMS refuses a third with 429).
+ */
+class Semaphore {
+  private active = 0;
+  private readonly waiters: (() => void)[] = [];
+  constructor(private readonly limit: number) {}
+
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
+    if (this.active >= this.limit) {
+      await new Promise<void>((resolve, reject) => {
+        const wake = (): void => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        const onAbort = (): void => {
+          const i = this.waiters.indexOf(wake);
+          if (i >= 0) this.waiters.splice(i, 1);
+          reject(signal?.reason ?? new DOMException('aborted', 'AbortError'));
+        };
+        this.waiters.push(wake);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    } else {
+      this.active++;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.waiters.shift();
+      // The slot passes straight to the next waiter; otherwise it is freed.
+      if (next) next();
+      else this.active--;
+    };
+  }
+}
+
 /** The rate-limit headers with every value cut to MAX_LOGGED_HEADER_CHARS (L7): a hostile header cannot flood logs. */
 function clipHeaders(rl: DatomsResponse['rateLimit']): DatomsResponse['rateLimit'] {
   const out: DatomsResponse['rateLimit'] = {};
@@ -179,6 +239,7 @@ export class DatomsApi {
   private readonly sleep: Sleep;
   private readonly now: () => number;
   private lastSlowdown = 1;
+  private readonly eventsSlots = new Semaphore(EVENTS_MAX_CONCURRENT);
 
   constructor(private readonly o: DatomsApiOptions) {
     this.log = o.log ?? noopLogger;
@@ -186,8 +247,12 @@ export class DatomsApi {
     this.now = o.now ?? Date.now;
   }
 
-  /** 1, 2 or 5: multiply every poll interval by this. Logs a warning when it changes. */
-  slowdownFactor(): 1 | 2 | 5 {
+  /**
+   * 1, 2 or 5: multiply every poll interval by this. Logs a warning when it changes. Without a group: the worst of
+   * every window (unchanged behaviour). With a group (`events`): that group's windows only (ADR 0015 section 2 item 6).
+   */
+  slowdownFactor(group?: CallGroup): 1 | 2 | 5 {
+    if (group !== undefined) return this.o.budget.slowdownFactor(group);
     const f = this.o.budget.slowdownFactor();
     if (f !== this.lastSlowdown) {
       (f > 1 ? this.log.warn : this.log.info).call(
@@ -212,6 +277,7 @@ export class DatomsApi {
     fn: () => Promise<DatomsResponse<T>>,
     creditsOf: (body: T | undefined) => number,
     signal?: AbortSignal,
+    retryOverrides: Pick<RetryOptions, 'noRetryStatuses'> = {},
   ): Promise<DatomsResponse<T>> {
     signal?.throwIfAborted();
     // Checked before EVERY attempt, also the retries (M4), and also for the catalogue (0 credits):
@@ -254,6 +320,7 @@ export class DatomsApi {
       },
       {
         ...this.o.retry,
+        ...retryOverrides,
         sleep: this.sleep,
         ...(signal ? { signal } : {}),
         onWait: (w) => this.log.warn('DATOMS retry wait', { ...info, ...w, correlationId }),
@@ -633,5 +700,92 @@ export class DatomsApi {
     if (!res.ok || !res.body) this.fail(res, info);
     const { readings, noData, invalid, rejectedRows } = mapBulkPage(res.body);
     return { readings, noData, invalid, rejectedRows };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // GET /events (Customer Events, ADR 0015)
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * Walks one events window page by page (the paging walker of docs/07 section 4 item 1), `limit` 1,000, and yields
+   * each mapped page; the caller stores and releases it before the next is fetched.
+   * - The window is checked first (`DatomsEventsWindowError`, before any network call). The caller fixes `to` when
+   *   the window starts, so pages do not shift as new events arrive.
+   * - Budget group `events` (30 / 5 min, 300 / h, 4,000 / 24 h, times the share), no credits; one request at a time
+   *   (`EVENTS_MAX_CONCURRENT`); a 429 pauses only this group.
+   * - `totalCapped` is reported on every page: more than 100,000 events match and the caller should split the window
+   *   (it can stop iterating at once).
+   * - 504: `DatomsWindowTooSlowError`, not retried. 403 (no `events_read`): `DatomsApiError` with `authScope
+   *   'endpoint'` and `endpoint 'events.list'`, so only the events job stops. 400 and 401: `DatomsApiError`, never
+   *   retried.
+   * - `signal` aborts between and during pages.
+   */
+  async *listEvents(
+    window: EventsWindow,
+    options: { signal?: AbortSignal } = {},
+  ): AsyncGenerator<MappedEventsPage> {
+    const { signal } = options;
+    const fixed: EventsWindow = { from: new Date(window.from), to: new Date(window.to) };
+    assertEventsWindow(fixed, this.now());
+    const limit = EVENTS_PAGE_LIMIT;
+    // DATOMS refuses pages that start beyond the first 100,000 events.
+    const maxPages = Math.ceil(EVENTS_TOTAL_CAP / limit);
+    for (let page = 1; ; page++) {
+      signal?.throwIfAborted();
+      if (page > maxPages) {
+        this.log.error('events walk hit the page cap', { maxPages });
+        return;
+      }
+      const info: CallInfo = { endpoint: ENDPOINT_EVENTS, mode: 'events', page };
+      const release = await this.eventsSlots.acquire(signal);
+      let res: DatomsResponse<unknown>;
+      try {
+        res = await this.call(
+          info,
+          0,
+          () => this.o.client.listEventsPage(fixed, page, this.now(), limit, signal),
+          () => 0,
+          signal,
+          { noRetryStatuses: [504] },
+        );
+      } finally {
+        release();
+      }
+      if (res.status === 504) {
+        const msg = `DATOMS ${ENDPOINT_EVENTS} failed: HTTP 504 (window too slow)`;
+        this.log.warn(msg, { ...info, status: 504 });
+        throw new DatomsWindowTooSlowError(msg, ENDPOINT_EVENTS);
+      }
+      if (!res.ok || !res.body) this.fail(res, info);
+      const mapped = mapEventsPage(
+        res.body as Parameters<typeof mapEventsPage>[0],
+        this.now(),
+        limit,
+      );
+      if (!mapped.pagination) {
+        // Never a silent single-page walk: the rest of the window would look like "no events".
+        const msg = 'DATOMS events response has no pagination';
+        this.log.error(msg, { ...info });
+        throw new DatomsApiError(
+          res.status,
+          'MISSING_PAGINATION',
+          'unexpected',
+          msg,
+          info.endpoint,
+        );
+      }
+      if (mapped.invalid > 0 || mapped.paramsDropped > 0) {
+        // Counts only: never the event text (it is untrusted vendor text and may name a place).
+        this.log.warn('DATOMS events page had invalid events or elements', {
+          page,
+          invalid: mapped.invalid,
+          paramsDropped: mapped.paramsDropped,
+        });
+      }
+      yield mapped;
+      // An empty page ends the walk, whatever the pagination says (as in the fleet walk).
+      if (eventRows(res.body).length === 0) return;
+      if (page >= mapped.pagination.totalPages) return;
+    }
   }
 }

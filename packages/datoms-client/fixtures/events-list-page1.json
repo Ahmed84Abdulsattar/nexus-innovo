@@ -1,0 +1,157 @@
+{
+  "meta": {
+    "endpoint": "/events?from=2026-10-18T00%3A00%3A00.000Z&to=2026-10-18T12%3A00%3A00.000Z&page=1&limit=1000",
+    "method": "GET",
+    "date": "2026-12-04T00:00:00.000Z",
+    "status": 200,
+    "rateLimit": {
+      "limit": "30",
+      "remaining": "28",
+      "reset": "12"
+    },
+    "synthetic": true,
+    "source": "docs/source/datoms-api-v4.md §5 sample",
+    "note": "NOT recorded. Made by hand from the Customer Events sample of the DATOMS reference of 21 Oct 2026, with the asset and site ids of the recorded asset lists (unknown asset 99999 and unknown entity type \"gateway\" on purpose), until a key with events_read exists (Q77). The rate-limit headers are made up. Replace with a recorded, redacted response (D21-04g; meta.synthetic removed). pagination.limit is 9 so that 16 rows make two pages; Nexus asks for limit=1000. Event 8412488 is on both pages (a new event shifted the list between the two requests)."
+  },
+  "body": {
+    "success": true,
+    "status": "success",
+    "data": [
+      {
+        "id": "8412093",
+        "category": "violation",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "43510",
+        "generated_at": "2026-10-18T11:53:20.000Z",
+        "recorded_at": "2026-10-18T11:53:24.000Z",
+        "rule_template_name": "Temperature Greater Than Threshold L1",
+        "message": "Chamber 1 Temperature Greater Than Threshold L1 for more than 5 Minutes",
+        "rule_params": [
+          {
+            "param": "temp",
+            "value": 4.8,
+            "operator": "gt",
+            "threshold": 4,
+            "unit": "°C"
+          }
+        ]
+      },
+      {
+        "id": "8412236",
+        "category": "activity",
+        "trigger_type": "revocation",
+        "entity_type": "asset",
+        "entity_id": "42424",
+        "generated_at": "2026-10-18T11:05:30.000Z",
+        "recorded_at": "2026-10-18T11:05:31.000Z",
+        "rule_template_name": "Asset Connected",
+        "message": "TC-05 is connected",
+        "rule_params": []
+      },
+      {
+        "id": "8412301",
+        "category": "fault",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "43507",
+        "generated_at": "2026-10-18T10:41:02.000Z",
+        "recorded_at": "2026-10-18T10:41:05.000Z",
+        "rule_template_name": "DG Fault",
+        "message": "Low Lube Oil Pressure",
+        "rule_params": []
+      },
+      {
+        "id": "8412340",
+        "category": "maintenance",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "42482",
+        "generated_at": "2026-10-18T10:00:00.000Z",
+        "recorded_at": "2026-10-18T10:00:01.000Z",
+        "rule_template_name": "Service Due",
+        "message": "DG-2709 service due",
+        "rule_params": [
+          {
+            "param": "rh",
+            "value": 452.5,
+            "operator": "gt",
+            "threshold": 450,
+            "unit": "h"
+          }
+        ]
+      },
+      {
+        "id": "8412377",
+        "category": "inspection",
+        "trigger_type": "escalation",
+        "entity_type": "asset",
+        "entity_id": "43644",
+        "generated_at": "2026-10-18T09:30:00.000Z",
+        "recorded_at": "2026-10-18T09:30:02.000Z",
+        "rule_template_name": "Tank Inspection",
+        "message": "Fuel tank inspection overdue",
+        "rule_params": []
+      },
+      {
+        "id": "8412402",
+        "category": "activity",
+        "trigger_type": "violation",
+        "entity_type": "site",
+        "entity_id": "1270",
+        "generated_at": "2026-10-18T09:12:45.000Z",
+        "recorded_at": "2026-10-18T09:12:46.000Z",
+        "rule_template_name": "Site Supply Changed",
+        "message": "GHAFWOODS switched to DG supply",
+        "rule_params": []
+      },
+      {
+        "id": "8412433",
+        "category": "activity",
+        "trigger_type": "violation",
+        "entity_type": "gateway",
+        "entity_id": "GW-7",
+        "generated_at": "2026-10-18T08:55:10.000Z",
+        "recorded_at": "2026-10-18T08:55:11.000Z",
+        "rule_template_name": "Gateway Offline",
+        "message": "Gateway GW-7 went offline",
+        "rule_params": []
+      },
+      {
+        "id": "8412460",
+        "category": "activity",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "42483",
+        "generated_at": "2026-10-18T08:20:00.000Z",
+        "recorded_at": "2026-10-18T08:20:00.000Z",
+        "rule_template_name": null,
+        "message": "",
+        "rule_params": []
+      },
+      {
+        "id": "8412488",
+        "category": "activity",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "43512",
+        "generated_at": "2026-10-18T08:00:00.000Z",
+        "recorded_at": "2026-10-18T08:00:01.000Z",
+        "rule_template_name": "DG Turned On",
+        "message": "Source -2 DG-3062 (Channel 2) turned ON",
+        "rule_params": []
+      }
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 9,
+      "total": 16,
+      "total_pages": 2,
+      "total_capped": false
+    },
+    "window": {
+      "from": "2026-10-18T00:00:00.000Z",
+      "to": "2026-10-18T12:00:00.000Z"
+    }
+  }
+}
