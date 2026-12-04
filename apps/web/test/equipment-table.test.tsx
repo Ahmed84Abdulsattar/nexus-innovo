@@ -112,7 +112,7 @@ describe('equipment table: columns and values as reported', () => {
     // Category, make and model, serial, kVA and status since are all null.
     expect(within(truck).getAllByText('No data yet').length).toBeGreaterThanOrEqual(5);
     expect(within(truck).getByText('No status yet')).toBeInTheDocument();
-    expect(within(truck).getByText('Offline')).toBeInTheDocument();
+    expect(within(truck).getByText('No data for 24 h')).toBeInTheDocument();
     expect(within(truck).getByText('last data')).toBeInTheDocument();
     const neverReported = await rowOf('Tower crane TC-02');
     expect(within(neverReported).getAllByText('No data yet').length).toBeGreaterThan(0);

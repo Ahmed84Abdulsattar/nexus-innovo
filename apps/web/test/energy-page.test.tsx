@@ -32,9 +32,10 @@ describe('energy page: ribbon (S5-06)', () => {
     expect(within(byStatus).getByText('offline')).toBeInTheDocument();
     expect(within(byStatus).getByText('connected')).toBeInTheDocument();
 
-    // DG-02 has had no packet for 5 days: offline (a label, not a status); nothing else is stale.
+    // DG-02 has had no packet for 5 days: "no data for 24 h" (a label, not a status, Q78 (b));
+    // nothing else is stale. The DATOMS status `offline` above keeps its own label.
     const freshness = screen.getByRole('region', { name: 'Data freshness' });
-    expect(within(freshness).getByText('offline')).toBeInTheDocument();
+    expect(within(freshness).getByText('no data for 24 h')).toBeInTheDocument();
     expect(within(freshness).queryByText('stale')).toBeNull();
     expect(within(freshness).queryByText('no data yet')).toBeNull();
   });

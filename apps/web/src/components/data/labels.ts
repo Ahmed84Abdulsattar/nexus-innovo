@@ -10,8 +10,12 @@
 export const FRESHNESS_LABELS = {
   /** The newest packet is older than `display.stale_after_seconds` (the API's `stale: true`). */
   stale: 'Stale',
-  /** No packet for `display.offline_after_seconds` (the API's `offline: true`). */
-  offline: 'Offline',
+  /**
+   * No packet for `display.offline_after_seconds`, 24 h by default (the API's `offline: true`).
+   * Not "Offline": that word is a DATOMS status value with another meaning (no reading for 300 s),
+   * so the Nexus label says what it measures (Q78 (b), Ahmed 2026-12-04).
+   */
+  offline: 'No data for 24 h',
   /** The asset has no packet at all (ADR 0010). */
   noData: 'No data yet',
   /** Before the time of a fresh packet. */

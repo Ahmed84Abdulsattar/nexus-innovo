@@ -120,7 +120,11 @@ describe('device card: identity, status and values as reported', () => {
     expect(within(status).getByText('Nexus display group')).toBeInTheDocument();
     expect(within(status).getByText('observed by Nexus')).toBeInTheDocument();
     expect(within(status).getByText('Updated')).toBeInTheDocument();
-    expect(within(status).getByText(/Stale after 5 min without a packet, offline after 24 h/));
+    expect(
+      within(status).getByText(
+        '"Stale" after 5 min without a packet, "No data for 24 h" after 24 h',
+      ),
+    );
     const details = within(status).getByLabelText('Status details');
     expect(within(details).getByText('mode')).toBeInTheDocument();
     expect(within(details).getByText('auto')).toBeInTheDocument();
@@ -163,7 +167,7 @@ describe('device card: identity, status and values as reported', () => {
     renderCard('Diesel generator DG-02');
     await heading('Diesel generator DG-02');
     const values = region('Latest values');
-    expect(within(values).getByText('Offline')).toBeInTheDocument();
+    expect(within(values).getByText('No data for 24 h')).toBeInTheDocument();
     expect(within(values).getByText('last data')).toBeInTheDocument();
     expect(values.querySelector('[data-stale]')).not.toBeNull();
     expect(within(values).getByText('0 kW')).toBeInTheDocument();

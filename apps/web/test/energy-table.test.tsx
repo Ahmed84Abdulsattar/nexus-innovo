@@ -63,7 +63,7 @@ describe('energy table (S5-07)', () => {
     const dg2709 = rows.find((r) => within(r).queryByText('DG-2709'))!;
     expect(within(dg2709).getByText('0 kW')).toBeInTheDocument();
     expect(within(dg2709).getByText('—')).toBeInTheDocument();
-    expect(within(dg2709).getByText('Offline')).toBeInTheDocument();
+    expect(within(dg2709).getByText('No data for 24 h')).toBeInTheDocument();
 
     // A fuel tank with no packet and no status: no parameter columns, "No data yet".
     const tank = await table('Fuel Tank');

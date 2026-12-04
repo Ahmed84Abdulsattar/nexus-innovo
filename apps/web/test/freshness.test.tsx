@@ -65,6 +65,12 @@ describe('Freshness', () => {
 });
 
 describe('labels', () => {
+  it('names the 24 h label for what it measures, never "Offline" (Q78 (b), Ahmed 2026-12-04)', () => {
+    expect(FRESHNESS_LABELS.offline).toBe('No data for 24 h');
+    render(<Freshness lastPacketAt="2026-10-05T04:28:45Z" stale offline />);
+    expect(screen.queryByText(/offline/i)).toBeNull();
+  });
+
   it('picks the label from the API flags only', () => {
     expect(freshnessLabel({ stale: false, offline: false })).toBeNull();
     expect(freshnessLabel({ stale: true, offline: false })).toBe(FRESHNESS_LABELS.stale);
@@ -74,7 +80,7 @@ describe('labels', () => {
   it('counts only the parts above zero, stale without the offline ones', () => {
     expect(freshnessCountParts({ stale: 3, offline: 1, noData: 0 })).toEqual([
       { key: 'stale', count: 2, label: 'stale' },
-      { key: 'offline', count: 1, label: expect.stringMatching(/^[a-z]/) },
+      { key: 'offline', count: 1, label: 'no data for 24 h' },
     ]);
     expect(freshnessCountParts({ stale: 0, offline: 0, noData: 0 })).toEqual([]);
   });

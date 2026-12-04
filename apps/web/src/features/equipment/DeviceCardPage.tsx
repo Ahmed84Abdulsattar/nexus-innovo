@@ -7,6 +7,7 @@ import { hasPermission, useAccess } from '../../auth';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { Freshness } from '../../components/data/Freshness';
+import { FRESHNESS_LABELS } from '../../components/data/labels';
 import { Missing } from '../../components/data/Missing';
 import { StatusTag } from '../../components/data/StatusTag';
 import { Field, InfoList, NumberOrDash, OrDash } from './components/display';
@@ -78,8 +79,7 @@ function StatusPanel({ card }: { card: DeviceCard }) {
           />
         </Field>
         <Field label="Freshness labels">
-          Stale after {formatSeconds(card.thresholds.staleAfterSeconds)} without a packet, offline
-          after {formatSeconds(card.thresholds.offlineAfterSeconds)}
+          {`"${FRESHNESS_LABELS.stale}" after ${formatSeconds(card.thresholds.staleAfterSeconds)} without a packet, "${FRESHNESS_LABELS.offline}" after ${formatSeconds(card.thresholds.offlineAfterSeconds)}`}
         </Field>
       </dl>
       <h3 className="mt-3 mb-1 text-xs font-medium tracking-wide text-fg-muted uppercase">
