@@ -298,7 +298,7 @@ describe('D21-01: any 422 from bulk halves (the error body is not documented any
     const ids: string[] = [];
     for await (const p of r.api.walkFleet()) ids.push(...p.readings.map((x) => x.externalAssetId));
     expect(new Set(ids)).toEqual(new Set(rows.map((x) => x.asset_id)));
-    expect((await r.pageSizes.get())?.limit).toBe(1);
+    expect((await r.pageSizes.get())?.limit).toBe(50); // the floor (security review M2)
     expect(r.lines.some((l) => l.includes('halving') && l.includes('"code":null'))).toBe(true);
   });
 

@@ -55,6 +55,10 @@ const connectorLogger = new Logger('DatomsClient');
               maxShare,
               // The ceiling is applied inside the budget tracker too, not only when the setting is read.
               maxShareCeiling: config.maxShareCeiling,
+              // Q5: the contract allowance, validated at start-up (config/env.ts); undefined = no monthly bound.
+              ...(config.monthlyCreditAllowance !== undefined
+                ? { monthlyAllowance: config.monthlyCreditAllowance }
+                : {}),
               callStore: calls,
               pageSizes: new CursorPageSizeStore(db),
               log: {

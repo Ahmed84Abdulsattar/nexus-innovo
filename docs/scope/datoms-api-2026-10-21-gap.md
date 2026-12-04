@@ -462,6 +462,19 @@ Notes:
 - D21-03 and D21-04 have the highest user value (R-40, R-41 and alerts on R-23 and R-33 are back) but need Ahmed's yes and the `events_read` permission on the new key.
 - The provisional key is invalid, so no task can be checked live now. Every task above can be built and tested on fixtures (CLAUDE.md, ADR 0005). Fixtures for sites and events would be made from the PDF samples, marked synthetic, and replaced by recordings once a key exists.
 
+### 14.1 Follow-ups from the security review of the D21 branch (2026-12-04; backlog notes, not built)
+
+| Id | Follow-up | Notes |
+|---|---|---|
+| L2 | Show the per-group Retry-After pause (`blockedUntil`) on the integration-health page | Read it from `integration.api_call` (`max(at + rate_limit.retryAfterMs)` per `rate_limit.mode` group, as `ApiCallLog.loadBlocks` does) in the admin-integrations API, plus the shared schema, OpenAPI and web types. Too large for the review-fix commit |
+| L3 | Per-group slow-down | `slowdownFactor()` takes the worst fraction of every window, so a busy Asset List (or, later, events) also slows the bulk poll. Slow each job by its own group's windows (credits stay shared) |
+| L4 | A reactivated asset whose DATOMS site changed | When an asset flips from `inactive` back to `active` with a different `site_id`, raise a `site_changed` link to-do instead of silently keeping the old project (ADR 0012 §4.2) |
+| L5 | Skip deactivated assets in id mode | Fleet mode already leaves them out; id mode (subset, per-type intervals) still asks for them at one credit each. Using the lifecycle label for poll scope needs an ADR (`06` §1) |
+| L8 | Catalogue cap headroom | `MAX_CATALOGUE_ASSETS` (20,000) equals the design target; with deactivated assets now listed the walk can reach the cap and turn incomplete (nothing is retired, but nothing is retired on purpose either). Raise it with a margin, or warn at 90% |
+| L9 | Precision of the 0014 down migration | The down part deletes the seeded `status_map` rows by value, so an admin row with the same value would go too, and the to-dos it closed stay closed. Record what the up part changed, or accept and document it |
+| L10a | Remove the `@nexus/connectors-datoms` dependency from `apps/api` | The API must never reach DATOMS (hard rule 2); a package dependency makes that possible in code |
+| L10b | A separate non-prod DATOMS key | Request limits and the events quota are per key and organisation; dev and CLI runs on the prod key share prod's request limits. Noted in ADR 0005 |
+
 ## 15. New open questions
 
 Added to `docs/open-questions.md` with this analysis: **Q76** (bring back Notifications using Customer Events), **Q77** (new key and its permissions), **Q78** (status buckets for the documented labels and the "Offline" label clash), **Q79** (List Sites: names, positions, types and privacy), **Q80** (deactivated assets), **Q81** (events: acceptable polling, quota scope, the coming feed), **Q82** (per-asset offline timeout; status and parameters for the other categories), **Q83** (error body and codes), **Q84** (time-valued parameters), **Q85** (nameplate units), **Q86** (empty parameter sets).

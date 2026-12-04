@@ -36,3 +36,4 @@ Details:
 - Dev tests full-fleet behaviour with fixture replay (`packages/testing` generators), not live DATOMS.
 - The integration health page (R-61) shows the share in use and the remaining credits per window as DATOMS reports them.
 - To reverse: set `poll.subset_external_ids = null` and `budget.max_share = 1.0` in an environment, once it has its own quota.
+- **Follow-up (2026-12-04, D21 security review L10):** since the 21 Oct 2026 reference the request limits (and the events quota) are per API key and organisation, so a non-prod worker or a CLI run on the prod key spends prod's request limits, whatever its share of the credits. Ask DATOMS for a separate non-prod key (Q77; backlog note in `docs/scope/datoms-api-2026-10-21-gap.md` §14.1). Not built.

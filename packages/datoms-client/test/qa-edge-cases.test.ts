@@ -129,13 +129,13 @@ describe('QA: 422 resume page (odd limits, limit 1, no gap)', () => {
     expect(s.calls).toHaveLength(1);
   });
 
-  it('a walk that ends at limit 1 completes and remembers 1', async () => {
+  it('a walk that ends at limit 1 completes and remembers the floor of 50 (M2), not 1', async () => {
     const store = new InMemoryPageSizeStore({ limit: 3, learnedAt: T0 });
     const s = bulkServer(7, (limit) => limit > 1);
     const r = rig(s.impl, { pageSizes: store });
     const pages = await drain(r.api.walkFleet());
     expect(pages.flatMap((p) => p.readings)).toHaveLength(7);
-    expect((await store.get())?.limit).toBe(1);
+    expect((await store.get())?.limit).toBe(50);
   });
 
   it('D21-01: a 422 with another error code (or none) still halves, down to limit 1, then fails', async () => {

@@ -94,6 +94,17 @@ export function groupOfMode(mode: CallMode | string | undefined): CallGroup {
   return mode === 'assets' || mode === 'sites' || mode === 'events' ? mode : 'bulk';
 }
 
+/**
+ * The longest `X-RateLimit-Reset` (seconds) each group can mean: its longest request window (security review L1).
+ * A larger value, or one above 1e9 (an epoch timestamp, not seconds), is unknown and read as 60 s.
+ */
+export const MAX_RESET_SECONDS: Readonly<Record<CallGroup, number>> = {
+  bulk: 60,
+  assets: 60,
+  sites: 60,
+  events: 24 * 60 * 60,
+};
+
 /** `X-RateLimit-Unit` values (bulk): rows were counted as credits, or nothing was counted (an empty page). */
 export const UNIT_CREDITS = 'asset-read-credits';
 export const UNIT_REQUESTS = 'requests';
@@ -401,9 +412,12 @@ export class BudgetTracker {
     const remaining = Number(h.remaining);
     if (!Number.isFinite(remaining)) return;
     const resetS = h.reset === undefined || h.reset.trim() === '' ? NaN : Number(h.reset);
+    // L1: a reset longer than the group's longest window (or an absurd one) cannot block a group for long.
+    const resetKnown =
+      Number.isFinite(resetS) && resetS >= 0 && resetS <= 1e9 && resetS <= MAX_RESET_SECONDS[group];
     const view: ServerView = {
       remaining,
-      resetAt: this.now() + (Number.isFinite(resetS) && resetS >= 0 ? resetS * 1000 : MIN),
+      resetAt: this.now() + (resetKnown ? resetS * 1000 : MIN),
     };
     if (h.unit === UNIT_CREDITS) {
       if (group === 'bulk') this.creditView = view;

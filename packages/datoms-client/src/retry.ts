@@ -15,6 +15,8 @@ export interface RetryOptions {
 export const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000];
 /** Used when a 429 comes without a usable Retry-After. */
 export const DEFAULT_RETRY_AFTER_MS = 5_000;
+/** The shortest wait after a 429 (security review L6): `Retry-After: 0` never causes a burst of retries. */
+export const MIN_RETRY_AFTER_MS = 1_000;
 
 /** Longest Retry-After we wait for. Above this we give up and the caller skips the tick. */
 export const MAX_RETRY_AFTER_MS = 120_000;
@@ -93,7 +95,7 @@ export async function withRetry<T>(
     const asked = parseRetryAfter(res.rateLimit.retryAfter);
     const waitMs =
       res.status === 429
-        ? (asked ?? DEFAULT_RETRY_AFTER_MS)
+        ? Math.max(MIN_RETRY_AFTER_MS, asked ?? DEFAULT_RETRY_AFTER_MS)
         : res.status === 503 && asked !== undefined
           ? Math.max(backoffMs(attempt, random), asked)
           : backoffMs(attempt, random);
