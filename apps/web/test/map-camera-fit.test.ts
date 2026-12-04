@@ -4,6 +4,7 @@ import {
   SCALE_PER_RESOLUTION,
   fitCamera,
   fitPadding,
+  formatClusterPoints,
   formatPinPoints,
   nextScaleOut,
   pointsInside,
@@ -208,6 +209,24 @@ describe('formatPinPoints', () => {
   it('reports whole pixels as JSON for the e2e hook', () => {
     expect(formatPinPoints([{ id: 'a', x: 10.4, y: 20.6, selected: true }])).toBe(
       '[{"id":"a","x":10,"y":21,"selected":true}]',
+    );
+  });
+
+  it('reports drawn cluster bubbles in whole pixels with their counts', () => {
+    expect(formatClusterPoints([{ x: 612.6, y: 471.2, count: 3 }])).toBe(
+      '[{"x":613,"y":471,"count":3}]',
+    );
+    expect(formatClusterPoints([])).toBe('[]');
+  });
+
+  it('adds whether the marker is drawn alone once that is known', () => {
+    expect(
+      formatPinPoints([
+        { id: 'a', x: 1, y: 2, selected: false, single: true },
+        { id: 'b', x: 3, y: 4, selected: false, single: false },
+      ]),
+    ).toBe(
+      '[{"id":"a","x":1,"y":2,"selected":false,"single":true},{"id":"b","x":3,"y":4,"selected":false,"single":false}]',
     );
   });
 });

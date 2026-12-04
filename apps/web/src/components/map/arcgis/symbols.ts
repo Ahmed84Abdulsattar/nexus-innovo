@@ -1,6 +1,6 @@
 import { STATE_STATUS_TOKENS } from '../../../styles/tokens';
 import { ASSET_ICON_KEYS, type AssetIconKey } from '../icons';
-import { PIN_SIZE, pinDataUri } from './pinSvg';
+import { PIN_SIZE, pinDataUri, projectPinDataUri } from './pinSvg';
 import { CLUSTER_MAX_SIZE, CLUSTER_MIN_SIZE, CLUSTER_RADIUS } from './settings';
 
 /**
@@ -10,17 +10,37 @@ import { CLUSTER_MAX_SIZE, CLUSTER_MIN_SIZE, CLUSTER_RADIUS } from './settings';
  */
 export type TokenReader = (token: string) => string;
 
-/** Project marker: a square in the `state-*` colour; hollow for unknown (docs/11 rule 4). */
-export function stateSymbol(tok: TokenReader, token: string) {
-  const hollow = token === 'status-unknown';
+/**
+ * Project marker (portfolio map): the site glyph in a rounded-square badge in the `state-*` colour
+ * (hollow for an unknown state, docs/11 rule 4), with a ring when selected. Sized in px like a pin.
+ */
+export function projectSymbol(tok: TokenReader, token: string, selected: boolean) {
   return {
-    type: 'simple-marker' as const,
-    style: 'square' as const,
-    size: 14,
-    color: hollow ? [0, 0, 0, 0] : tok(token),
-    outline: { color: hollow ? tok(token) : tok('bg'), width: hollow ? 3 : 2 },
+    type: 'picture-marker' as const,
+    url: projectPinDataUri({
+      color: tok(token),
+      contrast: tok('bg'),
+      selectedColor: tok('fg'),
+      hollow: token === 'status-unknown',
+      selected,
+    }),
+    width: `${PIN_SIZE}px`,
+    height: `${PIN_SIZE}px`,
   };
 }
+
+/**
+ * The unique-value key of a project marker (matches `symbolKey` in features.ts). Prefixed, so it
+ * never collides with an asset key. A state with no token is `status-unknown` (`markerToken`).
+ */
+export const projectKey = (token: string, selected: boolean) =>
+  `project|${token}${selected ? '|sel' : ''}`;
+
+/** The tokens a project marker can have: every `state-*` token, and the neutral unknown. */
+export const PROJECT_TOKENS: readonly string[] = [
+  ...STATE_STATUS_TOKENS.filter((token) => token.startsWith('state-')),
+  'status-unknown',
+];
 
 /**
  * Asset pin: the type glyph in a round badge in the DATOMS status colour (hollow = unknown), with a
@@ -49,14 +69,18 @@ export const pinKey = (token: string, icon: AssetIconKey, selected: boolean) =>
 
 /** One unique-value renderer for projects and assets, keyed on the `symbol` attribute. */
 export function markerRenderer(tok: TokenReader) {
-  const stateTokens = STATE_STATUS_TOKENS.filter((token) => token.startsWith('state-'));
   const statusTokens = STATE_STATUS_TOKENS.filter((token) => token.startsWith('status-'));
   return {
     type: 'unique-value' as const,
     field: 'symbol',
     defaultSymbol: pinSymbol(tok, 'status-unknown', 'generic', false),
     uniqueValueInfos: [
-      ...stateTokens.map((token) => ({ value: token, symbol: stateSymbol(tok, token) })),
+      ...PROJECT_TOKENS.flatMap((token) =>
+        [false, true].map((selected) => ({
+          value: projectKey(token, selected),
+          symbol: projectSymbol(tok, token, selected),
+        })),
+      ),
       ...statusTokens.flatMap((token) =>
         ASSET_ICON_KEYS.flatMap((icon) =>
           [false, true].map((selected) => ({

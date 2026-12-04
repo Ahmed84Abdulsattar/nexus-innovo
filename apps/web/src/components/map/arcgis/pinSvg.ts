@@ -58,5 +58,56 @@ export function pinSvg(spec: PinSpec): string {
 
 /** The picture-marker URL of a pin. */
 export function pinDataUri(spec: PinSpec): string {
-  return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(pinSvg(spec))}`;
+  return toDataUri(pinSvg(spec));
+}
+
+const toDataUri = (svg: string) => `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+
+/**
+ * The construction-site glyph of a project marker (portfolio map): a tower crane beside a solid
+ * building block, on the ground line. A 24 x 24 box like the asset glyphs, but kept inside 4 to 20
+ * and drawn a little larger and bolder (scale 0.75, stroke 2.4), so it reads at map size and still
+ * stays within 7 px of the centre, clear of the badge's colour band. One glyph for every project:
+ * the API has no project category to pick an icon from (the project `type` is free text).
+ */
+export const SITE_GLYPH =
+  '<path d="M4 20h16"/>' +
+  '<path d="M5 20v-7h6v7z" fill="currentColor"/>' +
+  '<path d="M15 20V5M8 5h12M15 8l3-3M10 5v4"/>';
+
+/** What a project marker needs: the state colour, and the same contrast and ring colours as a pin. */
+export type ProjectPinSpec = Omit<PinSpec, 'icon'>;
+
+/**
+ * The project marker drawn as an SVG (portfolio map). A rounded-square badge, so a project reads as
+ * a site tile and never as an asset pin, with the site glyph inside. The badge colour carries the
+ * project state; an unknown state is hollow (outline only), so colour is never the only cue. The
+ * selected project gets an extra rounded-square ring. Same 32 px picture as an asset pin, so the
+ * camera fit and the pixel checks keep their sizes.
+ *
+ * Geometry (pixels from the centre, along the sides): the glyph within 7 px; the fill solid from
+ * there to 11 px and the contrast edge 11 to 13 px; a hollow outline 10 to 13 px; the selection
+ * ring 13.5 to 16 px. The e2e pixel checks (e2e/pins.ts) read these bands.
+ */
+export function projectPinSvg(spec: ProjectPinSpec): string {
+  const { color, contrast, selectedColor, hollow, selected } = spec;
+  const glyphColor = hollow ? color : contrast;
+  const badge = hollow
+    ? `<rect x="4.5" y="4.5" width="23" height="23" rx="3.5" fill="${contrast}" fill-opacity="0.85" stroke="${color}" stroke-width="3"/>`
+    : `<rect x="4" y="4" width="24" height="24" rx="4" fill="${color}" stroke="${contrast}" stroke-width="2"/>`;
+  const ring = selected
+    ? `<rect x="1.25" y="1.25" width="29.5" height="29.5" rx="4" fill="none" stroke="${selectedColor}" stroke-width="2.5"/>`
+    : '';
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_SIZE}" height="${PIN_SIZE}" viewBox="0 0 32 32">` +
+    ring +
+    badge +
+    `<g transform="translate(7 7) scale(0.75)" color="${glyphColor}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${SITE_GLYPH}</g>` +
+    `</svg>`
+  );
+}
+
+/** The picture-marker URL of a project marker. */
+export function projectPinDataUri(spec: ProjectPinSpec): string {
+  return toDataUri(projectPinSvg(spec));
 }

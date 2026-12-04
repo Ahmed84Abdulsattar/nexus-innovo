@@ -1,11 +1,9 @@
 import { memo, useEffect, useRef } from 'react';
 import type { components } from '../../../api/schema';
+import { orDash, placeOf } from '../format';
 import { StateTag } from './StateTag';
 
 export type ProjectItem = components['schemas']['ProjectPageDto_Output']['items'][number];
-
-/** A missing text value is "—" (never blank, never a guess). */
-const orDash = (value: string | null) => (value && value.trim() !== '' ? value : '—');
 
 function ProjectRowBase({
   project,
@@ -24,7 +22,6 @@ function ProjectRowBase({
     if (selected) ref.current?.scrollIntoView?.({ block: 'nearest' });
   }, [selected]);
   const onMap = project.latitude !== null && project.longitude !== null;
-  const place = [project.district, project.emirate].filter(Boolean).join(', ');
   return (
     <button
       ref={ref}
@@ -45,7 +42,7 @@ function ProjectRowBase({
         </span>
         <span>
           <span className="sr-only">District </span>
-          {place === '' ? '—' : place}
+          {placeOf(project)}
         </span>
       </span>
       <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-fg-muted">

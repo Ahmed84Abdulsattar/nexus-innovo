@@ -1,5 +1,6 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mockAssets } from '../src/test/projectLive';
+import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 
 /**
  * Checks of what the site map really draws (S4-05 fix). `data-pin-count` only proves features
@@ -13,6 +14,8 @@ export interface PinPoint {
   x: number;
   y: number;
   selected: boolean;
+  /** Drawn as itself, not inside a cluster (once the layer has drawn). */
+  single?: boolean;
 }
 
 /** The map element that carries the hooks (the adapter's root inside the map region). */
@@ -22,6 +25,25 @@ export async function readPinPoints(map: Locator): Promise<PinPoint[]> {
   const raw = await map.locator('[data-basemap-status]').getAttribute('data-pin-points');
   return raw ? (JSON.parse(raw) as PinPoint[]) : [];
 }
+
+/** One drawn cluster bubble of two or more markers, as the adapter reports it. */
+export interface ClusterPoint {
+  x: number;
+  y: number;
+  count: number;
+}
+
+/** The drawn cluster bubbles (`data-cluster-points`, dev builds only). */
+export async function readClusterPoints(map: Locator): Promise<ClusterPoint[]> {
+  const raw = await map.locator('[data-basemap-status]').getAttribute('data-cluster-points');
+  return raw ? (JSON.parse(raw) as ClusterPoint[]) : [];
+}
+
+/**
+ * Half the largest cluster bubble (`CLUSTER_MAX_SIZE` 44 px plus its 2 px outline). A bubble's
+ * size depends on its count, so a check takes the largest.
+ */
+const CLUSTER_RADIUS = 23;
 
 /** Half the drawn badge (32 px), so a pin counts as on screen only when all of it is. */
 const PIN_RADIUS = 16;
@@ -58,10 +80,12 @@ export async function expectPinsOnScreen(map: Locator, expected: number): Promis
 
 /** What a pin must look like, from the API response (not from the adapter). */
 export interface PinLook {
-  /** `status-*` token of the asset's `statusDisplay`. */
+  /** `status-*` token of the asset's `statusDisplay`, or the `state-*` token of a project. */
   token: string;
-  /** Unknown status: outline only. */
+  /** Unknown status or state: outline only. */
   hollow: boolean;
+  /** An asset pin is a round badge; a project marker is a rounded-square site tile. */
+  shape: 'round' | 'square';
 }
 
 /** Expected look of each mock asset that has a position (`mockAssets`). */
@@ -71,8 +95,28 @@ export function expectedPinLooks(projectId: string): Map<string, PinLook> {
       .filter((a) => a.latitude !== null && a.longitude !== null)
       .map((a) => [
         a.id,
-        { token: `status-${a.statusDisplay}`, hollow: a.statusDisplay === 'unknown' },
+        {
+          token: `status-${a.statusDisplay}`,
+          hollow: a.statusDisplay === 'unknown',
+          shape: 'round' as const,
+        },
       ]),
+  );
+}
+
+/**
+ * Expected look of each sample project marker (portfolio map), from the API's `state`: the
+ * `state-*` token with `_` as `-`, and an unknown or unmapped state hollow in `status-unknown`.
+ * Written out here rather than taken from the app, so the check does not trust the code it checks.
+ */
+export function expectedProjectLooks(): Map<string, PinLook> {
+  const known = ['active', 'central_store', 'finished', 'in_bid'];
+  return new Map(
+    SAMPLE_PROJECTS.filter((p) => p.latitude !== null && p.longitude !== null).map((p) => {
+      const hollow = !known.includes(p.state);
+      const token = hollow ? 'status-unknown' : `state-${p.state.replaceAll('_', '-')}`;
+      return [p.id, { token, hollow, shape: 'square' as const }];
+    }),
   );
 }
 
@@ -147,9 +191,22 @@ async function readPatches(
 /** Colour distance under which a pixel "is" the token colour (anti-aliasing, a grey on a light map). */
 const MATCH = 48;
 
+type Shape = PinLook['shape'];
+
+interface RingOptions {
+  /** How many angles. */
+  n?: number;
+  /** First and last angle, in degrees (0 is right, 90 is down). */
+  from?: number;
+  to?: number;
+  shape?: Shape;
+}
+
 /**
  * Share of the points at `radii` around (cx, cy) in the patch that match `want`, by angle: an angle
- * counts when any of the radii matches. `n` angles from `from` to `to` degrees.
+ * counts when any of the radii matches. `n` angles from `from` to `to` degrees. For a `square`
+ * badge (a project marker) a radius is the half-side of a square: the point at each angle is on the
+ * square's edge, not on a circle.
  */
 function ringShare(
   patch: (Rgb | null)[],
@@ -157,16 +214,15 @@ function ringShare(
   cy: number,
   radii: number[],
   want: Rgb,
-  n = 32,
-  from = 0,
-  to = 360,
+  { n = 32, from = 0, to = 360, shape = 'round' }: RingOptions = {},
 ): number {
   let hits = 0;
   for (let i = 0; i < n; i++) {
     const a = ((from + ((to - from) * i) / n) * Math.PI) / 180;
+    const k = shape === 'square' ? 1 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))) : 1;
     const hit = radii.some((r) => {
-      const x = Math.round(cx + r * Math.cos(a)) + PATCH;
-      const y = Math.round(cy + r * Math.sin(a)) + PATCH;
+      const x = Math.round(cx + r * k * Math.cos(a)) + PATCH;
+      const y = Math.round(cy + r * k * Math.sin(a)) + PATCH;
       const c = x >= 0 && y >= 0 && x < SIDE && y < SIDE ? patch[y * SIDE + x] : null;
       return c != null && distance(c, want) < MATCH;
     });
@@ -195,11 +251,11 @@ function discShare(patch: (Rgb | null)[], cx: number, cy: number, r: number, wan
  * every offset within 3 px and keep the one where the badge's own ring (the fill band, or the
  * outline of a hollow pin) matches best.
  */
-function drawnCentre(patch: (Rgb | null)[], radii: number[], want: Rgb) {
+function drawnCentre(patch: (Rgb | null)[], radii: number[], want: Rgb, shape: Shape) {
   let best = { x: 0, y: 0, share: -1 };
   for (let y = -3; y <= 3; y++) {
     for (let x = -3; x <= 3; x++) {
-      const share = ringShare(patch, x, y, radii, want);
+      const share = ringShare(patch, x, y, radii, want, { shape });
       if (share > best.share) best = { x, y, share };
     }
   }
@@ -222,16 +278,40 @@ const HOLLOW_INSIDE = [8.5];
 const GLYPH_RADIUS = 6;
 /** The selection ring. */
 const RING_BAND = [13, 14, 15, 16];
+/*
+ * The project marker (portfolio) is a rounded square, drawn from `projectPinSvg`: the site glyph
+ * within 6 px of the centre, the fill solid to 11 px, a hollow outline 10 to 13 px and the
+ * selection ring 13.5 to 16 px, all measured along the sides (half-sides), with corners rounded
+ * just enough that the sampled square still lands on them. The fill, outline and inside bands are
+ * the same numbers as the round pin; only the ring sits a little further out.
+ */
+const SQUARE_RING_BAND = [14, 14.75, 15.5];
+
+export interface PinColourOptions {
+  /** Check the ring of the selected marker (default true). */
+  checkRing?: boolean;
+  /**
+   * Check only the markers the adapter reports as drawn alone (`single`), skipping those inside a
+   * cluster: at country scale (the portfolio) nearby projects are one cluster symbol. Off (the
+   * default), every marker is checked: the site map is framed to show each pin.
+   */
+  aloneOnly?: boolean;
+  /** Elements over the map (the project card): markers under them are not checked. */
+  avoid?: Locator[];
+  /** Markers that must be among the checked ones (the hollow unknown, the selected one). */
+  require?: string[];
+}
 
 /**
  * Checks the pixels of every pin on the map (2D and satellite), at the pin's drawn centre:
- * - a known status: the fill band between the glyph and the edge is its status token all round
+ * - a known status or state: the fill band between the glyph and the edge is its token all round
  *   (at least 75% of 32 angles), and the glyph area is not plain colour (the glyph is there);
  * - unknown: an outline in the unknown token all round, no status colour inside it, and the
  *   glyph in the token;
  * - the selected pin (when `checkRing`): a ring in the `fg` token on its lower half (the name
  *   label sits above);
- * - the statuses on the map never share a colour.
+ * - the statuses (or states) on the map never share a colour.
+ * Round asset pins and square project markers are read with their own geometry (`PinLook.shape`).
  * Labels, glyphs and the basemap are outside the bands, so a busy basemap does not matter. Retries
  * until the picture markers have drawn.
  */
@@ -239,7 +319,7 @@ export async function expectPinColours(
   page: Page,
   map: Locator,
   looks: Map<string, PinLook>,
-  { checkRing = true }: { checkRing?: boolean } = {},
+  { checkRing = true, aloneOnly = false, avoid = [], require = [] }: PinColourOptions = {},
 ): Promise<void> {
   const tokens = [...new Set([...looks.values()].map((l) => l.token)), 'fg'];
   const colours = await tokenColours(page, tokens);
@@ -251,34 +331,94 @@ export async function expectPinColours(
     }
   }
   const fg = colours.get('fg')!;
+  const logged = new Set<string>();
+  // What the last attempt saw, printed if the check fails (the real-key runs cannot be shared).
+  let last: Diagnostics = { points: '', clusters: '', pins: [] };
+  const logOnce = (line: string) => {
+    if (logged.has(line)) return;
+    logged.add(line);
+    console.log(line);
+  };
   await expect
     .poll(
       async () => {
         const box = await hookElement(map).boundingBox();
         if (!box) return 'no map box';
         const reported = await readPinPoints(map);
+        last = {
+          points: (await hookElement(map).getAttribute('data-pin-points')) ?? '',
+          clusters: (await hookElement(map).getAttribute('data-cluster-points')) ?? '',
+          pins: [],
+        };
+        // Boxes of the elements over the map, in map pixels, with room for a whole badge.
+        const covers = (
+          await Promise.all(avoid.map(async (locator) => locator.boundingBox().catch(() => null)))
+        ).flatMap((b) =>
+          b
+            ? [
+                {
+                  x0: b.x - box.x - PIN_RADIUS,
+                  y0: b.y - box.y - PIN_RADIUS,
+                  x1: b.x - box.x + b.width + PIN_RADIUS,
+                  y1: b.y - box.y + b.height + PIN_RADIUS,
+                },
+              ]
+            : [],
+        );
+        const covered = (p: PinPoint) =>
+          covers.some((c) => p.x >= c.x0 && p.x <= c.x1 && p.y >= c.y0 && p.y <= c.y1);
+        const alone = (p: PinPoint) => !aloneOnly || p.single === true;
+        // A badge another drawn symbol overlaps has no clean pixels to read: skip it (and log
+        // it). Only real overlaps: another marker drawn by itself within two badge radii, or a
+        // cluster bubble within a badge radius plus the largest bubble radius.
+        const clusters = await readClusterPoints(map);
+        const overlap = (p: PinPoint): string | undefined => {
+          const marker = reported.find(
+            (q) =>
+              q.id !== p.id &&
+              q.single !== false &&
+              Math.hypot(q.x - p.x, q.y - p.y) < 2 * PIN_RADIUS,
+          );
+          if (marker) return `marker ${marker.id.slice(-2)}`;
+          const cluster = clusters.find(
+            (c) => Math.hypot(c.x - p.x, c.y - p.y) < PIN_RADIUS + CLUSTER_RADIUS,
+          );
+          return cluster ? `a cluster of ${cluster.count} at ${cluster.x},${cluster.y}` : undefined;
+        };
         // Pins the camera left outside the map (after a selection) have no pixels to read.
-        const points = reported.filter(
+        const onMap = reported.filter(
           (p) =>
             looks.has(p.id) &&
             p.x >= PIN_RADIUS &&
             p.y >= PIN_RADIUS &&
             p.x <= box.width - PIN_RADIUS &&
-            p.y <= box.height - PIN_RADIUS,
+            p.y <= box.height - PIN_RADIUS &&
+            !covered(p) &&
+            alone(p),
         );
-        if (points.length === 0) return 'no pins reported';
+        const points = onMap.filter((p) => {
+          const by = overlap(p);
+          if (!by) return true;
+          logOnce(`pixel check skips pin ${p.id.slice(-2)} at ${p.x},${p.y}: overlapped by ${by}`);
+          return false;
+        });
+        if (points.length === 0) return 'no pins to check';
         if (reported.some((p) => p.selected) && !points.some((p) => p.selected)) {
-          return 'the selected pin is not on the map';
+          return 'the selected pin is not on the map, or another symbol overlaps it';
         }
+        const missing = require.filter((id) => !points.some((p) => p.id === id));
+        if (missing.length > 0) return `not checkable: ${missing.join(', ')}`;
         const patches = await readPatches(page, map, points);
         const problems: string[] = [];
         points.forEach((p, k) => {
+          const before = problems.length;
           const patch = patches[k]!;
           const look = looks.get(p.id)!;
           const want = colours.get(look.token)!;
           const name = `pin ${p.id.slice(-2)} (${look.token}${look.hollow ? ', hollow' : ''})`;
           const pct = (share: number) => `${Math.round(share * 100)}%`;
-          const centre = drawnCentre(patch, look.hollow ? OUTLINE_BAND : FILL_BAND, want);
+          const { shape } = look;
+          const centre = drawnCentre(patch, look.hollow ? OUTLINE_BAND : FILL_BAND, want, shape);
           const glyph = discShare(patch, centre.x, centre.y, GLYPH_RADIUS, want);
           if (!look.hollow) {
             if (centre.share < 0.75) {
@@ -286,7 +426,7 @@ export async function expectPinColours(
             }
             if (glyph > 0.9) problems.push(`${name} has no glyph (${pct(glyph)} plain colour)`);
           } else {
-            const inside = ringShare(patch, centre.x, centre.y, HOLLOW_INSIDE, want);
+            const inside = ringShare(patch, centre.x, centre.y, HOLLOW_INSIDE, want, { shape });
             if (centre.share < 0.75) {
               problems.push(`${name} has no outline in its colour (${pct(centre.share)})`);
             }
@@ -294,15 +434,145 @@ export async function expectPinColours(
             if (glyph < 0.03) problems.push(`${name} has no glyph (${pct(glyph)})`);
           }
           if (checkRing && p.selected) {
-            const ring = ringShare(patch, centre.x, centre.y, RING_BAND, fg, 8, 0, 180);
+            const band = shape === 'square' ? SQUARE_RING_BAND : RING_BAND;
+            const ring = ringShare(patch, centre.x, centre.y, band, fg, {
+              n: 8,
+              from: 0,
+              to: 180,
+              shape,
+            });
             if (ring < 0.75) problems.push(`${name} is selected but has no ring (${pct(ring)})`);
+          }
+          if (problems.length > before) {
+            last.pins.push({
+              name,
+              point: p,
+              centre,
+              glyph,
+              band: bandColours(
+                patch,
+                centre.x,
+                centre.y,
+                look.hollow ? OUTLINE_BAND : FILL_BAND,
+                shape,
+              ),
+              patch,
+              others: reported
+                .filter((q) => q.id !== p.id)
+                .map(
+                  (q) =>
+                    `${q.id.slice(-2)}${q.single === false ? ' (in a cluster)' : ''} ${Math.round(Math.hypot(q.x - p.x, q.y - p.y))} px`,
+                )
+                .join(', '),
+              clusters: clusters
+                .map(
+                  (c) =>
+                    `${c.count} at ${c.x},${c.y}: ${Math.round(Math.hypot(c.x - p.x, c.y - p.y))} px`,
+                )
+                .join(', '),
+            });
           }
         });
         return problems.length === 0 ? 'ok' : problems.join('; ');
       },
-      { timeout: 60_000, message: 'every pin must show its status colour and glyph badge' },
+      {
+        timeout: 60_000,
+        message: 'every pin must show its status or state colour and glyph badge',
+      },
     )
-    .toBe('ok');
+    .toBe('ok')
+    .catch(async (error: unknown) => {
+      await printDiagnostics(page, last);
+      throw error;
+    });
+}
+
+/** One failing pin as the last attempt saw it. */
+interface PinDiagnostics {
+  name: string;
+  point: PinPoint;
+  centre: { x: number; y: number; share: number };
+  glyph: number;
+  /** The commonest colours in the band the check reads. */
+  band: string;
+  patch: (Rgb | null)[];
+  /** Distance to every other marker, and to every drawn cluster bubble. */
+  others: string;
+  clusters: string;
+}
+
+interface Diagnostics {
+  points: string;
+  clusters: string;
+  pins: PinDiagnostics[];
+}
+
+const hex = (c: Rgb) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
+/** The four commonest colours (with their share) at `radii` around the centre, 32 angles. */
+function bandColours(
+  patch: (Rgb | null)[],
+  cx: number,
+  cy: number,
+  radii: number[],
+  shape: Shape,
+): string {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (let i = 0; i < 32; i++) {
+    const a = (i * 2 * Math.PI) / 32;
+    const k = shape === 'square' ? 1 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))) : 1;
+    for (const r of radii) {
+      const x = Math.round(cx + r * k * Math.cos(a)) + PATCH;
+      const y = Math.round(cy + r * k * Math.sin(a)) + PATCH;
+      const c = x >= 0 && y >= 0 && x < SIDE && y < SIDE ? patch[y * SIDE + x] : null;
+      const key = c ? hex(c) : 'outside';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      total++;
+    }
+  }
+  return [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([key, n]) => `${key} ${Math.round((n / total) * 100)}%`)
+    .join(', ');
+}
+
+/**
+ * Prints what the failed check saw: the two hook attributes, and for each failing pin its point,
+ * the drawn centre found, the colours in its band and its distance to the other markers and the
+ * clusters. Each pin's patch is attached as an 8x PNG (map pixels only; no key is in them).
+ */
+async function printDiagnostics(page: Page, last: Diagnostics): Promise<void> {
+  console.log(`pixel check diagnostics: data-pin-points=${last.points}`);
+  console.log(`pixel check diagnostics: data-cluster-points=${last.clusters || '(none)'}`);
+  for (const pin of last.pins) {
+    console.log(
+      `pixel check diagnostics: ${pin.name} at ${pin.point.x},${pin.point.y}; drawn centre offset ` +
+        `${pin.centre.x},${pin.centre.y} (${Math.round(pin.centre.share * 100)}% in colour); glyph ` +
+        `${Math.round(pin.glyph * 100)}%; band colours ${pin.band}; markers ${pin.others || '(none)'}; ` +
+        `clusters ${pin.clusters || '(none)'}`,
+    );
+    const dataUrl = await page.evaluate(
+      ({ pixels, side }) => {
+        const scale = 8;
+        const canvas = document.createElement('canvas');
+        canvas.width = side * scale;
+        canvas.height = side * scale;
+        const ctx = canvas.getContext('2d')!;
+        pixels.forEach((c, i) => {
+          ctx.fillStyle = c ? `rgb(${c[0]},${c[1]},${c[2]})` : '#000';
+          ctx.fillRect((i % side) * scale, Math.floor(i / side) * scale, scale, scale);
+        });
+        return canvas.toDataURL('image/png');
+      },
+      { pixels: pin.patch, side: SIDE },
+    );
+    await test.info().attach(`pin-${pin.point.id.slice(-2)}-patch.png`, {
+      body: Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'),
+      contentType: 'image/png',
+    });
+  }
 }
 
 /** How late the stand-in basemap answers (ms). */
@@ -339,6 +609,12 @@ const IMAGERY_TILE_INFO = tileInfo(256, 591657527.591555, 24);
  * tiling scheme and answers late, like the real service. The SDK's own files on js.arcgis.com and
  * static.arcgis.com load as normal; every other Esri service (elevation, 3D buildings) is refused.
  * No request with a key leaves the browser.
+ *
+ * The imagery style (satellite and 3D) also has a reference layer, like the real `arcgis/imagery`
+ * style's place labels: a translucent magenta veil over the whole map. The SDK draws a basemap's
+ * reference layers above the operational layers, so a marker under a real place label ("Al Ain"
+ * over its project, the real-key failure) lost part of its colour. The adapter moves reference
+ * layers under the markers; if it did not, the veil would tint every pin and the pixel checks fail.
  */
 
 export async function useStandInBasemap(page: Page): Promise<void> {
@@ -346,11 +622,19 @@ export async function useStandInBasemap(page: Page): Promise<void> {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgYGBgAAAABQABeqhXUAAAAABJRU5ErkJggg==',
     'base64',
   );
+  // One translucent magenta pixel (alpha 166), stretched over each reference tile.
+  const veil = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z/B/GQAGpQKlycbMKgAAAABJRU5ErkJggg==',
+    'base64',
+  );
   await page.route(
     /^https:\/\/[^/]*(arcgis\.com|arcgisonline\.com|tiles\.invalid)\//,
     async (route) => {
       const url = route.request().url();
       if (/^https:\/\/(js|static)\.arcgis\.com\//.test(url)) return route.continue();
+      if (/^https:\/\/tiles\.invalid\/reference\//.test(url)) {
+        return route.fulfill({ contentType: 'image/png', body: veil });
+      }
       if (/^https:\/\/tiles\.invalid\//.test(url)) {
         return route.fulfill({ contentType: 'image/png', body: tile });
       }
@@ -359,6 +643,16 @@ export async function useStandInBasemap(page: Page): Promise<void> {
         // Answered late, like a real style service, so nothing may assume the basemap is there
         // when the view is created.
         await new Promise((resolve) => setTimeout(resolve, STAND_IN_DELAY_MS));
+        const imagery = /\/imagery/.test(url);
+        const reference = {
+          id: 'stand-in-reference',
+          layerType: 'WebTiledLayer',
+          templateUrl: 'https://tiles.invalid/reference/{level}/{col}/{row}.png',
+          tileInfo: IMAGERY_TILE_INFO,
+          visibility: true,
+          opacity: 1,
+          isReference: true,
+        };
         return route.fulfill({
           json: {
             version: '2.31',
@@ -371,10 +665,11 @@ export async function useStandInBasemap(page: Page): Promise<void> {
                   id: 'stand-in',
                   layerType: 'WebTiledLayer',
                   templateUrl: 'https://tiles.invalid/{level}/{col}/{row}.png',
-                  tileInfo: /\/imagery/.test(url) ? IMAGERY_TILE_INFO : VECTOR_TILE_INFO,
+                  tileInfo: imagery ? IMAGERY_TILE_INFO : VECTOR_TILE_INFO,
                   visibility: true,
                   opacity: 1,
                 },
+                ...(imagery ? [reference] : []),
               ],
             },
           },
