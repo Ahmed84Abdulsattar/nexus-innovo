@@ -434,6 +434,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.asset', rw], ['core.asset_type', rw], ['core.project', ['SELECT']], ['core.project_source', ['SELECT']], ['core.asset_project_period', ['SELECT']],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
+      ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below

@@ -55,6 +55,7 @@
 | Tower Crane (5), Construction Equipment (36), Bus (1), Truck (1) | yes (all null) | yes (null) | yes (null) | |
 | Car (9) | yes (all null) | no | no | |
 
+- **Units of nameplate values (Q85, Ahmed 2026-12-04).** Values stay exactly as reported; their units come from `core.nameplate_field` (migration 0017, `06` §8), a per-(category name, key) list seeded from the reference table above: DG Set `kva` kVA, `capacity` L (the fuel tank), `battery_voltage` V; Fuel Tank `capacity` L; AC Sub-Meter `max_current` A; Solar Inverter `capacity` in the asset's own `capacity_unit` value (KVA or VA, as reported), `rated_current` A (per phase), `system_capacity_kwp` kWp; and the other categories the reference gives units for (Battery, Gas Genset, Manhole Sensor, Appliance). Keys without a unit in the reference (Elevator `capacity`, the default categories' `kva` and `capacity`, every text key) have none. No key or category is named in code.
 - An absent key in a present `asset_info` gives null (the column is cleared). A row with no `asset_info` at all leaves the stored nameplate and the five columns alone (an absent field never overwrites). `rated_kva` is compared as canonical decimal text (leading zeros, trailing fraction zeros and `-0` ignored: `"007"` = `"7"`, `"650.00"` = `"650"`), exact for any number of digits (QA L-2: never through a double, so `12345678901234567890` and `…891` differ), so an unchanged walk writes nothing.
 
 ### 2.2 Latest for one asset: `GET /assets/{assetId}/data/latest`

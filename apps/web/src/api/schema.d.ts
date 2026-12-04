@@ -950,6 +950,14 @@ export interface components {
                         [key: string]: unknown;
                     };
                     infoTruncated: boolean;
+                    /** @description Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity. */
+                    units?: {
+                        [key: string]: string;
+                    };
+                    /** @description Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key). */
+                    labels?: {
+                        [key: string]: string;
+                    };
                 };
                 statusSourceValue: string | null;
                 /** @enum {string} */
@@ -984,6 +992,14 @@ export interface components {
                     [key: string]: unknown;
                 };
                 infoTruncated: boolean;
+                /** @description Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity. */
+                units?: {
+                    [key: string]: string;
+                };
+                /** @description Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key). */
+                labels?: {
+                    [key: string]: string;
+                };
             };
             status: {
                 sourceValue: string | null;

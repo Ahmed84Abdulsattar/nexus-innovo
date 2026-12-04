@@ -185,6 +185,15 @@ export interface CoreLevel {
   source_system: string | null;
 }
 
+export interface CoreNameplateField {
+  key: string;
+  label: string | null;
+  source_system: string;
+  source_type_name: string;
+  unit: string | null;
+  unit_key: string | null;
+}
+
 export interface CoreProject {
   address: string | null;
   boundary: Json | null;
@@ -490,6 +499,7 @@ export interface DB {
   "core.district": CoreDistrict;
   "core.feature_flag": CoreFeatureFlag;
   "core.level": CoreLevel;
+  "core.nameplate_field": CoreNameplateField;
   "core.project": CoreProject;
   "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;

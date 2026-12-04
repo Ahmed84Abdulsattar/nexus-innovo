@@ -11,12 +11,25 @@
 --     gets its hint. The live poll inserts new pairs with ON CONFLICT DO NOTHING and nexus_worker may update only
 --     data_type and last_seen_at, and nexus_api only display_name, unit, category and is_hidden (db/roles.sql), so
 --     neither can overwrite the hint; db/seeds/datoms-parameters.sql updates only display_name and unit.
+--   * Q85 core.nameplate_field: label and unit per (source system, DATOMS category name, asset_info key), seeded from
+--     "Asset info by category" of the reference. The same key means different things per category (`capacity` is
+--     the fuel tank in litres for DG Set and Fuel Tank, a rating in `capacity_unit` for Solar Inverter, and has no
+--     stated unit for Elevator and the default categories), so the list is per category, keyed like
+--     telemetry.parameter by the category NAME exactly as stored in core.asset.source_type_name (the catalogue sync
+--     writes it from the same Asset List row as asset_info; ADR 0011). `unit` is a fixed unit; `unit_key` names
+--     the asset_info key whose own value is the unit, returned exactly as the asset reports it (Solar Inverter
+--     `capacity` -> `capacity_unit`, "KVA or VA"). Where the reference gives no unit there is no row (or no unit):
+--     nothing is guessed. `label` only where the reference says more than the key (DG Set `capacity` is the fuel
+--     tank; Solar Inverter `rated_current` is per phase). `kva` is in kVA by its name (DG Set, Gas Genset; the
+--     default categories' `kva` is not listed, the reference gives them no unit). Category names are the
+--     reference's; the four live categories (DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter) match the recordings.
+--     Read by the API only (SELECT through db/roles.sql); no service role writes it, so a change is a migration.
 --
--- Rows are never deleted (CLAUDE.md rule 8): the down migration drops the new column (and with it the hints) but
--- keeps the dictionary rows it inserted. db:migrate runs every migration in one transaction, so SET LOCAL lock_timeout
--- makes a busy table fail the run after 5 s instead of queueing every reader behind the ALTER. The new column is
--- nullable with no default (instant) and is the last column of its table, in db/schema.sql too (pg_dump lists
--- columns in creation order).
+-- Rows are never deleted (CLAUDE.md rule 8): the down migration drops the new columns (and with them the hints) and
+-- the reference table it created, but keeps the dictionary rows it inserted. db:migrate runs every migration in one
+-- transaction, so SET LOCAL lock_timeout makes a busy table fail the run after 5 s instead of queueing every reader
+-- behind the ALTER. Each new column is nullable with no default (instant) and is added at the end of its table, in
+-- db/schema.sql too (pg_dump lists columns in creation order).
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -33,7 +46,36 @@ INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_n
   ('datoms', 'DG Set', 'calculated_idle_hour',    'Idle Run Hour',           'Sec', 'duration_seconds')
 ON CONFLICT ON CONSTRAINT parameter_source_type_key_uq DO UPDATE SET display_format = EXCLUDED.display_format;
 
+CREATE TABLE core.nameplate_field (
+  source_system    text NOT NULL REFERENCES core.source_system(code),
+  source_type_name text NOT NULL CONSTRAINT nameplate_field_type_len_chk CHECK (char_length(source_type_name) BETWEEN 1 AND 512),
+  key              text NOT NULL CONSTRAINT nameplate_field_key_len_chk CHECK (char_length(key) BETWEEN 1 AND 200),
+  label            text CONSTRAINT nameplate_field_label_len_chk CHECK (char_length(label) BETWEEN 1 AND 200),
+  unit             text CONSTRAINT nameplate_field_unit_len_chk CHECK (char_length(unit) BETWEEN 1 AND 50),
+  unit_key         text CONSTRAINT nameplate_field_unit_key_len_chk CHECK (char_length(unit_key) BETWEEN 1 AND 200),
+  CONSTRAINT nameplate_field_pkey PRIMARY KEY (source_system, source_type_name, key),
+  CONSTRAINT nameplate_field_one_unit_chk CHECK (unit IS NULL OR unit_key IS NULL)
+);
+
+INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, unit, unit_key) VALUES
+  ('datoms', 'DG Set',                   'kva',                 NULL,                        'kVA', NULL),
+  ('datoms', 'DG Set',                   'capacity',            'Fuel tank capacity',        'L',   NULL),
+  ('datoms', 'DG Set',                   'battery_voltage',     NULL,                        'V',   NULL),
+  ('datoms', 'Fuel Tank',                'capacity',            NULL,                        'L',   NULL),
+  ('datoms', 'AC Sub-Meter',             'max_current',         NULL,                        'A',   NULL),
+  ('datoms', 'Solar Inverter',           'capacity',            NULL,                        NULL,  'capacity_unit'),
+  ('datoms', 'Solar Inverter',           'rated_current',       'Rated current (per phase)', 'A',   NULL),
+  ('datoms', 'Solar Inverter',           'system_capacity_kwp', NULL,                        'kWp', NULL),
+  ('datoms', 'Battery',                  'rated_capacity',      NULL,                        'Ah',  NULL),
+  ('datoms', 'Battery',                  'rated_voltage',       NULL,                        'V',   NULL),
+  ('datoms', 'Gas Genset',               'kva',                 NULL,                        'kVA', NULL),
+  ('datoms', 'Manhole Sensor',           'int_vbat_cap',        NULL,                        'mAh', NULL),
+  ('datoms', 'Manhole Sensor',           'int_vbat_rvol',       NULL,                        'V',   NULL),
+  ('datoms', 'Appliance (Single Phase)', 'power',               NULL,                        'kW',  NULL),
+  ('datoms', 'Appliance (Single Phase)', 'current',             NULL,                        'A',   NULL);
+
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
 
+DROP TABLE IF EXISTS core.nameplate_field;
 ALTER TABLE telemetry.parameter DROP COLUMN IF EXISTS display_format;

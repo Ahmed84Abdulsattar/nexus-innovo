@@ -13,6 +13,8 @@ import { DB } from '../../common/db/database.module.js';
 import {
   boundedInfo,
   nameplateInfo,
+  nameplateMeta,
+  nameplateMetaSql,
   num,
   ratedKvaOf,
   siteNameSql,
@@ -137,6 +139,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         sql<string | null>`a.rated_kva::text`.as('rated_kva'),
         'a.capacity',
         'a.asset_info',
+        nameplateMetaSql().as('nameplate_meta'),
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
@@ -202,6 +205,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         ratedKva: ratedKvaOf(row.rated_kva),
         capacity: clip(row.capacity),
         ...nameplateInfo(row.asset_info, !row.loc_shown),
+        ...nameplateMeta(row.nameplate_meta),
       },
       status: {
         sourceValue: clip(row.source_value),

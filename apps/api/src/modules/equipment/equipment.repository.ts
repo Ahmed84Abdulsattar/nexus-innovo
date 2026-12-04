@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { stripPositionKeys } from '@nexus/shared';
+import { isLocationKey, stripPositionKeys } from '@nexus/shared';
 import type { EquipmentItem, EquipmentQuery, EquipmentSort } from '@nexus/shared';
 import { type RawBuilder, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
@@ -159,6 +159,51 @@ export function boundedInfo(
   return { info: clipped, truncated: false };
 }
 
+/**
+ * Labels and units of the asset's nameplate keys (Q85): the `core.nameplate_field` rows of the asset's own source
+ * system and category name (`a.source_type_name`, like the parameter dictionary, ADR 0011), as
+ * `{ units: { key: unit }, labels: { key: label } }`. A fixed `unit` is the reference's; a `unit_key` row takes the
+ * unit from the asset's own `asset_info` value of that key, exactly as reported, and only when it is a non-empty
+ * string (otherwise the key has no unit). Reads `a` (core.asset) of the surrounding query.
+ */
+export function nameplateMetaSql(): RawBuilder<unknown> {
+  return sql<unknown>`(
+    SELECT jsonb_build_object(
+             'units', coalesce(jsonb_object_agg(f.key, coalesce(f.unit, a.asset_info ->> f.unit_key))
+                                 FILTER (WHERE f.unit IS NOT NULL
+                                            OR (jsonb_typeof(a.asset_info -> f.unit_key) = 'string'
+                                                AND a.asset_info ->> f.unit_key <> '')), '{}'::jsonb),
+             'labels', coalesce(jsonb_object_agg(f.key, f.label) FILTER (WHERE f.label IS NOT NULL), '{}'::jsonb))
+      FROM core.nameplate_field f
+     WHERE f.source_system = a.source_system
+       AND f.source_type_name = a.source_type_name)`;
+}
+
+/** A `{ key: text }` object of `nameplateMetaSql` as the response carries it; position keys never (Q55). */
+function textMap(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof x !== 'string' || x === '' || isLocationKey(k)) continue;
+    Object.defineProperty(out, k.slice(0, 200), {
+      value: x.slice(0, MAX_TEXT),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+/** The `units` and `labels` fields of a nameplate from the `nameplateMetaSql` column. */
+export function nameplateMeta(raw: unknown): {
+  units: Record<string, string>;
+  labels: Record<string, string>;
+} {
+  const m = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return { units: textMap(m['units']), labels: textMap(m['labels']) };
+}
+
 @Injectable()
 export class PostgresEquipmentRepository implements EquipmentRepository {
   constructor(@Inject(DB) private readonly db: Database) {}
@@ -238,6 +283,7 @@ export class PostgresEquipmentRepository implements EquipmentRepository {
         sql<string | null>`a.rated_kva::text`.as('rated_kva'),
         'a.capacity',
         'a.asset_info',
+        nameplateMetaSql().as('nameplate_meta'),
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
@@ -281,6 +327,7 @@ export class PostgresEquipmentRepository implements EquipmentRepository {
           ratedKva: ratedKvaOf(r.rated_kva),
           capacity: clip(r.capacity),
           ...nameplateInfo(r.asset_info, true),
+          ...nameplateMeta(r.nameplate_meta),
         },
         statusSourceValue: clip(r.source_value),
         statusDisplay: asDisplay(r.display_status),

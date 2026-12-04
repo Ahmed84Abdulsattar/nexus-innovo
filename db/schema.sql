@@ -449,6 +449,22 @@ END $$;
 CREATE TRIGGER asset_worker_keeps_project BEFORE UPDATE OF project_id ON core.asset
   FOR EACH ROW EXECUTE FUNCTION core.asset_worker_keeps_project();
 
+-- Label and unit of a nameplate (asset_info) key per source category (migration 0017, Q85; seeded from the DATOMS
+-- reference of 21 Oct 2026, "Asset info by category"). Keyed like telemetry.parameter by the category name exactly as
+-- stored in core.asset.source_type_name. `unit` is a fixed unit; `unit_key` names the asset_info key whose own value is
+-- the unit, returned as the asset reports it (Solar Inverter capacity -> capacity_unit). No row or no unit = the
+-- reference gives none (nothing is guessed). Data, never a key list in code (CLAUDE.md rule 3). Read-only for the API.
+CREATE TABLE core.nameplate_field (
+  source_system    text NOT NULL REFERENCES core.source_system(code),
+  source_type_name text NOT NULL CONSTRAINT nameplate_field_type_len_chk CHECK (char_length(source_type_name) BETWEEN 1 AND 512),
+  key              text NOT NULL CONSTRAINT nameplate_field_key_len_chk CHECK (char_length(key) BETWEEN 1 AND 200),
+  label            text CONSTRAINT nameplate_field_label_len_chk CHECK (char_length(label) BETWEEN 1 AND 200),
+  unit             text CONSTRAINT nameplate_field_unit_len_chk CHECK (char_length(unit) BETWEEN 1 AND 50),
+  unit_key         text CONSTRAINT nameplate_field_unit_key_len_chk CHECK (char_length(unit_key) BETWEEN 1 AND 200),
+  CONSTRAINT nameplate_field_pkey PRIMARY KEY (source_system, source_type_name, key),
+  CONSTRAINT nameplate_field_one_unit_chk CHECK (unit IS NULL OR unit_key IS NULL)
+);
+
 -- Which project an asset belonged to, and when (S3-09, ADR 0012 "History stays with its project"). Readings taken
 -- while an asset belonged to project A stay visible only to A's users; after a move, B's users see only what came
 -- after. History reads scope by this table (core.asset_project_at), never by the current core.asset.project_id.
@@ -1400,6 +1416,24 @@ INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_n
   ('datoms', 'DG Set', 'fuel_drain_start_time',   'Fuel Drain Start Time',   NULL,  'unix_seconds'),
   ('datoms', 'DG Set', 'fuel_drain_end_time',     'Fuel Drain End Time',     NULL,  'unix_seconds'),
   ('datoms', 'DG Set', 'calculated_idle_hour',    'Idle Run Hour',           'Sec', 'duration_seconds');
+
+-- Nameplate labels and units (migration 0017, Q85; "Asset info by category" of the 21 Oct 2026 reference).
+INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, unit, unit_key) VALUES
+  ('datoms', 'DG Set',                   'kva',                 NULL,                        'kVA', NULL),
+  ('datoms', 'DG Set',                   'capacity',            'Fuel tank capacity',        'L',   NULL),
+  ('datoms', 'DG Set',                   'battery_voltage',     NULL,                        'V',   NULL),
+  ('datoms', 'Fuel Tank',                'capacity',            NULL,                        'L',   NULL),
+  ('datoms', 'AC Sub-Meter',             'max_current',         NULL,                        'A',   NULL),
+  ('datoms', 'Solar Inverter',           'capacity',            NULL,                        NULL,  'capacity_unit'),
+  ('datoms', 'Solar Inverter',           'rated_current',       'Rated current (per phase)', 'A',   NULL),
+  ('datoms', 'Solar Inverter',           'system_capacity_kwp', NULL,                        'kWp', NULL),
+  ('datoms', 'Battery',                  'rated_capacity',      NULL,                        'Ah',  NULL),
+  ('datoms', 'Battery',                  'rated_voltage',       NULL,                        'V',   NULL),
+  ('datoms', 'Gas Genset',               'kva',                 NULL,                        'kVA', NULL),
+  ('datoms', 'Manhole Sensor',           'int_vbat_cap',        NULL,                        'mAh', NULL),
+  ('datoms', 'Manhole Sensor',           'int_vbat_rvol',       NULL,                        'V',   NULL),
+  ('datoms', 'Appliance (Single Phase)', 'power',               NULL,                        'kW',  NULL),
+  ('datoms', 'Appliance (Single Phase)', 'current',             NULL,                        'A',   NULL);
 
 INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('tower_crane',      'Tower crane',      'equipment', 'tower-crane'),

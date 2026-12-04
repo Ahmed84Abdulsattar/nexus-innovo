@@ -6620,6 +6620,30 @@
                     },
                     "infoTruncated": {
                       "type": "boolean"
+                    },
+                    "units": {
+                      "description": "Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
+                    },
+                    "labels": {
+                      "description": "Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key).",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
                     }
                   },
                   "required": [
@@ -6898,6 +6922,30 @@
               },
               "infoTruncated": {
                 "type": "boolean"
+              },
+              "units": {
+                "description": "Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "labels": {
+                "description": "Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key).",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 500
+                }
               }
             },
             "required": [
