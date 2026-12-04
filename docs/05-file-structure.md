@@ -40,8 +40,9 @@ nexus/
 │   ├── sprints/                      # S0.md, S1.md … (task breakdowns by the architect agent)
 │   ├── scope/                        # api-availability.md: what the DATOMS API can supply, per requirement
 │   │                                 # and backlog task (Build / Build partly / Do not build / Ask; ADR 0014)
-│   ├── runbooks/                     # on-call: DATOMS down, poll lag, DB full, key rotation;
+│   ├── runbooks/                     # on-call: DATOMS down, poll lag, DB full, key rotation; runbook.md (operations), handover.md (first day, S9-01)
 │   │                                 # setup: entra-setup.md, ArcGIS key, Azure deploy (no secret values)
+│   ├── guide/                        # user-guide.md: plain-English guide for Innovo staff (S8-06)
 │   └── source/                       # client docs, DATOMS PDF, DATOMS parameter list, sprint sheet (read-only inputs)
 │                                     # + markdown copies: brief.md, structure.md, datoms-parameters.md, backlog.md
 │                                     # (agents read these)

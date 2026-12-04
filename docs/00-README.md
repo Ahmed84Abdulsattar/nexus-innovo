@@ -21,6 +21,9 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 14 | `14-testing-quality.md` | Definition of done, test pyramid, review checklist |
 | — | `scope/api-availability.md` | What the DATOMS API can supply, item by item: which requirements and tasks are built, built in part, not built or waiting on a question (ADR 0014) |
 | — | `scope/datoms-api-2026-10-21-gap.md` | Gap analysis of the DATOMS reference of 21 Oct 2026 against Nexus (limits, List Sites, Customer Events, status rules, parameters), with proposed tasks |
+| — | `guide/user-guide.md` | Plain-English guide for Innovo staff: roles, pages, labels, FAQ (S8-06) |
+| — | `runbooks/runbook.md` | Operations runbook: environments, jobs, DATOMS limits, incidents, deploy, go-live checklist (S9-01) |
+| — | `runbooks/handover.md` | First day for a new team member: repo map, rules, how work is done, open questions (S9-01) |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API reference, DATOMS parameter list, sprint sheet (inputs; read-only; `source/README.md` says which file is current). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-api-v4.md` (the 21 Oct 2026 reference), `datoms-parameters.md`, `backlog.md`. |
 | — | `open-questions.md` | Questions waiting on Innovo, DATOMS or Ahmed (Q1–Q88, including items DATOMS has promised). Never guess these into code. |
