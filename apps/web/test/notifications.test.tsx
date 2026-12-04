@@ -1,0 +1,509 @@
+import type { PermissionKey } from '@nexus/shared';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { http, HttpResponse } from 'msw';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EventItem } from '../src/api/queries';
+import { AccessProvider, type Access } from '../src/auth';
+import { NotificationsPage } from '../src/features/notifications/NotificationsPage';
+import { customWindow, dubaiDayStart, recordedNote } from '../src/features/notifications/time';
+import { parseFilters, toSearchParams } from '../src/features/notifications/filters';
+import {
+  EVENT_ASSETS,
+  EVENT_PROJECT_A,
+  createEventsFake,
+  eventsHandlers,
+  sampleEvents,
+  type EventsFake,
+} from '../src/test/events';
+import { server } from '../src/test/server';
+
+/**
+ * D21-04d: the Notifications list against the MSW fake of the planned events API
+ * (src/test/events.ts, the D21-04a/04b contract). Events are shown exactly as stored: every field,
+ * "—" for a missing value, unknown values raw, a violation and its revocation as two rows.
+ */
+const PERMISSIONS: PermissionKey[] = [
+  'portfolio.read',
+  'project.read',
+  'asset.read',
+  'events.read',
+];
+const access: Access = { status: 'signed-in', permissions: PERMISSIONS, allProjects: false };
+
+function setWidth(width: number) {
+  vi.stubGlobal('matchMedia', (query: string) => {
+    const min = Number(/min-width:\s*(\d+)px/.exec(query)?.[1] ?? 0);
+    return {
+      matches: width >= min,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+}
+
+let currentSearch = '';
+function Where() {
+  currentSearch = useLocation().search;
+  return null;
+}
+
+let fake: EventsFake;
+beforeEach(() => {
+  setWidth(1440);
+  fake = createEventsFake();
+  server.use(...eventsHandlers(fake));
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function renderPage(search = '', as: Access = access) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <AccessProvider access={as}>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/notifications${search}`]}>
+          <Where />
+          <Routes>
+            <Route path="notifications" element={<NotificationsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AccessProvider>,
+  );
+}
+
+const lists = () => fake.requests.filter((r) => r.path === '/v1/events');
+/** The rows of the events table itself (not the rule-parameter tables inside it). */
+const rows = () =>
+  Array.from(
+    screen.getByRole('region', { name: 'Events' }).querySelector('table')!.rows,
+  ) as HTMLElement[];
+/** The data row whose text contains `text` (the main row, not a details row). */
+const rowWith = (text: string) =>
+  rows().find((row) => row.textContent?.includes(text) && row.querySelector('time'))!;
+
+async function loaded() {
+  await screen.findByRole('region', { name: 'Events' });
+}
+
+describe('rows as reported', () => {
+  it('shows every event of the window, newest first, with the completeness note', async () => {
+    renderPage();
+    await loaded();
+    expect(
+      screen.getByText(
+        'Events as DATOMS records them, read every minute. An event DATOMS records more than a day late may be missing.',
+      ),
+    ).toBeInTheDocument();
+    // 8 events plus the header row.
+    expect(rows()).toHaveLength(9);
+    expect(screen.getByText('8 events shown, newest first.')).toBeInTheDocument();
+    const query = lists()[0]!.query;
+    expect(query['limit']).toBe('50');
+    expect(Date.parse(query['to']!) - Date.parse(query['from']!)).toBe(7 * 86_400_000);
+  });
+
+  it('shows a violation and its revocation as two rows, never paired', async () => {
+    renderPage();
+    await loaded();
+    const fuel = rows().filter((row) => row.textContent?.includes('Fuel level low'));
+    expect(fuel).toHaveLength(2);
+    const tags = (row: HTMLElement) => within(row).getAllByRole('cell')[2]!.textContent;
+    expect(tags(fuel[0]!)).toBe('Category: violationTrigger: revocation');
+    expect(within(fuel[0]!).getByText('Fuel level back above 20 %')).toBeInTheDocument();
+    expect(tags(fuel[1]!)).toBe('Category: violationTrigger: violation');
+    // No pairing, state or duration of Nexus's own in the rows (the help text explains the triggers).
+    const table = screen.getByRole('region', { name: 'Events' });
+    expect(within(table).queryByText(/cleared|active|duration/i)).toBeNull();
+  });
+
+  it('shows the rule parameters with display names, raw keys, units and "—"; a reported 0 stays 0', async () => {
+    renderPage();
+    await loaded();
+    const row = rowWith('Fuel level below 20 %');
+    const params = within(row).getByRole('table', { name: 'Rule parameters' });
+    const cells = within(params)
+      .getAllByRole('row')
+      .map((r) =>
+        within(r)
+          .queryAllByRole('cell')
+          .map((c) => c.textContent),
+      );
+    expect(cells[1]).toEqual(['Fuel levelKey fuel_lvl', '0', '<', '20', '%']);
+    // A key with no display name is the raw key; every missing value is "—".
+    expect(cells[2]).toEqual([
+      'raw_flag',
+      '—not reported',
+      '—not reported',
+      '—not reported',
+      '—not reported',
+    ]);
+  });
+
+  it('shows an unknown category and trigger type exactly as received, and a site event as "Site"', async () => {
+    renderPage();
+    await loaded();
+    const row = rowWith('Site check');
+    expect(within(row).getByText('energy_audit')).toBeInTheDocument();
+    expect(within(row).getByText('acknowledged')).toBeInTheDocument();
+    expect(within(row).getByText('Site')).toBeInTheDocument();
+    expect(within(row).getByText('No message')).toBeInTheDocument();
+  });
+
+  it('says "Hidden for privacy" for a withheld message and rule name, and that the position was withheld', async () => {
+    renderPage();
+    await loaded();
+    const row = rowWith(EVENT_ASSETS.forklift.name);
+    expect(within(row).getAllByText('Hidden for privacy')).toHaveLength(2);
+    expect(within(row).getByText('Position details withheld')).toBeInTheDocument();
+  });
+
+  it('shows "—" for an absent message and "recorded hh:mm" for a late recording', async () => {
+    const now = Date.now();
+    const [base] = sampleEvents(now);
+    const absent: EventItem = {
+      ...base!,
+      id: 'e0000000-0000-4000-8000-0000000000aa',
+      message: null,
+      ruleTemplateName: null,
+      positionWithheld: false,
+      ruleParams: [],
+      category: null,
+      triggerType: null,
+      recordedAt: new Date(Date.parse(base!.occurredAt) + 2 * 3_600_000).toISOString(),
+    };
+    fake = createEventsFake({ events: [absent] });
+    server.use(...eventsHandlers(fake));
+    renderPage();
+    await loaded();
+    const row = rows()[1]!;
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[2]!.textContent).toBe('Category: —not reportedTrigger: —not reported');
+    expect(cells[4]!.textContent).toBe('—not reported—not reported');
+    expect(within(row).getByText(/^recorded /)).toBeInTheDocument();
+    expect(within(row).getByText('No rule parameters')).toBeInTheDocument();
+  });
+
+  it('marks unread rows with text and a dot, not colour alone', async () => {
+    renderPage();
+    await loaded();
+    expect(within(rows()[1]!).getByText('Unread')).toBeInTheDocument();
+  });
+
+  it('links the asset to its device card with asset.read, and shows the name only without it', async () => {
+    const { unmount } = renderPage();
+    await loaded();
+    const link = within(rowWith('Overload')).getByRole('link', { name: EVENT_ASSETS.crane.name });
+    expect(link).toHaveAttribute('href', `/assets/${EVENT_ASSETS.crane.id}`);
+    unmount();
+    renderPage('', {
+      ...access,
+      permissions: PERMISSIONS.filter((key) => key !== 'asset.read'),
+    });
+    await loaded();
+    expect(within(rowWith('Overload')).queryByRole('link')).toBeNull();
+    expect(within(rowWith('Overload')).getByText(EVENT_ASSETS.crane.name)).toBeInTheDocument();
+  });
+
+  it('renders hostile text literally', async () => {
+    const [base] = sampleEvents();
+    fake = createEventsFake({
+      events: [
+        {
+          ...base!,
+          message: '<img src=x onerror="alert(1)">',
+          ruleTemplateName: '<b>bold</b>',
+          category: '<script>x</script>',
+          asset: { ...base!.asset!, name: '<a href="javascript:1">asset</a>' },
+          ruleParams: [
+            {
+              param: '<i>p</i>',
+              displayName: null,
+              value: '<u>v</u>',
+              operator: '<>',
+              threshold: null,
+              unit: '<s>u</s>',
+            },
+          ],
+        },
+      ],
+    });
+    server.use(...eventsHandlers(fake));
+    const { container } = renderPage();
+    await loaded();
+    expect(screen.getByText('<img src=x onerror="alert(1)">')).toBeInTheDocument();
+    expect(screen.getByText('<b>bold</b>')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('region', { name: 'Events' })).getByText('<script>x</script>'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('<u>v</u>')).toBeInTheDocument();
+    expect(container.querySelector('img, b, script, u, s, i')).toBeNull();
+  });
+});
+
+describe('filters in the URL', () => {
+  it('offers the categories present in the data and sends the one chosen', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const select = screen.getByRole('combobox', { name: 'Category' });
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['All categories', 'activity', 'energy_audit', 'fault', 'maintenance', 'violation']);
+    await user.selectOptions(select, 'fault');
+    await waitFor(() => expect(currentSearch).toBe('?category=fault'));
+    await waitFor(() => expect(lists().at(-1)!.query['category']).toBe('fault'));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    // The other categories stay offered, so the filter can be changed back.
+    expect(within(select).getAllByRole('option')).toHaveLength(6);
+  });
+
+  it('filters by project and then by one of its assets', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const asset = screen.getByRole('combobox', { name: 'Asset' });
+    expect(asset).toBeDisabled();
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Project' }),
+      await screen.findByRole('option', { name: EVENT_PROJECT_A.name }),
+    );
+    await waitFor(() => expect(currentSearch).toBe(`?project=${EVENT_PROJECT_A.id}`));
+    await waitFor(() => expect(lists().at(-1)!.query['projectId']).toBe(EVENT_PROJECT_A.id));
+    await waitFor(() => expect(asset).toBeEnabled());
+    await user.selectOptions(
+      asset,
+      await within(asset).findByRole('option', { name: EVENT_ASSETS.generator.name }),
+    );
+    await waitFor(() => expect(lists().at(-1)!.query['assetId']).toBe(EVENT_ASSETS.generator.id));
+    await waitFor(() => expect(rows()).toHaveLength(4));
+  });
+
+  it('sends unread=true for "Unread only"', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole('checkbox', { name: 'Unread only' }));
+    await waitFor(() => expect(currentSearch).toBe('?unread=1'));
+    await waitFor(() => expect(lists().at(-1)!.query['unread']).toBe('true'));
+  });
+
+  it('a link reproduces the view; malformed values are ignored', async () => {
+    renderPage(`?project=${EVENT_PROJECT_A.id}&asset=nope&category=a,b&range=bogus&unread=yes`);
+    await loaded();
+    const query = lists()[0]!.query;
+    expect(query['projectId']).toBe(EVENT_PROJECT_A.id);
+    expect(query['assetId']).toBeUndefined();
+    expect(query['category']).toBeUndefined();
+    expect(query['unread']).toBeUndefined();
+    expect(Date.parse(query['to']!) - Date.parse(query['from']!)).toBe(7 * 86_400_000);
+  });
+
+  it('a custom range is whole Dubai days', async () => {
+    renderPage('?range=custom&from=2026-11-01&to=2026-11-03');
+    await screen.findByText('No events in this period');
+    const query = lists()[0]!.query;
+    expect(query['from']).toBe('2026-10-31T20:00:00.000Z');
+    expect(query['to']).toBe('2026-11-03T20:00:00.000Z');
+    expect(screen.getByLabelText('From')).toHaveValue('2026-11-01');
+  });
+
+  it('24 hours and 30 days send their windows', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Time' }), 'Last 24 hours');
+    await waitFor(() => expect(currentSearch).toBe('?range=24h'));
+    await waitFor(() => {
+      const q = lists().at(-1)!.query;
+      expect(Date.parse(q['to']!) - Date.parse(q['from']!)).toBe(86_400_000);
+    });
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Time' }), 'Last 30 days');
+    await waitFor(() => {
+      const q = lists().at(-1)!.query;
+      expect(Date.parse(q['to']!) - Date.parse(q['from']!)).toBe(30 * 86_400_000);
+    });
+  });
+
+  it('shows "No events in this period" with "Clear filters"', async () => {
+    const user = userEvent.setup();
+    renderPage('?category=nothing_here');
+    expect(await screen.findByText('No events in this period')).toBeInTheDocument();
+    const clear = screen.getAllByRole('button', { name: 'Clear filters' });
+    await user.click(clear.at(-1)!);
+    await waitFor(() => expect(currentSearch).toBe(''));
+    await loaded();
+  });
+});
+
+describe('paging', () => {
+  it('"Load more" follows nextCursor with the same window', async () => {
+    const now = Date.now();
+    const [base] = sampleEvents(now);
+    const many: EventItem[] = Array.from({ length: 60 }, (_, i) => ({
+      ...base!,
+      id: `e0000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      externalId: `bulk-${i + 1}`,
+      occurredAt: new Date(now - (i + 1) * 60_000).toISOString(),
+      message: `Message ${i + 1}`,
+    }));
+    fake = createEventsFake({ events: many });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    expect(rows()).toHaveLength(51);
+    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(rows()).toHaveLength(61));
+    const [first, second] = lists();
+    expect(second!.query['cursor']).toBeTruthy();
+    expect(second!.query['from']).toBe(first!.query['from']);
+    expect(second!.query['to']).toBe(first!.query['to']);
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+});
+
+describe('read state', () => {
+  const posts = () => fake.requests.filter((r) => r.path === '/v1/events/read');
+
+  it('"Mark read" posts the event and the list is asked again', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const row = rowWith('Overload');
+    const event = fake.events.find((e) => e.ruleTemplateName === 'Overload')!;
+    const before = lists().length;
+    await user.click(within(row).getByRole('button', { name: 'Mark read' }));
+    await waitFor(() =>
+      expect(posts()[0]!.body).toEqual({
+        items: [{ eventId: event.id, occurredAt: event.occurredAt }],
+      }),
+    );
+    await waitFor(() => expect(lists().length).toBeGreaterThan(before));
+    await waitFor(() => expect(within(rowWith('Overload')).getByText('Read')).toBeInTheDocument());
+    expect(within(rowWith('Overload')).queryByRole('button', { name: 'Mark read' })).toBeNull();
+  });
+
+  it('opening the details marks the event read and shows its identifiers', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const event = fake.events.find((e) => e.ruleTemplateName === 'Service due')!;
+    const details = within(rowWith('Service due')).getByRole('button', { name: 'Details' });
+    await user.click(details);
+    expect(details).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText(event.externalId)).toBeInTheDocument();
+    expect(screen.getByText('Recorded by DATOMS')).toBeInTheDocument();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+  });
+
+  it('"Mark all read" asks first, then moves the marker for the chosen project', async () => {
+    const user = userEvent.setup();
+    renderPage(`?project=${EVENT_PROJECT_A.id}`);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
+    expect(dialog).toHaveTextContent(EVENT_PROJECT_A.name);
+    expect(posts()).toHaveLength(0);
+    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    await waitFor(() =>
+      expect(posts()[0]!.body).toEqual({ all: true, projectId: EVENT_PROJECT_A.id }),
+    );
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+  });
+
+  it('"Mark all read" without a project marks everything; Cancel sends nothing', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(posts()).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    const dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    await waitFor(() => expect(posts()[0]!.body).toEqual({ all: true }));
+  });
+});
+
+describe('states', () => {
+  it('a project the API answers 404 for is the not-found page', async () => {
+    renderPage('?project=00000000-0000-4000-8000-00000000ffff');
+    expect(await screen.findByRole('heading', { name: 'Project not found' })).toBeInTheDocument();
+  });
+
+  it('an error shows the reference and a retry', async () => {
+    server.use(
+      http.get('*/v1/events', () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: 'Internal Server Error',
+            status: 500,
+            detail: 'Failed.',
+            correlationId: 'ref-123',
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+    renderPage();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Reference: ref-123');
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('phones get cards, not a table', async () => {
+    setWidth(390);
+    renderPage();
+    const cards = await screen.findAllByRole('article');
+    expect(cards).toHaveLength(8);
+    expect(screen.queryByRole('region', { name: 'Events' })).toBeNull();
+    const card = cards.find((c) => c.textContent?.includes('Fuel level below 20 %'))!;
+    expect(within(card).getByRole('list', { name: 'Rule parameters' })).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Mark read' })).toBeInTheDocument();
+  });
+
+  it.each([1440, 390])('has no axe violations at %s px', async (width) => {
+    setWidth(width);
+    const { container } = renderPage();
+    await screen.findByText('8 events shown, newest first.');
+    const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
+    expect(results.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+  });
+});
+
+describe('helpers', () => {
+  it('Dubai days start at 20:00 UTC the day before; bad dates are rejected', () => {
+    expect(dubaiDayStart('2026-12-04')).toBe(Date.parse('2026-12-03T20:00:00Z'));
+    expect(dubaiDayStart('2026-02-30')).toBeNull();
+    expect(dubaiDayStart('04/12/2026')).toBeNull();
+    expect(customWindow('2026-12-05', '2026-12-04')).toBeNull();
+    expect(customWindow('2026-01-01', '2026-04-02')).not.toBeNull(); // 92 days
+    expect(customWindow('2026-01-01', '2026-04-03')).toBeNull(); // 93 days
+  });
+
+  it('"recorded" is shown only for a minute or more', () => {
+    expect(recordedNote('2026-12-04T10:00:00Z', '2026-12-04T10:00:59Z')).toBeNull();
+    expect(recordedNote('2026-12-04T10:00:00Z', '2026-12-04T10:01:00Z')).toBe('recorded 14:01');
+    expect(recordedNote('2026-12-04T10:00:00Z', '2026-12-05T10:00:00Z')).toMatch(
+      /^recorded 05 Dec,? 14:00$/,
+    );
+    expect(recordedNote('2026-12-04T10:00:00Z', null)).toBeNull();
+  });
+
+  it('round-trips the filters through the URL', () => {
+    const params = new URLSearchParams(
+      `project=${EVENT_PROJECT_A.id}&category=fault&range=custom&from=2026-11-01&to=2026-11-02&unread=1`,
+    );
+    expect(toSearchParams(parseFilters(params)).toString()).toBe(params.toString());
+  });
+});
