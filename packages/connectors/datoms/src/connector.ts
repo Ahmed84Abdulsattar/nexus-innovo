@@ -1,20 +1,35 @@
 import type {
   ListAssetsOptions,
+  ReadEventsOptions,
   ReadLatestOptions,
   ReadScope,
   SourceAsset,
   SourceCatalogue,
   SourceConnector,
+  SourceEvent,
+  SourceEventPage,
+  SourceEventParam,
+  SourceEventWindow,
   SourceReading,
   SourceReadingBatch,
 } from '@nexus/connectors-core';
-import type { DatomsApi, MappedAsset, MappedReading } from '@nexus/datoms-client';
+import type {
+  DatomsApi,
+  MappedAsset,
+  MappedEvent,
+  MappedEventParam,
+  MappedReading,
+} from '@nexus/datoms-client';
 
 // Compile-time guard: the datoms-client mapping output must stay assignable to the connector
 // types. If mapping.ts drifts from SourceAsset / SourceReading, the build fails here.
 type Assert<T extends true> = T;
 export type MappedAssetMatchesSource = Assert<MappedAsset extends SourceAsset ? true : false>;
 export type MappedReadingMatchesSource = Assert<MappedReading extends SourceReading ? true : false>;
+export type MappedEventMatchesSource = Assert<MappedEvent extends SourceEvent ? true : false>;
+export type MappedEventParamMatchesSource = Assert<
+  MappedEventParam extends SourceEventParam ? true : false
+>;
 
 /** Page size of `GET /assets` (docs/07 section 2.1: limit up to 1000). */
 const CATALOGUE_PAGE_LIMIT = 1000;
@@ -25,7 +40,8 @@ const ID_CHUNK = 500;
  * DATOMS as a SourceConnector. No field names here: mapping is done in datoms-client
  * (`mapping.ts`), HTTP, paging, budget and retries in `DatomsApi`.
  *
- * Telemetry comes only from the bulk endpoint (ADR 0010).
+ * Telemetry comes only from the bulk endpoint (ADR 0010). Events come only from the organisation-wide Customer Events
+ * list (ADR 0015).
  */
 export class DatomsConnector implements SourceConnector {
   readonly sourceSystem = 'datoms';
@@ -62,6 +78,26 @@ export class DatomsConnector implements SourceConnector {
       signal?.throwIfAborted();
       const part = await this.api.bulkByIds(ids.slice(i, i + ID_CHUNK), signal);
       yield part;
+    }
+  }
+
+  /**
+   * DATOMS Customer Events of one window (`DatomsApi.listEvents`: `GET /events` only, limit 1,000, one request at a
+   * time, budget group `events`). One page per yield; errors pass through unchanged (see `SourceConnector`).
+   */
+  async *readEvents(
+    window: SourceEventWindow,
+    options: ReadEventsOptions = {},
+  ): AsyncGenerator<SourceEventPage> {
+    const { signal } = options;
+    for await (const page of this.api.listEvents(window, signal ? { signal } : {})) {
+      yield {
+        events: page.events,
+        totalCapped: page.totalCapped,
+        invalid: page.invalid,
+        paramsDropped: page.paramsDropped,
+      };
+      // `listEvents` checks the signal before every request, so a lost leader term stops the walk between pages.
     }
   }
 }

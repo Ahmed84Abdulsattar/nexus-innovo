@@ -92,15 +92,6 @@ export interface SourceLocation {
   lon: number;
 }
 
-export interface SourceAlert {
-  externalId?: string;
-  ts: Date;
-  severity?: string;
-  message?: string;
-  /** The source's alert, unchanged. */
-  raw?: unknown;
-}
-
 /** One latest reading of one asset. */
 export interface SourceReading {
   externalAssetId: string;
@@ -118,7 +109,6 @@ export interface SourceReading {
   siteExternalId?: string;
   assetTypeName?: string;
   kind?: AssetKind;
-  alerts?: SourceAlert[];
 }
 
 /** What one read call (or one page of a fleet read) returns. */
@@ -155,3 +145,80 @@ export interface SourceCatalogue {
  */
 export type ReadScope =
   { mode: 'fleet'; expectedCount?: number } | { mode: 'ids'; externalIds: readonly string[] };
+
+// ---------------------------------------------------------------------------------------------
+// Source events (ADR 0015): the events a source raises for its assets and sites (DATOMS: Customer Events).
+// Stored once each, exactly as reported; Nexus adds no severity, state or pairing (hard rule 1).
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The `entityType` values the worker links: an event about an asset (linked by `core.asset`) or about a site (linked
+ * through the site's active `core.project_source`). Any other value is kept as reported and the event is stored
+ * unresolved. A connector whose source uses other words maps them to these two.
+ */
+export const SOURCE_EVENT_ENTITY_ASSET = 'asset';
+export const SOURCE_EVENT_ENTITY_SITE = 'site';
+
+/** A rule parameter value or threshold as the source reports it: a scalar, or null (not recorded). */
+export type SourceEventScalar = number | string | boolean | null;
+
+/** One parameter the source's rule watched, exactly as reported (DATOMS: an element of `rule_params`). */
+export interface SourceEventParam {
+  /** The parameter key, unchanged. Its display name comes from `telemetry.parameter` for the asset's source type. */
+  param: string;
+  /** The value when the rule fired; null if not recorded. */
+  value: SourceEventScalar;
+  /** How the value compares with the threshold, as reported (any text, for example `gt`); null when not known. */
+  operator: string | null;
+  /** The source rule's own limit (never a Nexus threshold); null if the rule stores none. */
+  threshold: SourceEventScalar;
+  /** The unit of value and threshold, as reported; null if none. */
+  unit: string | null;
+}
+
+/**
+ * One source event. It never changes once the source recorded it; a condition that starts and clears is two events.
+ * A field the source did not give, or gave in an unusable form, is absent (undefined), or null for `ruleName` and
+ * `message`; never a default.
+ */
+export interface SourceEvent {
+  /** The source's event id: the identity (with the source system). */
+  externalId: string;
+  /** When it happened (DATOMS `generated_at`). Stored as `events.event.occurred_at`. */
+  occurredAt: Date;
+  /** When the source recorded it; can be later than `occurredAt`. */
+  recordedAt?: Date;
+  /** As reported; any value, including ones Nexus has never seen. */
+  category?: string;
+  /** As reported (DATOMS: `violation` when the condition started, `revocation` when it cleared, or a new value). */
+  triggerType?: string;
+  /** As reported: `SOURCE_EVENT_ENTITY_ASSET`, `SOURCE_EVENT_ENTITY_SITE`, or another value (stored unresolved). */
+  entityType?: string;
+  /** The asset's or site's external id in the source. */
+  entityExternalId?: string;
+  /** The name of the source rule that raised it, or null. */
+  ruleName: string | null;
+  /** The source's text: `""` when the source recorded none; null when it was unusable. */
+  message: string | null;
+  ruleParams: SourceEventParam[];
+}
+
+/** A time window of events, both ends inclusive, on `occurredAt`. The connector sends it in UTC. */
+export interface SourceEventWindow {
+  from: Date;
+  to: Date;
+}
+
+/** One page of a window read. */
+export interface SourceEventPage {
+  events: SourceEvent[];
+  /**
+   * The source matched more events than it can page through for this window (DATOMS: more than 100,000). The caller
+   * splits the window and reads the halves; it may stop iterating this one at once.
+   */
+  totalCapped: boolean;
+  /** Events dropped whole on this page (no usable id or time, too large). Count only. */
+  invalid: number;
+  /** Rule parameter elements dropped on this page (invalid, or beyond the per-event limit). Count only. */
+  paramsDropped: number;
+}

@@ -1,0 +1,267 @@
+import type {
+  ListAssetsOptions,
+  ReadEventsOptions,
+  ReadLatestOptions,
+  ReadScope,
+  SourceCatalogue,
+  SourceConnector,
+  SourceEvent,
+  SourceEventPage,
+  SourceEventWindow,
+  SourceReadingBatch,
+} from '@nexus/connectors-core';
+
+/**
+ * A scripted `SourceConnector` for worker tests (D21-03c): no network, no client package. It serves a fixed
+ * catalogue, fixed reading batches and, for events, scripted pages and errors per window (ADR 0015).
+ *
+ * Errors are made to look like the DATOMS client's own (`fakeSourceError`): the worker recognises them by `name`
+ * and a few fields only, never by class (it may not import the client).
+ */
+
+/** One step of a scripted events read: a page to yield, or an error to throw at that point. */
+export type FakeEventStep = SourceEventPage | Error;
+
+/**
+ * Decides what one `readEvents` call answers: the steps in order (pages, then perhaps an error), or an error thrown
+ * before any page. `call` counts the `readEvents` calls from 1.
+ */
+export type FakeEventsScript = (
+  window: SourceEventWindow,
+  call: number,
+) => readonly FakeEventStep[] | Error;
+
+/** One rule of `scriptEvents`: the first rule whose `match` accepts the window (and has uses left) answers. */
+export interface FakeEventsRule {
+  /** Default: every window. */
+  match?: (window: SourceEventWindow) => boolean;
+  steps: readonly FakeEventStep[] | Error;
+  /** How many reads this rule answers; default unlimited. */
+  times?: number;
+}
+
+/** A script from rules; a window no rule matches gets one empty page (no events). */
+export function scriptEvents(rules: readonly FakeEventsRule[]): FakeEventsScript {
+  const used = rules.map(() => 0);
+  return (window) => {
+    for (const [i, rule] of rules.entries()) {
+      if (rule.match && !rule.match(window)) continue;
+      if (rule.times !== undefined && used[i]! >= rule.times) continue;
+      used[i]! += 1;
+      return rule.steps;
+    }
+    return [eventPage([])];
+  };
+}
+
+/** A page of events (counts default to 0, `totalCapped` to false). */
+export function eventPage(
+  events: readonly SourceEvent[],
+  extra: Partial<Omit<SourceEventPage, 'events'>> = {},
+): SourceEventPage {
+  return { events: [...events], totalCapped: false, invalid: 0, paramsDropped: 0, ...extra };
+}
+
+let nextId = 1;
+
+/** An event with every required field; override what the test cares about. */
+export function fakeEvent(overrides: Partial<SourceEvent> = {}): SourceEvent {
+  const id = String(nextId++);
+  return {
+    externalId: `fake-${id}`,
+    occurredAt: new Date('2026-10-18T11:00:00.000Z'),
+    recordedAt: new Date('2026-10-18T11:00:01.000Z'),
+    category: 'fault',
+    triggerType: 'violation',
+    entityType: 'asset',
+    entityExternalId: '43512',
+    ruleName: null,
+    message: '',
+    ruleParams: [],
+    ...overrides,
+  };
+}
+
+/** The error kinds a source read can end with (the shapes of the DATOMS client errors, docs/07 section 4). */
+export type FakeSourceErrorKind =
+  /** 403, the key lacks the events permission: endpoint-scoped, only the events job stops. */
+  | 'forbidden'
+  /** 401: pauses every job (the shared auth pause). */
+  | 'unauthorized'
+  /** 429 still refused after the retries. */
+  | 'rate_limited'
+  /** A 429 whose Retry-After is longer than a tick waits, or the budget tracker said no: skip the tick. */
+  | 'budget_skipped'
+  /** 504 on an events window: halve the window. */
+  | 'window_too_slow'
+  /** 502 / 503 after the retries. */
+  | 'server';
+
+interface FakeErrorFields {
+  status?: number;
+  code?: string;
+  kind?: string;
+  authScope?: 'all' | 'endpoint';
+  endpoint?: string;
+  waitMs?: number;
+  reason?: string;
+}
+
+function namedError(name: string, message: string, fields: FakeErrorFields): Error {
+  const error = new Error(message);
+  Object.defineProperty(error, 'name', { value: name, enumerable: false, configurable: true });
+  return Object.assign(error, fields);
+}
+
+/**
+ * An error shaped like the one the DATOMS client throws for that case: same `name` and the fields the worker reads
+ * (`kind`, `authScope`, `status`, `endpoint`; `waitMs` for a budget skip). `endpoint` defaults to the events list.
+ */
+export function fakeSourceError(kind: FakeSourceErrorKind, endpoint = 'events.list'): Error {
+  switch (kind) {
+    case 'forbidden':
+      return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 403 FORBIDDEN`, {
+        status: 403,
+        code: 'FORBIDDEN',
+        kind: 'auth',
+        authScope: endpoint === 'events.list' || endpoint === 'sites.list' ? 'endpoint' : 'all',
+        endpoint,
+      });
+    case 'unauthorized':
+      return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 401 UNAUTHORIZED`, {
+        status: 401,
+        code: 'UNAUTHORIZED',
+        kind: 'auth',
+        authScope: 'all',
+        endpoint,
+      });
+    case 'rate_limited':
+      return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 429`, {
+        status: 429,
+        code: 'RATE_LIMIT_EXCEEDED',
+        kind: 'rate_limited',
+        endpoint,
+      });
+    case 'budget_skipped':
+      return namedError('BudgetSkippedError', 'DATOMS call skipped by the budget tracker', {
+        waitMs: 600_000,
+        reason: 'DATOMS Retry-After above the cap',
+      });
+    case 'window_too_slow':
+      return namedError('DatomsWindowTooSlowError', `DATOMS ${endpoint} failed: HTTP 504`, {
+        status: 504,
+        kind: 'server',
+        endpoint,
+      });
+    case 'server':
+      return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 502`, {
+        status: 502,
+        kind: 'server',
+        endpoint,
+      });
+  }
+}
+
+/** What one `readEvents` call did, for assertions. */
+export interface FakeEventRead {
+  window: SourceEventWindow;
+  /** Pages yielded to the caller. */
+  pages: number;
+  /** The error name it ended with, if any. */
+  error?: string;
+  /** True when the caller stopped iterating before the script ended (for example on `totalCapped`). */
+  stoppedEarly: boolean;
+}
+
+export interface FakeConnectorOptions {
+  sourceSystem?: string;
+  /** Default: an empty, complete catalogue. */
+  catalogue?: SourceCatalogue | (() => SourceCatalogue | Promise<SourceCatalogue>);
+  /** Default: no batches. */
+  latest?: (scope: ReadScope) => readonly SourceReadingBatch[];
+  /** The events script. Absent: the connector has no `readEvents` at all (a source without events). */
+  events?: FakeEventsScript | readonly FakeEventsRule[];
+}
+
+/** The fake connector. `readEvents` exists only when an events script is given. */
+export class FakeConnector implements SourceConnector {
+  readonly sourceSystem: string;
+  /** Every `readEvents` call in order. */
+  readonly eventReads: FakeEventRead[] = [];
+  /** Source requests made for events: one per page served and one per error thrown (like DATOMS calls). */
+  eventCalls = 0;
+  readonly readEvents?: (
+    window: SourceEventWindow,
+    options?: ReadEventsOptions,
+  ) => AsyncIterable<SourceEventPage>;
+  private readonly script: FakeEventsScript | undefined;
+
+  constructor(private readonly options: FakeConnectorOptions = {}) {
+    this.sourceSystem = options.sourceSystem ?? 'datoms';
+    const events = options.events;
+    this.script =
+      events === undefined
+        ? undefined
+        : Array.isArray(events)
+          ? scriptEvents(events)
+          : (events as FakeEventsScript);
+    if (this.script) this.readEvents = (window, opts) => this.events(window, opts ?? {});
+  }
+
+  async listAssets(options: ListAssetsOptions = {}): Promise<SourceCatalogue> {
+    options.signal?.throwIfAborted();
+    const c = this.options.catalogue;
+    if (c === undefined) return { assets: [], total: 0, complete: true };
+    return typeof c === 'function' ? await c() : c;
+  }
+
+  async *readLatest(
+    scope: ReadScope,
+    options: ReadLatestOptions = {},
+  ): AsyncGenerator<SourceReadingBatch> {
+    for (const batch of this.options.latest?.(scope) ?? []) {
+      options.signal?.throwIfAborted();
+      await Promise.resolve();
+      yield batch;
+    }
+  }
+
+  private async *events(
+    window: SourceEventWindow,
+    options: ReadEventsOptions,
+  ): AsyncGenerator<SourceEventPage> {
+    const { signal } = options;
+    const read: FakeEventRead = {
+      window: { from: new Date(window.from), to: new Date(window.to) },
+      pages: 0,
+      stoppedEarly: true,
+    };
+    this.eventReads.push(read);
+    const answer = this.script!(read.window, this.eventReads.length);
+    try {
+      if (answer instanceof Error) {
+        signal?.throwIfAborted();
+        this.eventCalls++;
+        read.error = answer.name;
+        throw answer;
+      }
+      for (const step of answer) {
+        // Like the real client: the signal is checked before every request, so an abort stops between pages.
+        signal?.throwIfAborted();
+        this.eventCalls++;
+        await Promise.resolve();
+        if (step instanceof Error) {
+          read.error = step.name;
+          throw step;
+        }
+        read.pages++;
+        yield step;
+      }
+      read.stoppedEarly = false;
+    } catch (error) {
+      read.stoppedEarly = false;
+      if (read.error === undefined && error instanceof Error) read.error = error.name;
+      throw error;
+    }
+  }
+}

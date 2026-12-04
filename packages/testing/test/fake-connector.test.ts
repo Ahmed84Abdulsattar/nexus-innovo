@@ -1,0 +1,159 @@
+import { describe, expect, it } from 'vitest';
+import type { SourceConnector, SourceEventPage, SourceEventWindow } from '@nexus/connectors-core';
+import {
+  FakeConnector,
+  eventPage,
+  fakeEvent,
+  fakeSourceError,
+  scriptEvents,
+  type FakeSourceErrorKind,
+} from '../src/index.js';
+
+/** D21-03c: the fake connector serves scripted event windows and errors, and honours the abort signal. */
+
+const H = 3_600_000;
+const T0 = Date.parse('2026-10-18T12:00:00.000Z');
+const win = (hoursBack: number, hours = 1): SourceEventWindow => ({
+  from: new Date(T0 - hoursBack * H),
+  to: new Date(T0 - (hoursBack - hours) * H),
+});
+
+async function read(c: SourceConnector, w: SourceEventWindow, signal?: AbortSignal) {
+  const pages: SourceEventPage[] = [];
+  for await (const p of c.readEvents!(w, signal ? { signal } : {})) pages.push(p);
+  return pages;
+}
+
+describe('FakeConnector: events', () => {
+  it('a connector without an events script has no readEvents (an optional part of the interface)', () => {
+    const c: SourceConnector = new FakeConnector();
+    expect(c.readEvents).toBeUndefined();
+  });
+
+  it('serves scripted pages per window and records every read', async () => {
+    const a = fakeEvent({ externalId: 'a' });
+    const b = fakeEvent({ externalId: 'b', category: 'inspection' });
+    const c = new FakeConnector({
+      events: [
+        { match: (w) => w.from.getTime() === T0 - 2 * H, steps: [eventPage([a]), eventPage([b])] },
+      ],
+    });
+    const pages = await read(c, win(2));
+    expect(pages.flatMap((p) => p.events.map((e) => e.externalId))).toEqual(['a', 'b']);
+    // Another window: one empty page.
+    expect(await read(c, win(1))).toEqual([eventPage([])]);
+    expect(c.eventReads.map((r) => [r.window.from.toISOString(), r.pages, r.stoppedEarly])).toEqual(
+      [
+        ['2026-10-18T10:00:00.000Z', 2, false],
+        ['2026-10-18T11:00:00.000Z', 1, false],
+      ],
+    );
+    expect(c.eventCalls).toBe(3);
+  });
+
+  it.each<[FakeSourceErrorKind, Record<string, unknown>]>([
+    [
+      'forbidden',
+      {
+        name: 'DatomsApiError',
+        status: 403,
+        kind: 'auth',
+        authScope: 'endpoint',
+        endpoint: 'events.list',
+      },
+    ],
+    ['unauthorized', { name: 'DatomsApiError', status: 401, kind: 'auth', authScope: 'all' }],
+    ['rate_limited', { name: 'DatomsApiError', status: 429, kind: 'rate_limited' }],
+    ['budget_skipped', { name: 'BudgetSkippedError', waitMs: 600_000 }],
+    ['window_too_slow', { name: 'DatomsWindowTooSlowError', status: 504, endpoint: 'events.list' }],
+    ['server', { name: 'DatomsApiError', status: 502, kind: 'server' }],
+  ])('throws a %s error shaped like the DATOMS client', async (kind, shape) => {
+    const c = new FakeConnector({ events: () => fakeSourceError(kind) });
+    const err = await read(c, win(1)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toMatchObject(shape);
+    expect(c.eventReads[0]).toMatchObject({ pages: 0, error: shape['name'] });
+  });
+
+  it('a 403 from the Asset List is not endpoint-scoped (it pauses everything)', () => {
+    expect(fakeSourceError('forbidden', 'assets.list')).toMatchObject({ authScope: 'all' });
+  });
+
+  it('an error after some pages: the pages come first, then the error', async () => {
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), fakeSourceError('window_too_slow')],
+    });
+    const seen: SourceEventPage[] = [];
+    const err = await (async () => {
+      for await (const p of c.readEvents!(win(1))) seen.push(p);
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(1);
+    expect(err).toMatchObject({ name: 'DatomsWindowTooSlowError' });
+    expect(c.eventCalls).toBe(2);
+  });
+
+  it('totalCapped: the caller stops at once; the read is marked as stopped early', async () => {
+    const c = new FakeConnector({
+      events: scriptEvents([
+        {
+          steps: [eventPage([fakeEvent()], { totalCapped: true }), eventPage([fakeEvent()])],
+          times: 1,
+        },
+      ]),
+    });
+    for await (const p of c.readEvents!(win(24, 24))) {
+      expect(p.totalCapped).toBe(true);
+      break;
+    }
+    expect(c.eventReads[0]).toMatchObject({ pages: 1, stoppedEarly: true });
+    expect(c.eventCalls).toBe(1);
+    // `times: 1` used up: the next read of any window gets an empty page.
+    expect(await read(c, win(24, 24))).toEqual([eventPage([])]);
+  });
+
+  it('the abort signal is honoured between pages: no further page is requested', async () => {
+    const ac = new AbortController();
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), eventPage([fakeEvent()]), eventPage([fakeEvent()])],
+    });
+    const seen: SourceEventPage[] = [];
+    const err = await (async () => {
+      for await (const p of c.readEvents!(win(1), { signal: ac.signal })) {
+        seen.push(p);
+        ac.abort();
+      }
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(1);
+    expect(err).toMatchObject({ name: 'AbortError' });
+    expect(c.eventCalls).toBe(1);
+  });
+
+  it('page counts default to zero and fakeEvent gives every required field', () => {
+    const e = fakeEvent({ message: null });
+    expect(e).toMatchObject({ ruleName: null, message: null, ruleParams: [] });
+    expect(eventPage([e], { invalid: 2 })).toEqual({
+      events: [e],
+      totalCapped: false,
+      invalid: 2,
+      paramsDropped: 0,
+    });
+  });
+});
+
+describe('FakeConnector: catalogue and readings', () => {
+  it('serves the given catalogue and batches', async () => {
+    const c = new FakeConnector({
+      catalogue: { assets: [{ externalId: '1' }], total: 1, complete: true },
+      latest: () => [{ readings: [], noData: ['1'], invalid: [] }],
+    });
+    expect(await c.listAssets()).toMatchObject({ total: 1, complete: true });
+    const batches = [];
+    for await (const b of c.readLatest({ mode: 'fleet' })) batches.push(b);
+    expect(batches).toEqual([{ readings: [], noData: ['1'], invalid: [] }]);
+    expect(await new FakeConnector().listAssets()).toEqual({
+      assets: [],
+      total: 0,
+      complete: true,
+    });
+  });
+});

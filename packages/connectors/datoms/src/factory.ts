@@ -6,6 +6,7 @@ import {
   InMemoryBudgetStore,
   InMemoryPageSizeStore,
   type BudgetStore,
+  type CallGroup,
   type FixtureNames,
   type PageSizeStore,
   type WindowUsage,
@@ -67,8 +68,11 @@ export interface DatomsConnectorHandle {
   setFleetSize(n: number): void;
   /** Loads earlier calls from the call store so a restart does not reset the budget windows (L3). */
   restoreBudget(): Promise<void>;
-  /** 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). */
-  slowdownFactor(): 1 | 2 | 5;
+  /**
+   * 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). Without a group, the worst of every
+   * budget window; with a group (`events` for the events job, ADR 0015), that group's windows only.
+   */
+  slowdownFactor(group?: CallGroup): 1 | 2 | 5;
   /** Every budget window with its cap and use (read only; for checks and the health page). */
   usage(): WindowUsage[];
 }
@@ -134,7 +138,7 @@ export function createDatomsConnector(
     setMaxShare: (share) => budget.setMaxShare(share),
     setFleetSize: (n) => budget.setFleetSize(n),
     restoreBudget: () => budget.restore(callStore),
-    slowdownFactor: () => api.slowdownFactor(),
+    slowdownFactor: (group?: CallGroup) => api.slowdownFactor(group),
     usage: () => budget.usage(),
   };
 }
