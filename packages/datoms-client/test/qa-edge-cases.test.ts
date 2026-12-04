@@ -603,7 +603,18 @@ describe('QA: fixtures contain no secrets', () => {
     const { meta } = JSON.parse(readFileSync(join(dir, f), 'utf8')) as {
       meta: { rateLimit: Record<string, string> } & Record<string, unknown>;
     };
-    expect(Object.keys(meta).sort()).toEqual(['date', 'endpoint', 'method', 'rateLimit', 'status']);
+    // `synthetic` (D21-02) marks values that were NOT recorded; it is written by hand, never by record.ts.
+    const keys = Object.keys(meta).filter((k) => k !== 'synthetic');
+    if ('synthetic' in meta) {
+      expect(Object.keys(meta['synthetic'] as object).sort()).toEqual([
+        'added',
+        'fields',
+        'note',
+        'source',
+        'task',
+      ]);
+    }
+    expect(keys.sort()).toEqual(['date', 'endpoint', 'method', 'rateLimit', 'status']);
     for (const k of Object.keys(meta.rateLimit))
       expect(['unit', 'limit', 'remaining', 'reset', 'retryAfter']).toContain(k);
     expect(String(meta['endpoint'])).not.toMatch(/^https?:/);

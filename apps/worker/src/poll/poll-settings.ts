@@ -4,11 +4,14 @@ import { z } from 'zod';
 
 /** `core.setting` keys the poll reads (docs/06 seed data). */
 export const DEFAULT_POLL_SECONDS = 60;
-export const DEFAULT_ASSET_LIST_SECONDS = 300;
+/** `poll.asset_list_interval_seconds` when unset or invalid: 60 s (Q54, D21-02; migration 0014). */
+export const DEFAULT_ASSET_LIST_SECONDS = 60;
+/** The floor of `poll.asset_list_interval_seconds`: one Asset List walk a minute at most. */
+export const MIN_ASSET_LIST_SECONDS = 60;
 export const DEFAULT_CLOSE_GRACE_INTERVALS = 2;
 
 const intervalSchema = z.number().int().min(60).max(3600);
-const assetListSchema = z.number().int().min(60).max(86_400);
+const assetListSchema = z.number().int().min(MIN_ASSET_LIST_SECONDS).max(86_400);
 const graceSchema = z.number().int().min(0).max(60);
 /** `null` = the full fleet; a list = only these ids (non-prod, ADR 0005). */
 const subsetSchema = z
@@ -145,7 +148,7 @@ export async function subsetForWrites(
   return loadSubset(db);
 }
 
-/** The asset-list interval in seconds (default 300, minimum 60). */
+/** The asset-list interval in seconds (default 60, minimum 60). */
 export async function loadAssetListSeconds(
   db: Database,
   onInvalid?: (setting: string) => void,

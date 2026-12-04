@@ -67,6 +67,8 @@ export interface FixtureNames {
 /**
  * The default asset list is the legacy 22-asset recording (2026-10-12): the bulk fixtures cover
  * exactly those 22 ids, and the catalogue, safe-retire (asset 33850) and dev-seed tests rely on it.
+ * Its `status` values are SYNTHETIC (D21-02, `meta.synthetic`): the recording predates the field, so each asset
+ * carries a label the 21 Oct 2026 reference lists for its category, and all five labels appear.
  * `assets-list-page1.json` is the 2026-10-22 recording (74 assets, with site/location/status) and
  * is used by the mapping contract tests.
  */
