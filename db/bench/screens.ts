@@ -11,6 +11,8 @@ export interface ScreenQuery {
   /** Targets in milliseconds (N-04). */
   targetMs: number;
   sql: string;
+  /** Run with parallel query off, as the API does for this statement (SET max_parallel_workers_per_gather = 0). */
+  noParallel?: boolean;
 }
 
 export interface BenchContext {
@@ -119,21 +121,57 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
             WHERE asset_id IN (SELECT asset_id FROM telemetry.latest_packet ORDER BY asset_id LIMIT 10)
               AND bucket >= now() - interval '30 days' AND bucket < now() GROUP BY asset_id`,
     },
+    // DATOMS events (ADR 0015; D21-04a, D21-04b). The shapes of the API's statements (apps/api/src/modules/events/
+    // event-scope.ts): asset events by core.asset_project_period at occurred_at, site events by their project, each
+    // branch newest first and cut to the page, parallel query off. apps/api/test/events-perf.test.ts measures the API
+    // itself on 1 M events.
     {
-      name: 'Notifications: latest 50 for a project (90 days)',
+      name: 'Notifications: latest 50 for a project (period join, 7 days)',
       targetMs: LIVE,
-      sql: `SELECT id, occurred_at, title, severity FROM events.event
-            WHERE project_id = ${q(c.projectId)} AND occurred_at >= now() - interval '90 days'
-            ORDER BY occurred_at DESC LIMIT 50`,
+      noParallel: true,
+      sql: `SELECT * FROM (
+              (SELECT e.id, e.occurred_at, e.category, e.message, pp.project_id FROM events.event e
+                 JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
+                      AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
+                 JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
+                WHERE pp.project_id = ${q(c.projectId)} AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)
+              UNION ALL
+              (SELECT e.id, e.occurred_at, e.category, e.message, e.project_id FROM events.event e
+                 JOIN core.project pr ON pr.id = e.project_id AND pr.retired_at IS NULL
+                WHERE e.asset_id IS NULL AND e.project_id = ${q(c.projectId)}
+                  AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)) u
+            ORDER BY occurred_at DESC, id DESC LIMIT 51`,
     },
     {
-      name: 'Notifications: unread count, 20 projects, 30 days',
+      name: 'Notifications: latest 50 for a leadership user (all projects, 7 days)',
       targetMs: LIVE,
-      sql: `SELECT count(*) FROM events.event e
-            WHERE e.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
-              AND e.occurred_at >= now() - interval '30 days'
-              AND NOT EXISTS (SELECT 1 FROM events.event_read r WHERE r.user_id = ${q(c.userId)}::uuid
-                              AND r.event_id = e.id AND r.occurred_at = e.occurred_at)`,
+      noParallel: true,
+      sql: `SELECT * FROM (
+              (SELECT e.id, e.occurred_at, e.category, e.message, pp.project_id FROM events.event e
+                 JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
+                      AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
+                 JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
+                WHERE e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)
+              UNION ALL
+              (SELECT e.id, e.occurred_at, e.category, e.message, e.project_id FROM events.event e
+                 JOIN core.project pr ON pr.id = e.project_id AND pr.retired_at IS NULL
+                WHERE e.asset_id IS NULL AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)) u
+            ORDER BY occurred_at DESC, id DESC LIMIT 51`,
+    },
+    {
+      name: 'Notifications: asset events for the device card (latest 10)',
+      targetMs: LIVE,
+      noParallel: true,
+      sql: `SELECT e.id, e.occurred_at, e.category, e.message, pp.project_id FROM events.event e
+              JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
+                   AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
+              JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
+             WHERE e.asset_id = ${q(c.assetId)} AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+             ORDER BY e.occurred_at DESC, e.id DESC LIMIT 11`,
     },
   ];
 }
@@ -161,6 +199,7 @@ export async function runScreens(
 ): Promise<ScreenResult[]> {
   const results: ScreenResult[] = [];
   for (const query of screenQueries(context)) {
+    await client.query(`SET max_parallel_workers_per_gather = ${query.noParallel ? '0' : 'DEFAULT'}`);
     const explain = async (): Promise<number> => {
       const r = await client.query<{ 'QUERY PLAN': unknown }>(
         `EXPLAIN (ANALYZE, FORMAT JSON) ${query.sql}`,
@@ -180,6 +219,7 @@ export async function runScreens(
       rows,
     });
   }
+  await client.query('RESET max_parallel_workers_per_gather');
   return results;
 }
 

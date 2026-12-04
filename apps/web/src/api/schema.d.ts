@@ -632,6 +632,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["EventsController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assets/{assetId}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AssetEventsController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1768,6 +1800,54 @@ export interface components {
                     }[];
                 } | null;
             }[];
+        };
+        EventPageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                externalId: string;
+                sourceSystem: string;
+                /** Format: date-time */
+                occurredAt: string;
+                recordedAt: string | null;
+                /** Format: date-time */
+                receivedAt: string;
+                category: string | null;
+                triggerType: string | null;
+                entityType: string | null;
+                asset: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                    externalId: string;
+                } | null;
+                project: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                } | null;
+                ruleTemplateName: string | null;
+                message: string | null;
+                ruleParams: {
+                    param: string;
+                    displayName: string | null;
+                    value: number | string | boolean | null;
+                    operator: string | null;
+                    threshold: number | string | boolean | null;
+                    unit: string | null;
+                }[];
+                positionWithheld: boolean;
+                messageWithheld: boolean;
+                ruleNameWithheld: boolean;
+                read: boolean;
+            }[];
+            nextCursor: string | null;
+            window: {
+                /** Format: date-time */
+                from: string;
+                /** Format: date-time */
+                to: string;
+            };
         };
         ProblemFieldError: {
             path: string;
@@ -4466,6 +4546,142 @@ export interface operations {
                 };
             };
             /** @description An asset is unknown or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    EventsController_list: {
+        parameters: {
+            query?: {
+                /** @description Comma list of categories, matched exactly as stored (for example `fault,violation`). */
+                category?: string;
+                /** @description Start of the window (inclusive, `occurredAt`). Default: 7 days before `to`. */
+                from?: string;
+                /** @description End of the window (exclusive). Default: now. */
+                to?: string;
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. Bound to the filters (another set is 422). */
+                cursor?: string;
+                projectId?: string;
+                assetId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Events, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or asset is unknown or out of the caller's scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AssetEventsController_list: {
+        parameters: {
+            query?: {
+                /** @description Comma list of categories, matched exactly as stored (for example `fault,violation`). */
+                category?: string;
+                /** @description Start of the window (inclusive, `occurredAt`). Default: 7 days before `to`. */
+                from?: string;
+                /** @description End of the window (exclusive). Default: now. */
+                to?: string;
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. Bound to the filters (another set is 422). */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                assetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Events of the asset, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -1085,6 +1085,8 @@ CREATE TABLE events.event (
 ) PARTITION BY RANGE (occurred_at);
 CREATE INDEX event_project_time_idx ON events.event (project_id, occurred_at DESC);
 CREATE INDEX event_asset_time_idx   ON events.event (asset_id, occurred_at DESC);
+-- Newest first across many assets (the event lists and their keyset; D21-04a, migration 0016, EXPLAIN in the migration).
+CREATE INDEX event_time_idx         ON events.event (occurred_at, id);
 CREATE INDEX event_title_trgm_idx   ON events.event USING gin (title gin_trgm_ops);  -- notification search
 
 -- Events never change (ADR 0015 section 3.3; migration 0015_customer_events). A worker session (role MEMBERSHIP of
