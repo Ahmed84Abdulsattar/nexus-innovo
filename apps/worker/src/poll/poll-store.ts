@@ -56,6 +56,8 @@ export interface BatchResult {
   packets: number;
   latest: number;
   historySkipped: number;
+  /** Written readings with no values (an empty parameter set): latest only, no history row (Q86). */
+  emptySkipped: number;
   newParameters: number;
   newAssetParameters: number;
   /** Distinct keys not added to the dictionary because a growth limit was reached. */
@@ -70,7 +72,7 @@ interface ParamRow {
 /**
  * The database side of the live poll (docs/06 section 4). Rules it keeps:
  * - one short transaction per page of at most 500 readings, a handful of multi-row statements;
- * - `telemetry.packet`: INSERT ... ON CONFLICT DO NOTHING;
+ * - `telemetry.packet`: INSERT ... ON CONFLICT DO NOTHING; never for a reading with no values (Q86);
  * - `telemetry.latest_packet`: upsert only when `ts` is newer, `values` REPLACED (never merged);
  * - `telemetry.parameter`: insert new (source type, key) pairs; `data_type` from the first value;
  * - `telemetry.asset_parameter`: insert new pairs only. The known pairs live in memory, so a poll
@@ -201,6 +203,7 @@ export class PollStore {
         packets: 0,
         latest: 0,
         historySkipped: 0,
+        emptySkipped: 0,
         newParameters: 0,
         newAssetParameters: 0,
         parameterFlood: 0,
@@ -328,8 +331,11 @@ export class PollStore {
         ts: reading.ts.toISOString(),
         v: reading.values,
       }));
+      // An empty parameter set (Q86, Ahmed 2026-12-04) updates `latest_packet` (its reading time drives
+      // freshness) but writes no history row: there is nothing to chart or export.
+      const withValues = rows.filter((r) => !isEmptyValues(r.v));
       const inRange = range
-        ? rows.filter((r) => {
+        ? withValues.filter((r) => {
             const t = Date.parse(r.ts);
             return t >= range.fromMs && t < range.toMs;
           })
@@ -360,7 +366,8 @@ export class PollStore {
         latest: latest.rows.length,
         inserted,
         newAssetParameters,
-        historySkipped: rows.length - inRange.length,
+        historySkipped: withValues.length - inRange.length,
+        emptySkipped: rows.length - withValues.length,
       };
     });
 
@@ -394,6 +401,7 @@ export class PollStore {
       packets: result.packets,
       latest: result.latest,
       historySkipped: result.historySkipped,
+      emptySkipped: result.emptySkipped,
       newParameters: result.inserted,
       newAssetParameters: result.newAssetParameters,
       parameterFlood: flooded.size,
@@ -436,6 +444,15 @@ export class PollStore {
     }
     return n;
   }
+}
+
+/**
+ * True when a reading has no values to keep as history (Q86): DATOMS sent an empty `parameters` object, or only
+ * null-valued keys (null means "no data" and is dropped before this point, docs/07 section 4 item 7).
+ */
+export function isEmptyValues(values: Record<string, unknown>): boolean {
+  for (const key in values) if (Object.hasOwn(values, key)) return false;
+  return true;
 }
 
 /** One accepted reading per asset: the newest `ts` wins; an equal `ts` keeps the first (M1). */

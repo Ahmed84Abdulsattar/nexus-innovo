@@ -304,6 +304,43 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(again.details.unchanged).toBeGreaterThanOrEqual(1);
     });
 
+    it('an empty parameter set updates the latest reading time but writes no history row (Q86)', async () => {
+      const t1 = new Date(base - 2 * MIN);
+      const t2 = new Date(base - MIN);
+      const c = fakeConnector((call) => [
+        batch([
+          // FUEL: `parameters: {}`; AC: only null-valued keys (null means "no data"); DG: a real value.
+          reading(FUEL, call === 1 ? t1 : t2, {}),
+          reading(AC, call === 1 ? t1 : t2, {}, ['zz_gone']),
+          reading(DG, call === 1 ? t1 : t2, { zz_hz: 50 }),
+        ]),
+      ]);
+      const r = makePoller(rig.db, c, {}, { t: base });
+      const res = await run(r);
+      expect(res.details).toMatchObject({ written: 3, historySkipped: 0, emptySkipped: 2 });
+      expect(r.warnings).toEqual([]);
+      expect(await latest(FUEL)).toEqual({ ts: t1, values: {} });
+      expect((await latest(AC))?.ts.toISOString()).toBe(t1.toISOString());
+      expect(await count('telemetry.packet')).toBe(1);
+      expect(
+        await count(
+          'telemetry.packet p JOIN core.asset a ON a.id = p.asset_id',
+          `a.external_id = '${DG}'`,
+        ),
+      ).toBe(1);
+      // The null-only key is still recorded in the dictionary (seen keys), only the history row is skipped.
+      expect(await count('telemetry.parameter', `key = 'zz_gone'`)).toBe(1);
+      expect(syncRunDetailsSchema.safeParse(res.details).success).toBe(true);
+
+      // The next reading moves the freshness time forward; still no history row for the empty ones.
+      r.clock.t += MIN;
+      const next = await run(r);
+      expect(next.details).toMatchObject({ written: 3, emptySkipped: 2 });
+      expect((await latest(FUEL))?.ts.toISOString()).toBe(t2.toISOString());
+      expect(await count('telemetry.packet')).toBe(2);
+      expect((await lastRun(rig.admin)).details).toMatchObject({ emptySkipped: 2 });
+    });
+
     it('records the oldest ts written and the closed 5-minute buckets that got a late packet', async () => {
       const bucket = Math.floor((base - 30 * MIN) / 300_000) * 300_000; // closed long ago
       const late = new Date(bucket + 90_000);

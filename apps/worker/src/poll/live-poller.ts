@@ -87,6 +87,7 @@ const emptyDetails = (mode: 'live' | 'fixtures'): LivePollDetails => ({
   noData: 0,
   invalid: 0,
   historySkipped: 0,
+  emptySkipped: 0,
   newParameters: 0,
   newAssetParameters: 0,
   oldestTsWritten: null,
@@ -342,6 +343,7 @@ export class LivePoller {
       parameterFlood += written.parameterFlood;
       details.written += written.latest;
       details.historySkipped += written.historySkipped;
+      details.emptySkipped = (details.emptySkipped ?? 0) + written.emptySkipped;
       details.newParameters += written.newParameters;
       details.newAssetParameters += written.newAssetParameters;
       for (const { asset, reading } of accepted) {
