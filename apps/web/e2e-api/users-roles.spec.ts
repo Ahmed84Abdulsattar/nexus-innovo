@@ -1,11 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { withDb } from './db';
 
-// Users and roles screen (S3-07) against the REAL local API (AUTH_MODE=dev) and the seeded database:
-// an admin grants a project to the viewer group, the viewer sees it, the admin revokes it, and the
-// last admin group mapping cannot be removed (409 with the explanation). Nothing here depends on a
-// number of projects other than sample project 01, and the run leaves the database as it found it.
+// Users and roles screen (S3-07) against the REAL local API (AUTH_MODE=dev) and this run's own seeded
+// database: an admin grants a project to the viewer group, the viewer sees it, the admin revokes it,
+// and the last admin group mapping cannot be removed (409 with the explanation). Nothing here depends
+// on a number of projects other than sample project 01, and the spec leaves no grant behind.
 // Needs PostgreSQL on localhost:5432 (docker compose up -d, or scripts/pg-local.ps1 start).
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
@@ -24,7 +25,7 @@ async function signInAs(page: Page, who: 'Admin' | 'Viewer') {
   await expect(header.getByText(`Demo ${who}`)).toBeAttached();
 }
 
-/** Removes any grant left on the viewer group by an earlier run, using the API as the admin. */
+/** Removes any grant left on the viewer group by an earlier spec or attempt, using the API as the admin. */
 async function clearViewerGrants(request: APIRequestContext) {
   const token = await request.post(`${apiOrigin}/v1/dev/token`, { data: { user: 'admin' } });
   const { accessToken } = (await token.json()) as { accessToken: string };
@@ -36,6 +37,20 @@ async function clearViewerGrants(request: APIRequestContext) {
   for (const grant of items) {
     await request.delete(`${apiOrigin}/v1/admin/project-access/${grant.id}`, { headers });
   }
+}
+
+/**
+ * What the viewer mapping says about tokens. It depends on which specs of this run signed in as Viewer before this one
+ * (the database is fresh at the start of every run, and "seen" is never reset), so the text is read from the database.
+ */
+async function viewerSeenText(): Promise<string> {
+  const { rows } = await withDb((q) =>
+    q('SELECT count(*)::int AS n FROM access.app_user WHERE last_group_ids @> ARRAY[$1]::uuid[]', [
+      VIEWER_GROUP,
+    ]),
+  );
+  const n = (rows[0] as { n: number }).n;
+  return n === 0 ? 'Not seen in any token' : `Seen in ${n} ${n === 1 ? 'user' : 'users'}`;
 }
 
 for (const viewport of [
@@ -60,10 +75,11 @@ for (const viewport of [
 
       await page.getByRole('tab', { name: 'Group mappings' }).click();
       const mappings = page.getByRole('list', { name: 'Mappings' });
-      await expect(mappings).toContainText('Demo: Nexus-Viewers');
-      // The viewer group may or may not have been seen already: other specs sign in as Viewer against
-      // the same e2e database, and "seen" is never reset. Either text shows the column is rendered.
-      await expect(mappings).toContainText(/Not seen in any token|Seen in \d+ users?/);
+      const viewerMapping = mappings
+        .getByRole('listitem')
+        .filter({ hasText: 'Demo: Nexus-Viewers' });
+      await expect(viewerMapping).toHaveCount(1);
+      await expect(viewerMapping).toContainText(await viewerSeenText());
       await shot(page, `users-${viewport.name}-groups`);
 
       // 2. Grant sample project 01 to the viewer group.

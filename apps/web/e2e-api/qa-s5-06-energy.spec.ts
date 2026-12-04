@@ -1,43 +1,19 @@
 import { mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import type * as PgModule from 'pg';
+import { withDb } from './db';
 
 // QA S5-06 (2026-12-01): the energy page against the real API at 1440, 1024 and 390 px, with a
 // reported 0.004 and a very large value, the network polling pattern, and screenshots.
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'qa-s5-06';
-const ADMIN_URL =
-  process.env['DATABASE_ADMIN_URL'] ?? 'postgres://nexus@localhost:5432/nexus_e2e_api';
 const PROJECT_01 = '00000000-0000-4000-8000-00000000e001';
 const shotsDir = process.env['E2E_SHOTS_DIR'];
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 const shot = (page: Page, name: string) =>
   shotsDir ? page.screenshot({ path: `${shotsDir}/${name}.png`, fullPage: true }) : undefined;
-
-async function withDb<T>(work: (q: (t: string, a?: unknown[]) => Promise<unknown>) => Promise<T>) {
-  // The spec writes and deletes rows: it only ever talks to a database on this machine.
-  const url = new URL(ADMIN_URL);
-  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    throw new Error(`Refusing to seed ${url.hostname}: the e2e database must be on localhost.`);
-  }
-  if (url.pathname !== '/nexus_e2e_api' || url.search !== '') {
-    throw new Error('The e2e spec seeds only the dedicated nexus_e2e_api database.');
-  }
-  const requireFromApi = createRequire(path.resolve(process.cwd(), '../api/package.json'));
-  const { Client } = requireFromApi('pg') as typeof PgModule;
-  const client = new Client({ connectionString: ADMIN_URL });
-  await client.connect();
-  try {
-    return await work((t, a) => client.query(t, a));
-  } finally {
-    await client.end();
-  }
-}
 
 async function cleanup(q: (t: string, a?: unknown[]) => Promise<unknown>) {
   const ids = '(SELECT id FROM core.asset WHERE external_id LIKE $1)';
