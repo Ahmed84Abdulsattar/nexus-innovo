@@ -88,11 +88,45 @@ const KEYS: string[] = [
   'ＬＡＴ', // full-width LAT
   'la-t',
   'l.a.t',
-  `LAT${String.fromCharCode(0x130)}TUDE`, // a non-ASCII letter is dropped in both
+  // Q71 security review L1 and L2: any non-ASCII character makes a position key, in both.
+  `LAT${String.fromCharCode(0x130)}TUDE`, // Turkish capital I with dot above
+  `lat${String.fromCharCode(0x131)}`, // Turkish dotless i
+  'I', // an ASCII I is only mapped to i
+  `${String.fromCodePoint(0x1d543)}${String.fromCodePoint(0x1d538)}${String.fromCodePoint(0x1d54b)}`, // outlined LAT
+  `rpm${String.fromCharCode(0xe9)}`,
+  // Q71 security review M1: tokens.
+  'gps',
+  'gnss_lat',
+  'location_lat',
+  'vehicle_lat',
+  'lat_deg',
+  'latlng',
+  'lat_lng',
+  'latlong',
+  'lat_long',
+  'latlon',
+  'geo',
+  'geolocation',
+  'geo_location',
+  'coords',
+  'coord',
+  'pos',
+  'POS_X',
+  '2lon',
+  'g_ps_lat',
+  'gnssfix',
+  'gpslat',
+  'lat2',
+  'LAT/LNG',
+  // Not position keys.
   'rpm',
   'latency',
-  'lat2',
-  'gpslat',
+  'platform',
+  'longevity',
+  'calculated_energy',
+  'calculated_idle_hour',
+  'geometric_mean',
+  'mlat',
   'locations',
   'mc_st',
   '',

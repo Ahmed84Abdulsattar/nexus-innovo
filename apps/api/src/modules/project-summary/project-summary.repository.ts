@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { LOCATION_KEY_NAMES, LOCATION_KEY_PREFIX } from '@nexus/shared';
+import { LOCATION_KEY_PREFIXES, LOCATION_KEY_TOKENS } from '@nexus/shared';
 import type {
   DisplayStatus,
   EnergySummary,
@@ -93,16 +93,42 @@ export function locationShownSql(s: LiveSettings, typeId: RawBuilder<unknown>) {
     AND NOT (${typeId} = ANY(${withheld}::text[])), false)`;
 }
 
+/** Any character outside ASCII (a PostgreSQL text value never holds U+0000). Bound as a parameter. */
+const NON_ASCII_SQL_PATTERN = '[^\\x01-\\x7F]';
+const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const LOWER = 'abcdefghijklmnopqrstuvwxyz';
+
 /**
- * The SQL copy of `isLocationKey` (@nexus/shared): true when the jsonb key `key` carries a position. The key is
- * normalised like the TypeScript rule (NFKC, only `[A-Za-z0-9_]` kept, then lower case; ASCII only, so PostgreSQL
- * and JavaScript agree) and compared with LOCATION_KEY_NAMES and the `gps_` prefix. `location-rule-db.test.ts`
- * compares the two on the same keys.
+ * The SQL copy of `isLocationKey` (@nexus/shared; Q71 security review M1, L1, L2): true when the jsonb key `key`
+ * carries a position.
+ *   - Any non-ASCII character makes it a position key (fail closed; no dependency on the Unicode tables of the
+ *     server or its encoding).
+ *   - Otherwise only `[A-Za-z0-9_]` is kept and A-Z become a-z with `translate` (never `lower`, whose result depends
+ *     on the collation, for example a Turkish one), the key is split on `_` and digits
+ *     (`regexp_split_to_array(norm, '[_0-9]+')`), and it matches when a token or the whole key without `_` is one of
+ *     LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or `gnss`.
+ * `location-rule-db.test.ts` compares the two on the same keys.
+ *
+ * Cost: it runs once per key of every hidden asset's values (15,000 keys for 500 DG sets), so the usual key, already
+ * lower-case `[a-z0-9_]`, takes a fast branch that skips the normalisation (one anchored regex, one split, one
+ * replace); only the rare key with other characters pays for `regexp_replace` and `translate`. The callers test
+ * whether the location is shown first, so a shown asset never evaluates this.
  */
 export function locationKeySql(key: RawBuilder<unknown>) {
-  const names = [...LOCATION_KEY_NAMES];
-  const norm = sql`lower(regexp_replace(normalize(${key}::text, NFKC), '[^A-Za-z0-9_]', '', 'g'))`;
-  return sql<boolean>`(${norm} = ANY(${names}::text[]) OR starts_with(${norm}, ${LOCATION_KEY_PREFIX}))`;
+  const tokens = [...LOCATION_KEY_TOKENS];
+  const prefixes = LOCATION_KEY_PREFIXES.map((p) => `${p}%`);
+  // COLLATE "C" as well as `translate` (L1): neither the regex classes nor the case mapping depend on the database
+  // collation (a Turkish one maps I and i differently).
+  const raw = sql`((${key})::text COLLATE "C")`;
+  const test = (n: RawBuilder<unknown>) =>
+    sql`(regexp_split_to_array(${n}, '[_0-9]+') && ${tokens}::text[]
+      OR replace(${n}, '_', '') = ANY(${tokens}::text[])
+      OR replace(${n}, '_', '') LIKE ANY(${prefixes}::text[]))`;
+  const norm = sql`translate(regexp_replace(${raw}, '[^A-Za-z0-9_]', '', 'g'), ${UPPER}, ${LOWER})`;
+  return sql<boolean>`(CASE
+    WHEN ${raw} ~ '^[a-z0-9_]*$' THEN ${test(raw)}
+    WHEN ${raw} ~ ${NON_ASCII_SQL_PATTERN} THEN true
+    ELSE ${test(norm)} END)`;
 }
 
 export function cleanValues(v: unknown): LiveValue[] {
@@ -335,7 +361,9 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
                  AND p.key = e.key
                WHERE p.category = ANY(${cats}::text[])
                  AND NOT p.is_hidden
-                 AND (${shown} OR NOT ${locationKeySql(sql.raw('e.key'))})
+                 -- p.key equals e.key (inner join). Testing p.key lets PostgreSQL check each dictionary row once
+                 -- instead of every key of every re-read jsonb_each (2,000 checks, not 60,000, per 200 assets).
+                 AND (${shown} OR NOT ${locationKeySql(sql.raw('p.key'))})
                  AND jsonb_typeof(e.value) IN ('number', 'string', 'boolean'))`.as('params'),
       ])
       .orderBy('a.name')

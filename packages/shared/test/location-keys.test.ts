@@ -4,59 +4,111 @@ import {
   isLocationKey,
   isLocationShown,
   LOCATION_KEY_NAMES,
+  LOCATION_KEY_TOKENS,
   normaliseLocationKey,
   stripPositionKeys,
 } from '../src/location-keys.js';
 
-describe('isLocationKey (Q55, security follow-up)', () => {
-  it('matches every listed name, the gps_ prefix and the object names', () => {
-    for (const k of LOCATION_KEY_NAMES) expect(isLocationKey(k), k).toBe(true);
+describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
+  const ch = (cp: number) => String.fromCodePoint(cp);
+
+  it('matches every listed name and every position token', () => {
+    for (const k of [...LOCATION_KEY_NAMES, ...LOCATION_KEY_TOKENS]) {
+      expect(isLocationKey(k), k).toBe(true);
+    }
+  });
+
+  it('matches keys that contain a position token (M1)', () => {
     for (const k of [
+      'gps',
       'gps_x',
       'gps_',
       'GPS_Speed',
-      'location',
-      'Position',
+      'gnss_lat',
+      'location_lat',
+      'vehicle_lat',
+      'lat_deg',
+      'latitude_deg',
+      'latlng',
+      'lat_lng',
+      'latlong',
+      'lat_long',
+      'latlon',
+      'geo',
+      'geolocation',
+      'geo_location',
+      'coords',
+      'coord',
+      'coord_x',
+      'pos',
+      'pos_x',
+      'lat2', // split on digits: the token is `lat`
+      '2lon',
+      'g_ps_lat', // the token `lat`
       'COORDINATES',
-      'geometry',
+      'Position',
+      // Decided (M1): run-together GPS and GNSS names are positioning data by definition, so the `_`-less key
+      // starting with `gps` or `gnss` matches (fail closed).
+      'gpslat',
+      'gnssfix',
     ]) {
       expect(isLocationKey(k), k).toBe(true);
     }
   });
 
-  it('ignores case, padding and every character outside [A-Za-z0-9_]', () => {
+  it('ignores case, padding and the ASCII characters outside [A-Za-z0-9_]', () => {
+    for (const k of [' LAT ', 'Lat\t', 'la-t', 'la.t', 'l.a.t', 'LAT/LNG']) {
+      expect(isLocationKey(k), JSON.stringify(k)).toBe(true);
+    }
+  });
+
+  it('treats any key with a non-ASCII character as a position key (L2, fail closed)', () => {
     for (const k of [
-      ' LAT ',
-      'Lat\t',
-      'la​t', // zero-width space
-      'la­t', // soft hyphen
-      'la⁠t', // word joiner
-      'l‮at', // bidi override
-      'lat󠁁', // a tag character
-      'lat᠎', // Mongolian vowel separator
-      'la-t',
-      'la.t',
-      'latitude﻿',
+      `la${ch(0x200b)}t`, // zero-width space
+      `la${ch(0xad)}t`, // soft hyphen
+      `la${ch(0x2060)}t`, // word joiner
+      `l${ch(0x202e)}at`, // bidi override
+      `lat${ch(0xe0041)}`, // a tag character
+      `lat${ch(0x180e)}`, // Mongolian vowel separator
+      `latitude${ch(0xfeff)}`,
+      'ＬＡＴ', // full-width LAT
+      `${ch(0x1d543)}${ch(0x1d538)}${ch(0x1d54b)}`, // outlined (double-struck) LAT
+      `LAT${ch(0x130)}TUDE`, // Turkish capital I with dot (L1)
+      `rpm${ch(0xe9)}`, // any non-ASCII letter, even in an ordinary word
     ]) {
       expect(isLocationKey(k), JSON.stringify(k)).toBe(true);
     }
   });
 
-  it('applies NFKC first, so full-width and compatibility forms match', () => {
-    expect(isLocationKey('ＬＡＴ')).toBe(true); // ＬＡＴ
-    expect(isLocationKey('ｇｐｓ＿ｘ')).toBe(true); // ｇｐｓ＿ｘ
+  it('maps only A-Z to a-z, the same in PostgreSQL whatever its collation (L1)', () => {
+    expect(normaliseLocationKey(' LAT_Lng ')).toBe('lat_lng');
     expect(normaliseLocationKey('ＬＡＴ')).toBe('lat');
-  });
-
-  it('drops non-ASCII letters instead of case-mapping them (the same in PostgreSQL)', () => {
-    // U+0130 (I with dot above) is removed, not lower-cased to "i" plus a combining dot.
-    expect(normaliseLocationKey('LATİTUDE')).toBe('lattude');
+    expect(normaliseLocationKey(`LAT${ch(0x130)}TUDE`)).toBe('lattude');
   });
 
   it('does not match other keys', () => {
-    for (const k of ['rpm', 'latency', 'lat2', 'gpslat', 'g_ps_lat', 'mlat', 'locations', '']) {
+    for (const k of [
+      'rpm',
+      'latency', // `lat` is not a whole token here
+      'platform',
+      'longevity',
+      'calculated_energy',
+      'calculated_idle_hour',
+      'mc_st',
+      // Decided (M1): `mlat` is not a position name; matching `lat` inside a word would also hide
+      // `calculated_*` and `platform`, and there is no `_` or digit to split on.
+      'mlat',
+      'locations',
+      'geometric_mean',
+      '',
+    ]) {
       expect(isLocationKey(k), k).toBe(false);
     }
+  });
+
+  it('any token decides: a position word anywhere in the key matches', () => {
+    expect(isLocationKey('position_count2x')).toBe(true);
+    expect(isLocationKey('fuel_lat_x')).toBe(true);
   });
 });
 

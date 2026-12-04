@@ -70,19 +70,32 @@ export const MAX_ASSET_INFO_BYTES = 64 * 1024;
  * - the bidi embeddings and overrides U+202A-U+202E and isolates U+2066-U+2069;
  * - U+2060-U+2064 (word joiner, invisible operators) and U+206A-U+206F (deprecated format characters);
  * - U+FEFF (zero-width no-break space / byte order mark) and U+FFF9-U+FFFB (interlinear annotation);
- * - the tag characters U+E0000-U+E007F (in UTF-16 the pair \uDB40 + \uDC00-\uDC7F; security follow-up of Q55).
+ * - the tag characters U+E0000-U+E007F (in UTF-16 the pair \uDB40 + \uDC00-\uDC7F; security follow-up of Q55);
+ * - more invisible or blank-looking characters (Q71 security review L4): U+034F (combining grapheme joiner),
+ *   the Hangul fillers U+115F, U+1160, U+3164, U+FFA0, the Khmer vowels U+17B4, U+17B5, the Mongolian free
+ *   variation selectors U+180B-U+180D and U+180F, the variation selectors U+FE00-U+FE0F and U+E0100-U+E01EF
+ *   (the pair \uDB40 + \uDD00-\uDDEF), and the musical format characters U+1D173-U+1D17A (\uD834 + \uDD73-\uDD7A).
  */
 const UNSAFE_CLASS =
-  '[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\u206A-\u206F\uFEFF\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F]';
+  '[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\u206A-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F\uDD00-\uDDEF]|\uD834[\uDD73-\uDD7A]';
 // A lone UTF-16 surrogate: PostgreSQL's jsonb parser rejects it and would fail a whole page (M2).
 const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
+// The class lists combining marks (U+034F, the variation selectors U+FE00-U+FE0F) on purpose, one code unit at a
+// time: they are what it removes, so the "misleading character class" warning does not apply.
+// eslint-disable-next-line no-misleading-character-class
 const UNSAFE_CHARS_G = new RegExp(UNSAFE_CLASS, 'g');
 const LONE_SURROGATE_G = new RegExp(LONE_SURROGATE, 'g');
+// eslint-disable-next-line no-misleading-character-class
 const UNSAFE_CHARS = new RegExp(`${UNSAFE_CLASS}|${LONE_SURROGATE}`);
 
-/** Strips unsafe characters and turns a lone surrogate into U+FFFD. */
+/**
+ * Turns a lone surrogate into U+FFFD, THEN strips unsafe characters (Q71 security review L3). In the other order,
+ * removing a character between two lone halves (`\uDB40` + U+200B + `\uDC41`, or a tag pair between them) would
+ * join the halves into a new character, such as a tag character, after the check. Once every surrogate is paired,
+ * stripping removes whole pairs or BMP characters only, so it cannot create a new pair.
+ */
 function cleanString(v: string): string {
-  return v.replace(UNSAFE_CHARS_G, '').replace(LONE_SURROGATE_G, '\uFFFD');
+  return v.replace(LONE_SURROGATE_G, '\uFFFD').replace(UNSAFE_CHARS_G, '');
 }
 
 /** Sets an OWN property, also for the key `__proto__` (a plain assignment would change the prototype; L5). */

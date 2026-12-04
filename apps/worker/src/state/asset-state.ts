@@ -55,7 +55,9 @@ function chunks<T>(items: readonly T[]): T[][] {
  * - A location is written when the position differs (rounded to 6 decimals, as stored). The mapping
  *   gives `null` for a missing, invalid or 0,0 position: nothing is written. Nothing is written either for a
  *   category that is withheld (vehicles, Q55), not reviewed, or unknown (Q71 "hide until reviewed").
- * - A source value that is absent (null) never clears a stored one. Retired assets are not touched.
+ * - A source value that is absent (null) never clears a stored status or location. The category id is the
+ *   exception: it decides privacy, so an absent or invalid id clears the stored one (fail closed, Q71 review M2).
+ *   Retired assets are not touched.
  * - It reads one list walk (one request per 1,000 assets) and makes no per-run UPDATE of unchanged rows.
  */
 export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStateResult> {
@@ -106,7 +108,7 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
   // One change per asset (M1): a duplicate row in the walk is ignored, the first one wins.
   const statusChanges = new Map<string, { id: string; value: string }>();
   const locationChanges = new Map<string, { id: string; lat: number; lon: number }>();
-  const typeIdChanges = new Map<string, { id: string; t: string }>();
+  const typeIdChanges = new Map<string, { id: string; t: string | null }>();
   const done = new Set<string>();
   const labels = new Set<string>();
   let unknown = 0;
@@ -119,9 +121,11 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
     }
     if (done.has(id)) continue;
     done.add(id);
-    if (a.sourceTypeId !== undefined && storedTypeId.get(id) !== a.sourceTypeId) {
-      typeIdChanges.set(id, { id, t: a.sourceTypeId });
-    }
+    // The category id decides privacy (Q55, Q71), so it follows the source exactly, null included: a row that stops
+    // sending a valid id clears the stored one, and the old reviewed id cannot keep the asset visible (security
+    // review M2). Unlike the status, where an absent value never clears a stored one.
+    const typeId = a.sourceTypeId ?? null;
+    if (storedTypeId.get(id) !== typeId) typeIdChanges.set(id, { id, t: typeId });
     if (a.sourceStatus && currentStatus.get(id) !== a.sourceStatus) {
       statusChanges.set(id, { id, value: a.sourceStatus });
     }
@@ -150,7 +154,7 @@ export async function runAssetStateSync(deps: AssetStateDeps): Promise<AssetStat
     await tx((trx) =>
       sql`
         UPDATE core.asset a SET source_type_id = x.t
-        FROM jsonb_to_recordset(${payload}::jsonb) AS x(id uuid, t text)
+        FROM jsonb_to_recordset(${payload}::jsonb) AS x(id uuid, t text) -- t may be null: the id is cleared
         WHERE a.id = x.id AND a.source_type_id IS DISTINCT FROM x.t`.execute(trx),
     );
   }

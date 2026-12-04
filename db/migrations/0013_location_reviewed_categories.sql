@@ -21,9 +21,24 @@
 --     trigger core.guard_setting_write() already refuses every member of nexus_api any key outside the four
 --     admin-editable numbers, so this key needs no change to the guard. Changing the list is a migration (or an
 --     administrator) until an admin screen for reviewing new categories exists (backlog note in docs/06).
+--   * Encoding guard (Q71 security review L2): the position-key rule (isLocationKey and its SQL copy locationKeySql)
+--     treats any non-ASCII key as a position and relies on PostgreSQL seeing the same characters as JavaScript, which
+--     holds for a UTF8 database. The migration refuses any other server encoding. It is a check here rather than at
+--     API and worker boot because a database's encoding is fixed when it is created and can never change, so one
+--     check when this rule's migration runs covers every later start, at no cost per boot; every environment runs
+--     0013 (local, dev and prod all migrate). It does not cover a dump restored into a new non-UTF8 database without
+--     running migrations: create a restore target with ENCODING 'UTF8'.
 -- Self-contained: needs only core.setting (0001). Nothing else changes.
 
 -- Up Migration
+DO $$
+BEGIN
+  IF current_setting('server_encoding') <> 'UTF8' THEN
+    RAISE EXCEPTION 'Nexus needs a UTF8 database, but server_encoding is % (Q71 security review L2)',
+      current_setting('server_encoding');
+  END IF;
+END $$;
+
 INSERT INTO core.setting (key, value, description) VALUES
   ('privacy.location_reviewed_category_ids', '["18","71","79","93","133","135"]', 'DATOMS category ids (DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter, Construction Equipment, Tower Crane) whose positions an admin has reviewed. A position is stored and shown only for a category in this list and not in privacy.location_withheld_category_ids; an unknown, unreviewed or missing category id, or an invalid list, hides it. Q71, Q55.')
 ON CONFLICT (key) DO NOTHING;

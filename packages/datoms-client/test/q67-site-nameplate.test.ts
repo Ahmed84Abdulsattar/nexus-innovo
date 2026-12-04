@@ -311,6 +311,23 @@ describe('unsafe characters (L2): removed from free text, refused in ids', () =>
     ['tag latin small a U+E0061', String.fromCodePoint(0xe0061)],
     ['cancel tag U+E007F', String.fromCodePoint(0xe007f)],
     ['language tag U+E0001', String.fromCodePoint(0xe0001)],
+    // Q71 security review L4.
+    ['combining grapheme joiner U+034F', String.fromCharCode(0x34f)],
+    ['Hangul choseong filler U+115F', String.fromCharCode(0x115f)],
+    ['Hangul jungseong filler U+1160', String.fromCharCode(0x1160)],
+    ['Hangul filler U+3164', String.fromCharCode(0x3164)],
+    ['halfwidth Hangul filler U+FFA0', String.fromCharCode(0xffa0)],
+    ['Khmer vowel inherent AQ U+17B4', String.fromCharCode(0x17b4)],
+    ['Khmer vowel inherent AA U+17B5', String.fromCharCode(0x17b5)],
+    ['Mongolian free variation selector U+180B', String.fromCharCode(0x180b)],
+    ['Mongolian free variation selector U+180D', String.fromCharCode(0x180d)],
+    ['Mongolian free variation selector U+180F', String.fromCharCode(0x180f)],
+    ['variation selector U+FE00', String.fromCharCode(0xfe00)],
+    ['variation selector U+FE0F', String.fromCharCode(0xfe0f)],
+    ['variation selector U+E0100', String.fromCodePoint(0xe0100)],
+    ['variation selector U+E01EF', String.fromCodePoint(0xe01ef)],
+    ['musical symbol begin beam U+1D173', String.fromCodePoint(0x1d173)],
+    ['musical symbol end phrase U+1D17A', String.fromCodePoint(0x1d17a)],
   ];
 
   it.each(cases)('%s is stripped from a site name and a nameplate text', (_label, ch) => {
@@ -336,11 +353,25 @@ describe('unsafe characters (L2): removed from free text, refused in ids', () =>
 
 describe('unsafe characters, security follow-up of Q55: neighbours and tag sequences', () => {
   it('keeps the neighbours of the new ranges and other astral characters (an emoji, U+E0080)', () => {
-    for (const cp of [0xac, 0xae, 0x180d, 0x180f, 0x205f, 0x2065, 0x2070, 0xfff8, 0xfffc]) {
+    for (const cp of [
+      0xac, 0xae, 0x34e, 0x350, 0x115e, 0x1161, 0x17b3, 0x17b6, 0x180a, 0x1810, 0x205f, 0x2065,
+      0x2070, 0x3163, 0x3165, 0xfdff, 0xfe10, 0xff9f, 0xffa1, 0xfff8, 0xfffc,
+    ]) {
       expect(hasUnsafeChars(`A${String.fromCharCode(cp)}B`), cp.toString(16)).toBe(false);
     }
-    for (const cp of [0x1f600, 0xe0080, 0xe0100]) {
+    for (const cp of [0x1f600, 0xe0080, 0xe00ff, 0xe01f0, 0x1d172, 0x1d17b]) {
       expect(hasUnsafeChars(`A${String.fromCodePoint(cp)}B`), cp.toString(16)).toBe(false);
+    }
+  });
+
+  it('L3: two lone surrogate halves around a removed character never become a new character', () => {
+    const tag = String.fromCodePoint(0xe0041); // 󠁁
+    for (const middle of [tag, '​']) {
+      const raw = `A\uDB40${middle}\uDC41B`;
+      const a = mapAsset({ id: '1', name: raw } as RawAsset);
+      expect(a.name, JSON.stringify(raw)).toBe('A��B');
+      expect(a.name).not.toContain(tag);
+      expect(hasUnsafeChars(raw)).toBe(true);
     }
   });
 

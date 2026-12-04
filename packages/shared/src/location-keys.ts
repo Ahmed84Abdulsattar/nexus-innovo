@@ -35,35 +35,86 @@ export const LOCATION_OBJECT_KEYS: readonly string[] = [
   'geometry',
 ];
 
-/** Every exact key name that is a position key (the SQL copy binds this list). */
+/**
+ * The position TOKENS (Q71 security review M1). A key is split into tokens on `_` and digits; it is a position key
+ * when any token, or the whole key with its `_` removed, is one of these. So `gps`, `gnss_lat`, `location_lat`,
+ * `vehicle_lat`, `lat_deg`, `latlng`, `lat_lng`, `lat_long`, `geo_location`, `coords`, `pos`, `lat2` all match, while
+ * `latency`, `platform` and `calculated_energy` do not (a token must be a whole word, never a part of one).
+ * The SQL copy (`locationKeySql`) binds this list.
+ */
+export const LOCATION_KEY_TOKENS: readonly string[] = [
+  'lat',
+  'lon',
+  'lng',
+  'long',
+  'latitude',
+  'longitude',
+  'latlng',
+  'latlon',
+  'latlong',
+  'gps',
+  'gnss',
+  'geo',
+  'geolocation',
+  'location',
+  'position',
+  'pos',
+  'coord',
+  'coords',
+  'coordinates',
+  'geometry',
+];
+
+/**
+ * A key whose `_`-less form starts with one of these is a position key too: GPS and GNSS fields are positioning
+ * data by definition, so a run-together name such as `gpslat` or `gnssfix` is hidden as well (fail closed). No such
+ * rule exists for `lat` and the others: a prefix `lat` would also hide `latency`.
+ */
+export const LOCATION_KEY_PREFIXES: readonly string[] = ['gps', 'gnss'];
+
+/** Every exact key name that is a position key (kept for callers and docs; `isLocationKey` decides). */
 export const LOCATION_KEY_NAMES: readonly string[] = [
   ...LOCATION_PARAMETER_KEYS,
   ...LOCATION_OBJECT_KEYS,
 ];
 
-/** Any key that starts with this (after normalising) is a position key too. */
-export const LOCATION_KEY_PREFIX = 'gps_';
+/**
+ * True when the key holds any character outside ASCII (U+0000-U+007F). Written as the complement range so the
+ * pattern holds no control character: every UTF-16 code unit from U+0080 up, surrogates included.
+ */
+const NON_ASCII = /[\u0080-￿]/;
 
 /**
- * The form a key is compared in: Unicode NFKC (so full-width and other compatibility forms become ASCII), then
- * only the ASCII letters, digits and `_` are kept (invisible, joiner, bidi and tag characters, spaces, `-` and
- * every other character are dropped), then ASCII lower case. Lower-casing after the filter keeps the result the
- * same in JavaScript and PostgreSQL (no locale-dependent case mapping is involved).
+ * The form an ASCII key is compared in: only the ASCII letters, digits and `_` are kept (spaces, `-`, `.` and every
+ * other character are dropped), then A-Z become a-z. The case mapping is ASCII only, so JavaScript and PostgreSQL
+ * agree whatever the database collation (the SQL copy uses `translate`, not `lower`, Q71 review L1). NFKC is
+ * applied first for callers that pass other text; `isLocationKey` never gets that far with a non-ASCII key.
  */
 export function normaliseLocationKey(key: string): string {
   return key
     .normalize('NFKC')
     .replace(/[^A-Za-z0-9_]/g, '')
-    .toLowerCase();
+    .replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 /**
- * True for a key that carries a position: after `normaliseLocationKey` it is one of LOCATION_KEY_NAMES or starts
- * with `gps_`. Over-matching only hides a value (fail closed); a new variant is added to the lists above.
+ * True for a key that carries a position (Q55; Q71 security review M1, L2):
+ *   1. a key with ANY non-ASCII character is a position key (fail closed: DATOMS keys are ASCII, and this avoids
+ *      depending on the Unicode version or the database encoding for look-alike and invisible characters);
+ *   2. otherwise the key is normalised (`normaliseLocationKey`) and split on `_` and digits; it matches when any
+ *      token, or the whole key with `_` removed, is in LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or
+ *      `gnss`.
+ * Over-matching only hides a value; a new variant is added to LOCATION_KEY_TOKENS.
  */
 export function isLocationKey(key: string): boolean {
+  if (NON_ASCII.test(key)) return true;
   const k = normaliseLocationKey(key);
-  return LOCATION_KEY_NAMES.includes(k) || k.startsWith(LOCATION_KEY_PREFIX);
+  const whole = k.replace(/_/g, '');
+  return (
+    LOCATION_KEY_TOKENS.includes(whole) ||
+    LOCATION_KEY_PREFIXES.some((p) => whole.startsWith(p)) ||
+    k.split(/[_0-9]+/).some((t) => LOCATION_KEY_TOKENS.includes(t))
+  );
 }
 
 /** A DATOMS category id as the privacy settings list it (the same rule as `mapCategoryId` in the worker). */

@@ -392,7 +392,9 @@ describe('location parameter keys are matched case-insensitively, with common va
     ]) {
       expect(isLocationParameterKey(k)).toBe(true);
     }
-    for (const k of ['rpm', 'platform', 'longevity', 'lat2', 'mc_st']) {
+    // lat2 is a position key since the Q71 security review (M1: keys are split on `_` and numbers).
+    expect(isLocationParameterKey('lat2')).toBe(true);
+    for (const k of ['rpm', 'platform', 'longevity', 'latency', 'calculated_energy', 'mc_st']) {
       expect(isLocationParameterKey(k)).toBe(false);
     }
   });

@@ -332,6 +332,53 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           ),
         ).toBe('18');
       });
+
+      it('Q71 review M2: a category id that turns null clears the stored one, so no new position is stored', async () => {
+        const sync = (assets: SourceAsset[], at: number) =>
+          runAssetStateSync({
+            db: rig.db,
+            connector: {
+              sourceSystem: 'datoms',
+              listAssets: () => Promise.resolve({ assets, total: assets.length, complete: true }),
+            },
+            mode: 'fixtures',
+            now: () => new Date(at),
+          });
+        // Stored with the reviewed DG Set id and a position.
+        await sync(
+          [{ externalId: DG, sourceTypeId: '18', location: { lat: 25.1, lon: 55.1 } }],
+          base,
+        );
+        expect(
+          await scalar(
+            rig.admin,
+            `SELECT source_type_id FROM core.asset WHERE external_id = '${DG}'`,
+          ),
+        ).toBe('18');
+        // DATOMS now reports `category_id: null` and a new position. The mapping turns a null or invalid category id
+        // into an absent sourceTypeId (mapCategoryId, packages/datoms-client tests), which is what the job receives.
+        await sync([{ externalId: DG, location: { lat: 25.9, lon: 55.9 } }], base + 300_000);
+        expect(
+          await scalar(
+            rig.admin,
+            `SELECT source_type_id FROM core.asset WHERE external_id = '${DG}'`,
+          ),
+        ).toBeNull();
+        // No new position: the stored one is unchanged and no history row was added.
+        const loc = await rig.admin.query(
+          `SELECT l.latitude::float8 AS lat FROM telemetry.asset_location_current l
+             JOIN core.asset a ON a.id = l.asset_id WHERE a.external_id = $1`,
+          [DG],
+        );
+        expect(loc.rows).toEqual([{ lat: 25.1 }]);
+        expect(await count('telemetry.asset_location_history')).toBe(1);
+        // The bulk rows lose their position keys too.
+        const c = fakeConnector(() => [
+          batch([reading(DG, new Date(base - 5_000), { lat: 25.9, long: 55.9, rpm: 7 })]),
+        ]);
+        await run(makePoller(rig.db, c, {}, { t: base }));
+        expect((await latest(DG))?.values).toEqual({ rpm: 7 });
+      });
     });
 
     describe('M6: the parameter dictionary has growth limits', () => {

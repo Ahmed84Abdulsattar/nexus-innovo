@@ -527,6 +527,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       }
     });
 
+    it('Q71 review M2: an asset whose category id was cleared (DATOMS sent null) gets no position', async () => {
+      expect((await card(dg)).location).not.toBeNull();
+      await admin.query(`UPDATE core.asset SET source_type_id = NULL WHERE id = $1`, [dg]);
+      try {
+        const c = await card(dg);
+        expect(c.location).toBeNull();
+        expect(c.latest.values.map((v) => v.key)).not.toContain('lat');
+      } finally {
+        await admin.query(`UPDATE core.asset SET source_type_id = '12' WHERE id = $1`, [dg]);
+      }
+    });
+
     it('Q71: fails closed when the reviewed setting is missing or invalid', async () => {
       expect((await card(dg)).location).not.toBeNull();
       try {
