@@ -10,10 +10,17 @@ import { devRoutes } from '../features/dev';
 import { energyRoutes } from '../features/energy';
 import { equipmentRoutes } from '../features/equipment';
 import { explorerRoutes } from '../features/explorer';
+import { notificationsRoutes } from '../features/notifications';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
-import { ADMIN_DESTINATIONS, ADMIN_PERMISSIONS, EXPLORER, PORTFOLIO } from './navigation';
+import {
+  ADMIN_DESTINATIONS,
+  ADMIN_PERMISSIONS,
+  EXPLORER,
+  NOTIFICATIONS,
+  PORTFOLIO,
+} from './navigation';
 import { RequirePermission } from './RequirePermission';
 
 /**
@@ -41,6 +48,10 @@ export const routes: RouteObject[] = [
           {
             element: <RequirePermission anyOf={['asset.read']} allOf={['project.read']} />,
             children: [...equipmentRoutes, ...energyRoutes],
+          },
+          {
+            element: <RequirePermission anyOf={[NOTIFICATIONS.permission]} />,
+            children: notificationsRoutes,
           },
           {
             element: <RequirePermission anyOf={[EXPLORER.permission]} />,

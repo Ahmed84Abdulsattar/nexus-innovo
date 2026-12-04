@@ -19,6 +19,12 @@ export const PORTFOLIO: NavDestination = {
   label: 'Portfolio',
   permission: 'portfolio.read',
 };
+/** DATOMS Customer Events (ADR 0015; D21-04c). The header bell opens the same page. */
+export const NOTIFICATIONS: NavDestination = {
+  to: '/notifications',
+  label: 'Notifications',
+  permission: 'events.read',
+};
 export const EXPLORER: NavDestination = {
   to: '/explorer',
   label: 'Data explorer',
