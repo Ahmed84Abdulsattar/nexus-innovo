@@ -26,6 +26,25 @@ export async function readPinPoints(map: Locator): Promise<PinPoint[]> {
   return raw ? (JSON.parse(raw) as PinPoint[]) : [];
 }
 
+/** One drawn cluster bubble of two or more markers, as the adapter reports it. */
+export interface ClusterPoint {
+  x: number;
+  y: number;
+  count: number;
+}
+
+/** The drawn cluster bubbles (`data-cluster-points`, dev builds only). */
+export async function readClusterPoints(map: Locator): Promise<ClusterPoint[]> {
+  const raw = await map.locator('[data-basemap-status]').getAttribute('data-cluster-points');
+  return raw ? (JSON.parse(raw) as ClusterPoint[]) : [];
+}
+
+/**
+ * Half the largest cluster bubble (`CLUSTER_MAX_SIZE` 44 px plus its 2 px outline). A bubble's
+ * size depends on its count, so a check takes the largest.
+ */
+const CLUSTER_RADIUS = 23;
+
 /** Half the drawn badge (32 px), so a pin counts as on screen only when all of it is. */
 const PIN_RADIUS = 16;
 
@@ -312,6 +331,12 @@ export async function expectPinColours(
     }
   }
   const fg = colours.get('fg')!;
+  const logged = new Set<string>();
+  const logOnce = (line: string) => {
+    if (logged.has(line)) return;
+    logged.add(line);
+    console.log(line);
+  };
   await expect
     .poll(
       async () => {
@@ -336,8 +361,25 @@ export async function expectPinColours(
         const covered = (p: PinPoint) =>
           covers.some((c) => p.x >= c.x0 && p.x <= c.x1 && p.y >= c.y0 && p.y <= c.y1);
         const alone = (p: PinPoint) => !aloneOnly || p.single === true;
+        // A badge another drawn symbol overlaps has no clean pixels to read: skip it (and log
+        // it). Only real overlaps: another marker drawn by itself within two badge radii, or a
+        // cluster bubble within a badge radius plus the largest bubble radius.
+        const clusters = await readClusterPoints(map);
+        const overlap = (p: PinPoint): string | undefined => {
+          const marker = reported.find(
+            (q) =>
+              q.id !== p.id &&
+              q.single !== false &&
+              Math.hypot(q.x - p.x, q.y - p.y) < 2 * PIN_RADIUS,
+          );
+          if (marker) return `marker ${marker.id.slice(-2)}`;
+          const cluster = clusters.find(
+            (c) => Math.hypot(c.x - p.x, c.y - p.y) < PIN_RADIUS + CLUSTER_RADIUS,
+          );
+          return cluster ? `a cluster of ${cluster.count} at ${cluster.x},${cluster.y}` : undefined;
+        };
         // Pins the camera left outside the map (after a selection) have no pixels to read.
-        const points = reported.filter(
+        const onMap = reported.filter(
           (p) =>
             looks.has(p.id) &&
             p.x >= PIN_RADIUS &&
@@ -347,9 +389,15 @@ export async function expectPinColours(
             !covered(p) &&
             alone(p),
         );
+        const points = onMap.filter((p) => {
+          const by = overlap(p);
+          if (!by) return true;
+          logOnce(`pixel check skips pin ${p.id.slice(-2)} at ${p.x},${p.y}: overlapped by ${by}`);
+          return false;
+        });
         if (points.length === 0) return 'no pins to check';
         if (reported.some((p) => p.selected) && !points.some((p) => p.selected)) {
-          return 'the selected pin is not on the map';
+          return 'the selected pin is not on the map, or another symbol overlaps it';
         }
         const missing = require.filter((id) => !points.some((p) => p.id === id));
         if (missing.length > 0) return `not checkable: ${missing.join(', ')}`;

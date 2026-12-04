@@ -14,6 +14,7 @@ import {
   fitCamera,
   fitPadding,
   formatCenter,
+  formatClusterPoints,
   formatPinPoints,
   nextScaleOut,
   pointsInside,
@@ -197,17 +198,20 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         {
           updating: boolean;
           queryFeatures(): Promise<unknown>;
-          queryAggregates?(): Promise<{ features: FeatureRef[] }>;
+          queryAggregates?(): Promise<{ features: (FeatureRef & { geometry?: unknown })[] }>;
           queryObjectIds(query: { aggregateIds: unknown[] }): Promise<unknown[]>;
         }
       >();
-      // Markers the layer views draw as themselves (not inside a cluster), from the last report.
+      // Markers the layer views draw as themselves (not inside a cluster), and the drawn clusters
+      // of two or more (where, and how many), from the last report.
       let singles: ReadonlySet<string> | undefined;
+      let clusterShapes: { geometry: unknown; count: number }[] = [];
       // Test hook only: a marker is alone unless a drawn cluster of two or more holds it. The
       // layer view's features are the markers themselves (clusters or not), so the clusters come
       // from queryAggregates and their members from queryObjectIds.
-      const findSingles = async (): Promise<Set<string>> => {
+      const findSingles = async () => {
         const alone = new Set<string>();
+        const clusters: { geometry: unknown; count: number }[] = [];
         for (const [specId, lv] of layerViews) {
           const state = layers.get(specId);
           if (!state) continue;
@@ -215,14 +219,16 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           if (state.cluster && !is3d && lv.queryAggregates) {
             const { features } = await lv.queryAggregates();
             for (const cluster of features) {
-              if (Number(cluster.attributes?.['cluster_count']) < 2) continue;
+              const count = Number(cluster.attributes?.['cluster_count']);
+              if (!(count >= 2)) continue;
+              if (cluster.geometry) clusters.push({ geometry: cluster.geometry, count });
               const members = await lv.queryObjectIds({ aggregateIds: [cluster.getObjectId?.()] });
               for (const oid of members) clustered.add(Number(oid));
             }
           }
           for (const [oid, id] of state.ids) if (!clustered.has(oid)) alone.add(id);
         }
-        return alone;
+        return { alone, clusters };
       };
       const reportPins = async () => {
         const lvs = [...layerViews.values()];
@@ -233,7 +239,9 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
         if (destroyed) return;
         report({ pins: countPins(results.flatMap((r) => r.features)) });
         if (REPORT_PIN_POINTS) {
-          singles = await findSingles();
+          const found = await findSingles();
+          singles = found.alone;
+          clusterShapes = found.clusters;
           reportPinPoints();
         }
       };
@@ -257,7 +265,12 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
               ]
             : [];
         });
-        report({ points: formatPinPoints(points) });
+        // The drawn cluster bubbles, so an e2e can skip a marker that a bubble overlaps.
+        const clusters = clusterShapes.flatMap(({ geometry, count }) => {
+          const screen = view.toScreen(geometry as InstanceType<typeof Point>);
+          return screen ? [{ x: screen.x, y: screen.y, count }] : [];
+        });
+        report({ points: formatPinPoints(points), clusters: formatClusterPoints(clusters) });
       };
       const handles: { remove(): void }[] = [];
       // A phone and a desktop need different padding; follow the container, not the first guess.

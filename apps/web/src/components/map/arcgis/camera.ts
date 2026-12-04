@@ -56,6 +56,8 @@ export interface MapReport {
   pins?: number | undefined;
   /** Where each marker is on screen (`formatPinPoints`), dev builds only. */
   points?: string | undefined;
+  /** Where each drawn cluster of two or more is on screen (`formatClusterPoints`), dev only. */
+  clusters?: string | undefined;
 }
 
 /** A point in WGS84 degrees. */
@@ -246,6 +248,23 @@ export interface PinPoint {
    * known once the layer view has drawn; a marker in a cluster has no pixels of its own to check.
    */
   single?: boolean | undefined;
+}
+
+/** Where one drawn cluster bubble is, for the e2e hooks, and how many markers it holds. */
+export interface ClusterPoint {
+  x: number;
+  y: number;
+  count: number;
+}
+
+/**
+ * The value of `data-cluster-points`: JSON with whole pixels. A bubble is drawn between the
+ * cluster min and max sizes, so an e2e treats it as the max size when it looks for overlaps.
+ */
+export function formatClusterPoints(points: readonly ClusterPoint[]): string {
+  return JSON.stringify(
+    points.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y), count: p.count })),
+  );
 }
 
 /** The value of `data-pin-points`: JSON with whole pixels (and `single` when it is known). */
