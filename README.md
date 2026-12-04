@@ -75,6 +75,11 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 `pnpm format` rewrites formatting; CI also runs `pnpm format:check`.
 
+Browser tests against the real local API and PostgreSQL (not in CI): `E2E_PORT=5401 E2E_API_PORT=3401 pnpm --filter
+@nexus/web test:e2e:api`. Each run creates its own database `nexus_e2e_api_<API port>` and drops it at the end, so
+runs with different ports can go in parallel, from several worktrees too. See `docs/14-testing-quality.md`,
+"Real-API browser tests".
+
 ## Layout
 
 See [`docs/05-file-structure.md`](docs/05-file-structure.md). Shared tsconfig, ESLint and Vitest presets

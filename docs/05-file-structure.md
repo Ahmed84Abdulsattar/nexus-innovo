@@ -116,7 +116,10 @@ nexus/
 │   │       ├── styles/               # tailwind.css, tokens.css (colours incl. status/state colours)
 │   │       ├── lib/                  # format (numbers, units, dates in Asia/Dubai), featureFlags
 │   │       └── test/                 # MSW handlers, test utils
-│   │   └── e2e/                      # Playwright specs
+│   │   ├── e2e/                      # Playwright specs with mocked APIs (playwright.config.ts)
+│   │   └── e2e-api/                  # Playwright specs against the real local API (playwright.api.config.ts, docs/14):
+│   │                                 # db.ts (the database guard and withDb, the only way specs reach PostgreSQL),
+│   │                                 # run-database.ts (creates and drops the run's database), global-teardown.ts
 │   │
 │   ├── api/                          # NestJS REST API (backend developer owns this)
 │   │   ├── src/

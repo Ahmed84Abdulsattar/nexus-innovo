@@ -30,6 +30,34 @@
 - **In CI:** `.github/workflows/ci.yml` starts a `postgres:16` service and sets the variable. When `CI` is set and the variable is missing, `@nexus/db/testing` throws, so these tests can never skip silently in CI. `turbo.json` passes both variables through to `pnpm test`. CI also runs `pnpm db:check` (needs `pg_dump`).
 - Role behaviour is tested by connecting as the administrator and running `SET ROLE nexus_api` (or `nexus_worker`), so a missing grant fails exactly as it would in Azure.
 
+## Real-API browser tests (`test:e2e:api`)
+The specs in `apps/web/e2e-api/` drive the web app against the **real** local API (`AUTH_MODE=dev`, `APP_ENV=local`, MSW mocks off) and a local PostgreSQL (`docker compose up -d` or `scripts/pg-local.ps1 start`). They are not part of `pnpm test` or CI. Config: `apps/web/playwright.api.config.ts`.
+
+```
+pnpm exec turbo run build --filter=@nexus/web^... --filter=@nexus/api^...   # once: the API and web read the built packages
+E2E_PORT=5401 E2E_API_PORT=3401 pnpm --filter @nexus/web test:e2e:api      # all specs
+E2E_PORT=5401 E2E_API_PORT=3401 pnpm --filter @nexus/web test:e2e:api users-roles   # one spec file
+```
+
+- **Ports.** `E2E_PORT` is the web (Vite) port, default 5273; `E2E_API_PORT` the API port, default 3300. Never use 3000 or 5173 on a shared machine. A server that is already running is never reused: a taken port stops the run.
+- **A database per run.** Each run has its own database, `nexus_e2e_api_<suffix>`. The suffix is `E2E_DB_SUFFIX` (1 to 32 lower-case letters or digits) or, by default, the API port, so `E2E_API_PORT=3401` uses `nexus_e2e_api_3401`. Before the servers start, the config drops that database if it exists, creates it, runs `pnpm db:migrate` with `APP_ENV=local` and `pnpm db:seed`. Each run therefore starts from the seed alone, whatever an earlier or a parallel run did. Set-ups that start at the same time take turns on a server-wide advisory lock, because migrate and seed re-assert roles that every database on the server shares. At the end, `e2e-api/global-teardown.ts` drops the database. The API is still connected at that point, so it logs a few `terminating connection due to administrator command` lines; they are expected. To look at the data after a failure, set `E2E_KEEP_DB=1`. The next run with the same suffix drops and recreates the database anyway.
+- **The guard.** Specs reach PostgreSQL only through `withDb` in `apps/web/e2e-api/db.ts`, with `$n` bindings for every value. The config passes the run's URL in `E2E_DATABASE_ADMIN_URL` and always sets it itself, so a value from your shell is never used. Before any connection, the guard requires all three of these: the host is `localhost` or `127.0.0.1`; the database name matches `^nexus_e2e_api(_[a-z0-9]{1,32})?$` exactly; and the URL has no query string. It therefore refuses `nexus`, `nexus_preview` and every other database, as well as `?host=...` overrides. Creating and dropping the database (`e2e-api/run-database.ts`) go through the same guard. `test/e2e-api-db-guard.test.ts` covers it in `pnpm test`.
+- **The API process.** For e2e, the API runs as one plain process: `node --import @swc-node/register/esm-register src/main.ts` in `apps/api`. It runs without `--watch`, which restarted the API during runs (`ECONNREFUSED`, `EADDRINUSE`, sign-in timeouts), and without the `.env` file. It does not pick up code changes during a run, so start the run again after an API change. Vite runs with `--strictPort`.
+- **Without PostgreSQL**, the config prints one warning and every spec skips. Any other set-up failure (a migration or seed error) stops the run and prints the migrate or seed output.
+- **Writing specs.** Assume the seeded database and nothing else. Tag every row you insert, and remove it again in `afterAll` (the specs in one run share the database, run one file at a time with `workers: 1`, and project-page counts the assets of sample project 01). Remove viewer grants you add. If a check depends on what earlier specs of the run did, such as the viewer group's "Seen in N users", read the expected value from the database (`users-roles.spec.ts`) instead of allowing any value.
+- **Results** go to `apps/web/e2e-api/results/<suffix>/` (git-ignored). Each run has its own folder, because Playwright empties the folder when a run starts. `E2E_SHOTS_DIR=<folder>` also saves the screenshots the specs take.
+
+**Two suites in parallel** (several worktrees, or one checkout in two terminals): give each run its own pair of ports. Nothing else is shared except the PostgreSQL server.
+
+```
+# terminal 1
+E2E_PORT=5401 E2E_API_PORT=3401 pnpm --filter @nexus/web test:e2e:api
+# terminal 2
+E2E_PORT=5402 E2E_API_PORT=3402 pnpm --filter @nexus/web test:e2e:api
+```
+
+PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/web test:e2e:api`. To see which run databases exist: `SELECT datname FROM pg_database WHERE datname LIKE 'nexus_e2e_api%';`. The old shared database `nexus_e2e_api` (no suffix) is no longer used. Once no worktree runs an older branch, drop it with `DROP DATABASE nexus_e2e_api;`.
+
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
 - `packages/testing` has generators to scale fixtures to N sites / M assets with realistic timing (1 packet per minute, some offline, some status changes).
