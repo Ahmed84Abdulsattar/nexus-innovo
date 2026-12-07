@@ -230,14 +230,20 @@ await runScript(async () => {
       await step(client, `events (${options.events})`, `
         -- ADR 0015 section 4 (migration 0015, CHECK event_one_link_check): an asset event links its asset only (its
         -- project is found at read time through core.asset_project_period), a site event its project only. One event
-        -- in ten is a site event here. No severity: DATOMS has none.
+        -- in ten is a site event here (every asset keeps nine in ten of its events). No severity: DATOMS has none.
         INSERT INTO events.event (occurred_at, source_system, external_id, project_id, asset_id, category, title, source_state)
         SELECT now() - random() * interval '180 days', 'datoms', 'scale-e' || g,
-               CASE WHEN g % 10 = 0 THEN a.project_id END, CASE WHEN g % 10 = 0 THEN NULL ELSE a.id END,
+               CASE WHEN (g / (SELECT count(*) FROM alist)) % 10 = 0 THEN a.project_id END,
+               CASE WHEN (g / (SELECT count(*) FROM alist)) % 10 = 0 THEN NULL ELSE a.id END,
                (ARRAY['activity','fault','maintenance','violation'])[1 + g % 4], 'Event ' || g,
                (ARRAY['violation','revocation'])[1 + g % 2]
         FROM generate_series(1, ${options.events}) g
         JOIN alist a ON a.n = g % (SELECT count(*) FROM alist)`);
+      // Asset events are scoped by core.asset_project_period at occurred_at (ADR 0015 section 5). The assets were
+      // created by this run, so their first periods start now: move them back so the 180 days of events have periods.
+      await step(client, 'event periods', `
+        UPDATE core.asset_project_period pp SET valid_from = now() - interval '200 days'
+          FROM core.asset a WHERE a.id = pp.asset_id AND a.external_id LIKE 'scale-%' AND pp.valid_to IS NULL`);
     }
     const group = '22222222-2222-4222-8222-222222222222';
     await client.query(`INSERT INTO access.app_user (entra_oid, tenant_id, email) VALUES (gen_random_uuid(), gen_random_uuid(), 'scale@example.invalid')`);

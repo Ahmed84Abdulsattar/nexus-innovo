@@ -8,6 +8,7 @@ import {
 } from './sampleProjects';
 import { energyHandlers } from './energy';
 import { equipmentHandlers } from './equipment';
+import { eventsHandlers } from './events';
 import { explorerHandlers } from './explorer';
 import { projectLiveHandlers } from './projectLive';
 
@@ -86,6 +87,8 @@ export const handlers = [
   projectsSummaryHandler(),
   projectsHandler(),
   ...energyHandlers(),
+  // Before the equipment fake: GET /v1/assets/{id}/events is the events fake's.
+  ...eventsHandlers(),
   ...projectLiveHandlers(),
   // The equipment fake answers GET /v1/assets/{id} first; the explorer tests put theirs in front.
   ...equipmentHandlers(),

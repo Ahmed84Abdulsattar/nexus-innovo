@@ -13,3 +13,4 @@ export * from './device-card.js';
 export * from './history.js';
 export * from './explorer.js';
 export * from './problem-codes.js';
+export * from './events.js';

@@ -83,6 +83,8 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
   const lat = param('lat', 25.2);
   const lng = param('lng', 55.3);
   const gps = param('gps_location', '25.2,55.3');
+  /** An element of a withheld category: its text `operator` (and `unit`) are free text too (D21-04a review M1). */
+  const textless = (p: EventRuleParam): EventRuleParam => ({ ...p, operator: null, unit: null });
 
   it('keeps everything when the location may be shown', () => {
     const e = event([temp, lat, lng]);
@@ -212,23 +214,23 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     expect(shown.event.ruleName).toBe(e.ruleName);
   });
 
-  it('withholds all free text of a withheld category: message, rule name, text values (M-b; interim until Q87)', () => {
+  it('withholds all free text of a withheld category: message, rule name, text values, operators, units (M-b; Q87)', () => {
     const zone = param('zone_name', 'North gate');
     const flag = param('door_open', true);
-    const limit = { ...param('speed', 82), threshold: '80 km/h' };
+    const limit = { ...param('speed', 82), threshold: '80 km/h', unit: 'km/h' };
     const e = event([temp, zone, flag, limit], 'Vehicle stopped');
     const r = redactEventPositions(e, false, { categoryWithheld: true });
     expect(r.event.message).toBeNull();
     expect(r.event.ruleName).toBeNull(); // the stored title (the rule name) is then ''
     expect(r.event.ruleParams).toEqual([
-      temp, // numbers and booleans are kept
-      { ...zone, value: null },
-      flag,
-      { ...limit, threshold: null },
+      textless(temp), // numbers and booleans are kept
+      { ...textless(zone), value: null },
+      textless(flag),
+      { ...textless(limit), threshold: null },
     ]);
     expect(r).toMatchObject({
       positionParamsRemoved: 0,
-      positionValuesRemoved: 2,
+      positionValuesRemoved: 7, // 2 text values, 4 operators, 1 unit
       messageWithheld: true,
       ruleNameWithheld: true,
     });
@@ -240,8 +242,8 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     expect(r.event.message).toBeNull();
     expect(r.event.ruleName).toBeNull();
     expect(r.event.ruleParams).toEqual([
-      temp,
-      { ...param('zone_name', 'North gate'), value: null },
+      textless(temp),
+      { ...textless(param('zone_name', 'North gate')), value: null },
     ]);
     expect(r).toMatchObject({ positionParamsRemoved: 1, messageWithheld: true });
     // Only `categoryWithheld: true` changes it; false or absent keeps the shown event as it is.
@@ -271,17 +273,75 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
         'Geofence',
       ],
       ['reviewed, no position element', 'a1', '18', [temp], [temp], POS, POS, 'Geofence'],
-      ['withheld, one position element', 'a1', '67', [temp, lat], [temp], POS, null, null],
-      ['withheld, no position element (M-b)', 'a1', '67', [temp], [temp], PLAIN, null, null],
+      [
+        'withheld, one position element',
+        'a1',
+        '67',
+        [temp, lat],
+        [textless(temp)],
+        POS,
+        null,
+        null,
+      ],
+      [
+        'withheld, no position element (M-b)',
+        'a1',
+        '67',
+        [temp],
+        [textless(temp)],
+        PLAIN,
+        null,
+        null,
+      ],
       [
         'withheld, not reviewed, no position element',
         'a1',
         '132',
         [temp],
-        [temp],
+        [textless(temp)],
         PLAIN,
         null,
         null,
+      ],
+      [
+        'withheld, an operator and a unit as text (D21-04a review M1)',
+        'a1',
+        '67',
+        [{ ...param('speed', 82), operator: 'gte', unit: 'km/h' }],
+        [{ ...param('speed', 82), operator: null, unit: null }],
+        PLAIN,
+        null,
+        null,
+      ],
+      [
+        'unreviewed, a coordinate in the unit (D21-04a review M1)',
+        'a1',
+        '999',
+        [{ ...temp, unit: '25.2048, 55.2708' }],
+        [{ ...temp, unit: null }],
+        PLAIN,
+        PLAIN,
+        'Geofence',
+      ],
+      [
+        'unreviewed, a coordinate in the operator, a plain unit',
+        'a1',
+        '999',
+        [{ ...temp, operator: 'N25 E55', unit: 'degC' }],
+        [{ ...temp, operator: null, unit: 'degC' }],
+        PLAIN,
+        PLAIN,
+        'Geofence',
+      ],
+      [
+        'reviewed, a coordinate in the unit stays (the location may be shown)',
+        'a1',
+        '18',
+        [{ ...temp, unit: '25.2048, 55.2708' }],
+        [{ ...temp, unit: '25.2048, 55.2708' }],
+        PLAIN,
+        PLAIN,
+        'Geofence',
       ],
       [
         'unreviewed, no position element, position in the message',

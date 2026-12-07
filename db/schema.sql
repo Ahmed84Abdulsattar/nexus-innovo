@@ -1085,6 +1085,8 @@ CREATE TABLE events.event (
 ) PARTITION BY RANGE (occurred_at);
 CREATE INDEX event_project_time_idx ON events.event (project_id, occurred_at DESC);
 CREATE INDEX event_asset_time_idx   ON events.event (asset_id, occurred_at DESC);
+-- Newest first across many assets (the event lists and their keyset; D21-04a, migration 0016, EXPLAIN in the migration).
+CREATE INDEX event_time_idx         ON events.event (occurred_at, id);
 CREATE INDEX event_title_trgm_idx   ON events.event USING gin (title gin_trgm_ops);  -- notification search
 
 -- Events never change (ADR 0015 section 3.3; migration 0015_customer_events). A worker session (role MEMBERSHIP of
@@ -1336,7 +1338,8 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('events.backfill_days',           '7',    'Furthest catch-up after an outage or on the first run (days). 1 to 31.'),
   ('events.max_calls_per_tick',      '3',    'DATOMS events calls per tick: poll pages first, then catch-up, then sweep pages. 1 to 5.'),
   ('events.forbidden_retry_minutes', '60',   'After a 403 from the events endpoint (the key lacks events_read, Q77), try one call again this often. 15 to 1,440.'),
-  ('events.unread_window_days',      '30',   'The bell and unread=true count only events this recent (days). 1 to 365. Read by the API.');
+  ('events.unread_window_days',      '30',   'The bell and unread=true count only events this recent (days). 1 to 365. Read by the API.'),
+  ('events.bell_categories',         '["fault","violation","maintenance"]', 'The DATOMS event categories the header bell counts as unread, matched exactly as stored (Q88, Ahmed 2026-12-04). The Notifications list always shows every category. A JSON array of 1 to 20 texts of 1 to 64 characters; anything else falls back to these three. Read by the API.');
 
 -- The documented DATOMS status labels (21 Oct 2026 reference) and their colour bucket (migration 0014, Q78 (a)).
 -- The label is stored and shown exactly as reported; this only picks the colour. Never a label list in code.

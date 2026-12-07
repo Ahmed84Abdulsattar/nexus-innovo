@@ -2,10 +2,12 @@ import { Link } from 'react-router';
 import { type CurrentSession } from '../../auth';
 import { InnovoLogo } from '../../components/brand';
 import { GlobalSearch } from './GlobalSearch';
+import { NotificationBell } from './NotificationBell';
 import { UserMenu } from './UserMenu';
 
 /**
- * Top bar from the mockup: logo, search, UAE label, avatar.
+ * Top bar from the mockup: logo, search, UAE label, the notification bell (only with `events.read`),
+ * avatar.
  * `searchLabel` names the search landmark; a second header on one page (the dev components page)
  * needs a different name so landmarks stay unique.
  */
@@ -35,6 +37,7 @@ export function Header({
       <span className="shrink-0 rounded-full border border-border-strong px-2.5 py-0.5 text-xs font-medium tracking-wide text-fg">
         UAE
       </span>
+      <NotificationBell />
       <UserMenu {...session} />
     </header>
   );

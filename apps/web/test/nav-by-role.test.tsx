@@ -117,11 +117,19 @@ afterEach(async () => {
 });
 
 const EXPECTED_LINKS: Record<RoleCode, string[]> = {
-  admin: ['Portfolio', 'Data explorer'],
-  leadership: ['Portfolio', 'Data explorer'],
-  project_manager: ['Portfolio', 'Data explorer'],
-  site_user: ['Portfolio'],
+  admin: ['Portfolio', 'Notifications', 'Data explorer'],
+  leadership: ['Portfolio', 'Notifications', 'Data explorer'],
+  project_manager: ['Portfolio', 'Notifications', 'Data explorer'],
+  site_user: ['Portfolio', 'Notifications'],
   viewer: ['Portfolio'],
+};
+/** The header bell follows `events.read` (ADR 0015, D21-04c). */
+const EXPECTED_BELL: Record<RoleCode, boolean> = {
+  admin: true,
+  leadership: true,
+  project_manager: true,
+  site_user: true,
+  viewer: false,
 };
 const EXPECTED_ADMIN: Record<RoleCode, string[]> = {
   admin: ['Users', 'Projects', 'Linking', 'Integration health'],
@@ -140,6 +148,10 @@ describe('what each role sees in the main nav', () => {
       await renderApp('/', role);
       const nav = await screen.findByRole('navigation', { name: 'Main' });
       await waitFor(() => expect(navLinks(nav)).toEqual(EXPECTED_LINKS[role]));
+      const bell = within(screen.getByRole('banner')).queryByRole('link', {
+        name: /^Notifications/,
+      });
+      expect(bell !== null).toBe(EXPECTED_BELL[role]);
 
       const adminButton = within(nav).queryByRole('button', { name: 'Admin' });
       if (EXPECTED_ADMIN[role].length === 0) {
@@ -171,7 +183,6 @@ describe('route guards', () => {
     ['viewer', '/admin'],
     ['viewer', '/admin/users'],
     ['viewer', '/notifications'],
-    ['admin', '/notifications'],
     ['viewer', '/explorer'],
     ['site_user', '/explorer'],
     ['leadership', '/admin/integrations'],
@@ -191,6 +202,7 @@ describe('route guards', () => {
     ['admin', '/admin/integrations', 'Integration health'],
     ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
+    ['site_user', '/notifications', 'Notifications'],
     // A sample project of the MSW mock: an unknown id is the API's 404, so the not-found page.
     ['viewer', '/projects/00000000-0000-4000-8000-00000000e001/equipment', 'Equipment'],
     ['viewer', '/assets/a0000000-0000-4000-8000-00e001000001', 'Tower crane TC-01'],

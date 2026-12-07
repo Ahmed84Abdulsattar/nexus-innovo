@@ -37,11 +37,21 @@ export type CurrentSession = {
   permissions?: readonly PermissionKey[];
   /** `projectScope.all` from `GET /v1/me`. Absent until known. */
   allProjects?: boolean;
+  /**
+   * `projectScope` from `GET /v1/me` as one string ("all", or the sorted project ids), so a screen can drop cached
+   * project data when the scope changes (security review D21-04 L2). Absent until known.
+   */
+  projectScopeKey?: string;
   /** True while who the user is, and so what they may open, is not known yet. */
   loading?: boolean;
 };
 
 const NO_SESSION: CurrentSession = { user: null, signOut: null };
+
+/** "all" for a role with all projects, else the sorted project ids: equal exactly when the scope is the same. */
+export function projectScopeKey(scope: { all: boolean; projectIds: readonly string[] }): string {
+  return scope.all ? 'all' : [...scope.projectIds].sort().join(',');
+}
 
 /** Until MSAL sign-in lands (S0-08, blocked on Entra) nobody is signed in. Never invent a name. */
 export function useNoSession(): CurrentSession {
@@ -110,7 +120,12 @@ export function useDevSession(): CurrentSession {
     user: name ? { name } : null,
     signOut: state.token ? signOut : null,
     permissions: me.data?.permissions,
-    ...(me.data ? { allProjects: me.data.projectScope.all } : {}),
+    ...(me.data
+      ? {
+          allProjects: me.data.projectScope.all,
+          projectScopeKey: projectScopeKey(me.data.projectScope),
+        }
+      : {}),
     // A remembered demo user is signed in again after a reload; until then access is unknown.
     loading:
       state.token !== null ? me.isPending : sessionStorage.getItem(DEV_AUTH_STORAGE_KEY) !== null,

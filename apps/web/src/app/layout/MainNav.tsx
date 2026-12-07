@@ -4,6 +4,7 @@ import { useAccess } from '../../auth';
 import {
   ADMIN_DESTINATIONS,
   EXPLORER,
+  NOTIFICATIONS,
   PORTFOLIO,
   canOpenAdmin,
   projectDestinations,
@@ -46,7 +47,9 @@ export function MainNav() {
   if (access.status === 'loading') return null;
 
   const main =
-    access.status === 'signed-out' ? [PORTFOLIO] : visible(access, [PORTFOLIO, EXPLORER]);
+    access.status === 'signed-out'
+      ? [PORTFOLIO]
+      : visible(access, [PORTFOLIO, NOTIFICATIONS, EXPLORER]);
   const projectItems = projectId ? visible(access, projectDestinations(projectId)) : [];
   const admin = visible(access, ADMIN_DESTINATIONS);
   const inAdmin = pathname === '/admin' || pathname.startsWith('/admin/');

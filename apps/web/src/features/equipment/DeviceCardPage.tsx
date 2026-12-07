@@ -4,6 +4,7 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import { useConfig, useDeviceCard, useProject } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
+import { AssetRecentEvents } from '../notifications';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import {
@@ -283,6 +284,8 @@ function ProjectName({ projectId }: { projectId: string }) {
 
 function CardView({ card, date }: { card: DeviceCard; date: string | undefined }) {
   const location = useLocation();
+  // D21-04e: DATOMS events only with events.read; without it no panel and no request.
+  const canReadEvents = hasPermission(useAccess(), 'events.read');
   const from = (location.state as { from?: unknown } | null)?.from;
   const project = card.projectId === null ? null : encodeURIComponent(card.projectId);
   // The equipment table passes its own query string, so "Back" returns to the same filters. It is
@@ -336,6 +339,11 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
         <Panel title="Latest values" className={card.location ? '' : 'lg:col-span-2'}>
           <LatestValues latest={card.latest} assetName={card.name} wide={!card.location} />
         </Panel>
+        {canReadEvents ? (
+          <Panel title="Recent DATOMS events" className="lg:col-span-2">
+            <AssetRecentEvents assetId={card.id} projectId={card.projectId} limit={10} />
+          </Panel>
+        ) : null}
       </div>
     </main>
   );
@@ -346,7 +354,8 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
  * the project page's asset panel. One request (`GET /v1/assets/{id}`) serves it: identity and the
  * whole nameplate, the DATOMS status with its details and freshness, every latest value, the
  * position when the API returns one, and today's status timeline. An asset out of scope, retired or
- * unknown answers 404 and shows the not-found page. No recent alerts: DATOMS sends none (ADR 0014).
+ * unknown answers 404 and shows the not-found page. With `events.read` a "Recent DATOMS events" panel
+ * lists the asset's newest events as reported (ADR 0015, D21-04e).
  */
 const assetNotFound = (
   <NotFound
