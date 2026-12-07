@@ -348,12 +348,21 @@ export function mapCategoryId(v: unknown): string | undefined {
   return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : undefined;
 }
 
-/** A site id: a trimmed string matching SITE_ID_PATTERN, or an integer; otherwise absent. */
+/**
+ * A site id: a trimmed string matching SITE_ID_PATTERN, or a non-negative SAFE integer whose digits match it;
+ * otherwise absent. An unsafe integer (above 2^53, or `1e21`, which prints as "1e+21") is absent: its digits are not
+ * the id DATOMS meant (D21-06 security review L2; the asset `site_id` and List Sites `id` rule).
+ */
 export function mapSiteId(v: unknown): string | undefined {
-  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? String(v) : undefined;
-  if (typeof v !== 'string') return undefined;
-  const t = v.trim();
-  return SITE_ID_PATTERN.test(t) ? t : undefined;
+  const t =
+    typeof v === 'number'
+      ? Number.isSafeInteger(v) && v >= 0
+        ? String(v)
+        : undefined
+      : typeof v === 'string'
+        ? v.trim()
+        : undefined;
+  return t !== undefined && SITE_ID_PATTERN.test(t) ? t : undefined;
 }
 
 /**
@@ -1173,10 +1182,20 @@ export interface MappedSite {
   longitude?: number;
 }
 
-/** A site type id: a non-negative integer as its digits, or text matching SITE_TYPE_ID_PATTERN; otherwise absent. */
+/**
+ * A site type id: a non-negative SAFE integer as its digits, or text; either way it must match SITE_TYPE_ID_PATTERN.
+ * Otherwise absent (an unsafe integer such as `1e21` or one above 2^53 too; security review L2).
+ */
 export function mapSiteTypeId(v: unknown): string | undefined {
-  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? String(v) : undefined;
-  return typeof v === 'string' && SITE_TYPE_ID_PATTERN.test(v) ? v : undefined;
+  const t =
+    typeof v === 'number'
+      ? Number.isSafeInteger(v) && v >= 0
+        ? String(v)
+        : undefined
+      : typeof v === 'string'
+        ? v
+        : undefined;
+  return t !== undefined && SITE_TYPE_ID_PATTERN.test(t) ? t : undefined;
 }
 
 /**
@@ -1711,14 +1730,21 @@ const SITE_KEYS = ['id', 'name', 'category_id', 'category_name', 'latitude', 'lo
  *   `error: { code, message }` for a refusal), scalars only, each part only when it was there; a `data` row that is
  *   not an object is dropped.
  * - Every row is rebuilt from its six documented keys only; a value that is not a scalar becomes null.
- * - Positions are rounded to 3 decimals (Q79 (3): site positions are treated like project positions).
+ * - Positions are rounded to 3 decimals (Q79 (3): site positions are treated like project positions). A position that
+ *   is not a finite number (text, for example) becomes null (security review L1).
+ * - A `name` or `category_name` that looks like a position (`containsCoordinates`) becomes null.
  */
 export function redactFixtureSites<T>(body: T): T {
   const holder = JSON.parse(JSON.stringify(body ?? null)) as Record<string, unknown> | null;
   if (!holder || typeof holder !== 'object' || Array.isArray(holder)) return null as T;
   const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
-  const round = (v: Scalar): Scalar =>
-    typeof v === 'number' ? Math.round(v * factor) / factor : v;
+  // Security review L1: only a finite number is kept (rounded); a position sent as text, or anything else, is null,
+  // so no full-precision position can reach a committed file.
+  const round = (v: Scalar | undefined): Scalar =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(v * factor) / factor : null;
+  // A name or type name that looks like a position is not committed either.
+  const text = (v: Scalar | undefined): Scalar =>
+    typeof v === 'string' && containsCoordinates(v) ? null : (v ?? null);
   const out: Record<string, unknown> = {};
   if ('success' in holder) out['success'] = scalarOrNull(holder['success']);
   if ('status' in holder) out['status'] = scalarOrNull(holder['status']);
@@ -1729,8 +1755,10 @@ export function redactFixtureSites<T>(body: T): T {
       .filter((r): r is Record<string, Scalar> => r !== undefined)
       .map((r) => ({
         ...r,
-        latitude: round(r['latitude'] ?? null),
-        longitude: round(r['longitude'] ?? null),
+        name: text(r['name']),
+        category_name: text(r['category_name']),
+        latitude: round(r['latitude']),
+        longitude: round(r['longitude']),
       }));
   }
   const pagination = scalarsOf(holder['pagination'], ['total', 'page', 'limit', 'total_pages']);

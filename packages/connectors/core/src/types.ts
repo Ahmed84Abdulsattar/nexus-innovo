@@ -43,6 +43,11 @@ export interface SourceSiteCatalogue {
   invalidRows: number;
   /** True when the source reported more sites than the connector accepts, or a page cap was hit. */
   capped: boolean;
+  /**
+   * Why the walk stopped early, as a short code (for example `page_mismatch`); absent when no page was untrusted.
+   * Counts and codes only: for logs and `sync_run.details`, never a decision input beyond `complete`.
+   */
+  incompleteReason?: string;
 }
 
 /**

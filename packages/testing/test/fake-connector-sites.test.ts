@@ -13,10 +13,10 @@ describe('FakeConnector.listSites', () => {
     expect(c.listSites).toBeUndefined();
   });
 
-  it('a complete walk: unique sites, total from the sites served', async () => {
+  it('a complete walk: total from the rows served', async () => {
     const a = fakeSite({ externalId: '4127', siteTypeName: 'Water Treatment Plant' });
     const b = fakeSite({ externalId: '4130' });
-    const c = new FakeConnector({ sites: { pages: [[a], [b, a]] } });
+    const c = new FakeConnector({ sites: { pages: [[a], [b]] } });
     const out = await c.listSites!();
     expect(out).toEqual({
       sites: [a, b],
@@ -27,6 +27,27 @@ describe('FakeConnector.listSites', () => {
     });
     expect(c.siteCalls).toBe(2);
     expect(c.siteReads).toEqual([{ pages: 2 }]);
+  });
+
+  it('security review L3: a duplicate row never stands in for a missing site (the client rule)', async () => {
+    const a = fakeSite({ externalId: 'a' });
+    const b = fakeSite({ externalId: 'b' });
+    // Default total = rows served (3): the unique sites (2) fall short.
+    const dup = await new FakeConnector({ sites: { pages: [[a], [b, a]] } }).listSites!();
+    expect(dup).toMatchObject({ total: 3, complete: false });
+    expect(dup.sites.map((s) => s.externalId)).toEqual(['a', 'b']);
+    // The source says 2, but 3 rows came: still not complete.
+    const said2 = await new FakeConnector({ sites: { pages: [[a, b, a]], total: 2 } }).listSites!();
+    expect(said2).toMatchObject({ total: 2, complete: false });
+  });
+
+  it('security review L4: an incomplete reason passes through and makes the walk incomplete', async () => {
+    const out = await new FakeConnector({
+      sites: sitesWalk([fakeSite()], { incompleteReason: 'page_mismatch' }),
+    }).listSites!();
+    expect(out).toMatchObject({ complete: false, incompleteReason: 'page_mismatch' });
+    const ok = await new FakeConnector({ sites: sitesWalk([fakeSite()]) }).listSites!();
+    expect(ok).not.toHaveProperty('incompleteReason');
   });
 
   it('incomplete: invalid rows, fewer sites than the total, capped, or forced', async () => {

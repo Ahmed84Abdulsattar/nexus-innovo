@@ -247,13 +247,15 @@ function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
 
 /**
  * One scripted site walk. `pages` are served in order, one source request each; an `Error` among them is thrown at
- * that point (after the pages before it). `total`, `invalidRows` and `capped` are what the source reported; `complete`
- * defaults to the client's rule (not capped, no invalid row, and the unique sites equal `total`; `total` defaults to
- * the unique sites served).
+ * that point (after the pages before it). `total`, `invalidRows`, `capped` and `incompleteReason` are what the source
+ * reported; `complete` defaults to the client's rule: not capped, no `incompleteReason`, no invalid row, and both the
+ * rows served and the unique sites equal `total` (`total` defaults to the rows served, so a duplicate row makes the
+ * walk incomplete).
  */
 export interface FakeSitesWalk {
   pages: readonly (readonly SourceSite[] | Error)[];
   total?: number;
+  incompleteReason?: string;
   invalidRows?: number;
   capped?: boolean;
   complete?: boolean;
@@ -360,6 +362,7 @@ export class FakeConnector implements SourceConnector {
       return fail(answer);
     }
     const byId = new Map<string, SourceSite>();
+    let rowsServed = 0;
     for (const page of answer.pages) {
       // Like the real client: the signal is checked before every request, so an abort stops between pages.
       signal?.throwIfAborted();
@@ -367,20 +370,31 @@ export class FakeConnector implements SourceConnector {
       if (page instanceof Error) return fail(page);
       this.siteCalls += 1;
       read.pages++;
-      for (const site of page)
+      for (const site of page) {
+        rowsServed++;
         if (!byId.has(site.externalId)) byId.set(site.externalId, { ...site });
+      }
     }
     const sites = [...byId.values()];
-    const total = answer.total ?? sites.length;
+    const total = answer.total ?? rowsServed;
     const invalidRows = answer.invalidRows ?? 0;
     const capped = answer.capped ?? false;
-    return {
+    // The client's rule (security review L3): a duplicate row never stands in for a missing site.
+    const out: SourceSiteCatalogue = {
       sites,
       total,
       invalidRows,
       capped,
-      complete: answer.complete ?? (!capped && invalidRows === 0 && sites.length === total),
+      complete:
+        answer.complete ??
+        (!capped &&
+          answer.incompleteReason === undefined &&
+          invalidRows === 0 &&
+          rowsServed === total &&
+          sites.length === total),
     };
+    if (answer.incompleteReason !== undefined) out.incompleteReason = answer.incompleteReason;
+    return out;
   }
 
   async listAssets(options: ListAssetsOptions = {}): Promise<SourceCatalogue> {

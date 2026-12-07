@@ -148,6 +148,18 @@ describe('DatomsConnector.listSites', () => {
     ]);
   });
 
+  it('security review L4: the incomplete reason passes through as a code', async () => {
+    const { connector } = connectorWith((p) => ({
+      body: {
+        success: true,
+        data: [row('1')],
+        pagination: { total: 1, page: p + 1, limit: 1000, total_pages: 1 },
+      },
+    }));
+    const out = await connector.listSites!();
+    expect(out).toMatchObject({ complete: false, incompleteReason: 'page_mismatch', sites: [] });
+  });
+
   it('errors pass through unchanged, recognised by name (401 is the global auth error)', async () => {
     const { connector } = connectorWith(() => ({
       status: 401,

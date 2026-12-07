@@ -114,6 +114,41 @@ describe('redactFixtureSites', () => {
     expect(JSON.stringify(out)).not.toContain('secret');
   });
 
+  it('security review L1: a position sent as text, or not finite, is null; never committed at full precision', () => {
+    const out = redactFixtureSites({
+      data: [
+        { id: '1', name: 'a', latitude: '25.204849', longitude: '55.270783' },
+        { id: '2', name: 'b', latitude: 25.204849, longitude: '55.270783' },
+        { id: '3', name: 'c', latitude: true, longitude: { v: 55.27 } },
+      ],
+    }) as { data: Record<string, unknown>[] };
+    expect(out.data.map((r) => [r['latitude'], r['longitude']])).toEqual([
+      [null, null],
+      [25.205, null],
+      [null, null],
+    ]);
+    expect(JSON.stringify(out)).not.toContain('25.204849');
+    expect(JSON.stringify(out)).not.toContain('55.270783');
+  });
+
+  it('security review L1: a name or type name that looks like a position is null', () => {
+    const out = redactFixtureSites({
+      data: [
+        {
+          id: '1',
+          name: 'Yard at 25.2048, 55.2708',
+          category_id: 1,
+          category_name: 'lat 25.20',
+          latitude: null,
+          longitude: null,
+        },
+        { id: '2', name: 'Pune WTP', category_id: 1, category_name: 'Water Treatment Plant' },
+      ],
+    }) as { data: Record<string, unknown>[] };
+    expect(out.data[0]).toMatchObject({ name: null, category_name: null });
+    expect(out.data[1]).toMatchObject({ name: 'Pune WTP', category_name: 'Water Treatment Plant' });
+  });
+
   it('is idempotent and keeps a refusal envelope', () => {
     const once = redactFixtureSites(body);
     expect(redactFixtureSites(once)).toEqual(once);

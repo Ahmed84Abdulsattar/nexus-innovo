@@ -70,11 +70,11 @@ export class DatomsConnector implements SourceConnector {
    * page). Errors pass through unchanged (see `SourceConnector.listSites`): a 403 is endpoint-scoped.
    */
   async listSites(options: ListSitesOptions = {}): Promise<SourceSiteCatalogue> {
-    const { sites, total, complete, invalidRows, capped } = await this.api.listSites(
-      options.signal ? { signal: options.signal } : {},
-    );
+    const { sites, total, complete, invalidRows, capped, incompleteReason } =
+      await this.api.listSites(options.signal ? { signal: options.signal } : {});
     const out: SourceSiteCatalogue = { sites, complete, invalidRows, capped };
     if (total !== undefined) out.total = total;
+    if (incompleteReason !== undefined) out.incompleteReason = incompleteReason;
     return out;
   }
 

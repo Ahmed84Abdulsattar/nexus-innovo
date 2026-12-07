@@ -3,7 +3,9 @@ import {
   SITES_LIST_PATH,
   SITES_PAGE_LIMIT,
   SITE_MAX_BYTES,
+  mapAsset,
   mapSite,
+  mapSiteId,
   mapSiteTypeId,
   mapSitesPage,
   sitesListQuery,
@@ -93,6 +95,19 @@ describe('mapSite: every field of the reference', () => {
   });
 
   describe('id', () => {
+    it('security review L2: an unsafe integer id is invalid, in List Sites and in the asset site_id', () => {
+      for (const id of [1e21, 2 ** 53, 2 ** 53 + 2, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(mapSite(row({ id }))).toBeUndefined();
+        expect(mapSiteId(id)).toBeUndefined();
+        const asset = mapAsset({ id: 'a1', site_id: id, site_name: 'X' });
+        expect(asset.siteExternalId).toBeUndefined();
+        expect(asset.reportedSite.externalId).toBeNull();
+      }
+      expect(mapSite(row({ id: Number.MAX_SAFE_INTEGER }))?.externalId).toBe('9007199254740991');
+      expect(mapSiteId(Number.MAX_SAFE_INTEGER)).toBe('9007199254740991');
+      expect(mapAsset({ id: 'a1', site_id: 1270 }).siteExternalId).toBe('1270');
+    });
+
     it.each([
       ['4127', '4127'],
       ['  4127 ', '4127'],
@@ -159,13 +174,24 @@ describe('mapSite: every field of the reference', () => {
       expect(mapSite(row({ category_id: v }))?.siteTypeId).toBe(want);
     });
 
-    it.each([[-1], [1.5], [''], ['a b'], ['x'.repeat(65)], [null], [true], [NaN]])(
-      'type id %j is absent',
-      (v) => {
-        expect(mapSiteTypeId(v)).toBeUndefined();
-        expect(mapSite(row({ category_id: v }))).not.toHaveProperty('siteTypeId');
-      },
-    );
+    it.each([
+      [-1],
+      [1.5],
+      [''],
+      ['a b'],
+      ['x'.repeat(65)],
+      [null],
+      [true],
+      [NaN],
+      // Security review L2: unsafe integers are absent ("1e+21", or digits that lost precision).
+      [1e21],
+      [2 ** 53],
+      [Number.MAX_VALUE],
+      [Infinity],
+    ])('type id %j is absent', (v) => {
+      expect(mapSiteTypeId(v)).toBeUndefined();
+      expect(mapSite(row({ category_id: v }))).not.toHaveProperty('siteTypeId');
+    });
 
     it('type id 67 is a site type, passed through (never compared with the asset category lists)', () => {
       expect(mapSite(row({ category_id: 67 }))).toMatchObject({

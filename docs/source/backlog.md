@@ -1330,7 +1330,7 @@
 - **Requirement:** R-10, R-62, N-07
 - **Depends on:** none (D21-01 merged)
 - **Estimate (days):** 2
-- **Acceptance check:** Field names only in `mapping.ts` (grep test); every reference field maps; an invalid row is dropped, counted and makes the walk incomplete; a 403 raises `authScope = 'endpoint'`, `endpoint = 'sites.list'`; 61st call in a minute refused at share 1.0, 7th at 0.1; a 429 on `sites` leaves `assets` and `bulk` callable; `GET /sites` passes the product path allow-list and nothing else new does; a recorded site with `category_id` 67 is not nulled (separate redaction path); fixtures marked synthetic
+- **Acceptance check:** Field names only in `mapping.ts` (grep test); every reference field maps; an invalid row is dropped, counted and makes the walk incomplete; a 403 raises `authScope = 'endpoint'`, `endpoint = 'sites.list'`; the 55th call in a minute refused at share 1.0, the 6th at 0.1 (the 90% rule of the tracker); a 429 on `sites` leaves `assets` and `bulk` callable; `GET /sites` passes the product path allow-list and nothing else new does; a recorded site with `category_id` 67 is not nulled (separate redaction path); fixtures marked synthetic
 
 ### D21-06c · Connector seam: `SourceSite` (type id and name), `SourceSiteCatalogue`, `listSites(options)`; the DATOMS and fake connectors implement it
 - **Sprint:** D21
@@ -1360,7 +1360,7 @@
 - **Requirement:** R-62, R-61, N-07
 - **Depends on:** D21-06c, D21-06d
 - **Estimate (days):** 2
-- **Acceptance check:** 1 sites call per catalogue run; re-running writes nothing; a site missing from 2 complete walks gets `retired_at`, never a delete; an incomplete walk or a 403 retires nothing; more than `catalogue.retire_max_sites_per_run` due gives `site_retire_blocked`; a sites 403 does not pause the poll or the asset walk
+- **Acceptance check:** 1 sites call per catalogue run; re-running writes nothing; a site missing from 2 complete walks gets `retired_at`, never a delete; an incomplete walk or a 403 retires nothing; more than `catalogue.retire_max_sites_per_run` due gives `site_retire_blocked`; a complete walk with 0 sites while active site records exist, or one that would retire the last active site, retires nothing and records `site_retire_blocked`; a sites 403 does not pause the poll or the asset walk
 
 ### D21-06f · Worker linking: every site goes to `SiteLinker`; created projects get position and type; source-owned fields fed on change; link and project retirement per ADR 0012 section 5
 - **Sprint:** D21
