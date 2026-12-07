@@ -73,6 +73,7 @@ PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/we
 - [ ] No per-poll writes beyond packets, latest values and real changes (`06` §4).
 - [ ] No hard-coded sites, asset types, parameters or statuses.
 - [ ] Every endpoint has `@RequirePermission`, and project data goes through `withProjectScope`.
+- [ ] Event endpoints scope asset events by `asset_project_period` at `occurred_at`, site events by their project, and never return unresolved events; event text and positions go through `redactEventPositions` on write and on read (ADR 0015 §5, §7).
 - [ ] No status, threshold or alert invented by Nexus.
 - [ ] Time handled as UTC in storage, Asia/Dubai in display.
 - [ ] Queries on partitioned tables have a time filter.
