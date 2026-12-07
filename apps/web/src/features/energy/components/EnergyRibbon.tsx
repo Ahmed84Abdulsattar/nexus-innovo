@@ -88,7 +88,11 @@ function SiteRecord({ item }: { item: EnergyValues }) {
                 {entry.displayName ?? entry.key}
               </dt>
               <dd className="text-right font-medium">
-                <ReportedValue value={entry.value} unit={entry.unit} />
+                <ReportedValue
+                  value={entry.value}
+                  unit={entry.unit}
+                  displayFormat={entry.displayFormat}
+                />
               </dd>
             </div>
           ))}

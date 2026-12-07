@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
+import type { DisplayFormat } from '../../../lib/format-reported';
 import { formatCount } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
@@ -30,12 +31,15 @@ function Table({
   daily,
   raw,
   caption,
+  format,
 }: {
   points: readonly HistoryPoint[];
   bucketSeconds: number;
   daily: boolean;
   raw: boolean;
   caption: string;
+  /** The series' display hint (Q84): values read as a time or a duration; the reported number is in the title. */
+  format: DisplayFormat | null;
 }) {
   const when = (t: string | number) => (daily ? formatDubaiDay(t) : formatDubaiDateTime(t));
   const rows = bucketRows(points, bucketSeconds);
@@ -99,21 +103,21 @@ function Table({
                 </td>
                 {raw ? (
                   <td className={cell}>
-                    <ReportedValue value={row.point.avg} />
+                    <ReportedValue value={row.point.avg} displayFormat={format} />
                   </td>
                 ) : (
                   <>
                     <td className={cell}>
-                      <ReportedValue value={row.point.avg} />
+                      <ReportedValue value={row.point.avg} displayFormat={format} />
                     </td>
                     <td className={cell}>
-                      <ReportedValue value={row.point.min} />
+                      <ReportedValue value={row.point.min} displayFormat={format} />
                     </td>
                     <td className={cell}>
-                      <ReportedValue value={row.point.max} />
+                      <ReportedValue value={row.point.max} displayFormat={format} />
                     </td>
                     <td className={cell}>
-                      <ReportedValue value={row.point.last} />
+                      <ReportedValue value={row.point.last} displayFormat={format} />
                     </td>
                     <td className={cell}>{formatCount(row.point.count)}</td>
                     <td className={cell}>
@@ -147,11 +151,17 @@ export function BucketTables({
   const raw = response.resolution === 'packet';
   const entries = response.series.flatMap((s, index) => {
     if (s.withheld) return [];
-    const main = { key: `${index}`, label: labels[index]!, points: s.points };
+    const main = {
+      key: `${index}`,
+      label: labels[index]!,
+      format: s.displayFormat ?? null,
+      points: s.points,
+    };
     return compare && s.compare
       ? [
           main,
           {
+            ...main,
             key: `${index}-previous`,
             label: `${labels[index]} (previous period)`,
             points: s.compare.points,
@@ -186,6 +196,7 @@ export function BucketTables({
                 daily={daily}
                 raw={raw}
                 caption={entry.label}
+                format={entry.format}
               />
             </div>
           ) : null}

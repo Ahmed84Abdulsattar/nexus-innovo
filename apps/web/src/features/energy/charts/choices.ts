@@ -1,4 +1,5 @@
 import type { EnergyValues } from '@nexus/shared';
+import { unitForHint, type DisplayFormat } from '../../../lib/format-reported';
 
 /**
  * The trend charts of the energy page (S5-08, R-31, R-32) and the parameter keys each one prefers,
@@ -45,7 +46,9 @@ export function chartChoices(
       const value = asset.values.find((entry) => entry.key === key);
       if (!value || typeof value.value !== 'number') return false;
       names.add(value.displayName ?? key);
-      if (value.unit) units.add(value.unit);
+      // A hinted value (Q84) reads as a time or a duration with its own unit.
+      const unit = unitForHint(value.unit, value.displayFormat);
+      if (unit) units.add(unit);
       return true;
     });
     return reporting.length === 0
@@ -54,11 +57,18 @@ export function chartChoices(
   });
 }
 
-/** The asset's own display name and unit for the key (ADR 0011), raw key and no unit when missing. */
+/**
+ * The asset's own display name, unit and display hint for the key (ADR 0011, Q84); the raw key, no
+ * unit and no hint when missing.
+ */
 export function seriesMeta(
   asset: EnergyValues,
   key: string,
-): { name: string; unit: string | null } {
+): { name: string; unit: string | null; displayFormat: DisplayFormat | null } {
   const value = asset.values.find((entry) => entry.key === key);
-  return { name: value?.displayName ?? key, unit: value?.unit ?? null };
+  return {
+    name: value?.displayName ?? key,
+    unit: value?.unit ?? null,
+    displayFormat: value?.displayFormat ?? null,
+  };
 }

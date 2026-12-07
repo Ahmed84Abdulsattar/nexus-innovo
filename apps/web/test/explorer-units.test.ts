@@ -101,8 +101,8 @@ describe('chart data', () => {
       series({ unit: 'deg', parameter: 'lat', withheld: true }),
     ]);
     expect(groups).toEqual([
-      { units: ['kW', 'Hz'], members: [0, 1, 2] },
-      { units: [null], members: [3] },
+      { units: ['kW', 'Hz'], formats: [null, null], members: [0, 1, 2] },
+      { units: [null], formats: [null], members: [3] },
     ]);
   });
 

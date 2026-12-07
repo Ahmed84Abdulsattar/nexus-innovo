@@ -72,6 +72,15 @@ async function seed() {
               ('sample', $1, 'flt_oil', 'Low oil pressure fault', NULL, $2)`,
       [`${TAG} DG`, `${TAG}_flags`],
     );
+    // Q84: display hints are data. A time in Unix seconds, a 0 time and a duration in seconds.
+    await q(
+      `INSERT INTO telemetry.parameter
+         (source_system, source_type_name, key, display_name, unit, category, display_format)
+       VALUES ('sample', $1, 'e2e_t_start', 'Filling start', NULL, 'fuel', 'unix_seconds'),
+              ('sample', $1, 'e2e_t_end', 'Drain start', NULL, 'fuel', 'unix_seconds'),
+              ('sample', $1, 'e2e_idle', 'Idle run hour', 'Sec', 'fuel', 'duration_seconds')`,
+      [`${TAG} DG`],
+    );
     const insert = async (
       n: number,
       name: string,
@@ -126,7 +135,18 @@ async function seed() {
       `INSERT INTO telemetry.latest_packet (asset_id, ts, values)
        VALUES ($1, now() - interval '20 seconds', $2::jsonb),
               ($3, now() - interval '3 days', '{}'::jsonb)`,
-      [generatorId, JSON.stringify({ kw: 250.5, flt_oil: 0, e2e_raw: 7 }), craneId],
+      [
+        generatorId,
+        JSON.stringify({
+          kw: 250.5,
+          flt_oil: 0,
+          e2e_raw: 7,
+          e2e_t_start: 1_760_000_000,
+          e2e_t_end: 0,
+          e2e_idle: 12_300,
+        }),
+        craneId,
+      ],
     );
     // Observed history, yesterday (Dubai): stopped 06:00 to 09:00, nothing seen 09:00 to 10:00, then running
     // (still in force). Today the running segment covers the whole day up to now.
@@ -279,6 +299,17 @@ for (const viewport of [
       );
       // A key with no dictionary row keeps its raw key.
       await expect(values.getByLabel(`${GENERATOR} Other values`)).toContainText('e2e_raw');
+      // Q84: a Unix time reads as a Dubai date-time, a duration as hours and minutes ("Sec" not
+      // added), the reported value stays in the title, and a reported 0 time stays 0.
+      const fuel = values.getByLabel(`${GENERATOR} Fuel`);
+      const started = fuel.getByText(/09 Oct 2025,? 12:53:20/);
+      await expect(started).toHaveAttribute('title', 'Reported value: 1760000000');
+      await expect(fuel.getByText('3 h 25 min', { exact: true })).toHaveAttribute(
+        'title',
+        'Reported value: 12300 Sec',
+      );
+      await expect(fuel).not.toContainText('1970');
+      await expect(fuel).not.toContainText('min Sec');
 
       // Today: the running status has been in force since yesterday 10:00.
       const timeline = page.getByRole('region', { name: 'Status timeline' });

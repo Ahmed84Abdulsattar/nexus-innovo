@@ -46,7 +46,9 @@ function Missing() {
 function ValueCell({ row, column }: { row: EnergyRow; column: ParamColumn }) {
   const value = row.values.get(column.key);
   if (!value) return <Missing />;
-  return <ReportedValue value={value.value} unit={value.unit} />;
+  return (
+    <ReportedValue value={value.value} unit={value.unit} displayFormat={value.displayFormat} />
+  );
 }
 
 function StatusSince({ value }: { value: string | null | undefined }) {

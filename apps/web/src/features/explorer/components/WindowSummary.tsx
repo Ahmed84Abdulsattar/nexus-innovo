@@ -1,5 +1,6 @@
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
-import { formatCount, unitSuffix } from '../format';
+import type { DisplayFormat } from '../../../lib/format-reported';
+import { formatCount } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 import { seriesColorVar } from '../chart/palette';
@@ -35,11 +36,14 @@ function Pick({
   point,
   field,
   unit,
+  format,
   daily,
 }: {
   point: HistoryPoint | undefined;
   field: 'min' | 'max';
   unit: string | null;
+  /** The display hint of the series (Q84): the value reads as a time or a duration. */
+  format: DisplayFormat | null;
   daily: boolean;
 }) {
   if (!point) return <span>—</span>;
@@ -47,8 +51,7 @@ function Pick({
   return (
     <span>
       <span className="font-medium">
-        <ReportedValue value={point[field]} />
-        {unitSuffix(unit)}
+        <ReportedValue value={point[field]} unit={unit} displayFormat={format} />
       </span>{' '}
       <span className="text-xs text-fg-muted">
         bucket of <time dateTime={point.t}>{when}</time>
@@ -71,7 +74,14 @@ export function WindowSummary({
   const raw = response.resolution === 'packet';
   const rows = response.series.flatMap((s, index) => {
     if (s.withheld) return [];
-    const main = { key: `${index}`, index, label: labels[index]!, unit: s.unit, points: s.points };
+    const main = {
+      key: `${index}`,
+      index,
+      label: labels[index]!,
+      unit: s.unit,
+      format: s.displayFormat ?? null,
+      points: s.points,
+    };
     return compare && s.compare
       ? [
           main,
@@ -115,11 +125,23 @@ export function WindowSummary({
                 <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
                   <dt className="text-fg-muted">{raw ? 'Lowest reading' : 'Lowest min'}</dt>
                   <dd>
-                    <Pick point={e.lowest} field="min" unit={row.unit} daily={daily} />
+                    <Pick
+                      point={e.lowest}
+                      field="min"
+                      unit={row.unit}
+                      format={row.format}
+                      daily={daily}
+                    />
                   </dd>
                   <dt className="text-fg-muted">{raw ? 'Highest reading' : 'Highest max'}</dt>
                   <dd>
-                    <Pick point={e.highest} field="max" unit={row.unit} daily={daily} />
+                    <Pick
+                      point={e.highest}
+                      field="max"
+                      unit={row.unit}
+                      format={row.format}
+                      daily={daily}
+                    />
                   </dd>
                   <dt className="text-fg-muted">{raw ? 'Readings' : 'Buckets'}</dt>
                   <dd>

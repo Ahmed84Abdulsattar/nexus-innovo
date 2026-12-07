@@ -100,7 +100,12 @@ export function LatestValues({
                     {entry.displayName ?? <code className="font-mono text-xs">{entry.key}</code>}
                   </dt>
                   <dd className="min-w-0 text-right [overflow-wrap:anywhere]">
-                    <ReportedValue value={entry.value} unit={entry.unit} className="font-medium" />
+                    <ReportedValue
+                      value={entry.value}
+                      unit={entry.unit}
+                      displayFormat={entry.displayFormat}
+                      className="font-medium"
+                    />
                     <time dateTime={entry.ts} className="ml-2 text-xs text-fg-muted">
                       {formatDubai(entry.ts)}
                     </time>
