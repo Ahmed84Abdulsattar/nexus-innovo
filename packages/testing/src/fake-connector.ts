@@ -21,9 +21,13 @@ import type {
 
 /**
  * A scripted page. `readTo` may be left out: the fake then reports the requested `to` (a source that echoed the
- * window as asked). Like the real client, the yielded `readTo` is the smallest one so far in the walk.
+ * window as asked). Like the real client, the yielded `readTo` is the smallest one so far in the walk. `last` may be
+ * left out: the fake then marks the final scripted step (and a capped page) as the last page.
  */
-export type FakeEventPage = Omit<SourceEventPage, 'readTo'> & { readTo?: Date };
+export type FakeEventPage = Omit<SourceEventPage, 'readTo' | 'last'> & {
+  readTo?: Date;
+  last?: boolean;
+};
 
 /** One step of a scripted events read: a page to yield, or an error to throw at that point. */
 export type FakeEventStep = FakeEventPage | Error;
@@ -338,7 +342,7 @@ export class FakeConnector implements SourceConnector {
         read.error = answer.name;
         throw answer;
       }
-      for (const step of answer) {
+      for (const [index, step] of answer.entries()) {
         // Like the real client: the signal is checked before every request, so an abort stops between pages.
         signal?.throwIfAborted();
         if (read.pages >= maxPages) {
@@ -358,7 +362,8 @@ export class FakeConnector implements SourceConnector {
         this.eventCalls += step.attempts;
         read.pages++;
         if (step.readTo && step.readTo.getTime() < readTo.getTime()) readTo = new Date(step.readTo);
-        yield { ...step, readTo: new Date(readTo) };
+        const last = step.last ?? (step.totalCapped || index === answer.length - 1);
+        yield { ...step, readTo: new Date(readTo), last };
         // Like the real client: a capped page is the last one of the walk.
         if (step.totalCapped) break;
       }

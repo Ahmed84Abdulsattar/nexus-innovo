@@ -41,7 +41,7 @@ describe('FakeConnector: events', () => {
     const pages = await read(c, win(2));
     expect(pages.flatMap((p) => p.events.map((e) => e.externalId))).toEqual(['a', 'b']);
     // Another window: one empty page.
-    expect(await read(c, win(1))).toEqual([{ ...eventPage([]), readTo: win(1).to }]);
+    expect(await read(c, win(1))).toEqual([{ ...eventPage([]), readTo: win(1).to, last: true }]);
     expect(c.eventReads.map((r) => [r.window.from.toISOString(), r.pages, r.stoppedEarly])).toEqual(
       [
         ['2026-10-18T10:00:00.000Z', 2, false],
@@ -211,7 +211,30 @@ describe('FakeConnector: events', () => {
     expect(c.eventReads[0]).toMatchObject({ pages: 1, stoppedEarly: true });
     expect(c.eventCalls).toBe(1);
     // `times: 1` used up: the next read of any window gets an empty page.
-    expect(await read(c, win(24, 24))).toEqual([{ ...eventPage([]), readTo: win(24, 24).to }]);
+    expect(await read(c, win(24, 24))).toEqual([
+      { ...eventPage([]), readTo: win(24, 24).to, last: true },
+    ]);
+  });
+
+  it('`last`: the final scripted page (or a capped one) is the last; a script may set it', async () => {
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), eventPage([fakeEvent()])],
+    });
+    expect((await read(c, win(1))).map((p) => p.last)).toEqual([false, true]);
+    const set = new FakeConnector({
+      events: () => [eventPage([fakeEvent()], { last: false })],
+    });
+    expect((await read(set, win(1))).map((p) => p.last)).toEqual([false]);
+    const beforeError = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), fakeSourceError('server')],
+    });
+    const seen: boolean[] = [];
+    await expect(
+      (async () => {
+        for await (const p of beforeError.readEvents!(win(1))) seen.push(p.last);
+      })(),
+    ).rejects.toMatchObject({ name: 'DatomsApiError' });
+    expect(seen).toEqual([false]);
   });
 
   it('the abort signal is honoured between pages: no further page is requested', async () => {

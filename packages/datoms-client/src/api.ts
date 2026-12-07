@@ -790,7 +790,7 @@ export class DatomsApi {
   async *listEvents(
     window: EventsWindow,
     options: { signal?: AbortSignal; maxPages?: number } = {},
-  ): AsyncGenerator<MappedEventsPage & { attempts: number; readTo: Date }> {
+  ): AsyncGenerator<MappedEventsPage & { attempts: number; readTo: Date; last: boolean }> {
     const { signal } = options;
     const fixed: EventsWindow = { from: new Date(window.from), to: new Date(window.to) };
     assertEventsWindow(fixed, this.now());
@@ -862,11 +862,11 @@ export class DatomsApi {
       if (mapped.window && mapped.window.to.getTime() < readTo.getTime()) {
         readTo = new Date(mapped.window.to);
       }
-      yield { ...mapped, attempts: attempts.count, readTo: new Date(readTo) };
-      // A capped page ends the walk: the window is too big to read whole (the caller splits it).
-      if (mapped.totalCapped) return;
-      // The last page (an empty first page with a page count of 0 is the normal end of an empty window).
-      if (page >= expectedPages) return;
+      // A capped page ends the walk: the window is too big to read whole (the caller splits it). The last page (an
+      // empty first page with a page count of 0 is the normal end of an empty window) ends it too, with no request.
+      const last = mapped.totalCapped || page >= expectedPages;
+      yield { ...mapped, attempts: attempts.count, readTo: new Date(readTo), last };
+      if (last) return;
     }
   }
 

@@ -181,13 +181,18 @@ nexus/
 │           ├── rollup/               # rollups (S4-01): rollup-runner (one tick: closed windows, asset batches, late buckets, retention floors),
 │           │                         #   rollup-store (SQL), rollup-state (progress in integration.cursor), rollup-time (Dubai days)
 │           ├── state/                # asset-state sync (S3-03): status and location from the Asset List, on change only
+│           ├── events/               # DATOMS Customer Events (ADR 0015, D21-03e/f): events-rules (pure redaction + row),
+│           │                         #   event-resolver (privacy lists, asset/site links), events-store (insert-only, fill-once
+│           │                         #   links, resolve pass), events-settings, events-state (cursor in integration.cursor),
+│           │                         #   events-windows (pure planner), events-runner (one tick: windows, sweep, sync_run)
 │           ├── budget/               # api-call-store: integration.api_call as the budget's memory, learned page size in integration.cursor
 │           ├── jobs/
 │           │   ├── catalogue-sync.job.ts   # hourly (+ early on unknown ids): assets, nameplate; safe retire
 │           │   ├── live-poll.job.ts        # 60 s default, per asset type: BULK endpoint only (ADR 0010) →
-│           │   │                           #   packets, latest values, parameters (no separate events job)
+│           │   │                           #   packets, latest values, parameters (events: events-sync)
 │           │   ├── asset-state.job.ts      # 300 s + after each catalogue sync: status and location from the Asset List
-│           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401/403
+│           │   ├── events-sync.job.ts      # 60 s x the events slow-down: Customer Events (ADR 0015), own 403 switch-off
+│           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401 (or a 403 of the Asset List / bulk)
 │           │   ├── rollup.job.ts           # SQL once per CLOSED 5-min bucket (+2 poll intervals), then 1h, 1d (ADR 0007)
 │           │   └── maintenance.job.ts      # daily: create future partitions, drop old ones (archive deferred, ADR 0008)
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)

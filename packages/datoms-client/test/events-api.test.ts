@@ -80,6 +80,8 @@ describe('listEvents: the paging walker', () => {
     });
     const pages = await collect(r.api.listEvents(WINDOW));
     expect(pages.flatMap((p) => p.events.map((e) => e.externalId))).toEqual(['1', '2', '3', '4']);
+    // `last` marks the page after which the walk makes no request (D21-03e/03f security review L2).
+    expect(pages.map((p) => p.last)).toEqual([false, true]);
     expect(r.calls).toHaveLength(2);
     for (const [i, call] of r.calls.entries()) {
       expect(call.method).toBe('GET');
@@ -130,7 +132,8 @@ describe('listEvents: the paging walker', () => {
 
   it('stops on an empty window and on the last page; reports totalCapped on every page', async () => {
     const empty = eventsRig(() => page([], 1, 0));
-    expect(await collect(empty.api.listEvents(WINDOW))).toHaveLength(1);
+    const emptyPages = await collect(empty.api.listEvents(WINDOW));
+    expect(emptyPages.map((p) => p.last)).toEqual([true]);
     expect(empty.calls).toHaveLength(1);
     // An empty page before the reported last page is a short walk (security re-check N2), never a normal end.
     const short = eventsRig(() => page([], 1, 5));
@@ -147,6 +150,7 @@ describe('listEvents: the paging walker', () => {
     const it = capped.api.listEvents(WINDOW);
     const first = await it.next();
     expect((first.value as MappedEventsPage).totalCapped).toBe(true);
+    expect((first.value as { last: boolean }).last).toBe(true);
     await it.return(undefined); // the caller splits the window and stops here
     expect(capped.calls).toHaveLength(1);
   });

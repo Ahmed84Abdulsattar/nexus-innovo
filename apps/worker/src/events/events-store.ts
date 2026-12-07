@@ -107,7 +107,9 @@ export class EventsStore {
 
   /**
    * The partitions of `events.event` (read once per run from the catalog, as the live poll does for packets). An event
-   * outside every one of them is skipped and counted (`historySkipped`): the INSERT would otherwise fail the page.
+   * OLDER than the oldest one is skipped and counted (`historySkipped`): its month is past retention and will never
+   * get a partition. Anything else (newer than the newest partition, or in a gap) goes to the INSERT and fails the
+   * page (`EventsStoreError`), so the window stays unread and is read again after maintenance (security review L1).
    */
   async loadPartitions(): Promise<EventPartition[]> {
     const res = await sql<{ lo: string | null; hi: string | null }>`
@@ -149,10 +151,10 @@ export class EventsStore {
     }
     result.received = unique.size;
     const storable: SourceEvent[] = [];
+    const oldest = partitions.reduce((m, p) => Math.min(m, p.fromMs), Number.POSITIVE_INFINITY);
     for (const e of unique.values()) {
-      const t = e.occurredAt.getTime();
-      if (partitions.some((p) => t >= p.fromMs && t < p.toMs)) storable.push(e);
-      else result.historySkipped++;
+      if (e.occurredAt.getTime() < oldest) result.historySkipped++;
+      else storable.push(e);
     }
     if (storable.length === 0) return result;
 
@@ -239,14 +241,15 @@ export class EventsStore {
 
   /**
    * The hourly resolve pass (ADR 0015 section 4; D21-03e step 5): fills the link of stored events that had none,
-   * over the last `backfillDays`, now that the catalogue or a site link knows the entity. At most `RESOLVE_MAX_ROWS`
-   * rows per run. Only the link is written; a row stored redacted stays redacted (the fill-once trigger and the column
-   * grant forbid anything else). Returns the number of rows linked.
+   * that occurred at or after `since` (the runner passes now - `events.backfill_days`, a bound parameter so the planner
+   * can prune partitions), now that the catalogue or a site link knows the entity. At most `RESOLVE_MAX_ROWS` rows per
+   * run. Only the link is written; a row stored redacted stays redacted (the fill-once trigger and the column grant
+   * forbid anything else; an unresolved event was stored with all its free text withheld, security review M2). A site
+   * event is linked only if it occurred while the site's active link stood (L4). Returns the number of rows linked.
    */
-  async resolveUnlinked(backfillDays: number, signal?: AbortSignal): Promise<number> {
+  async resolveUnlinked(since: Date, signal?: AbortSignal): Promise<number> {
     try {
       return await this.tx(signal, async (trx) => {
-        const since = sql`clock_timestamp() - make_interval(days => ${backfillDays}::int)`;
         const assets = await sql`
           WITH cand AS (
             SELECT e.id, e.occurred_at, a.id AS asset_id
@@ -273,6 +276,8 @@ export class EventsStore {
             JOIN core.project_source ps
               ON ps.source_system = e.source_system AND ps.external_id = e.payload->>'entityExternalId'
              AND ps.unlinked_at IS NULL
+             AND ps.linked_at <= e.occurred_at
+             AND (ps.retired_at IS NULL OR e.occurred_at < ps.retired_at)
             WHERE e.source_system = ${this.sourceSystem}
               AND e.asset_id IS NULL AND e.project_id IS NULL
               AND e.occurred_at >= ${since}

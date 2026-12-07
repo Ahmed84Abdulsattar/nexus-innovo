@@ -104,14 +104,21 @@ export function entityLookup(
 /**
  * Builds the stored row of one event (ADR 0015 sections 3.1, 4 and 7):
  * 1. Redaction first, with `redactEventPositions` and `eventLocationDecision` (`@nexus/shared`). A site event, an
- *    unresolved event and an unknown `entityType` have no asset, so their location is never shown (fail closed); an
- *    asset of a withheld or unknown category (or with an unreadable withheld list) has all its free text withheld.
+ *    unresolved event and an unknown `entityType` have no asset, so their location is never shown (fail closed).
+ *    ALL free text is withheld (message, rule name and so the title, text values and thresholds, operator, unit) for:
+ *    an asset of a withheld or unknown category (or with an unreadable withheld list), and every UNRESOLVED event (an
+ *    asset or site Nexus does not know, or another entity type). An unresolved event may later be linked to an asset
+ *    of any category by the resolve pass and is kept for years, so it is stored as if withheld (Q87 "keep strict";
+ *    D21-03e/03f security review M2). A linked site event keeps its text unless it looks like a position.
  * 2. `operator` and `unit` follow the same rule as text values (Q87; the shared function does this on the events API
- *    branch, D21-04a): set to null for a withheld or unknown category and for an event with no known asset or site
- *    (unresolved), and, for any other event whose location is not shown, when they look like a position. Applied
- *    here too, so the result is the same whichever shared version is installed.
- * 3. The row is built from the redacted copy only: `title` is the redacted rule name, never the message.
- * 4. Links: asset event -> `assetId` only; site event -> `projectId` only; otherwise both null (unresolved).
+ *    branch, D21-04a): null whenever the text is withheld, and, for any other event whose location is not shown,
+ *    when they look like a position. Applied here too, so the result is the same whichever shared version is
+ *    installed.
+ * 3. `category`, `source_state` (DATOMS `trigger_type`) and `payload.entityType` are vendor free text too: when the
+ *    location is not shown they are set to null if they look like a position (security review L7). All three columns
+ *    are nullable; null shows as "no data", never a guess.
+ * 4. The row is built from the redacted copy only: `title` is the redacted rule name, never the message.
+ * 5. Links: asset event -> `assetId` only; site event -> `projectId` only; otherwise both null (unresolved).
  */
 export function buildEventRow(
   event: SourceEvent,
@@ -124,14 +131,15 @@ export function buildEventRow(
     reviewed: privacy.reviewed,
     withheld: privacy.withheld,
   });
+  // M2: an unresolved event is stored as withheld (all free text), whatever its entity type.
+  const textWithheld = decision.categoryWithheld || link.kind === 'none';
   const redacted = redactEventPositions(event, decision.locationShown, {
-    categoryWithheld: decision.categoryWithheld,
+    categoryWithheld: textWithheld,
   });
   const safe = redacted.event;
 
   let positionValuesRemoved = redacted.positionValuesRemoved;
-  const shown = decision.locationShown && !decision.categoryWithheld;
-  const textWithheld = decision.categoryWithheld || link.kind === 'none';
+  const shown = decision.locationShown && !textWithheld;
   const scrub = (v: string | null): string | null => {
     if (shown || v === null) return v;
     if (textWithheld || containsCoordinates(v)) {
@@ -160,22 +168,37 @@ export function buildEventRow(
     counts.messageWithheld ||
     counts.ruleNameWithheld;
 
+  // L7: vendor labels that look like a position are not kept when the location is not shown.
+  const label = (v: string | null | undefined): string | null => {
+    if (v === undefined || v === null) return null;
+    if (!shown && containsCoordinates(v)) {
+      positionValuesRemoved += 1;
+      counts.positionValuesRemoved = positionValuesRemoved;
+      return null;
+    }
+    return v;
+  };
+  const category = label(event.category);
+  const sourceState = label(event.triggerType);
+  const entityType = label(event.entityType);
+  const anyRemovedNow = anyRemoved || counts.positionValuesRemoved > 0;
+
   const ruleName = safe.ruleName ?? null;
   const payload: EventPayload = {
-    entityType: event.entityType ?? null,
+    entityType,
     entityExternalId: event.entityExternalId ?? null,
     recordedAt: event.recordedAt ? event.recordedAt.toISOString() : null,
     ruleName,
     ruleParams,
-    ...(anyRemoved ? { redaction: counts } : {}),
+    ...(anyRemovedNow ? { redaction: counts } : {}),
   };
 
   return {
     row: {
       externalId: event.externalId,
       occurredAt: event.occurredAt,
-      category: event.category ?? null,
-      sourceState: event.triggerType ?? null,
+      category,
+      sourceState,
       message: safe.message,
       title: ruleName ?? '',
       payload,

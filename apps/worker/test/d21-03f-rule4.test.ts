@@ -29,7 +29,9 @@ describe('rule 4: only the worker events job reads DATOMS events', () => {
       Record<string, string> | undefined
     >;
     // Runtime dependencies only: the API's tests may seed with the fixture connector (a dev dependency).
-    expect(Object.keys(pkg['dependencies'] ?? {}).filter((d) => /datoms/.test(d))).toEqual([]);
+    expect(
+      Object.keys(pkg['dependencies'] ?? {}).filter((d) => /datoms|connectors-/.test(d)),
+    ).toEqual([]);
     const offenders = files(join(root, 'apps/api/src')).filter((f) =>
       /from\s+['"]@nexus\/(datoms-client|connectors-datoms)/.test(readFileSync(f, 'utf8')),
     );

@@ -23,6 +23,12 @@ export interface ForwardWindow {
  * The next forward window, or undefined when everything up to `now` has been read. `firstOfTick`: the first window of
  * a tick starts `events.lookback_minutes` before `readThrough` (events DATOMS records late); later windows of the
  * same tick start at `readThrough`.
+ *
+ * The lookback is capped by HALF the span (security review M1): `from = readThrough - min(lookback, spanMs / 2)`, so
+ * every window is at most `spanMs` long and reaches at least half of it past `readThrough`. When a busy window had to
+ * be cut, the next one really is shorter, a tick of its calls moves the mark, and the mark gains on the clock (half a
+ * span per tick, not a fixed minute that a 1-minute tick would only keep pace with). The lookback it gives up is
+ * re-read by the sweep.
  */
 export function nextForwardWindow(
   now: number,
@@ -37,18 +43,19 @@ export function nextForwardWindow(
   if (readThrough === null) {
     from = floor;
   } else {
-    from = firstOfTick ? readThrough - settings.lookbackMinutes * 60_000 : readThrough;
+    const lookback = Math.min(
+      settings.lookbackMinutes * 60_000,
+      Math.floor(Math.min(Math.max(spanMs, MIN_SPAN_MS), MAX_SPAN_MS) / 2),
+    );
+    from = firstOfTick ? readThrough - lookback : readThrough;
     if (from < floor) {
       backfillLimited = true;
       from = floor;
     }
   }
   if (from >= now) return undefined;
-  const span = Math.min(Math.max(1, spanMs), MAX_SPAN_MS);
-  // A window always reaches at least a minute past readThrough: after the span was cut below the lookback, a tick of
-  // one call must still move the mark (otherwise it would only ever re-read the lookback).
-  const minTo = readThrough === null ? from : Math.max(from, readThrough) + MIN_SPAN_MS;
-  const to = Math.min(Math.max(from + span, minTo), now);
+  const span = Math.min(Math.max(MIN_SPAN_MS, spanMs), MAX_SPAN_MS);
+  const to = Math.min(from + span, now);
   return { kind: to >= now ? 'poll' : 'catchup', from, to, backfillLimited };
 }
 

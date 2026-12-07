@@ -34,16 +34,28 @@ export async function loadEventPrivacy(
   return { reviewed: read(PRIVACY_REVIEWED_KEY), withheld: read(PRIVACY_WITHHELD_KEY) };
 }
 
-/** The links found for one page: asset ids and site ids, by external id (Maps, never object keys). */
+/**
+ * A site's active link: its project, since when it is linked, and when DATOMS retired the site (if it did). A site
+ * event links to the project only if it occurred while this link stood (security review L4).
+ */
+export interface SiteLink {
+  projectId: string;
+  linkedAtMs: number;
+  retiredAtMs: number | null;
+}
+
+/** The links found for one page: asset ids and site links, by external id (Maps, never object keys). */
 export interface ResolvedEntities {
   assets: ReadonlyMap<string, { assetId: string; categoryId: string | null }>;
-  sites: ReadonlyMap<string, string>;
+  sites: ReadonlyMap<string, SiteLink>;
 }
 
 /**
  * Resolves the entities of one page with at most two queries (ADR 0015 section 4; identity only, never a name match):
  * - assets: `core.asset` by (source system, external id), retired included, with `source_type_id` (the category);
- * - sites: the ACTIVE `core.project_source` link (`unlinked_at IS NULL`) of the same source system.
+ * - sites: the ACTIVE `core.project_source` link (`unlinked_at IS NULL`) of the same source system, with `linked_at`
+ *   and `retired_at`; `linkOf` uses it only for events that occurred while the link stood. An old, since-unlinked link
+ *   is never used: it may have been a mistake (a wrong name match), so those events stay unresolved (fail closed).
  */
 export async function resolveEntities(
   db: Reader,
@@ -58,7 +70,7 @@ export async function resolveEntities(
     else if (lookup?.kind === 'site') siteIds.add(lookup.externalId);
   }
   const assets = new Map<string, { assetId: string; categoryId: string | null }>();
-  const sites = new Map<string, string>();
+  const sites = new Map<string, SiteLink>();
   if (assetIds.size > 0) {
     const rows = await db
       .selectFrom('core.asset')
@@ -73,12 +85,18 @@ export async function resolveEntities(
   if (siteIds.size > 0) {
     const rows = await db
       .selectFrom('core.project_source')
-      .select(['external_id', 'project_id'])
+      .select(['external_id', 'project_id', 'linked_at', 'retired_at'])
       .where('source_system', '=', sourceSystem)
       .where('unlinked_at', 'is', null)
       .where('external_id', 'in', [...siteIds])
       .execute();
-    for (const r of rows) sites.set(r.external_id, r.project_id);
+    for (const r of rows) {
+      sites.set(r.external_id, {
+        projectId: r.project_id,
+        linkedAtMs: new Date(r.linked_at).getTime(),
+        retiredAtMs: r.retired_at === null ? null : new Date(r.retired_at).getTime(),
+      });
+    }
   }
   return { assets, sites };
 }
@@ -90,8 +108,18 @@ export function linkOf(event: SourceEvent, resolved: ResolvedEntities): EventLin
     const a = resolved.assets.get(lookup.externalId);
     if (a) return { kind: 'asset', assetId: a.assetId, categoryId: a.categoryId };
   } else if (lookup?.kind === 'site') {
-    const projectId = resolved.sites.get(lookup.externalId);
-    if (projectId !== undefined) return { kind: 'site', projectId };
+    const site = resolved.sites.get(lookup.externalId);
+    if (site !== undefined && siteLinkStood(site, event.occurredAt.getTime())) {
+      return { kind: 'site', projectId: site.projectId };
+    }
   }
   return { kind: 'none' };
+}
+
+/** Did the site link stand when the event occurred? Linked at or before it, and the site not retired by then. */
+export function siteLinkStood(site: SiteLink, occurredAtMs: number): boolean {
+  return (
+    site.linkedAtMs <= occurredAtMs &&
+    (site.retiredAtMs === null || occurredAtMs < site.retiredAtMs)
+  );
 }

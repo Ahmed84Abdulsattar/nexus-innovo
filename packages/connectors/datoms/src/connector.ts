@@ -102,6 +102,8 @@ export class DatomsConnector implements SourceConnector {
         paramsDropped: page.paramsDropped,
         attempts: page.attempts,
         readTo: page.readTo,
+        // Strictly true: anything else keeps the caller's per-tick call check (fail safe).
+        last: page.last === true,
       };
       // `listEvents` checks the signal before every request, so a lost leader term stops the walk between pages.
     }

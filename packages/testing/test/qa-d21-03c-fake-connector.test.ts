@@ -122,8 +122,8 @@ describe('QA FakeConnector', () => {
     const c = new FakeConnector({ events: () => [p1, p2] });
     const w = win(1);
     expect(await read(c, w)).toEqual([
-      { ...p1, readTo: w.to },
-      { ...p2, readTo: w.to },
+      { ...p1, readTo: w.to, last: false },
+      { ...p2, readTo: w.to, last: true },
     ]);
     expect(c.eventReads[0]).toMatchObject({ pages: 2, stoppedEarly: false });
   });

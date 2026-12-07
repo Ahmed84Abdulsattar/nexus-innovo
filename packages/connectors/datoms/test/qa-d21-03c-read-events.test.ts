@@ -87,6 +87,7 @@ describe('QA DatomsConnector.readEvents', () => {
         'attempts',
         'events',
         'invalid',
+        'last',
         'paramsDropped',
         'readTo',
         'totalCapped',

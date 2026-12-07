@@ -12,7 +12,7 @@ import { shortTx } from '../db/tx.js';
  *   readThrough        end of the last forward window read completely (the smallest `readTo` of that walk)
  *   spanMs             the longest forward window or sweep chunk right now (at most 24 h): halved after
  *                      `totalCapped`, a 504 or a window that did not fit the tick's calls, doubled again after a
- *                      window of one page
+ *                      window of one page, but not within an hour of the last cut (`spanCutAt`)
  *   sweep              the hourly re-read of the last `events.sweep_hours`: when the last one finished, and the one in
  *                      progress (`from`, the fixed `to`, and `upTo`: what is still to read is `[from, upTo]`; DATOMS
  *                      sorts newest first, so a sweep paced over ticks moves `upTo` back to the oldest event read)
@@ -37,6 +37,8 @@ export const eventsStateSchema = z.object({
   v: z.literal(1),
   readThrough: iso.nullable(),
   spanMs: z.number().int().min(MIN_SPAN_MS).max(MAX_SPAN_MS),
+  /** When `spanMs` was last cut: it grows again only an hour later (security review M1). */
+  spanCutAt: iso.nullable().default(null),
   sweep: z.object({
     lastFinishedAt: iso.nullable(),
     active: z.object({ from: iso, to: iso, upTo: iso }).nullable(),
@@ -56,6 +58,7 @@ export function initialEventsState(nowMs: number): EventsState {
     v: 1,
     readThrough: null,
     spanMs: MAX_SPAN_MS,
+    spanCutAt: null,
     // The first sweep comes one interval after the first run: the catch-up has just read the same events.
     sweep: { lastFinishedAt: new Date(nowMs).toISOString(), active: null },
     forbiddenSince: null,
@@ -65,23 +68,48 @@ export function initialEventsState(nowMs: number): EventsState {
   };
 }
 
+/** The longest sweep the settings allow (`events.sweep_hours` is 1 to 168). */
+export const MAX_SWEEP_MS = 168 * HOUR_MS;
+/** DATOMS keeps events 365 days; a sweep must start a day inside that (security review L3). */
+const SOURCE_RETENTION_MS = 365 * DAY_MS;
+
 /**
  * Is a parsed state possible now? A saved time later than now (a damaged or tampered cursor, or a clock that went
- * back) is not trusted: the caller replaces it, as for a value that fails the schema.
+ * back) is not trusted: the caller replaces it, as for a value that fails the schema. The sweep in progress is
+ * checked separately (`plausibleSweep`).
  */
 export function plausibleEventsState(state: EventsState, nowMs: number): boolean {
   const late = nowMs + 5 * 60_000;
   const times = [
     state.readThrough,
+    state.spanCutAt,
     state.sweep.lastFinishedAt,
-    state.sweep.active?.from,
-    state.sweep.active?.to,
-    state.sweep.active?.upTo,
     state.forbiddenSince,
     state.lastForbiddenTryAt,
     state.lastResolveAt,
   ];
   return times.every((t) => t === null || t === undefined || Date.parse(t) <= late);
+}
+
+/**
+ * Is the sweep in progress possible (security review L3)? `from <= upTo <= to <= readThrough`, at most 168 h long,
+ * and starting at least a day inside DATOMS's 365 days. When not, the caller drops only the sweep in progress (a new
+ * one starts when due) and warns `cursor_invalid`.
+ */
+export function plausibleSweep(state: EventsState, nowMs: number): boolean {
+  const a = state.sweep.active;
+  if (a === null) return true;
+  if (state.readThrough === null) return false;
+  const from = Date.parse(a.from);
+  const upTo = Date.parse(a.upTo);
+  const to = Date.parse(a.to);
+  return (
+    from <= upTo &&
+    upTo <= to &&
+    to <= Date.parse(state.readThrough) &&
+    to - from <= MAX_SWEEP_MS &&
+    from >= nowMs - SOURCE_RETENTION_MS + DAY_MS
+  );
 }
 
 /** One `integration.sync_run` row of the events job. */

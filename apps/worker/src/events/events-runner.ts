@@ -5,12 +5,14 @@ import { isAbort, isAuthFailure, isBudgetSkip, isSharedAuthFailure } from '../po
 import type { EventPrivacyLists } from './events-rules.js';
 import { emptyPageResult, type EventPartition, type PageWriteResult } from './events-store.js';
 import {
+  DAY_MS,
   HOUR_MS,
   MAX_SPAN_MS,
   MIN_SLOW_SPAN_MS,
   MIN_SPAN_MS,
   initialEventsState,
   plausibleEventsState,
+  plausibleSweep,
   type EventsRunRecord,
   type EventsState,
 } from './events-state.js';
@@ -20,6 +22,8 @@ import { nextForwardWindow, startSweep, sweepChunk, sweepDue } from './events-wi
 const SOURCE_MAX_PAGES = 100;
 /** The resolve pass runs at most this often (hourly, ADR 0015 section 4). */
 const RESOLVE_EVERY_MS = HOUR_MS;
+/** After a cut, the window is not made longer again for this long. */
+const RESIZE_COOLDOWN_MS = HOUR_MS;
 /** `details.windows` holds at most this many windows (the schema's limit). */
 const MAX_DETAIL_WINDOWS = 20;
 
@@ -32,7 +36,8 @@ export interface EventsStorePort {
     partitions: readonly EventPartition[],
     signal?: AbortSignal,
   ): Promise<PageWriteResult>;
-  resolveUnlinked(backfillDays: number, signal?: AbortSignal): Promise<number>;
+  /** Links stored unlinked events that occurred at or after `since` (a bound parameter, for partition pruning). */
+  resolveUnlinked(since: Date, signal?: AbortSignal): Promise<number>;
 }
 
 /** What the runner needs of the job's bookkeeping (`EventsStateStore`). */
@@ -79,9 +84,31 @@ export interface EventsTickResult {
 
 /** Errors are recognised by name and a few fields: the worker never imports the client (CLAUDE.md rule 2). */
 const nameOf = (e: unknown): string | undefined => (e instanceof Error ? e.name : undefined);
+/** The DATOMS client's errors (by name). Only these can stand for HTTP requests made. */
+const DATOMS_ERRORS: ReadonlySet<string> = new Set([
+  'DatomsApiError',
+  'DatomsNetworkError',
+  'DatomsWindowTooSlowError',
+  'DatomsEventsWalkIncompleteError',
+  'BudgetSkippedError',
+]);
+/** HTTP errors that, with no `attempts` on them, still mean one request was sent. */
+const DATOMS_HTTP_ERRORS: ReadonlySet<string> = new Set([
+  'DatomsApiError',
+  'DatomsNetworkError',
+  'DatomsWindowTooSlowError',
+]);
+/**
+ * HTTP requests an error stands for (security review L5): its `attempts` when a DATOMS client error carries them, 1
+ * for a DATOMS HTTP error without them, and 0 for anything else (a database error while storing a page, a bug), so a
+ * store failure never counts as a DATOMS call.
+ */
 const attemptsOf = (e: unknown): number => {
-  const n = (e as { attempts?: unknown } | null)?.attempts;
-  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 1;
+  const name = nameOf(e);
+  if (name === undefined || !DATOMS_ERRORS.has(name)) return 0;
+  const n = (e as { attempts?: unknown }).attempts;
+  if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10) return n;
+  return DATOMS_HTTP_ERRORS.has(name) ? 1 : 0;
 };
 const reasonOf = (e: unknown): string => {
   const r = (e as { reason?: unknown } | null)?.reason;
@@ -174,6 +201,11 @@ export class EventsRunner {
       st = initialEventsState(startedAt);
     } else {
       st = loaded ?? initialEventsState(startedAt);
+      if (!plausibleSweep(st, startedAt)) {
+        // Only the sweep in progress is dropped; the read mark stays (security review L3).
+        warnings.push({ code: 'cursor_invalid' });
+        st.sweep.active = null;
+      }
     }
 
     const details: EventsSyncDetails = {
@@ -240,8 +272,6 @@ export class EventsRunner {
     /** The span was cut in this tick (capped, too slow, or too long for the tick's calls): no growth until the next. */
     let cut = false;
 
-    // Read once per run: the partitions (the guard of the store) and the two privacy lists (fail closed when bad).
-    const ctx = { partitions: await deps.store.loadPartitions(), privacy: await deps.privacy() };
     const now = startedAt;
 
     const addWindow = (
@@ -273,6 +303,7 @@ export class EventsRunner {
           }
           st.spanMs = Math.min(st.spanMs, half);
           cut = true;
+          st.spanCutAt = new Date(now).toISOString();
           return 'replan';
         }
         case 'too_slow': {
@@ -284,6 +315,7 @@ export class EventsRunner {
           }
           st.spanMs = Math.min(st.spanMs, half);
           cut = true;
+          st.spanCutAt = new Date(now).toISOString();
           return 'replan';
         }
         case 'tick_budget':
@@ -308,6 +340,10 @@ export class EventsRunner {
     };
 
     try {
+      // Read once per run, inside the try so a database error still records a failed run: the partitions (the
+      // store's guard) and the two privacy lists (fail closed when bad).
+      const ctx = { partitions: await deps.store.loadPartitions(), privacy: await deps.privacy() };
+
       // 1. Forward windows: catch-up (oldest first), then the poll. Only a complete walk moves readThrough.
       let firstOfTick = true;
       for (;;) {
@@ -327,8 +363,11 @@ export class EventsRunner {
         if (walk.end.kind === 'complete') {
           // The smallest readTo of the walk, never the requested `to` (a `to` after DATOMS's now is read as now).
           st.readThrough = new Date(Math.max(rt ?? 0, walk.readTo)).toISOString();
-          // A whole span read in one page: the next may be longer again. Never in a tick that had to cut it.
-          if (walk.pages <= 1 && !cut && w.to - w.from >= st.spanMs) {
+          // A whole span read in one page: the next may be longer again. Never in a tick that had to cut it, and at
+          // most once an hour after a cut (a busy stream would otherwise grow and cut every other tick).
+          const cutLately =
+            st.spanCutAt !== null && now - Date.parse(st.spanCutAt) < RESIZE_COOLDOWN_MS;
+          if (walk.pages <= 1 && !cut && !cutLately && w.to - w.from >= st.spanMs) {
             st.spanMs = Math.min(MAX_SPAN_MS, st.spanMs * 2);
           }
           await deps.state.save(st, signal);
@@ -341,9 +380,12 @@ export class EventsRunner {
           continue;
         }
         if (walk.end.kind === 'tick_budget' && left >= maxCalls) {
-          // The window did not fit a whole tick's calls: read a shorter one next time.
+          // The window did not fit a whole tick's calls: read a shorter one next time (the lookback shrinks with it,
+          // events-windows.ts, so the next window really is shorter). Not a normal tick: `window_shrunk`, partial.
           st.spanMs = Math.max(MIN_SPAN_MS, Math.min(st.spanMs, Math.floor((w.to - w.from) / 2)));
           cut = true;
+          st.spanCutAt = new Date(now).toISOString();
+          shrunk++;
         }
         const next = onEnd(walk, w.to - w.from);
         await deps.state.save(st, signal);
@@ -377,6 +419,8 @@ export class EventsRunner {
               // No progress with a whole tick's calls (more than the calls of events at one instant): halve.
               st.spanMs = Math.max(MIN_SPAN_MS, Math.floor((chunk.to - chunk.from) / 2));
               cut = true;
+              st.spanCutAt = new Date(now).toISOString();
+              shrunk++;
             }
             await deps.state.save(st, signal);
             break;
@@ -400,8 +444,12 @@ export class EventsRunner {
         failure === undefined &&
         (st.lastResolveAt === null || now - Date.parse(st.lastResolveAt) >= RESOLVE_EVERY_MS)
       ) {
-        totals.linked += await deps.store.resolveUnlinked(settings.backfillDays, signal);
+        // Marked before the pass: a failing pass is retried in an hour, not every tick (security review L6).
         st.lastResolveAt = new Date(now).toISOString();
+        totals.linked += await deps.store.resolveUnlinked(
+          new Date(now - settings.backfillDays * DAY_MS),
+          signal,
+        );
       }
     } catch (error) {
       if (isAbort(error) || signal.aborted) throw error;
@@ -525,9 +573,11 @@ export class EventsRunner {
     const iterator = connector
       .readEvents({ from: new Date(from), to: new Date(to) }, { signal, maxPages })
       [Symbol.asyncIterator]();
+    // The page just read was the last of the walk: the iterator ends with no request (security review L2).
+    let lastPage = false;
     try {
       for (;;) {
-        if (result.attempts >= callsLeft && result.pages < maxPages) {
+        if (!lastPage && result.attempts >= callsLeft && result.pages < maxPages) {
           // No call left, and the next step could be a request: stop here (the window is not complete).
           result.end = { kind: 'tick_budget' };
           break;
@@ -535,6 +585,7 @@ export class EventsRunner {
         const step = await iterator.next();
         if (step.done) break;
         const page: SourceEventPage = step.value;
+        lastPage = page.last;
         result.attempts += page.attempts;
         result.pages++;
         result.readTo = Math.min(result.readTo, page.readTo.getTime());

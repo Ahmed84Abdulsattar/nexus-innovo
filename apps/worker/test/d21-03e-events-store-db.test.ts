@@ -19,6 +19,7 @@ const FIXTURE_WINDOW = {
   from: new Date('2026-10-18T00:00:00.000Z'),
   to: new Date('2026-10-18T12:00:00.000Z'),
 };
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
 const CAR = '46493'; // category 67 (Car): withheld
 const DG = '43512'; // category 18 (DG Set): reviewed
 const SITE = '1270';
@@ -277,11 +278,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect([unknown.asset_id, unknown.project_id]).toEqual([null, null]);
       expect(unknown.payload).toMatchObject({ entityType: 'asset', entityExternalId: '99999' });
 
-      // The site gets an active link: a re-read fills the link (fill once).
+      // The site gets an active link TODAY, after the event (2026-10-18): the event stays unresolved (security review
+      // L4: only events that occurred while the link stood get its project).
       await rig.admin.query(
         `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
          VALUES ($1, 'datoms', $2, 'created')`,
         [project, SITE],
+      );
+      expect((await writeAll())[0]!.linked).toBe(0);
+      expect((await one('8412402')).project_id).toBeNull();
+      // A link that stood since 1 October: a re-read fills the link (fill once).
+      await rig.admin.query(
+        `UPDATE core.project_source SET linked_at = '2026-10-01T00:00:00Z' WHERE external_id = $1`,
+        [SITE],
       );
       const again = await writeAll();
       expect(again[0]!.linked).toBe(1);
@@ -354,7 +363,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ];
       const w = await store.writePage(events, privacy, partitions);
       expect(w).toMatchObject({ inserted: 3, unresolved: 3, unknownEntities: 3 });
-      expect(await store.resolveUnlinked(7)).toBe(0);
+      expect(await store.resolveUnlinked(daysAgo(7))).toBe(0);
 
       await rig.admin.query(
         `INSERT INTO core.asset (source_system, external_id, name) VALUES ('datoms', 'NEW-1', 'New asset')`,
@@ -363,18 +372,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         rig.admin,
         `INSERT INTO core.project (name) VALUES ('New site') RETURNING id`,
       );
+      // Linked two hours ago: before the site event occurred (L4: only events while the link stood).
       await rig.admin.query(
-        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
-         VALUES ($1, 'datoms', 'S-new', 'created')`,
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, linked_at)
+         VALUES ($1, 'datoms', 'S-new', 'created', now() - interval '2 hours')`,
         [project],
       );
-      expect(await store.resolveUnlinked(7)).toBe(2);
+      expect(await store.resolveUnlinked(daysAgo(7))).toBe(2);
       expect((await one('r-new')).asset_id).toBe(await assetId('NEW-1'));
       expect((await one('r-site')).project_id).toBe(project);
       // Older than events.backfill_days: left alone.
       expect((await one('r-old')).asset_id).toBeNull();
       // Nothing left to do: a second pass writes nothing.
-      expect(await store.resolveUnlinked(7)).toBe(0);
+      expect(await store.resolveUnlinked(daysAgo(7))).toBe(0);
       // A row stored redacted stays redacted after it is linked (the pass writes only the link).
       expect((await one('r-new')).payload.redaction).toBeUndefined();
     });
@@ -390,6 +400,64 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       expect(r).toMatchObject({ received: 2, historySkipped: 1, inserted: 1 });
       expect(await rows('external_id = $1', ['too-old'])).toHaveLength(0);
+    });
+
+    it('L1: an event newer than every partition (or in a gap) is never skipped: the page fails and nothing is stored', async () => {
+      const page = [
+        fakeEvent({ externalId: 'l1-fits', occurredAt: new Date('2026-10-18T10:00:00Z') }),
+        fakeEvent({ externalId: 'l1-future', occurredAt: new Date('2031-01-01T00:00:00Z') }),
+      ];
+      await expect(store.writePage(page, privacy, partitions)).rejects.toMatchObject({
+        name: 'EventsStoreError',
+        events: 2,
+      });
+      // One transaction: the event that fitted is not stored either, so the window is read again whole.
+      expect(await rows('external_id LIKE $1', ['l1-%'])).toHaveLength(0);
+      // A gap between partitions (here: partitions that do not cover 2031) fails the same way.
+      const gap: EventPartition[] = [
+        { fromMs: Date.parse('2026-09-01T00:00:00Z'), toMs: Date.parse('2026-10-01T00:00:00Z') },
+        { fromMs: Date.parse('2026-11-01T00:00:00Z'), toMs: Date.parse('2026-12-01T00:00:00Z') },
+      ];
+      const r = await store
+        .writePage(
+          [fakeEvent({ externalId: 'l1-gap', occurredAt: new Date('2031-01-01T00:00:00Z') })],
+          privacy,
+          gap,
+        )
+        .catch((e: unknown) => e);
+      expect((r as Error).name).toBe('EventsStoreError');
+    });
+
+    it('M2: an unresolved asset event is stored with all its free text withheld, and stays so once linked', async () => {
+      const ev = fakeEvent({
+        externalId: 'm2-unknown',
+        occurredAt: new Date('2026-10-18T10:00:00Z'),
+        entityExternalId: 'M2-NEW',
+        ruleName: 'Driver Ahmed left yard B',
+        message: 'Driver Ahmed left yard B',
+        ruleParams: [
+          { param: 'driver', value: 'Ahmed', operator: 'eq', threshold: 'Ahmed', unit: 'name' },
+          { param: 'speed', value: 81, operator: '>', threshold: 80, unit: 'km/h' },
+        ],
+      });
+      const w = await store.writePage([ev], privacy, partitions);
+      expect(w).toMatchObject({ inserted: 1, unresolved: 1, unknownEntities: 1 });
+      const row = await one('m2-unknown');
+      expect([row.message, row.title, row.payload.ruleName]).toEqual([null, '', null]);
+      expect(row.payload.ruleParams).toEqual([
+        { param: 'driver', value: null, operator: null, threshold: null, unit: null },
+        { param: 'speed', value: 81, operator: null, threshold: 80, unit: null },
+      ]);
+      await rig.admin.query(
+        `INSERT INTO core.asset (source_system, external_id, name, source_type_id)
+         VALUES ('datoms', 'M2-NEW', 'Reviewed asset', '18')`,
+      );
+      expect(await store.resolveUnlinked(new Date('2026-10-01T00:00:00Z'))).toBe(1);
+      const linked = await one('m2-unknown');
+      expect(linked.asset_id).toBe(await assetId('M2-NEW'));
+      expect([linked.message, linked.title]).toEqual([null, '']);
+      await rig.admin.query(`DELETE FROM events.event WHERE external_id = 'm2-unknown'`);
+      await rig.admin.query(`DELETE FROM core.asset WHERE external_id = 'M2-NEW'`);
     });
 
     it('a known id with another occurrence time: stored as a new row and counted once (event_time_changed)', async () => {

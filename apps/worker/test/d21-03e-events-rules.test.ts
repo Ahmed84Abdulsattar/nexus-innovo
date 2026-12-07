@@ -128,3 +128,115 @@ describe('buildEventRow', () => {
     expect(entityLookup({ entityType: 'asset' })).toBeUndefined();
   });
 });
+
+describe('security review M2: every unresolved event is stored as withheld (all free text)', () => {
+  const text = fakeEvent({
+    externalId: 'm2',
+    ruleName: 'Driver Ahmed late',
+    message: 'Driver Ahmed late at gate 3',
+    ruleParams: [
+      { param: 'driver', value: 'Ahmed', operator: 'eq', threshold: 'Ahmed', unit: 'name' },
+      { param: 'speed', value: 81, operator: 'gt', threshold: 80, unit: 'km/h' },
+    ],
+  });
+  const withheldAll = {
+    message: null,
+    title: '',
+    ruleName: null,
+    params: [
+      { param: 'driver', value: null, operator: null, threshold: null, unit: null },
+      { param: 'speed', value: 81, operator: null, threshold: 80, unit: null },
+    ],
+  };
+  const kept = {
+    message: 'Driver Ahmed late at gate 3',
+    title: 'Driver Ahmed late',
+    ruleName: 'Driver Ahmed late',
+    params: text.ruleParams,
+  };
+
+  it.each([
+    // [label, event overrides, link, expected]
+    ['asset, unknown id (unresolved)', {}, none, withheldAll],
+    [
+      'site, unknown id (unresolved)',
+      { entityType: 'site', entityExternalId: 'S9' },
+      none,
+      withheldAll,
+    ],
+    [
+      'another entity type (unresolved)',
+      { entityType: 'gateway', entityExternalId: 'GW-7' },
+      none,
+      withheldAll,
+    ],
+    [
+      'no entity at all (unresolved)',
+      { entityType: undefined, entityExternalId: undefined },
+      none,
+      withheldAll,
+    ],
+    ['asset, withheld category', {}, asset('67'), withheldAll],
+    ['asset, unknown category', {}, asset(null), withheldAll],
+    ['asset, reviewed category (location shown)', {}, asset('18'), kept],
+    ['asset, known but not reviewed (location hidden, text kept)', {}, asset('2'), kept],
+    [
+      'linked site (location hidden, text kept)',
+      { entityType: 'site', entityExternalId: '1270' },
+      site,
+      kept,
+    ],
+  ] as const)('%s', (_l, over, link, want) => {
+    const { row, unresolved } = buildEventRow({ ...text, ...over }, link, privacy);
+    expect(unresolved).toBe(link.kind === 'none');
+    expect(row.message).toBe(want.message);
+    expect(row.title).toBe(want.title);
+    expect(row.payload.ruleName).toBe(want.ruleName);
+    expect(row.payload.ruleParams).toEqual(want.params);
+    if (want === withheldAll) {
+      expect(JSON.stringify(row)).not.toMatch(/Ahmed|gate 3|km\/h/);
+      expect(row.payload.redaction).toMatchObject({
+        messageWithheld: true,
+        ruleNameWithheld: true,
+      });
+    }
+  });
+});
+
+describe('security review L7: vendor labels that look like a position', () => {
+  const labelled = fakeEvent({
+    externalId: 'l7',
+    category: 'zone 25.2048, 55.2708',
+    triggerType: 'at 25.2048,55.2708',
+    entityType: 'asset@25.2048,55.2708',
+  });
+
+  it.each([
+    ['linked site', site],
+    ['unreviewed asset', asset('2')],
+    ['unresolved', none],
+  ] as const)(
+    '%s (location hidden): category, source_state and entityType are null',
+    (_l, link) => {
+      const { row } = buildEventRow(labelled, link, privacy);
+      expect([row.category, row.sourceState, row.payload.entityType]).toEqual([null, null, null]);
+      expect(JSON.stringify(row)).not.toMatch(/25\.2048|55\.2708/);
+      expect(row.payload.redaction?.positionValuesRemoved).toBeGreaterThanOrEqual(3);
+    },
+  );
+
+  it('reviewed asset (location shown): kept as reported; plain labels are always kept', () => {
+    const shown = buildEventRow(labelled, asset('18'), privacy).row;
+    expect([shown.category, shown.sourceState, shown.payload.entityType]).toEqual([
+      'zone 25.2048, 55.2708',
+      'at 25.2048,55.2708',
+      'asset@25.2048,55.2708',
+    ]);
+    const plainRow = buildEventRow(plain, site, privacy).row;
+    expect([plainRow.category, plainRow.sourceState, plainRow.payload.entityType]).toEqual([
+      'fault',
+      'violation',
+      'asset',
+    ]);
+  });
+});

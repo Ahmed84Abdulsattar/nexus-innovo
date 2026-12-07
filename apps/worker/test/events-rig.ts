@@ -14,7 +14,11 @@ import {
   type EventsStatePort,
   type EventsStorePort,
 } from '../src/events/events-runner.js';
-import type { EventsRunRecord, EventsState } from '../src/events/events-state.js';
+import {
+  eventsStateSchema,
+  type EventsRunRecord,
+  type EventsState,
+} from '../src/events/events-state.js';
 import { emptyPageResult, type PageWriteResult } from '../src/events/events-store.js';
 
 /** Production settings, switched on (the migration seeds `true`; the shared default without a value is off). */
@@ -32,8 +36,12 @@ export class MemoryEventsStore implements EventsStorePort {
   resolvePasses = 0;
   writes = 0;
   failWith: Error | undefined;
+  failResolveWith: Error | undefined;
+  failPartitionsWith: Error | undefined;
+  resolveSince: Date[] = [];
 
   loadPartitions() {
+    if (this.failPartitionsWith) return Promise.reject(this.failPartitionsWith);
     return Promise.resolve([{ fromMs: 0, toMs: Number.MAX_SAFE_INTEGER }]);
   }
 
@@ -56,8 +64,10 @@ export class MemoryEventsStore implements EventsStorePort {
     return Promise.resolve(r);
   }
 
-  resolveUnlinked(): Promise<number> {
+  resolveUnlinked(since: Date): Promise<number> {
     this.resolvePasses++;
+    this.resolveSince.push(since);
+    if (this.failResolveWith) return Promise.reject(this.failResolveWith);
     return Promise.resolve(0);
   }
 }
@@ -70,7 +80,9 @@ export class MemoryEventsState implements EventsStatePort {
   load(): Promise<EventsState | null | 'invalid'> {
     if (this.value === null) return Promise.resolve(null);
     if (this.value === 'damaged') return Promise.resolve('invalid');
-    return Promise.resolve(JSON.parse(JSON.stringify(this.value)) as EventsState);
+    // Through the same zod schema as the database cursor.
+    const parsed = eventsStateSchema.safeParse(JSON.parse(JSON.stringify(this.value)));
+    return Promise.resolve(parsed.success ? parsed.data : 'invalid');
   }
 
   save(state: EventsState): Promise<void> {
@@ -156,15 +168,23 @@ export const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
  * A source with a steady flow of events: one every `stepMs` (an integer) at fixed instants, so a re-read returns the
- * same ids, served newest first in pages of `pageSize`, like DATOMS. An empty window is one empty page.
+ * same ids, served newest first in pages of `pageSize`, like DATOMS. An empty window is one empty page. `maxBuilt`
+ * pages at most are built (a walk capped below that sees the same thing: more pages than it may read).
  */
-export function steadySource(stepMs: number, pageSize: number): FakeEventsScript {
+export function steadySource(
+  stepMs: number,
+  pageSize: number,
+  maxBuilt = Number.POSITIVE_INFINITY,
+): FakeEventsScript {
   const step = stepMs;
   return (window) => {
     const from = window.from.getTime();
     const to = window.to.getTime();
     const times: number[] = [];
-    for (let t = Math.floor(to / step) * step; t >= from; t -= step) times.push(t);
+    const most = maxBuilt * pageSize;
+    for (let t = Math.floor(to / step) * step; t >= from && times.length < most; t -= step) {
+      times.push(t);
+    }
     if (times.length === 0) return [eventPage([])];
     const pages = [];
     for (let i = 0; i < times.length; i += pageSize) {
