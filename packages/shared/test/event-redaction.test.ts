@@ -449,6 +449,19 @@ describe('containsCoordinates (security review M1)', () => {
     'lat_deg 25',
     'latitude_deg: 25.2',
     'Lat Deg 25',
+    // Security review L3 and L4: the long words inside a run-together word (Q75), and the new words.
+    'vehiclelatitude: 25.2',
+    'vehicleLATitude 25',
+    'gpslongitude=55.3',
+    'vehicle_latitude_deg: 25.2',
+    'latitud 25.2',
+    'longitud: -55',
+    'lattitude 25',
+    'longtitude=55',
+    'maxaltitude 120',
+    'siteGeofenceId 3',
+    'geometry: 25',
+    'utmeasting 327000',
     // Other systems.
     '7HQQ67M6+XX',
     'near 67M6+XX Dubai',
@@ -479,6 +492,8 @@ describe('containsCoordinates (security review M1)', () => {
     'fenced area 2', // `fenced` is not the word `fence`
     'lat\n25', // a line break between the word and the number
     'lat is out of range',
+    'vehiclelatitude out of range', // a long word with no number
+    'latitude\n25', // a line break between the word and the number
     // Re-check M-a: things that look a little like coordinates but are not, and stay shown.
     'Voltage 230.45, 231.20', // 230 is no latitude
     'Run hours 1234',
@@ -510,6 +525,8 @@ describe('containsCoordinates (security review M1)', () => {
     containsCoordinates('N1'.repeat(8000));
     containsCoordinates('///a'.repeat(4000));
     containsCoordinates('aB'.repeat(8000));
+    containsCoordinates('latitude'.repeat(2000));
+    containsCoordinates('easting '.repeat(2000));
     expect(performance.now() - t0).toBeLessThan(500);
   });
 });

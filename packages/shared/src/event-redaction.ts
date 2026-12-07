@@ -1,6 +1,7 @@
 import {
   isLocationKey,
   isLocationShown,
+  LOCATION_KEY_SUBSTRINGS,
   LOCATION_KEY_TOKENS,
   type CategoryIdList,
 } from './location-keys.js';
@@ -170,6 +171,18 @@ const TOKEN_NUMBER = new RegExp(
   'i',
 );
 
+/**
+ * The long position words of LOCATION_KEY_SUBSTRINGS (Q75) inside a run-together word, any case, with up to 32 more
+ * letters after them, then the same number tail as TOKEN_NUMBER: `vehiclelatitude: 25.2`, `vehicleLATitude 25`,
+ * `siteGeofenceId 3`. Run on the text as written (the camelCase split would cut `LATitude`). The letters before the
+ * word need no pattern (the search is unanchored); the bound after it keeps the scan linear (security review L3).
+ */
+const SUBSTRING_NUMBER = new RegExp(
+  `(?:${[...LOCATION_KEY_SUBSTRINGS].sort((a, b) => b.length - a.length).join('|')})[A-Za-z]{0,32}` +
+    String.raw`(?:[_ \t][A-Za-z]{1,6}(?![A-Za-z]))?[^A-Za-z0-9\r\n]{0,5}[-+]?\d`,
+  'i',
+);
+
 /** Splits camelCase words the way `locationKeyWords` does (`GPSLat` -> `GPS Lat`, `vehicleLat` -> `vehicle Lat`). */
 function splitCamelCase(text: string): string {
   return text.replace(/([A-Z])(?=[A-Z][a-z])/g, '$1 ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
@@ -198,7 +211,11 @@ const PATTERNS: readonly RegExp[] = [
  */
 export function containsCoordinates(text: string): boolean {
   if (text.length > COORDINATE_SCAN_MAX_CHARS) return true;
-  return PATTERNS.some((re) => re.test(text)) || TOKEN_NUMBER.test(splitCamelCase(text));
+  return (
+    PATTERNS.some((re) => re.test(text)) ||
+    TOKEN_NUMBER.test(splitCamelCase(text)) ||
+    SUBSTRING_NUMBER.test(text)
+  );
 }
 
 /**

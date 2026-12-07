@@ -196,6 +196,16 @@ const MUST_MATCH: string[] = [
   'utmnorthing2',
   'lat_itude',
   'Vehicle-LATITUDE-2',
+  // Security review L4: misspellings, Spanish forms and the other long words.
+  'vehiclelatitud',
+  'sitelongitud',
+  'mylattitude',
+  'devicelongtitude',
+  'maxaltitude',
+  'sitegeofenceid',
+  'shapegeometry',
+  'utmeasting2',
+  'Vehicle-Lattitud',
 ];
 const MUST_NOT_MATCH: string[] = [
   'LATency',
@@ -219,6 +229,10 @@ const MUST_NOT_MATCH: string[] = [
   'geostationary',
   'northbound',
   'coordinat',
+  'geometric_mean',
+  'heating',
+  'longevity',
+  'altitud',
 ];
 KEYS.push(...MUST_MATCH, ...MUST_NOT_MATCH);
 

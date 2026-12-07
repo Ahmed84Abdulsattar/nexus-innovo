@@ -88,6 +88,11 @@ export const LOCATION_KEY_TOKENS: readonly string[] = [
   'fence',
   'address',
   'altitude',
+  // Q75 security review L4: common misspellings and Spanish forms of latitude and longitude, as whole words too.
+  'latitud',
+  'longitud',
+  'lattitud',
+  'longtitud',
 ];
 
 /**
@@ -113,6 +118,16 @@ export const LOCATION_KEY_SUBSTRINGS: readonly string[] = [
   'geohash',
   'geojson',
   'northing',
+  // Security review L4 (still none of them in the DATOMS parameter list): the misspellings and Spanish forms
+  // (`latitud` also covers `latitude`, `lattitude`), and the other long place and height words.
+  'latitud',
+  'longitud',
+  'lattitud',
+  'longtitud',
+  'altitude',
+  'geofence',
+  'geometry',
+  'easting',
 ];
 
 /** Every exact key name that is a position key (kept for callers and docs; `isLocationKey` decides). */

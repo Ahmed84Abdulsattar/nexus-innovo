@@ -32,6 +32,16 @@ export const RUN_TOGETHER_MATCH: readonly string[] = [
   'gridnorthing',
   'utmnorthing2',
   'lat_itude', // the `_`-less form is `latitude`
+  // Security review L4: misspellings, Spanish forms and the other long words.
+  'vehiclelatitud',
+  'sitelongitud',
+  'mylattitude',
+  'devicelongtitude',
+  'maxaltitude',
+  'sitegeofenceid',
+  'shapegeometry',
+  'utmeasting2',
+  'Vehicle-Lattitud',
 ];
 export const RUN_TOGETHER_NO_MATCH: readonly string[] = [
   'devicelocation', // `location` stays whole-word only
@@ -46,6 +56,10 @@ export const RUN_TOGETHER_NO_MATCH: readonly string[] = [
   'geostationary',
   'northbound',
   'coordinat', // not the whole word
+  'geometric_mean',
+  'heating',
+  'longevity',
+  'altitud',
 ];
 
 describe('isLocationKey (Q55; Q71 security review M1, L1, L2)', () => {
