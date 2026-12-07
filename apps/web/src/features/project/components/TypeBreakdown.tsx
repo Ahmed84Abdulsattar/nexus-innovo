@@ -1,5 +1,5 @@
 import type { StatusCount, TypeSummary } from '@nexus/shared';
-import { StatusTag } from './StatusTag';
+import { StatusTag } from '../../../components/data/StatusTag';
 
 /** Asset count per DATOMS status: the label as reported, with the Nexus display bucket's colour. */
 export function StatusCounts({ items, label }: { items: readonly StatusCount[]; label: string }) {

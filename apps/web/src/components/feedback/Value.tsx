@@ -1,3 +1,5 @@
+import { FRESHNESS_LABELS } from '../data/labels';
+
 const dubai = 'Asia/Dubai';
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: dubai });
 const dateTime = new Intl.DateTimeFormat('en-GB', {
@@ -43,7 +45,7 @@ export function Value({
       {missing ? (
         <>
           <span aria-hidden="true">—</span>
-          <span className="sr-only">No data yet</span>
+          <span className="sr-only">{FRESHNESS_LABELS.noData}</span>
         </>
       ) : (
         <span>
@@ -51,7 +53,7 @@ export function Value({
           {unit ? ` ${unit}` : ''}
         </span>
       )}
-      {stale ? <span className="text-xs text-fg-muted">Stale</span> : null}
+      {stale ? <span className="text-xs text-fg-muted">{FRESHNESS_LABELS.stale}</span> : null}
       {validTime ? (
         <time dateTime={when.toISOString()} className="text-xs text-fg-muted">
           updated{' '}

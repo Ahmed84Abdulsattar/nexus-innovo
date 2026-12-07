@@ -8,8 +8,9 @@ import { ReportedValue } from '../../../components/data/ReportedValue';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { Button, Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
-import { Freshness } from '../components/Freshness';
-import { StatusTag } from '../components/StatusTag';
+import { Freshness } from '../../../components/data/Freshness';
+import { Missing } from '../../../components/data/Missing';
+import { StatusTag } from '../../../components/data/StatusTag';
 import { formatCount, formatDubai, NO_STATUS_LABEL } from '../format';
 import {
   buildRows,
@@ -32,20 +33,11 @@ import {
 
 const assetPath = (id: string) => `/assets/${encodeURIComponent(id)}`;
 
-/** "—" for a missing value: never 0, never blank (docs/11 rule 3). */
-function Missing() {
-  return (
-    <>
-      <span aria-hidden="true">—</span>
-      <span className="sr-only">No data</span>
-    </>
-  );
-}
-
 /** A cell: the value as reported with the API's unit (shared formatting, never rounded to 0). */
 function ValueCell({ row, column }: { row: EnergyRow; column: ParamColumn }) {
   const value = row.values.get(column.key);
-  if (!value) return <Missing />;
+  // The packet did not carry it: "—", never 0; its time is in "Last data" (docs/11 rule 3).
+  if (!value) return <Missing srLabel="Not in the last packet" />;
   return <ReportedValue value={value.value} unit={value.unit} />;
 }
 
@@ -169,7 +161,7 @@ function GroupTable({
       <TBody>
         {rows.map((row) => (
           <Tr key={row.asset.assetId}>
-            <Td className="sticky left-0 z-10 max-w-64 bg-surface-raised py-1 whitespace-normal">
+            <Td className="sticky left-0 z-10 max-w-64 min-w-48 bg-surface-raised py-1 whitespace-normal">
               <AssetLink row={row} />
             </Td>
             <Td>
@@ -215,7 +207,7 @@ function GroupCards({ rows, columns }: { rows: EnergyRow[]; columns: ParamColumn
               display={row.asset.statusDisplay}
             />
           </div>
-          <dl className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm">
+          <dl className="mt-2 grid grid-cols-[minmax(7rem,1fr)_minmax(0,auto)] gap-x-3 gap-y-1 text-sm">
             <div className="col-span-2 grid grid-cols-subgrid">
               <dt className="text-fg-muted">Status since (observed by Nexus)</dt>
               <dd className="text-right">

@@ -103,5 +103,5 @@ export function formatSeconds(seconds: number): string {
   return `${formatReportedNumber(seconds)} s`;
 }
 
-/** The label of a missing DATOMS status (an asset with no stored status). */
-export const NO_STATUS_LABEL = 'No status yet';
+/** The label of a missing DATOMS status, shared by every page (`components/data/labels`). */
+export { NO_STATUS_LABEL } from '../../components/data/labels';

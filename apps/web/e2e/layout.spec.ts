@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 const widths = [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'tablet', width: 1024, height: 768 },
+  { name: 'tablet-portrait', width: 768, height: 1024 },
   { name: 'mobile', width: 390, height: 844 },
 ] as const;
 // The first sample project: the MSW mock answers it, so the real project page renders (S4-04).

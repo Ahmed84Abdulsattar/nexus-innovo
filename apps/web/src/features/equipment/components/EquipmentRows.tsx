@@ -3,7 +3,10 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
 import { formatDubai, formatDubaiFull } from '../format';
-import { Field, Freshness, InfoList, Missing, NumberOrDash, OrDash, StatusTag } from './display';
+import { Freshness } from '../../../components/data/Freshness';
+import { Missing } from '../../../components/data/Missing';
+import { StatusTag } from '../../../components/data/StatusTag';
+import { Field, InfoList, NumberOrDash, OrDash } from './display';
 
 /** Where a row links to. The table's own URL travels along, so the card can link back to this view. */
 export const deviceCardPath = (id: string) => `/assets/${encodeURIComponent(id)}`;

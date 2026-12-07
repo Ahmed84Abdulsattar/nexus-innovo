@@ -152,6 +152,20 @@
   --primary-fg: #122023;
   --primary-hover: #c4f8f5;
   --focus-ring: #9ef3ee;
+  --selected: #1f4247;
+  /* Error text and the state and status colours take their dark values on Slate (S8-03: the light
+     values are under 3:1, or 4.5:1 for text, on these surfaces). Error is lifted a little more than
+     in dark, because the raised Slate surface is lighter. */
+  --error: #ff7a7a;
+  --state-active: #9ef3ee;
+  --state-central-store: #91a6ff;
+  --state-finished: #8ba8c8;
+  --state-in-bid: #bab1a0;
+  --status-running: #9ef3ee;
+  --status-idle: #f5f2b8;
+  --status-maintenance: #ff6666;
+  --status-off: #8497a3;
+  --status-unknown: #a2acab;
   background: var(--brand-slate);
   color: var(--fg);
 }

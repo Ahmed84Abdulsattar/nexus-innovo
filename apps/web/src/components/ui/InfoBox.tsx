@@ -1,4 +1,6 @@
 import { type ReactNode } from 'react';
+import { ClockIcon } from '../data/ClockIcon';
+import { FRESHNESS_LABELS } from '../data/labels';
 import { cn } from './cn';
 
 export type InfoBoxProps = {
@@ -11,22 +13,6 @@ export type InfoBoxProps = {
   children?: ReactNode;
   className?: string;
 };
-
-function ClockIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 16 16"
-      className="size-3.5"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-    >
-      <circle cx="8" cy="8" r="6.5" />
-      <path d="M8 4v4l2.5 1.5" />
-    </svg>
-  );
-}
 
 /** Live-data box. Always shows freshness; stale shows a clock icon, the word "Stale" and muted text. */
 export function InfoBox({ title, updated, stale, children, className }: InfoBoxProps) {
@@ -45,7 +31,7 @@ export function InfoBox({ title, updated, stale, children, className }: InfoBoxP
       <div className="my-2 text-2xl font-semibold tracking-tight">{empty ? '—' : children}</div>
       <p className="flex items-center gap-1 text-xs text-fg-muted">
         {stale && <ClockIcon />}
-        {stale && <span className="font-medium">Stale.</span>}
+        {stale && <span className="font-medium">{FRESHNESS_LABELS.stale}.</span>}
         {updated === null ? 'no data yet' : `updated ${updated}`}
       </p>
     </section>

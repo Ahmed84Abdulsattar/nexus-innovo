@@ -4,7 +4,9 @@ import { EmptyState, ErrorState, LoadingState } from '../../../components/feedba
 import { Button } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
 import { ReportedValue } from '../../../components/data/ReportedValue';
-import { formatDubaiShort } from '../time';
+import { Freshness } from '../../../components/data/Freshness';
+import { Missing } from '../../../components/data/Missing';
+import { formatDubai } from '../../../lib/format-dubai';
 
 /** One parameter of the device: its metadata and, when the latest packet holds it, its value. */
 export interface Tile {
@@ -73,32 +75,29 @@ function TileValue({ tile, state, stale }: { tile: Tile; state: ValueState; stal
   if (state === 'loading') return <span className="text-sm text-fg-muted">Loading…</span>;
   if (state === 'unavailable') return <span className="text-sm text-fg-muted">Not loaded</span>;
   if (!tile.value) {
-    const seen = formatDubaiShort(tile.lastSeenAt);
+    // Not in the latest packet: "—" with when it was last seen, never 0 (shared, docs/11 rule 3).
     return (
-      <span className="flex flex-col">
-        <span className="text-xl font-semibold">
-          <span aria-hidden="true">—</span>
-          <span className="sr-only">No value in the latest packet</span>
-        </span>
-        {seen ? (
-          <span className="text-xs text-fg-muted">
-            last seen <time dateTime={tile.lastSeenAt!}>{seen}</time>
-          </span>
-        ) : null}
-      </span>
+      <Missing
+        at={tile.lastSeenAt}
+        srLabel="No value in the latest packet"
+        className="text-xl font-semibold"
+      />
     );
   }
   return (
     <span className="flex flex-col">
       <span
-        className={cn('text-xl font-semibold break-words', stale && 'text-fg-muted')}
+        className={cn(
+          'text-xl font-semibold min-w-0 [overflow-wrap:anywhere]',
+          stale && 'text-fg-muted',
+        )}
         data-stale={stale || undefined}
       >
         <ReportedValue value={tile.value.value} />
         {tile.unit ? <span className="ml-1 text-sm font-normal">{tile.unit}</span> : null}
       </span>
       <span className="text-xs text-fg-muted">
-        updated <time dateTime={tile.value.ts}>{formatDubaiShort(tile.value.ts)}</time>
+        updated <time dateTime={tile.value.ts}>{formatDubai(tile.value.ts)}</time>
       </span>
     </span>
   );
@@ -126,7 +125,7 @@ function TileCard({
   const name = tile.displayName ?? tile.key;
   const body = (
     <>
-      <span className="block text-sm font-medium break-words">{name}</span>
+      <span className="block text-sm font-medium min-w-0 [overflow-wrap:anywhere]">{name}</span>
       <span className="block font-mono text-xs break-all text-fg-muted">
         {tile.displayName ? tile.key : 'raw key, no name yet'}
       </span>
@@ -175,25 +174,25 @@ function TileCard({
   );
 }
 
+/** The latest packet with the shared freshness line (Updated, Stale or the 24 h label, ADR 0013). */
 function PacketLine({ latest }: { latest: DeviceCard['latest'] }) {
   if (latest.ts === null) {
-    return <p className="text-sm text-fg-muted">No packet received from this device yet.</p>;
+    return (
+      <p className="text-sm text-fg-muted">
+        <Freshness lastPacketAt={null} stale={false} offline={false} className="text-sm" />
+        <span className="ml-1">: no packet received from this device yet.</span>
+      </p>
+    );
   }
   return (
-    <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg-muted">
-      <span>
-        Latest packet <time dateTime={latest.ts}>{formatDubaiShort(latest.ts)}</time> (Dubai)
-      </span>
-      {latest.stale ? (
-        <span className="inline-flex items-center gap-1 font-medium text-fg">
-          <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none">
-            <circle cx="8" cy="8" r="6.5" stroke="currentColor" />
-            <path d="M8 4.5V8l2.5 1.5" stroke="currentColor" strokeLinecap="round" />
-          </svg>
-          Stale
-        </span>
-      ) : null}
-      {latest.offline ? <span className="font-medium text-fg">Offline</span> : null}
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted">
+      <span>Latest packet (Dubai time):</span>
+      <Freshness
+        lastPacketAt={latest.ts}
+        stale={latest.stale}
+        offline={latest.offline}
+        className="text-sm"
+      />
     </p>
   );
 }

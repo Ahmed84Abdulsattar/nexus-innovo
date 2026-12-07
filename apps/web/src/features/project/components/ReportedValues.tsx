@@ -1,6 +1,7 @@
 import type { LiveValue } from '@nexus/shared';
 import { ReportedValue } from '../../../components/data/ReportedValue';
-import { formatDubai } from '../format';
+import { FRESHNESS_LABELS } from '../../../components/data/labels';
+import { Missing } from '../../../components/data/Missing';
 
 /**
  * Values exactly as DATOMS reported them, rendered generically (docs/11 rule 2): the display name and
@@ -19,12 +20,16 @@ export function ReportedValues({
   label: string;
 }) {
   if (values.length === 0) {
-    const when = formatDubai(ts);
+    // "—" with the packet time, never a zero (the shared missing-value look, docs/11 rule 3).
     return (
-      <p className="text-sm text-fg-muted">
-        <span aria-hidden="true">—</span>
-        <span className="sr-only">No data yet</span>
-        {when ? ` no values reported · packet ${when}` : ' no data yet'}
+      <p className="text-sm">
+        {ts ? (
+          <Missing at={ts} atLabel="no values reported · packet" srLabel="No values reported" />
+        ) : (
+          <Missing>
+            <span className="ml-1">{FRESHNESS_LABELS.noData}</span>
+          </Missing>
+        )}
       </p>
     );
   }

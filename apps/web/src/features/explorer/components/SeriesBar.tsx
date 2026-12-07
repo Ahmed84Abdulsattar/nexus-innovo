@@ -42,7 +42,7 @@ export function SeriesBar({
                 className="inline-block size-2.5 shrink-0 rounded-full"
                 style={{ background: seriesColorVar(index) }}
               />
-              <span className="min-w-0 break-words">{label}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
               <Button
                 variant="ghost"
                 className="rounded-full px-3"

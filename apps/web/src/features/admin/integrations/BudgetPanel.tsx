@@ -20,32 +20,59 @@ export function BudgetPanel({ budget }: { budget: BudgetUsage }) {
   return (
     <Card aria-labelledby="budget-title" className="min-w-0">
       <CardTitle id="budget-title">DATOMS call budget</CardTitle>
-      <Table label="Calls and credits per window">
-        <THead>
-          <Tr>
-            <Th>Window</Th>
-            <Th className="text-right">Calls</Th>
-            <Th className="text-right">Bulk reads</Th>
-            <Th className="text-right">Asset list</Th>
-            <Th className="text-right">Credits</Th>
-            <Th className="text-right">Errors</Th>
-            <Th className="text-right">Rate limited (429)</Th>
-          </Tr>
-        </THead>
-        <TBody>
-          {budget.windows.map((w) => (
-            <Tr key={w.window}>
-              <Td className="font-medium">{WINDOW_LABEL[w.window] ?? w.window}</Td>
-              <Td className="text-right tabular-nums">{number.format(w.calls)}</Td>
-              <Td className="text-right tabular-nums">{number.format(w.bulkCalls)}</Td>
-              <Td className="text-right tabular-nums">{number.format(w.listCalls)}</Td>
-              <Td className="text-right tabular-nums">{number.format(w.credits)}</Td>
-              <Td className="text-right tabular-nums">{number.format(w.errors)}</Td>
-              <Td className="text-right tabular-nums">{number.format(w.rateLimited)}</Td>
+      {/* Phones: one card per window (docs/11: tables become card lists); from md up the table. */}
+      <ul aria-label="Calls and credits per window" className="flex flex-col gap-2 md:hidden">
+        {budget.windows.map((w) => (
+          <li key={w.window} className="rounded-md border border-border p-3 text-sm">
+            <p className="font-medium">{WINDOW_LABEL[w.window] ?? w.window}</p>
+            <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5">
+              {(
+                [
+                  ['Calls', w.calls],
+                  ['Bulk reads', w.bulkCalls],
+                  ['Asset list', w.listCalls],
+                  ['Credits', w.credits],
+                  ['Errors', w.errors],
+                  ['Rate limited (429)', w.rateLimited],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="col-span-2 grid grid-cols-subgrid">
+                  <dt className="text-fg-muted">{label}</dt>
+                  <dd className="text-right tabular-nums">{number.format(value)}</dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      <div className="hidden md:block">
+        <Table label="Calls and credits per window">
+          <THead>
+            <Tr>
+              <Th>Window</Th>
+              <Th className="text-right">Calls</Th>
+              <Th className="text-right">Bulk reads</Th>
+              <Th className="text-right">Asset list</Th>
+              <Th className="text-right">Credits</Th>
+              <Th className="text-right">Errors</Th>
+              <Th className="text-right">Rate limited (429)</Th>
             </Tr>
-          ))}
-        </TBody>
-      </Table>
+          </THead>
+          <TBody>
+            {budget.windows.map((w) => (
+              <Tr key={w.window}>
+                <Td className="font-medium">{WINDOW_LABEL[w.window] ?? w.window}</Td>
+                <Td className="text-right tabular-nums">{number.format(w.calls)}</Td>
+                <Td className="text-right tabular-nums">{number.format(w.bulkCalls)}</Td>
+                <Td className="text-right tabular-nums">{number.format(w.listCalls)}</Td>
+                <Td className="text-right tabular-nums">{number.format(w.credits)}</Td>
+                <Td className="text-right tabular-nums">{number.format(w.errors)}</Td>
+                <Td className="text-right tabular-nums">{number.format(w.rateLimited)}</Td>
+              </Tr>
+            ))}
+          </TBody>
+        </Table>
+      </div>
       <dl className="mt-3">
         <Row label="Configured share">
           {budget.configuredShare === null ? (
