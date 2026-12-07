@@ -115,18 +115,19 @@ describe('recorded events are redacted before they are saved (record events; sec
     }
   });
 
-  it('an unreviewed category and a site fail closed: position elements removed, the text with them', () => {
+  it('an unreviewed category and a site fail closed like a withheld one: no position, no free text (re-check L-b)', () => {
     for (const e of [ev('asset', '50000'), ev('site', '1270')]) {
       const out = redact(e);
       expect(out.rule_params).toEqual([
-        { param: 'speed', value: 82, operator: 'gt', threshold: 80, unit: 'km/h' },
-        { param: 'zone', value: null, operator: 'eq', threshold: 'yard', unit: null },
+        { param: 'speed', value: 82, operator: null, threshold: 80, unit: null },
+        { param: 'zone', value: null, operator: null, threshold: null, unit: null },
       ]);
       expect(out.message).toBe('');
       expect(out.rule_template_name).toBeNull();
     }
+    // Fixtures only: even with no position element, their text is not committed.
     const plain = redact(ev('site', '1270', { message: 'Supply changed', rule_params: [] }));
-    expect(plain).toMatchObject({ message: 'Supply changed', rule_template_name: 'Geofence Exit' });
+    expect(plain).toMatchObject({ message: '', rule_template_name: null });
   });
 
   it('a reviewed category (DG Set): positions rounded; with a position element the message and rule name go', () => {

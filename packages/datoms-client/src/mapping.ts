@@ -802,7 +802,10 @@ export function parseIsoInstant(v: unknown): Date | undefined {
     return undefined;
   }
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+  if (Number.isNaN(d.getTime())) return undefined;
+  // `new Date` rolls an impossible date over (2026-02-30 becomes 2 March): for a UTC time the date must survive.
+  if (v.endsWith('Z') && d.toISOString().slice(0, 10) !== v.slice(0, 10)) return undefined;
+  return d;
 }
 
 /** A DATOMS event time: a strict ISO instant, year 2000 or later, not more than 10 minutes ahead. */
@@ -994,10 +997,12 @@ export function mapEventsPage(
 const WINDOW_ECHO_TOLERANCE_MS = 1_000;
 
 /**
- * Does the `window` DATOMS says it used match the window asked for (security review L4)? `from` must match. `to` must
- * match too, except that DATOMS reads a `to` later than its own now as now: a shorter `to` is accepted when it is
- * within `EVENT_MAX_FUTURE_MS` (10 minutes, clock skew) of the earlier of the requested `to` and Nexus's now. No echo
- * (an older response shape) is not a mismatch.
+ * Does the `window` DATOMS says it used match the window asked for (security review L4, re-check N1)? `from` must
+ * match. `to` must match too, except that DATOMS reads a `to` later than its own now as now: only a requested `to` at
+ * or after now (less `EVENT_MAX_FUTURE_MS`, 10 minutes of clock skew) may come back shorter, and then no earlier than
+ * 10 minutes before the earlier of the requested `to` and Nexus's now. A past window must come back whole.
+ * TODO(Q77): no echo (an older response shape) is accepted for now; make it a mismatch once a real `events_read`
+ * sample confirms DATOMS always sends `window`.
  */
 export function eventsWindowEchoMatches(
   echo: { from: Date; to: Date } | undefined,
@@ -1011,7 +1016,24 @@ export function eventsWindowEchoMatches(
   const echoTo = echo.to.getTime();
   if (!near(echo.from.getTime(), from)) return false;
   if (near(echoTo, to)) return true;
+  if (to < nowMs - EVENT_MAX_FUTURE_MS) return false;
   return echoTo < to && echoTo >= from && echoTo >= Math.min(to, nowMs) - EVENT_MAX_FUTURE_MS;
+}
+
+/**
+ * Is every event's `generated_at` inside the window asked for, give or take `WINDOW_ECHO_TOLERANCE_MS` (security
+ * re-check L-d)? An event outside it means DATOMS read another window, whatever its echo says.
+ */
+export function eventsWithinWindow(
+  events: readonly { occurredAt: Date }[],
+  requested: EventsWindow,
+): boolean {
+  const lo = requested.from.getTime() - WINDOW_ECHO_TOLERANCE_MS;
+  const hi = requested.to.getTime() + WINDOW_ECHO_TOLERANCE_MS;
+  return events.every((e) => {
+    const t = e.occurredAt.getTime();
+    return t >= lo && t <= hi;
+  });
 }
 
 /**
@@ -1031,6 +1053,45 @@ export function eventsBodyForRequest(
     out.data = [];
     if (body.pagination) out.pagination = { ...body.pagination, page: eventsPageOf(params) };
   }
+  return out;
+}
+
+/**
+ * Fixture mode: the answer to one events list request over the recorded pages (`bodies`, in page order). When every
+ * recorded event is inside the requested window (on `generated_at`), the recorded page is served as recorded
+ * (`eventsBodyForRequest`). Otherwise the window is applied like DATOMS would: the events inside it, from every
+ * recorded page, come back on page 1 (`total_pages` 1, or 0 when none), and later pages are empty. So a fixture walk
+ * is complete for any window, and its events are always inside the window (security re-check L-d).
+ */
+export function eventsFixtureAnswer(
+  bodies: readonly RawEventsList[],
+  params: URLSearchParams,
+): RawEventsList {
+  const page = eventsPageOf(params);
+  const base = bodies[Math.min(page, bodies.length) - 1]!;
+  const from = parseIsoInstant(params.get(EVENTS_QUERY_PARAMS.from))?.getTime();
+  const to = parseIsoInstant(params.get(EVENTS_QUERY_PARAMS.to))?.getTime();
+  const all = bodies.flatMap((b) => eventRows(b) as RawEvent[]);
+  const inside = (r: RawEvent): boolean => {
+    const t = parseIsoInstant((r as { generated_at?: unknown } | null)?.generated_at)?.getTime();
+    // An unreadable time is kept: the mapper counts that event as invalid.
+    return t === undefined || from === undefined || to === undefined || (t >= from && t <= to);
+  };
+  if (all.every(inside)) return eventsBodyForRequest(base, params, page > bodies.length);
+  const rows = all.filter(inside);
+  const first = bodies[0]!;
+  const out: RawEventsList = { ...first, data: page === 1 ? rows : [] };
+  if (first.pagination) {
+    out.pagination = {
+      ...first.pagination,
+      page,
+      total: rows.length,
+      total_pages: rows.length > 0 ? 1 : 0,
+    };
+  }
+  const f = params.get(EVENTS_QUERY_PARAMS.from);
+  const t = params.get(EVENTS_QUERY_PARAMS.to);
+  if (f !== null && t !== null && first.window) out.window = { from: f, to: t };
   return out;
 }
 
@@ -1284,9 +1345,8 @@ export function assetCategoryIdsOf(body: unknown): Map<string, string | null> {
   return out;
 }
 
-/** The `entity_type` values DATOMS documents (21 Oct 2026). Only the fixture redaction reads them. */
+/** The `entity_type` of an asset event (21 Oct 2026). Only the fixture redaction reads it: every other type is not shown. */
 const EVENT_ENTITY_ASSET = 'asset';
-const EVENT_ENTITY_SITE = 'site';
 /** The ten documented keys of an event, and the five of a `rule_params` element: nothing else is ever saved. */
 const EVENT_KEYS = [
   'id',
@@ -1354,14 +1414,18 @@ const looksLikePosition = (v: Scalar | undefined): boolean =>
 /**
  * A copy of a recorded Customer Events body (a list, or one event in `data`) that is safe to commit (`07` section 4
  * item 19, ADR 0015 section 7, Q87; security review M3):
+ * - the body is rebuilt as `{ success, data, pagination: { page, limit, total, total_pages, total_capped }, window:
+ *   { from, to } }` (plus `error: { code, message }` for a refusal), scalars only, each part only when it was there
+ *   (security re-check L-a); a `data` row that is not an object is dropped;
  * - every event is rebuilt from its ten documented keys and every `rule_params` element from its five; any other key
  *   is dropped and any non-scalar value becomes null;
  * - **shown** only for an asset event whose category is in the reviewed allow-list and not withheld
  *   (`FIXTURE_REVIEWED_CATEGORY_IDS`, `FIXTURE_WITHHELD_CATEGORY_IDS`): position numbers are rounded to 3 decimals,
  *   and a position more than 0.5 degrees from the median of the file's positions of the same key is set to null;
  * - **not shown** (withheld, unreviewed or unknown asset, site events, unknown entity types; fail closed): through
- *   `redactEventPositions` (@nexus/shared): position elements removed, position-like text nulled; for a withheld or
- *   unknown asset and an unknown entity type all text values are nulled too, with `operator` and `unit`;
+ *   `redactEventPositions` (@nexus/shared) as a withheld category: position elements removed, and every text value,
+ *   `operator`, `unit`, the message and the rule name removed too, so a committed fixture carries no free text for
+ *   them (security re-check L-b; stricter than the product rule, which keeps the text of unreviewed categories);
  * - always: if the event had any position element, the message (`""`) and `rule_template_name` (null) are removed; a
  *   message, rule name, text value or threshold, `operator` or `unit` that looks like a position (`containsCoordinates`)
  *   is removed.
@@ -1369,10 +1433,14 @@ const looksLikePosition = (v: Scalar | undefined): boolean =>
 export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOptions): T {
   const reviewed = options.reviewedCategoryIds ?? FIXTURE_REVIEWED_CATEGORY_IDS;
   const withheld = options.withheldCategoryIds ?? FIXTURE_WITHHELD_CATEGORY_IDS;
-  const copy = JSON.parse(JSON.stringify(body)) as T;
-  const holder = copy as { data?: unknown } | null;
-  const single = !!holder?.data && typeof holder.data === 'object' && !Array.isArray(holder.data);
-  const rows: unknown[] = Array.isArray(holder?.data) ? holder.data : single ? [holder!.data] : [];
+  const holder = JSON.parse(JSON.stringify(body ?? null)) as Record<string, unknown> | null;
+  const data = holder?.['data'];
+  const single = !!data && typeof data === 'object' && !Array.isArray(data);
+  const isRow = (r: unknown): r is Record<string, unknown> =>
+    !!r && typeof r === 'object' && !Array.isArray(r);
+  const rows: Record<string, unknown>[] = (
+    Array.isArray(data) ? data : single ? [data] : []
+  ).filter(isRow);
   const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
   const shownPositions: {
     el: Record<string, Scalar>;
@@ -1381,8 +1449,7 @@ export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOp
   }[] = [];
 
   const out = rows.map((row) => {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
-    const e = rebuildEvent(row as Record<string, unknown>);
+    const e = rebuildEvent(row);
     const params = e['rule_params'] as Record<string, Scalar>[];
     const entityType = e['entity_type'];
     const category =
@@ -1392,10 +1459,8 @@ export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOp
     const isAsset = entityType === EVENT_ENTITY_ASSET;
     const shown =
       isAsset && typeof category === 'string' && reviewed.has(category) && !withheld.has(category);
-    // Withheld, or unknown: a withheld category, an asset not in the recorded lists, an unknown entity type.
-    const categoryWithheld = isAsset
-      ? typeof category !== 'string' || withheld.has(category)
-      : entityType !== EVENT_ENTITY_SITE;
+    // Fixtures only (L-b): everything not shown is treated as withheld, so no free text of it is committed.
+    const categoryWithheld = !shown;
     const hadPosition = params.some(isPositionParam);
 
     let kept: Record<string, Scalar>[];
@@ -1451,7 +1516,39 @@ export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOp
     }
   }
 
-  if (holder && Array.isArray(holder.data)) holder.data = out;
-  else if (holder && single) holder.data = out[0];
-  return copy;
+  return rebuildEventsBody(holder, Array.isArray(data) ? out : single ? out[0] : undefined) as T;
+}
+
+/** The scalars of `keys` in `raw` (non-scalars null), or undefined when `raw` is not an object. */
+function scalarsOf(raw: unknown, keys: readonly string[]): Record<string, Scalar> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const o: Record<string, Scalar> = {};
+  for (const k of keys) o[k] = scalarOrNull(r[k]);
+  return o;
+}
+
+/** L-a: the documented body keys only, each part only when it was there. */
+function rebuildEventsBody(
+  holder: Record<string, unknown> | null,
+  data: unknown,
+): Record<string, unknown> | null {
+  if (!holder || typeof holder !== 'object' || Array.isArray(holder)) return null;
+  const out: Record<string, unknown> = {};
+  if ('success' in holder) out['success'] = scalarOrNull(holder['success']);
+  if (data !== undefined) out['data'] = data;
+  else if ('data' in holder) out['data'] = Array.isArray(holder['data']) ? [] : null;
+  const pagination = scalarsOf(holder['pagination'], [
+    'page',
+    'limit',
+    'total',
+    'total_pages',
+    'total_capped',
+  ]);
+  if (pagination) out['pagination'] = pagination;
+  const window = scalarsOf(holder['window'], ['from', 'to']);
+  if (window) out['window'] = window;
+  const error = scalarsOf(holder['error'], ['code', 'message']);
+  if (error) out['error'] = error;
+  return out;
 }

@@ -6,24 +6,31 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactFixtureCoordinates, redactFixtureEvents } from '../src/mapping.js';
-import { FIXTURES_DIR, assetCategoriesIn, withheldAssetIdsIn } from './record.js';
+import {
+  FIXTURES_DIR,
+  assetCategoriesIn,
+  fixtureRedactionKind,
+  withheldAssetIdsIn,
+} from './record.js';
 
 const withheldAssetIds = withheldAssetIdsIn(FIXTURES_DIR);
 const assetCategoryIds = assetCategoriesIn(FIXTURES_DIR);
 
 for (const name of readdirSync(FIXTURES_DIR).filter((n) => n.endsWith('.json'))) {
   const file = JSON.parse(readFileSync(join(FIXTURES_DIR, name), 'utf8')) as {
-    meta?: { synthetic?: unknown };
+    meta?: { synthetic?: unknown; endpoint?: unknown };
     body: unknown;
   };
   if (!file.body || typeof file.body !== 'object') continue;
   const before = JSON.stringify(file.body);
-  // Recorded Customer Events go through the events redaction (security review L5). The synthetic events files are
-  // made by hand with test cases (a Car `lat` element, position-like text) that must stay as written.
-  const recordedEvents = name.startsWith('events-') && file.meta?.synthetic !== true;
-  const body = recordedEvents
-    ? redactFixtureEvents(file.body, { assetCategoryIds })
-    : redactFixtureCoordinates(file.body, undefined, withheldAssetIds);
+  // Recorded Customer Events go through the events redaction (security review L5, re-check L-f); the synthetic events
+  // files are hand-made test cases (a Car `lat` element, position-like text) and stay as written.
+  const kind = fixtureRedactionKind(name, file.meta);
+  if (kind === 'none') continue;
+  const body =
+    kind === 'events'
+      ? redactFixtureEvents(file.body, { assetCategoryIds })
+      : redactFixtureCoordinates(file.body, undefined, withheldAssetIds);
   // Files that need no change are left byte for byte as they are (hand-formatted analysis files).
   if (JSON.stringify(body) === before) continue;
   file.body = body;

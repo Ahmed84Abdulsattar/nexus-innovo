@@ -32,3 +32,6 @@ test-results/
 .vite/
 apps/web/e2e-api/results/
 apps/web/e2e-nav/results/
+
+# stray test-run logs in the repo root
+/*.log

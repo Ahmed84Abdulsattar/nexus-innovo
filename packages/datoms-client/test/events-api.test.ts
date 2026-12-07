@@ -128,10 +128,17 @@ describe('listEvents: the paging walker', () => {
     expect(r.callStore.records).toHaveLength(0);
   });
 
-  it('stops on an empty page and on the last page; reports totalCapped on every page', async () => {
-    const empty = eventsRig(() => page([], 1, 5));
+  it('stops on an empty window and on the last page; reports totalCapped on every page', async () => {
+    const empty = eventsRig(() => page([], 1, 0));
     expect(await collect(empty.api.listEvents(WINDOW))).toHaveLength(1);
     expect(empty.calls).toHaveLength(1);
+    // An empty page before the reported last page is a short walk (security re-check N2), never a normal end.
+    const short = eventsRig(() => page([], 1, 5));
+    await expect(collect(short.api.listEvents(WINDOW))).rejects.toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'pages_short',
+    });
+    expect(short.calls).toHaveLength(1);
 
     const capped = eventsRig((call) => {
       const p = Number(new URL(`https://x${call.path}`).searchParams.get('page'));

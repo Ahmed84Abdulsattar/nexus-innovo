@@ -10,7 +10,7 @@ import {
   assetListForLifecycle,
   bulkRowId,
   deactivatedAssetIds,
-  eventsBodyForRequest,
+  eventsFixtureAnswer,
   eventsPageOf,
   noDataRow,
   parseBulkRequest,
@@ -112,7 +112,8 @@ export const DEFAULT_FIXTURES: FixtureNames = {
  *   marks deactivated (fleet mode serves active assets only); in id mode it returns one row per requested id from
  *   the same recording (deactivated ones too), `success: false` for unknown ids.
  * - `GET /events` returns the events page file of its `page` query parameter, with that file's recorded status
- *   (ADR 0015), with the requested window echoed. The window is not applied: the recorded events come back for any window.
+ *   (ADR 0015), with the requested window echoed. A window that holds every recorded event gets the pages as
+ *   recorded; any other window gets only its events, on page 1 (`eventsFixtureAnswer`).
  * Anything else is a 404 with the DATOMS error shape.
  */
 export function createFixtureFetch(
@@ -179,10 +180,13 @@ export function createFixtureFetch(
       const name = eventPages[Math.min(page, eventPages.length) - 1]!;
       const rec = eventFile(name);
       const status = rec.meta?.status ?? 200;
-      // As DATOMS would answer: the requested window echoed, and no rows past the recorded pages.
+      // As DATOMS would answer: the requested window applied and echoed, and no rows past the recorded pages.
       const body =
         status === 200
-          ? eventsBodyForRequest(rec.body, url.searchParams, page > eventPages.length)
+          ? eventsFixtureAnswer(
+              eventPages.map((n) => eventFile(n).body),
+              url.searchParams,
+            )
           : rec.body;
       return Promise.resolve(reply(body, rec, status));
     }

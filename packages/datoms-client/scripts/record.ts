@@ -75,7 +75,26 @@ export function assetCategoriesIn(dir: string = FIXTURES_DIR): Map<string, strin
 }
 
 /** A Customer Events path (the list, one asset's or site's events, or one event). */
-const EVENTS_ENDPOINT = /(?:^|\/)events(?:[/?]|$)/;
+export const EVENTS_ENDPOINT = /(?:^|\/)events(?:[/?]|$)/;
+
+/** What `fixtures:redact` does with one fixture file. */
+export type FixtureRedactionKind = 'events' | 'coordinates' | 'none';
+
+/**
+ * The redaction `fixtures:redact` applies to one fixture file (security review L5, re-check L-f): a Customer Events
+ * recording (its `meta.endpoint` is an events path, or its name starts with `events-`) gets `redactFixtureEvents`;
+ * a SYNTHETIC events file is left as written (hand-made test cases that must stay as they are); anything else gets
+ * `redactFixtureCoordinates`.
+ */
+export function fixtureRedactionKind(
+  name: string,
+  meta: { endpoint?: unknown; synthetic?: unknown } | undefined,
+): FixtureRedactionKind {
+  const endpoint = typeof meta?.endpoint === 'string' ? meta.endpoint.split('?')[0]! : '';
+  const isEvents = name.startsWith('events-') || EVENTS_ENDPOINT.test(endpoint);
+  if (!isEvents) return 'coordinates';
+  return meta?.synthetic === true ? 'none' : 'events';
+}
 
 /**
  * Redacts a recorded body; a single-asset body (`data` is an object) gets its asset id from the request path. A
