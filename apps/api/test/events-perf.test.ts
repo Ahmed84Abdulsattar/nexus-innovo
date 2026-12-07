@@ -241,4 +241,44 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       },
     );
   }, 120_000);
+
+  // D21-04a security review L1: the two most expensive query shapes.
+  it('leadership over 92 days with a category that matches nothing (reads the whole window)', async () => {
+    const to = new Date().toISOString();
+    const from = new Date(Date.parse(to) - 92 * 86_400_000).toISOString();
+    await measure(
+      'GET /events 92 days, category matches nothing (leadership)',
+      'leadership',
+      () => `/v1/events?from=${from}&to=${to}&category=no-such-category`,
+      (b) => {
+        expect(eventPageSchema.parse(JSON.parse(b)).items).toEqual([]);
+      },
+    );
+  }, 120_000);
+
+  it('unread count for leadership (100 projects) when every bell event of 30 days was read one by one, no marker', async () => {
+    const me = (await t.get('/v1/me', 'leadership')).json<{ id: string }>().id;
+    const marked = await admin.query(
+      `INSERT INTO events.event_read (user_id, event_id, occurred_at)
+       SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
+        WHERE e.occurred_at > now() - interval '31 days'
+          AND e.category IN (SELECT jsonb_array_elements_text(value) FROM core.setting
+                              WHERE key = 'events.bell_categories')
+       ON CONFLICT DO NOTHING`,
+      [me],
+    );
+    report.push(`leadership: ${marked.rowCount} events read one by one, no marker`);
+    await admin.query('ANALYZE events.event_read');
+    expect(
+      (await admin.query(`SELECT 1 FROM events.read_marker WHERE user_id = $1`, [me])).rowCount,
+    ).toBe(0);
+    await measure(
+      'GET /events/unread-count (leadership, every bell event read one by one)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 0, capped: false });
+      },
+    );
+  }, 240_000);
 });
