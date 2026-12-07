@@ -4,7 +4,7 @@ import type {
   SourceEventPage,
   SourceEventWindow,
   SourceReadingBatch,
-  SourceSite,
+  SourceSiteCatalogue,
 } from './types.js';
 
 /**
@@ -13,6 +13,11 @@ import type {
  */
 /** `signal` aborts the walk between pages (the leader lock was lost, or shutdown). */
 export interface ListAssetsOptions {
+  signal?: AbortSignal;
+}
+
+/** `signal` aborts the site walk between and during pages (the leader lock was lost, or shutdown). */
+export interface ListSitesOptions {
   signal?: AbortSignal;
 }
 
@@ -45,11 +50,17 @@ export interface SourceConnector {
   readLatest(scope: ReadScope, options?: ReadLatestOptions): AsyncIterable<SourceReadingBatch>;
 
   /**
-   * Only for sources with a separate site list. DATOMS has one since the 21 Oct 2026 reference (List Sites), but the
-   * DATOMS connector does not read it yet (D21-06): today an asset's site comes from the Asset List
-   * (`SourceAsset.siteExternalId`, `sourceSite`).
+   * Only for sources with a separate site list (DATOMS: List Sites, D21-06). The site list is the source of site
+   * records; an asset's own `site_id` still places the asset (`SourceAsset.siteExternalId`, `sourceSite`).
+   *
+   * - One whole walk per call; `complete` follows the rules of `SourceSiteCatalogue` (nothing is retired otherwise).
+   * - Errors pass through unchanged and are recognised by `name` (the worker never imports a client package):
+   *   `DatomsApiError` with `kind: 'auth'` and `authScope: 'endpoint'` (the key lacks the sites permission: only the
+   *   site step stops, never the shared auth pause), `authScope: 'all'` (a 401: the shared pause),
+   *   `kind: 'rate_limited'` or `BudgetSkippedError` (the `sites` budget group or a Retry-After pause: skip the step).
+   * - `signal` is honoured between and during pages.
    */
-  listSites?(): Promise<SourceSite[]>;
+  listSites?(options?: ListSitesOptions): Promise<SourceSiteCatalogue>;
 
   /**
    * The source's events in one window, one page at a time (ADR 0015), so the caller stores and releases each page.

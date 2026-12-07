@@ -1,5 +1,6 @@
 import type {
   ListAssetsOptions,
+  ListSitesOptions,
   ReadEventsOptions,
   ReadLatestOptions,
   ReadScope,
@@ -12,6 +13,8 @@ import type {
   SourceEventWindow,
   SourceReading,
   SourceReadingBatch,
+  SourceSite,
+  SourceSiteCatalogue,
 } from '@nexus/connectors-core';
 import type {
   DatomsApi,
@@ -19,6 +22,8 @@ import type {
   MappedEvent,
   MappedEventParam,
   MappedReading,
+  MappedSite,
+  SitesCatalogue,
 } from '@nexus/datoms-client';
 
 // Compile-time guard: the datoms-client mapping output must stay assignable to the connector
@@ -29,6 +34,10 @@ export type MappedReadingMatchesSource = Assert<MappedReading extends SourceRead
 export type MappedEventMatchesSource = Assert<MappedEvent extends SourceEvent ? true : false>;
 export type MappedEventParamMatchesSource = Assert<
   MappedEventParam extends SourceEventParam ? true : false
+>;
+export type MappedSiteMatchesSource = Assert<MappedSite extends SourceSite ? true : false>;
+export type SitesCatalogueMatchesSource = Assert<
+  SitesCatalogue extends SourceSiteCatalogue ? true : false
 >;
 
 /** Page size of `GET /assets` (docs/07 section 2.1: limit up to 1000). */
@@ -41,7 +50,7 @@ const ID_CHUNK = 500;
  * (`mapping.ts`), HTTP, paging, budget and retries in `DatomsApi`.
  *
  * Telemetry comes only from the bulk endpoint (ADR 0010). Events come only from the organisation-wide Customer Events
- * list (ADR 0015).
+ * list (ADR 0015). Site records come from List Sites (D21-06).
  */
 export class DatomsConnector implements SourceConnector {
   readonly sourceSystem = 'datoms';
@@ -54,6 +63,19 @@ export class DatomsConnector implements SourceConnector {
       options.signal,
     );
     return { assets, total, complete, invalidRows, capped };
+  }
+
+  /**
+   * One List Sites walk (`DatomsApi.listSites`: `GET /sites` only, limit 1,000, budget group `sites`, at most 2 tries a
+   * page). Errors pass through unchanged (see `SourceConnector.listSites`): a 403 is endpoint-scoped.
+   */
+  async listSites(options: ListSitesOptions = {}): Promise<SourceSiteCatalogue> {
+    const { sites, total, complete, invalidRows, capped } = await this.api.listSites(
+      options.signal ? { signal: options.signal } : {},
+    );
+    const out: SourceSiteCatalogue = { sites, complete, invalidRows, capped };
+    if (total !== undefined) out.total = total;
+    return out;
   }
 
   async *readLatest(
