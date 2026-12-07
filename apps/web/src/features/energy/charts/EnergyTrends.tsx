@@ -410,7 +410,7 @@ export function EnergyTrends({
     () =>
       TREND_CHARTS.map((chart) => ({
         chart,
-        choices: chartChoices(assets ?? [], chart.keys),
+        choices: chartChoices(assets ?? [], chart.role),
       })).filter((entry) => entry.choices.length > 0),
     [assets],
   );

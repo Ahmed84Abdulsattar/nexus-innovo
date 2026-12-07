@@ -1,19 +1,19 @@
-import type { EnergyValues } from '@nexus/shared';
+import type { EnergyRole, EnergyValues } from '@nexus/shared';
 import { unitForHint, type DisplayFormat } from '../../../lib/format-reported';
 
 /**
- * The trend charts of the energy page (S5-08, R-31, R-32) and the parameter keys each one prefers,
- * in order. They are the R-25 "energy load" and "solar generation" keys of the approved energy list
- * (`docs/proposals/energy-parameters.md`; `docs/scope/api-availability.md` S5-08). The API marks no
- * approved parameter as "load" or "generation" (open question Q72), so this is the one place
- * that names them. A key is offered only when the API returned it among an asset's energy values,
- * and its name and unit always come from the API (per asset, ADR 0011). Nothing else is charted
- * here: every other value stays in the device card and the data explorer.
+ * The trend charts of the energy page (S5-08, R-31, R-32) and the energy role each one shows (Q72,
+ * Ahmed 2026-12-04). Which parameter is a load and which is a generation is data: the API sends
+ * `energyRole` with every energy value (`telemetry.parameter.energy_role` of the asset's own source
+ * type), so no parameter key is named here or anywhere in the web (hard rule 3, guarded by
+ * `test/no-parameter-keys.test.ts`). A key is offered only when the API returned a number for it
+ * with the chart's role, and its name and unit always come from the API (per asset, ADR 0011).
+ * Nothing else is charted here: every other value stays in the device card and the data explorer.
  */
 export const TREND_CHARTS = [
-  { id: 'load', title: 'Load', keys: ['watt', 'mt_power'] },
-  { id: 'solar', title: 'Solar generation', keys: ['inv_power', 'sol_enrg'] },
-] as const satisfies readonly { id: string; title: string; keys: readonly string[] }[];
+  { id: 'load', title: 'Load', role: 'load' },
+  { id: 'solar', title: 'Solar generation', role: 'generation' },
+] as const satisfies readonly { id: string; title: string; role: EnergyRole }[];
 
 export type TrendChartDef = (typeof TREND_CHARTS)[number];
 
@@ -27,34 +27,43 @@ export interface ParameterChoice {
   label: string;
   /** Units the API sent for this key (normally one). */
   units: string[];
-  /** Energy assets whose last packet carried a number for this key, in the API's order. */
+  /** Energy assets whose last packet carried a number for this key with the role, in the API's order. */
+  assets: EnergyValues[];
+}
+
+interface Collected {
+  names: Set<string>;
+  units: Set<string>;
   assets: EnergyValues[];
 }
 
 /**
- * The chart's choices from the data: for each preferred key, the assets whose approved energy values
- * hold a number for it. A key no asset reports is not offered; a chart with no choice is not drawn.
+ * The chart's choices from the data: every key the API tagged with `role` in an asset's energy values
+ * and that holds a number there, in the order the keys first appear (assets and their values in the
+ * API's order), each with the assets that report it. The role is per source type, so an asset counts
+ * for a key only when its own value carries the role. A chart with no choice is not drawn.
  */
-export function chartChoices(
-  assets: readonly EnergyValues[],
-  keys: readonly string[],
-): ParameterChoice[] {
-  return keys.flatMap((key): ParameterChoice[] => {
-    const names = new Set<string>();
-    const units = new Set<string>();
-    const reporting = assets.filter((asset) => {
-      const value = asset.values.find((entry) => entry.key === key);
-      if (!value || typeof value.value !== 'number') return false;
-      names.add(value.displayName ?? key);
+export function chartChoices(assets: readonly EnergyValues[], role: EnergyRole): ParameterChoice[] {
+  const byKey = new Map<string, Collected>();
+  for (const asset of assets) {
+    for (const value of asset.values) {
+      if (value.energyRole !== role || typeof value.value !== 'number') continue;
+      const entry = byKey.get(value.key) ?? { names: new Set(), units: new Set(), assets: [] };
+      byKey.set(value.key, entry);
+      if (entry.assets.includes(asset)) continue;
+      entry.names.add(value.displayName ?? value.key);
       // A hinted value (Q84) reads as a time or a duration with its own unit.
       const unit = unitForHint(value.unit, value.displayFormat);
-      if (unit) units.add(unit);
-      return true;
-    });
-    return reporting.length === 0
-      ? []
-      : [{ key, label: [...names].join(' / '), units: [...units], assets: reporting }];
-  });
+      if (unit) entry.units.add(unit);
+      entry.assets.push(asset);
+    }
+  }
+  return [...byKey.entries()].map(([key, entry]) => ({
+    key,
+    label: [...entry.names].join(' / '),
+    units: [...entry.units],
+    assets: entry.assets,
+  }));
 }
 
 /**
