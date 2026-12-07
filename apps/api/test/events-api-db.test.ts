@@ -557,6 +557,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read side (Post
         ],
         message: 'ok',
       });
+      ev['carEmpty'] = await f.addEvent({
+        at: at(12),
+        asset: assets['car'],
+        ruleParams: [TEMP],
+        message: '',
+        ruleName: null,
+      });
     });
 
     it('a reviewed category keeps everything, with the display name of its own source type', async () => {
@@ -588,8 +595,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read side (Post
     it('a withheld category loses position elements, every text, the message and the rule name', async () => {
       const i = await item('car');
       expect(i.ruleParams.map((p) => p.param)).toEqual(['nx_temp', 'nx_mode']);
-      expect(i.ruleParams[1]).toMatchObject({ value: null, threshold: null, operator: 'eq' });
-      expect(i.ruleParams[0]).toMatchObject({ value: 4.8, threshold: 4 });
+      // `operator` and `unit` are free text too (Q87; D21-04a security review M1).
+      expect(i.ruleParams[1]).toMatchObject({
+        value: null,
+        threshold: null,
+        operator: null,
+        unit: null,
+      });
+      expect(i.ruleParams[0]).toMatchObject({
+        value: 4.8,
+        threshold: 4,
+        operator: null,
+        unit: null,
+      });
       expect(i.message).toBeNull();
       expect(i.ruleTemplateName).toBeNull();
       expect(i.positionWithheld).toBe(true);
@@ -619,6 +637,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read side (Post
       const i = await item('nocat');
       expect(i.message).toBeNull();
       expect(i.positionWithheld).toBe(true);
+      expect(i.ruleNameWithheld).toBe(true);
+    });
+
+    it('for a withheld category the flags do not tell whether DATOMS sent any text', async () => {
+      const i = await item('carEmpty'); // message '' and no rule name
+      expect(i.message).toBeNull();
+      expect(i.ruleTemplateName).toBeNull();
+      expect(i.messageWithheld).toBe(true);
+      expect(i.ruleNameWithheld).toBe(true);
+      expect(i.ruleParams[0]).toMatchObject({ value: 4.8, operator: null, unit: null });
     });
 
     it('a site event has no category: position elements go, and the message with them', async () => {

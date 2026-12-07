@@ -36,7 +36,13 @@ export interface EventRuleParam {
 
 /** What the redaction needs of an event. Other fields pass through unchanged. */
 export interface RedactableEvent {
-  ruleParams: readonly { param: string; value?: unknown; threshold?: unknown }[];
+  ruleParams: readonly {
+    param: string;
+    value?: unknown;
+    threshold?: unknown;
+    operator?: unknown;
+    unit?: unknown;
+  }[];
   message: string | null;
   /** The DATOMS rule template name, when the event type carries it. */
   ruleName?: string | null;
@@ -47,7 +53,10 @@ export interface EventRedactionResult<T extends RedactableEvent> {
   event: T;
   /** `rule_params` elements removed because their `param` is a position key. */
   positionParamsRemoved: number;
-  /** Text `value` / `threshold` fields of the kept elements set to null (they look like a position, or the category is withheld). */
+  /**
+   * Text `value` / `threshold` / `operator` / `unit` fields of the kept elements set to null (they look like a position,
+   * or the category is withheld).
+   */
   positionValuesRemoved: number;
   /**
    * True when a non-empty message was set to null: a position element was removed, the message looks like a position,
@@ -244,6 +253,9 @@ export function redactEventPositions<T extends RedactableEvent>(
     const copy: Param = { ...p };
     if ('value' in copy) copy.value = scrub(copy.value);
     if ('threshold' in copy) copy.threshold = scrub(copy.threshold);
+    // `operator` and `unit` are free text too (Q87, security review M1 of D21-04a): same rule as value/threshold.
+    if ('operator' in copy) copy.operator = scrub(copy.operator);
+    if ('unit' in copy) copy.unit = scrub(copy.unit);
     kept.push(copy);
   }
   const positionParamsRemoved = event.ruleParams.length - kept.length;

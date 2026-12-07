@@ -156,9 +156,12 @@ export const eventItemSchema = z.object({
   ruleParams: z.array(eventRuleParamSchema).max(100),
   /** True when position elements, position-like text or the message were removed (at ingest or at read). */
   positionWithheld: z.boolean(),
-  /** True when `message` is null because it was withheld (ADR 0015 section 7), not because DATOMS sent none. */
+  /**
+   * True when `message` is null because it was withheld (ADR 0015 section 7), not because DATOMS sent none. Always true
+   * for a withheld or unknown category, so it never tells whether DATOMS sent any text.
+   */
   messageWithheld: z.boolean(),
-  /** True when `ruleTemplateName` is null because it was withheld, not because DATOMS sent none. */
+  /** True when `ruleTemplateName` is null because it was withheld, not because DATOMS sent none (always for a withheld category). */
   ruleNameWithheld: z.boolean(),
   /** The caller has read it (a marker covers it, or it was read one by one). */
   read: z.boolean(),

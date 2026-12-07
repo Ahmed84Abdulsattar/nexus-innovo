@@ -21,6 +21,7 @@ import {
   type EventRuleParamItem,
   type MarkEventsReadBody,
   type MarkEventsReadResponse,
+  type RedactableEvent,
   type UnreadCount,
 } from '@nexus/shared';
 import { z } from 'zod';
@@ -156,7 +157,8 @@ export function redactRow(
   const result = redactEventPositions(
     {
       // Elements that are not objects or have no text `param` count as position elements (removed, fail closed).
-      ruleParams: rawParams as { param: string; value?: unknown; threshold?: unknown }[],
+      // `operator` and `unit` are scrubbed like `value` and `threshold` (Q87; D21-04a security review M1).
+      ruleParams: rawParams as RedactableEvent['ruleParams'],
       message: row.message,
       ruleName,
     },
@@ -186,10 +188,13 @@ export function redactRow(
       result.positionValuesRemoved > 0 ||
       result.messageWithheld ||
       result.ruleNameWithheld,
+    // For a withheld category both flags are always true, so they never tell whether DATOMS sent any text.
     messageWithheld:
+      decision.categoryWithheld ||
       result.messageWithheld ||
       (row.message === null && withheldAtIngest(payload, 'messageWithheld', true)),
     ruleNameWithheld:
+      decision.categoryWithheld ||
       result.ruleNameWithheld ||
       (ruleName === null && withheldAtIngest(payload, 'ruleNameWithheld', true)),
   };
