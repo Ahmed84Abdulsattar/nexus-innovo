@@ -11,6 +11,7 @@ import {
   redact,
   redactFixtureCoordinates,
   redactFixtureEvents,
+  redactFixtureSites,
   withheldAssetIdsOf,
   type DatomsResponse,
 } from '../src/index.js';
@@ -77,13 +78,18 @@ export function assetCategoriesIn(dir: string = FIXTURES_DIR): Map<string, strin
 /** A Customer Events path (the list, one asset's or site's events, or one event). */
 export const EVENTS_ENDPOINT = /(?:^|\/)events(?:[/?]|$)/;
 
+/** The List Sites path (`GET /sites`), exactly: `/sites/{siteId}/events` is an events path. */
+export const SITES_ENDPOINT = /(?:^|\/)sites$/;
+
 /** What `fixtures:redact` does with one fixture file. */
-export type FixtureRedactionKind = 'events' | 'coordinates' | 'none';
+export type FixtureRedactionKind = 'events' | 'sites' | 'coordinates' | 'none';
 
 /**
  * The redaction `fixtures:redact` applies to one fixture file (security review L5, re-check L-f): a Customer Events
  * recording (its `meta.endpoint` is an events path, or its name starts with `events-`) gets `redactFixtureEvents`;
- * a SYNTHETIC events file is left as written (hand-made test cases that must stay as they are); anything else gets
+ * a SYNTHETIC events file is left as written (hand-made test cases that must stay as they are); a List Sites file (its
+ * `meta.endpoint` is `/sites`, or its name starts with `sites-`) gets `redactFixtureSites`, synthetic or not (D21-06:
+ * never the asset path, whose category lists would null a site type such as 67); anything else gets
  * `redactFixtureCoordinates`.
  */
 export function fixtureRedactionKind(
@@ -91,6 +97,7 @@ export function fixtureRedactionKind(
   meta: { endpoint?: unknown; synthetic?: unknown } | undefined,
 ): FixtureRedactionKind {
   const endpoint = typeof meta?.endpoint === 'string' ? meta.endpoint.split('?')[0]! : '';
+  if (name.startsWith('sites-') || SITES_ENDPOINT.test(endpoint)) return 'sites';
   const isEvents = name.startsWith('events-') || EVENTS_ENDPOINT.test(endpoint);
   if (!isEvents) return 'coordinates';
   return meta?.synthetic === true ? 'none' : 'events';
@@ -109,6 +116,8 @@ function redactBody(
   if (EVENTS_ENDPOINT.test(endpoint.split('?')[0] ?? '')) {
     return redactFixtureEvents(body, { assetCategoryIds });
   }
+  // List Sites has its own path (D21-06): a site type is not an asset category.
+  if (SITES_ENDPOINT.test(endpoint.split('?')[0] ?? '')) return redactFixtureSites(body);
   const pathId = /\/assets\/([^/?]+)\/data\//.exec(endpoint)?.[1];
   const data = (body as { data?: unknown } | null)?.data;
   if (pathId && data && typeof data === 'object' && !Array.isArray(data)) {
