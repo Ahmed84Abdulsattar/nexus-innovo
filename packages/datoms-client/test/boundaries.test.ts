@@ -58,11 +58,12 @@ describe('data/latest is CLI-only', () => {
 /**
  * DATOMS Customer Events paths other than the organisation-wide list: `/assets/<id>/events`, `/sites/<id>/events`
  * and `/events/<id>`, with the id as a literal, a `${...}` template part, a `{name}` or a `:name` (ADR 0015 section 1,
- * gap analysis P21). Escaped here so this file does not match itself.
+ * gap analysis P21). Escaped here so this file does not match itself. Nexus's own routes always start with `/v1`
+ * (`/v1/assets/{assetId}/events`, described in `@nexus/shared`), DATOMS paths never do, so a `/v1` prefix is skipped.
  */
 const CLI_ONLY_EVENTS_PATH = [
-  /\/(?:assets|sites)\/(?:\$\{[^}\n]*\}|\{[A-Za-z]+\}|:[A-Za-z]+|[A-Za-z0-9_-]+)\/events\b/,
-  /\/events\/(?:\$\{|\{[A-Za-z]+\}|:[A-Za-z]|[0-9]+\b)/,
+  /(?<!\/v1)\/(?:assets|sites)\/(?:\$\{[^}\n]*\}|\{[A-Za-z]+\}|:[A-Za-z]+|[A-Za-z0-9_-]+)\/events\b/,
+  /(?<!\/v1)\/events\/(?:\$\{|\{[A-Za-z]+\}|:[A-Za-z]|[0-9]+\b)/,
 ];
 
 describe('per-asset, per-site and single-event events paths are CLI-only (ADR 0015, P21)', () => {
