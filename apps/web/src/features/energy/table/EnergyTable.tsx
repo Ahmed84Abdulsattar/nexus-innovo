@@ -207,7 +207,7 @@ function GroupCards({ rows, columns }: { rows: EnergyRow[]; columns: ParamColumn
               display={row.asset.statusDisplay}
             />
           </div>
-          <dl className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm">
+          <dl className="mt-2 grid grid-cols-[minmax(7rem,1fr)_minmax(0,auto)] gap-x-3 gap-y-1 text-sm">
             <div className="col-span-2 grid grid-cols-subgrid">
               <dt className="text-fg-muted">Status since (observed by Nexus)</dt>
               <dd className="text-right">

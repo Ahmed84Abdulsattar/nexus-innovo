@@ -293,6 +293,14 @@ test.describe('phone tabs and freshness labels', () => {
       expect(await overflow(page)).toBeLessThanOrEqual(0);
       await shot(page, `project-390-tab-${name.toLowerCase()}`);
     }
+    // The seed runs once for the whole file; refresh the fresh asset's packet so a long run still reads "Updated".
+    await withDb((q) =>
+      q(
+        `UPDATE telemetry.latest_packet SET ts = now() - interval '20 seconds' WHERE asset_id = $1`,
+        [longId],
+      ),
+    );
+    await page.reload();
     await page.getByRole('tab', { name: 'List' }).click();
     const rows = page.getByRole('list', { name: 'Assets', exact: true }).getByRole('listitem');
     await page.getByRole('searchbox', { name: 'Search assets by name' }).fill('E2E S7');

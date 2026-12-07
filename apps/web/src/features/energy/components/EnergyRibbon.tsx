@@ -4,7 +4,7 @@ import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatCount, formatDubai, UNMAPPED_TYPE_LABEL } from '../format';
 import { ClockIcon } from '../../../components/data/ClockIcon';
 import { Freshness } from '../../../components/data/Freshness';
-import { freshnessCountParts } from '../../../components/data/labels';
+import { FRESHNESS_LABELS, freshnessCountParts } from '../../../components/data/labels';
 import { StatusTag } from '../../../components/data/StatusTag';
 
 function Tile({
@@ -79,7 +79,7 @@ function SiteRecord({ item }: { item: EnergyValues }) {
           <span aria-hidden="true">—</span> no values reported
         </p>
       ) : (
-        <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 text-sm">
+        <dl className="mt-1 grid grid-cols-[minmax(7rem,1fr)_minmax(0,auto)] gap-x-3 text-sm">
           {item.values.map((entry) => (
             <div key={entry.key} className="col-span-2 grid grid-cols-subgrid">
               <dt className="min-w-0 text-fg-muted [overflow-wrap:anywhere]">
@@ -112,7 +112,7 @@ export function EnergyRibbon({ summary }: { summary: EnergySummary }) {
           <p className="text-3xl font-semibold tracking-tight">{formatCount(equipment.total)}</p>
           <p className="mt-1 text-xs text-fg-muted">
             {newest === null ? (
-              'No data yet'
+              FRESHNESS_LABELS.noData
             ) : (
               <>
                 Newest data{' '}
