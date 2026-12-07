@@ -16,6 +16,8 @@ export type Access = {
   permissions: readonly PermissionKey[];
   /** `GET /v1/me` `projectScope.all`: a role with all projects. False while unknown. */
   allProjects: boolean;
+  /** `GET /v1/me` `projectScope` as one comparable string (`projectScopeKey`); absent while unknown. */
+  scopeKey?: string;
 };
 
 export function accessOf(session: CurrentSession): Access {
@@ -25,6 +27,7 @@ export function accessOf(session: CurrentSession): Access {
       status: 'signed-in',
       permissions: session.permissions,
       allProjects: session.allProjects === true,
+      ...(session.projectScopeKey === undefined ? {} : { scopeKey: session.projectScopeKey }),
     };
   return { status: 'signed-out', permissions: [], allProjects: false };
 }

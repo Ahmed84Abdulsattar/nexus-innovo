@@ -169,6 +169,33 @@ describe('without events.read', () => {
   });
 });
 
+describe('project scope changes (security review L2)', () => {
+  it('drops cached events and asks again when /v1/me returns another project scope', async () => {
+    const seen = countRequests();
+    unread({ count: 3, capped: false });
+    const scoped = (scopeKey: string): Access => ({ ...signedIn(WITH_EVENTS), scopeKey });
+    const { client, setAccess } = renderHeader(scoped('p1,p2'));
+    await within(banner()).findByRole('link', { name: 'Notifications, 3 unread' });
+    client.setQueryData([...eventsKey, 'list', 'probe'], { items: ['from project p2'] });
+    const before = seen.length;
+
+    // The same scope again (a refetch of /v1/me) keeps the cache.
+    setAccess(scoped('p1,p2'));
+    expect(client.getQueryData([...eventsKey, 'list', 'probe'])).toBeDefined();
+
+    // p2 revoked: the unused list is dropped and the bell's count is asked again.
+    unread({ count: 1, capped: false });
+    setAccess(scoped('p1'));
+    await waitFor(() =>
+      expect(client.getQueryData([...eventsKey, 'list', 'probe'])).toBeUndefined(),
+    );
+    expect(
+      await within(banner()).findByRole('link', { name: 'Notifications, 1 unread' }),
+    ).toBeInTheDocument();
+    expect(seen.length).toBeGreaterThan(before);
+  });
+});
+
 describe('polling', () => {
   it('asks again every 60 s while the tab is visible, and not while it is hidden', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
