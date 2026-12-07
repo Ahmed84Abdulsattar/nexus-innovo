@@ -2,7 +2,9 @@ import type { ProjectAssetItem } from '@nexus/shared';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
+import { hasPermission, useAccess } from '../../../auth';
 import { ErrorState, LoadingState } from '../../../components/feedback';
+import { AssetRecentEvents } from '../../notifications';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from './Freshness';
@@ -73,6 +75,7 @@ function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId
  */
 export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; projectId: string }) {
   const access = useAssetAccess();
+  const canReadEvents = hasPermission(useAccess(), 'events.read');
   const since = formatDubai(asset.statusSince);
   const located = formatDubai(asset.locationAt);
   return (
@@ -133,6 +136,14 @@ export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; pr
         </h3>
         <LatestValues asset={asset} projectId={projectId} />
       </section>
+      {canReadEvents ? (
+        <section aria-label="Recent DATOMS events">
+          <h3 className="mb-2 text-xs font-medium tracking-wide text-fg-muted uppercase">
+            Recent DATOMS events
+          </h3>
+          <AssetRecentEvents assetId={asset.id} projectId={projectId} limit={5} />
+        </section>
+      ) : null}
       {access.allowed ? (
         <div className="flex flex-wrap gap-x-4">
           <Link

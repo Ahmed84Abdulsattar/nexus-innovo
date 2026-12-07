@@ -27,6 +27,27 @@ export {
 } from './useEnergy';
 export { assetQueryKey, fetchDeviceCard, useDeviceCard } from './useDeviceCard';
 export {
+  EVENTS_REFRESH_MS,
+  EVENT_PAGE_SIZE,
+  eventsKey,
+  fetchAssetEvents,
+  fetchEvents,
+  fetchUnreadCount,
+  markEventsRead,
+  readItem,
+  useAssetEvents,
+  useEventList,
+  useMarkEventsRead,
+  useProjectEvents,
+  useUnreadEventCount,
+  type EventItem,
+  type EventListFilters,
+  type EventPage,
+  type EventRuleParam,
+  type EventWindow,
+  type UnreadCount,
+} from './useEvents';
+export {
   EQUIPMENT_PAGE_SIZE,
   NO_EQUIPMENT_FILTERS,
   equipmentListKey,

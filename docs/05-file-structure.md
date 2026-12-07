@@ -84,8 +84,8 @@ nexus/
 │   │       │   ├── App.tsx
 │   │       │   ├── router.tsx        # all routes (see table below)
 │   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme, LiveProvider
-│   │       │   └── layout/           # AppShell, Header, MainNav, UserMenu
-│   │       │                         # (no notification bell: no alert data, ADR 0014)
+│   │       │   └── layout/           # AppShell, Header, MainNav, UserMenu, NotificationBell
+│   │       │                         # (the bell: unread count of DATOMS Customer Events, events.read, ADR 0015)
 │   │       ├── auth/                 # msal config, RequireAuth, usePermissions, Can component
 │   │       ├── api/
 │   │       │   ├── client.ts         # openapi-fetch instance + auth header + error mapping
@@ -107,7 +107,7 @@ nexus/
 │   │       │   ├── project/          # project page: site map, info boxes, asset side panel
 │   │       │   ├── equipment/        # equipment detail table, device card
 │   │       │   ├── energy/           # energy ribbon, table, charts
-│   │       │   ├── events/           # notifications list: NOT BUILT in phase 1 (no alert data in the DATOMS API, ADR 0014)
+│   │       │   ├── notifications/    # Notifications list, EventItem, RuleParamsTable, RecentEvents (DATOMS Customer Events, ADR 0015; D21-04c to 04e)
 │   │       │   ├── explorer/         # data explorer
 │   │       │   ├── admin/            # users and roles, project access, integration health, linking to-do
 │   │       │   └── dev/              # components page (dev builds only, S0-06); never in the production bundle
@@ -246,7 +246,7 @@ nexus/
 | `/projects/:projectId/assets/:assetId` | Asset/device card (also opens as a side panel) | R-23, R-33 |
 | `/projects/:projectId/equipment` | Equipment detail | R-30 |
 | `/projects/:projectId/energy` | Energy detail | R-31, R-32 |
-| ~~`/notifications`~~ | ~~Notifications~~ **Not built in phase 1** (no alert data in the DATOMS API, ADR 0014); the placeholder route and nav item are removed by S6-08 step 3 | ~~R-40, R-41~~ |
+| `/notifications` | Notifications: DATOMS Customer Events as reported, behind `events.read` (ADR 0015, D21-04c/04d) | R-40, R-41 |
 | `/explorer` | Data explorer | R-50 |
 | `/admin/users` · `/admin/access` · `/admin/integrations` · `/admin/linking` | Admin | R-60–R-62 |
 | reserved: `/projects/:id/manpower`, `/materials`, `/gallery`, `/bim` | Future | 13-roadmap |

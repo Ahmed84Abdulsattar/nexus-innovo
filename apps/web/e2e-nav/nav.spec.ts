@@ -57,6 +57,16 @@ async function mockApi(page: Page) {
       });
     }
     if (url.pathname.endsWith('/projects')) return json({ items: [], nextCursor: null });
+    if (url.pathname.endsWith('/events/unread-count')) {
+      // Only a caller with events.read asks (the bell); the viewer must never reach this.
+      const user = (route.request().headers()['authorization'] ?? '').replace(
+        'Bearer token-for-',
+        '',
+      );
+      if (!SETS[user]?.permissions.includes('events.read'))
+        return json({ title: 'Forbidden' }, 403);
+      return json({ count: 3, capped: false });
+    }
     return json({ title: 'Not Found' }, 404);
   });
 }
@@ -87,11 +97,19 @@ for (const [name, viewport] of Object.entries(viewports)) {
 
       await signInAs(page, 'Admin');
       await expect(nav.getByRole('link', { name: 'Data explorer' })).toBeVisible();
-      // ADR 0014: no Notifications destination and no bell, for any role.
-      await expect(nav.getByRole('link', { name: 'Notifications' })).toHaveCount(0);
-      await expect(
-        page.getByRole('banner').getByRole('button', { name: 'Notifications' }),
-      ).toHaveCount(0);
+      // ADR 0015 (D21-04c): the Notifications item and the bell, with events.read.
+      const item = nav.getByRole('link', { name: 'Notifications' });
+      await expect(item).toBeVisible();
+      expect((await item.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      const bell = page.getByRole('banner').getByRole('link', { name: 'Notifications, 3 unread' });
+      await expect(bell).toBeVisible();
+      const bellBox = await bell.boundingBox();
+      expect(bellBox?.height).toBeGreaterThanOrEqual(44);
+      expect(bellBox?.width).toBeGreaterThanOrEqual(44);
+      // The nav row fits, or scrolls inside itself: the page never scrolls sideways.
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
       const adminButton = nav.getByRole('button', { name: 'Admin' });
       await expect(adminButton).toBeVisible();
       expect((await adminButton.boundingBox())?.height).toBeGreaterThanOrEqual(44);
@@ -119,11 +137,16 @@ for (const [name, viewport] of Object.entries(viewports)) {
       await expect(nav.getByRole('button', { name: 'Admin' })).toHaveCount(0);
       await expect(nav.getByRole('link', { name: 'Data explorer' })).toHaveCount(0);
       await expect(nav.getByRole('link', { name: 'Notifications' })).toHaveCount(0);
+      await expect(
+        page.getByRole('banner').getByRole('link', { name: /^Notifications/ }),
+      ).toHaveCount(0);
       await page.goto('/');
       await expect(nav.getByRole('link', { name: 'Portfolio' })).toBeVisible();
       if (shots) await page.screenshot({ path: `${shots}/viewer-${name}.png` });
 
       // A reload keeps the remembered demo user, and a deep link waits instead of flashing 404.
+      await page.goto('/notifications');
+      await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
       await page.goto('/admin/users');
       await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
     });
