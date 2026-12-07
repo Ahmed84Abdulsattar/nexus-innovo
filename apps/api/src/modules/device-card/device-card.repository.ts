@@ -12,11 +12,9 @@ import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import {
   boundedInfo,
-  nameplateInfo,
-  nameplateMeta,
   nameplateMetaSql,
+  nameplateOf,
   num,
-  ratedKvaOf,
   siteNameSql,
 } from '../equipment/equipment.repository.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
@@ -198,15 +196,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
       siteName: clip(row.source_site_name),
       lifecycleStatus: clip(row.source_lifecycle_status),
       createdAt: iso(row.source_created_at),
-      nameplate: {
-        make: clip(row.make),
-        model: clip(row.model),
-        serialNo: clip(row.serial_no),
-        ratedKva: ratedKvaOf(row.rated_kva),
-        capacity: clip(row.capacity),
-        ...nameplateInfo(row.asset_info, !row.loc_shown),
-        ...nameplateMeta(row.nameplate_meta),
-      },
+      nameplate: nameplateOf(row, !row.loc_shown),
       status: {
         sourceValue: clip(row.source_value),
         display: asDisplay(row.display_status),

@@ -20,8 +20,8 @@
 --     the asset_info key whose own value is the unit, returned exactly as the asset reports it (Solar Inverter
 --     `capacity` -> `capacity_unit`, "KVA or VA"). Where the reference gives no unit there is no row (or no unit):
 --     nothing is guessed. `label` only where the reference says more than the key (DG Set `capacity` is the fuel
---     tank; Solar Inverter `rated_current` is per phase). `kva` is in kVA by its name (DG Set, Gas Genset; the
---     default categories' `kva` is not listed, the reference gives them no unit). Category names are the
+--     tank; Solar Inverter `rated_current` is per phase). `kva` has no row: the reference gives it no unit in any
+--     category, and a unit is never inferred from a key name (security review L5). Category names are the
 --     reference's; the four live categories (DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter) match the recordings.
 --     Read by the API only (SELECT through db/roles.sql); no service role writes it, so a change is a migration.
 --   * Q72 telemetry.parameter.energy_role (load | generation | NULL): the role of an approved energy parameter in the
@@ -68,7 +68,6 @@ CREATE TABLE core.nameplate_field (
 );
 
 INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, unit, unit_key) VALUES
-  ('datoms', 'DG Set',                   'kva',                 NULL,                        'kVA', NULL),
   ('datoms', 'DG Set',                   'capacity',            'Fuel tank capacity',        'L',   NULL),
   ('datoms', 'DG Set',                   'battery_voltage',     NULL,                        'V',   NULL),
   ('datoms', 'Fuel Tank',                'capacity',            NULL,                        'L',   NULL),
@@ -78,7 +77,6 @@ INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, u
   ('datoms', 'Solar Inverter',           'system_capacity_kwp', NULL,                        'kWp', NULL),
   ('datoms', 'Battery',                  'rated_capacity',      NULL,                        'Ah',  NULL),
   ('datoms', 'Battery',                  'rated_voltage',       NULL,                        'V',   NULL),
-  ('datoms', 'Gas Genset',               'kva',                 NULL,                        'kVA', NULL),
   ('datoms', 'Manhole Sensor',           'int_vbat_cap',        NULL,                        'mAh', NULL),
   ('datoms', 'Manhole Sensor',           'int_vbat_rvol',       NULL,                        'V',   NULL),
   ('datoms', 'Appliance (Single Phase)', 'power',               NULL,                        'kW',  NULL),

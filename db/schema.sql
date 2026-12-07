@@ -1434,7 +1434,6 @@ UPDATE telemetry.parameter p
 
 -- Nameplate labels and units (migration 0017, Q85; "Asset info by category" of the 21 Oct 2026 reference).
 INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, unit, unit_key) VALUES
-  ('datoms', 'DG Set',                   'kva',                 NULL,                        'kVA', NULL),
   ('datoms', 'DG Set',                   'capacity',            'Fuel tank capacity',        'L',   NULL),
   ('datoms', 'DG Set',                   'battery_voltage',     NULL,                        'V',   NULL),
   ('datoms', 'Fuel Tank',                'capacity',            NULL,                        'L',   NULL),
@@ -1444,7 +1443,6 @@ INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, u
   ('datoms', 'Solar Inverter',           'system_capacity_kwp', NULL,                        'kWp', NULL),
   ('datoms', 'Battery',                  'rated_capacity',      NULL,                        'Ah',  NULL),
   ('datoms', 'Battery',                  'rated_voltage',       NULL,                        'V',   NULL),
-  ('datoms', 'Gas Genset',               'kva',                 NULL,                        'kVA', NULL),
   ('datoms', 'Manhole Sensor',           'int_vbat_cap',        NULL,                        'mAh', NULL),
   ('datoms', 'Manhole Sensor',           'int_vbat_rvol',       NULL,                        'V',   NULL),
   ('datoms', 'Appliance (Single Phase)', 'power',               NULL,                        'kW',  NULL),

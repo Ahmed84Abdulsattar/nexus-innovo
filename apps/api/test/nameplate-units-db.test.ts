@@ -1,5 +1,10 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { deviceCardSchema, equipmentPageSchema, type Nameplate } from '@nexus/shared';
+import {
+  deviceCardSchema,
+  equipmentPageSchema,
+  isLocationKey,
+  type Nameplate,
+} from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
@@ -101,7 +106,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         { t: 'AC Sub-Meter', k: 'max_current', u: 'A', uk: null },
         { t: 'DG Set', k: 'battery_voltage', u: 'V', uk: null },
         { t: 'DG Set', k: 'capacity', u: 'L', uk: null },
-        { t: 'DG Set', k: 'kva', u: 'kVA', uk: null },
         { t: 'Fuel Tank', k: 'capacity', u: 'L', uk: null },
         { t: 'Solar Inverter', k: 'capacity', u: null, uk: 'capacity_unit' },
         { t: 'Solar Inverter', k: 'rated_current', u: 'A', uk: null },
@@ -113,6 +117,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
            VALUES ('datoms', 'X', 'k', 'V', 'k_unit')`,
         ),
       ).rejects.toThrow(/nameplate_field_one_unit_chk/);
+    });
+
+    it('no seeded key or unit key is a position key, and no kva unit is seeded (security review L1, L5)', async () => {
+      const { rows } = await admin.query<{
+        key: string;
+        unit_key: string | null;
+        unit: string | null;
+      }>(`SELECT key, unit_key, unit FROM core.nameplate_field`);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const r of rows) {
+        expect(isLocationKey(r.key), r.key).toBe(false);
+        if (r.unit_key !== null) expect(isLocationKey(r.unit_key), r.unit_key).toBe(false);
+      }
+      expect(rows.filter((r) => r.key === 'kva')).toEqual([]);
     });
 
     it('the API role may only read the list', async () => {
@@ -131,10 +149,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     it('GET /projects/{id}/equipment returns units and labels per category; values unchanged', async () => {
       const np = await equipment();
-      expect(np['DG 650']).toMatchObject({
-        units: { kva: 'kVA', capacity: 'L', battery_voltage: 'V' },
-        labels: { capacity: 'Fuel tank capacity' },
-      });
+      // `kva` has no unit: the reference gives none (security review L5), so none is inferred from the name.
+      expect(np['DG 650']?.units).toEqual({ capacity: 'L', battery_voltage: 'V' });
+      expect(np['DG 650']?.labels).toEqual({ capacity: 'Fuel tank capacity' });
       expect(np['DG 650']?.info).toMatchObject({ kva: 650, capacity: 20000, battery_voltage: 24 });
       // The Solar Inverter rating is in the asset's own capacity_unit, as reported.
       expect(np['Solar KVA']).toMatchObject({
@@ -159,10 +176,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     it('GET /assets/{id} returns the same units and labels', async () => {
-      expect(await card(ids['dg'] as string)).toMatchObject({
-        units: { kva: 'kVA', capacity: 'L', battery_voltage: 'V' },
-        labels: { capacity: 'Fuel tank capacity' },
-      });
+      const dg = await card(ids['dg'] as string);
+      expect(dg.units).toEqual({ capacity: 'L', battery_voltage: 'V' });
+      expect(dg.labels).toEqual({ capacity: 'Fuel tank capacity' });
       expect((await card(ids['solar'] as string)).units).toEqual({
         capacity: 'KVA',
         rated_current: 'A',
@@ -182,6 +198,53 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await admin.query(
           `DELETE FROM core.nameplate_field WHERE source_type_name = 'Tower Crane' AND key = 'capacity'`,
         );
+      }
+    });
+
+    it('never takes a unit from a position key (security review L1)', async () => {
+      await admin.query(
+        `INSERT INTO core.nameplate_field (source_system, source_type_name, key, unit_key)
+         VALUES ('datoms', 'Tower Crane', 'capacity', 'gps_unit')`,
+      );
+      const id = await addAsset('Crane GPS unit', 'Tower Crane', {
+        capacity: 5,
+        gps_unit: '25.2048,55.2708',
+      });
+      try {
+        expect((await card(id)).units).toEqual({});
+        expect((await equipment())['Crane GPS unit']?.units).toEqual({});
+      } finally {
+        await admin.query(
+          `DELETE FROM core.nameplate_field WHERE source_type_name = 'Tower Crane'`,
+        );
+        await admin.query(`UPDATE core.asset SET retired_at = now() WHERE id = $1`, [id]);
+      }
+    });
+
+    it('clips a reported unit to 50 characters, and returns no units when info is too large (security review L2)', async () => {
+      const long = await addAsset('Solar long unit', 'Solar Inverter', {
+        capacity: 400,
+        capacity_unit: 'K'.repeat(400),
+      });
+      const big = await addAsset('Solar big info', 'Solar Inverter', {
+        capacity: 400,
+        capacity_unit: 'KVA',
+        // Strings are clipped to 500 characters first, so it takes many keys to pass 8 KiB.
+        ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`note_${i}`, 'x'.repeat(400)])),
+      });
+      try {
+        expect((await card(long)).units?.['capacity']).toBe('K'.repeat(50));
+        const np = await card(big);
+        expect(np.infoTruncated).toBe(true);
+        expect(np.units).toEqual({});
+        expect((await equipment())['Solar big info']).toMatchObject({
+          infoTruncated: true,
+          units: {},
+        });
+      } finally {
+        await admin.query(`UPDATE core.asset SET retired_at = now() WHERE id = ANY($1::uuid[])`, [
+          [long, big],
+        ]);
       }
     });
 
