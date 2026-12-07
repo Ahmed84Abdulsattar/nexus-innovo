@@ -1,5 +1,5 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { eventPageSchema } from '@nexus/shared';
+import { eventPageSchema, unreadCountSchema } from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
@@ -184,6 +184,61 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       'project_manager',
       (i) => `/v1/assets/${assets[(i * 7) % (20 * ASSETS_PER_PROJECT)]}/events?limit=10`,
       full,
+    );
+  }, 120_000);
+
+  it('unread count, 20 projects, 30 days, nothing read (stops at the cap)', async () => {
+    await measure(
+      'GET /events/unread-count (pm, nothing read)',
+      'project_manager',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 100, capped: true });
+      },
+    );
+  }, 120_000);
+
+  it('unread count, 20 projects, 30 days, every project marked read one by one', async () => {
+    // Every project of the caller's scope (the 20 perf projects and the sample projects of the dev seed).
+    const scope = (await t.get('/v1/projects?limit=500', 'project_manager'))
+      .json<{ items: { id: string }[] }>()
+      .items.map((p) => p.id);
+    expect(scope.length).toBeGreaterThanOrEqual(20);
+    for (const projectId of scope) {
+      const res = await t.app.inject({
+        method: 'POST',
+        url: '/v1/events/read',
+        headers: { authorization: `Bearer ${t.tokens['project_manager']}` },
+        payload: { all: true, projectId },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+    }
+    await measure(
+      'GET /events/unread-count (pm, all read)',
+      'project_manager',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 0, capped: false });
+      },
+    );
+    await measure(
+      'GET /events?unread=true (pm, all read)',
+      'project_manager',
+      () => '/v1/events?unread=true',
+      (b) => {
+        expect(eventPageSchema.parse(JSON.parse(b)).items).toEqual([]);
+      },
+    );
+  }, 240_000);
+
+  it('unread count for leadership (100 projects, nothing read)', async () => {
+    await measure(
+      'GET /events/unread-count (leadership)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b)).capped).toBe(true);
+      },
     );
   }, 120_000);
 });

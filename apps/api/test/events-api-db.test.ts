@@ -323,6 +323,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read side (Post
         'from=yesterday',
         'limit=0',
         'limit=201',
+        'unread=yes',
         'projectId=not-a-uuid',
       ];
       for (const q of bad) {
@@ -378,6 +379,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read side (Post
       const cases = [
         `/v1/events?${matrix}&limit=1&category=fault&cursor=${cursor}`,
         `/v1/events?${matrix}&limit=1&projectId=${A}&cursor=${cursor}`,
+        `/v1/events?${matrix}&limit=1&unread=true&cursor=${cursor}`,
         `/v1/events?limit=1&from=${new Date(f.now.getTime() - DAY).toISOString()}&cursor=${cursor}`,
         `/v1/assets/${X}/events?${matrix}&limit=1&cursor=${cursor}`,
         `/v1/events?${matrix}&limit=1&cursor=${reencode({ ...decoded, h: '0000000000000000' })}`,

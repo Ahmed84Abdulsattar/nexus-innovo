@@ -82,6 +82,9 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'events.max_calls_per_tick',
   'events.forbidden_retry_minutes',
   'events.unread_window_days',
+  // Which event categories the header bell counts (Q88, Ahmed 2026-12-04; migration 0016; read by the API with
+  // bellCategoriesSettingSchema in schemas/events.ts). Deploy-only: a product decision, refused to the API role by 0011.
+  'events.bell_categories',
 ] as const;
 
 /**

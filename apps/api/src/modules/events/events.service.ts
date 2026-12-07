@@ -11,6 +11,7 @@ import {
   EVENTS_MAX_RANGE_DAYS,
   HISTORY_MAX_TIME,
   HISTORY_MIN_TIME,
+  UNREAD_COUNT_CAP,
   eventLocationDecision,
   parseEventCategoryFilter,
   redactEventPositions,
@@ -18,13 +19,18 @@ import {
   type EventItem,
   type EventPage,
   type EventRuleParamItem,
+  type MarkEventsReadBody,
+  type MarkEventsReadResponse,
+  type UnreadCount,
 } from '@nexus/shared';
 import { z } from 'zod';
 import type { AuthPrincipal } from '../../common/auth/request.js';
 import { DB } from '../../common/db/database.module.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 import type { EventScopeFilters } from './event-scope.js';
+import { loadEventsReadSettings } from './events-settings.js';
 import { type EventPageRow, EventsRepository, type ParameterNameRow } from './events.repository.js';
+import { ReadStateRepository } from './read-state.repository.js';
 
 const DAY_MS = 86_400_000;
 /** UTC with microseconds, as `utcText` writes it. */
@@ -258,6 +264,7 @@ export class EventsService {
   constructor(
     @Inject(DB) private readonly db: Database,
     @Inject(EventsRepository) private readonly events: EventsRepository,
+    @Inject(ReadStateRepository) private readonly readState: ReadStateRepository,
   ) {}
 
   /** 404 with one body for an unknown, out-of-scope or (except for an all-projects admin) retired project. */
@@ -290,6 +297,7 @@ export class EventsService {
       (query.assetId !== undefined ? await this.requireAsset(auth, query.assetId) : undefined);
     const categories =
       query.category !== undefined ? (parseEventCategoryFilter(query.category) ?? []) : undefined;
+    const unread = query.unread === 'true';
 
     const decoded = query.cursor !== undefined ? decodeCursor(query.cursor) : null;
     const now = Date.now();
@@ -317,6 +325,7 @@ export class EventsService {
       projectId ?? null,
       assetId ?? null,
       categories ?? null,
+      unread,
       fromIso,
       toIso,
     ]);
@@ -325,22 +334,27 @@ export class EventsService {
     }
 
     const globalReadBefore = await this.events.globalReadBefore(auth.userId);
+    let lower = fromIso;
+    let projectFloor: string | null = null;
+    if (unread) {
+      const settings = await loadEventsReadSettings(this.db);
+      lower = new Date(Math.max(from, now - settings.unreadWindowDays * DAY_MS)).toISOString();
+      projectFloor = await this.events.projectMarkerFloor(auth.access, auth.userId, projectId);
+    }
     const filters: EventScopeFilters = {
-      from: fromIso,
+      from: lower,
       to: toIso,
       projectId,
       assetId,
       categories,
+      unreadFor: unread ? { userId: auth.userId, globalReadBefore, projectFloor } : undefined,
       before: decoded ? { at: decoded.a, id: decoded.i } : undefined,
     };
     const limit = query.limit;
-    const rows = await this.events.page(
-      auth.access,
-      auth.userId,
-      filters,
-      limit + 1,
-      globalReadBefore,
-    );
+    const rows =
+      lower < toIso
+        ? await this.events.page(auth.access, auth.userId, filters, limit + 1, globalReadBefore)
+        : [];
     const page = rows.slice(0, limit);
     const items = await this.toItems(page);
     const last = page[page.length - 1];
@@ -371,5 +385,40 @@ export class EventsService {
       names.set(nameKey(n.source_system, n.source_type_name, n.key), n.display_name);
     }
     return redacted.map((r) => toEventItem(r, names));
+  }
+
+  /** The bell (D21-04b): unread visible events of the bell categories within the unread window, capped. */
+  async unreadCount(auth: AuthPrincipal, projectId: string | undefined): Promise<UnreadCount> {
+    const project =
+      projectId !== undefined ? await this.requireProject(auth, projectId) : undefined;
+    const settings = await loadEventsReadSettings(this.db);
+    const globalReadBefore = await this.events.globalReadBefore(auth.userId);
+    const projectFloor = await this.events.projectMarkerFloor(auth.access, auth.userId, project);
+    const count = await this.readState.unreadCount(auth.access, auth.userId, {
+      from: new Date(Date.now() - settings.unreadWindowDays * DAY_MS).toISOString(),
+      projectId: project,
+      categories: settings.bellCategories,
+      globalReadBefore,
+      projectFloor,
+    });
+    return { count: Math.min(count, UNREAD_COUNT_CAP), capped: count >= UNREAD_COUNT_CAP };
+  }
+
+  /** `POST /events/read` (D21-04b). */
+  async markRead(auth: AuthPrincipal, body: MarkEventsReadBody): Promise<MarkEventsReadResponse> {
+    if (body.items !== undefined) {
+      const globalReadBefore = await this.events.globalReadBefore(auth.userId);
+      const marked = await this.readState.markItems(
+        auth.access,
+        auth.userId,
+        body.items.map((i) => ({ eventId: i.eventId.toLowerCase(), occurredAt: i.occurredAt })),
+        globalReadBefore,
+      );
+      return { marked };
+    }
+    const project =
+      body.projectId !== undefined ? await this.requireProject(auth, body.projectId) : null;
+    const readBefore = await this.readState.markAll(auth.userId, project, body.before ?? null);
+    return { readBefore };
   }
 }

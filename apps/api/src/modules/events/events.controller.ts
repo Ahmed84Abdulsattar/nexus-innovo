@@ -1,10 +1,25 @@
-import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  NotFoundException,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiResponse, ApiTags } from '@nestjs/swagger';
 import {
   assetEventListQuerySchema,
   eventListQuerySchema,
   eventPageSchema,
+  markEventsReadBodySchema,
+  markEventsReadResponseSchema,
   PROBLEM_JSON,
+  unreadCountQuerySchema,
+  unreadCountSchema,
 } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
@@ -16,6 +31,10 @@ import { EventsService } from './events.service.js';
 class EventListQueryDto extends createZodDto(eventListQuerySchema) {}
 class AssetEventListQueryDto extends createZodDto(assetEventListQuerySchema) {}
 class EventPageDto extends createDto(eventPageSchema) {}
+class UnreadCountQueryDto extends createZodDto(unreadCountQuerySchema) {}
+class UnreadCountDto extends createDto(unreadCountSchema) {}
+class MarkEventsReadBodyDto extends createZodDto(markEventsReadBodySchema) {}
+class MarkEventsReadResponseDto extends createDto(markEventsReadResponseSchema) {}
 
 const assetIdSchema = z.uuid();
 
@@ -47,6 +66,33 @@ export class EventsController {
     @Query() query: EventListQueryDto,
   ): Promise<EventPageDto> {
     return this.service.list(auth, {}, query);
+  }
+
+  /** The bell: unread visible events of the `events.bell_categories` within `events.unread_window_days`, capped at 100. */
+  @RequirePermission('events.read')
+  @Get('unread-count')
+  @Header('Cache-Control', 'no-store')
+  @ApiResponse(NOT_FOUND)
+  @ZodResponse({ status: 200, description: 'Unread count.', type: UnreadCountDto })
+  async unreadCount(
+    @CurrentAuth() auth: CurrentAuthValue,
+    @Query() query: UnreadCountQueryDto,
+  ): Promise<UnreadCountDto> {
+    return this.service.unreadCount(auth, query.projectId);
+  }
+
+  /** Marks events read one by one (`items`) or moves the caller's marker (`all`). Invisible events are ignored. */
+  @RequirePermission('events.read')
+  @Post('read')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiResponse(NOT_FOUND)
+  @ZodResponse({ status: 200, description: 'Read state updated.', type: MarkEventsReadResponseDto })
+  async markRead(
+    @CurrentAuth() auth: CurrentAuthValue,
+    @Body() body: MarkEventsReadBodyDto,
+  ): Promise<MarkEventsReadResponseDto> {
+    return this.service.markRead(auth, body);
   }
 }
 

@@ -128,8 +128,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
 
   describe('settings', () => {
     it('seeds the nine events.* settings with the production values', async () => {
+      // events.bell_categories comes from 0016 (db/test/events-read-api.test.ts).
       const r = await admin.query<{ key: string; value: unknown }>(
-        `SELECT key, value FROM core.setting WHERE key LIKE 'events.%' ORDER BY key`,
+        `SELECT key, value FROM core.setting WHERE key LIKE 'events.%' AND key <> 'events.bell_categories' ORDER BY key`,
       );
       expect(Object.fromEntries(r.rows.map((x) => [x.key, x.value]))).toEqual(EVENTS_SETTINGS);
     });
@@ -423,7 +424,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0015_customer_events (Postg
     const state = async (): Promise<Record<string, unknown>> =>
       (
         await c.query(`
-          SELECT (SELECT count(*)::int FROM core.setting WHERE key LIKE 'events.%') AS settings,
+          SELECT (SELECT count(*)::int FROM core.setting WHERE key LIKE 'events.%' AND key <> 'events.bell_categories') AS settings,
                  (SELECT description FROM core.setting WHERE key = 'retention.event_days') AS retention,
                  (SELECT count(*)::int FROM pg_trigger WHERE tgname = 'event_guard_worker_update' AND tgrelid = 'events.event'::regclass) AS triggers,
                  to_regprocedure('events.guard_event_worker_update()') IS NOT NULL AS fn,

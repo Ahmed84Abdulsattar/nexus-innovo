@@ -26,7 +26,7 @@ function seededEventsSettings(): Record<string, unknown> {
 }
 
 describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
-  it('are seeded exactly: the nine keys, with the production values of the plan', () => {
+  it('are seeded exactly: the nine keys of the job plus the bell categories (0016), with the production values', () => {
     expect(seededEventsSettings()).toEqual({
       'events.enabled': true,
       'events.poll_interval_seconds': 60,
@@ -37,8 +37,14 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
       'events.max_calls_per_tick': 3,
       'events.forbidden_retry_minutes': 60,
       'events.unread_window_days': 30,
+      // Q88 (Ahmed 2026-12-04, migration 0016): read by the API only, not by parseEventsSettings.
+      'events.bell_categories': ['fault', 'violation', 'maintenance'],
     });
-    expect(Object.keys(seededEventsSettings()).sort()).toEqual([...EVENTS_SETTING_KEYS].sort());
+    expect(
+      Object.keys(seededEventsSettings())
+        .filter((k) => k !== 'events.bell_categories')
+        .sort(),
+    ).toEqual([...EVENTS_SETTING_KEYS].sort());
   });
 
   it('are all deploy-only, never admin-editable (an admin cannot raise the DATOMS call rate)', () => {
@@ -47,7 +53,9 @@ describe('events.* settings (ADR 0015 section 2, migration 0015)', () => {
       expect(isAdminEditableSettingKey(key), key).toBe(false);
       expect(isAdminEditableSettingKey(` ${key.toUpperCase()} `), key).toBe(false);
     }
-    expect(classifySettingKey('events.bell_categories')).toBe('unknown'); // Q88: not a setting until Ahmed decides
+    // Q88 answered (Ahmed 2026-12-04): a deploy-only setting since migration 0016.
+    expect(classifySettingKey('events.bell_categories')).toBe('deploy_only');
+    expect(isAdminEditableSettingKey('events.bell_categories')).toBe(false);
   });
 
   it('parse the seeded production values to themselves', () => {

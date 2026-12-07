@@ -648,6 +648,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/events/unread-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["EventsController_unreadCount"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/events/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["EventsController_markRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/assets/{assetId}/events": {
         parameters: {
             query?: never;
@@ -1848,6 +1880,29 @@ export interface components {
                 /** Format: date-time */
                 to: string;
             };
+        };
+        UnreadCountDto_Output: {
+            count: number;
+            capped: boolean;
+        };
+        MarkEventsReadBodyDto: {
+            items?: {
+                /** Format: uuid */
+                eventId: string;
+                /** Format: date-time */
+                occurredAt: string;
+            }[];
+            /** @constant */
+            all?: true;
+            /** Format: uuid */
+            projectId?: string;
+            /** Format: date-time */
+            before?: string;
+        };
+        MarkEventsReadResponseDto_Output: {
+            marked?: number;
+            /** Format: date-time */
+            readBefore?: string;
         };
         ProblemFieldError: {
             path: string;
@@ -4574,6 +4629,8 @@ export interface operations {
                 from?: string;
                 /** @description End of the window (exclusive). Default: now. */
                 to?: string;
+                /** @description `true`: only events the caller has not read, within `events.unread_window_days`. */
+                unread?: "true" | "false";
                 limit?: number;
                 /** @description Opaque; copy `nextCursor` from the last page. Bound to the filters (another set is 422). */
                 cursor?: string;
@@ -4633,6 +4690,125 @@ export interface operations {
             };
         };
     };
+    EventsController_unreadCount: {
+        parameters: {
+            query?: {
+                /** @description Count one project only (404 when it is not in scope). */
+                projectId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unread count. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreadCountDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or asset is unknown or out of the caller's scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    EventsController_markRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkEventsReadBodyDto"];
+            };
+        };
+        responses: {
+            /** @description Read state updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarkEventsReadResponseDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or asset is unknown or out of the caller's scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     AssetEventsController_list: {
         parameters: {
             query?: {
@@ -4642,6 +4818,8 @@ export interface operations {
                 from?: string;
                 /** @description End of the window (exclusive). Default: now. */
                 to?: string;
+                /** @description `true`: only events the caller has not read, within `events.unread_window_days`. */
+                unread?: "true" | "false";
                 limit?: number;
                 /** @description Opaque; copy `nextCursor` from the last page. Bound to the filters (another set is 422). */
                 cursor?: string;

@@ -22,6 +22,26 @@ export const EVENTS_MAX_LIMIT = 200;
 /** The `category` filter: at most 10 values of 1 to 64 characters, matched exactly against the stored value. */
 export const EVENTS_MAX_CATEGORY_FILTERS = 10;
 export const EVENT_CATEGORY_MAX_CHARS = 64;
+/** The unread count stops here (`capped: true`), so many unread events never make the bell slow. */
+export const UNREAD_COUNT_CAP = 100;
+/** `POST /v1/events/read` marks at most this many events one by one. */
+export const MARK_READ_MAX_ITEMS = 200;
+
+/**
+ * `events.bell_categories` (core.setting, deploy-only, migration 0016; Q88 answered by Ahmed 2026-12-04): the
+ * categories the header bell counts, as exact stored values. The list endpoints always return every category.
+ * A missing or invalid value falls back to DEFAULT_BELL_CATEGORIES (Ahmed's decision), never to "all".
+ */
+export const DEFAULT_BELL_CATEGORIES: readonly string[] = Object.freeze([
+  'fault',
+  'violation',
+  'maintenance',
+]);
+export const bellCategoriesSettingSchema = z
+  .array(z.string().min(1).max(EVENT_CATEGORY_MAX_CHARS).refine(hasNoControlCharacters))
+  .min(1)
+  .max(20);
+
 /**
  * Splits the `category` query value (a comma list) into its values. Each value is kept exactly as sent (no
  * trimming, no case change): categories are matched as stored. Returns null when the list is invalid.
@@ -53,6 +73,10 @@ const eventListBaseQuerySchema = z.object({
     .optional()
     .describe('Start of the window (inclusive, `occurredAt`). Default: 7 days before `to`.'),
   to: historyTimeSchema.optional().describe('End of the window (exclusive). Default: now.'),
+  unread: z
+    .enum(['true', 'false'])
+    .optional()
+    .describe('`true`: only events the caller has not read, within `events.unread_window_days`.'),
   limit: z.coerce.number().int().min(1).max(EVENTS_MAX_LIMIT).default(EVENTS_DEFAULT_LIMIT),
   cursor: z
     .string()
@@ -148,3 +172,49 @@ export const eventPageSchema = z.object({
   window: z.object({ from: z.iso.datetime(), to: z.iso.datetime() }),
 });
 export type EventPage = z.infer<typeof eventPageSchema>;
+
+// ---- Read state (D21-04b, R-41) ----
+
+/** Query of GET /v1/events/unread-count. */
+export const unreadCountQuerySchema = z.object({
+  projectId: z.uuid().optional().describe('Count one project only (404 when it is not in scope).'),
+});
+export type UnreadCountQuery = z.infer<typeof unreadCountQuerySchema>;
+
+/** The bell badge: at most UNREAD_COUNT_CAP; `capped` when there are that many or more. */
+export const unreadCountSchema = z.object({
+  count: z.number().int().min(0).max(UNREAD_COUNT_CAP),
+  capped: z.boolean(),
+});
+export type UnreadCount = z.infer<typeof unreadCountSchema>;
+
+/**
+ * Body of POST /v1/events/read: either `{ items: [{ eventId, occurredAt }] }` (1 to 200; `occurredAt` must equal the
+ * stored time, because events and read state are partitioned by it) or `{ all: true, projectId?, before? }` (moves
+ * the caller's marker, global or for one project, to `before`, default now, never later than now, never backwards).
+ */
+export const markEventsReadBodySchema = z
+  .strictObject({
+    items: z
+      .array(z.strictObject({ eventId: z.uuid(), occurredAt: historyTimeSchema }))
+      .min(1)
+      .max(MARK_READ_MAX_ITEMS)
+      .optional(),
+    all: z.literal(true).optional(),
+    projectId: z.uuid().optional(),
+    before: historyTimeSchema.optional(),
+  })
+  .refine((v) => (v.items === undefined) !== (v.all === undefined), {
+    message: 'Send either `items` or `all: true`.',
+  })
+  .refine((v) => v.items === undefined || (v.projectId === undefined && v.before === undefined), {
+    message: '`projectId` and `before` go with `all: true` only.',
+  });
+export type MarkEventsReadBody = z.infer<typeof markEventsReadBodySchema>;
+
+/** `{ marked }` for items (how many of them are now read), `{ readBefore }` for all (the marker after the move). */
+export const markEventsReadResponseSchema = z.object({
+  marked: z.number().int().min(0).max(MARK_READ_MAX_ITEMS).optional(),
+  readBefore: z.iso.datetime().optional(),
+});
+export type MarkEventsReadResponse = z.infer<typeof markEventsReadResponseSchema>;

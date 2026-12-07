@@ -122,6 +122,38 @@ export class EventsRepository {
   }
 
   /**
+   * The oldest of the caller's project markers when every project in scope (non-retired unless all-projects admin;
+   * only `projectId` when given) has one; else null. Used only as an extra bound of the unread queries
+   * (`EventScopeFilters.unreadFor.projectFloor`): it never changes a result, it lets the planner skip read time.
+   */
+  async projectMarkerFloor(
+    access: AccessContext,
+    userId: string,
+    projectId?: string,
+  ): Promise<string | null> {
+    const row = await withProjectScope(
+      this.db
+        .selectFrom('core.project as p')
+        .leftJoin('events.read_marker as m', (j) =>
+          j.on('m.user_id', '=', userId).onRef('m.project_id', '=', 'p.id'),
+        )
+        .select([
+          sql<number>`count(*) FILTER (WHERE m.read_before IS NULL)::int`.as('unmarked'),
+          sql<
+            string | null
+          >`to_char(min(m.read_before) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
+            'floor',
+          ),
+        ])
+        .$if(!isEventsAdmin(access), (q) => q.where('p.retired_at', 'is', null))
+        .$if(projectId !== undefined, (q) => q.where('p.id', '=', projectId as string)),
+      access,
+      'p.id',
+    ).executeTakeFirst();
+    return row !== undefined && row.unmarked === 0 ? row.floor : null;
+  }
+
+  /**
    * One page of the caller's visible events, newest first (`occurred_at`, then `id`), at most `limit` rows. `read` uses
    * the same rule as the unread filter: covered by the global marker, by the marker of the event's in-scope project, or
    * read one by one.
