@@ -1,26 +1,25 @@
 import { http, HttpResponse } from 'msw';
-import type { EventItem, EventPage, MarkReadBody, UnreadCount } from '../api/events-contract';
+import type { EventItem, EventPage, MarkEventsReadBody, UnreadCount } from '@nexus/shared';
 import { mockAssets } from './projectLive';
 import { SAMPLE_PROJECTS } from './sampleProjects';
 
 /**
- * TEST DATA ONLY. A fake of the events API exactly as planned (docs/sprints/D21-events.md section 3,
- * D21-04a and D21-04b), until the API branch merges (TODO-D21-04a: check this against the real
- * endpoints then):
- * - `GET /v1/events` `?projectId=&assetId=&category=&from=&to=&unread=true&limit=&cursor=`,
+ * TEST DATA ONLY. A fake of the events API (D21-04a/04b, docs/10), using the shared types of
+ * `packages/shared/src/schemas/events.ts`; the real-API check is e2e-api/notifications.spec.ts.
+ * - `GET /v1/events` `?projectId=&assetId=&category=&from=&to=&unread=true|false&limit=&cursor=`,
  *   newest first by `occurredAt` then `id`; `{ items, nextCursor, window: { from, to } }`.
  *   An out-of-scope or unknown `projectId`, and an invisible `assetId`, answer 404 with one body.
  *   `category` is a comma list (at most 10, each 1 to 64 characters, exact match). The window
  *   defaults to the last 7 days; `from >= to`, more than 92 days, or outside 2000 to 2100 is 422.
  *   `limit` 1 to 200 (default 50), else 422. The cursor is bound to the filters: another filter set is 422.
- * - `GET /v1/assets/{assetId}/events`: the same query without `projectId` and `assetId`; an
- *   invisible asset is 404.
+ * - `GET /v1/assets/{assetId}/events`: the same query; `projectId` or `assetId` in the query is 422
+ *   (the API's strict query); an invisible asset is 404.
  * - `GET /v1/events/unread-count` `?projectId=` → `{ count, capped }`: unread visible events of the
  *   last `unreadWindowDays` (30) whose category is in `bellCategories` (the API's
  *   `events.bell_categories`, Ahmed 2026-12-04: fault, violation, maintenance), at most 100.
- * - `POST /v1/events/read` `{ items: [{ eventId, occurredAt }] }` (1 to 200) → `{ marked }`, pairs
- *   that are invisible or whose `occurredAt` differs are ignored silently; or
- *   `{ all: true, projectId?, before? }` → `{ readBefore }`, the marker moves to
+ * - `POST /v1/events/read` (200) `{ items: [{ eventId, occurredAt }] }` (1 to 200) → `{ marked }`, how
+ *   many of them are now read; pairs that are invisible or whose `occurredAt` differs are ignored
+ *   silently. Or `{ all: true, projectId?, before? }` → `{ readBefore }`, the marker moves to
  *   `min(before ?? now, now)` and never back; an out-of-scope `projectId` is 404.
  * - Without `events.read` every events call is 403 (`forbidden: true`).
  * Imported only by src/test/, e2e specs and the dev-only mock worker; never by the production build.
@@ -79,6 +78,8 @@ function makeEvent(
     message: '',
     ruleParams: [],
     positionWithheld: false,
+    messageWithheld: false,
+    ruleNameWithheld: false,
     read: false,
     ...fields,
   };
@@ -179,6 +180,8 @@ export function sampleEvents(now: number = Date.now()): EventItem[] {
         ruleTemplateName: null,
         message: null,
         positionWithheld: true,
+        messageWithheld: true,
+        ruleNameWithheld: true,
       },
       now,
     ),
@@ -309,6 +312,8 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
     )
       return invalid('from and to: from before to, at most 92 days, 2000 to 2100.');
 
+    if (query['unread'] !== undefined && query['unread'] !== 'true' && query['unread'] !== 'false')
+      return invalid('unread: true or false.');
     const unread = query['unread'] === 'true';
     const key = JSON.stringify([projectId, assetId, query['category'], from, to, unread, limit]);
     let offset = 0;
@@ -327,7 +332,8 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
           (!projectId || e.project?.id === projectId) &&
           (!assetId || e.asset?.id === assetId) &&
           (!categories || (e.category !== null && categories.includes(e.category))) &&
-          (!unread || !isRead(e))
+          // The API limits `unread=true` to `events.unread_window_days`, as the bell does.
+          (!unread || (!isRead(e) && at >= now() - unreadWindow))
         );
       })
       .sort(
@@ -360,7 +366,7 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
   }
 
   function markRead(body: unknown): FakeResponse {
-    const input = body as Partial<MarkReadBody & { all: unknown; items: unknown }> | null;
+    const input = body as Partial<MarkEventsReadBody & { all: unknown; items: unknown }> | null;
     if (input && 'items' in input && Array.isArray(input.items)) {
       const items = input.items as { eventId?: unknown; occurredAt?: unknown }[];
       if (items.length < 1 || items.length > 200) return invalid('items: 1 to 200.');
@@ -373,10 +379,8 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
           Date.parse(item.occurredAt) !== Date.parse(event.occurredAt)
         )
           continue;
-        if (!readIds.has(event.id)) {
-          readIds.add(event.id);
-          marked += 1;
-        }
+        readIds.add(event.id);
+        marked += 1;
       }
       return { status: 200, body: { marked } };
     }
@@ -402,7 +406,11 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
     requests.push(request);
     if (options.forbidden) return FORBIDDEN;
     const asset = /^\/v1\/assets\/([^/]+)\/events$/.exec(request.path);
-    if (request.method === 'GET' && asset) return list(request.query, { assetId: asset[1]! });
+    if (request.method === 'GET' && asset) {
+      if ('projectId' in request.query || 'assetId' in request.query)
+        return invalid('projectId and assetId are not accepted here.');
+      return list(request.query, { assetId: asset[1]! });
+    }
     if (request.method === 'GET' && request.path === '/v1/events') return list(request.query, {});
     if (request.method === 'GET' && request.path === '/v1/events/unread-count')
       return unreadCount(request.query);

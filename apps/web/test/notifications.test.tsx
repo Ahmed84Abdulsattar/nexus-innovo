@@ -164,6 +164,45 @@ describe('rows as reported', () => {
     expect(within(row).getByText('Position details withheld')).toBeInTheDocument();
   });
 
+  it('says "Hidden for privacy" only from the withheld flags, never from positionWithheld alone (L3)', async () => {
+    const [base] = sampleEvents();
+    const event = (id: string, fields: Partial<EventItem>): EventItem => ({
+      ...base!,
+      id: `e0000000-0000-4000-8000-0000000000${id}`,
+      externalId: `flags-${id}`,
+      ruleParams: [],
+      ...fields,
+    });
+    fake = createEventsFake({
+      events: [
+        // A position element was removed, but DATOMS sent no rule name and the message was kept.
+        event('b1', {
+          ruleTemplateName: null,
+          message: 'Kept message',
+          positionWithheld: true,
+          ruleNameWithheld: false,
+          messageWithheld: false,
+        }),
+        // The message was withheld; the rule name was not.
+        event('b2', {
+          occurredAt: new Date(Date.parse(base!.occurredAt) - 60_000).toISOString(),
+          ruleTemplateName: 'Geofence',
+          message: null,
+          positionWithheld: true,
+          ruleNameWithheld: false,
+          messageWithheld: true,
+        }),
+      ],
+    });
+    server.use(...eventsHandlers(fake));
+    renderPage();
+    await loaded();
+    const first = within(rowWith('Kept message')).getAllByRole('cell')[4]!;
+    expect(first.textContent).toBe('—not reportedKept messagePosition details withheld');
+    const second = within(rowWith('Geofence')).getAllByRole('cell')[4]!;
+    expect(second.textContent).toBe('GeofenceHidden for privacyPosition details withheld');
+  });
+
   it('shows "—" for an absent message and "recorded hh:mm" for a late recording', async () => {
     const now = Date.now();
     const [base] = sampleEvents(now);

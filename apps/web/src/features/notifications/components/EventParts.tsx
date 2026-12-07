@@ -66,22 +66,28 @@ export function HiddenForPrivacy() {
   return <span className="text-fg-muted italic">Hidden for privacy</span>;
 }
 
-/** The rule name: "—" when DATOMS sent none, "Hidden for privacy" when it was withheld. */
+/**
+ * The rule name: "Hidden for privacy" only when the API says it was withheld (`ruleNameWithheld`, security review
+ * L3), "—" when DATOMS sent none.
+ */
 export function RuleName({ event }: { event: EventItem }) {
   if (event.ruleTemplateName !== null && event.ruleTemplateName !== '')
     return <>{event.ruleTemplateName}</>;
-  return event.positionWithheld && event.ruleTemplateName === null ? (
+  return event.ruleTemplateName === null && event.ruleNameWithheld ? (
     <HiddenForPrivacy />
   ) : (
     <Missing />
   );
 }
 
-/** The message: "No message" for an empty one, "—" when absent, "Hidden for privacy" when withheld. */
+/**
+ * The message: "No message" for an empty one, "Hidden for privacy" only when the API says it was withheld
+ * (`messageWithheld`), "—" when DATOMS sent none.
+ */
 export function EventMessage({ event }: { event: EventItem }) {
   if (event.message === '') return <span className="text-fg-muted">No message</span>;
   if (event.message !== null) return <>{event.message}</>;
-  return event.positionWithheld ? <HiddenForPrivacy /> : <Missing />;
+  return event.messageWithheld ? <HiddenForPrivacy /> : <Missing />;
 }
 
 export function PositionWithheld() {

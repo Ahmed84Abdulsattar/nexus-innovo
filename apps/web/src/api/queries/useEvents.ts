@@ -6,12 +6,15 @@ import {
   keepPreviousData,
 } from '@tanstack/react-query';
 import {
-  eventsApi,
+  eventPageSchema,
+  markEventsReadResponseSchema,
+  unreadCountSchema,
   type EventItem,
   type EventPage,
-  type MarkReadBody,
+  type MarkEventsReadBody,
   type UnreadCount,
-} from '../events-contract';
+} from '@nexus/shared';
+import { api } from '../client';
 
 /**
  * DATOMS Customer Events as Nexus stores them (ADR 0015; D21-04a/04b). Every call reads Nexus's own
@@ -42,32 +45,6 @@ export interface EventListFilters {
 
 type PageParam = { cursor: string; from: string; to: string } | undefined;
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/**
- * A structural check of an events page, so a response of the wrong shape fails as an error state
- * instead of breaking a render. TODO-D21-04a: replace with the shared zod schema once it exists.
- */
-function asEventPage(data: unknown, path: string): EventPage {
-  if (
-    !isRecord(data) ||
-    !Array.isArray(data['items']) ||
-    !isRecord(data['window']) ||
-    !(typeof data['nextCursor'] === 'string' || data['nextCursor'] === null) ||
-    !data['items'].every(
-      (item) =>
-        isRecord(item) &&
-        typeof item['id'] === 'string' &&
-        typeof item['occurredAt'] === 'string' &&
-        Array.isArray(item['ruleParams']),
-    )
-  ) {
-    throw new Error(`${path} returned an unexpected body.`);
-  }
-  return data as unknown as EventPage;
-}
-
 function resolveWindow(window: EventWindow, now = Date.now()): { from: string; to: string } {
   if ('from' in window) return window;
   return {
@@ -84,7 +61,7 @@ export async function fetchEvents(
 ): Promise<EventPage> {
   // The cursor is bound to the filters and the window, so a later page repeats the first page's window.
   const { from, to } = page ?? resolveWindow(filters.window);
-  const { data } = await eventsApi.GET('/v1/events', {
+  const { data } = await api.GET('/v1/events', {
     params: {
       query: {
         from,
@@ -98,7 +75,8 @@ export async function fetchEvents(
       },
     },
   });
-  return asEventPage(data, 'GET /v1/events');
+  if (!data) throw new Error('GET /v1/events returned no body.');
+  return eventPageSchema.parse(data);
 }
 
 /**
@@ -140,10 +118,12 @@ export function useProjectEvents(projectId: string, limit: number, enabled: bool
  * events of one asset for the device card and the asset side panel. Default window: the last 7 days.
  */
 export async function fetchAssetEvents(assetId: string, limit: number): Promise<EventPage> {
-  const { data } = await eventsApi.GET('/v1/assets/{assetId}/events', {
+  // Only `limit` (and the default window): the asset route refuses `projectId` and `assetId` (422).
+  const { data } = await api.GET('/v1/assets/{assetId}/events', {
     params: { path: { assetId }, query: { limit } },
   });
-  return asEventPage(data, 'GET /v1/assets/{assetId}/events');
+  if (!data) throw new Error('GET /v1/assets/{assetId}/events returned no body.');
+  return eventPageSchema.parse(data);
 }
 
 export function useAssetEvents(assetId: string, limit: number, enabled: boolean) {
@@ -158,11 +138,9 @@ export function useAssetEvents(assetId: string, limit: number, enabled: boolean)
 
 /** GET /v1/events/unread-count: the bell. The API decides which categories count. */
 export async function fetchUnreadCount(): Promise<UnreadCount> {
-  const { data } = await eventsApi.GET('/v1/events/unread-count');
-  if (!isRecord(data) || typeof data['count'] !== 'number' || typeof data['capped'] !== 'boolean') {
-    throw new Error('GET /v1/events/unread-count returned an unexpected body.');
-  }
-  return { count: data['count'], capped: data['capped'] };
+  const { data } = await api.GET('/v1/events/unread-count');
+  if (!data) throw new Error('GET /v1/events/unread-count returned no body.');
+  return unreadCountSchema.parse(data);
 }
 
 /** Polled every 60 s while the tab is visible, and again when the window gets focus. */
@@ -178,9 +156,10 @@ export function useUnreadEventCount(enabled: boolean) {
 }
 
 /** POST /v1/events/read: mark some events read, or all (optionally of one project) up to now. */
-export async function markEventsRead(body: MarkReadBody) {
-  const { data } = await eventsApi.POST('/v1/events/read', { body });
-  return data;
+export async function markEventsRead(body: MarkEventsReadBody) {
+  const { data } = await api.POST('/v1/events/read', { body });
+  if (!data) throw new Error('POST /v1/events/read returned no body.');
+  return markEventsReadResponseSchema.parse(data);
 }
 
 /**
@@ -201,4 +180,5 @@ export const readItem = (event: Pick<EventItem, 'id' | 'occurredAt'>) => ({
   occurredAt: event.occurredAt,
 });
 
-export type { EventItem, EventPage, EventRuleParam, UnreadCount } from '../events-contract';
+export type { EventItem, EventPage, UnreadCount };
+export type { EventRuleParamItem as EventRuleParam } from '@nexus/shared';
