@@ -33,6 +33,7 @@ What counts as "from the API":
 | Parameter list | Keys, display names and units for the four energy categories. **No CO2 key, no site total, no ownership, no area field.** The five new categories have no list (Q51) | `docs/source/datoms-parameters.md` |
 | Fault and warning flags | DG Set parameters `gt_under_fault` (Genset in fault), `com_shtdn_st` (Common shut down), `com_elec_trip_st` (Common electric trip), `com_warn_st` (Common warning), `com_notificatn_st` (Common notification), `gt_availability`, `under_maintenance`, `dg_lock_status`: ordinary parameters, `null` on all 8 DGs in all 4 runs | `bulk-fleet-summary.json` (`nullsByCategory["DG Set"].alwaysNull`); Q65 |
 | Headers | `X-RateLimit-Unit`, `-Limit`, `-Remaining`, `-Reset`, `Retry-After`; `pagination.total` | `07` §2.3, §3.3 |
+| `GET /sites` (List Sites; worker only, D21-06) | `id`, `name`, `category_id`, `category_name`, `latitude`, `longitude`; no state, district, client or PM | `docs/source/datoms-api-v4.md` §4; synthetic fixtures until Q77 |
 | `GET /events` (Customer Events; worker only, ADR 0015) | `id`, `category`, `trigger_type`, `entity_type`, `entity_id`, `generated_at`, `recorded_at`, `rule_template_name`, `message`, `rule_params[]`; no severity, no cleared state; 365-day retention at DATOMS | `docs/source/datoms-api-v4.md` §5; synthetic fixtures until Q77 |
 | `GET /assets/{id}/data/latest` | The same values as a bulk row. CLI checks only (ADR 0010) | `asset-latest-*.json` |
 
@@ -45,7 +46,7 @@ What counts as "from the API":
 | R-03 | Project scope | n/a (Nexus DB) | `08` §4 | Build |
 | R-04 | Navigation by role | n/a | S1-08 merged | Build. The Notifications item was removed by S6-08 and is restored by D21-04c (ADR 0015, section 8). |
 | R-05 | Audit log | n/a | S1-04 merged | Build |
-| R-10 | A marker per project; DATOMS sites with coordinates | Partly | Asset List has `site_id` / `site_name` only (11 of 74 assets, one site); no site coordinates (section 2). Project coordinates are admin entries (R-63) | Build (built in S2-01, S2-03). Markers come from Nexus projects, linked to DATOMS sites by `site_id` (ADR 0012). Whether admin-entered project fields stay on screen under the rule is Q62. |
+| R-10 | A marker per project; DATOMS sites with coordinates | Partly | Asset List has `site_id` / `site_name` only (11 of 74 assets, one site); no site coordinates (section 2). Project coordinates are admin entries (R-63) | Build (built in S2-01, S2-03). Markers come from Nexus projects, linked to DATOMS sites by `site_id` (ADR 0012). Whether admin-entered project fields stay on screen under the rule is Q62. (sites also from List Sites, D21-06) |
 | R-11 | Project state colour | No | No state field in the API (section 2); Q2 | **Ask** Ahmed (Q62). Built in S2-03 from the admin-held state (`11`, fixed Nexus list). Kept as built until Q62; nothing more is added. |
 | R-12 | Clustering, summary popup | n/a (ArcGIS) | `09` | Build. The popup shows stored fields only. |
 | R-13 | Project list, tiles by state and district, filters | Partly | Name and site link from DATOMS; state, district and type are admin-held (Q2, Q44) | **Ask** Ahmed (Q62). Built in S2-04 and S2-05; kept as built until Q62; no new admin-held field. |
@@ -66,7 +67,7 @@ What counts as "from the API":
 | R-50 | Explorer: any site, asset, parameter, range; CSV | Yes | Every bulk key is stored in `telemetry.parameter` per source type (ADR 0011); rollups | Build. This is the main place where every DATOMS value appears. |
 | R-60 | Users and roles | n/a | S2-06, S3-07 merged | Build |
 | R-61 | Integration health | Yes | Rate-limit headers, `integration.api_call`, `sync_run` | Build (S3-06 in review) |
-| R-62 | Linking to-do | Yes | `site_id`, `category_name`, `status` labels | Build (S3-02 in review) |
+| R-62 | Linking to-do | Yes | `site_id`, `category_name`, `status` labels | Build (S3-02 in review) (sites also from List Sites, D21-06) |
 | R-63 | Admin project management | n/a (Nexus DB) | S3-09 merged | Build. Which admin-held fields users see is Q62. |
 | N-01 | 5,000 users | n/a | `12` | Build |
 | N-02 | 500 sites, 20,000 assets | n/a | `12` | Build |

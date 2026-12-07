@@ -1,6 +1,6 @@
 # 0012 · Project source identity: a link table
 
-- **Status:** accepted (decision D10, Ahmed, 2026-10-14)
+- **Status:** accepted (decision D10, Ahmed, 2026-10-14). Amended 2026-12-07 (D21-06: site records, field owners, site walk).
 - **Date:** 2026-10-14
 - **Deciders:** Ahmed, with the architect agent
 
@@ -172,7 +172,15 @@ Where field names are needed, the worker works on `SourceSite` records that `pac
   - **Reopening.** A link to a retired project reopens a `linked` item always, and an `ignored` item only when its stored reason was not already `project_retired`, so an admin can silence it.
   - **`source_payload`** of an admin link holds only `{ externalId, name }`. `sync_run.details.linking.links` lists the links made in the run (site id, project id, method; at most 100).
   - **Known limit.** An open to-do item of a site that no longer appears in the source still counts as a twin of the same name until an admin dismisses or links it.
-- **Not done.** Retiring links and projects when a site stops being reported (section 5): sites are walked with the assets, so it needs a site-level walk definition. The `linking.*` settings cannot be edited through the settings API (they decide access scope).
+- **Not done.** Retiring links and projects when a site stops being reported (section 5): sites are walked with the assets, so it needs a site-level walk definition. The `linking.*` settings cannot be edited through the settings API (they decide access scope). *Done by D21-06 (amendment above).*
+
+## Amendment (D21-06, 2026-12-07; Q79 answered by Ahmed 2026-12-04)
+
+- **Site records.** DATOMS now has List Sites (21 Oct 2026 reference). The worker reads it with every catalogue sync and keeps one row per source site in `core.source_site` (migration 0020): `source_system`, `external_id`, name, site type id and name, position, first and last seen, `retired_at`. Never deleted. This is the **record** of what the source says about a site, including sites with no link and no assets. **Identity and links stay in `core.project_source`**, which is still the only place that ties a site to a project and is never used for scope. Option C's objection (a per-source table for identity and links) does not apply: the record table is source-neutral and holds no project link.
+- **Which sites are linked.** Every listed site, and every site an asset reports, goes through section 4.1, unchanged. A site with no assets appears in the linking to-do (Q79 (1)). The List Sites name wins over an asset-reported name for the same id.
+- **Per-field owners (closes the 4.4 "Watch").** `core.project.location_origin` and `type_origin` (`source` | `admin`), like `state_origin`. A project the worker creates from a site gets the site's position and type with owner `source` (Q79 (2)). The worker updates a field only while its owner is `source` and its link feeds fields, and never to null. Any admin edit sets the owner to `admin` for good (database trigger); admin-made projects are `admin` from the start, so linking DATOMS to them never changes their fields (the site's values sit in `source_payload` and `core.source_site` for comparison). The project name is not fed after creation (Q96).
+- **The site walk (closes section 5 "defined when site fields are mapped").** A site's link (and record) is retired only after a complete List Sites walk, when the site was missing from `catalogue.retire_after_misses` consecutive complete walks, and at most `catalogue.retire_max_sites_per_run` (1) sites per run (a count, because a fraction of a handful of sites blocks every retirement). Project retirement then follows section 5 unchanged.
+- **Without the sites permission (Q77).** A 403 from List Sites affects only the site step: sites come from the asset list as before, nothing is retired, and integration health says `sites_forbidden`.
 
 ## Options considered
 | Option | Pros | Cons |
