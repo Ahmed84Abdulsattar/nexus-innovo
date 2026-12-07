@@ -27,6 +27,7 @@
   "devDependencies": {
     "@nestjs/testing": "catalog:",
     "@nexus/config": "workspace:*",
+    "@nexus/testing": "workspace:*",
     "@swc-node/register": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
