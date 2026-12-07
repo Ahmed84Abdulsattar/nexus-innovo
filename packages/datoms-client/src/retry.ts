@@ -10,6 +10,16 @@ export interface RetryOptions {
   random?: () => number;
   /** Called before each wait (for logging). */
   onWait?: (info: { attempt: number; waitMs: number; why: string }) => void;
+  /**
+   * Statuses returned at once although they are normally retried. Customer Events pass 504: DATOMS says the window
+   * took too long, the same request would time out again, and every try spends the small events quota (ADR 0015).
+   */
+  noRetryStatuses?: readonly number[];
+  /**
+   * Whether a network error is tried again (default: always, within `maxTries`). Customer Events pass "not when it
+   * timed out": a window that takes 30 s would take 30 s again (security review M1).
+   */
+  retryNetworkError?: (error: DatomsNetworkError) => boolean;
 }
 
 export const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000];
@@ -85,12 +95,15 @@ export async function withRetry<T>(
       res = await fn();
     } catch (err) {
       if (!(err instanceof DatomsNetworkError) || attempt >= maxTries) throw err;
+      if (opts.retryNetworkError && !opts.retryNetworkError(err)) throw err;
       const waitMs = backoffMs(attempt, random);
       opts.onWait?.({ attempt, waitMs, why: 'network error' });
       await sleep(waitMs, opts.signal);
       continue;
     }
-    const retryable = res.status === 429 || [500, 502, 503, 504].includes(res.status);
+    const retryable =
+      (res.status === 429 || [500, 502, 503, 504].includes(res.status)) &&
+      !(opts.noRetryStatuses ?? []).includes(res.status);
     if (!retryable || attempt >= maxTries) return res;
     const asked = parseRetryAfter(res.rateLimit.retryAfter);
     const waitMs =

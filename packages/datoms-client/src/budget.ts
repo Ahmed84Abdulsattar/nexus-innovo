@@ -48,12 +48,17 @@ export const ASSET_LIST_REQUESTS_PER_MINUTE = 60;
 /** Request limit for GET /sites: 60 per rolling minute per API key and organisation (not called yet, D21-06). */
 export const SITES_REQUESTS_PER_MINUTE = 60;
 /**
- * Customer Events: one quota per API key and organisation, shared by all four events endpoints (not called yet,
- * D21-03): 30 per 5 minutes, 300 per hour, 4,000 per 24 hours.
+ * Customer Events (ADR 0015): one quota per API key and organisation, shared by all four events endpoints: 30 per
+ * 5 minutes, 300 per hour, 4,000 per 24 hours. Only `GET /events` is called by the product (`DatomsApi.listEvents`).
  */
 export const EVENTS_REQUEST_LIMITS = { '5m': 30, '1h': 300, '24h': 4_000 } as const;
-/** At most this many events requests at once per key (a third gets 429). Nexus runs one at a time. */
-export const EVENTS_MAX_CONCURRENT = 2;
+/** DATOMS runs at most this many events requests at once per key; a third gets 429. */
+export const DATOMS_EVENTS_MAX_CONCURRENT = 2;
+/**
+ * Nexus sends at most this many events requests at once (`DatomsApi` queues the rest): one, so the second slot of
+ * the key is left for a CLI check with the same key (ADR 0015 section 2 item 4).
+ */
+export const EVENTS_MAX_CONCURRENT = 1;
 /**
  * Per-asset latest (the CLI-only single-asset read, never counted here): per key and per asset, 8 per 5 minutes, 80 per
  * hour, 1,500 per 24 hours. The CLI makes one call per id and run (`scripts/guards.ts`).
@@ -85,6 +90,9 @@ export const REQUEST_WINDOWS: Readonly<Record<CallGroup, readonly RequestWindowS
     { name: 'events-requests-24h', ms: DAY, requests: EVENTS_REQUEST_LIMITS['24h'] },
   ],
 };
+
+/** The request windows of the `events` group (30 / 5 min, 300 / h, 4,000 / 24 h; each times the effective share). */
+export const EVENT_WINDOWS: readonly RequestWindowSpec[] = REQUEST_WINDOWS.events;
 
 /** The call modes stored in `integration.api_call.rate_limit.mode`. */
 export type CallMode = 'fleet' | 'id' | 'assets' | 'sites' | 'events';
@@ -513,9 +521,22 @@ export class BudgetTracker {
     });
   }
 
-  /** 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). */
-  slowdownFactor(): 1 | 2 | 5 {
-    const worst = Math.max(...this.usage().map((u) => u.fraction));
+  /**
+   * 1, 2 or 5: multiply every poll interval by this (docs/07 section 4 item 3). Without a group, the worst of every
+   * window. With a group, only the windows that group's calls count against: its own request windows, plus the credit
+   * windows for `bulk` (the only group that spends credits). So the events job slows down on the events quota alone
+   * (ADR 0015 section 2 item 6), and a busy events quota never has to slow the bulk poll.
+   */
+  slowdownFactor(group?: CallGroup): 1 | 2 | 5 {
+    const windows = this.windows();
+    const fractions = this.usage()
+      .filter((_, i) => {
+        if (group === undefined) return true;
+        const w = windows[i]!;
+        return w.kind === 'credits' ? group === 'bulk' : w.group === group;
+      })
+      .map((u) => u.fraction);
+    const worst = fractions.length > 0 ? Math.max(...fractions) : 0;
     if (worst > SLOW_5X_AT) return 5;
     if (worst > SLOW_2X_AT) return 2;
     return 1;

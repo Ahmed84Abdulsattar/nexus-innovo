@@ -7,8 +7,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assetCategoryIdsOf,
   redact,
   redactFixtureCoordinates,
+  redactFixtureEvents,
   withheldAssetIdsOf,
   type DatomsResponse,
 } from '../src/index.js';
@@ -58,8 +60,55 @@ export function withheldAssetIdsIn(dir: string = FIXTURES_DIR): Set<string> {
   return ids;
 }
 
-/** Redacts a recorded body; a single-asset body (`data` is an object) gets its asset id from the request path. */
-function redactBody(body: unknown, endpoint: string, withheld: ReadonlySet<string>): unknown {
+/**
+ * Asset id to category id of every asset in the recorded asset lists in `dir`. An events body of any other asset is
+ * redacted fail closed (`redactFixtureEvents`).
+ */
+export function assetCategoriesIn(dir: string = FIXTURES_DIR): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir).filter((n) => n.startsWith('assets-list'))) {
+    const file = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { body?: unknown };
+    for (const [id, category] of assetCategoryIdsOf(file.body)) out.set(id, category);
+  }
+  return out;
+}
+
+/** A Customer Events path (the list, one asset's or site's events, or one event). */
+export const EVENTS_ENDPOINT = /(?:^|\/)events(?:[/?]|$)/;
+
+/** What `fixtures:redact` does with one fixture file. */
+export type FixtureRedactionKind = 'events' | 'coordinates' | 'none';
+
+/**
+ * The redaction `fixtures:redact` applies to one fixture file (security review L5, re-check L-f): a Customer Events
+ * recording (its `meta.endpoint` is an events path, or its name starts with `events-`) gets `redactFixtureEvents`;
+ * a SYNTHETIC events file is left as written (hand-made test cases that must stay as they are); anything else gets
+ * `redactFixtureCoordinates`.
+ */
+export function fixtureRedactionKind(
+  name: string,
+  meta: { endpoint?: unknown; synthetic?: unknown } | undefined,
+): FixtureRedactionKind {
+  const endpoint = typeof meta?.endpoint === 'string' ? meta.endpoint.split('?')[0]! : '';
+  const isEvents = name.startsWith('events-') || EVENTS_ENDPOINT.test(endpoint);
+  if (!isEvents) return 'coordinates';
+  return meta?.synthetic === true ? 'none' : 'events';
+}
+
+/**
+ * Redacts a recorded body; a single-asset body (`data` is an object) gets its asset id from the request path. A
+ * Customer Events body goes through `redactFixtureEvents` (ADR 0015 section 7, Q87).
+ */
+function redactBody(
+  body: unknown,
+  endpoint: string,
+  withheld: ReadonlySet<string>,
+  assetCategoryIds: ReadonlyMap<string, string | null>,
+): unknown {
+  if (EVENTS_ENDPOINT.test(endpoint.split('?')[0] ?? '')) {
+    return redactFixtureEvents(body, { assetCategoryIds });
+  }
   const pathId = /\/assets\/([^/?]+)\/data\//.exec(endpoint)?.[1];
   const data = (body as { data?: unknown } | null)?.data;
   if (pathId && data && typeof data === 'object' && !Array.isArray(data)) {
@@ -80,12 +129,19 @@ export function serializeFixture(
   token = '',
   /** Withheld asset ids known from earlier recordings; the asset list being saved adds its own. */
   knownWithheldAssetIds: ReadonlySet<string> = new Set(),
+  /**
+   * Asset id to category id of every asset in the recorded asset lists (`assetCategoriesIn`). An events recording is
+   * redacted with it; events of any asset not in it are redacted as withheld (fail closed). The default, no assets,
+   * redacts every asset event that way.
+   */
+  assetCategoryIds: ReadonlyMap<string, string | null> = new Map(),
 ): string {
   // Bulk and single-asset bodies carry no category: the id comes from earlier asset lists, this body, or the path.
   const withheld = new Set([...knownWithheldAssetIds, ...withheldAssetIdsOf(res.body)]);
   const file: FixtureFile = {
     meta: {
-      endpoint,
+      // The path only: a query (an events window, page numbers) is not kept (security review L6).
+      endpoint: endpoint.split('?')[0] ?? '',
       method,
       date: new Date().toISOString(),
       status: res.status,
@@ -94,7 +150,7 @@ export function serializeFixture(
     // Success: the body. Failure: the DATOMS error envelope only.
     // Positions are made coarse before anything is saved (L6): rounded, vehicles removed, outliers null.
     body: res.ok
-      ? redactBody(res.body, endpoint, withheld)
+      ? redactBody(res.body, endpoint, withheld, assetCategoryIds)
       : { success: false, status: 'failure', error: res.error },
   };
   const text = redact(JSON.stringify(file, null, 2), token) + '\n';
@@ -113,7 +169,14 @@ export function saveFixture(
   dir: string = FIXTURES_DIR,
 ): string {
   const path = fixturePath(name, dir);
-  const text = serializeFixture(method, endpoint, res, token, withheldAssetIdsIn(dir));
+  const text = serializeFixture(
+    method,
+    endpoint,
+    res,
+    token,
+    withheldAssetIdsIn(dir),
+    assetCategoriesIn(dir),
+  );
   mkdirSync(dir, { recursive: true });
   writeFileSync(path, text);
   return path;

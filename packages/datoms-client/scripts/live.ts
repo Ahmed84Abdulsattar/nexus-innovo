@@ -8,21 +8,38 @@
 //   latest <id>...       exactly ONE data/latest call per id (per key and asset: 8 per 5 min, 80 per h, 1,500 per 24 h)
 //   bulk <id>...         exactly ONE bulk call, id mode, 1 to 10 ids; add --fleet for fleet mode
 //                        (page 1, limit 500; spends credits, use sparingly)
+//   events --hours N     GET /events for the last N hours (1 to 24), at most 2 pages, then stop (ADR 0015).
+//                        Prints the shape only (counts, keys, rate-limit headers), never message text. Add
+//                        --record to save the pages, redacted, as fixtures/events-list-recorded-page<n>.json.
+//   event <id>           exactly ONE single-event call (CLI only)
+//   asset-events <id> --hours N   exactly ONE call for one asset's events (CLI only)
+//   site-events <id> --hours N    exactly ONE call for one site's events (CLI only)
+//                        The events quota (30 per 5 min, 300 per hour, 4,000 per 24 h) is shared with the worker.
 //
 // `pnpm live` compiles src/ and scripts/ first (tsc, no new dependency), then runs this file.
 import {
   DatomsClient,
   assertLive,
   assetListQuery,
+  eventRows,
+  eventsListQuery,
   loadDatomsConfig,
+  mapEventsPage,
   type DatomsResponse,
+  type RawEventsList,
 } from '../src/index.js';
 import { DatomsHttp } from '../src/http.js';
 import {
   MAX_BULK_IDS,
+  MAX_EVENTS_PAGES,
   MAX_LATEST_IDS,
+  assetEventsPath,
+  eventPath,
+  eventsWindowOfHours,
   latestPath,
   loadEnvFileKeepingLiveGate,
+  parseEventsHours,
+  siteEventsPath,
   validateIds,
 } from './guards.js';
 import { FIXTURES_DIR, fixturePath, saveFixture } from './record.js';
@@ -39,12 +56,57 @@ if (envIdx >= 0) {
   argv.splice(envIdx, 2);
 }
 const fleet = argv.includes('--fleet');
-const rest = argv.filter((a) => a !== '--fleet' && a !== '--');
+const record = argv.includes('--record');
+const hoursIdx = argv.indexOf('--hours');
+const rest = argv.filter(
+  (a, i) =>
+    a !== '--fleet' &&
+    a !== '--record' &&
+    a !== '--' &&
+    !(hoursIdx >= 0 && (i === hoursIdx || i === hoursIdx + 1)),
+);
 const [cmd, ...args] = rest;
 const config = loadDatomsConfig();
 assertLive(config);
 const client = new DatomsClient(config);
-const http = new DatomsHttp(config, undefined, undefined, { allowPerAssetLatest: true });
+const http = new DatomsHttp(config, undefined, undefined, {
+  allowPerAssetLatest: true,
+  allowCliOnlyEvents: true,
+});
+
+/**
+ * The shape of an events body: counts, field names and the distinct categories, trigger and entity types. Never the
+ * message, rule name or values (untrusted text that may name a place; Q87).
+ */
+function showEvents(body: RawEventsList | undefined): void {
+  const rows = eventRows(body);
+  const mapped = mapEventsPage(body, Date.now());
+  const keys = new Map<string, number>();
+  const count = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
+  const categories = new Map<string, number>();
+  const triggers = new Map<string, number>();
+  const entities = new Map<string, number>();
+  const paramKeys = new Map<string, number>();
+  for (const r of rows) {
+    if (r && typeof r === 'object') for (const k of Object.keys(r)) count(keys, k);
+  }
+  for (const e of mapped.events) {
+    count(categories, e.category ?? '(absent)');
+    count(triggers, e.triggerType ?? '(absent)');
+    count(entities, e.entityType ?? '(absent)');
+    for (const p of e.ruleParams) count(paramKeys, p.param);
+  }
+  console.log(
+    `  rows=${rows.length} mapped=${mapped.events.length} invalid=${mapped.invalid} paramsDropped=${mapped.paramsDropped} totalCapped=${String(mapped.totalCapped)}`,
+  );
+  console.log('  pagination', JSON.stringify(mapped.pagination ?? null));
+  console.log('  window', JSON.stringify(mapped.window ?? null));
+  console.log('  event fields', JSON.stringify([...keys.entries()]));
+  console.log('  categories', JSON.stringify([...categories.entries()]));
+  console.log('  trigger types', JSON.stringify([...triggers.entries()]));
+  console.log('  entity types', JSON.stringify([...entities.entries()]));
+  console.log('  rule_params keys', JSON.stringify([...paramKeys.entries()]));
+}
 
 interface LatestBody {
   data: { time: string; parameters: Record<string, unknown> };
@@ -219,7 +281,46 @@ if (cmd === 'list') {
     console.log(`  neverNull: ${JSON.stringify(n.neverNull)}`);
     console.log(`  alwaysNull: ${JSON.stringify(n.alwaysNull)}`);
   }
+} else if (cmd === 'events') {
+  // One window, at most MAX_EVENTS_PAGES calls, no retry, no loop.
+  const window = eventsWindowOfHours(parseEventsHours(argv));
+  for (let page = 1; page <= MAX_EVENTS_PAGES; page++) {
+    const res = await client.listEventsPage(window, page);
+    show(`GET /events page ${page}`, res);
+    if (record) {
+      saveFixture(
+        `events-list-recorded-page${page}.json`,
+        'GET',
+        eventsListQuery(window, page, Date.now()),
+        res,
+        config.token,
+      );
+    }
+    if (!res.ok || !res.body) break;
+    showEvents(res.body);
+    const totalPages = res.body.pagination?.total_pages ?? page;
+    if (page >= totalPages || eventRows(res.body).length === 0) break;
+  }
+} else if (cmd === 'event' || cmd === 'asset-events' || cmd === 'site-events') {
+  // Exactly one call. These paths are CLI only (ADR 0015 section 1): the product reads GET /events only.
+  const [id] = args;
+  if (!id || args.length !== 1) throw new Error(`${cmd} needs exactly one id`);
+  const path =
+    cmd === 'event'
+      ? eventPath(id)
+      : cmd === 'asset-events'
+        ? assetEventsPath(id, eventsWindowOfHours(parseEventsHours(argv)))
+        : siteEventsPath(id, eventsWindowOfHours(parseEventsHours(argv)));
+  const res = await http.request<RawEventsList>('GET', path);
+  show(`GET ${path.split('?')[0]}`, res);
+  // The single-event answer carries one event object in `data`, not a list.
+  const one = (res.body as { data?: unknown } | undefined)?.data;
+  if (res.ok && res.body) {
+    showEvents(Array.isArray(one) ? res.body : ({ data: [one] } as unknown as RawEventsList));
+  }
 } else {
-  console.log('usage: live.ts list | latest <id>... | bulk <id>... | fleet-watch --fleet');
+  console.log(
+    'usage: live.ts list | latest <id>... | bulk <id>... | fleet-watch --fleet | events --hours N [--record] | event <id> | asset-events <id> --hours N | site-events <id> --hours N',
+  );
   process.exitCode = 1;
 }

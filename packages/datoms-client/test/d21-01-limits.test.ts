@@ -4,6 +4,7 @@ import {
   BudgetSkippedError,
   BudgetTracker,
   CREDIT_WINDOWS,
+  DATOMS_EVENTS_MAX_CONCURRENT,
   DatomsApiError,
   ENDPOINT_ASSETS,
   ENDPOINT_BULK,
@@ -69,7 +70,9 @@ describe('D21-01: the limits of the 21 Oct 2026 reference', () => {
       [HOUR, 300],
       [24 * HOUR, 4_000],
     ]);
-    expect(EVENTS_MAX_CONCURRENT).toBe(2);
+    // DATOMS allows 2 at once per key; Nexus sends 1 and leaves the other for a CLI check (D21-03b, ADR 0015).
+    expect(DATOMS_EVENTS_MAX_CONCURRENT).toBe(2);
+    expect(EVENTS_MAX_CONCURRENT).toBe(1);
     expect(PER_ASSET_LATEST_LIMITS).toEqual({ '5m': 8, '1h': 80, '24h': 1_500 });
   });
 

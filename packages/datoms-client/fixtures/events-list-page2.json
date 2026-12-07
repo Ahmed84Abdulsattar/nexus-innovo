@@ -1,0 +1,157 @@
+{
+  "meta": {
+    "endpoint": "/events",
+    "method": "GET",
+    "date": "2026-12-04T00:00:00.000Z",
+    "status": 200,
+    "rateLimit": {
+      "limit": "30",
+      "remaining": "28",
+      "reset": "12"
+    },
+    "synthetic": true,
+    "source": "docs/source/datoms-api-v4.md §5 sample",
+    "note": "NOT recorded. Made by hand from the Customer Events sample of the DATOMS reference of 21 Oct 2026, with the asset and site ids of the recorded asset lists (unknown asset 99999 and unknown entity type \"gateway\" on purpose), until a key with events_read exists (Q77). The rate-limit headers are made up. Replace with a recorded, redacted response (D21-04g; meta.synthetic removed). See events-list-page1.json."
+  },
+  "body": {
+    "success": true,
+    "status": "success",
+    "data": [
+      {
+        "id": "8412488",
+        "category": "activity",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "43512",
+        "generated_at": "2026-10-18T08:00:00.000Z",
+        "recorded_at": "2026-10-18T08:00:01.000Z",
+        "rule_template_name": "DG Turned On",
+        "message": "Source -2 DG-3062 (Channel 2) turned ON",
+        "rule_params": []
+      },
+      {
+        "id": "8412501",
+        "category": "violation",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "46493",
+        "generated_at": "2026-10-18T07:45:00.000Z",
+        "recorded_at": "2026-10-18T07:45:03.000Z",
+        "rule_template_name": "Geofence Exit",
+        "message": "PRADO 3 left the geofence at 25.2, 55.3",
+        "rule_params": [
+          {
+            "param": "lat",
+            "value": 25.2,
+            "operator": "gt",
+            "threshold": 25.1,
+            "unit": null
+          },
+          {
+            "param": "speed",
+            "value": 82,
+            "operator": "gt",
+            "threshold": 80,
+            "unit": "km/h"
+          }
+        ]
+      },
+      {
+        "id": "8412523",
+        "category": "violation",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "43512",
+        "generated_at": "2026-10-18T07:30:00.000Z",
+        "recorded_at": "2026-10-18T07:30:01.000Z",
+        "rule_template_name": "Position Changed",
+        "message": "Source -2 DG-3062 (Channel 2) moved",
+        "rule_params": [
+          {
+            "param": "lat",
+            "value": 25.123,
+            "operator": "gt",
+            "threshold": 25.12,
+            "unit": null
+          }
+        ]
+      },
+      {
+        "id": "8412544",
+        "category": "activity",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "33899",
+        "generated_at": "2026-10-18T07:10:00.000Z",
+        "recorded_at": "2026-10-18T07:10:01.000Z",
+        "rule_template_name": "Asset Disconnected",
+        "message": "Tower\u0000 Crane \u202esub-meter\u200b is dis\u2066connected\u0007",
+        "rule_params": []
+      },
+      {
+        "id": "8412566",
+        "category": "violation",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "33900",
+        "generated_at": "2026-10-18T06:50:00.000Z",
+        "recorded_at": "2026-10-18T06:50:02.000Z",
+        "rule_template_name": "Load Greater Than Threshold",
+        "message": "Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter. Load Greater Than Threshold on Laydown Area sub-meter.",
+        "rule_params": []
+      },
+      {
+        "id": "8412590",
+        "category": "violation",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "42425",
+        "generated_at": "2026-10-18T06:30:00.000Z",
+        "recorded_at": "2026-10-18T06:30:04.000Z",
+        "rule_template_name": "Power Greater Than Threshold",
+        "message": "TC-14 power above 100 kW",
+        "rule_params": [
+          {
+            "param": "kw",
+            "value": {
+              "nested": 1
+            },
+            "operator": "gt",
+            "threshold": 100,
+            "unit": "kW"
+          },
+          {
+            "param": "kw",
+            "value": 120.5,
+            "operator": "gt",
+            "threshold": 100,
+            "unit": "kW"
+          }
+        ]
+      },
+      {
+        "id": "8412612",
+        "category": "fault",
+        "trigger_type": "violation",
+        "entity_type": "asset",
+        "entity_id": "99999",
+        "generated_at": "2026-10-18T06:05:00.000Z",
+        "recorded_at": "2026-10-18T09:05:00.000Z",
+        "rule_template_name": "Device Fault",
+        "message": "Device reported a fault",
+        "rule_params": []
+      }
+    ],
+    "pagination": {
+      "page": 2,
+      "limit": 1000,
+      "total": 16,
+      "total_pages": 2,
+      "total_capped": false
+    },
+    "window": {
+      "from": "2026-10-18T00:00:00.000Z",
+      "to": "2026-10-18T12:00:00.000Z"
+    }
+  }
+}

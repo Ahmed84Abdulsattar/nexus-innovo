@@ -287,6 +287,13 @@
 
 **Docs:** `docs/06` §4: a new "Events sync" row; remove the "Alerts (in the live poll)" row and the words "`events.event` (alerts from the bulk rows…)" from the live-poll row.
 
+**Carried forward from the D21-03b security review (2026-12-07):**
+- Redact **before** any write or log: no event text, rule parameter or position reaches a log line, a metric, `sync_run.details` or a table before `redactEventPositions` has run.
+- `operator` and `unit` of every rule parameter are null for a withheld category (and for an unknown asset or category), as in `redactFixtureEvents`.
+- `title` comes from the **redacted** rule name only (never the message, never the raw rule name).
+- Never log Postgres error details for an events page (`detail`, `where`, parameters): they can carry the row values. Log the SQLSTATE code and the page counts only.
+- Test: the synthetic Car `46493` and DG `43512` events carry a `lat` element; the stored rows must show it as redacted (no `lat` element in `payload`, the `redaction` marker present).
+
 ### D21-03f · Worker `events-sync` job (datoms-integration, M)
 
 **Steps**
@@ -343,6 +350,13 @@
 - `docs/06` §4: maintenance row (back-month event partitions).
 - `docs/05`: the worker tree (`events/`, `jobs/events-sync.job.ts`).
 - `docs/03` §4.2 if it says alerts come from the bulk rows.
+
+**Carried forward from the D21-03b security review (2026-12-07):**
+- Use **one** connector handle (one `DatomsApi`, one budget tracker and one events queue) for every events call of the worker, so the one-at-a-time rule and the events budget hold across jobs.
+- Count real calls: `api_calls` and any per-tick limit add up `SourceEventPage.attempts` and the `attempts` of each thrown error (0 for the page cap or a budget refusal before any request; 1–2 when a long Retry-After ended the page), never "one per page".
+- **Move `readThrough` to the smallest `SourceEventPage.readTo` of a complete walk, never to the requested `to`** (security re-check N1): DATOMS clamps a `to` later than its now, so a poll window may have been read only up to then.
+- **Never advance `readThrough` after an incomplete walk.** `DatomsEventsWalkIncompleteError` (any `reason`), an abort, or any other error leaves the window unread; pages already written stay (inserts are idempotent) and the window is read again. A capped page (`totalCapped`) ends the walk: split the window and re-plan. `DatomsWindowTooSlowError` with `timedOut = true` (Nexus's own 30 s timeout) halves the window like a 504.
+- The live poll's slow-down reads `slowdownFactor('bulk')` only; the events job uses `slowdownFactor('events')`.
 
 ### D21-03g · Integration health (backend-api + frontend, S)
 

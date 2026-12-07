@@ -279,7 +279,7 @@ describe('QA: 30 s timeout', () => {
   it('the default request timeout handed to AbortSignal is exactly 30 000 ms', async () => {
     const spy = vi.spyOn(AbortSignal, 'timeout');
     const { impl } = fakeFetch(() => ({ body: { data: [] } }));
-    await new DatomsHttp(testConfig, impl).request('POST', '/x', {});
+    await new DatomsHttp(testConfig, impl).request('POST', '/assets/telemetry/latest/query', {});
     expect(REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(spy).toHaveBeenCalledWith(30_000);
   });
@@ -604,8 +604,15 @@ describe('QA: fixtures contain no secrets', () => {
       meta: { rateLimit: Record<string, string> } & Record<string, unknown>;
     };
     // `synthetic` (D21-02) marks values that were NOT recorded; it is written by hand, never by record.ts.
-    const keys = Object.keys(meta).filter((k) => k !== 'synthetic');
-    if ('synthetic' in meta) {
+    // `synthetic: true` (D21-03b) marks a whole file made by hand, with its `source` and a `note`.
+    const wholeFile = meta['synthetic'] === true;
+    const keys = Object.keys(meta).filter(
+      (k) => k !== 'synthetic' && !(wholeFile && (k === 'source' || k === 'note')),
+    );
+    if (wholeFile) {
+      expect(typeof meta['source']).toBe('string');
+      expect(typeof meta['note']).toBe('string');
+    } else if ('synthetic' in meta) {
       expect(Object.keys(meta['synthetic'] as object).sort()).toEqual([
         'added',
         'fields',
