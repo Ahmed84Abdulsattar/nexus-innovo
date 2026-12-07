@@ -287,14 +287,32 @@ for (const viewport of [
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
     });
 
-    test('the device card shows recent events', async ({ page }) => {
+    test('the device card shows recent events; "See all" lists the same events of the asset', async ({
+      page,
+    }) => {
       await page.goto('/');
       await signInAs(page, 'Admin');
       await page.goto(`/assets/${movedId}`);
       const panel = page.getByRole('region', { name: 'Recent DATOMS events' });
       await expect(panel.getByText('E2E low oil pressure')).toBeVisible();
+      // The moved asset's events from both projects: before the move (01) and after it (02).
+      await expect(panel.getByText('E2E fuel below 20 %')).toBeVisible();
       await checkPage(page);
       await shot(page, `device-card-events-${viewport.name}`);
+
+      // Q90: "See all" filters by the asset only, so the list shows the same three events.
+      const seeAll = panel.getByRole('link', { name: 'See all in Notifications' });
+      await expect(seeAll).toHaveAttribute('href', `/notifications?asset=${movedId}`);
+      await seeAll.click();
+      await expect(page).toHaveURL(new RegExp(`/notifications\\?asset=${movedId}$`));
+      const rows = page.locator('main tr:visible, main article:visible');
+      for (const text of [
+        'E2E low oil pressure',
+        'E2E fuel below 20 %',
+        'E2E fuel back above 20 %',
+      ]) {
+        await expect(rows.filter({ hasText: text })).toHaveCount(1);
+      }
     });
 
     test('a viewer has no bell, no item, a not-found page and the API answers 403', async ({

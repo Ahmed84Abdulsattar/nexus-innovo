@@ -341,7 +341,7 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
         </Panel>
         {canReadEvents ? (
           <Panel title="Recent DATOMS events" className="lg:col-span-2">
-            <AssetRecentEvents assetId={card.id} projectId={card.projectId} limit={10} />
+            <AssetRecentEvents assetId={card.id} limit={10} />
           </Panel>
         ) : null}
       </div>

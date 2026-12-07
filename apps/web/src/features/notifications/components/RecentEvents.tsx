@@ -69,17 +69,11 @@ function List({
  * The newest DATOMS events of one asset (D21-04e): `GET /v1/assets/{id}/events`, the asset's in-scope
  * periods only, the last 7 days. Shown on the device card (10) and the asset side panel (5). Asked
  * again every 60 s while open. The caller renders it only with `events.read`, so nobody else asks;
- * `enabled` is checked here as well.
+ * `enabled` is checked here as well. "See all" filters by the asset only (Q90, Ahmed 2026-12-07), so
+ * the list shows the same events as this box, from every project the user can see (a moved asset
+ * keeps its events from its earlier projects).
  */
-export function AssetRecentEvents({
-  assetId,
-  projectId,
-  limit,
-}: {
-  assetId: string;
-  projectId: string | null;
-  limit: number;
-}) {
+export function AssetRecentEvents({ assetId, limit }: { assetId: string; limit: number }) {
   const allowed = useEventsAllowed();
   const query = useAssetEvents(assetId, limit, allowed);
   if (!allowed) return null;
@@ -87,7 +81,7 @@ export function AssetRecentEvents({
     <List
       query={query}
       empty="No events recorded for this asset in the last 7 days."
-      seeAll={notificationsLink({ asset: assetId, project: projectId })}
+      seeAll={notificationsLink({ asset: assetId })}
       hideAsset
       label="Recent DATOMS events of this asset"
     />

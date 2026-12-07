@@ -550,7 +550,7 @@ Each user sees exactly the expected set, and `project` is always one of the call
 **Steps**
 1. **Device card (`DeviceCardPage.tsx`):** a "Recent DATOMS events" panel with `GET /v1/assets/{id}/events?limit=10`, shown only with `events.read` (no request otherwise).
    - Each row uses `EventItem` (compact).
-   - "See all" → `/notifications?asset=<id>&project=<projectId>`.
+   - "See all" → `/notifications?asset=<id>` (the asset only; changed in D21-04h by Q90, Ahmed 2026-12-07: it first also had `&project=<projectId>`, which hid a moved asset's events from its other projects).
    - "No events recorded for this asset in the last 7 days" when empty.
    - Refetch every 60 s while open (there is no `LiveProvider` yet).
    - Replace the "No recent alerts: DATOMS sends none (ADR 0014)" text.

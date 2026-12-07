@@ -141,7 +141,7 @@ export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; pr
           <h3 className="mb-2 text-xs font-medium tracking-wide text-fg-muted uppercase">
             Recent DATOMS events
           </h3>
-          <AssetRecentEvents assetId={asset.id} projectId={projectId} limit={5} />
+          <AssetRecentEvents assetId={asset.id} limit={5} />
         </section>
       ) : null}
       {access.allowed ? (
