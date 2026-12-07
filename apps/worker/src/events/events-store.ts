@@ -28,9 +28,12 @@ export interface PageWriteResult {
   alreadyStored: number;
   /** Stored earlier with no link; the link was filled now. */
   linked: number;
-  /** Stored (or read again) with no link: an unknown asset or site, or another entity type. */
+  /**
+   * New rows stored with no link: an unknown asset or site, or another entity type. Counted when first stored only,
+   * so an event that stays unresolved is not counted again by every re-read.
+   */
   unresolved: number;
-  /** Unresolved events whose asset or site id Nexus does not know yet (an early catalogue sync may find it). */
+  /** Of `unresolved`, the asset or site ids Nexus does not know yet (an early catalogue sync may find them). */
   unknownEntities: number;
   /** `rule_params` elements removed as positions before storing. */
   positionRedacted: number;
@@ -156,12 +159,13 @@ export class EventsStore {
     try {
       return await this.tx(signal, async (trx) => {
         const resolved = await resolveEntities(trx, this.sourceSystem, storable);
+        // Per row, in page order: unresolved, and looked up (an asset or site id) but not found.
+        const unlinked = new Map<string, boolean>();
         const rows = storable.map((e) => {
           const built = buildEventRow(e, linkOf(e, resolved), privacy);
           result.positionRedacted += built.positionParamsRemoved;
           if (built.unresolved) {
-            result.unresolved++;
-            if (entityLookup(e) !== undefined) result.unknownEntities++;
+            unlinked.set(eventKey(e.externalId, e.occurredAt), entityLookup(e) !== undefined);
           }
           return built.row;
         });
@@ -189,7 +193,7 @@ export class EventsStore {
           if (set && !set.has(r.occurredAt.getTime())) result.timeChanged++;
         }
 
-        const returned = await sql<{ inserted: boolean }>`
+        const returned = await sql<{ inserted: boolean; external_id: string; occurred_at: Date }>`
           INSERT INTO events.event
             (source_system, external_id, occurred_at, category, source_state, message, title, payload,
              asset_id, project_id)
@@ -210,10 +214,19 @@ export class EventsStore {
             SET asset_id = EXCLUDED.asset_id, project_id = EXCLUDED.project_id
             WHERE events.event.asset_id IS NULL AND events.event.project_id IS NULL
               AND (EXCLUDED.asset_id IS NOT NULL OR EXCLUDED.project_id IS NOT NULL)
-          RETURNING (events.event.received_at = now()) AS inserted`.execute(trx);
+          RETURNING (events.event.received_at = now()) AS inserted, events.event.external_id,
+                    events.event.occurred_at`.execute(trx);
         for (const r of returned.rows) {
-          if (r.inserted) result.inserted++;
-          else result.linked++;
+          if (!r.inserted) {
+            result.linked++;
+            continue;
+          }
+          result.inserted++;
+          const lookedUp = unlinked.get(eventKey(r.external_id, r.occurred_at));
+          if (lookedUp !== undefined) {
+            result.unresolved++;
+            if (lookedUp) result.unknownEntities++;
+          }
         }
         result.alreadyStored = rows.length - returned.rows.length;
         return result;

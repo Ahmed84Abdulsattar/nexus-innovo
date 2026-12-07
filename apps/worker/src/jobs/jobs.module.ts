@@ -10,6 +10,7 @@ import { SchedulerService } from '../scheduler/scheduler.service.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { AssetStateJob } from './asset-state.job.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
+import { EventsSyncJob } from './events-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
 import { MaintenanceJob } from './maintenance.job.js';
 import { RollupJob } from './rollup.job.js';
@@ -85,6 +86,7 @@ const connectorLogger = new Logger('DatomsClient');
     AssetStateJob,
     MaintenanceJob,
     RollupJob,
+    EventsSyncJob,
   ],
   exports: [
     CatalogueSyncJob,
@@ -92,6 +94,7 @@ const connectorLogger = new Logger('DatomsClient');
     AssetStateJob,
     MaintenanceJob,
     RollupJob,
+    EventsSyncJob,
     SchedulerService,
   ],
 })
