@@ -1,6 +1,6 @@
 {
   "meta": {
-    "endpoint": "/events?from=2026-10-18T00%3A00%3A00.000Z&to=2026-10-18T12%3A00%3A00.000Z&page=1&limit=1000",
+    "endpoint": "/events",
     "method": "GET",
     "date": "2026-12-04T00:00:00.000Z",
     "status": 200,
@@ -11,7 +11,7 @@
     },
     "synthetic": true,
     "source": "docs/source/datoms-api-v4.md §5 sample",
-    "note": "NOT recorded. Made by hand from the Customer Events sample of the DATOMS reference of 21 Oct 2026, with the asset and site ids of the recorded asset lists (unknown asset 99999 and unknown entity type \"gateway\" on purpose), until a key with events_read exists (Q77). The rate-limit headers are made up. Replace with a recorded, redacted response (D21-04g; meta.synthetic removed). pagination.limit is 9 so that 16 rows make two pages; Nexus asks for limit=1000. Event 8412488 is on both pages (a new event shifted the list between the two requests)."
+    "note": "NOT recorded. Made by hand from the Customer Events sample of the DATOMS reference of 21 Oct 2026, with the asset and site ids of the recorded asset lists (unknown asset 99999 and unknown entity type \"gateway\" on purpose), until a key with events_read exists (Q77). The rate-limit headers are made up. Replace with a recorded, redacted response (D21-04g; meta.synthetic removed). The 16 rows are split over two pages by hand, although one page of 1,000 would hold them (the client checks page, limit and total_pages, not the row count). Event 8412488 is on both pages (a new event shifted the list between the two requests)."
   },
   "body": {
     "success": true,
@@ -144,7 +144,7 @@
     ],
     "pagination": {
       "page": 1,
-      "limit": 9,
+      "limit": 1000,
       "total": 16,
       "total_pages": 2,
       "total_capped": false

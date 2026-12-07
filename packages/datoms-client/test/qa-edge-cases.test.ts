@@ -279,7 +279,7 @@ describe('QA: 30 s timeout', () => {
   it('the default request timeout handed to AbortSignal is exactly 30 000 ms', async () => {
     const spy = vi.spyOn(AbortSignal, 'timeout');
     const { impl } = fakeFetch(() => ({ body: { data: [] } }));
-    await new DatomsHttp(testConfig, impl).request('POST', '/x', {});
+    await new DatomsHttp(testConfig, impl).request('POST', '/assets/telemetry/latest/query', {});
     expect(REQUEST_TIMEOUT_MS).toBe(30_000);
     expect(spy).toHaveBeenCalledWith(30_000);
   });

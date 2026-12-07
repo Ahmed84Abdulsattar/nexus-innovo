@@ -1,5 +1,6 @@
 import { inspect } from 'node:util';
 import { assertLive, type DatomsConfig } from './config.js';
+import { ASSET_LIST_PATH, BULK_LATEST_PATH, EVENTS_LIST_PATH } from './mapping.js';
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 /** A DATOMS response bigger than this is refused (content-length first, then counted while streaming). */
@@ -66,9 +67,16 @@ export interface DatomsResponse<T = unknown> {
   durationMs: number;
 }
 
-/** Network failure or timeout. The message never contains the token. */
+/** Network failure or timeout. The message never contains the token, the host or the query string. */
 export class DatomsNetworkError extends Error {
   override name = 'DatomsNetworkError';
+  constructor(
+    message: string,
+    /** True when the request's own timeout (`REQUEST_TIMEOUT_MS`) ended it, not a connection failure. */
+    readonly timedOut: boolean = false,
+  ) {
+    super(message);
+  }
 }
 
 export function readRateLimit(headers: Headers): RateLimitHeaders {
@@ -92,14 +100,26 @@ export function redact(text: string, token: string): string {
   return token ? text.split(token).join('[redacted]') : text;
 }
 
-/** Matches the per-asset latest endpoint. CLI-only (ADR 0010). Escaped so a text search for the path finds only the CLI. */
-const PER_ASSET_LATEST = /\/data\/latest(\?|$)/;
 /**
- * Matches the Customer Events paths other than the organisation-wide list: one asset's or one site's events, and one
- * event by id. CLI-only (ADR 0015 section 1, gap analysis P21): per-asset or per-site calls would grow with the fleet,
- * and the events quota (300 calls per hour) cannot afford them. Escaped like PER_ASSET_LATEST.
+ * The only DATOMS paths the product may call, per method, compared exactly on the URL's pathname after
+ * `/orgs/{orgId}` (security review L2): the Asset List and Customer Events (GET), the bulk endpoint (POST). Anything
+ * else is refused before a request is made, unless the CLI allows one of the two CLI-only families below.
  */
-const CLI_ONLY_EVENTS = /^\/(?:asset|site)s\/[^/?]+\/events(?:[/?]|$)|^\/events\/[^?]/;
+const PRODUCT_PATHS: Readonly<Record<'GET' | 'POST', readonly string[]>> = {
+  GET: [ASSET_LIST_PATH, EVENTS_LIST_PATH],
+  POST: [BULK_LATEST_PATH],
+};
+/** The per-asset latest endpoint. CLI-only (ADR 0010). Escaped so a text search for the path finds only the CLI. */
+const PER_ASSET_LATEST = /^\/assets\/[A-Za-z0-9-]{1,64}\/data\/latest$/;
+/**
+ * The Customer Events paths other than the organisation-wide list: one asset's or one site's events, and one event by
+ * id. CLI-only (ADR 0015 section 1, gap analysis P21): per-asset or per-site calls would grow with the fleet, and the
+ * events quota (300 calls per hour) cannot afford them. Escaped like PER_ASSET_LATEST.
+ */
+const CLI_ONLY_EVENTS =
+  /^\/(?:asset|site)s\/[A-Za-z0-9_-]{1,64}\/events$|^\/events\/[A-Za-z0-9_-]{1,64}$/;
+/** Never allowed in the path part (before `?`): a fragment, percent-encoding or a dot segment (L2). */
+const UNSAFE_PATH_PART = /[#%\\]|\.\./;
 
 export interface HttpOptions {
   /** Only the CLI sets this. The product can never reach the per-asset latest endpoint. */
@@ -145,6 +165,31 @@ export class DatomsHttp {
     return { baseUrl: this.#baseUrl, orgId: this.#orgId };
   }
 
+  /**
+   * Refuses any path that is not a product path (`PRODUCT_PATHS`, exact match on the pathname after `/orgs/{orgId}`),
+   * unless the CLI set the option for one of the CLI-only families. The path part may not hold `#`, `%`, `\` or `..`.
+   * The messages name no path.
+   */
+  private assertAllowedPath(method: 'GET' | 'POST', path: string, url: string): void {
+    const pathPart = path.split('?')[0] ?? '';
+    if (!pathPart.startsWith('/') || UNSAFE_PATH_PART.test(pathPart)) {
+      throw new Error('Refusing a DATOMS request: the path is not a plain product path.');
+    }
+    const prefix = `${new URL(this.#baseUrl).pathname.replace(/\/+$/, '')}/orgs/${encodeURIComponent(this.#orgId)}`;
+    const pathname = new URL(url).pathname;
+    const rel = pathname.startsWith(`${prefix}/`) ? pathname.slice(prefix.length) : '';
+    if (PRODUCT_PATHS[method].includes(rel)) return;
+    if (method === 'GET' && PER_ASSET_LATEST.test(rel)) {
+      if (this.options.allowPerAssetLatest) return;
+      throw new Error('Per-asset latest is CLI-only (ADR 0010).');
+    }
+    if (method === 'GET' && CLI_ONLY_EVENTS.test(rel)) {
+      if (this.options.allowCliOnlyEvents) return;
+      throw new Error('Per-asset, per-site and single-event events paths are CLI-only (ADR 0015).');
+    }
+    throw new Error('Refusing a DATOMS request: not a product path (docs/07 section 2).');
+  }
+
   [inspect.custom](): string {
     return `DatomsHttp ${JSON.stringify(this.toJSON())}`;
   }
@@ -158,13 +203,11 @@ export class DatomsHttp {
   ): Promise<DatomsResponse<T>> {
     signal?.throwIfAborted();
     assertLive(this.#config);
-    if (!this.options.allowPerAssetLatest && PER_ASSET_LATEST.test(path)) {
-      throw new Error('Per-asset latest is CLI-only (ADR 0010).');
-    }
-    if (!this.options.allowCliOnlyEvents && CLI_ONLY_EVENTS.test(path)) {
-      throw new Error('Per-asset, per-site and single-event events paths are CLI-only (ADR 0015).');
-    }
     const url = `${this.#baseUrl}/orgs/${encodeURIComponent(this.#orgId)}${path}`;
+    this.assertAllowedPath(method, path, url);
+    // Only the path, never the query string, goes into an error message or log (security review L1).
+    const shownPath = path.split('?')[0] ?? '';
+    const timeout = AbortSignal.timeout(this.timeoutMs);
     const started = Date.now();
     let res: Response;
     let text: string;
@@ -179,9 +222,7 @@ export class DatomsHttp {
         },
         redirect: 'error', // the bearer token must never follow a redirect
         // The caller's signal (leader term lost, shutdown) ends the request too (L1).
-        signal: signal
-          ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), signal])
-          : AbortSignal.timeout(this.timeoutMs),
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       };
       if (json !== undefined) init.body = JSON.stringify(json);
       res = await this.fetchImpl(url, init);
@@ -202,7 +243,8 @@ export class DatomsHttp {
         };
       }
       throw new DatomsNetworkError(
-        redact(`${method} ${path} failed: ${describeError(err)}`, this.#token),
+        redact(`${method} ${shownPath} failed: ${describeError(err)}`, this.#token),
+        timeout.aborted,
       );
     }
     const durationMs = Date.now() - started;

@@ -15,6 +15,11 @@ export interface RetryOptions {
    * took too long, the same request would time out again, and every try spends the small events quota (ADR 0015).
    */
   noRetryStatuses?: readonly number[];
+  /**
+   * Whether a network error is tried again (default: always, within `maxTries`). Customer Events pass "not when it
+   * timed out": a window that takes 30 s would take 30 s again (security review M1).
+   */
+  retryNetworkError?: (error: DatomsNetworkError) => boolean;
 }
 
 export const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000];
@@ -90,6 +95,7 @@ export async function withRetry<T>(
       res = await fn();
     } catch (err) {
       if (!(err instanceof DatomsNetworkError) || attempt >= maxTries) throw err;
+      if (opts.retryNetworkError && !opts.retryNetworkError(err)) throw err;
       const waitMs = backoffMs(attempt, random);
       opts.onWait?.({ attempt, waitMs, why: 'network error' });
       await sleep(waitMs, opts.signal);

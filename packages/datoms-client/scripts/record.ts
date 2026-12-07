@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  assetIdsOf,
+  assetCategoryIdsOf,
   redact,
   redactFixtureCoordinates,
   redactFixtureEvents,
@@ -60,15 +60,18 @@ export function withheldAssetIdsIn(dir: string = FIXTURES_DIR): Set<string> {
   return ids;
 }
 
-/** Every asset id of the recorded asset lists in `dir` (an events body of any other asset is redacted fail closed). */
-export function knownAssetIdsIn(dir: string = FIXTURES_DIR): Set<string> {
-  const ids = new Set<string>();
-  if (!existsSync(dir)) return ids;
+/**
+ * Asset id to category id of every asset in the recorded asset lists in `dir`. An events body of any other asset is
+ * redacted fail closed (`redactFixtureEvents`).
+ */
+export function assetCategoriesIn(dir: string = FIXTURES_DIR): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir).filter((n) => n.startsWith('assets-list'))) {
     const file = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { body?: unknown };
-    for (const id of assetIdsOf(file.body)) ids.add(id);
+    for (const [id, category] of assetCategoryIdsOf(file.body)) out.set(id, category);
   }
-  return ids;
+  return out;
 }
 
 /** A Customer Events path (the list, one asset's or site's events, or one event). */
@@ -82,13 +85,10 @@ function redactBody(
   body: unknown,
   endpoint: string,
   withheld: ReadonlySet<string>,
-  known: ReadonlySet<string> | undefined,
+  assetCategoryIds: ReadonlyMap<string, string | null>,
 ): unknown {
   if (EVENTS_ENDPOINT.test(endpoint.split('?')[0] ?? '')) {
-    return redactFixtureEvents(body, {
-      withheldAssetIds: withheld,
-      ...(known !== undefined ? { knownAssetIds: known } : {}),
-    });
+    return redactFixtureEvents(body, { assetCategoryIds });
   }
   const pathId = /\/assets\/([^/?]+)\/data\//.exec(endpoint)?.[1];
   const data = (body as { data?: unknown } | null)?.data;
@@ -111,16 +111,18 @@ export function serializeFixture(
   /** Withheld asset ids known from earlier recordings; the asset list being saved adds its own. */
   knownWithheldAssetIds: ReadonlySet<string> = new Set(),
   /**
-   * Every asset id known from the recorded asset lists. Events of any other asset are redacted as withheld (fail
-   * closed). Absent: only the withheld ids decide.
+   * Asset id to category id of every asset in the recorded asset lists (`assetCategoriesIn`). An events recording is
+   * redacted with it; events of any asset not in it are redacted as withheld (fail closed). The default, no assets,
+   * redacts every asset event that way.
    */
-  knownAssetIds?: ReadonlySet<string>,
+  assetCategoryIds: ReadonlyMap<string, string | null> = new Map(),
 ): string {
   // Bulk and single-asset bodies carry no category: the id comes from earlier asset lists, this body, or the path.
   const withheld = new Set([...knownWithheldAssetIds, ...withheldAssetIdsOf(res.body)]);
   const file: FixtureFile = {
     meta: {
-      endpoint,
+      // The path only: a query (an events window, page numbers) is not kept (security review L6).
+      endpoint: endpoint.split('?')[0] ?? '',
       method,
       date: new Date().toISOString(),
       status: res.status,
@@ -129,7 +131,7 @@ export function serializeFixture(
     // Success: the body. Failure: the DATOMS error envelope only.
     // Positions are made coarse before anything is saved (L6): rounded, vehicles removed, outliers null.
     body: res.ok
-      ? redactBody(res.body, endpoint, withheld, knownAssetIds)
+      ? redactBody(res.body, endpoint, withheld, assetCategoryIds)
       : { success: false, status: 'failure', error: res.error },
   };
   const text = redact(JSON.stringify(file, null, 2), token) + '\n';
@@ -154,7 +156,7 @@ export function saveFixture(
     res,
     token,
     withheldAssetIdsIn(dir),
-    knownAssetIdsIn(dir),
+    assetCategoriesIn(dir),
   );
   mkdirSync(dir, { recursive: true });
   writeFileSync(path, text);

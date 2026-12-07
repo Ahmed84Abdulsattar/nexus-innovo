@@ -790,11 +790,25 @@ export interface MappedEventsPage {
 }
 
 const EVENT_TIME_MAX_CHARS = 64;
+/**
+ * Strict ISO 8601 date-time with `Z` or a `+hh:mm` / `-hh:mm` offset (security review L3): `new Date` alone also reads
+ * forms such as `Oct 18 2026` or a date with no zone (local time), which would move an event by hours.
+ */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
-/** A DATOMS event time: an ISO string, a real date, year 2000 or later, not more than 10 minutes ahead. */
-function eventTime(v: unknown, nowMs: number): Date | undefined {
-  if (typeof v !== 'string' || v.length > EVENT_TIME_MAX_CHARS) return undefined;
+/** A strict ISO 8601 instant as a Date, or undefined. */
+export function parseIsoInstant(v: unknown): Date | undefined {
+  if (typeof v !== 'string' || v.length > EVENT_TIME_MAX_CHARS || !ISO_INSTANT.test(v)) {
+    return undefined;
+  }
   const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
+/** A DATOMS event time: a strict ISO instant, year 2000 or later, not more than 10 minutes ahead. */
+function eventTime(v: unknown, nowMs: number): Date | undefined {
+  const d = parseIsoInstant(v);
+  if (!d) return undefined;
   const t = d.getTime();
   if (Number.isNaN(t) || d.getUTCFullYear() < MIN_PACKET_YEAR) return undefined;
   if (t > nowMs + EVENT_MAX_FUTURE_MS) return undefined;
@@ -970,13 +984,54 @@ export function mapEventsPage(
       }
     : undefined;
   const w = body?.window;
-  const wFrom = typeof w?.from === 'string' && w.from.length <= 64 ? new Date(w.from) : undefined;
-  const wTo = typeof w?.to === 'string' && w.to.length <= 64 ? new Date(w.to) : undefined;
-  const window =
-    wFrom && wTo && !Number.isNaN(wFrom.getTime()) && !Number.isNaN(wTo.getTime())
-      ? { from: wFrom, to: wTo }
-      : undefined;
+  const wFrom = parseIsoInstant(w?.from);
+  const wTo = parseIsoInstant(w?.to);
+  const window = wFrom && wTo ? { from: wFrom, to: wTo } : undefined;
   return { events, totalCapped, invalid, paramsDropped, pagination, window };
+}
+
+/** Differences below this are rounding of the echo, not another window. */
+const WINDOW_ECHO_TOLERANCE_MS = 1_000;
+
+/**
+ * Does the `window` DATOMS says it used match the window asked for (security review L4)? `from` must match. `to` must
+ * match too, except that DATOMS reads a `to` later than its own now as now: a shorter `to` is accepted when it is
+ * within `EVENT_MAX_FUTURE_MS` (10 minutes, clock skew) of the earlier of the requested `to` and Nexus's now. No echo
+ * (an older response shape) is not a mismatch.
+ */
+export function eventsWindowEchoMatches(
+  echo: { from: Date; to: Date } | undefined,
+  requested: EventsWindow,
+  nowMs: number,
+): boolean {
+  if (!echo) return true;
+  const near = (a: number, b: number): boolean => Math.abs(a - b) < WINDOW_ECHO_TOLERANCE_MS;
+  const from = requested.from.getTime();
+  const to = requested.to.getTime();
+  const echoTo = echo.to.getTime();
+  if (!near(echo.from.getTime(), from)) return false;
+  if (near(echoTo, to)) return true;
+  return echoTo < to && echoTo >= from && echoTo >= Math.min(to, nowMs) - EVENT_MAX_FUTURE_MS;
+}
+
+/**
+ * Fixture mode: the recorded events body as DATOMS would answer this request. The `window` echo is the requested
+ * window; a page past the recorded ones has no rows and names the requested page.
+ */
+export function eventsBodyForRequest(
+  body: RawEventsList,
+  params: URLSearchParams,
+  beyondRecorded: boolean,
+): RawEventsList {
+  const from = params.get(EVENTS_QUERY_PARAMS.from);
+  const to = params.get(EVENTS_QUERY_PARAMS.to);
+  const out: RawEventsList = { ...body };
+  if (from !== null && to !== null && body.window) out.window = { from, to };
+  if (beyondRecorded) {
+    out.data = [];
+    if (body.pagination) out.pagination = { ...body.pagination, page: eventsPageOf(params) };
+  }
+  return out;
 }
 
 /** Rows in an events list body (for the fixture server and the CLI summary). */
@@ -1201,87 +1256,202 @@ export function withheldAssetIdsOf(
     .map((r) => String(r.id));
 }
 
-/** Every asset id of an Asset List body (to tell a known asset from an unknown one when redacting events). */
-export function assetIdsOf(body: unknown): string[] {
+/**
+ * DATOMS category ids whose positions an admin has reviewed: the seed of `privacy.location_reviewed_category_ids`
+ * (migration 0013: DG Set, Fuel Tank, AC Sub-Meter, Solar Inverter, Construction Equipment, Tower Crane). A recorded
+ * event keeps (rounded) positions only for an asset of one of these and not of `FIXTURE_WITHHELD_CATEGORY_IDS`
+ * (security review M3: an allow-list, like `isLocationShown`).
+ */
+export const FIXTURE_REVIEWED_CATEGORY_IDS: ReadonlySet<string> = new Set([
+  '18',
+  '71',
+  '79',
+  '93',
+  '133',
+  '135',
+]);
+
+/** Asset id to category id of an Asset List body (to decide, per recorded event, whether its position is shown). */
+export function assetCategoryIdsOf(body: unknown): Map<string, string | null> {
+  const out = new Map<string, string | null>();
   const rows = (body as { data?: unknown } | null)?.data;
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .filter((r): r is { id: unknown } => !!r && typeof r === 'object' && 'id' in r)
-    .map((r) => String(r.id));
+  if (!Array.isArray(rows)) return out;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object' || !('id' in r)) continue;
+    const row = r as { id: unknown; category_id?: unknown };
+    out.set(String(row.id), mapCategoryId(row.category_id) ?? null);
+  }
+  return out;
 }
 
 /** The `entity_type` values DATOMS documents (21 Oct 2026). Only the fixture redaction reads them. */
 const EVENT_ENTITY_ASSET = 'asset';
 const EVENT_ENTITY_SITE = 'site';
+/** The ten documented keys of an event, and the five of a `rule_params` element: nothing else is ever saved. */
+const EVENT_KEYS = [
+  'id',
+  'category',
+  'trigger_type',
+  'entity_type',
+  'entity_id',
+  'generated_at',
+  'recorded_at',
+  'rule_template_name',
+  'message',
+  'rule_params',
+] as const;
+const EVENT_PARAM_KEYS = ['param', 'value', 'operator', 'threshold', 'unit'] as const;
 
 export interface FixtureEventRedactionOptions {
-  /** Assets of a withheld category (Car, Bus, Truck) in the recorded asset lists. */
-  withheldAssetIds: ReadonlySet<string>;
   /**
-   * Every asset id of the recorded asset lists. An asset event whose id is not in it has an unknown category and is
-   * redacted like a withheld one (fail closed). Absent: only `withheldAssetIds` decides.
+   * REQUIRED: asset id to category id of every asset in the recorded asset lists (`assetCategoryIdsOf`). An asset
+   * event whose id is missing has an unknown category and is redacted like a withheld one (fail closed).
    */
-  knownAssetIds?: ReadonlySet<string>;
+  assetCategoryIds: ReadonlyMap<string, string | null>;
+  /** Default `FIXTURE_REVIEWED_CATEGORY_IDS`. */
+  reviewedCategoryIds?: ReadonlySet<string>;
+  /** Default `FIXTURE_WITHHELD_CATEGORY_IDS`. */
+  withheldCategoryIds?: ReadonlySet<string>;
 }
+
+type Scalar = string | number | boolean | null;
+const scalarOrNull = (v: unknown): Scalar =>
+  v === null ||
+  typeof v === 'string' ||
+  typeof v === 'boolean' ||
+  (typeof v === 'number' && Number.isFinite(v))
+    ? (v as Scalar)
+    : null;
+
+/** An element rebuilt from its five documented keys; non-scalars become null. Not an object: dropped. */
+function rebuildParam(raw: unknown): Record<string, Scalar> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: Record<string, Scalar> = {};
+  for (const k of EVENT_PARAM_KEYS) out[k] = scalarOrNull(r[k]);
+  return out;
+}
+
+/** An event rebuilt from its ten documented keys; non-scalars become null, `rule_params` is rebuilt element by element. */
+function rebuildEvent(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of EVENT_KEYS) {
+    if (k === 'rule_params') {
+      const params = Array.isArray(raw[k]) ? (raw[k] as unknown[]) : [];
+      out[k] = params.map(rebuildParam).filter((p): p is Record<string, Scalar> => p !== undefined);
+    } else {
+      out[k] = scalarOrNull(raw[k]);
+    }
+  }
+  return out;
+}
+
+const isPositionParam = (p: Record<string, Scalar>): boolean =>
+  typeof p['param'] !== 'string' || isLocationKey(p['param']);
+const looksLikePosition = (v: Scalar | undefined): boolean =>
+  typeof v === 'string' && containsCoordinates(v);
 
 /**
  * A copy of a recorded Customer Events body (a list, or one event in `data`) that is safe to commit (`07` section 4
- * item 19, ADR 0015 section 7, Q87):
- * - an event of a withheld asset, of an asset whose category is unknown, or of an unknown `entity_type` goes through
- *   `redactEventPositions` (@nexus/shared) with the location not shown and the category withheld: position elements
- *   removed, text values nulled, and the message (`""`) and `rule_template_name` (null) removed;
- * - every other event (a reviewed or unreviewed known asset, a site) keeps its elements with position numbers rounded
- *   to 3 decimals; a text value, message or rule name that looks like a position (`containsCoordinates`) is removed.
- * Everything else is returned unchanged.
+ * item 19, ADR 0015 section 7, Q87; security review M3):
+ * - every event is rebuilt from its ten documented keys and every `rule_params` element from its five; any other key
+ *   is dropped and any non-scalar value becomes null;
+ * - **shown** only for an asset event whose category is in the reviewed allow-list and not withheld
+ *   (`FIXTURE_REVIEWED_CATEGORY_IDS`, `FIXTURE_WITHHELD_CATEGORY_IDS`): position numbers are rounded to 3 decimals,
+ *   and a position more than 0.5 degrees from the median of the file's positions of the same key is set to null;
+ * - **not shown** (withheld, unreviewed or unknown asset, site events, unknown entity types; fail closed): through
+ *   `redactEventPositions` (@nexus/shared): position elements removed, position-like text nulled; for a withheld or
+ *   unknown asset and an unknown entity type all text values are nulled too, with `operator` and `unit`;
+ * - always: if the event had any position element, the message (`""`) and `rule_template_name` (null) are removed; a
+ *   message, rule name, text value or threshold, `operator` or `unit` that looks like a position (`containsCoordinates`)
+ *   is removed.
  */
 export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOptions): T {
+  const reviewed = options.reviewedCategoryIds ?? FIXTURE_REVIEWED_CATEGORY_IDS;
+  const withheld = options.withheldCategoryIds ?? FIXTURE_WITHHELD_CATEGORY_IDS;
   const copy = JSON.parse(JSON.stringify(body)) as T;
-  const root = (copy as { data?: unknown } | null)?.data;
-  const rows: unknown[] = Array.isArray(root) ? root : root ? [root] : [];
+  const holder = copy as { data?: unknown } | null;
+  const single = !!holder?.data && typeof holder.data === 'object' && !Array.isArray(holder.data);
+  const rows: unknown[] = Array.isArray(holder?.data) ? holder.data : single ? [holder!.data] : [];
   const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue;
-    const e = row as Record<string, unknown>;
-    const params = Array.isArray(e['rule_params']) ? (e['rule_params'] as unknown[]) : [];
+  const shownPositions: {
+    el: Record<string, Scalar>;
+    field: 'value' | 'threshold';
+    key: string;
+  }[] = [];
+
+  const out = rows.map((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+    const e = rebuildEvent(row as Record<string, unknown>);
+    const params = e['rule_params'] as Record<string, Scalar>[];
     const entityType = e['entity_type'];
-    const entity = String(e['entity_id'] ?? '');
-    const failClosed =
-      (entityType === EVENT_ENTITY_ASSET &&
-        (options.withheldAssetIds.has(entity) ||
-          (options.knownAssetIds !== undefined && !options.knownAssetIds.has(entity)))) ||
-      (entityType !== EVENT_ENTITY_ASSET && entityType !== EVENT_ENTITY_SITE);
-    if (failClosed) {
-      const out = redactEventPositions(
-        {
-          ruleParams: params.filter((p): p is { param: string } => !!p && typeof p === 'object'),
-          message: typeof e['message'] === 'string' ? e['message'] : null,
-          ruleName: typeof e['rule_template_name'] === 'string' ? e['rule_template_name'] : null,
-        },
-        false,
-        { categoryWithheld: true },
-      ).event;
-      e['rule_params'] = out.ruleParams;
-      e['message'] = '';
-      e['rule_template_name'] = null;
-      continue;
+    const category =
+      entityType === EVENT_ENTITY_ASSET
+        ? options.assetCategoryIds.get(String(e['entity_id'] ?? ''))
+        : undefined;
+    const isAsset = entityType === EVENT_ENTITY_ASSET;
+    const shown =
+      isAsset && typeof category === 'string' && reviewed.has(category) && !withheld.has(category);
+    // Withheld, or unknown: a withheld category, an asset not in the recorded lists, an unknown entity type.
+    const categoryWithheld = isAsset
+      ? typeof category !== 'string' || withheld.has(category)
+      : entityType !== EVENT_ENTITY_SITE;
+    const hadPosition = params.some(isPositionParam);
+
+    let kept: Record<string, Scalar>[];
+    if (shown) {
+      kept = params.filter((p) => typeof p['param'] === 'string');
+      for (const el of kept) {
+        if (!isLocationKey(el['param'] as string)) continue;
+        for (const field of ['value', 'threshold'] as const) {
+          const v = el[field];
+          if (typeof v === 'number') {
+            el[field] = Math.round(v * factor) / factor;
+            shownPositions.push({ el, field, key: String(el['param']).toLowerCase() });
+          } else if (typeof v === 'string') el[field] = null;
+        }
+      }
+    } else {
+      kept = redactEventPositions({ ruleParams: params as never[], message: null }, false, {
+        categoryWithheld,
+      }).event.ruleParams as unknown as Record<string, Scalar>[];
     }
-    for (const p of params) {
-      if (!p || typeof p !== 'object') continue;
-      const el = p as Record<string, unknown>;
-      const position = typeof el['param'] === 'string' && isLocationKey(el['param']);
-      for (const k of ['value', 'threshold']) {
-        const v = el[k];
-        if (position && typeof v === 'number') el[k] = Math.round(v * factor) / factor;
-        else if (typeof v === 'string' && (position || containsCoordinates(v))) el[k] = null;
+    for (const el of kept) {
+      for (const field of ['value', 'threshold'] as const) {
+        if (looksLikePosition(el[field])) el[field] = null;
+      }
+      for (const field of ['operator', 'unit'] as const) {
+        if (categoryWithheld || looksLikePosition(el[field])) el[field] = null;
       }
     }
-    if (typeof e['message'] === 'string' && containsCoordinates(e['message'])) e['message'] = '';
+    e['rule_params'] = kept;
+    const hideText = hadPosition || categoryWithheld;
+    if (typeof e['message'] !== 'string' || hideText || containsCoordinates(e['message'])) {
+      e['message'] = '';
+    }
     if (
       typeof e['rule_template_name'] === 'string' &&
-      containsCoordinates(e['rule_template_name'])
+      (hideText || containsCoordinates(e['rule_template_name']))
     ) {
       e['rule_template_name'] = null;
+    } else if (typeof e['rule_template_name'] !== 'string') {
+      e['rule_template_name'] = null;
+    }
+    return e;
+  });
+
+  // Off-site outliers among the shown positions, per key (as `redactFixtureCoordinates` does for asset positions).
+  const byKey = new Map<string, typeof shownPositions>();
+  for (const sp of shownPositions) byKey.set(sp.key, [...(byKey.get(sp.key) ?? []), sp]);
+  for (const list of byKey.values()) {
+    if (list.length < MIN_POINTS_FOR_OUTLIERS) continue;
+    const m = median(list.map((x) => x.el[x.field] as number));
+    for (const x of list) {
+      if (Math.abs((x.el[x.field] as number) - m) > FIXTURE_OUTLIER_DEGREES) x.el[x.field] = null;
     }
   }
+
+  if (holder && Array.isArray(holder.data)) holder.data = out;
+  else if (holder && single) holder.data = out[0];
   return copy;
 }

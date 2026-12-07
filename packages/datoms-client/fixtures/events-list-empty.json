@@ -1,6 +1,6 @@
 {
   "meta": {
-    "endpoint": "/events?from=2026-10-18T00%3A00%3A00.000Z&to=2026-10-18T12%3A00%3A00.000Z&page=1&limit=1000",
+    "endpoint": "/events",
     "method": "GET",
     "date": "2026-12-04T00:00:00.000Z",
     "status": 200,

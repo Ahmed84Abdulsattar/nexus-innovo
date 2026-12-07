@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { redactFixtureEvents, type RawEventsList } from '../src/index.js';
+import {
+  FIXTURE_REVIEWED_CATEGORY_IDS,
+  assetCategoryIdsOf,
+  redactFixtureEvents,
+  type RawEventsList,
+} from '../src/index.js';
 import {
   MAX_EVENTS_PAGES,
   assetEventsPath,
@@ -58,7 +63,7 @@ describe('events CLI guards', () => {
   });
 });
 
-describe('recorded events are redacted before they are saved (record events)', () => {
+describe('recorded events are redacted before they are saved (record events; security review M3)', () => {
   const body = (data: unknown[]): RawEventsList => ({ data }) as unknown as RawEventsList;
   const ev = (entity_type: string, entity_id: string, extra: object = {}) => ({
     id: `e-${entity_id}`,
@@ -77,44 +82,136 @@ describe('recorded events are redacted before they are saved (record events)', (
     ],
     ...extra,
   });
-  const opts = { withheldAssetIds: new Set(['46493']), knownAssetIds: new Set(['46493', '43512']) };
+  // Car (withheld), DG Set (reviewed), a category nobody reviewed.
+  const assetCategoryIds = new Map<string, string | null>([
+    ['46493', '67'],
+    ['43512', '18'],
+    ['50000', '999'],
+    ['50001', null],
+  ]);
+  const opts = { assetCategoryIds };
+  const redact = (e: object) => redactFixtureEvents(body([e]), opts).data[0]!;
 
-  it('a withheld asset (Car): position elements removed, all free text removed', () => {
-    const out = redactFixtureEvents(body([ev('asset', '46493')]), opts).data[0]!;
+  it('a withheld asset (Car): position elements removed, every text value, operator and unit removed, no text', () => {
+    const out = redact(ev('asset', '46493'));
     expect(out.rule_params).toEqual([
-      { param: 'speed', value: 82, operator: 'gt', threshold: 80, unit: 'km/h' },
-      { param: 'zone', value: null, operator: 'eq', threshold: null, unit: null },
+      { param: 'speed', value: 82, operator: null, threshold: 80, unit: null },
+      { param: 'zone', value: null, operator: null, threshold: null, unit: null },
     ]);
     expect(out.message).toBe('');
     expect(out.rule_template_name).toBeNull();
     expect(out.id).toBe('e-46493'); // everything else as recorded
   });
 
-  it('an unknown asset or an unknown entity type is treated as withheld (fail closed)', () => {
-    for (const e of [ev('asset', '99999'), ev('gateway', 'GW-7')]) {
-      const out = redactFixtureEvents(body([e]), opts).data[0]!;
-      expect(out.rule_params.map((p) => p.param)).toEqual(['speed', 'zone']);
+  it('an unknown asset, an asset of unknown category or an unknown entity type is treated as withheld', () => {
+    for (const e of [ev('asset', '99999'), ev('asset', '50001'), ev('gateway', 'GW-7')]) {
+      const out = redact(e);
+      expect(out.rule_params).toEqual([
+        { param: 'speed', value: 82, operator: null, threshold: 80, unit: null },
+        { param: 'zone', value: null, operator: null, threshold: null, unit: null },
+      ]);
       expect(out.message).toBe('');
       expect(out.rule_template_name).toBeNull();
     }
   });
 
-  it('a known non-withheld asset or a site: positions rounded to 3 decimals, position-like text removed', () => {
-    for (const e of [ev('asset', '43512'), ev('site', '1270')]) {
-      const out = redactFixtureEvents(body([e]), opts).data[0]!;
+  it('an unreviewed category and a site fail closed: position elements removed, the text with them', () => {
+    for (const e of [ev('asset', '50000'), ev('site', '1270')]) {
+      const out = redact(e);
       expect(out.rule_params).toEqual([
-        { param: 'lat', value: 25.205, operator: 'gt', threshold: 25.2, unit: null },
         { param: 'speed', value: 82, operator: 'gt', threshold: 80, unit: 'km/h' },
         { param: 'zone', value: null, operator: 'eq', threshold: 'yard', unit: null },
       ]);
-      expect(out.message).toBe(''); // it held a coordinate pair
-      expect(out.rule_template_name).toBe('Geofence Exit');
+      expect(out.message).toBe('');
+      expect(out.rule_template_name).toBeNull();
     }
-    const plain = redactFixtureEvents(
-      body([ev('asset', '43512', { message: 'DG-3062 turned ON', rule_params: [] })]),
+    const plain = redact(ev('site', '1270', { message: 'Supply changed', rule_params: [] }));
+    expect(plain).toMatchObject({ message: 'Supply changed', rule_template_name: 'Geofence Exit' });
+  });
+
+  it('a reviewed category (DG Set): positions rounded; with a position element the message and rule name go', () => {
+    const out = redact(ev('asset', '43512'));
+    expect(out.rule_params).toEqual([
+      { param: 'lat', value: 25.205, operator: 'gt', threshold: 25.2, unit: null },
+      { param: 'speed', value: 82, operator: 'gt', threshold: 80, unit: 'km/h' },
+      { param: 'zone', value: null, operator: 'eq', threshold: 'yard', unit: null },
+    ]);
+    expect(out.message).toBe('');
+    expect(out.rule_template_name).toBeNull();
+    const plain = redact(ev('asset', '43512', { message: 'DG-3062 turned ON', rule_params: [] }));
+    expect(plain).toMatchObject({
+      message: 'DG-3062 turned ON',
+      rule_template_name: 'Geofence Exit',
+    });
+    // Position-like text in operator or unit is removed too.
+    const odd = redact(
+      ev('asset', '43512', {
+        message: 'ok',
+        rule_params: [
+          { param: 'kw', value: 1, operator: '25.2, 55.3', threshold: 2, unit: 'N25 E55' },
+        ],
+      }),
+    );
+    expect(odd.rule_params).toEqual([
+      { param: 'kw', value: 1, operator: null, threshold: 2, unit: null },
+    ]);
+  });
+
+  it('only the ten documented keys and the five element keys are saved; anything nested becomes null', () => {
+    const out = redact(
+      ev('asset', '43512', {
+        secret_extra: 'x',
+        category: { nested: 1 },
+        message: 'plain',
+        rule_params: [
+          {
+            param: 'kw',
+            value: { nested: 1 },
+            operator: 'gt',
+            threshold: [1],
+            unit: 'kW',
+            extra: 'x',
+          },
+          'not an element',
+        ],
+      }),
+    );
+    expect(Object.keys(out).sort()).toEqual(
+      [
+        'category',
+        'entity_id',
+        'entity_type',
+        'generated_at',
+        'id',
+        'message',
+        'recorded_at',
+        'rule_params',
+        'rule_template_name',
+        'trigger_type',
+      ].sort(),
+    );
+    expect(out.category).toBeNull();
+    expect(out.rule_params).toEqual([
+      { param: 'kw', value: null, operator: 'gt', threshold: null, unit: 'kW' },
+    ]);
+  });
+
+  it('a reviewed position more than 0.5 degrees from the median of the file is set to null', () => {
+    const lats = [25.1, 25.11, 25.12, 25.13, 27.5];
+    const out = redactFixtureEvents(
+      body(
+        lats.map((lat, i) =>
+          ev('asset', '43512', {
+            id: `p${i}`,
+            rule_params: [
+              { param: 'lat', value: lat, operator: null, threshold: null, unit: null },
+            ],
+          }),
+        ),
+      ),
       opts,
-    ).data[0]!;
-    expect(plain.message).toBe('DG-3062 turned ON');
+    ).data;
+    expect(out.map((e) => e.rule_params[0]!.value)).toEqual([25.1, 25.11, 25.12, 25.13, null]);
   });
 
   it('the input is never changed; a single-event body (data is an object) is redacted too', () => {
@@ -125,7 +222,7 @@ describe('recorded events are redacted before they are saved (record events)', (
     expect((out.data as { message: string }).message).toBe('');
   });
 
-  it('serializeFixture applies it to an events recording, with the known ids of the recorded lists', () => {
+  it('serializeFixture applies it to an events recording; meta.endpoint keeps the path only', () => {
     const res = {
       status: 200,
       ok: true,
@@ -139,18 +236,19 @@ describe('recorded events are redacted before they are saved (record events)', (
       res,
       'TOKEN-XYZ',
       new Set(['46493']),
-      new Set(['46493', '43512']),
+      assetCategoryIds,
     );
-    const saved = (JSON.parse(text) as { body: RawEventsList }).body.data;
-    expect(saved[0]!.message).toBe('');
-    expect(saved[0]!.rule_params.map((p) => p.param)).toEqual(['speed', 'zone']);
-    expect(saved[1]!.rule_params[0]).toMatchObject({ param: 'lat', value: 25.205 });
+    const file = JSON.parse(text) as { meta: { endpoint: string }; body: RawEventsList };
+    expect(file.meta.endpoint).toBe('/events');
+    expect(file.body.data[0]!.message).toBe('');
+    expect(file.body.data[0]!.rule_params.map((p) => p.param)).toEqual(['speed', 'zone']);
+    expect(file.body.data[1]!.rule_params[0]).toMatchObject({ param: 'lat', value: 25.205 });
     expect(text).not.toContain('25.204812');
     expect(text).not.toContain('TOKEN-XYZ');
-    // With no known asset list at all, every asset event is redacted fail closed.
-    const blind = JSON.parse(
-      serializeFixture('GET', '/events?page=1', res, '', new Set(), new Set()),
-    ) as { body: RawEventsList };
+    // With no recorded asset list (the default), every asset event is redacted fail closed.
+    const blind = JSON.parse(serializeFixture('GET', '/events?page=1', res)) as {
+      body: RawEventsList;
+    };
     expect(
       blind.body.data.every(
         (e) => e.message === '' && e.rule_params.every((p) => p.param !== 'lat'),
@@ -159,15 +257,9 @@ describe('recorded events are redacted before they are saved (record events)', (
   });
 
   it('on the synthetic fixtures: the Car keeps no position and no text, the DG Set keeps its rounded one', () => {
-    const list = fixture<{ data: { id: string; category_id: number }[] }>('assets-list-page1.json')
-      .body.data;
-    const known = new Set(list.map((a) => a.id));
-    const withheld = new Set(
-      list.filter((a) => [67, 132, 98].includes(a.category_id)).map((a) => a.id),
-    );
+    const list = fixture<{ data: unknown[] }>('assets-list-page1.json').body;
     const out = redactFixtureEvents(fixture<RawEventsList>('events-list-page2.json').body, {
-      withheldAssetIds: withheld,
-      knownAssetIds: known,
+      assetCategoryIds: assetCategoryIdsOf(list),
     });
     const car = out.data.find((e) => e.id === '8412501')!;
     expect(car.rule_params.map((p) => p.param)).toEqual(['speed']);
@@ -177,7 +269,10 @@ describe('recorded events are redacted before they are saved (record events)', (
     expect(dg.rule_params).toEqual([
       { param: 'lat', value: 25.123, operator: 'gt', threshold: 25.12, unit: null },
     ]);
+    expect(dg.message).toBe('');
+    expect(dg.rule_template_name).toBeNull();
     const unknown = out.data.find((e) => e.id === '8412612')!;
     expect(unknown.message).toBe('');
+    expect(FIXTURE_REVIEWED_CATEGORY_IDS).toEqual(new Set(['18', '71', '79', '93', '133', '135']));
   });
 });

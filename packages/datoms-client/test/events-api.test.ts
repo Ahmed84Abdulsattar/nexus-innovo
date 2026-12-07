@@ -66,8 +66,8 @@ function eventsRig(handler: Parameters<typeof fakeFetch>[0], opts: { maxShare?: 
   return { ...r, calls: f.calls };
 }
 
-async function collect(it: AsyncIterable<MappedEventsPage>): Promise<MappedEventsPage[]> {
-  const out: MappedEventsPage[] = [];
+async function collect<T extends MappedEventsPage>(it: AsyncIterable<T>): Promise<T[]> {
+  const out: T[] = [];
   for await (const p of it) out.push(p);
   return out;
 }
@@ -230,14 +230,15 @@ describe('listEvents: errors', () => {
     expect(r400.calls).toHaveLength(1);
   });
 
-  it('503 is retried with backoff, every try counted against the events quota', async () => {
+  it('503 is retried once (2 tries at most), every try counted against the events quota and in attempts', async () => {
     const r = eventsRig((_, n) =>
-      n < 3 ? errorReply(503, 'SERVICE_UNAVAILABLE') : page(['1'], 1, 1),
+      n < 2 ? errorReply(503, 'SERVICE_UNAVAILABLE') : page(['1'], 1, 1),
     );
     const pages = await collect(r.api.listEvents(WINDOW));
     expect(pages[0]!.events).toHaveLength(1);
-    expect(r.calls).toHaveLength(3);
-    expect(r.budget.usage().find((u) => u.name === 'events-requests-5m')!.used).toBe(3);
+    expect(pages[0]!.attempts).toBe(2);
+    expect(r.calls).toHaveLength(2);
+    expect(r.budget.usage().find((u) => u.name === 'events-requests-5m')!.used).toBe(2);
   });
 
   it('a 429 on events pauses only the events group: the bulk poll stays callable', async () => {
