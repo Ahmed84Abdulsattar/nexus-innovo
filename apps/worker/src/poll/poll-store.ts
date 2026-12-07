@@ -448,7 +448,8 @@ export class PollStore {
 
 /**
  * True when a reading has no values to keep as history (Q86): DATOMS sent an empty `parameters` object, or only
- * null-valued keys (null means "no data" and is dropped before this point, docs/07 section 4 item 7).
+ * null-valued keys (null means "no data" and is dropped before this point, docs/07 section 4 item 7). The all-null case
+ * is built behaviour, not part of the Q86 answer: change this function to keep history rows for it.
  */
 export function isEmptyValues(values: Record<string, unknown>): boolean {
   for (const key in values) if (Object.hasOwn(values, key)) return false;
