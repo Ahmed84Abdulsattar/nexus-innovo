@@ -149,8 +149,16 @@ export function fakeSourceError(
   endpoint = 'events.list',
   extra: Pick<FakeErrorFields, 'attempts' | 'reason' | 'pagesRead'> = {},
 ): Error {
-  return Object.assign(shapedError(kind, endpoint), extra);
+  const error = Object.assign(shapedError(kind, endpoint), extra);
+  // Like the real client, the message of an incomplete walk names its reason.
+  if (kind === 'walk_incomplete' && extra.reason !== undefined) {
+    error.message = `DATOMS events walk incomplete: ${extra.reason}`;
+  }
+  return error;
 }
+
+/** The real client's default and largest page count per events walk (`EVENTS_MAX_PAGES`). */
+export const FAKE_EVENTS_MAX_PAGES = 100;
 
 function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
   switch (kind) {
@@ -305,9 +313,10 @@ export class FakeConnector implements SourceConnector {
     window: SourceEventWindow,
     options: ReadEventsOptions,
   ): AsyncGenerator<SourceEventPage> {
-    const { signal, maxPages } = options;
-    if (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100)) {
-      // Like the real client (`EVENTS_MAX_PAGES`).
+    const { signal } = options;
+    // Like the real client: 100 pages when not given (`EVENTS_MAX_PAGES`, D21-03b QA F3), and 1 to 100 only.
+    const maxPages = options.maxPages ?? FAKE_EVENTS_MAX_PAGES;
+    if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > FAKE_EVENTS_MAX_PAGES) {
       throw new RangeError('events maxPages must be an integer from 1 to 100');
     }
     let readTo = new Date(window.to);
@@ -332,7 +341,7 @@ export class FakeConnector implements SourceConnector {
       for (const step of answer) {
         // Like the real client: the signal is checked before every request, so an abort stops between pages.
         signal?.throwIfAborted();
-        if (maxPages !== undefined && read.pages >= maxPages) {
+        if (read.pages >= maxPages) {
           // Like the real client: more pages than allowed is an incomplete walk, with no request made.
           throw fakeSourceError('walk_incomplete', 'events.list', {
             reason: 'page_cap',

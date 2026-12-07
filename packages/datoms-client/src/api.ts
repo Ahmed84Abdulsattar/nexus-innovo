@@ -147,12 +147,15 @@ export type EventsWalkIncompleteReason =
   | 'pages_beyond_total'
   /**
    * An empty page before the last page DATOMS reported on any page of this walk (the page count shrank, or a page
-   * came back empty early): the rest of the window was not read (security re-check N2).
+   * came back empty early): the rest of the window was not read (security re-check N2). Also a page that is not
+   * capped whose total needs more pages than its page count (`ceil(total / limit) > totalPages`): the walk
+   * would end before every event was read (D21-03b QA F2).
    */
   | 'pages_short'
   /**
    * The `window` DATOMS says it used is not the window asked for (only a `to` at or after now may be clamped to now),
-   * or an event's occurrence time is outside the window asked for (by more than 1 s).
+   * a `window` that is present but not whole or not readable (D21-03b QA F1), or an event's occurrence time outside
+   * the window asked for (by more than 1 s).
    */
   | 'window_mismatch';
 
@@ -900,10 +903,15 @@ export class DatomsApi {
           ? 'limit_mismatch'
           : rows > 0 && mapped.pagination.totalPages < page
             ? 'pages_beyond_total'
-            : !eventsWindowEchoMatches(mapped.window, window, this.now()) ||
-                !eventsWithinWindow(mapped.events, window)
-              ? 'window_mismatch'
-              : undefined;
+            : // F2: an uncapped total that needs more pages than DATOMS says there are.
+              !mapped.totalCapped &&
+                Math.ceil(mapped.pagination.total / limit) > mapped.pagination.totalPages
+              ? 'pages_short'
+              : mapped.windowUnreadable ||
+                  !eventsWindowEchoMatches(mapped.window, window, this.now()) ||
+                  !eventsWithinWindow(mapped.events, window)
+                ? 'window_mismatch'
+                : undefined;
     if (reason) {
       this.log.warn('DATOMS events page not trusted: the window is not complete', { page, reason });
       throw new DatomsEventsWalkIncompleteError(reason, page - 1);

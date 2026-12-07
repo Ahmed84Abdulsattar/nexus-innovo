@@ -787,6 +787,12 @@ export interface MappedEventsPage {
   pagination: (Pagination & { totalCapped: boolean }) | undefined;
   /** The window DATOMS says it used, when it sent a readable one. */
   window: { from: Date; to: Date } | undefined;
+  /**
+   * True when the body has a `window` key whose value is not a whole, readable echo (not an object, `from` or `to`
+   * missing, or not a strict ISO instant). The caller treats that as `window_mismatch`, never as "no echo" (D21-03b
+   * QA F1): only a body with no `window` key at all is the older shape accepted until Q77.
+   */
+  windowUnreadable: boolean;
 }
 
 const EVENT_TIME_MAX_CHARS = 64;
@@ -990,7 +996,14 @@ export function mapEventsPage(
   const wFrom = parseIsoInstant(w?.from);
   const wTo = parseIsoInstant(w?.to);
   const window = wFrom && wTo ? { from: wFrom, to: wTo } : undefined;
-  return { events, totalCapped, invalid, paramsDropped, pagination, window };
+  // F1: a `window` key that is there but not whole and readable is a mismatch, not "no echo".
+  const windowPresent =
+    body !== undefined &&
+    body !== null &&
+    typeof body === 'object' &&
+    Object.hasOwn(body, 'window');
+  const windowUnreadable = windowPresent && window === undefined;
+  return { events, totalCapped, invalid, paramsDropped, pagination, window, windowUnreadable };
 }
 
 /** Differences below this are rounding of the echo, not another window. */

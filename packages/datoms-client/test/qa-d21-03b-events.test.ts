@@ -336,23 +336,38 @@ describe('QA mapping: generated_at and recorded_at are parsed to the UTC instant
     expect(map(missing)!.recordedAt).toBeUndefined();
   });
 
-  it('the page window echo is parsed the same way, and an unreadable one is absent', () => {
-    const p = (window: unknown) =>
+  it('the page window echo is parsed the same way; an unreadable one is absent and flagged (F1)', () => {
+    const page = (body: Record<string, unknown>) =>
       mapEventsPage(
         {
           data: [],
           pagination: { page: 1, limit: 1000, total: 0, total_pages: 0, total_capped: false },
-          window,
+          ...body,
         } as never,
         T0,
-      ).window;
-    expect(p({ from: '2026-10-18T14:00:00+04:00', to: '2026-10-18T12:00:00Z' })).toEqual({
-      from: new Date('2026-10-18T10:00:00.000Z'),
-      to: new Date('2026-10-18T12:00:00.000Z'),
+      );
+    const p = (window: unknown) => page({ window });
+    expect(p({ from: '2026-10-18T14:00:00+04:00', to: '2026-10-18T12:00:00Z' })).toMatchObject({
+      window: {
+        from: new Date('2026-10-18T10:00:00.000Z'),
+        to: new Date('2026-10-18T12:00:00.000Z'),
+      },
+      windowUnreadable: false,
     });
-    expect(p({ from: 'x', to: '2026-10-18T12:00:00Z' })).toBeUndefined();
-    expect(p({ from: 1, to: 2 })).toBeUndefined();
-    expect(p(undefined)).toBeUndefined();
+    // Present but not whole or not readable: no window, and flagged so the walk calls it window_mismatch.
+    for (const w of [
+      { from: 'x', to: '2026-10-18T12:00:00Z' },
+      { from: 1, to: 2 },
+      { from: '2026-10-18T12:00:00Z' },
+      {},
+      null,
+      'now',
+      undefined,
+    ]) {
+      expect(p(w)).toMatchObject({ window: undefined, windowUnreadable: true });
+    }
+    // No `window` key at all: the older shape, accepted until Q77.
+    expect(page({})).toMatchObject({ window: undefined, windowUnreadable: false });
   });
 });
 
@@ -513,15 +528,36 @@ describe('QA walker: totals, empty pages and page counts', () => {
     expect(r.calls).toHaveLength(2);
   });
 
-  it('total_pages smaller than the total implies: the walk trusts total_pages and stops', async () => {
-    // QA finding (documents current behaviour): total 5,000 at limit 1,000 means 5 pages, but DATOMS says 1. The
-    // walk returns normally after one page, so the caller treats the window as complete although `total` says 4,999
-    // events were not read. Fail-closed would be an incomplete walk when ceil(total / limit) > total_pages.
+  it('total_pages smaller than the total implies: an incomplete walk (pages_short), nothing yielded (F2)', async () => {
+    // Total 5,000 at limit 1,000 means 5 pages, but DATOMS says 1: the walk would end with 4,999 events unread.
     const r = eventsRig((call) =>
       reply(['x'], { page: pageOf(call), total: 5_000, total_pages: 1, total_capped: false }),
     );
-    expect(await collect(r.api.listEvents(WINDOW))).toHaveLength(1);
+    const seen: MappedEventsPage[] = [];
+    const err = await (async () => {
+      for await (const p of r.api.listEvents(WINDOW)) seen.push(p);
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(0);
+    expect(err).toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'pages_short',
+      pagesRead: 0,
+      attempts: 1,
+    });
     expect(r.calls).toHaveLength(1);
+  });
+
+  it('F2 edges: total exactly fills total_pages is fine; a capped page is not checked', async () => {
+    const exact = eventsRig((call) =>
+      reply(['x'], { page: pageOf(call), total: 2_000, total_pages: 2, total_capped: false }),
+    );
+    expect(await collect(exact.api.listEvents(WINDOW))).toHaveLength(2);
+    const capped = eventsRig((call) =>
+      reply(['x'], { page: pageOf(call), total: 100_000, total_pages: 1, total_capped: true }),
+    );
+    const pages = await collect(capped.api.listEvents(WINDOW));
+    expect(pages).toHaveLength(1);
+    expect(pages[0]!.totalCapped).toBe(true);
   });
 
   it('total_pages larger than the total implies: the walk reads on until a page is empty or the last', async () => {
@@ -1219,10 +1255,9 @@ describe('QA re-check: readTo and the window echo', () => {
     expect(error).toMatchObject({ reason: 'window_mismatch', pagesRead: 1 });
   });
 
-  it('QA finding (documents current behaviour): an echo that is present but unreadable counts as no echo', async () => {
-    // docs/07 section 2.5 accepts a response with NO echo for now (TODO Q77). An echo that is present but not a
-    // strict ISO instant (or only half there) is dropped by mapEventsPage, so it is accepted the same way and
-    // readTo stays at the requested `to`. Fail-closed would be window_mismatch. See the QA report.
+  it('an echo that is present but unreadable or partial is window_mismatch, not "no echo" (F1)', async () => {
+    // docs/07 section 2.5 accepts a response with NO `window` key for now (TODO Q77). A key that is there but not a
+    // whole pair of strict ISO instants fails closed.
     for (const window of [
       { from: '2026-10-18', to: isoAt(T0) },
       { from: isoAt(T0 - 3 * HOUR), to: 'now' },
@@ -1230,9 +1265,18 @@ describe('QA re-check: readTo and the window echo', () => {
     ]) {
       const r = eventsRig(() => echoReply(['x'], { page: 1, total_pages: 1 }, window));
       const { pages, error } = await walkAll(r.api);
-      expect(error).toBeUndefined();
-      expect(pages[0]!.readTo.toISOString()).toBe(isoAt(T0));
+      expect(pages).toHaveLength(0);
+      expect(error).toMatchObject({
+        name: 'DatomsEventsWalkIncompleteError',
+        reason: 'window_mismatch',
+        attempts: 1,
+      });
     }
+    // No `window` key: still accepted, readTo is the requested `to`.
+    const r = eventsRig(() => echoReply(['x'], { page: 1, total_pages: 1 }));
+    const { pages, error } = await walkAll(r.api);
+    expect(error).toBeUndefined();
+    expect(pages[0]!.readTo.toISOString()).toBe(isoAt(T0));
   });
 });
 

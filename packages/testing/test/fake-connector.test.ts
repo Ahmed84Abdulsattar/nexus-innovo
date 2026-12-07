@@ -110,7 +110,17 @@ describe('FakeConnector: events', () => {
         pagesRead: 100,
         attempts: 0,
       }),
-    ).toMatchObject({ reason: 'page_cap', pagesRead: 100, attempts: 0 });
+    ).toMatchObject({
+      reason: 'page_cap',
+      pagesRead: 100,
+      attempts: 0,
+      message: 'DATOMS events walk incomplete: page_cap',
+    });
+    // Without a reason the default case keeps its own message.
+    expect(fakeSourceError('walk_incomplete')).toMatchObject({
+      reason: 'page_mismatch',
+      message: 'DATOMS events walk incomplete: page_mismatch',
+    });
   });
 
   it('maxPages: more scripted pages than allowed is an incomplete walk (page_cap), with no extra request', async () => {

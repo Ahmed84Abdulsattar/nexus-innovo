@@ -200,14 +200,28 @@ describe('QA FakeConnector', () => {
     expect(exact.eventReads[0]!.error).toBeUndefined();
   });
 
-  it('QA finding (documents current behaviour): with no maxPages the fake has no 100-page default cap', async () => {
-    // The real client caps every walk at EVENTS_MAX_PAGES (100) when maxPages is not given; the fake caps only when
-    // maxPages is passed. A worker test that scripts 101 pages without maxPages gets a complete walk here. See the
-    // QA report.
+  it('with no maxPages the fake caps at 100 pages, like the real client (F3)', async () => {
     const c = new FakeConnector({
       events: () => Array.from({ length: 101 }, () => eventPage([])),
     });
-    expect(await read(c, win(1))).toHaveLength(101);
+    const pages: SourceEventPage[] = [];
+    const err = await (async () => {
+      for await (const p of c.readEvents!(win(1))) pages.push(p);
+    })().catch((e: unknown) => e);
+    expect(pages).toHaveLength(100);
+    expect(err).toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'page_cap',
+      pagesRead: 100,
+      attempts: 0,
+      message: 'DATOMS events walk incomplete: page_cap',
+    });
+    expect(c.eventCalls).toBe(100);
+    // Exactly 100 scripted pages is a complete walk.
+    const exact = new FakeConnector({
+      events: () => Array.from({ length: 100 }, () => eventPage([])),
+    });
+    expect(await read(exact, win(1))).toHaveLength(100);
   });
 
   it('readTo: a scripted readTo later than the requested `to` is ignored; earlier ones keep the minimum', async () => {
