@@ -246,12 +246,29 @@ for (const viewport of [
       await page.getByRole('button', { name: 'Mark read' }).first().click();
       await expect(bell).not.toHaveAttribute('aria-label', before);
 
+      // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
+      // "Mark all read" covers only what the list was read with, so the late event stays unread.
+      await withDb(async (q) => {
+        await q("DELETE FROM events.event WHERE source_system = 'sample' AND external_id = $1", [
+          `${TAG}-late`,
+        ]);
+        await q(
+          `INSERT INTO events.event (occurred_at, source_system, external_id, asset_id, category, title, message,
+                                     source_state, payload)
+           SELECT now() - interval '1 hour', 'sample', $1, id, 'violation', 'E2E recorded late', 'E2E recorded late',
+                  'violation', '{"entityType":"asset","ruleName":"E2E recorded late","ruleParams":[]}'::jsonb
+             FROM core.asset WHERE external_id = $2`,
+          [`${TAG}-late`, `${TAG}-2`],
+        );
+      });
       await page.getByRole('button', { name: 'Mark all read' }).click();
       await page
         .getByRole('alertdialog', { name: 'Mark all read?' })
         .getByRole('button', { name: 'Mark all read' })
         .click();
-      await expect(page.getByText('Unread', { exact: true })).toHaveCount(0);
+      await expect(item('E2E recorded late').first()).toBeVisible();
+      await expect(page.getByText('Unread', { exact: true })).toHaveCount(1);
+      await expect(item('E2E recorded late').first()).toContainText('Unread');
     });
 
     test('site user: only project 02, and none of the moved asset from before the move', async ({

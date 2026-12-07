@@ -124,7 +124,8 @@ export class EventsRepository {
   /**
    * The oldest of the caller's project markers when every project in scope (non-retired unless all-projects admin;
    * only `projectId` when given) has one; else null. Used only as an extra bound of the unread queries
-   * (`EventScopeFilters.unreadFor.projectFloor`): it never changes a result, it lets the planner skip read time.
+   * (`EventScopeFilters.unreadFor.projectFloor`): it never changes a result, it lets the planner skip every event
+   * Nexus stored before it (`received_at`, index `event_received_idx`, migration 0018).
    */
   async projectMarkerFloor(
     access: AccessContext,
@@ -154,9 +155,11 @@ export class EventsRepository {
   }
 
   /**
-   * One page of the caller's visible events, newest first (`occurred_at`, then `id`), at most `limit` rows. `read` uses
-   * the same rule as the unread filter: covered by the global marker, by the marker of the event's in-scope project, or
-   * read one by one.
+   * One page of the caller's visible events, newest first (`occurred_at`, then `id`), at most `limit` rows (none when
+   * `limit` is 0), and `asOf`: the database time the page was read (`now()` of the read's transaction, UTC text with
+   * microseconds). Every event Nexus had committed by then was there to be listed, so "Mark all read" sends it as
+   * `before` and an event stored later stays unread (Q89). `read` uses the same rule as the unread filter: covered by
+   * the global marker or the marker of the event's in-scope project (by `received_at`), or read one by one.
    */
   async page(
     access: AccessContext,
@@ -164,9 +167,18 @@ export class EventsRepository {
     filters: EventScopeFilters,
     limit: number,
     globalReadBefore: string | null,
-  ): Promise<EventPageRow[]> {
+  ): Promise<{ rows: EventPageRow[]; asOf: string }> {
     const query = this.pageQuery(access, userId, filters, limit, globalReadBefore);
-    return withoutParallelQuery(this.db, async (trx) => (await query.execute(trx)).rows);
+    return withoutParallelQuery(this.db, async (trx) => {
+      // now() is the transaction's start, so it is never later than the snapshot the page is read with.
+      const { rows: clock } = await sql<{ as_of: string }>`
+        SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS as_of`.execute(
+        trx,
+      );
+      const asOf = (clock[0] as { as_of: string }).as_of;
+      if (limit <= 0) return { rows: [], asOf };
+      return { rows: (await query.execute(trx)).rows, asOf };
+    });
   }
 
   /** The statement of `page` (also compiled by the benchmark, db/bench). */
@@ -190,10 +202,10 @@ export class EventsRepository {
              a.source_system AS asset_source_system,
              a.source_type_id AS asset_source_type_id,
              a.source_type_name AS asset_source_type_name,
-             (pg.occurred_at <= COALESCE(${globalReadBefore}::timestamptz, '-infinity'::timestamptz)
+             (pg.received_at <= COALESCE(${globalReadBefore}::timestamptz, '-infinity'::timestamptz)
               OR EXISTS (SELECT 1 FROM events.read_marker m
                           WHERE m.user_id = ${userId}::uuid AND m.project_id = pg.scope_project_id
-                            AND m.read_before >= pg.occurred_at)
+                            AND m.read_before >= pg.received_at)
               OR EXISTS (SELECT 1 FROM events.event_read r
                           WHERE r.user_id = ${userId}::uuid AND r.event_id = pg.id
                             AND r.occurred_at = pg.occurred_at)) AS read

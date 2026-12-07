@@ -356,10 +356,14 @@ export class EventsService {
       before: decoded ? { at: decoded.a, id: decoded.i } : undefined,
     };
     const limit = query.limit;
-    const rows =
-      lower < toIso
-        ? await this.events.page(auth.access, auth.userId, filters, limit + 1, globalReadBefore)
-        : [];
+    // An empty unread window reads no rows, but still answers `asOf`.
+    const { rows, asOf } = await this.events.page(
+      auth.access,
+      auth.userId,
+      filters,
+      lower < toIso ? limit + 1 : 0,
+      globalReadBefore,
+    );
     const page = rows.slice(0, limit);
     const items = await this.toItems(page);
     const last = page[page.length - 1];
@@ -370,6 +374,7 @@ export class EventsService {
           ? encodeCursor({ a: last.occurred_at, i: last.id, f: fromIso, t: toIso, h: hash })
           : null,
       window: { from: fromIso, to: toIso },
+      asOf,
     };
   }
 

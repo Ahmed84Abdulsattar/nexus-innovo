@@ -167,6 +167,7 @@
   - This is a deliberate, reviewed difference from the history endpoints, which return no period project: a notifications list across projects must say which project an event belongs to.
   - Because the project is filtered to the caller's scope before it is returned, it reveals nothing new.
 - **Read state** is per user (R-41, `06` §3 item 11). "Mark all read" moves one `read_marker` row, global or for one in-scope project. `event_read` holds events read one by one after the marker. A write names only events the caller can see.
+  - A marker is compared with `received_at` (when Nexus stored the event), never `occurred_at` (Q89, Ahmed 2026-12-07). DATOMS can record an event late (the poll's lookback and sweep, section 2, catch it minutes or hours after it happened); such an event still reaches the bell, even when the user marked all read after it happened. "Mark all read" sends the list's `asOf` as `before`, so it covers only what Nexus had stored when the user's list was loaded.
 
 ### 6. Display: as reported, nothing made by Nexus (hard rule 1)
 - Every event shows the following exactly as stored, with "—" for a missing value:

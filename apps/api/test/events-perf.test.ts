@@ -9,6 +9,8 @@ import { createDbApp, type DbApp } from './helpers/db-app.js';
  * docs/sprints/D21-events.md section 7 item 7): 100 projects x 50 assets, events over 180 days, one in ten a site
  * event (every asset keeps nine in ten of its events), every asset with a project period. The project manager's group
  * gets 20 of the projects. Parallel query is off in these reads (events.repository.ts withoutParallelQuery).
+ * `received_at` (when Nexus stored the event; the markers are compared with it, Q89) is up to 2 minutes after
+ * `occurred_at`, and one event in a hundred arrives late, up to 6 hours after (never later than the seed).
  */
 const P95_LIMIT_MS = 300;
 const EVENTS = 1_000_000;
@@ -71,9 +73,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     );
     const started = performance.now();
     await admin.query(
-      `INSERT INTO events.event (occurred_at, source_system, external_id, project_id, asset_id, category, source_state,
-                                 title, message, payload)
-       SELECT now() - random() * interval '180 days', 'datoms', 'pf-e' || g,
+      `INSERT INTO events.event (occurred_at, received_at, source_system, external_id, project_id, asset_id, category,
+                                 source_state, title, message, payload)
+       SELECT t.at,
+              LEAST(now(), t.at + CASE WHEN g % 100 = 0 THEN random() * interval '6 hours'
+                                       ELSE random() * interval '2 minutes' END),
+              'datoms', 'pf-e' || g,
               CASE WHEN (g / $2::int) % 10 = 0 THEN a.project_id END,
               CASE WHEN (g / $2::int) % 10 = 0 THEN NULL ELSE a.id END,
               (ARRAY['activity','fault','maintenance','violation'])[1 + g % 4],
@@ -85,8 +90,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
                                    jsonb_build_array(jsonb_build_object('param', 'temp', 'value', 4.8, 'operator', 'gt',
                                                                         'threshold', 4, 'unit', '°C'))
                                    ELSE '[]'::jsonb END)
-         FROM generate_series(1, $1::int) g
-         JOIN alist a ON a.n = g % $2::int`,
+         FROM (SELECT g, now() - random() * interval '180 days' FROM generate_series(1, $1::int) g) t (g, at)
+         JOIN alist a ON a.n = t.g % $2::int`,
       [EVENTS, PROJECTS * ASSETS_PER_PROJECT],
     );
     report.push(
@@ -133,6 +138,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     const v = p95(times);
     report.push(`${name}: p95 ${v.toFixed(1)} ms over ${RUNS} runs`);
     expect(v).toBeLessThan(P95_LIMIT_MS);
+  }
+
+  /**
+   * `n` bell events of these projects' assets that DATOMS recorded late: they happened 1 to 20 days ago and Nexus
+   * stores them now (received_at = now()), after every marker. They must be unread (Q89).
+   */
+  async function addLateEvents(
+    tag: string,
+    n: number,
+    projectIds: readonly string[],
+  ): Promise<void> {
+    await admin.query(
+      `INSERT INTO events.event (occurred_at, source_system, external_id, asset_id, category, source_state, title,
+                                 message, payload)
+       SELECT now() - interval '1 day' - (g % 20) * interval '1 day' - g * interval '1 minute', 'datoms',
+              'pf-late-' || $1 || '-' || g, a.id, (ARRAY['fault','violation','maintenance'])[1 + g % 3], 'violation',
+              'Late rule', 'Late event', '{"entityType":"asset","ruleParams":[]}'::jsonb
+         FROM generate_series(1, $2::int) g
+         JOIN LATERAL (SELECT a.id FROM core.asset a WHERE a.project_id = ($3::uuid[])[1 + g % cardinality($3::uuid[])]
+                        ORDER BY a.external_id OFFSET g % 7 LIMIT 1) a ON true`,
+      [tag, n, projectIds],
+    );
   }
 
   const full = (body: string) => {
@@ -231,6 +258,36 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     );
   }, 240_000);
 
+  it('after "mark all read" per project, 40 events DATOMS recorded late are unread (Q89)', async () => {
+    const pmProjects = (
+      await admin.query<{ id: string }>(
+        `SELECT pa.project_id AS id FROM access.project_access pa JOIN core.project p ON p.id = pa.project_id
+          WHERE pa.entra_group_id = $1 AND p.code LIKE 'PF-%'`,
+        [PM_GROUP],
+      )
+    ).rows.map((r) => r.id);
+    expect(pmProjects).toHaveLength(20);
+    await addLateEvents('pm', 40, pmProjects);
+    await measure(
+      'GET /events/unread-count (pm, all read, 40 late events)',
+      'project_manager',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 40, capped: false });
+      },
+    );
+    await measure(
+      'GET /events?unread=true, 30 days (pm, all read, 40 late events)',
+      'project_manager',
+      () => `/v1/events?unread=true&from=${new Date(Date.now() - 30 * 86_400_000).toISOString()}`,
+      (b) => {
+        const page = eventPageSchema.parse(JSON.parse(b));
+        expect(page.items).toHaveLength(40);
+        expect(page.items.every((i) => i.externalId.startsWith('pf-late-pm-'))).toBe(true);
+      },
+    );
+  }, 240_000);
+
   it('unread count for leadership (100 projects, nothing read)', async () => {
     await measure(
       'GET /events/unread-count (leadership)',
@@ -278,6 +335,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       () => '/v1/events/unread-count',
       (b) => {
         expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 0, capped: false });
+      },
+    );
+  }, 240_000);
+
+  it('leadership (100 projects): global "mark all read", then 10 events DATOMS recorded late (Q89)', async () => {
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/v1/events/read',
+      headers: { authorization: `Bearer ${t.tokens['leadership']}` },
+      payload: { all: true },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    await addLateEvents('lead', 10, projects);
+    await measure(
+      'GET /events/unread-count (leadership, global marker, 10 late events)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 10, capped: false });
+      },
+    );
+    await measure(
+      'GET /events?unread=true, 30 days (leadership, global marker, 10 late events)',
+      'leadership',
+      () => `/v1/events?unread=true&from=${new Date(Date.now() - 30 * 86_400_000).toISOString()}`,
+      (b) => {
+        expect(eventPageSchema.parse(JSON.parse(b)).items).toHaveLength(10);
       },
     );
   }, 240_000);

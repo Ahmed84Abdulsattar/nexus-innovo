@@ -16,6 +16,7 @@ import {
   EVENT_PROJECT_A,
   createEventsFake,
   eventsHandlers,
+  makeEvent,
   sampleEvents,
   type EventsFake,
 } from '../src/test/events';
@@ -453,10 +454,47 @@ describe('read state', () => {
     expect(dialog).toHaveTextContent(EVENT_PROJECT_A.name);
     expect(posts()).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    // `before` is the asOf of the list on screen (Q89).
     await waitFor(() =>
-      expect(posts()[0]!.body).toEqual({ all: true, projectId: EVENT_PROJECT_A.id }),
+      expect(posts()[0]!.body).toEqual({
+        all: true,
+        projectId: EVENT_PROJECT_A.id,
+        before: expect.stringMatching(/Z$/),
+      }),
     );
     await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+  });
+
+  it('"Mark all read" leaves an event Nexus stored after the list was loaded unread (Q89)', async () => {
+    let clock = Date.now();
+    fake = createEventsFake({ events: sampleEvents(clock), now: () => clock });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const seenAt = new Date(clock).toISOString();
+    // A minute later Nexus stores an event DATOMS recorded late: it happened two hours ago.
+    clock += 60_000;
+    fake.addEvent(
+      makeEvent(
+        120,
+        {
+          category: 'fault',
+          ruleTemplateName: 'Recorded late',
+          message: 'Recorded late',
+          receivedAt: new Date(clock - 1_000).toISOString(),
+        },
+        clock,
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
+    expect(dialog).toHaveTextContent('received when this list was loaded');
+    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    await waitFor(() => expect(posts()[0]!.body).toEqual({ all: true, before: seenAt }));
+    // The list is asked again: the late event is listed, and it is the only unread one.
+    await waitFor(() => expect(screen.getAllByText('Unread')).toHaveLength(1));
+    expect(rowWith('Recorded late')).toHaveTextContent('Unread');
   });
 
   it('"Mark all read" without a project marks everything; Cancel sends nothing', async () => {
@@ -469,7 +507,9 @@ describe('read state', () => {
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
-    await waitFor(() => expect(posts()[0]!.body).toEqual({ all: true }));
+    await waitFor(() =>
+      expect(posts()[0]!.body).toEqual({ all: true, before: expect.stringMatching(/Z$/) }),
+    );
   });
 });
 

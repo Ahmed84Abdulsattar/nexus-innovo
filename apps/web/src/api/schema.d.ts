@@ -1916,6 +1916,8 @@ export interface components {
                 /** Format: date-time */
                 to: string;
             };
+            /** Format: date-time */
+            asOf: string;
         };
         UnreadCountDto_Output: {
             count: number;
@@ -1932,7 +1934,10 @@ export interface components {
             all?: true;
             /** Format: uuid */
             projectId?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description The `asOf` of the list the user saw: events Nexus stored after it stay unread (Q89). Default now; a later time counts as now.
+             */
             before?: string;
         };
         MarkEventsReadResponseDto_Output: {

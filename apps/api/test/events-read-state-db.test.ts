@@ -24,7 +24,9 @@ import {
 /**
  * D21-04b: GET /v1/events/unread-count, POST /v1/events/read and the unread filter (R-41; docs/06 section 3 item 11).
  * Q88 (Ahmed 2026-12-04): the bell counts `fault`, `violation` and `maintenance` only (`events.bell_categories`);
- * the list always shows every category. The tests run in order: each builds on the read state of the one before.
+ * the list always shows every category. Q89 (Ahmed 2026-12-07): a marker covers the events Nexus had stored
+ * (`received_at`), so an event DATOMS records late stays unread. The tests run in order: each builds on the read state
+ * of the one before.
  */
 describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (PostgreSQL)', () => {
   let f: EventsFixture;
@@ -223,6 +225,113 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     const rows = await f.admin.query(
       `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
       [ev['a2']?.id],
+    );
+    expect(rows.rows[0].n).toBe(0);
+  });
+
+  // Q89 (Ahmed 2026-12-07): a marker covers what Nexus had STORED (received_at), not what had happened (occurred_at).
+  it('an event DATOMS records late (happened before the marker, stored after it) is unread (Q89)', async () => {
+    const XA = (
+      await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG A'`)
+    ).rows[0]?.id;
+    const marker = (
+      await f.admin.query<{ t: Date }>(
+        `SELECT read_before AS t FROM events.read_marker WHERE user_id = $1 AND project_id IS NULL`,
+        [await f.userId('project_manager')],
+      )
+    ).rows[0]?.t as Date;
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    // Happened 5 hours before the marker; Nexus stores it now (the default received_at).
+    ev['recordedLate'] = await f.addEvent({
+      at: new Date(marker.getTime() - 5 * HOUR),
+      asset: XA,
+      category: 'fault',
+    });
+    expect(await count('project_manager')).toEqual({ count: 1, capped: false });
+    expect(await count('project_manager', `?projectId=${A}`)).toEqual({ count: 1, capped: false });
+    const unread = await list('project_manager', '&unread=true');
+    expect(unread.items.map((i) => name(i.id))).toEqual(['recordedLate']);
+    const item = (await list('project_manager')).items.find((i) => i.id === ev['recordedLate']?.id);
+    expect(item?.read).toBe(false);
+    expect(Date.parse(item?.receivedAt as string)).toBeGreaterThan(marker.getTime());
+    // Read one by one like any other event: it gets its own row (no marker covers it).
+    expect(await mark('project_manager', { items: [pair(ev['recordedLate'])] })).toEqual({
+      marked: 1,
+    });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    const rows = await f.admin.query(
+      `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
+      [ev['recordedLate']?.id],
+    );
+    expect(rows.rows[0].n).toBe(1);
+  });
+
+  it('"mark all read" with `before` = the list\'s asOf leaves events stored after the list was read unread (Q89)', async () => {
+    const XB = (
+      await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
+    ).rows[0]?.id;
+    const seen = await list('leadership');
+    expect(seen.asOf).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
+    expect(Math.abs(Date.parse(seen.asOf) - Date.now())).toBeLessThan(60_000);
+    // A window older than the unread window reads no rows, and still answers asOf.
+    const empty = await list(
+      'leadership',
+      `&unread=true&from=${new Date(f.now.getTime() - 60 * DAY).toISOString()}&to=${new Date(f.now.getTime() - 40 * DAY).toISOString()}`,
+    );
+    expect(empty.items).toEqual([]);
+    expect(Date.parse(empty.asOf)).toBeGreaterThanOrEqual(Date.parse(seen.asOf));
+    // Stored after the list was read; it happened 3 hours ago, so it sorts among the events the user saw.
+    ev['afterView'] = await f.addEvent({
+      at: new Date(Date.now() - 3 * HOUR),
+      receivedAt: new Date(Date.parse(seen.asOf) + 1_000),
+      asset: XB,
+      category: 'violation',
+    });
+    const res = await mark('leadership', { all: true, before: seen.asOf });
+    expect(res.readBefore).toBe(seen.asOf);
+    expect(await count('leadership')).toEqual({ count: 1, capped: false });
+    expect((await list('leadership', '&unread=true')).items.map((i) => name(i.id))).toEqual([
+      'afterView',
+    ]);
+  });
+
+  it('a marker written before Q89 keeps a sensible meaning: what Nexus had stored by then is read', async () => {
+    // A marker an hour old, as an older client left it; the user has none so far.
+    const site = await f.userId('site_user');
+    expect(
+      (await f.admin.query(`SELECT 1 FROM events.read_marker WHERE user_id = $1`, [site])).rowCount,
+    ).toBe(0);
+    const XB = (
+      await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
+    ).rows[0]?.id;
+    const before = await count('site_user'); // b1 and afterView (c1 was read one by one)
+    expect(before).toEqual({ count: 2, capped: false });
+    await f.admin.query(
+      `INSERT INTO events.read_marker (user_id, project_id, read_before) VALUES ($1, NULL, now() - interval '1 hour')`,
+      [site],
+    );
+    const hourAgo = Date.now() - HOUR;
+    ev['storedBefore'] = await f.addEvent({
+      at: new Date(hourAgo - 2 * DAY),
+      receivedAt: new Date(hourAgo - 10 * 60_000),
+      asset: XB,
+      category: 'fault',
+    });
+    ev['storedAfter'] = await f.addEvent({
+      at: new Date(hourAgo - 2 * DAY),
+      receivedAt: new Date(hourAgo + 10 * 60_000),
+      asset: XB,
+      category: 'fault',
+    });
+    // b1 and afterView were stored after the old marker too, so they stay unread.
+    expect(await count('site_user')).toEqual({ count: 3, capped: false });
+    const unread = (await list('site_user', '&unread=true')).items.map((i) => name(i.id)).sort();
+    expect(unread).toEqual(['afterView', 'b1', 'storedAfter']);
+    // Marking `storedBefore` one by one: a marker covers it, so it is read and gets no row.
+    expect(await mark('site_user', { items: [pair(ev['storedBefore'])] })).toEqual({ marked: 1 });
+    const rows = await f.admin.query(
+      `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
+      [ev['storedBefore']?.id],
     );
     expect(rows.rows[0].n).toBe(0);
   });

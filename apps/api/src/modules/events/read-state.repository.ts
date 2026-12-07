@@ -10,9 +10,12 @@ import { utcText, withoutParallelQuery } from './events.repository.js';
 /**
  * Per-user read state of events (D21-04b, R-41; docs/06 section 3, item 11). "Mark all read" moves one
  * `events.read_marker` row (global, or for one in-scope project); `events.event_read` holds only events read one by
- * one after the marker. Unread = visible, `occurred_at` later than the newer of the global marker and the marker of
- * the event's in-scope project, and no `event_read` row. `user_id` always comes from the token, never from a body.
- * The API role may write only these two tables (db/roles.sql); no audit row (user read state, not an admin change).
+ * one after the marker. Unread = visible, `occurred_at` within `events.unread_window_days`, `received_at` (when Nexus
+ * stored it) later than the newer of the global marker and the marker of the event's in-scope project, and no
+ * `event_read` row. A marker covers what Nexus HAD when the user's view was loaded, so an event DATOMS records late
+ * (occurred before the marker, stored after it) is still unread (Q89, Ahmed 2026-12-07). `user_id` always comes from
+ * the token, never from a body. The API role may write only these two tables (db/roles.sql); no audit row (user read
+ * state, not an admin change).
  */
 @Injectable()
 export class ReadStateRepository {
@@ -97,14 +100,14 @@ export class ReadStateRepository {
         pairs: pairs.map((p) => ({ id: p.id, occurredAt: p.at })),
       });
       const { rows } = await sql<{ marked: number }>`
-        WITH v AS (SELECT u.id, u.occurred_at, u.scope_project_id FROM (${visible}) u),
-        -- Read already: the global marker or the marker of the event's in-scope project covers it.
+        WITH v AS (SELECT u.id, u.occurred_at, u.received_at, u.scope_project_id FROM (${visible}) u),
+        -- Read already: the global marker or the marker of the event's in-scope project covers it (by received_at, Q89).
         covered AS (
           SELECT v.id FROM v
-           WHERE v.occurred_at <= COALESCE(${globalReadBefore}::timestamptz, '-infinity'::timestamptz)
+           WHERE v.received_at <= COALESCE(${globalReadBefore}::timestamptz, '-infinity'::timestamptz)
               OR EXISTS (SELECT 1 FROM events.read_marker m
                           WHERE m.user_id = ${userId}::uuid AND m.project_id = v.scope_project_id
-                            AND m.read_before >= v.occurred_at)),
+                            AND m.read_before >= v.received_at)),
         -- The monthly partitions of events.event_read (bounds as written by core.create_range_partitions).
         parts AS (
           SELECT (substring(pg_get_expr(c.relpartbound, c.oid) FROM $re$FROM [(]'([^']+)'[)]$re$))::timestamptz AS lo,
@@ -129,7 +132,8 @@ export class ReadStateRepository {
 
   /**
    * Moves the caller's marker (global when `projectId` is null) to `min(before ?? now, now)`, never backwards
-   * (GREATEST with the stored value). Returns the marker after the move (UTC text with microseconds).
+   * (GREATEST with the stored value). Returns the marker after the move (UTC text with microseconds). `before` is the
+   * `asOf` of the list the user saw (Q89): events Nexus stored after that stay unread.
    */
   async markAll(userId: string, projectId: string | null, before: string | null): Promise<string> {
     const target = sql`LEAST(COALESCE(${before}::timestamptz, now()), now())`;

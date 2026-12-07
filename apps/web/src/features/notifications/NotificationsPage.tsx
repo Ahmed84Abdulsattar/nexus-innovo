@@ -409,6 +409,8 @@ export function NotificationsPage() {
   const [confirmAll, setConfirmAll] = useState(false);
 
   const events = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  // When the API read the first page on screen: "Mark all read" covers what Nexus had stored by then (Q89).
+  const seenAsOf = list.data?.pages[0]?.asOf;
 
   // Category options: every category seen on this page so far plus the one in the URL; never a list in code.
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
@@ -564,12 +566,17 @@ export function NotificationsPage() {
         open={confirmAll}
         onOpenChange={setConfirmAll}
         title="Mark all read?"
-        description={`This marks ${scopeText} up to now as read, for you only.`}
+        description={`This marks ${scopeText} that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.`}
         confirmLabel="Mark all read"
         pending={mark.isPending}
         onConfirm={() =>
           mark.mutate(
-            { all: true, ...(filters.project ? { projectId: filters.project } : {}) },
+            {
+              all: true,
+              ...(filters.project ? { projectId: filters.project } : {}),
+              // Q89: only what Nexus had when this list was read; events stored since stay unread.
+              ...(seenAsOf ? { before: seenAsOf } : {}),
+            },
             { onSettled: () => setConfirmAll(false) },
           )
         }

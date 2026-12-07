@@ -1111,6 +1111,8 @@ CREATE INDEX event_project_time_idx ON events.event (project_id, occurred_at DES
 CREATE INDEX event_asset_time_idx   ON events.event (asset_id, occurred_at DESC);
 -- Newest first across many assets (the event lists and their keyset; D21-04a, migration 0016, EXPLAIN in the migration).
 CREATE INDEX event_time_idx         ON events.event (occurred_at, id);
+-- The unread reads after "mark all read": events Nexus stored after the user's marker (Q89, migration 0018).
+CREATE INDEX event_received_idx     ON events.event (received_at);
 CREATE INDEX event_title_trgm_idx   ON events.event USING gin (title gin_trgm_ops);  -- notification search
 
 -- Events never change (ADR 0015 section 3.3; migration 0015_customer_events). A worker session (role MEMBERSHIP of
@@ -1153,12 +1155,13 @@ CREATE TRIGGER event_guard_worker_update
 
 -- Per-user read state for the bell (docs/06 section 3, item 11).
 -- "Mark all read" moves a read_marker; event_read holds only events read one by one AFTER the marker.
--- Unread = events in scope with occurred_at > the user's marker (global or per project, whichever is
--- later) and no event_read row. event_read is partitioned like events.event and dropped with it.
+-- Unread = events in scope with occurred_at in the unread window, received_at (when Nexus stored them) > the
+-- user's marker (global or per project, whichever is later; Q89, migration 0018: an event DATOMS records late
+-- stays unread) and no event_read row. event_read is partitioned like events.event and dropped with it.
 CREATE TABLE events.read_marker (
   user_id      uuid NOT NULL REFERENCES access.app_user(id) ON DELETE CASCADE,
   project_id   uuid REFERENCES core.project(id) ON DELETE CASCADE,  -- NULL = every project in the user's scope
-  read_before  timestamptz NOT NULL,
+  read_before  timestamptz NOT NULL,                                  -- compared with event.received_at (Q89)
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX read_marker_user_all_uq     ON events.read_marker (user_id) WHERE project_id IS NULL;

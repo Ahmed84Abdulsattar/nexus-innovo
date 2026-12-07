@@ -59,7 +59,7 @@ Roles in phase 1 (see `08-auth-and-access.md`):
 | ID | Requirement | Source | Sprint | Acceptance check |
 |---|---|---|---|---|
 | R-40 | Alerts and notifications are DATOMS Customer Events (`GET /events`), read by the worker every 60 s with an hourly sweep of the last 24 h (ADR 0015), and shown exactly as DATOMS reports them. Nexus raises none of its own, adds no severity, and does not pair a start with its clear. | DATOMS Customer Events (ADR 0015) | D21-03b to D21-03f, D21-04a | Every DATOMS event of an allowed project appears exactly once, with DATOMS's category, trigger type, times, rule name, message and rule parameters. An event DATOMS records more than `events.sweep_hours` (24 h) late, or older than `events.backfill_days` after an outage, may be missing (ADR 0015). |
-| R-41 | A bell in the header with the unread count, and a list filtered by site (project), asset, category and time, with an unread-only option. | Nexus DB | D21-04b, D21-04c, D21-04d | Read / unread state is per user. 'Mark all read' moves one marker. The count covers `events.unread_window_days` (30) and shows '99+' above 99. |
+| R-41 | A bell in the header with the unread count, and a list filtered by site (project), asset, category and time, with an unread-only option. | Nexus DB | D21-04b, D21-04c, D21-04d | Read / unread state is per user. 'Mark all read' moves one marker and covers the events Nexus had received when the list was loaded; an event DATOMS records later stays unread (Q89). The count covers `events.unread_window_days` (30) and shows '99+' above 99. |
 
 ## F. Data explorer
 | ID | Requirement | Source | Sprint | Acceptance check |
