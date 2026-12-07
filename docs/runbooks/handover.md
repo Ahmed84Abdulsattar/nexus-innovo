@@ -202,8 +202,8 @@ These are the main ones on 2026-12-04. The full list and details are in `docs/op
   - D21-03g (health card);
   - D21-04g (QA);
   - D21-04f (event push, after S4-02).
-- "Report a data issue" as an in-app message (S8-04, Q64 answered; migration 0018 is reserved).
-- DATOMS List Sites in the catalogue and linking (D21-06, Q79 answered; needs the sites permission, Q77).
+- "Report a data issue" as an in-app message (S8-04, Q64 answered; plan `docs/sprints/Q64-data-issue.md`, migration 0021 is reserved).
+- DATOMS List Sites in the catalogue and linking (D21-06, Q79 answered; plan `docs/sprints/D21-06-sites.md`, migration 0020 is reserved; live checks need the sites permission, Q77).
 - The D21-05 docs refresh against the 21 Oct reference.
 - Web follow-ups for Q72, Q84 and Q85.
 - **Live push:** S4-02 (Web PubSub publish, server-side subscriptions, closing connections on revocation) and S4-06 (live pins and boxes). Until then, the project page needs a reload.
