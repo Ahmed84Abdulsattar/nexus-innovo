@@ -414,8 +414,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           // hz is another category, secret_kw is hidden, note/obj are not parameters of that category.
           // kwh is a reported 0 and stays 0: a reported value is shown as reported.
           expect(dg1?.values).toEqual([
-            { key: 'kw', displayName: 'Active power', unit: 'kW', value: 12.5 },
-            { key: 'kwh', displayName: 'Energy', unit: 'kWh', value: 0 },
+            {
+              key: 'kw',
+              displayName: 'Active power',
+              unit: 'kW',
+              displayFormat: null,
+              energyRole: null,
+              value: 12.5,
+            },
+            {
+              key: 'kwh',
+              displayName: 'Energy',
+              unit: 'kWh',
+              displayFormat: null,
+              energyRole: null,
+              value: 0,
+            },
           ]);
           // An asset with no packet has no values and no time: nothing is filled in.
           const dg2 = s.assets.find((a) => a.name === 'DG 2 nodata');
@@ -439,8 +453,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const site = s.siteMetrics[0];
         expect(site?.name).toBe('Site solar');
         expect([...(site?.values ?? [])].sort((a, b) => a.key.localeCompare(b.key))).toEqual([
-          { key: 'other', displayName: null, unit: null, value: 7 },
-          { key: 'solar_total', displayName: 'Solar total', unit: 'kW', value: 42.5 },
+          {
+            key: 'other',
+            displayName: null,
+            unit: null,
+            displayFormat: null,
+            energyRole: null,
+            value: 7,
+          },
+          {
+            key: 'solar_total',
+            displayName: 'Solar total',
+            unit: 'kW',
+            displayFormat: null,
+            energyRole: null,
+            value: 42.5,
+          },
         ]);
         // The site metric is not counted as equipment anywhere.
         const eq = equipmentSummarySchema.parse(

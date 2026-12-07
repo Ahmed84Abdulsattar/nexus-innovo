@@ -437,6 +437,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
         unit: 'kW',
         category: 'energy_cat',
         dataType: 'number',
+        displayFormat: null,
         value: 12.5,
         ts,
       });

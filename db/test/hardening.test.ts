@@ -434,7 +434,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.asset', rw], ['core.asset_type', rw], ['core.project', ['SELECT']], ['core.project_source', ['SELECT']], ['core.asset_project_period', ['SELECT']],
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
-      ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['INSERT', 'SELECT'] : rw]), // parameter: UPDATE is column-level (data_type, last_seen_at), checked below
+      ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
+      ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['SELECT'] : rw]), // parameter: INSERT and UPDATE are column-level, checked below (0017 review M1)
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below
       ['integration.api_call', ['INSERT', 'SELECT']], // append-only for the worker (S3-03 review L8)
@@ -450,6 +451,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'telemetry.parameter'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'telemetry.parameter', attname, 'UPDATE') ORDER BY 1`);
     expect(param.rows.map((x) => x.a)).toEqual(['data_type', 'last_seen_at']);
+    // 0017 security review M1: a new dictionary row carries only its identity and data type.
+    const paramInsert = await admin.query<{ a: string }>(`
+      SELECT attname AS a FROM pg_attribute WHERE attrelid = 'telemetry.parameter'::regclass AND attnum > 0 AND NOT attisdropped
+        AND has_column_privilege('nexus_worker', 'telemetry.parameter', attname, 'INSERT') ORDER BY 1`);
+    expect(paramInsert.rows.map((x) => x.a)).toEqual(['data_type', 'key', 'source_system', 'source_type_name']);
     // S3-02 review (L4): the linking writes only these columns.
     const projectInsert = await admin.query<{ a: string }>(`
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'core.project'::regclass AND attnum > 0 AND NOT attisdropped

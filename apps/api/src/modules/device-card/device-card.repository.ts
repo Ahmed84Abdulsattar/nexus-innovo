@@ -1,15 +1,20 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import type { DeviceCard, DeviceValue, TimelineSegment } from '@nexus/shared';
+import {
+  asDisplayFormat,
+  type DeviceCard,
+  type DeviceValue,
+  type TimelineSegment,
+} from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import {
   boundedInfo,
-  nameplateInfo,
+  nameplateMetaSql,
+  nameplateOf,
   num,
-  ratedKvaOf,
   siteNameSql,
 } from '../equipment/equipment.repository.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
@@ -76,6 +81,7 @@ function cleanValues(raw: unknown, ts: string): DeviceValue[] {
     unit: clip(x.unit),
     category: clip(x.category),
     dataType: clip(x.dataType),
+    displayFormat: asDisplayFormat(x.displayFormat),
     value: typeof x.value === 'string' ? x.value.slice(0, MAX_TEXT) : x.value,
     ts,
   }));
@@ -131,6 +137,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         sql<string | null>`a.rated_kva::text`.as('rated_kva'),
         'a.capacity',
         'a.asset_info',
+        nameplateMetaSql().as('nameplate_meta'),
         'a.source_type_name',
         'a.source_lifecycle_status',
         'a.source_created_at',
@@ -152,7 +159,8 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         sql<unknown>`(
           SELECT coalesce(jsonb_agg(jsonb_build_object('key', e.key, 'displayName', p.display_name,
                                                        'unit', p.unit, 'category', p.category,
-                                                       'dataType', p.data_type, 'value', e.value)
+                                                       'dataType', p.data_type,
+                                                       'displayFormat', p.display_format, 'value', e.value)
                                     ORDER BY coalesce(p.display_name, e.key), e.key), '[]'::jsonb)
             FROM jsonb_each(lp.values) e
             LEFT JOIN telemetry.parameter p
@@ -188,14 +196,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
       siteName: clip(row.source_site_name),
       lifecycleStatus: clip(row.source_lifecycle_status),
       createdAt: iso(row.source_created_at),
-      nameplate: {
-        make: clip(row.make),
-        model: clip(row.model),
-        serialNo: clip(row.serial_no),
-        ratedKva: ratedKvaOf(row.rated_kva),
-        capacity: clip(row.capacity),
-        ...nameplateInfo(row.asset_info, !row.loc_shown),
-      },
+      nameplate: nameplateOf(row, !row.loc_shown),
       status: {
         sourceValue: clip(row.source_value),
         display: asDisplay(row.display_status),

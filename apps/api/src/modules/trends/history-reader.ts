@@ -6,8 +6,10 @@ import {
   HISTORY_TIMEZONE,
   isLocationShown,
   MAX_RANGE_SECONDS,
+  asDisplayFormat,
   type HistoryPoint,
   type HistoryResolution,
+  type ParameterDisplayFormat,
 } from '@nexus/shared';
 import { type RawBuilder, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
@@ -61,6 +63,8 @@ export function boundedCount(n: number | null): number | null {
 export interface ParameterMeta {
   displayName: string | null;
   unit: string | null;
+  /** telemetry.parameter.display_format (Q84): how a client shows the value; never changes it. */
+  displayFormat: ParameterDisplayFormat | null;
   isHidden: boolean;
 }
 
@@ -197,7 +201,15 @@ export class HistoryReader {
     await this.guard?.();
     const rows = await this.db
       .selectFrom('telemetry.parameter')
-      .select(['source_system', 'source_type_name', 'key', 'display_name', 'unit', 'is_hidden'])
+      .select([
+        'source_system',
+        'source_type_name',
+        'key',
+        'display_name',
+        'unit',
+        'display_format',
+        'is_hidden',
+      ])
       .where('key', 'in', [...keys])
       .where('source_system', 'in', [...new Set(assets.map((a) => a.sourceSystem))])
       .execute();
@@ -210,6 +222,7 @@ export class HistoryReader {
           out.set(`${a.id}|${r.key}`, {
             displayName: clip(r.display_name),
             unit: clip(r.unit),
+            displayFormat: asDisplayFormat(r.display_format),
             isHidden: r.is_hidden,
           });
         }

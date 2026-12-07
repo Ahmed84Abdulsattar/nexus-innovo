@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { nameplateSchema } from './equipment.js';
+import { displayFormatField } from './parameter-meta.js';
 import { displayStatusSchema, freshnessThresholdsSchema } from './project-live.js';
 
 // ---- Device card of one asset (S6-02, docs/10) ----
@@ -25,7 +26,7 @@ export const deviceCardQuerySchema = z.object({
 export type DeviceCardQuery = z.infer<typeof deviceCardQuerySchema>;
 
 /**
- * One reported parameter. `displayName`, `unit`, `category` and `dataType` come from telemetry.parameter for the
+ * One reported parameter. `displayName`, `unit`, `category`, `dataType` and `displayFormat` come from telemetry.parameter for the
  * asset's own source type (ADR 0011); a key with no dictionary row is returned with them null (raw key, no unit).
  * `ts` is the device time of the packet the value is from.
  */
@@ -35,6 +36,7 @@ export const deviceValueSchema = z.object({
   unit: orNull(text),
   category: orNull(text),
   dataType: orNull(text),
+  displayFormat: displayFormatField,
   value: z.union([z.number(), z.string(), z.boolean()]),
   ts: z.iso.datetime(),
 });

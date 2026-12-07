@@ -27,6 +27,26 @@ export const nameplateSchema = z.object({
   info: z.record(z.string(), z.unknown()),
   /** True when `info` was left out because it is over 8 KiB; strings in it are clipped to 500 characters. Positions are never in it (Q55). */
   infoTruncated: z.boolean(),
+  /**
+   * Unit per `asset_info` key for this asset's DATOMS category (Q85, `core.nameplate_field`, seeded from the
+   * 21 Oct 2026 reference): `{ capacity: "L", battery_voltage: "V" }`. A unit the asset reports itself (Solar Inverter
+   * `capacity` -> its `capacity_unit` value) is returned exactly as reported. A key with no unit in the reference is
+   * absent. Applies to the typed fields too: `ratedKva` is `kva`, `capacity` is `capacity`. Always sent; optional
+   * only so older clients stay valid (additive).
+   */
+  units: z
+    .record(z.string().max(200), text)
+    .optional()
+    .describe(
+      'Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity.',
+    ),
+  /** Label per `asset_info` key where the reference says more than the key (DG Set `capacity`: "Fuel tank capacity"). */
+  labels: z
+    .record(z.string().max(200), text)
+    .optional()
+    .describe(
+      'Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key).',
+    ),
 });
 export type Nameplate = z.infer<typeof nameplateSchema>;
 

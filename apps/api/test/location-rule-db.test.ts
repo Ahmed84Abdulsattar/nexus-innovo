@@ -180,6 +180,32 @@ const MUST_MATCH: string[] = [
   'mgrs',
   'wkt',
   'siteUTMEasting',
+  // Q75 (Ahmed 2026-12-04): the long words match inside run-together keys (the same rows as
+  // packages/shared/test/location-keys.test.ts). Fast path (lower-case) and slow path (capitals, separators).
+  'vehiclelatitude',
+  'vehicleLATitude',
+  'gpslongitudedeg',
+  'sitelongitude',
+  'devicegeolocation',
+  'DeviceGeoLocation',
+  'coordinatex',
+  'xcoordinates',
+  'cellgeohash',
+  'shapegeojson',
+  'gridnorthing',
+  'utmnorthing2',
+  'lat_itude',
+  'Vehicle-LATITUDE-2',
+  // Security review L4: misspellings, Spanish forms and the other long words.
+  'vehiclelatitud',
+  'sitelongitud',
+  'mylattitude',
+  'devicelongtitude',
+  'maxaltitude',
+  'sitegeofenceid',
+  'shapegeometry',
+  'utmeasting2',
+  'Vehicle-Lattitud',
 ];
 const MUST_NOT_MATCH: string[] = [
   'LATency',
@@ -193,6 +219,20 @@ const MUST_NOT_MATCH: string[] = [
   '123',
   // Exactly 256 characters is still checked.
   'r'.repeat(256),
+  // Q75: `location`, `position` and the short tokens stay whole-word only.
+  'devicelocation',
+  'allocation',
+  'allocation_pct',
+  'Allocation-Pct',
+  'composition',
+  'devicepositionx',
+  'geostationary',
+  'northbound',
+  'coordinat',
+  'geometric_mean',
+  'heating',
+  'longevity',
+  'altitud',
 ];
 KEYS.push(...MUST_MATCH, ...MUST_NOT_MATCH);
 

@@ -185,6 +185,15 @@ export interface CoreLevel {
   source_system: string | null;
 }
 
+export interface CoreNameplateField {
+  key: string;
+  label: string | null;
+  source_system: string;
+  source_type_name: string;
+  unit: string | null;
+  unit_key: string | null;
+}
+
 export interface CoreProject {
   address: string | null;
   boundary: Json | null;
@@ -432,7 +441,9 @@ export interface TelemetryPacket {
 export interface TelemetryParameter {
   category: string | null;
   data_type: Generated<string>;
+  display_format: string | null;
   display_name: string | null;
+  energy_role: string | null;
   first_seen_at: Generated<Timestamp>;
   id: Generated<number>;
   is_hidden: Generated<boolean>;
@@ -489,6 +500,7 @@ export interface DB {
   "core.district": CoreDistrict;
   "core.feature_flag": CoreFeatureFlag;
   "core.level": CoreLevel;
+  "core.nameplate_field": CoreNameplateField;
   "core.project": CoreProject;
   "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;

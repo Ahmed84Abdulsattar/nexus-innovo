@@ -6252,6 +6252,36 @@
                           }
                         ]
                       },
+                      "displayFormat": {
+                        "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "unix_seconds",
+                              "duration_seconds"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "energyRole": {
+                        "description": "Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "load",
+                              "generation"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "value": {
                         "type": [
                           "number",
@@ -6394,6 +6424,36 @@
                           {
                             "type": "string",
                             "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "displayFormat": {
+                        "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "unix_seconds",
+                              "duration_seconds"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "energyRole": {
+                        "description": "Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "load",
+                              "generation"
+                            ]
                           },
                           {
                             "type": "null"
@@ -6578,6 +6638,36 @@
                           {
                             "type": "string",
                             "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "displayFormat": {
+                        "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "unix_seconds",
+                              "duration_seconds"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "energyRole": {
+                        "description": "Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "load",
+                              "generation"
+                            ]
                           },
                           {
                             "type": "null"
@@ -7027,6 +7117,30 @@
                     },
                     "infoTruncated": {
                       "type": "boolean"
+                    },
+                    "units": {
+                      "description": "Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
+                    },
+                    "labels": {
+                      "description": "Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key).",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
                     }
                   },
                   "required": [
@@ -7305,6 +7419,30 @@
               },
               "infoTruncated": {
                 "type": "boolean"
+              },
+              "units": {
+                "description": "Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "labels": {
+                "description": "Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key).",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 500
+                }
               }
             },
             "required": [
@@ -7474,6 +7612,21 @@
                         {
                           "type": "string",
                           "maxLength": 500
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "displayFormat": {
+                      "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "unix_seconds",
+                            "duration_seconds"
+                          ]
                         },
                         {
                           "type": "null"
@@ -11852,6 +12005,21 @@
               }
             ]
           },
+          "displayFormat": {
+            "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unix_seconds",
+                  "duration_seconds"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "range": {
             "type": "string",
             "enum": [
@@ -11999,6 +12167,21 @@
                     {
                       "type": "string",
                       "maxLength": 500
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "displayFormat": {
+                  "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "unix_seconds",
+                        "duration_seconds"
+                      ]
                     },
                     {
                       "type": "null"
@@ -12183,6 +12366,21 @@
                     {
                       "type": "string",
                       "maxLength": 500
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "displayFormat": {
+                  "description": "How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed.",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "unix_seconds",
+                        "duration_seconds"
+                      ]
                     },
                     {
                       "type": "null"

@@ -7,6 +7,7 @@ import {
   historyTimeSchema,
   parameterKeySchema,
 } from './history.js';
+import { displayFormatField } from './parameter-meta.js';
 
 // ---- Data explorer (S7-01, docs/10): same rules as the trends in history.ts ----
 // Nothing is summed across series or assets (ADR 0014); a missing bucket is absent, never 0.
@@ -70,6 +71,7 @@ export const explorerSeriesSchema = z.object({
   parameter: z.string().max(200),
   displayName: orNull(text),
   unit: orNull(text),
+  displayFormat: displayFormatField,
   /** True for a position key of a withheld category (Q55): no points. */
   withheld: z.boolean(),
   points: z.array(historyPointSchema),
@@ -94,6 +96,7 @@ export const assetParameterSchema = z.object({
   key: z.string().max(200),
   displayName: orNull(text),
   unit: orNull(text),
+  displayFormat: displayFormatField,
   dataType: z.enum(['number', 'text', 'boolean', 'json']),
   /** Parameter group as reported (not the asset category). */
   category: orNull(text),

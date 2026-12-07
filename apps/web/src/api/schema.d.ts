@@ -906,6 +906,10 @@ export interface components {
                     key: string;
                     displayName: string | null;
                     unit: string | null;
+                    /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+                    displayFormat?: ("unix_seconds" | "duration_seconds") | null;
+                    /** @description Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role. */
+                    energyRole?: ("load" | "generation") | null;
                     value: number | string | boolean;
                 }[];
             }[];
@@ -927,6 +931,10 @@ export interface components {
                     key: string;
                     displayName: string | null;
                     unit: string | null;
+                    /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+                    displayFormat?: ("unix_seconds" | "duration_seconds") | null;
+                    /** @description Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role. */
+                    energyRole?: ("load" | "generation") | null;
                     value: number | string | boolean;
                 }[];
             }[];
@@ -954,6 +962,10 @@ export interface components {
                     key: string;
                     displayName: string | null;
                     unit: string | null;
+                    /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+                    displayFormat?: ("unix_seconds" | "duration_seconds") | null;
+                    /** @description Role of the parameter in the energy charts (telemetry.parameter.energy_role, Q72): load or generation; null = no chart role. */
+                    energyRole?: ("load" | "generation") | null;
                     value: number | string | boolean;
                 }[];
             }[];
@@ -1008,6 +1020,14 @@ export interface components {
                         [key: string]: unknown;
                     };
                     infoTruncated: boolean;
+                    /** @description Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity. */
+                    units?: {
+                        [key: string]: string;
+                    };
+                    /** @description Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key). */
+                    labels?: {
+                        [key: string]: string;
+                    };
                 };
                 statusSourceValue: string | null;
                 /** @enum {string} */
@@ -1042,6 +1062,14 @@ export interface components {
                     [key: string]: unknown;
                 };
                 infoTruncated: boolean;
+                /** @description Unit per asset_info key for this category (Q85, core.nameplate_field). A key without a unit is absent. ratedKva is key kva, capacity is key capacity. */
+                units?: {
+                    [key: string]: string;
+                };
+                /** @description Label per asset_info key where the reference gives one (Q85, core.nameplate_field); otherwise absent (show the key). */
+                labels?: {
+                    [key: string]: string;
+                };
             };
             status: {
                 sourceValue: string | null;
@@ -1065,6 +1093,8 @@ export interface components {
                     unit: string | null;
                     category: string | null;
                     dataType: string | null;
+                    /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+                    displayFormat?: ("unix_seconds" | "duration_seconds") | null;
                     value: number | string | boolean;
                     /** Format: date-time */
                     ts: string;
@@ -1725,6 +1755,8 @@ export interface components {
             parameter: string;
             displayName: string | null;
             unit: string | null;
+            /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+            displayFormat?: ("unix_seconds" | "duration_seconds") | null;
             /** @enum {string} */
             range: "day" | "week" | "month" | "year";
             /** Format: date-time */
@@ -1756,6 +1788,8 @@ export interface components {
                 key: string;
                 displayName: string | null;
                 unit: string | null;
+                /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+                displayFormat?: ("unix_seconds" | "duration_seconds") | null;
                 /** @enum {string} */
                 dataType: "number" | "text" | "boolean" | "json";
                 category: string | null;
@@ -1801,6 +1835,8 @@ export interface components {
                 parameter: string;
                 displayName: string | null;
                 unit: string | null;
+                /** @description How to show the value (telemetry.parameter.display_format, Q84): unix_seconds = a Unix time in seconds, shown as an Asia/Dubai date-time; duration_seconds = seconds, shown as hours and minutes; 0 stays 0. Null = show as reported. The value itself is never changed. */
+                displayFormat?: ("unix_seconds" | "duration_seconds") | null;
                 withheld: boolean;
                 points: {
                     /** Format: date-time */

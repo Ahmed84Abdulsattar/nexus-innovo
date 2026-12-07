@@ -19,8 +19,10 @@ import {
   type ExplorerQuery,
   type ExplorerResponse,
   type ExplorerSeries,
+  asDisplayFormat,
   type HistoryPoint,
   type HistoryResolution,
+  type ParameterDisplayFormat,
 } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
@@ -101,6 +103,7 @@ interface LoadedSeries {
   key: string;
   displayName: string | null;
   unit: string | null;
+  displayFormat: ParameterDisplayFormat | null;
   withheld: boolean;
   points: HistoryPoint[];
   compare: { points: HistoryPoint[] } | null;
@@ -208,6 +211,7 @@ export class ExplorerService {
         key: s.parameter,
         displayName: m?.displayName ?? null,
         unit: m?.unit ?? null,
+        displayFormat: m?.displayFormat ?? null,
         withheld,
         points: [],
         compare: null,
@@ -276,6 +280,7 @@ export class ExplorerService {
       parameter: s.key,
       displayName: s.displayName,
       unit: s.unit,
+      displayFormat: s.displayFormat,
       withheld: s.withheld,
       points: s.points,
       compare:
@@ -482,13 +487,22 @@ export class ExplorerService {
           'p.key',
           'p.display_name',
           'p.unit',
+          'p.display_format',
           'p.data_type',
           'p.category',
           lastSeen.as('last_seen_at'),
         ])
         .where('ap.asset_id', '=', assetId)
         .where('p.is_hidden', '=', false)
-        .groupBy(['p.id', 'p.key', 'p.display_name', 'p.unit', 'p.data_type', 'p.category'])
+        .groupBy([
+          'p.id',
+          'p.key',
+          'p.display_name',
+          'p.unit',
+          'p.display_format',
+          'p.data_type',
+          'p.category',
+        ])
         .orderBy('p.key')
         .limit(1_000),
       access,
@@ -502,6 +516,7 @@ export class ExplorerService {
           key: r.key.slice(0, 200),
           displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
           unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
+          displayFormat: asDisplayFormat(r.display_format),
           dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
           category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
           // The stored time only when it lies in one of the caller's periods, else null (A-M3, L-3, L1).

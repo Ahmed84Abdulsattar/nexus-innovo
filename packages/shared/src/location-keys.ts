@@ -88,6 +88,11 @@ export const LOCATION_KEY_TOKENS: readonly string[] = [
   'fence',
   'address',
   'altitude',
+  // Q75 security review L4: common misspellings and Spanish forms of latitude and longitude, as whole words too.
+  'latitud',
+  'longitud',
+  'lattitud',
+  'longtitud',
 ];
 
 /**
@@ -96,6 +101,34 @@ export const LOCATION_KEY_TOKENS: readonly string[] = [
  * rule exists for `lat` and the others: a prefix `lat` would also hide `latency`.
  */
 export const LOCATION_KEY_PREFIXES: readonly string[] = ['gps', 'gnss'];
+
+/**
+ * Long, unambiguous position words that match ANYWHERE inside the `_`-less, lower-cased key (Q75, Ahmed 2026-12-04),
+ * so a run-together key such as `vehiclelatitude`, `devicegeolocation` or `vehicleLATitude` is a position key too.
+ * `location` and `position` stay whole-word only (as parts of a word they would hide `allocation` and
+ * `composition`), and the short tokens (`lat`, `lon`, `pos`, `geo`) never match inside a word (`latency`,
+ * `platform`, `calculated_*`). None of the 121 keys in docs/source/datoms-parameters.md contains one of these words.
+ * The SQL copy (`locationKeySql`) binds this same list.
+ */
+export const LOCATION_KEY_SUBSTRINGS: readonly string[] = [
+  'latitude',
+  'longitude',
+  'geolocation',
+  'coordinate',
+  'geohash',
+  'geojson',
+  'northing',
+  // Security review L4 (still none of them in the DATOMS parameter list): the misspellings and Spanish forms
+  // (`latitud` also covers `latitude`, `lattitude`), and the other long place and height words.
+  'latitud',
+  'longitud',
+  'lattitud',
+  'longtitud',
+  'altitude',
+  'geofence',
+  'geometry',
+  'easting',
+];
 
 /** Every exact key name that is a position key (kept for callers and docs; `isLocationKey` decides). */
 export const LOCATION_KEY_NAMES: readonly string[] = [
@@ -134,7 +167,7 @@ export function normaliseLocationKey(key: string): string {
  *      depending on the Unicode version or the database encoding for look-alike and invisible characters);
  *   2. otherwise the key is normalised (`normaliseLocationKey`) and split on `_` and digits; it matches when any
  *      token, or the whole key with `_` removed, is in LOCATION_KEY_TOKENS, or the `_`-less key starts with `gps` or
- *      `gnss`;
+ *      `gnss`, or the `_`-less key contains one of LOCATION_KEY_SUBSTRINGS (Q75);
  *   3. and the RAW key is split into words before anything is stripped or lower-cased (`locationKeyWords`), so
  *      separators and camelCase still separate words: `vehicleLat`, `lat-deg`, `pos-x`, `Vehicle Latitude`,
  *      `geo.lat` and `device.position` match (second review round, M-1); it matches when any word is a token.
@@ -150,6 +183,7 @@ export function isLocationKey(key: string): boolean {
   return (
     LOCATION_KEY_TOKENS.includes(whole) ||
     LOCATION_KEY_PREFIXES.some((p) => whole.startsWith(p)) ||
+    LOCATION_KEY_SUBSTRINGS.some((w) => whole.includes(w)) ||
     k.split(/[_0-9]+/).some((t) => LOCATION_KEY_TOKENS.includes(t)) ||
     locationKeyWords(key).some((w) => LOCATION_KEY_TOKENS.includes(w))
   );

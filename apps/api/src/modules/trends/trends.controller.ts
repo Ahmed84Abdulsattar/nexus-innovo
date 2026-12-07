@@ -119,6 +119,7 @@ export class TrendsController {
       parameter: query.parameter,
       displayName: meta?.displayName ?? null,
       unit: meta?.unit ?? null,
+      displayFormat: meta?.displayFormat ?? null,
       range: query.range,
       from: from.toISOString(),
       to: to.toISOString(),
