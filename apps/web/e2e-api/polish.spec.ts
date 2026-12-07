@@ -332,3 +332,84 @@ test.describe('tablet landscape at 1024 px', () => {
     }
   });
 });
+
+/**
+ * Labels (`dt`) whose words are broken inside a word because a value beside them took the width
+ * ("Gen / erat / or"). Words over 24 characters (long DATOMS keys) may break; ordinary words must not.
+ */
+const brokenLabels = (page: Page) =>
+  page.evaluate(() => {
+    const out: string[] = [];
+    const probe = document.createElement('span');
+    probe.style.cssText =
+      'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap';
+    document.body.append(probe);
+    for (const dt of document.querySelectorAll<HTMLElement>('dt')) {
+      const r = dt.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) continue;
+      const s = getComputedStyle(dt);
+      probe.style.font = s.font;
+      probe.style.letterSpacing = s.letterSpacing;
+      probe.style.textTransform = s.textTransform;
+      const room = dt.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+      for (const word of (dt.textContent ?? '').split(/\s+/)) {
+        if (word === '' || word.length > 24) continue;
+        probe.textContent = word;
+        if (probe.getBoundingClientRect().width > room + 0.5) {
+          out.push(
+            `"${(dt.textContent ?? '').trim().slice(0, 40)}" is ${Math.round(room)} px wide`,
+          );
+          break;
+        }
+      }
+    }
+    probe.remove();
+    return out;
+  });
+
+for (const viewport of [VIEWPORTS[2], VIEWPORTS[1]] as const) {
+  test.describe(`QA: dark theme and card labels at ${viewport.name} px`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test('every route in the dark theme: no sideways scroll, axe clean', async ({ page }) => {
+      test.setTimeout(600_000);
+      await asAdmin(page);
+      await page.addInitScript(() => localStorage.setItem('nexus.theme', 'dark'));
+      for (const route of routes()) {
+        await test.step(route.name, async () => {
+          await openRoute(page, route.path, route.ready);
+          await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+          expect
+            .soft(await overflow(page), `${route.name}: sideways scroll (dark)`)
+            .toBeLessThanOrEqual(0);
+          const axe = await new AxeBuilder({ page }).analyze();
+          expect
+            .soft(
+              axe.violations.map(
+                (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`,
+              ),
+              `${route.name}: axe (dark)`,
+            )
+            .toEqual([]);
+        });
+      }
+    });
+
+    test('card labels are never broken inside a word, whatever the freshness label beside them', async ({
+      page,
+    }) => {
+      test.setTimeout(300_000);
+      await asAdmin(page);
+      const pages = ['project', 'equipment', 'energy', 'device-card', 'explorer'];
+      for (const route of routes().filter((r) => pages.includes(r.name))) {
+        await test.step(route.name, async () => {
+          await openRoute(page, route.path, route.ready);
+          expect
+            .soft(await brokenLabels(page), `${route.name}: labels broken inside a word`)
+            .toEqual([]);
+          await shot(page, `qa-labels-${route.name}-${viewport.name}`);
+        });
+      }
+    });
+  });
+}
