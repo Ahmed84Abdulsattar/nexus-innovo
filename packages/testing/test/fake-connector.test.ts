@@ -41,7 +41,7 @@ describe('FakeConnector: events', () => {
     const pages = await read(c, win(2));
     expect(pages.flatMap((p) => p.events.map((e) => e.externalId))).toEqual(['a', 'b']);
     // Another window: one empty page.
-    expect(await read(c, win(1))).toEqual([eventPage([])]);
+    expect(await read(c, win(1))).toEqual([{ ...eventPage([]), readTo: win(1).to }]);
     expect(c.eventReads.map((r) => [r.window.from.toISOString(), r.pages, r.stoppedEarly])).toEqual(
       [
         ['2026-10-18T10:00:00.000Z', 2, false],
@@ -64,7 +64,18 @@ describe('FakeConnector: events', () => {
     ],
     ['unauthorized', { name: 'DatomsApiError', status: 401, kind: 'auth', authScope: 'all' }],
     ['rate_limited', { name: 'DatomsApiError', status: 429, kind: 'rate_limited' }],
-    ['budget_skipped', { name: 'BudgetSkippedError', waitMs: 600_000 }],
+    [
+      'budget_skipped',
+      { name: 'BudgetSkippedError', waitMs: 600_000, reason: 'budget', attempts: 0 },
+    ],
+    [
+      'retry_after_skip',
+      {
+        name: 'BudgetSkippedError',
+        reason: 'DATOMS Retry-After above the cap',
+        attempts: 1,
+      },
+    ],
     [
       'window_too_slow',
       { name: 'DatomsWindowTooSlowError', status: 504, endpoint: 'events.list', timedOut: false },
@@ -121,6 +132,32 @@ describe('FakeConnector: events', () => {
     expect(c.eventReads[0]).toMatchObject({ pages: 2, error: 'DatomsEventsWalkIncompleteError' });
   });
 
+  it('readTo: the requested `to` by default, then the smallest scripted one so far (re-check N1)', async () => {
+    const w = win(1);
+    const early = new Date(w.to.getTime() - 60_000);
+    const c = new FakeConnector({
+      events: () => [eventPage([]), eventPage([], { readTo: early }), eventPage([])],
+    });
+    const pages = await read(c, w);
+    expect(pages.map((p) => p.readTo.getTime())).toEqual([
+      w.to.getTime(),
+      early.getTime(),
+      early.getTime(),
+    ]);
+  });
+
+  it('maxPages outside 1 to 100 is a RangeError, like the real client', async () => {
+    const c = new FakeConnector({ events: () => [eventPage([])] });
+    for (const maxPages of [0, 101, 1.5]) {
+      await expect(
+        (async () => {
+          for await (const _p of c.readEvents!(win(1), { maxPages })) void _p;
+        })(),
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(c.eventCalls).toBe(0);
+  });
+
   it('a capped page ends the walk even when the caller keeps reading', async () => {
     const c = new FakeConnector({
       events: () => [eventPage([fakeEvent()], { totalCapped: true }), eventPage([fakeEvent()])],
@@ -164,7 +201,7 @@ describe('FakeConnector: events', () => {
     expect(c.eventReads[0]).toMatchObject({ pages: 1, stoppedEarly: true });
     expect(c.eventCalls).toBe(1);
     // `times: 1` used up: the next read of any window gets an empty page.
-    expect(await read(c, win(24, 24))).toEqual([eventPage([])]);
+    expect(await read(c, win(24, 24))).toEqual([{ ...eventPage([]), readTo: win(24, 24).to }]);
   });
 
   it('the abort signal is honoured between pages: no further page is requested', async () => {

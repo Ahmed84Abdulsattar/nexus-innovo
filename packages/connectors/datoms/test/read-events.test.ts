@@ -192,6 +192,8 @@ describe('DatomsConnector.readEvents', () => {
     });
     const pages = await readAll(connector);
     expect(pages.map((p) => p.attempts)).toEqual([1, 2]);
+    // No window echo: readTo is the requested `to`.
+    expect(pages.map((p) => p.readTo)).toEqual([WINDOW.to, WINDOW.to]);
     expect(paths).toHaveLength(3);
   });
 
@@ -204,6 +206,24 @@ describe('DatomsConnector.readEvents', () => {
     expect(seen).toHaveLength(2);
     expect(err).toMatchObject({ name: 'DatomsEventsWalkIncompleteError', reason: 'page_cap' });
     expect(paths).toHaveLength(2);
+  });
+
+  it('readTo passes through: a `to` clamped to now by DATOMS comes back as readTo (re-check N1)', async () => {
+    const poll = { from: new Date(T0 - 15 * 60_000), to: new Date(T0 + 60_000) };
+    const clamped = new Date(T0 - 2_000);
+    const { connector } = connectorWith((p) => {
+      const page = listPage(p, 1, []);
+      return {
+        body: {
+          ...page.body,
+          pagination: { ...page.body.pagination, total: 0, total_pages: 0 },
+          window: { from: poll.from.toISOString(), to: clamped.toISOString() },
+        },
+      };
+    });
+    const pages = await readAll(connector, poll);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]!.readTo).toEqual(clamped);
   });
 
   it('a capped page is the last page of the walk (no further request)', async () => {

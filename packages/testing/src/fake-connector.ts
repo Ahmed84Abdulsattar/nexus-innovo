@@ -19,8 +19,14 @@ import type {
  * and a few fields only, never by class (it may not import the client).
  */
 
+/**
+ * A scripted page. `readTo` may be left out: the fake then reports the requested `to` (a source that echoed the
+ * window as asked). Like the real client, the yielded `readTo` is the smallest one so far in the walk.
+ */
+export type FakeEventPage = Omit<SourceEventPage, 'readTo'> & { readTo?: Date };
+
 /** One step of a scripted events read: a page to yield, or an error to throw at that point. */
-export type FakeEventStep = SourceEventPage | Error;
+export type FakeEventStep = FakeEventPage | Error;
 
 /**
  * Decides what one `readEvents` call answers: the steps in order (pages, then perhaps an error), or an error thrown
@@ -54,11 +60,14 @@ export function scriptEvents(rules: readonly FakeEventsRule[]): FakeEventsScript
   };
 }
 
-/** A page of events (counts default to 0, `totalCapped` to false, `attempts` to 1). */
+/**
+ * A page of events (counts default to 0, `totalCapped` to false, `attempts` to 1; `readTo` absent: the fake reports
+ * the requested `to`).
+ */
 export function eventPage(
   events: readonly SourceEvent[],
   extra: Partial<Omit<SourceEventPage, 'events'>> = {},
-): SourceEventPage {
+): FakeEventPage {
   return {
     events: [...events],
     totalCapped: false,
@@ -97,8 +106,10 @@ export type FakeSourceErrorKind =
   | 'unauthorized'
   /** 429 still refused after the retries. */
   | 'rate_limited'
-  /** A 429 whose Retry-After is longer than a tick waits, or the budget tracker said no: skip the tick. */
+  /** The budget tracker refused before any request: skip the tick (`attempts` 0). */
   | 'budget_skipped'
+  /** A 429 whose Retry-After was longer than a tick waits ended the page after a request: skip the tick (`attempts` 1). */
+  | 'retry_after_skip'
   /** 504 on an events window: halve the window. */
   | 'window_too_slow'
   /** Nexus's own 30 s request timeout on an events window (status 0, `timedOut`): halve the window. */
@@ -170,11 +181,21 @@ function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
         attempts: 2,
       });
     case 'budget_skipped':
-      return namedError('BudgetSkippedError', 'DATOMS call skipped by the budget tracker', {
+      return namedError('BudgetSkippedError', 'DATOMS call skipped by the budget tracker: budget', {
         waitMs: 600_000,
-        reason: 'DATOMS Retry-After above the cap',
+        reason: 'budget',
         attempts: 0,
       });
+    case 'retry_after_skip':
+      return namedError(
+        'BudgetSkippedError',
+        'DATOMS call skipped by the budget tracker: DATOMS Retry-After above the cap',
+        {
+          waitMs: 600_000,
+          reason: 'DATOMS Retry-After above the cap',
+          attempts: 1,
+        },
+      );
     case 'window_too_slow':
       return namedError('DatomsWindowTooSlowError', `DATOMS ${endpoint} failed: HTTP 504`, {
         status: 504,
@@ -285,6 +306,11 @@ export class FakeConnector implements SourceConnector {
     options: ReadEventsOptions,
   ): AsyncGenerator<SourceEventPage> {
     const { signal, maxPages } = options;
+    if (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100)) {
+      // Like the real client (`EVENTS_MAX_PAGES`).
+      throw new RangeError('events maxPages must be an integer from 1 to 100');
+    }
+    let readTo = new Date(window.to);
     const attemptsOf = (e: Error): number => {
       const n = (e as { attempts?: unknown }).attempts;
       return typeof n === 'number' ? n : 1;
@@ -322,7 +348,8 @@ export class FakeConnector implements SourceConnector {
         }
         this.eventCalls += step.attempts;
         read.pages++;
-        yield step;
+        if (step.readTo && step.readTo.getTime() < readTo.getTime()) readTo = new Date(step.readTo);
+        yield { ...step, readTo: new Date(readTo) };
         // Like the real client: a capped page is the last one of the walk.
         if (step.totalCapped) break;
       }

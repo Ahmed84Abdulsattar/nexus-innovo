@@ -101,6 +101,7 @@ export class DatomsConnector implements SourceConnector {
         invalid: page.invalid,
         paramsDropped: page.paramsDropped,
         attempts: page.attempts,
+        readTo: page.readTo,
       };
       // `listEvents` checks the signal before every request, so a lost leader term stops the walk between pages.
     }

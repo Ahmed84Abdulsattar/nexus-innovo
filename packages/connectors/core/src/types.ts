@@ -226,4 +226,11 @@ export interface SourceEventPage {
    * call budget. An error thrown by a read carries the same count as `attempts` on the error.
    */
   attempts: number;
+  /**
+   * How far the source says it has read so far in this walk (security re-check N1): the earliest `to` the source
+   * echoed on any page up to this one, or the requested `to` when it echoed none. A source may clamp a `to` later
+   * than its own now, so after a complete walk the caller moves its read mark to the SMALLEST `readTo` of the walk,
+   * never to the requested `to`.
+   */
+  readTo: Date;
 }
