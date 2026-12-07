@@ -5,15 +5,11 @@ import { expect, test, type Page } from '@playwright/test';
 import { type Query, withDb } from './db';
 
 // Notifications (D21-04c to D21-04e) against the REAL local API (AUTH_MODE=dev) and this run's own database
-// (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds DATOMS events straight into events.event across two sample
-// projects: a moved asset (project 01 until T, then 02), a site event of 02, an unresolved event (visible to nobody),
-// an unknown category and a withheld message, because the worker's events job needs a DATOMS key with events_read
-// (Q77). The page reads the Nexus API only.
-//
-// TODO-D21-04a: written against the planned API (docs/sprints/D21-events.md section 3, D21-04a and D21-04b) while
-// that branch is built. Remove the `test.skip(true, ...)` line below once D21-04a/04b are merged, run it, and fix
-// whatever the real contract says differently.
-test.skip(true, 'TODO-D21-04a: enable when the events API (D21-04a/04b) is merged.');
+// (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds DATOMS events straight into events.event (migrations 0015 and
+// 0016) across two sample projects: a moved asset (project 01 until T, then 02), a site event of 02, an unresolved
+// event (visible to nobody), an unknown category, a rule name DATOMS did not send and a message the worker withheld
+// (`payload.redaction`), because the worker's events job needs a DATOMS key with events_read (Q77). The page reads
+// the Nexus API only.
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-d21-04';
@@ -36,8 +32,13 @@ async function cleanup(q: Query) {
   const ids = '(SELECT id FROM core.asset WHERE external_id LIKE $1)';
   await q(`DELETE FROM core.asset_project_period WHERE asset_id IN ${ids}`, [`${TAG}-%`]);
   await q('DELETE FROM core.asset WHERE external_id LIKE $1', [`${TAG}-%`]);
-  // Read state is per user and keyed by event id; markers are moved by the test itself.
+  await resetReadState(q);
+}
+
+/** Read state is per user; the tests mark events read, so each test starts with none (this run's own database). */
+async function resetReadState(q: Query) {
   await q('DELETE FROM events.read_marker');
+  await q('DELETE FROM events.event_read');
 }
 
 async function seed() {
@@ -84,12 +85,14 @@ async function seed() {
         rule: string | null;
         message: string | null;
         params?: unknown[];
+        /** `payload.redaction` as the worker writes it when it withheld something (ADR 0015 section 7). */
+        redaction?: Record<string, unknown>;
       },
     ) =>
       q(
         `INSERT INTO events.event (occurred_at, source_system, external_id, project_id, asset_id, category, title,
                                    message, source_state, payload)
-         VALUES (now() - make_interval(hours => $1), 'sample', $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+         VALUES (now() - $1::float8 * interval '1 hour', 'sample', $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
         [
           hoursAgo,
           `${TAG}-${n}`,
@@ -105,6 +108,7 @@ async function seed() {
             recordedAt: null,
             ruleName: fields.rule,
             ruleParams: fields.params ?? [],
+            ...(fields.redaction ? { redaction: fields.redaction } : {}),
           }),
         ],
       );
@@ -137,6 +141,15 @@ async function seed() {
       trigger: 'e2e_unknown_trigger',
       rule: null,
       message: null,
+    });
+    // The worker withheld this message (a position in the text); the rule name was kept.
+    await event(7, 3.5, {
+      assetId: craneId,
+      category: 'violation',
+      trigger: 'violation',
+      rule: 'E2E withheld message rule',
+      message: null,
+      redaction: { messageWithheld: true, ruleNameWithheld: false },
     });
     // A site event of project 02, and an unresolved event that nobody may see.
     await event(5, 4, {
@@ -187,6 +200,7 @@ async function checkPage(page: Page) {
 }
 
 test.beforeAll(seed);
+test.beforeEach(async () => withDb(resetReadState));
 test.afterAll(async () => withDb(cleanup));
 
 for (const viewport of [
@@ -207,7 +221,15 @@ for (const viewport of [
       await bell.click();
       await expect(page.getByRole('heading', { level: 1, name: 'Notifications' })).toBeVisible();
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
-      await expect(page.getByText('e2e_unknown_category').first()).toBeVisible();
+      // A table row at 1440 px, a card at 390 px (the Category filter also lists the value, hidden in its menu).
+      const item = (text: string) =>
+        page.locator('main tr:visible, main article:visible').filter({ hasText: text });
+      await expect(item('e2e_unknown_category')).toBeVisible();
+      // "Hidden for privacy" comes from the API's withheld flags only (security review L3): the withheld message
+      // says so, the rule name DATOMS did not send is "—".
+      await expect(item('E2E withheld message rule')).toContainText('Hidden for privacy');
+      await expect(item('e2e_unknown_trigger')).toContainText('—');
+      await expect(item('e2e_unknown_trigger')).not.toContainText('Hidden for privacy');
       await checkPage(page);
       await shot(page, `notifications-admin-${viewport.name}`);
 
