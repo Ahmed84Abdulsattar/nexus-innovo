@@ -92,7 +92,16 @@ export class EventsStore {
     private readonly sourceSystem: string,
   ) {}
 
-  /** One short write transaction: `lock_timeout` 5 s, `statement_timeout` 30 s; the term signal is checked first. */
+  /**
+   * One short write transaction: `lock_timeout` 5 s, `statement_timeout` 30 s; the term signal is checked first.
+   *
+   * Keep it short and self-contained (D21-04h): `received_at` defaults to the start of the inserting transaction, and
+   * the API's "mark all read" covers `received_at <= asOf`. A transaction open across a DATOMS call, several pages or
+   * the resolve pass would commit rows whose `received_at` is older than a list read that could not see them. So:
+   * one transaction per page (`writePage`) and one for the resolve pass, database work only, never a call to DATOMS
+   * inside (the runner reads the next page only after `writePage` has returned). Pinned by the DB test
+   * "one short transaction per page" in `d21-03e-events-store-db.test.ts`.
+   */
   private tx<T>(
     signal: AbortSignal | undefined,
     fn: (trx: Transaction<DB>) => Promise<T>,
@@ -128,7 +137,8 @@ export class EventsStore {
   }
 
   /**
-   * Stores one page in ONE transaction (at most 1,000 events). Steps:
+   * Stores one page in ONE short transaction of its own (at most 1,000 events; see `tx` for why it must stay
+   * short). Steps:
    * 1. de-duplicate inside the page by (id, time); skip events outside every partition (`historySkipped`);
    * 2. resolve the assets and sites (two queries), then redact and build each row (pure, `buildEventRow`);
    * 3. integrity check: ids already stored with another occurrence time in the neighbouring monthly partitions
@@ -150,6 +160,10 @@ export class EventsStore {
       if (!unique.has(key)) unique.set(key, e);
     }
     result.received = unique.size;
+    if (unique.size === 0) return result;
+    // No partition at all (a fresh database before maintenance, or maintenance failing): never skip everything as
+    // history and let the read mark move on; fail the page so the window is read again (security re-check N4).
+    if (partitions.length === 0) throw new EventsStoreError(undefined, unique.size);
     const storable: SourceEvent[] = [];
     const oldest = partitions.reduce((m, p) => Math.min(m, p.fromMs), Number.POSITIVE_INFINITY);
     for (const e of unique.values()) {

@@ -353,10 +353,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         rig.admin,
         `INSERT INTO core.project (name) VALUES ('QA events site') RETURNING id`,
       );
+      // The link must already stand when the event occurred (security review L4, d3afd00: a site event is linked only
+      // if it occurred while the site's link stood; N6 is open with Ahmed). Linked an hour before the event.
       await rig.admin.query(
-        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
-         VALUES ($1, 'datoms', $2, 'created')`,
-        [project, SITE],
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, linked_at)
+         VALUES ($1, 'datoms', $2, 'created', $3)`,
+        [project, SITE, new Date(at.getTime() - 60 * 60_000)],
       );
       await rig.admin.query(
         `INSERT INTO core.asset (source_system, external_id, name, source_type_id) VALUES ('datoms', 'LATE-1', 'Late', '18')`,

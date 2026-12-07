@@ -240,7 +240,10 @@ export function redactEventPositions<T extends RedactableEvent>(
   };
   const kept: Param[] = [];
   for (const p of event.ruleParams as readonly (Param | null | undefined)[]) {
-    if (typeof p?.param !== 'string' || isLocationKey(p.param)) continue;
+    // A key that is itself position-like text (`25.2048,55.2708`) goes like a position key (D21-03f re-check nit).
+    if (typeof p?.param !== 'string' || isLocationKey(p.param) || containsCoordinates(p.param)) {
+      continue;
+    }
     const copy: Param = { ...p };
     if ('value' in copy) copy.value = scrub(copy.value);
     if ('threshold' in copy) copy.threshold = scrub(copy.threshold);

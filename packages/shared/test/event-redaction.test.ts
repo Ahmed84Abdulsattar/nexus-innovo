@@ -178,6 +178,16 @@ describe('redactEventPositions (ADR 0015 section 7)', () => {
     expect(r.event.message).toBeNull();
   });
 
+  it('removes an element whose KEY looks like a position, like a position key (D21-03f re-check nit)', () => {
+    const odd = param('25.2048,55.2708', 3);
+    const r = redactEventPositions(event([temp, odd], 'Speed high'), false);
+    expect(r.event.ruleParams).toEqual([temp]);
+    expect(r.positionParamsRemoved).toBe(1);
+    expect(r.event.message).toBeNull(); // an element was removed: the text goes with it (re-check M-b)
+    // Shown: kept as reported.
+    expect(redactEventPositions(event([temp, odd]), true).event.ruleParams).toEqual([temp, odd]);
+  });
+
   it('nulls a string value or threshold that looks like a position, under any key (security review M1)', () => {
     const zone = param('zone_name', 'lat 25.2');
     const speed = param('speed', 25.2);

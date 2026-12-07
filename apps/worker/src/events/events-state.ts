@@ -15,7 +15,10 @@ import { shortTx } from '../db/tx.js';
  *                      window of one page, but not within an hour of the last cut (`spanCutAt`)
  *   sweep              the hourly re-read of the last `events.sweep_hours`: when the last one finished, and the one in
  *                      progress (`from`, the fixed `to`, and `upTo`: what is still to read is `[from, upTo]`; DATOMS
- *                      sorts newest first, so a sweep paced over ticks moves `upTo` back to the oldest event read)
+ *                      sorts newest first, so a sweep paced over ticks moves `upTo` back to the oldest event read),
+ *                      the `to` of the last finished sweep (`lastTo`: the next one starts no later than it, so no stretch
+ *                      is left unswept when a sweep took longer than `sweep_hours`), and when a sweep last made
+ *                      progress (`progressAt`, for the `sweep_starved` warning)
  *   forbiddenSince     the events endpoint answered 403 (no `events_read`); the job tries one call every
  *   lastForbiddenTryAt `events.forbidden_retry_minutes`
  *   lastState          the state of the last recorded run, so `events_disabled` and `events_forbidden` are recorded
@@ -42,6 +45,10 @@ export const eventsStateSchema = z.object({
   sweep: z.object({
     lastFinishedAt: iso.nullable(),
     active: z.object({ from: iso, to: iso, upTo: iso }).nullable(),
+    /** The `to` of the last finished sweep (security re-check N2). */
+    lastTo: iso.nullable().default(null),
+    /** When a sweep last moved `upTo` or finished (security re-check N2). */
+    progressAt: iso.nullable().default(null),
   }),
   forbiddenSince: iso.nullable(),
   lastForbiddenTryAt: iso.nullable(),
@@ -60,7 +67,12 @@ export function initialEventsState(nowMs: number): EventsState {
     spanMs: MAX_SPAN_MS,
     spanCutAt: null,
     // The first sweep comes one interval after the first run: the catch-up has just read the same events.
-    sweep: { lastFinishedAt: new Date(nowMs).toISOString(), active: null },
+    sweep: {
+      lastFinishedAt: new Date(nowMs).toISOString(),
+      active: null,
+      lastTo: null,
+      progressAt: null,
+    },
     forbiddenSince: null,
     lastForbiddenTryAt: null,
     lastState: null,
@@ -84,6 +96,8 @@ export function plausibleEventsState(state: EventsState, nowMs: number): boolean
     state.readThrough,
     state.spanCutAt,
     state.sweep.lastFinishedAt,
+    state.sweep.lastTo,
+    state.sweep.progressAt,
     state.forbiddenSince,
     state.lastForbiddenTryAt,
     state.lastResolveAt,

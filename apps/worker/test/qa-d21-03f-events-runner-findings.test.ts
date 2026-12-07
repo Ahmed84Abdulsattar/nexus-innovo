@@ -11,8 +11,8 @@ import { DAY, HOUR, MIN, ON, T0, iso, makeRunner, tick } from './events-rig.js';
 
 /**
  * QA findings for D21-03f (events runner), found by the long "no lost events" simulation
- * (`qa-d21-03f-no-lost-events-sim.test.ts`). Each test pins the CURRENT behaviour and says what it should be; when
- * the runner is fixed, the test fails and must be turned round (assert the "should" lines).
+ * (`qa-d21-03f-no-lost-events-sim.test.ts`). Each test first pinned the buggy behaviour; after the fixes (F4 in the
+ * security re-check round, F5 = security review M1, F6 = security re-check N1) each asserts the fixed behaviour.
  */
 
 function initial(readThrough: number, over: Record<string, unknown> = {}) {
@@ -58,7 +58,7 @@ function source(events: SourceEvent[], pageSize: number): FakeEventsScript {
 }
 
 describe('QA finding F4 (high): a paced sweep whose oldest event read is at its `from` never finishes', () => {
-  it('documents current behaviour: the sweep stays active for ever, no sweep runs again, an event at `from` is never read', async () => {
+  it('fixed: the instant `from` is read again, the sweep finishes, the next sweeps run and find the late event', async () => {
     const RT = T0 - MIN;
     // The poll of tick 1 reads up to T0, so the sweep is [T0 - 24 h, T0].
     const F = T0 - ON.sweepHours * HOUR; // the sweep's `from`
@@ -93,28 +93,25 @@ describe('QA finding F4 (high): a paced sweep whose oldest event read is at its 
       await tick(rig);
       sweepWindows += rig.state.lastRun.details.windows.filter((w) => w.kind === 'sweep').length;
     }
-    // CURRENT: the sweep is never closed (`sweepChunk` returns nothing for upTo <= from, and the loop breaks without
-    // setting lastFinishedAt), so `sweepDue` is true for ever and no new sweep starts.
-    expect(rig.state.state.sweep.active).toEqual({ from: iso(F), to: iso(T0), upTo: iso(F) });
-    expect(rig.state.state.sweep.lastFinishedAt).toBe(iso(RT - 2 * HOUR));
-    expect(sweepWindows).toBe(0);
-    // The other event at F (f1, on the page that was not read) is never stored, and neither is the late event the next
-    // sweeps should have found (recorded 2.5 h after its time: outside the 15-minute lookback).
+    // FIXED: the next tick reads the instant [F, F] (both ends inclusive) whole and closes the sweep; new sweeps run
+    // every interval after that.
+    const second = rig.state.runs[1]!;
+    expect(second.details.windows.filter((w) => w.kind === 'sweep')).toEqual([
+      { kind: 'sweep', from: iso(F), to: iso(F), pages: 2, complete: true },
+    ]);
+    expect(rig.state.state.sweep.lastFinishedAt).not.toBe(iso(RT - 2 * HOUR));
+    expect(sweepWindows).toBeGreaterThan(3);
+    // f1 (on the page not read in tick 1) and the late event (found by a later sweep) are stored.
     const stored = new Set([...rig.store.rows.values()].map((e) => e.externalId));
     expect(stored.has('f2')).toBe(true);
-    expect(stored.has('f1')).toBe(false);
-    expect(stored.has('late')).toBe(false);
-    // Silent: every run is `ok`, with no warning.
-    expect(
-      rig.state.runs.slice(1).every((r) => r.status === 'ok' && r.details.warnings.length === 0),
-    ).toBe(true);
-    // SHOULD: the sweep reads the instant F again until a walk of it is complete (both ends are inclusive), then
-    // finishes (lastFinishedAt set, active null); a new sweep starts one interval later and stores `late` and `f1`.
+    expect(stored.has('f1')).toBe(true);
+    expect(stored.has('late')).toBe(true);
+    expect(rig.state.runs.every((r) => r.status !== 'failed')).toBe(true);
   });
 });
 
 describe('QA finding F5 (medium): a forward window that never fits a tick stalls readThrough for ever', () => {
-  it('documents current behaviour: more events in [readThrough - lookback, readThrough + 1 min] than max_calls_per_tick pages freezes the poll', async () => {
+  it('fixed (security review M1): the window shrinks with its lookback, readThrough moves on, nothing after the burst is lost', async () => {
     const RT = T0 - MIN;
     // A burst: 8 events in the lookback (1 per page at a page size of 1 = 8 pages > 3 calls a tick), then one event
     // a minute after RT for the next hour (what the poll should go on reading).
@@ -133,29 +130,22 @@ describe('QA finding F5 (medium): a forward window that never fits a tick stalls
       await tick(rig);
       rig.clock.t += MIN;
     }
-    // CURRENT: readThrough never moves; the span is cut to its 1-minute floor and the first window of every tick is
-    // still [RT - 15 min, RT + 1 min], 8 pages for 3 calls. Every run is `ok` with no warning; only lag grows.
-    expect(rig.state.state.readThrough).toBe(iso(RT));
-    expect(rig.state.state.spanMs).toBeLessThanOrEqual(16 * MIN);
-    expect(rig.state.runs.every((r) => r.status === 'ok' && r.details.warnings.length === 0)).toBe(
-      true,
-    );
-    expect(rig.state.lastRun.lagSeconds).toBeGreaterThan(55 * 60);
-    // Events after the burst are never read (the sweep needs a caught-up poll and never runs either).
+    // FIXED: the first tick cannot read the window and says so (`window_shrunk`, partial); the lookback is at most
+    // half the span, so the next windows really are shorter and readThrough keeps up with the clock.
+    expect(rig.state.runs[0]!.status).toBe('partial');
+    expect(rig.state.runs[0]!.details.warnings).toContainEqual({ code: 'window_shrunk', count: 1 });
+    expect(Date.parse(rig.state.state.readThrough!)).toBeGreaterThanOrEqual(rig.clock.t - 2 * MIN);
+    expect(rig.state.lastRun.lagSeconds).toBeLessThanOrEqual(2 * 60);
+    // Every event after the burst that DATOMS held by the last tick is stored.
     const stored = new Set([...rig.store.rows.values()].map((e) => e.externalId));
-    expect(after.filter((e) => stored.has(e.externalId))).toHaveLength(0);
-    // Each tick spends its 3 calls on the same newest pages of the stuck window.
-    expect(rig.state.runs.every((r) => r.apiCalls === 3)).toBe(true);
-    // SHOULD: a forward window that does not fit a tick is paced like the sweep (fixed `to`, an `upTo` that moves
-    // back to the oldest event read), or the lookback part is a re-read that does not hold readThrough back; and a
-    // run that makes no progress says so (a warning, `partial`). In production this needs more than 3,000 events in
-    // 16 minutes (1,000 at max_calls_per_tick 1, the dev setting): for example every asset of a 20,000-asset fleet
-    // going offline at once.
+    const due = after.filter((e) => e.occurredAt.getTime() <= rig.clock.t - 2 * MIN);
+    expect(due.filter((e) => !stored.has(e.externalId))).toEqual([]);
+    expect(rig.state.runs.every((r) => r.apiCalls <= 3)).toBe(true);
   });
 });
 
 describe('QA finding F6 (medium): the window span never grows back in steady state, so the sweep costs many calls', () => {
-  it('documents current behaviour: after a cut, every 24 h sweep is read in spans of at most 32 min', async () => {
+  it('fixed (security re-check N1): quiet poll windows and one-page sweep chunks grow the span back; a quiet day costs <= 1,600 calls', async () => {
     const RT = T0 - MIN;
     // One 504 on the first long sweep chunk, then a quiet source (every window one empty page).
     let slowSent = 0;
@@ -176,18 +166,13 @@ describe('QA finding F6 (medium): the window span never grows back in steady sta
       perTick.push(rig.state.lastRun.apiCalls);
       rig.clock.t += MIN;
     }
-    // The 504s cut the span to the 1-hour floor of a slow window; the 16-minute poll windows are shorter than the
-    // span, so it never doubles again.
-    expect(rig.state.state.spanMs).toBeGreaterThan(16 * MIN);
-    expect(rig.state.state.spanMs).toBeLessThan(DAY);
+    // The 504s cut the span (window_shrunk); quiet windows read in one page double it again an hour later.
+    expect(
+      rig.state.runs.some((r) => r.details.warnings.some((w) => w.code === 'window_shrunk')),
+    ).toBe(true);
+    expect(rig.state.state.spanMs).toBe(DAY);
     const lastDay = perTick.slice(-24 * 60).reduce((a, b) => a + b, 0);
-    // CURRENT: 1,440 poll calls + 24 sweeps of 24 one-hour chunks = 2,016 calls a day (ADR 0015 section 2 plans
-    // 1,512, and the D21-03f acceptance says <= 1,600).
-    expect(lastDay).toBeGreaterThan(1_600);
-
-    // SHOULD: a quiet sweep chunk read in one page lets the span double again (as a forward window does), so a quiet
-    // day returns to about 1,464 calls. Worse case: after a `totalCapped` or tick-budget cut below 16 min the span
-    // settles at 16 to 32 min, so each sweep is 45 to 90 chunks (about 2,500 to 3,600 calls a day, up to 90% of the
-    // 24 h cap, into the 80% slow-down).
+    // FIXED: 1,440 poll calls + one 24 h chunk per hourly sweep = 1,464 calls a day (the D21-03f acceptance: <= 1,600).
+    expect(lastDay).toBeLessThanOrEqual(1_600);
   });
 });

@@ -72,7 +72,7 @@
    - It reads in windows of at most 24 h, oldest first, and moves `readThrough` after each complete window.
    - Anything older than the backfill limit is not read; the run records a `backfill_limited` warning.
 4. **Pace.**
-   - At most `events.max_calls_per_tick` (3) DATOMS calls per tick. Poll pages come first, then catch-up, then sweep pages.
+   - At most `events.max_calls_per_tick` (3) DATOMS calls per tick. Poll pages come first, then catch-up, then sweep pages. As built (D21-03f security re-check N2): a due sweep keeps one call (with 1 call a tick it takes turns with the poll), does not wait for the catch-up, and starts no later than the last sweep's end; see docs/07 §5.
    - A sweep that needs more pages goes on in the next tick with the same fixed `to`.
    - **One events request at a time** (DATOMS allows two at once; the second is left for a CLI check with the same key).
 5. **Large or slow windows.**

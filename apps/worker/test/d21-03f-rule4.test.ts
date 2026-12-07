@@ -21,6 +21,9 @@ function files(dir: string): string[] {
   return out;
 }
 const rel = (p: string) => relative(root, p).replaceAll('\\', '/');
+/** A static import or export, a dynamic `import(...)` or a `require(...)` of a DATOMS package. */
+const DATOMS_IMPORT =
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"`]@nexus\/(?:datoms-client|connectors-datoms)/;
 
 describe('rule 4: only the worker events job reads DATOMS events', () => {
   it('the API has no runtime DATOMS dependency and its source imports none (so its traffic makes no DATOMS call)', () => {
@@ -33,7 +36,7 @@ describe('rule 4: only the worker events job reads DATOMS events', () => {
       Object.keys(pkg['dependencies'] ?? {}).filter((d) => /datoms|connectors-/.test(d)),
     ).toEqual([]);
     const offenders = files(join(root, 'apps/api/src')).filter((f) =>
-      /from\s+['"]@nexus\/(datoms-client|connectors-datoms)/.test(readFileSync(f, 'utf8')),
+      DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
     );
     expect(offenders.map(rel)).toEqual([]);
   });
@@ -50,7 +53,7 @@ describe('rule 4: only the worker events job reads DATOMS events', () => {
 
   it('the worker events module never imports the DATOMS client or connector package', () => {
     const offenders = files(join(root, 'apps/worker/src/events')).filter((f) =>
-      /from\s+['"]@nexus\/(datoms-client|connectors-datoms)/.test(readFileSync(f, 'utf8')),
+      DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
     );
     expect(offenders.map(rel)).toEqual([]);
   });

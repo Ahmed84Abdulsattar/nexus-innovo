@@ -302,7 +302,7 @@
    - Validated with zod. A damaged value is replaced and warned (`cursor_invalid`), as the rollup job does.
    - Saved after every complete window and every sweep page.
 3. **`events-windows.ts` (pure, injectable clock):**
-   - Builds the tick plan: catch-up windows of ≤ 24 h from `max(readThrough − lookback, now − backfill_days)` (warning `backfill_limited` when `readThrough` is older), then the poll window, then the sweep (when due and caught up).
+   - Builds the tick plan: catch-up windows of ≤ 24 h from `max(readThrough − lookback, now − backfill_days)` (warning `backfill_limited` when `readThrough` is older), then the poll window, then the sweep (when due; as built after the security re-check N2 it keeps one call and does not wait for the catch-up, docs/07 §5).
    - Budget of `max_calls_per_tick` calls.
    - `now` is the database clock (`clock_timestamp()`).
    - First run (no cursor): catch-up from `now − backfill_days`.

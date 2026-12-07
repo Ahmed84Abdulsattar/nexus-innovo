@@ -37,7 +37,10 @@ describe('.env.example', () => {
   });
 
   // Safe, non-secret defaults that are meant to be copied as they are (a safety limit, not a credential).
-  const SAFE_DEFAULTS: Record<string, string> = { DATOMS_MAX_SHARE_CEILING: '0.1' };
+  const SAFE_DEFAULTS: Record<string, string> = {
+    DATOMS_MAX_SHARE_CEILING: '0.1',
+    DATOMS_EVENTS_NONPROD: 'false',
+  };
 
   it('has no values except the listed safe defaults', () => {
     for (const [name, ...rest] of assignments) {

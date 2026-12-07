@@ -82,16 +82,25 @@ describe('steady state and catch-up', () => {
     c.eventReads.length = 0;
     await tick(rig);
     const from = rt - 15 * MIN;
-    expect(c.eventReads.map((r) => [r.window.from.getTime(), r.window.to.getTime()])).toEqual([
+    // The sweep is due (the last one finished 3 days ago): it keeps one of the 3 calls (re-check N2), so the
+    // catch-up reads two windows of 24 h a tick, oldest first, and the sweep one chunk.
+    expect(rig.state.lastRun.details.windows.map((w) => w.kind)).toEqual([
+      'catchup',
+      'catchup',
+      'sweep',
+    ]);
+    expect(
+      c.eventReads.slice(0, 2).map((r) => [r.window.from.getTime(), r.window.to.getTime()]),
+    ).toEqual([
       [from, from + DAY],
       [from + DAY, from + 2 * DAY],
-      [from + 2 * DAY, from + 3 * DAY],
     ]);
-    expect(rig.state.state.readThrough).toBe(iso(from + 3 * DAY));
+    expect(rig.state.state.readThrough).toBe(iso(from + 2 * DAY));
     rig.clock.t += MIN;
     await tick(rig);
-    // Caught up: the poll, then the hourly sweep (due: the last one finished 3 days ago).
-    expect(rig.state.lastRun.details.windows.map((w) => w.kind)).toEqual(['poll', 'sweep']);
+    // The sweep (one empty chunk) finished in the first tick: the next one catches up the last day and polls.
+    expect(rig.state.state.sweep.active).toBeNull();
+    expect(rig.state.lastRun.details.windows.map((w) => w.kind)).toEqual(['catchup', 'poll']);
     expect(rig.state.state.readThrough).toBe(iso(rig.clock.t));
   });
 
@@ -289,7 +298,12 @@ describe('the window planner', () => {
   it('a span cut below the lookback still moves readThrough with one call a tick', async () => {
     const c = new FakeConnector({ events: () => [eventPage([])] });
     const rig = makeRunner(c, {}, { ...ON, maxCallsPerTick: 1 });
-    rig.state.value = { ...initial(T0 - HOUR), spanMs: 5 * MIN };
+    // No sweep due here (with one call a due sweep takes every other tick, re-check N2).
+    rig.state.value = {
+      ...initial(T0 - HOUR),
+      spanMs: 5 * MIN,
+      sweep: { lastFinishedAt: iso(T0), active: null },
+    };
     const marks: number[] = [];
     for (let i = 0; i < 5; i++) {
       await tick(rig);

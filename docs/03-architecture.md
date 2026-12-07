@@ -141,6 +141,29 @@ sequenceDiagram
 | Web PubSub down | The browser falls back to polling the Nexus API every 60 s. |
 | Entra down | Already signed-in users keep working until their tokens expire. Nothing else can be done about it. |
 
+### 4.5 Events sync (every 60 s by default; ADR 0015, details in `07` §5)
+```mermaid
+sequenceDiagram
+  participant W as Worker (events-sync job, leader only)
+  participant C as datoms-client (budget group "events")
+  participant D as DATOMS API
+  participant DB as PostgreSQL
+  W->>DB: read events.* settings and the cursor (readThrough, span, sweep)
+  loop forward windows (catch-up of at most 24 h, then the poll), oldest first, at most max_calls_per_tick calls
+    C->>D: GET /events (window, newest first, paged)
+    D-->>C: events page
+    W->>DB: redact and insert the page (insert-only, fill-once links), one short transaction per page
+  end
+  Note over W: readThrough moves only after a complete window
+  opt sweep due (hourly re-read of the last sweep_hours; one call kept for it)
+    C->>D: GET /events (sweep chunk, paced over ticks)
+    W->>DB: insert the page (one short transaction)
+  end
+  W->>DB: hourly resolve pass (links stored events whose asset or site is now known)
+  W->>DB: save the cursor, insert integration.sync_run (job = events_sync)
+```
+A 403 from the events endpoint stops only this job (it retries now and then); a 401 trips the shared pause of every DATOMS job. The worker does not push events yet (a slim `event.created` to `project-events:{id}` comes later, ADR 0015); the bell reads them from the API.
+
 ## 5. Connector pattern (for future data sources)
 ```
 packages/connectors/

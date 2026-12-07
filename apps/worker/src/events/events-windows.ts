@@ -1,5 +1,11 @@
 import type { EventsSettings } from '@nexus/shared';
-import { DAY_MS, MAX_SPAN_MS, MIN_SPAN_MS, type EventsState } from './events-state.js';
+import {
+  DAY_MS,
+  MAX_SPAN_MS,
+  MAX_SWEEP_MS,
+  MIN_SPAN_MS,
+  type EventsState,
+} from './events-state.js';
 
 /**
  * The window planner of the events job (ADR 0015 section 2; D21-03f). Pure, with the clock passed in (the database
@@ -71,17 +77,21 @@ export function sweepDue(
   return last === null || now - Date.parse(last) >= settings.sweepIntervalMinutes * 60_000;
 }
 
-/** A new sweep: the last `events.sweep_hours` up to `readThrough` (the poll reads what is newer). */
+/**
+ * A new sweep up to `readThrough` (the poll reads what is newer): the last `events.sweep_hours`, but starting no later
+ * than the last sweep's `to` (`lastTo`), so a sweep that took longer than `sweep_hours` leaves no stretch unswept
+ * (security re-check N2). Never longer than 168 h.
+ */
 export function startSweep(
   readThrough: number,
   settings: Pick<EventsSettings, 'sweepHours'>,
+  lastTo: number | null = null,
 ): NonNullable<EventsState['sweep']['active']> {
   const to = new Date(readThrough).toISOString();
-  return {
-    from: new Date(readThrough - settings.sweepHours * 3_600_000).toISOString(),
-    to,
-    upTo: to,
-  };
+  let from = readThrough - settings.sweepHours * 3_600_000;
+  if (lastTo !== null && lastTo < from) from = lastTo;
+  from = Math.max(from, readThrough - MAX_SWEEP_MS);
+  return { from: new Date(from).toISOString(), to, upTo: to };
 }
 
 /** The next sweep chunk: at most `spanMs` ending at `upTo` (the sweep is read newest first, like DATOMS sorts). */
@@ -91,6 +101,7 @@ export function sweepChunk(
 ): { from: number; to: number } | undefined {
   const from = Date.parse(active.from);
   const upTo = Date.parse(active.upTo);
-  if (upTo <= from) return undefined;
+  // `upTo === from` leaves the one instant `from` to read (both ends are inclusive, QA F4).
+  if (upTo < from) return undefined;
   return { from: Math.max(from, upTo - Math.min(spanMs, MAX_SPAN_MS)), to: upTo };
 }

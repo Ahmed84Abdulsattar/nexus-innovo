@@ -153,15 +153,28 @@ describe('L4: a site event links only if it occurred while the active link stood
 });
 
 describe('L5, L6 and the run record', () => {
-  it('L5: a store error counts no DATOMS call; a DATOMS error without attempts counts one', async () => {
+  it('L5/N5: a store error counts no DATOMS call; any error with attempts counts them; an HTTP error without counts one', async () => {
     const rig = makeRunner(new FakeConnector({ events: () => [eventPage([fakeEvent()])] }));
     rig.state.value = caughtUp(T0 - MIN);
     rig.store.failWith = Object.assign(new Error('events page write failed (SQLSTATE 23514)'), {
       name: 'EventsStoreError',
-      attempts: 7,
     });
     await tick(rig);
     expect(rig.state.lastRun).toMatchObject({ status: 'failed', apiCalls: 1 });
+
+    // N5: a too-large or unreadable page carries the attempts it took (the client's withAttempts), whatever its name.
+    const tooLarge = Object.assign(new Error('DATOMS events page too large'), { attempts: 2 });
+    Object.defineProperty(tooLarge, 'name', { value: 'DatomsResponseTooLargeError' });
+    const r1 = makeRunner(new FakeConnector({ events: () => tooLarge }));
+    r1.state.value = caughtUp(T0 - MIN);
+    await tick(r1);
+    expect(r1.state.lastRun).toMatchObject({ status: 'failed', apiCalls: 2 });
+    // Not a whole number from 0 to 10: not trusted (0 for a non-HTTP error).
+    const odd = Object.assign(new Error('odd'), { attempts: 99 });
+    const r3 = makeRunner(new FakeConnector({ events: () => odd }));
+    r3.state.value = caughtUp(T0 - MIN);
+    await tick(r3);
+    expect(r3.state.lastRun.apiCalls).toBe(0);
 
     const bare = fakeSourceError('server');
     delete (bare as { attempts?: number }).attempts;

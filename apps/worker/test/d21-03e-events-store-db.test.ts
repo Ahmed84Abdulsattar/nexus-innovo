@@ -460,6 +460,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await rig.admin.query(`DELETE FROM core.asset WHERE external_id = 'M2-NEW'`);
     });
 
+    it('one short transaction per page (D21-04h): received_at is the start of each page’s own transaction', async () => {
+      const before = await scalar<Date>(rig.admin, 'SELECT clock_timestamp()');
+      await store.writePage(
+        [fakeEvent({ externalId: 'tx-a', occurredAt: new Date('2026-10-18T10:00:00Z') })],
+        privacy,
+        partitions,
+      );
+      // Time passes between pages, as it does while the runner waits for the next DATOMS page.
+      await new Promise((r) => setTimeout(r, 50));
+      const between = await scalar<Date>(rig.admin, 'SELECT clock_timestamp()');
+      await store.writePage(
+        [fakeEvent({ externalId: 'tx-b', occurredAt: new Date('2026-10-18T10:00:00Z') })],
+        privacy,
+        partitions,
+      );
+      const received = (
+        await rig.admin.query<{ external_id: string; received_at: Date }>(
+          `SELECT external_id, received_at FROM events.event WHERE external_id IN ('tx-a', 'tx-b')`,
+        )
+      ).rows;
+      const at = new Map(received.map((r) => [r.external_id, r.received_at.getTime()]));
+      // Page A's transaction started after the call; page B's after the pause: no transaction spans both pages.
+      expect(at.get('tx-a')!).toBeGreaterThanOrEqual(before.getTime());
+      expect(at.get('tx-b')!).toBeGreaterThanOrEqual(between.getTime());
+      expect(at.get('tx-b')!).toBeGreaterThan(at.get('tx-a')!);
+    });
+
     it('a known id with another occurrence time: stored as a new row and counted once (event_time_changed)', async () => {
       const at = new Date('2026-10-18T10:00:00Z');
       await store.writePage(

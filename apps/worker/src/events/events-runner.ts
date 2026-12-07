@@ -84,14 +84,6 @@ export interface EventsTickResult {
 
 /** Errors are recognised by name and a few fields: the worker never imports the client (CLAUDE.md rule 2). */
 const nameOf = (e: unknown): string | undefined => (e instanceof Error ? e.name : undefined);
-/** The DATOMS client's errors (by name). Only these can stand for HTTP requests made. */
-const DATOMS_ERRORS: ReadonlySet<string> = new Set([
-  'DatomsApiError',
-  'DatomsNetworkError',
-  'DatomsWindowTooSlowError',
-  'DatomsEventsWalkIncompleteError',
-  'BudgetSkippedError',
-]);
 /** HTTP errors that, with no `attempts` on them, still mean one request was sent. */
 const DATOMS_HTTP_ERRORS: ReadonlySet<string> = new Set([
   'DatomsApiError',
@@ -99,16 +91,16 @@ const DATOMS_HTTP_ERRORS: ReadonlySet<string> = new Set([
   'DatomsWindowTooSlowError',
 ]);
 /**
- * HTTP requests an error stands for (security review L5): its `attempts` when a DATOMS client error carries them, 1
- * for a DATOMS HTTP error without them, and 0 for anything else (a database error while storing a page, a bug), so a
- * store failure never counts as a DATOMS call.
+ * HTTP requests an error stands for (security review L5, re-check N5): its `attempts` whenever that is a whole number
+ * from 0 to 10, whatever the error (the client puts it on every error of an events page, also a too-large or
+ * unreadable page); without it, 1 for a DATOMS HTTP error and 0 for anything else (a database error while storing a
+ * page, a bug), so a store failure never counts as a DATOMS call.
  */
 const attemptsOf = (e: unknown): number => {
-  const name = nameOf(e);
-  if (name === undefined || !DATOMS_ERRORS.has(name)) return 0;
-  const n = (e as { attempts?: unknown }).attempts;
+  const n = (e as { attempts?: unknown } | null)?.attempts;
   if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 10) return n;
-  return DATOMS_HTTP_ERRORS.has(name) ? 1 : 0;
+  const name = nameOf(e);
+  return name !== undefined && DATOMS_HTTP_ERRORS.has(name) ? 1 : 0;
 };
 const reasonOf = (e: unknown): string => {
   const r = (e as { reason?: unknown } | null)?.reason;
@@ -170,6 +162,11 @@ export class EventsRunner {
    * past `events.max_calls_per_tick`. The next tick makes that many fewer, so the rate over two ticks stays within it.
    */
   private debt = 0;
+  /**
+   * With one call per tick, a due sweep and the forward part take turns (security re-check N2). Safe: a skipped
+   * forward tick loses nothing, the next poll window just starts at the same mark.
+   */
+  private sweepTurn = false;
 
   constructor(private readonly deps: EventsRunnerDeps) {}
 
@@ -263,14 +260,34 @@ export class EventsRunner {
     const totals: Totals = { ...emptyPageResult(), invalid: 0, paramsDropped: 0 };
     let calls = 0;
     let shrunk = 0;
+    /** Sweep instants skipped because one instant held more pages than a tick can read (QA F4). */
+    let instantsSkipped = 0;
     let capped = 0;
     let incomplete = false;
     let stopReason: 'budget' | 'forbidden' | undefined;
     let failure: unknown;
-    let caughtUp = false;
     let backfillLimited = false;
     /** The span was cut in this tick (capped, too slow, or too long for the tick's calls): no growth until the next. */
     let cut = false;
+    /**
+     * A tick with all its calls: not reduced by a retry's debt, not a 403 retry. Only such a tick may conclude that a
+     * window is too long for a tick (security re-check N3).
+     */
+    const fullTick = maxCalls === settings.maxCallsPerTick && st.forbiddenSince === null;
+    /** A sweep was due at the start of the tick (for the call kept for it and `sweep_starved`). */
+    const sweepWasDue = st.readThrough !== null && sweepDue(st, startedAt, settings);
+    // Security re-check N2: a due sweep always gets a call. With 2 or more calls it keeps one; with 1 call, the sweep
+    // and the forward part take turns.
+    let forwardMax = maxCalls;
+    let sweepOnly = false;
+    if (sweepWasDue && st.forbiddenSince === null) {
+      if (maxCalls >= 2) forwardMax = maxCalls - 1;
+      else {
+        sweepOnly = this.sweepTurn;
+        this.sweepTurn = !this.sweepTurn;
+      }
+    }
+    let sweepProgressed = false;
 
     const now = startedAt;
 
@@ -346,15 +363,12 @@ export class EventsRunner {
 
       // 1. Forward windows: catch-up (oldest first), then the poll. Only a complete walk moves readThrough.
       let firstOfTick = true;
-      for (;;) {
+      while (!sweepOnly) {
         const rt = st.readThrough === null ? null : Date.parse(st.readThrough);
         const w = nextForwardWindow(now, rt, st.spanMs, settings, firstOfTick);
-        if (!w) {
-          caughtUp = true;
-          break;
-        }
+        if (!w) break;
         if (w.backfillLimited) backfillLimited = true;
-        const left = maxCalls - calls;
+        const left = forwardMax - calls;
         if (left <= 0) break;
         firstOfTick = false;
         const walk = await this.walk(w.from, w.to, left, signal, totals, ctx);
@@ -367,24 +381,30 @@ export class EventsRunner {
           // most once an hour after a cut (a busy stream would otherwise grow and cut every other tick).
           const cutLately =
             st.spanCutAt !== null && now - Date.parse(st.spanCutAt) < RESIZE_COOLDOWN_MS;
-          if (walk.pages <= 1 && !cut && !cutLately && w.to - w.from >= st.spanMs) {
+          // A quiet poll counts too (security re-check N1): once caught up, the poll window is shorter than the span
+          // (its lookback is at most half of it), so the span would otherwise never grow back after a cut.
+          if (
+            walk.pages <= 1 &&
+            !cut &&
+            !cutLately &&
+            (w.kind === 'poll' || w.to - w.from >= st.spanMs)
+          ) {
             st.spanMs = Math.min(MAX_SPAN_MS, st.spanMs * 2);
           }
           await deps.state.save(st, signal);
           // The poll ends the forward part even when DATOMS read it only up to its own now: the next tick's lookback
           // covers the rest (another call now would read the same few seconds again).
-          if (w.kind === 'poll') {
-            caughtUp = true;
-            break;
-          }
+          if (w.kind === 'poll') break;
           continue;
         }
-        if (walk.end.kind === 'tick_budget' && left >= maxCalls) {
+        if (walk.end.kind === 'tick_budget' && left >= forwardMax && fullTick) {
           // The window did not fit a whole tick's calls: read a shorter one next time (the lookback shrinks with it,
           // events-windows.ts, so the next window really is shorter). Not a normal tick: `window_shrunk`, partial.
-          st.spanMs = Math.max(MIN_SPAN_MS, Math.min(st.spanMs, Math.floor((w.to - w.from) / 2)));
+          // At the shortest window it can never fit: the run fails (like a capped window there; re-check N3).
+          if (!this.cutForCalls(st, w.to - w.from, now)) {
+            failure = new Error("events window does not fit a tick's calls at the shortest window");
+          }
           cut = true;
-          st.spanCutAt = new Date(now).toISOString();
           shrunk++;
         }
         const next = onEnd(walk, w.to - w.from);
@@ -392,52 +412,98 @@ export class EventsRunner {
         if (next === 'stop') break;
       }
 
-      // 2. The sweep, once caught up, with the calls left (ADR 0015 section 2): paced over ticks.
+      // 2. The sweep, with the call kept for it (ADR 0015 section 2; re-check N2): paced over ticks. It re-reads what
+      // the forward part has already read, so it does not wait for the catch-up. `active` is created only when a call
+      // is available, so a starved sweep never pins its `to`.
       if (
-        caughtUp &&
         failure === undefined &&
         stopReason === undefined &&
         !incomplete &&
         st.readThrough !== null &&
+        calls < maxCalls &&
         sweepDue(st, now, settings)
       ) {
-        st.sweep.active ??= startSweep(Date.parse(st.readThrough), settings);
+        st.sweep.active ??= startSweep(
+          Date.parse(st.readThrough),
+          settings,
+          st.sweep.lastTo === null ? null : Date.parse(st.sweep.lastTo),
+        );
+        const sweepCalls = maxCalls - calls;
+        let sweepDone = false;
         while (calls < maxCalls) {
-          const chunk = sweepChunk(st.sweep.active, st.spanMs);
+          const active: NonNullable<EventsState['sweep']['active']> = st.sweep.active;
+          const chunk = sweepChunk(active, st.spanMs);
           if (!chunk) break;
           const left = maxCalls - calls;
           const walk = await this.walk(chunk.from, chunk.to, left, signal, totals, ctx);
           calls += walk.attempts;
           addWindow('sweep', chunk.from, chunk.to, walk);
           if (walk.end.kind === 'complete') {
-            st.sweep.active.upTo = new Date(chunk.from).toISOString();
-          } else if (walk.end.kind === 'tick_budget') {
-            // DATOMS sorts newest first: every event after the oldest one read is in the pages read.
-            if (walk.oldest !== undefined && walk.oldest < chunk.to) {
-              st.sweep.active.upTo = new Date(walk.oldest).toISOString();
-            } else if (left >= maxCalls) {
-              // No progress with a whole tick's calls (more than the calls of events at one instant): halve.
-              st.spanMs = Math.max(MIN_SPAN_MS, Math.floor((chunk.to - chunk.from) / 2));
-              cut = true;
-              st.spanCutAt = new Date(now).toISOString();
-              shrunk++;
+            active.upTo = new Date(chunk.from).toISOString();
+            sweepProgressed = true;
+            // The chunk that starts at the sweep's own `from` was read whole: the sweep is done (QA F4).
+            sweepDone = chunk.from <= Date.parse(active.from);
+            // A whole chunk in one page: the span may grow again (re-check N1), as for the forward windows.
+            const cutLately =
+              st.spanCutAt !== null && now - Date.parse(st.spanCutAt) < RESIZE_COOLDOWN_MS;
+            if (walk.pages <= 1 && !cut && !cutLately && chunk.to - chunk.from >= st.spanMs) {
+              st.spanMs = Math.min(MAX_SPAN_MS, st.spanMs * 2);
             }
-            await deps.state.save(st, signal);
-            break;
+          } else if (walk.end.kind === 'tick_budget') {
+            // DATOMS sorts newest first: every event after the oldest one read is in the pages read. What is left is
+            // `[from, oldest]`, both ends inclusive, so the instant `oldest` is read again; when `oldest` is the sweep's
+            // own `from`, that is the one instant `[from, from]` (QA F4: it is read, never dropped).
+            if (walk.oldest !== undefined && walk.oldest < chunk.to) {
+              active.upTo = new Date(walk.oldest).toISOString();
+              sweepProgressed = true;
+            } else if (left >= sweepCalls && fullTick) {
+              // No progress with all the sweep's calls. When every event read is at the chunk's newest instant, that
+              // one instant holds more pages than a tick can read, and no shorter window helps: it is skipped, loudly
+              // (`sweep_instant_skipped`, an error log), so the sweep never loops on it (QA F4). Otherwise halve.
+              if (walk.oldest === chunk.to) {
+                instantsSkipped++;
+                this.logOnce(`sweep_instant:${chunk.to}`, {
+                  event: 'nexus.datoms.events_sweep_instant_skipped',
+                  at: new Date(chunk.to).toISOString(),
+                  pages: walk.pages,
+                });
+                if (chunk.to <= Date.parse(active.from)) sweepDone = true;
+                else active.upTo = new Date(chunk.to - 1).toISOString();
+                sweepProgressed = true;
+              } else {
+                if (!this.cutForCalls(st, chunk.to - chunk.from, now)) {
+                  failure = new Error(
+                    "events window does not fit a tick's calls at the shortest window",
+                  );
+                }
+                cut = true;
+                shrunk++;
+              }
+            }
+            if (!sweepDone) {
+              await deps.state.save(st, signal);
+              break;
+            }
           } else {
             const next = onEnd(walk, chunk.to - chunk.from);
             await deps.state.save(st, signal);
             if (next === 'stop') break;
             continue;
           }
-          if (Date.parse(st.sweep.active.upTo) <= Date.parse(st.sweep.active.from)) {
-            st.sweep = { lastFinishedAt: new Date(now).toISOString(), active: null };
+          if (sweepDone) {
+            st.sweep = {
+              lastFinishedAt: new Date(now).toISOString(),
+              active: null,
+              lastTo: active.to,
+              progressAt: new Date(now).toISOString(),
+            };
             await deps.state.save(st, signal);
             break;
           }
           await deps.state.save(st, signal);
         }
       }
+      if (sweepProgressed) st.sweep.progressAt = new Date(now).toISOString();
 
       // 3. The hourly resolve pass (database only): links stored events whose asset or site is now known.
       if (
@@ -501,6 +567,10 @@ export class EventsRunner {
 
     details.readThrough = st.readThrough;
     if (backfillLimited) warnings.push({ code: 'backfill_limited' });
+    // Re-check N2: a due sweep that has made no progress for a whole sweep interval.
+    if (sweepWasDue && !sweepProgressed && sweepStarved(st, now, settings)) {
+      warnings.push({ code: 'sweep_starved' });
+    }
     if (totals.unresolved > 0) {
       warnings.push({ code: 'unresolved_entities', count: totals.unresolved });
     }
@@ -508,6 +578,9 @@ export class EventsRunner {
       warnings.push({ code: 'history_skipped', count: totals.historySkipped });
     }
     if (shrunk > 0) warnings.push({ code: 'window_shrunk', count: shrunk });
+    if (instantsSkipped > 0) {
+      warnings.push({ code: 'sweep_instant_skipped', count: instantsSkipped });
+    }
     if (capped > 0) warnings.push({ code: 'total_capped', count: capped });
     if (totals.invalid > 0) warnings.push({ code: 'invalid_events', count: totals.invalid });
     if (totals.timeChanged > 0) {
@@ -669,6 +742,17 @@ export class EventsRunner {
     return { status, details };
   }
 
+  /**
+   * Halves the span after a window that did not fit a tick's calls (to at most half that window, at least the
+   * shortest window). False when the span already is the shortest window (the caller fails the run).
+   */
+  private cutForCalls(st: EventsState, length: number, now: number): boolean {
+    st.spanCutAt = new Date(now).toISOString();
+    if (st.spanMs <= MIN_SPAN_MS) return false;
+    st.spanMs = Math.max(MIN_SPAN_MS, Math.min(st.spanMs, Math.floor(length / 2)));
+    return true;
+  }
+
   /** One log line per distinct key, until the key changes (log volume: one line per state change). */
   private readonly onceKeys = new Set<string>();
   private logOnce(key: string, line: Record<string, unknown>): void {
@@ -709,4 +793,21 @@ function classify(error: unknown, maxPages: number): WalkEnd {
     return { kind: 'budget' };
   }
   return { kind: 'error', error };
+}
+
+/**
+ * A due sweep is starved when it has made no progress for a whole `events.sweep_interval_minutes` since it became due
+ * (or since its last progress, if later).
+ */
+function sweepStarved(
+  st: EventsState,
+  now: number,
+  settings: Pick<EventsSettings, 'sweepIntervalMinutes'>,
+): boolean {
+  const interval = settings.sweepIntervalMinutes * 60_000;
+  if (interval <= 0) return false;
+  const dueAt =
+    st.sweep.lastFinishedAt === null ? 0 : Date.parse(st.sweep.lastFinishedAt) + interval;
+  const progress = st.sweep.progressAt === null ? 0 : Date.parse(st.sweep.progressAt);
+  return now - Math.max(dueAt, progress) >= interval;
 }

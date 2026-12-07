@@ -348,7 +348,7 @@ export const eventsSyncWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('unresolved_entities'), count: z.number().int().min(1) }),
   /** Events older than the oldest `events.event` partition: not stored. */
   z.object({ code: z.literal('history_skipped'), count: z.number().int().min(1) }),
-  /** A window was halved after a 504 (how many times in this run). */
+  /** A window was halved after a 504, a timeout, or because it did not fit a tick's calls (how many times in this run). */
   z.object({ code: z.literal('window_shrunk'), count: z.number().int().min(1) }),
   /** A window reported `total_capped` and was split (how many times in this run). */
   z.object({ code: z.literal('total_capped'), count: z.number().int().min(1) }),
@@ -360,6 +360,16 @@ export const eventsSyncWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('backfill_limited') }),
   /** The saved cursor could not be read (damaged value) and was replaced (D21-03f, like the rollup job). */
   z.object({ code: z.literal('cursor_invalid') }),
+  /**
+   * A due sweep made no progress for a whole `events.sweep_interval_minutes` (D21-03f security re-check N2): events
+   * DATOMS records late may be missing until it catches up.
+   */
+  z.object({ code: z.literal('sweep_starved') }),
+  /**
+   * The sweep met one instant holding more events than a tick's calls can read and went on past it (QA F4): events at
+   * that instant on the pages not read are missing (count of such instants).
+   */
+  z.object({ code: z.literal('sweep_instant_skipped'), count: z.number().int().min(1) }),
 ]);
 export type EventsSyncWarning = z.infer<typeof eventsSyncWarningSchema>;
 

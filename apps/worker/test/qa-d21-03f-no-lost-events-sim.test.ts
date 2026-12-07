@@ -506,7 +506,9 @@ async function runAndCheck(seed: number): Promise<void> {
 }
 
 /** `QA_SIM_SEEDS=4,6,7` runs other seeds; `QA_SIM_DEBUG=1` prints the call maxima and the last 400 runs. */
-const SEEDS = process.env.QA_SIM_SEEDS ? process.env.QA_SIM_SEEDS.split(',').map(Number) : [1, 5];
+const SEEDS = process.env.QA_SIM_SEEDS
+  ? process.env.QA_SIM_SEEDS.split(',').map(Number)
+  : [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 describe('QA D21-03f: no lost events over a long run with every failure DATOMS and the worker can have', () => {
   it.each(SEEDS)(
@@ -514,12 +516,6 @@ describe('QA D21-03f: no lost events over a long run with every failure DATOMS a
     (seed) => runAndCheck(seed),
     180_000,
   );
-
-  // QA finding F4 (qa-d21-03f-events-runner-findings.test.ts): with this seed a paced sweep's oldest event read is
-  // at its own `from`, the sweep never finishes, and late events are lost. Remove `fails` once F4 is fixed.
-  it.fails(
-    'seed 3 (QA finding F4, fails until fixed): late events are lost after a sweep stops at its own `from`',
-    () => runAndCheck(3),
-    180_000,
-  );
+  // Seed 3 is QA finding F4 (qa-d21-03f-events-runner-findings.test.ts): a paced sweep's oldest event read is at its
+  // own `from`. It used to be `it.fails` (the sweep never finished and late events were lost); it passes since the fix.
 });

@@ -192,9 +192,11 @@ nexus/
 │           │   │                           #   packets, latest values, parameters (events: events-sync)
 │           │   ├── asset-state.job.ts      # 300 s + after each catalogue sync: status and location from the Asset List
 │           │   ├── events-sync.job.ts      # 60 s x the events slow-down: Customer Events (ADR 0015), own 403 switch-off
-│           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401 (or a 403 of the Asset List / bulk)
+│           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401, or a 403 of the Asset List / bulk
+│           │   │                           #   (an events 403 stops only events-sync)
 │           │   ├── rollup.job.ts           # SQL once per CLOSED 5-min bucket (+2 poll intervals), then 1h, 1d (ADR 0007)
-│           │   └── maintenance.job.ts      # daily: create future partitions, drop old ones (archive deferred, ADR 0008)
+│           │   └── maintenance.job.ts      # daily: create future partitions (and the back months of events.event /
+│           │                               #   event_read for the events backfill), drop old ones (archive deferred, ADR 0008)
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)
 │           ├── pipeline/             # map SourceReading → DB writes, change detection, publish
 │           ├── publish/              # Web PubSub publisher (group per project)
