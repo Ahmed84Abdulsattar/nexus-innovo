@@ -11,6 +11,7 @@ import {
   Freshness,
   InfoList,
   Missing,
+  NameplateLabel,
   NumberOrDash,
   OrDash,
   StatusTag,
@@ -18,7 +19,13 @@ import {
 import { LatestValues } from './components/LatestValues';
 import { StatusTimeline } from './components/StatusTimeline';
 import { parseFilters, toSearchParams } from './filters';
-import { formatDay, formatDubaiFull, formatSeconds } from './format';
+import {
+  formatDay,
+  formatDubaiFull,
+  formatSeconds,
+  nameplateUnit,
+  TYPED_NAMEPLATE_KEYS,
+} from './format';
 import { isUuid } from './ids';
 
 /** The first day the API accepts for the timeline (docs/10). */
@@ -129,11 +136,33 @@ function IdentityPanel({ card }: { card: DeviceCard }) {
         <Field label="Serial number">
           <OrDash value={nameplate.serialNo} />
         </Field>
-        <Field label="Rated kVA">
-          <NumberOrDash value={nameplate.ratedKva} />
+        <Field
+          label={
+            <NameplateLabel
+              labels={nameplate.labels}
+              keyName={TYPED_NAMEPLATE_KEYS.ratedKva}
+              fallback="Rated kVA"
+            />
+          }
+        >
+          <NumberOrDash
+            value={nameplate.ratedKva}
+            unit={nameplateUnit(nameplate, TYPED_NAMEPLATE_KEYS.ratedKva)}
+          />
         </Field>
-        <Field label="Capacity">
-          <OrDash value={nameplate.capacity} />
+        <Field
+          label={
+            <NameplateLabel
+              labels={nameplate.labels}
+              keyName={TYPED_NAMEPLATE_KEYS.capacity}
+              fallback="Capacity"
+            />
+          }
+        >
+          <OrDash
+            value={nameplate.capacity}
+            unit={nameplateUnit(nameplate, TYPED_NAMEPLATE_KEYS.capacity)}
+          />
         </Field>
       </dl>
       <h3 className="mt-3 mb-1 text-xs font-medium tracking-wide text-fg-muted uppercase">
@@ -142,6 +171,8 @@ function IdentityPanel({ card }: { card: DeviceCard }) {
       <InfoList
         info={nameplate.info}
         truncated={nameplate.infoTruncated}
+        units={nameplate.units}
+        labels={nameplate.labels}
         label="Nameplate fields"
         emptyText="DATOMS sent no nameplate fields for this asset."
       />

@@ -39,6 +39,7 @@ async function cleanup(q: Query) {
   }
   await q('DELETE FROM core.asset WHERE external_id LIKE $1', assetLike);
   await q('DELETE FROM telemetry.parameter WHERE source_type_name LIKE $1', typeLike);
+  await q('DELETE FROM core.nameplate_field WHERE source_type_name LIKE $1', typeLike);
   await q(
     "DELETE FROM telemetry.status_map WHERE source_system = 'sample' AND source_value LIKE $1",
     typeLike,
@@ -81,6 +82,13 @@ async function seed() {
               ('sample', $1, 'e2e_idle', 'Idle run hour', 'Sec', 'fuel', 'duration_seconds')`,
       [`${TAG} DG`],
     );
+    // Q85: nameplate units and labels are data, per source system and DATOMS category name.
+    await q(
+      `INSERT INTO core.nameplate_field (source_system, source_type_name, key, label, unit)
+       VALUES ('sample', $1, 'capacity', 'Fuel tank capacity', 'L'),
+              ('sample', $1, 'battery_voltage', NULL, 'V')`,
+      [`${TAG} DG`],
+    );
     const insert = async (
       n: number,
       name: string,
@@ -118,7 +126,14 @@ async function seed() {
       model: 'C500 D5',
       serial: 'SN-0042',
       kva: 500,
-      info: { kva: 500, phase: '3', emission_norm: 'CPCB II', sl_no: null },
+      info: {
+        kva: 500,
+        phase: '3',
+        emission_norm: 'CPCB II',
+        sl_no: null,
+        capacity: 1000,
+        battery_voltage: 24,
+      },
       lifecycle: 'active',
       created: '2025-03-01T06:00:00Z',
     });
@@ -268,6 +283,10 @@ for (const viewport of [
       await expect(plate).toContainText('emission_norm');
       await expect(plate).toContainText('CPCB II');
       await expect(plate).toContainText('sl_no');
+      // Q85: the API's unit follows the value and its label names the key; no unit where none is sent.
+      await expect(plate).toContainText('Fuel tank capacity');
+      await expect(plate).toContainText('1,000 L');
+      await expect(plate).toContainText('24 V');
       const axe = await new AxeBuilder({ page }).analyze();
       expect(axe.violations.map((v) => v.id)).toEqual([]);
       const overflow = await page.evaluate(
@@ -285,6 +304,7 @@ for (const viewport of [
       await expect(identity).toContainText('SN-0042');
       await expect(identity).toContainText('CPCB II');
       await expect(identity).toContainText('01 Mar 2025');
+      await expect(identity.getByLabel('Nameplate fields')).toContainText('1,000 L');
       const statusPanel = page.getByRole('region', { name: 'Status', exact: true });
       await expect(statusPanel).toContainText(RUNNING);
       await expect(statusPanel).toContainText('observed by Nexus');

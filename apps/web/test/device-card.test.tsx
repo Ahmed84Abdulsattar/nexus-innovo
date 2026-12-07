@@ -385,6 +385,37 @@ describe('device card: identity, status and values as reported', () => {
     expect(within(fuel).queryByText(/1970/)).toBeNull();
   });
 
+  it('Q85: shows the nameplate units and labels the API sends, and no unit where it sends none', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(project.id, asset('Diesel generator DG-01'));
+        return HttpResponse.json({
+          ...card,
+          nameplate: {
+            ...card.nameplate,
+            ratedKva: 500,
+            capacity: '1000',
+            info: { kva: 500, capacity: 1000, battery_voltage: 24, phase: '3' },
+            units: { capacity: 'L', battery_voltage: 'V' },
+            labels: { capacity: 'Fuel tank capacity' },
+          },
+        });
+      }),
+    );
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const identity = region('Identity and nameplate');
+    // Typed fields: the API's label for `capacity` (key under it) and its unit; `kva` has none.
+    expect(within(identity).getAllByText('Fuel tank capacity')).toHaveLength(2);
+    expect(within(identity).getByText('1000 L')).toBeInTheDocument();
+    expect(within(identity).getByText('Rated kVA')).toBeInTheDocument();
+    const plate = within(identity).getByLabelText('Nameplate fields');
+    expect(within(plate).getByText('1,000 L')).toBeInTheDocument(); // a number, by rule 5
+    expect(within(plate).getByText('24 V')).toBeInTheDocument();
+    expect(within(plate).getAllByText('500')).toHaveLength(1); // kva: no unit added
+    expect(within(plate).getByText('3')).toBeInTheDocument();
+  });
+
   it('shows the error with a retry for a server problem', async () => {
     server.use(
       http.get('*/v1/assets/:assetId', () =>

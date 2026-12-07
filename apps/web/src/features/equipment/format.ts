@@ -1,3 +1,4 @@
+import type { Nameplate } from '@nexus/shared';
 import { formatReported, formatReportedNumber } from '../../lib/format-reported';
 
 export { formatReported };
@@ -101,6 +102,29 @@ export function formatSeconds(seconds: number): string {
   if (seconds % 3600 === 0) return `${formatReportedNumber(seconds / 3600)} h`;
   if (seconds % 60 === 0) return `${formatReportedNumber(seconds / 60)} min`;
   return `${formatReportedNumber(seconds)} s`;
+}
+
+/**
+ * The `asset_info` keys of the typed nameplate fields, as the API defines them (docs/10, equipment
+ * list): `nameplate.units` and `nameplate.labels` are keyed by `asset_info` key, and `ratedKva` is the
+ * key `kva`, `capacity` the key `capacity`. Nothing else names a nameplate key.
+ */
+export const TYPED_NAMEPLATE_KEYS = { ratedKva: 'kva', capacity: 'capacity' } as const;
+
+const nonBlank = (text: string | undefined) =>
+  text !== undefined && text.trim() !== '' ? text : null;
+
+/**
+ * The unit the API sent for one nameplate key (Q85, `nameplate.units`), shown after the value as
+ * plain text; `null` when the API sent none (no unit is ever guessed).
+ */
+export function nameplateUnit(nameplate: Pick<Nameplate, 'units'>, key: string): string | null {
+  return Object.hasOwn(nameplate.units ?? {}, key) ? nonBlank(nameplate.units?.[key]) : null;
+}
+
+/** The label the API sent for one nameplate key (Q85, `nameplate.labels`); `null` = show the key. */
+export function nameplateLabel(nameplate: Pick<Nameplate, 'labels'>, key: string): string | null {
+  return Object.hasOwn(nameplate.labels ?? {}, key) ? nonBlank(nameplate.labels?.[key]) : null;
 }
 
 /** The label of a missing DATOMS status (an asset with no stored status). */

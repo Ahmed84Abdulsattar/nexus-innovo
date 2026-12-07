@@ -40,6 +40,8 @@ const NAMEPLATES: Record<string, Partial<EquipmentItem['nameplate']> & { categor
     'Solar inverter SI-01': {
       capacity: '100 kWp',
       info: { system_capacity_kwp: 100 },
+      // Q85: the API's unit per asset_info key (core.nameplate_field), sent only where the reference has one.
+      units: { system_capacity_kwp: 'kWp' },
       categoryName: 'Solar',
     },
   };
@@ -65,6 +67,8 @@ function toEquipment(asset: ProjectAssetItem): EquipmentItem {
       capacity: plate.capacity ?? null,
       info: plate.info ?? {},
       infoTruncated: false,
+      units: plate.units ?? {},
+      labels: plate.labels ?? {},
     },
     statusSourceValue: asset.statusSourceValue,
     statusDisplay: asset.statusDisplay,
