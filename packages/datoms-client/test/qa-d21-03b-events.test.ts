@@ -5,19 +5,23 @@ import {
   DatomsApi,
   DatomsApiError,
   DatomsClient,
-  DatomsNetworkError,
+  DatomsEventsWalkIncompleteError,
   DatomsWindowTooSlowError,
+  EVENTS_MAX_TRIES,
   ENDPOINT_EVENTS,
   EVENTS_TOTAL_CAP,
   EVENT_MAX_BYTES,
   EVENT_MESSAGE_MAX_CHARS,
+  InMemoryBudgetStore,
   InMemoryPageSizeStore,
+  createDatomsConfig,
   mapEvent,
   mapEventsPage,
   type MappedEvent,
   type MappedEventsPage,
 } from '../src/index.js';
 import {
+  TEST_TOKEN,
   errorReply,
   fakeFetch,
   rig,
@@ -424,7 +428,9 @@ async function collect(it: AsyncIterable<MappedEventsPage>): Promise<MappedEvent
 }
 
 describe('QA walker: totals, empty pages and page counts', () => {
-  it('total exactly 100,000 without the flag: every page says totalCapped, so the caller can split', async () => {
+  it('total exactly 100,000 without the flag counts as capped: that page is yielded and ends the walk', async () => {
+    // Updated after the security review (M2): a capped page is now the last page of the walk, even when the caller
+    // keeps reading (before, the walk went on and every page said totalCapped).
     const r = eventsRig((call) =>
       reply([`e${pageOf(call)}`], {
         page: pageOf(call),
@@ -434,12 +440,11 @@ describe('QA walker: totals, empty pages and page counts', () => {
       }),
     );
     const it = r.api.listEvents(WINDOW);
-    const first = (await it.next()).value as MappedEventsPage;
-    const second = (await it.next()).value as MappedEventsPage;
-    expect(first.totalCapped).toBe(true);
-    expect(second.totalCapped).toBe(true);
-    await it.return(undefined);
-    expect(r.calls).toHaveLength(2);
+    const first = await it.next();
+    expect((first.value as MappedEventsPage).totalCapped).toBe(true);
+    const second = await it.next();
+    expect(second.done).toBe(true);
+    expect(r.calls).toHaveLength(1);
   });
 
   it('total_capped: the walk yields the first page and makes no further call once the caller stops', async () => {
@@ -473,12 +478,19 @@ describe('QA walker: totals, empty pages and page counts', () => {
     expect(r.calls).toHaveLength(1);
   });
 
-  it('an empty page in the middle ends the walk, whatever total_pages says', async () => {
+  it('an empty page before the last page reported is pages_short: not yielded, the walk is incomplete', async () => {
+    // Updated after the security re-check (N2): an early empty page used to end the walk normally (so the caller
+    // would advance its read mark past events it never read); it now throws.
     const r = eventsRig((call) =>
       reply(pageOf(call) === 2 ? [] : ['x'], { page: pageOf(call), total: 30, total_pages: 5 }),
     );
-    const pages = await collect(r.api.listEvents(WINDOW));
-    expect(pages).toHaveLength(2);
+    const seen: MappedEventsPage[] = [];
+    const err = await (async () => {
+      for await (const p of r.api.listEvents(WINDOW)) seen.push(p);
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(1);
+    expect(err).toBeInstanceOf(DatomsEventsWalkIncompleteError);
+    expect(err).toMatchObject({ reason: 'pages_short', pagesRead: 1, attempts: 1 });
     expect(r.calls).toHaveLength(2);
   });
 
@@ -502,6 +514,9 @@ describe('QA walker: totals, empty pages and page counts', () => {
   });
 
   it('total_pages smaller than the total implies: the walk trusts total_pages and stops', async () => {
+    // QA finding (documents current behaviour): total 5,000 at limit 1,000 means 5 pages, but DATOMS says 1. The
+    // walk returns normally after one page, so the caller treats the window as complete although `total` says 4,999
+    // events were not read. Fail-closed would be an incomplete walk when ceil(total / limit) > total_pages.
     const r = eventsRig((call) =>
       reply(['x'], { page: pageOf(call), total: 5_000, total_pages: 1, total_capped: false }),
     );
@@ -517,10 +532,20 @@ describe('QA walker: totals, empty pages and page counts', () => {
     expect(r.calls).toHaveLength(4);
   });
 
-  it('total_pages 0 with rows on page 1: one page, then stop (no second call)', async () => {
+  it('total_pages 0 with rows on page 1 is pages_beyond_total: nothing yielded, one call', async () => {
+    // Updated after the security review (M2): rows past the reported page count are not trusted.
     const r = eventsRig(() => reply(['x'], { page: 1, total: 0, total_pages: 0 }));
-    const pages = await collect(r.api.listEvents(WINDOW));
-    expect(pages[0]!.events).toHaveLength(1);
+    const seen: MappedEventsPage[] = [];
+    const err = await (async () => {
+      for await (const p of r.api.listEvents(WINDOW)) seen.push(p);
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(0);
+    expect(err).toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'pages_beyond_total',
+      pagesRead: 0,
+      attempts: 1,
+    });
     expect(r.calls).toHaveLength(1);
   });
 
@@ -545,13 +570,17 @@ describe('QA walker: totals, empty pages and page counts', () => {
       now: () => T0,
       log: { info: log, warn: log, error: log },
     });
-    const pages = await collect(api.listEvents(WINDOW));
+    const pages: MappedEventsPage[] = [];
+    const err = await (async () => {
+      for await (const p of api.listEvents(WINDOW)) pages.push(p);
+    })().catch((e: unknown) => e);
     expect(f.calls).toHaveLength(100);
     expect(pages).toHaveLength(100);
-    expect(lines).toContain('events walk hit the page cap');
-    // QA finding: the walk ends without an error and the pages said totalCapped: false, so the caller cannot tell
-    // this truncated walk from a complete one (it would advance readThrough). See the QA report.
-    expect(pages.every((p) => !p.totalCapped)).toBe(true);
+    // Updated after the security review (M2): the earlier QA finding (a silent, truncated walk) is fixed. Page 101 is
+    // never requested; the walk throws page_cap with 0 attempts, so the caller never advances its read mark.
+    expect(err).toBeInstanceOf(DatomsEventsWalkIncompleteError);
+    expect(err).toMatchObject({ reason: 'page_cap', pagesRead: 100, attempts: 0 });
+    expect(lines).toContain('DATOMS events walk hit the page cap: the window is not complete');
   });
 });
 
@@ -812,21 +841,29 @@ describe('QA errors', () => {
     expect(r.calls.filter((c) => !c.path.startsWith('/events'))).toHaveLength(5);
   });
 
-  it('502 backs off (1 s, 2 s with jitter) and then succeeds; five 502s end in a server error', async () => {
+  it('502 backs off once (1 s with jitter) and then succeeds; two 502s end in a server error (2 tries)', async () => {
+    // Updated after the security review (M1): an events page gets EVENTS_MAX_TRIES (2) tries, not the 5 of bulk.
+    expect(EVENTS_MAX_TRIES).toBe(2);
     const r = eventsRig((_c, n) =>
-      n <= 2 ? errorReply(502, 'BAD_GATEWAY') : reply(['x'], { page: 1, total: 1, total_pages: 1 }),
+      n === 1
+        ? errorReply(502, 'BAD_GATEWAY')
+        : reply(['x'], { page: 1, total: 1, total_pages: 1 }),
     );
-    expect(await collect(r.api.listEvents(WINDOW))).toHaveLength(1);
-    expect(r.waits).toEqual([750, 1_500]);
+    const pages = await collect(r.api.listEvents(WINDOW));
+    expect(pages).toHaveLength(1);
+    expect((pages[0] as MappedEventsPage & { attempts: number }).attempts).toBe(2);
+    expect(r.waits).toEqual([750]);
     const dead = eventsRig(() => errorReply(502, 'BAD_GATEWAY'));
     await expect(collect(dead.api.listEvents(WINDOW))).rejects.toMatchObject({
       name: 'DatomsApiError',
       status: 502,
       kind: 'server',
       endpoint: ENDPOINT_EVENTS,
+      attempts: 2,
     });
-    expect(dead.calls).toHaveLength(5);
-    expect(dead.waits).toHaveLength(4);
+    expect(dead.calls).toHaveLength(2);
+    expect(dead.waits).toHaveLength(1);
+    expect(dead.callStore.records.map((c) => c.status)).toEqual([502, 502]);
   });
 
   it('503 with Retry-After waits the longer of backoff and Retry-After, and pauses only events', async () => {
@@ -871,21 +908,455 @@ describe('QA errors', () => {
     expect(r.lines.join('\n')).not.toContain(testConfig.token);
   });
 
-  it('a client-side timeout (network error) on events is retried 5 times, not mapped to window-too-slow', async () => {
-    // Documents current behaviour (QA observation): only a DATOMS 504 halves the window; our own 30 s timeout is a
-    // network error, retried with backoff, every try spending the events quota.
-    const impl = (() =>
-      Promise.reject(
-        new DOMException('The operation timed out.', 'TimeoutError'),
-      )) as unknown as typeof fetch;
-    const r = rig(impl);
-    r.clock.t = T0;
-    const err = await collect(r.api.listEvents(WINDOW)).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(DatomsNetworkError);
-    expect(err).not.toBeInstanceOf(DatomsWindowTooSlowError);
-    expect(r.callStore.records).toHaveLength(5);
-    expect(r.callStore.records.every((c) => c.status === 0 && c.endpoint === ENDPOINT_EVENTS)).toBe(
-      true,
+  it('our own request timeout on events is DatomsWindowTooSlowError (timedOut), one attempt, never retried', async () => {
+    // Updated after the security review (M1): it used to be a network error retried 5 times, each spending the
+    // events quota. A fetch that hangs until the DatomsHttp timeout (20 ms here) fires.
+    let n = 0;
+    const impl = ((_u: unknown, init?: RequestInit) => {
+      n++;
+      return new Promise((_ok, fail) => {
+        init?.signal?.addEventListener('abort', () => fail(init.signal?.reason), { once: true });
+      });
+    }) as unknown as typeof fetch;
+    const callStore = new InMemoryBudgetStore();
+    const api = new DatomsApi({
+      client: new DatomsClient(testConfig, impl, 20),
+      budget: new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => T0 }),
+      callStore,
+      pageSizes: new InMemoryPageSizeStore(),
+      now: () => T0,
+      sleep: () => Promise.resolve(),
+      retry: { random: () => 0.5 },
+    });
+    const err = await collect(api.listEvents(WINDOW)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DatomsWindowTooSlowError);
+    expect(err).toMatchObject({
+      timedOut: true,
+      status: 0,
+      code: 'TIMEOUT',
+      kind: 'server',
+      endpoint: ENDPOINT_EVENTS,
+      attempts: 1,
+    });
+    expect(n).toBe(1);
+    // The one try is still recorded against the events quota (status 0).
+    expect(callStore.records.map((c) => [c.endpoint, c.status])).toEqual([[ENDPOINT_EVENTS, 0]]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Re-QA after the two security rounds (2026-12-07): request building, pages_short, maxPages, readTo, the window
+// echo, events outside the window, retries and attempts, the per-group slow-down.
+// ---------------------------------------------------------------------------------------------------------------
+
+const isoAt = (ms: number) => new Date(ms).toISOString();
+
+/** A page with an optional `window` echo; events at `generatedAt` (default inside WINDOW). */
+function echoReply(
+  ids: string[],
+  pagination: Record<string, unknown>,
+  window?: Record<string, unknown>,
+  generatedAt?: number,
+): FakeReply {
+  return {
+    body: {
+      success: true,
+      data: ids.map((id) =>
+        generatedAt === undefined ? ev(id) : raw({ id, generated_at: isoAt(generatedAt) }),
+      ),
+      pagination: { limit: 1000, total: ids.length, total_capped: false, ...pagination },
+      ...(window ? { window } : {}),
+    },
+  };
+}
+
+type WalkPage = MappedEventsPage & { attempts: number; readTo: Date };
+
+async function walkAll(
+  api: DatomsApi,
+  window: { from: Date; to: Date } = WINDOW,
+  options: { maxPages?: number } = {},
+): Promise<{ pages: WalkPage[]; error: unknown }> {
+  const pages: WalkPage[] = [];
+  try {
+    for await (const p of api.listEvents(window, options)) pages.push(p);
+    return { pages, error: undefined };
+  } catch (error) {
+    return { pages, error };
+  }
+}
+
+describe('QA re-check: request building through listEvents', () => {
+  it('every page: from and to in UTC with Z, page, limit=1000; never category; each key once; same window', async () => {
+    const r = eventsRig((call) => reply(['x'], { page: pageOf(call), total: 3, total_pages: 3 }));
+    // A window given in the Dubai offset is still sent in UTC.
+    const dubai = {
+      from: new Date('2026-10-18T15:00:00+04:00'),
+      to: new Date('2026-10-18T16:00:00+04:00'),
+    };
+    await collect(r.api.listEvents(dubai));
+    expect(r.calls).toHaveLength(3);
+    for (const [i, c] of r.calls.entries()) {
+      expect(c.method).toBe('GET');
+      expect(c.path.startsWith('/events?')).toBe(true);
+      const q = new URL(`https://x${c.path}`).searchParams;
+      expect([...q.keys()]).toEqual(['from', 'to', 'page', 'limit']);
+      expect(q.get('from')).toBe('2026-10-18T11:00:00.000Z');
+      expect(q.get('to')).toBe('2026-10-18T12:00:00.000Z');
+      expect(q.get('page')).toBe(String(i + 1));
+      expect(q.get('limit')).toBe('1000');
+      expect(q.has('category')).toBe(false);
+    }
+  });
+
+  it('bad windows throw DatomsEventsWindowError before any request; the exact limits are accepted', async () => {
+    const DAY = 24 * HOUR;
+    const r = eventsRig(() => reply([], { page: 1, total: 0, total_pages: 0 }));
+    const bad = [
+      { from: new Date(T0), to: new Date(T0 - 1) }, // from after to
+      { from: new Date(T0 - 31 * DAY - 1), to: new Date(T0) }, // 31 days + 1 ms
+      { from: new Date(T0 - 365 * DAY - 1), to: new Date(T0 - 364 * DAY) }, // starts 365 days + 1 ms ago
+      { from: new Date(Number.NaN), to: new Date(T0) },
+      { from: new Date(T0 - HOUR), to: new Date(Number.NaN) },
+    ];
+    for (const w of bad) {
+      const { error, pages } = await walkAll(r.api, w);
+      expect(error).toMatchObject({ name: 'DatomsEventsWindowError' });
+      expect(error).toBeInstanceOf(RangeError);
+      expect(pages).toHaveLength(0);
+    }
+    expect(r.calls).toHaveLength(0);
+    const good = [
+      { from: new Date(T0), to: new Date(T0) }, // zero length
+      { from: new Date(T0 - 31 * DAY), to: new Date(T0) }, // exactly 31 days
+      { from: new Date(T0 - 365 * DAY), to: new Date(T0 - 364 * DAY) }, // starts exactly 365 days ago
+      { from: new Date(T0 - HOUR), to: new Date(T0 + HOUR) }, // a `to` after now (DATOMS reads it as now)
+    ];
+    for (const w of good) expect((await walkAll(r.api, w)).error).toBeUndefined();
+    expect(r.calls).toHaveLength(good.length);
+  });
+});
+
+describe('QA re-check: DATOMS_LIVE=false', () => {
+  it('a client built with live false refuses the events call before fetch is ever called', async () => {
+    const f = fakeFetch(() => reply(['x'], { page: 1, total: 1, total_pages: 1 }));
+    const callStore = new InMemoryBudgetStore();
+    const api = new DatomsApi({
+      client: new DatomsClient(
+        createDatomsConfig(
+          { baseUrl: testConfig.baseUrl, orgId: '20283', token: TEST_TOKEN, live: false },
+          { extraAllowedHosts: ['datoms.test'] },
+        ),
+        f.impl,
+      ),
+      budget: new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => T0 }),
+      callStore,
+      pageSizes: new InMemoryPageSizeStore(),
+      now: () => T0,
+      sleep: () => Promise.resolve(),
+    });
+    const { error } = await walkAll(api);
+    expect(String((error as Error).message)).toMatch(/DATOMS_LIVE/);
+    expect(f.calls).toHaveLength(0);
+    // Observation: the refusal is still booked as one status-0 events call (see the QA report).
+    expect(callStore.records.map((c) => [c.endpoint, c.status])).toEqual([[ENDPOINT_EVENTS, 0]]);
+  });
+});
+
+describe('QA re-check: pages_short, mismatches and maxPages', () => {
+  it('the page count grows on page 2, then page 3 is empty: pages_short (the largest count so far wins)', async () => {
+    const r = eventsRig((call) => {
+      const p = pageOf(call);
+      return reply(p === 3 ? [] : ['x'], { page: p, total: 4, total_pages: p === 1 ? 2 : 4 });
+    });
+    const { pages, error } = await walkAll(r.api);
+    expect(pages).toHaveLength(2);
+    expect(error).toMatchObject({ reason: 'pages_short', pagesRead: 2, attempts: 1 });
+    expect(r.calls).toHaveLength(3);
+  });
+
+  it('pages_short carries the attempts of the failing page (a 503, then the early empty page: 2)', async () => {
+    const r = eventsRig((call, n) => {
+      if (n === 2) return errorReply(503, 'SERVICE_UNAVAILABLE');
+      const p = pageOf(call);
+      return reply(p === 2 ? [] : ['x'], { page: p, total: 3, total_pages: 3 });
+    });
+    const { pages, error } = await walkAll(r.api);
+    expect(pages.map((p) => p.attempts)).toEqual([1]);
+    expect(error).toMatchObject({ reason: 'pages_short', pagesRead: 1, attempts: 2 });
+  });
+
+  it('page_mismatch on page 1 (DATOMS answers another page) and limit_mismatch: nothing yielded', async () => {
+    for (const [pagination, reason] of [
+      [{ page: 2, total: 3, total_pages: 3 }, 'page_mismatch'],
+      [{ page: 1, limit: 999, total: 3, total_pages: 3 }, 'limit_mismatch'],
+      [{ page: 1, limit: 1001, total: 3, total_pages: 3 }, 'limit_mismatch'],
+    ] as const) {
+      const r = eventsRig(() => reply(['x'], pagination));
+      const { pages, error } = await walkAll(r.api);
+      expect(pages).toHaveLength(0);
+      expect(error).toMatchObject({ reason, pagesRead: 0, attempts: 1 });
+      expect(r.calls).toHaveLength(1);
+    }
+  });
+
+  it('maxPages: 1 to 100 only (RangeError, no request); 1 reads one page; 100 is the default', async () => {
+    const r = eventsRig((call) => reply(['x'], { page: pageOf(call), total: 2, total_pages: 2 }));
+    for (const maxPages of [0, -1, 101, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect((await walkAll(r.api, WINDOW, { maxPages })).error).toBeInstanceOf(RangeError);
+    }
+    expect(r.calls).toHaveLength(0);
+    const one = await walkAll(r.api, WINDOW, { maxPages: 1 });
+    expect(one.pages).toHaveLength(1);
+    expect(one.error).toMatchObject({ reason: 'page_cap', pagesRead: 1, attempts: 0 });
+    expect(r.calls).toHaveLength(1);
+    expect((await walkAll(r.api, WINDOW, { maxPages: 100 })).error).toBeUndefined();
+  });
+});
+
+describe('QA re-check: readTo and the window echo', () => {
+  const MIN10 = 10 * MIN;
+
+  it('a poll window ending now, clamped by DATOMS: readTo is the smallest echoed `to` so far, page by page', async () => {
+    const poll = { from: new Date(T0 - 15 * MIN), to: new Date(T0) };
+    const echoTo = [T0 - 2 * MIN, T0 - 1 * MIN];
+    const r = eventsRig((call) => {
+      const p = pageOf(call);
+      return echoReply(
+        ['x'],
+        { page: p, total_pages: 2 },
+        { from: isoAt(poll.from.getTime()), to: isoAt(echoTo[p - 1]!) },
+        T0 - 5 * MIN,
+      );
+    });
+    const { pages, error } = await walkAll(r.api, poll);
+    expect(error).toBeUndefined();
+    expect(pages.map((p) => p.readTo.toISOString())).toEqual([
+      isoAt(T0 - 2 * MIN),
+      isoAt(T0 - 2 * MIN),
+    ]);
+  });
+
+  it('a `to` in the future echoed as now: accepted, readTo = now; no echo: readTo = the requested `to`', async () => {
+    const future = { from: new Date(T0 - HOUR), to: new Date(T0 + 5 * MIN) };
+    const r = eventsRig(() =>
+      echoReply(['x'], { page: 1, total_pages: 1 }, { from: isoAt(T0 - HOUR), to: isoAt(T0) }),
     );
+    const { pages, error } = await walkAll(r.api, future);
+    expect(error).toBeUndefined();
+    expect(pages[0]!.readTo.toISOString()).toBe(isoAt(T0));
+    const none = eventsRig(() => echoReply(['x'], { page: 1, total_pages: 1 }));
+    expect((await walkAll(none.api)).pages[0]!.readTo.toISOString()).toBe(isoAt(T0));
+  });
+
+  it('a past window must come back whole: 2 s short is window_mismatch; within 1 s is accepted', async () => {
+    const past = { from: new Date(T0 - 2 * HOUR), to: new Date(T0 - HOUR) };
+    const at = (toMs: number) =>
+      eventsRig(() =>
+        echoReply(
+          ['x'],
+          { page: 1, total_pages: 1 },
+          { from: isoAt(past.from.getTime()), to: isoAt(toMs) },
+          T0 - 90 * MIN,
+        ),
+      );
+    const short = await walkAll(at(past.to.getTime() - 2_000).api, past);
+    expect(short.pages).toHaveLength(0);
+    expect(short.error).toMatchObject({ reason: 'window_mismatch', pagesRead: 0, attempts: 1 });
+    const near = await walkAll(at(past.to.getTime() - 500).api, past);
+    expect(near.error).toBeUndefined();
+    // readTo follows the echo even inside the tolerance (never later than asked).
+    expect(near.pages[0]!.readTo.toISOString()).toBe(isoAt(past.to.getTime() - 500));
+  });
+
+  it.each([
+    ['`to` later than asked by 2 s', 0, 2_000],
+    ['`from` 2 s later than asked', 2_000, 0],
+    ['`from` 2 s earlier than asked', -2_000, 0],
+    ['a clamped `to` more than 10 minutes before now', 0, -(MIN10 + 1_000)],
+  ] as const)('%s is window_mismatch', async (_label, fromShift, toShift) => {
+    const poll = { from: new Date(T0 - 15 * MIN), to: new Date(T0) };
+    const r = eventsRig(() =>
+      echoReply(
+        ['x'],
+        { page: 1, total_pages: 1 },
+        { from: isoAt(poll.from.getTime() + fromShift), to: isoAt(T0 + toShift) },
+        T0 - 14 * MIN,
+      ),
+    );
+    const { pages, error } = await walkAll(r.api, poll);
+    expect(pages).toHaveLength(0);
+    expect(error).toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'window_mismatch',
+    });
+  });
+
+  it('a clamped `to` before `from` is window_mismatch', async () => {
+    const poll = { from: new Date(T0 - 2 * MIN), to: new Date(T0) };
+    const r = eventsRig(() =>
+      echoReply(
+        [],
+        { page: 1, total_pages: 0 },
+        { from: isoAt(poll.from.getTime()), to: isoAt(T0 - 3 * MIN) },
+      ),
+    );
+    expect((await walkAll(r.api, poll)).error).toMatchObject({ reason: 'window_mismatch' });
+  });
+
+  it('a mismatch on page 2 keeps page 1 (already yielded) and throws with pagesRead 1', async () => {
+    // WINDOW ends at T0 = now, so a clamp of 30 minutes is beyond the 10-minute allowance.
+    const r = eventsRig((call) => {
+      const p = pageOf(call);
+      return echoReply(
+        ['x'],
+        { page: p, total_pages: 2 },
+        { from: isoAt(WINDOW.from.getTime()), to: isoAt(p === 1 ? T0 : T0 - HOUR / 2) },
+      );
+    });
+    const { pages, error } = await walkAll(r.api);
+    expect(pages).toHaveLength(1);
+    expect(error).toMatchObject({ reason: 'window_mismatch', pagesRead: 1 });
+  });
+
+  it('QA finding (documents current behaviour): an echo that is present but unreadable counts as no echo', async () => {
+    // docs/07 section 2.5 accepts a response with NO echo for now (TODO Q77). An echo that is present but not a
+    // strict ISO instant (or only half there) is dropped by mapEventsPage, so it is accepted the same way and
+    // readTo stays at the requested `to`. Fail-closed would be window_mismatch. See the QA report.
+    for (const window of [
+      { from: '2026-10-18', to: isoAt(T0) },
+      { from: isoAt(T0 - 3 * HOUR), to: 'now' },
+      { from: isoAt(T0 - 3 * HOUR) },
+    ]) {
+      const r = eventsRig(() => echoReply(['x'], { page: 1, total_pages: 1 }, window));
+      const { pages, error } = await walkAll(r.api);
+      expect(error).toBeUndefined();
+      expect(pages[0]!.readTo.toISOString()).toBe(isoAt(T0));
+    }
+  });
+});
+
+describe('QA re-check: every event must be inside the window asked for', () => {
+  const past = { from: new Date(T0 - 2 * HOUR), to: new Date(T0 - HOUR) };
+
+  it.each([
+    ['1,001 ms after `to`', T0 - HOUR + 1_001],
+    ['1,001 ms before `from`', T0 - 2 * HOUR - 1_001],
+    ['a day before `from`', T0 - 26 * HOUR],
+  ] as const)(
+    'an event %s is window_mismatch, with a matching echo and with none',
+    async (_l, at) => {
+      for (const echo of [
+        { from: isoAt(past.from.getTime()), to: isoAt(past.to.getTime()) },
+        undefined,
+      ]) {
+        const r = eventsRig(() => echoReply(['x'], { page: 1, total_pages: 1 }, echo, at));
+        const { pages, error } = await walkAll(r.api, past);
+        expect(pages).toHaveLength(0);
+        expect(error).toMatchObject({ reason: 'window_mismatch', attempts: 1 });
+      }
+    },
+  );
+
+  it('an invalid event (unusable generated_at) is counted, not a window mismatch', async () => {
+    const r = eventsRig(() => ({
+      body: {
+        data: [raw({ id: 'bad', generated_at: 'yesterday' }), ev('ok')],
+        pagination: { page: 1, limit: 1000, total: 2, total_pages: 1, total_capped: false },
+      },
+    }));
+    const { pages, error } = await walkAll(r.api);
+    expect(error).toBeUndefined();
+    expect(pages[0]).toMatchObject({ invalid: 1 });
+    expect(pages[0]!.events.map((e) => e.externalId)).toEqual(['ok']);
+  });
+});
+
+describe('QA re-check: tries and attempts', () => {
+  it('two short 429s: 2 tries, then a DatomsApiError with attempts 2; only events is paused', async () => {
+    const r = eventsRig(() => errorReply(429, 'RATE_LIMIT_EXCEEDED', { 'retry-after': '2' }));
+    const { error } = await walkAll(r.api);
+    expect(error).toMatchObject({
+      name: 'DatomsApiError',
+      status: 429,
+      endpoint: ENDPOINT_EVENTS,
+      attempts: 2,
+    });
+    expect(r.calls).toHaveLength(2);
+    expect(r.budget.blockedUntilMs('events')).toBeGreaterThan(0);
+    expect(r.budget.blockedUntilMs('bulk')).toBe(0);
+    expect(r.budget.blockedUntilMs('assets')).toBe(0);
+  });
+
+  it('a long Retry-After ends the page after one request: BudgetSkippedError with attempts 1', async () => {
+    const r = eventsRig(() => errorReply(429, 'RATE_LIMIT_EXCEEDED', { 'retry-after': '3600' }));
+    const { error } = await walkAll(r.api);
+    expect(error).toBeInstanceOf(BudgetSkippedError);
+    expect(error).toMatchObject({ attempts: 1 });
+    expect(r.calls).toHaveLength(1);
+    // The next walk is refused by the pause before any request: attempts 0.
+    const again = await walkAll(r.api);
+    expect(again.error).toMatchObject({ name: 'BudgetSkippedError', attempts: 0 });
+    expect(r.calls).toHaveLength(1);
+  });
+
+  it('400 and 401 are one attempt each, never retried', async () => {
+    for (const [status, code] of [
+      [400, 'VALIDATION_ERROR'],
+      [401, 'UNAUTHORIZED'],
+    ] as const) {
+      const r = eventsRig(() => errorReply(status, code));
+      const { error } = await walkAll(r.api);
+      expect(error).toMatchObject({ status, attempts: 1 });
+      expect(r.calls).toHaveLength(1);
+    }
+  });
+
+  it('a 504 after a good page: page 1 kept (attempts 1), then DatomsWindowTooSlowError (attempts 1), no wait', async () => {
+    const r = eventsRig((call) =>
+      pageOf(call) === 2
+        ? errorReply(504, 'GATEWAY_TIMEOUT')
+        : reply(['x'], { page: 1, total: 2, total_pages: 2 }),
+    );
+    const { pages, error } = await walkAll(r.api);
+    expect(pages.map((p) => p.attempts)).toEqual([1]);
+    expect(error).toBeInstanceOf(DatomsWindowTooSlowError);
+    expect(error).toMatchObject({ status: 504, timedOut: false, attempts: 1 });
+    expect(r.calls).toHaveLength(2);
+    expect(r.waits).toEqual([]);
+  });
+
+  it('the attempts of a walk add up to the HTTP requests sent (what the job counts against its tick budget)', async () => {
+    const r = eventsRig((call, n) =>
+      n === 2 || n === 4
+        ? errorReply(503, 'SERVICE_UNAVAILABLE')
+        : reply(['x'], { page: pageOf(call), total: 3, total_pages: 3 }),
+    );
+    const { pages, error } = await walkAll(r.api);
+    expect(error).toBeUndefined();
+    expect(pages.map((p) => p.attempts)).toEqual([1, 2, 2]);
+    expect(pages.reduce((s, p) => s + p.attempts, 0)).toBe(r.calls.length);
+  });
+});
+
+describe('QA re-check: the per-group slow-down', () => {
+  it('events at 97% of its 5-minute cap: events 5x, bulk 1x, overall 5x; bulk use never slows events', () => {
+    const b = new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => T0 });
+    b.record(T0 - MIN, 0, 29, 'events');
+    expect(b.slowdownFactor('events')).toBe(5);
+    expect(b.slowdownFactor('bulk')).toBe(1);
+    expect(b.slowdownFactor('assets')).toBe(1);
+    expect(b.slowdownFactor()).toBe(5);
+    const busyBulk = new BudgetTracker({ fleetSize: 500, maxShare: 1, now: () => T0 });
+    busyBulk.record(T0 - 1_000, 0, 230, 'bulk'); // 230 of 240 requests a minute
+    expect(busyBulk.slowdownFactor('bulk')).toBe(5);
+    expect(busyBulk.slowdownFactor('events')).toBe(1);
+  });
+
+  it('DatomsApi.slowdownFactor passes the group through', () => {
+    const r = eventsRig(() => reply([], { page: 1, total: 0, total_pages: 0 }));
+    r.budget.record(T0 - MIN, 0, 25, 'events'); // 83%: 2x
+    expect(r.api.slowdownFactor('events')).toBe(2);
+    expect(r.api.slowdownFactor('bulk')).toBe(1);
   });
 });

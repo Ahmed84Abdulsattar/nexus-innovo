@@ -115,11 +115,124 @@ describe('QA FakeConnector', () => {
   });
 
   it('pages are yielded as scripted, unchanged (totalCapped, invalid and paramsDropped pass through)', async () => {
+    // Updated after the security re-check (N1): every yielded page now also carries `readTo` (the requested `to`
+    // when the script gives none), like the real client.
     const p1 = eventPage([fakeEvent()], { invalid: 3, paramsDropped: 2 });
     const p2 = eventPage([], { totalCapped: true });
     const c = new FakeConnector({ events: () => [p1, p2] });
-    expect(await read(c, win(1))).toEqual([p1, p2]);
+    const w = win(1);
+    expect(await read(c, w)).toEqual([
+      { ...p1, readTo: w.to },
+      { ...p2, readTo: w.to },
+    ]);
     expect(c.eventReads[0]).toMatchObject({ pages: 2, stoppedEarly: false });
+  });
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Re-QA after the two security rounds (2026-12-07): attempts, budget skips, maxPages and readTo.
+  // -------------------------------------------------------------------------------------------------------------
+
+  it('eventCalls adds each page attempts and each error attempts (budget_skipped 0, retry_after_skip 1)', async () => {
+    const cases: [Error, number][] = [
+      [fakeSourceError('budget_skipped'), 0],
+      [fakeSourceError('retry_after_skip'), 1],
+      [fakeSourceError('timed_out'), 1],
+      [fakeSourceError('window_too_slow'), 1],
+      [fakeSourceError('server'), 2],
+      [fakeSourceError('rate_limited'), 2],
+      [fakeSourceError('forbidden'), 1],
+      [new Error('no attempts field'), 1],
+    ];
+    for (const [error, attempts] of cases) {
+      const c = new FakeConnector({
+        events: () => [eventPage([fakeEvent()], { attempts: 2 }), error],
+      });
+      await expect(read(c, win(1))).rejects.toBe(error);
+      expect(c.eventCalls).toBe(2 + attempts);
+      expect(c.eventReads[0]).toMatchObject({ pages: 1, error: error.name, stoppedEarly: false });
+    }
+  });
+
+  it('budget_skipped and retry_after_skip are both BudgetSkippedError; only the attempts tell them apart', () => {
+    const budget = fakeSourceError('budget_skipped');
+    const retry = fakeSourceError('retry_after_skip');
+    expect(budget).toMatchObject({ name: 'BudgetSkippedError', attempts: 0, reason: 'budget' });
+    expect(retry).toMatchObject({ name: 'BudgetSkippedError', attempts: 1 });
+    expect((retry as { reason?: string }).reason).toMatch(/Retry-After/);
+    // The case's fields can be overridden (as the real client sets them per page).
+    expect(fakeSourceError('server', 'events.list', { attempts: 1 })).toMatchObject({
+      attempts: 1,
+    });
+  });
+
+  it('maxPages: out of range is a RangeError before any read is recorded or any call counted', async () => {
+    const c = new FakeConnector({ events: () => [eventPage([fakeEvent()])] });
+    for (const maxPages of [0, 101, 1.5, Number.NaN]) {
+      await expect(
+        (async () => {
+          for await (const _ of c.readEvents!(win(1), { maxPages })) void _;
+        })(),
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(c.eventReads).toHaveLength(0);
+    expect(c.eventCalls).toBe(0);
+  });
+
+  it('maxPages: the pages allowed are yielded, then page_cap with attempts 0 and no extra call', async () => {
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), eventPage([fakeEvent()]), eventPage([fakeEvent()])],
+    });
+    const pages: SourceEventPage[] = [];
+    const err = await (async () => {
+      for await (const p of c.readEvents!(win(1), { maxPages: 2 })) pages.push(p);
+    })().catch((e: unknown) => e);
+    expect(pages).toHaveLength(2);
+    expect(err).toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'page_cap',
+      pagesRead: 2,
+      attempts: 0,
+    });
+    expect(c.eventCalls).toBe(2);
+    // Exactly maxPages scripted pages is a complete walk.
+    const exact = new FakeConnector({ events: () => [eventPage([]), eventPage([])] });
+    for await (const _ of exact.readEvents!(win(1), { maxPages: 2 })) void _;
+    expect(exact.eventReads[0]!.error).toBeUndefined();
+  });
+
+  it('QA finding (documents current behaviour): with no maxPages the fake has no 100-page default cap', async () => {
+    // The real client caps every walk at EVENTS_MAX_PAGES (100) when maxPages is not given; the fake caps only when
+    // maxPages is passed. A worker test that scripts 101 pages without maxPages gets a complete walk here. See the
+    // QA report.
+    const c = new FakeConnector({
+      events: () => Array.from({ length: 101 }, () => eventPage([])),
+    });
+    expect(await read(c, win(1))).toHaveLength(101);
+  });
+
+  it('readTo: a scripted readTo later than the requested `to` is ignored; earlier ones keep the minimum', async () => {
+    const w = win(1);
+    const later = new Date(w.to.getTime() + 60_000);
+    const early = new Date(w.to.getTime() - 120_000);
+    const mid = new Date(w.to.getTime() - 60_000);
+    const c = new FakeConnector({
+      events: () => [
+        eventPage([], { readTo: later }),
+        eventPage([], { readTo: early }),
+        eventPage([], { readTo: mid }),
+        eventPage([]),
+      ],
+    });
+    const pages = await read(c, w);
+    expect(pages.map((p) => p.readTo.toISOString())).toEqual([
+      w.to.toISOString(),
+      early.toISOString(),
+      early.toISOString(),
+      early.toISOString(),
+    ]);
+    // Each page gets its own Date: changing one does not change the next.
+    pages[1]!.readTo.setTime(0);
+    expect(pages[2]!.readTo.toISOString()).toBe(early.toISOString());
   });
 
   it('fakeEvent ids are unique, and overrides win', () => {

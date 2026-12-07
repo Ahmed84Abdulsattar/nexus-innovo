@@ -67,18 +67,65 @@ describe('QA DatomsConnector.readEvents', () => {
   });
 
   it('yields only the SourceEventPage fields: no DATOMS pagination or window echo leaks out', async () => {
-    const { api } = stubApi([mappedPage('a'), mappedPage('b', { totalCapped: true })]);
+    // Updated after the security review: `attempts` (M1) and `readTo` (re-check N1) are now part of
+    // SourceEventPage and pass through unchanged; `pagination` and the `window` echo still do not.
+    const readTo1 = new Date('2026-10-18T11:58:00.000Z');
+    const readTo2 = new Date('2026-10-18T11:57:00.000Z');
+    const { api } = stubApi([
+      { ...mappedPage('a'), attempts: 1, readTo: readTo1 } as MappedEventsPage,
+      {
+        ...mappedPage('b', { totalCapped: true }),
+        attempts: 2,
+        readTo: readTo2,
+      } as MappedEventsPage,
+    ]);
     const pages = await readAll(new DatomsConnector(api));
     expect(pages).toHaveLength(2);
     for (const p of pages) {
-      expect(Object.keys(p).sort()).toEqual(['events', 'invalid', 'paramsDropped', 'totalCapped']);
+      expect(Object.keys(p).sort()).toEqual([
+        'attempts',
+        'events',
+        'invalid',
+        'paramsDropped',
+        'readTo',
+        'totalCapped',
+      ]);
     }
     expect(
-      pages.map((p) => [p.events[0]!.externalId, p.totalCapped, p.invalid, p.paramsDropped]),
+      pages.map((p) => [
+        p.events[0]!.externalId,
+        p.totalCapped,
+        p.invalid,
+        p.paramsDropped,
+        p.attempts,
+        p.readTo.toISOString(),
+      ]),
     ).toEqual([
-      ['a', false, 1, 2],
-      ['b', true, 1, 2],
+      ['a', false, 1, 2, 1, readTo1.toISOString()],
+      ['b', true, 1, 2, 2, readTo2.toISOString()],
     ]);
+  });
+
+  it('maxPages passes through when given, and is left out when not', async () => {
+    const { api, calls } = stubApi([mappedPage('a')]);
+    const c = new DatomsConnector(api);
+    for await (const _ of c.readEvents(WINDOW, { maxPages: 7 })) void _;
+    for await (const _ of c.readEvents(WINDOW)) void _;
+    expect(calls[0]!.options).toEqual({ maxPages: 7 });
+    expect(calls[1]!.options).toEqual({});
+  });
+
+  it('errors keep their attempts and reason (the job counts calls and decides by reason)', async () => {
+    const boom = Object.assign(new Error('x'), {
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'pages_short',
+      pagesRead: 3,
+      attempts: 2,
+    });
+    const { api } = stubApi(boom);
+    const err = await readAll(new DatomsConnector(api)).catch((e: unknown) => e);
+    expect(err).toBe(boom);
+    expect(err).toMatchObject({ reason: 'pages_short', pagesRead: 3, attempts: 2 });
   });
 
   it('an error from the client is the same object (name and fields intact)', async () => {
