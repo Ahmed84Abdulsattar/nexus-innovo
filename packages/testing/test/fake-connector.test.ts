@@ -65,7 +65,15 @@ describe('FakeConnector: events', () => {
     ['unauthorized', { name: 'DatomsApiError', status: 401, kind: 'auth', authScope: 'all' }],
     ['rate_limited', { name: 'DatomsApiError', status: 429, kind: 'rate_limited' }],
     ['budget_skipped', { name: 'BudgetSkippedError', waitMs: 600_000 }],
-    ['window_too_slow', { name: 'DatomsWindowTooSlowError', status: 504, endpoint: 'events.list' }],
+    [
+      'window_too_slow',
+      { name: 'DatomsWindowTooSlowError', status: 504, endpoint: 'events.list', timedOut: false },
+    ],
+    [
+      'timed_out',
+      { name: 'DatomsWindowTooSlowError', status: 0, timedOut: true, endpoint: 'events.list' },
+    ],
+    ['walk_incomplete', { name: 'DatomsEventsWalkIncompleteError', reason: 'page_mismatch' }],
     ['server', { name: 'DatomsApiError', status: 502, kind: 'server' }],
   ])('throws a %s error shaped like the DATOMS client', async (kind, shape) => {
     const c = new FakeConnector({ events: () => fakeSourceError(kind) });
@@ -73,6 +81,54 @@ describe('FakeConnector: events', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err).toMatchObject(shape);
     expect(c.eventReads[0]).toMatchObject({ pages: 0, error: shape['name'] });
+    expect(c.eventCalls).toBe((err as { attempts: number }).attempts);
+  });
+
+  it('eventCalls counts real attempts: a page that took 2 requests, then a retried 502', async () => {
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()], { attempts: 2 }), fakeSourceError('server')],
+    });
+    await expect(read(c, win(1))).rejects.toMatchObject({ name: 'DatomsApiError', attempts: 2 });
+    expect(c.eventCalls).toBe(4);
+  });
+
+  it('fakeSourceError takes the attempts, reason and pagesRead of the case', () => {
+    expect(
+      fakeSourceError('walk_incomplete', 'events.list', {
+        reason: 'page_cap',
+        pagesRead: 100,
+        attempts: 0,
+      }),
+    ).toMatchObject({ reason: 'page_cap', pagesRead: 100, attempts: 0 });
+  });
+
+  it('maxPages: more scripted pages than allowed is an incomplete walk (page_cap), with no extra request', async () => {
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), eventPage([fakeEvent()]), eventPage([fakeEvent()])],
+    });
+    const seen: SourceEventPage[] = [];
+    const err = await (async () => {
+      for await (const p of c.readEvents!(win(1), { maxPages: 2 })) seen.push(p);
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(2);
+    expect(err).toMatchObject({
+      name: 'DatomsEventsWalkIncompleteError',
+      reason: 'page_cap',
+      pagesRead: 2,
+      attempts: 0,
+    });
+    expect(c.eventCalls).toBe(2);
+    expect(c.eventReads[0]).toMatchObject({ pages: 2, error: 'DatomsEventsWalkIncompleteError' });
+  });
+
+  it('a capped page ends the walk even when the caller keeps reading', async () => {
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()], { totalCapped: true }), eventPage([fakeEvent()])],
+    });
+    const pages = await read(c, win(24, 24));
+    expect(pages).toHaveLength(1);
+    expect(c.eventCalls).toBe(1);
+    expect(c.eventReads[0]).toMatchObject({ pages: 1, stoppedEarly: false });
   });
 
   it('a 403 from the Asset List is not endpoint-scoped (it pauses everything)', () => {
@@ -128,7 +184,7 @@ describe('FakeConnector: events', () => {
     expect(c.eventCalls).toBe(1);
   });
 
-  it('page counts default to zero and fakeEvent gives every required field', () => {
+  it('page counts default to zero (attempts to 1) and fakeEvent gives every required field', () => {
     const e = fakeEvent({ message: null });
     expect(e).toMatchObject({ ruleName: null, message: null, ruleParams: [] });
     expect(eventPage([e], { invalid: 2 })).toEqual({
@@ -136,6 +192,7 @@ describe('FakeConnector: events', () => {
       totalCapped: false,
       invalid: 2,
       paramsDropped: 0,
+      attempts: 1,
     });
   });
 });

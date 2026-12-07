@@ -181,6 +181,44 @@ describe('DatomsConnector.readEvents', () => {
     expect(bad.paths).toHaveLength(0);
   });
 
+  it('each page reports the HTTP requests it took (a 503 then a 200 is 2 attempts)', async () => {
+    let first = true;
+    const { connector, paths } = connectorWith((p) => {
+      if (p === 2 && first) {
+        first = false;
+        return { status: 503, body: {} };
+      }
+      return listPage(p, 2, [`e${p}`]);
+    });
+    const pages = await readAll(connector);
+    expect(pages.map((p) => p.attempts)).toEqual([1, 2]);
+    expect(paths).toHaveLength(3);
+  });
+
+  it('maxPages passes through: a longer window ends in DatomsEventsWalkIncompleteError (page_cap)', async () => {
+    const { connector, paths } = connectorWith((p) => listPage(p, 3, [`e${p}`]));
+    const seen: SourceEventPage[] = [];
+    const err = await (async () => {
+      for await (const p of connector.readEvents!(WINDOW, { maxPages: 2 })) seen.push(p);
+    })().catch((e: unknown) => e);
+    expect(seen).toHaveLength(2);
+    expect(err).toMatchObject({ name: 'DatomsEventsWalkIncompleteError', reason: 'page_cap' });
+    expect(paths).toHaveLength(2);
+  });
+
+  it('a capped page is the last page of the walk (no further request)', async () => {
+    const { connector, paths } = connectorWith((p) => {
+      const page = listPage(p, 3, [`e${p}`]);
+      return {
+        body: { ...page.body, pagination: { ...page.body.pagination, total_capped: true } },
+      };
+    });
+    const pages = await readAll(connector);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]!.totalCapped).toBe(true);
+    expect(paths).toHaveLength(1);
+  });
+
   it('the abort signal is honoured between pages: no further request after an abort', async () => {
     const ac = new AbortController();
     const { connector, paths } = connectorWith((p) => listPage(p, 5, [`e${p}`]));

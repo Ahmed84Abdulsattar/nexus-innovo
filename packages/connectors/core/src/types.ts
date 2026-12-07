@@ -221,4 +221,9 @@ export interface SourceEventPage {
   invalid: number;
   /** Rule parameter elements dropped on this page (invalid, or beyond the per-event limit). Count only. */
   paramsDropped: number;
+  /**
+   * HTTP requests this page took, retries included (security review M1). Count these, not pages, against a per-tick
+   * call budget. An error thrown by a read carries the same count as `attempts` on the error.
+   */
+  attempts: number;
 }

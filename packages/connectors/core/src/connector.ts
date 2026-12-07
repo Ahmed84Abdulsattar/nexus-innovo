@@ -24,6 +24,11 @@ export interface ReadLatestOptions {
 /** `signal` aborts the read between and during pages (the leader lock was lost, or shutdown). */
 export interface ReadEventsOptions {
   signal?: AbortSignal;
+  /**
+   * Read at most this many pages (DATOMS: 1 to 100, the default 100). A window with more pages ends with
+   * `DatomsEventsWalkIncompleteError` (`reason: 'page_cap'`) after the last allowed page: not complete.
+   */
+  maxPages?: number;
 }
 
 export interface SourceConnector {
@@ -53,9 +58,14 @@ export interface SourceConnector {
    *
    * - The window is read as given (the caller fixes `to` when it starts). A window the source cannot serve throws
    *   before any request.
-   * - Every page reports `totalCapped`; on `true` the caller splits the window and may stop iterating at once.
-   * - Errors pass through unchanged and are recognised by `name` (the worker never imports a client package):
-   *   `DatomsWindowTooSlowError` (the window took too long: halve it), `DatomsApiError` with `kind: 'auth'` and
+   * - **Complete** means the iteration ended normally AND no page had `totalCapped`. A page with `totalCapped` is
+   *   the last one yielded (the window is too big: split it). Any thrown error means the window is NOT complete:
+   *   never move a read-through mark past it.
+   * - Every page reports `attempts` (HTTP requests, retries included); count those against a per-tick call budget.
+   * - Errors pass through unchanged, carry `attempts`, and are recognised by `name` (the worker never imports a client
+   *   package): `DatomsWindowTooSlowError` (a 504 or the 30 s timeout: halve the window), `DatomsEventsWalkIncompleteError`
+   *   (the page cap, a page or page size that is not the one asked for, rows past the last page, or a window echo
+   *   that does not match: read the window again later), `DatomsApiError` with `kind: 'auth'` and
    *   `authScope: 'endpoint'` (the key lacks the events permission: only the events job stops), `BudgetSkippedError`
    *   (the events budget or a Retry-After pause: skip this tick), `DatomsEventsWindowError` (a bad window).
    * - `signal` is honoured between pages and during calls.

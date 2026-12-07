@@ -8,7 +8,7 @@ import type {
   SourceSite,
 } from '@nexus/connectors-core';
 import { sanitizeErrorText } from '@nexus/connectors-core';
-import type { DatomsConnectorHandle } from '@nexus/connectors-datoms';
+import type { CallGroup, DatomsConnectorHandle } from '@nexus/connectors-datoms';
 import { z } from 'zod';
 
 export interface ShareLogger {
@@ -82,9 +82,12 @@ export class WorkerConnector implements SourceConnector {
     void this.handle?.then((h) => h.setFleetSize(n)).catch(() => undefined);
   }
 
-  /** The budget slow-down in force (1, 2 or 5); 1 before the connector exists. */
-  async slowdownFactor(): Promise<1 | 2 | 5> {
-    return this.handle ? (await this.handle).slowdownFactor() : 1;
+  /**
+   * The budget slow-down in force (1, 2 or 5); 1 before the connector exists. With a group, that group's windows only:
+   * the live poll asks for `bulk`, so a busy events quota never slows it (D21-03b security review M4).
+   */
+  async slowdownFactor(group?: CallGroup): Promise<1 | 2 | 5> {
+    return this.handle ? (await this.handle).slowdownFactor(group) : 1;
   }
 
   private connector(): Promise<DatomsConnectorHandle> {

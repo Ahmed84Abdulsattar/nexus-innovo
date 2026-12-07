@@ -44,7 +44,8 @@ export class LivePollJob implements OnModuleInit {
       connector,
       mode,
       appEnv: config.appEnv,
-      slowdown: () => connector.slowdownFactor(),
+      // The bulk group only: events usage must never slow the live poll (D21-03b security review M4).
+      slowdown: () => connector.slowdownFactor('bulk'),
       fleetSize: (n) => connector.setFleetSize(n),
       usage: () => {
         const u = this.calls.drain();

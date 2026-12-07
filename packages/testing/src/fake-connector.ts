@@ -54,12 +54,19 @@ export function scriptEvents(rules: readonly FakeEventsRule[]): FakeEventsScript
   };
 }
 
-/** A page of events (counts default to 0, `totalCapped` to false). */
+/** A page of events (counts default to 0, `totalCapped` to false, `attempts` to 1). */
 export function eventPage(
   events: readonly SourceEvent[],
   extra: Partial<Omit<SourceEventPage, 'events'>> = {},
 ): SourceEventPage {
-  return { events: [...events], totalCapped: false, invalid: 0, paramsDropped: 0, ...extra };
+  return {
+    events: [...events],
+    totalCapped: false,
+    invalid: 0,
+    paramsDropped: 0,
+    attempts: 1,
+    ...extra,
+  };
 }
 
 let nextId = 1;
@@ -94,6 +101,10 @@ export type FakeSourceErrorKind =
   | 'budget_skipped'
   /** 504 on an events window: halve the window. */
   | 'window_too_slow'
+  /** Nexus's own 30 s request timeout on an events window (status 0, `timedOut`): halve the window. */
+  | 'timed_out'
+  /** The walk could not vouch for the whole window (page cap, page or limit mismatch, window echo): read it again. */
+  | 'walk_incomplete'
   /** 502 / 503 after the retries. */
   | 'server';
 
@@ -105,6 +116,10 @@ interface FakeErrorFields {
   endpoint?: string;
   waitMs?: number;
   reason?: string;
+  timedOut?: boolean;
+  pagesRead?: number;
+  /** HTTP requests the failing page made (the real client sets it on every events error). */
+  attempts?: number;
 }
 
 function namedError(name: string, message: string, fields: FakeErrorFields): Error {
@@ -115,9 +130,18 @@ function namedError(name: string, message: string, fields: FakeErrorFields): Err
 
 /**
  * An error shaped like the one the DATOMS client throws for that case: same `name` and the fields the worker reads
- * (`kind`, `authScope`, `status`, `endpoint`; `waitMs` for a budget skip). `endpoint` defaults to the events list.
+ * (`kind`, `authScope`, `status`, `endpoint`, `attempts`; `waitMs` for a budget skip; `reason` for an incomplete walk).
+ * `endpoint` defaults to the events list.
  */
-export function fakeSourceError(kind: FakeSourceErrorKind, endpoint = 'events.list'): Error {
+export function fakeSourceError(
+  kind: FakeSourceErrorKind,
+  endpoint = 'events.list',
+  extra: Pick<FakeErrorFields, 'attempts' | 'reason' | 'pagesRead'> = {},
+): Error {
+  return Object.assign(shapedError(kind, endpoint), extra);
+}
+
+function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
   switch (kind) {
     case 'forbidden':
       return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 403 FORBIDDEN`, {
@@ -126,6 +150,7 @@ export function fakeSourceError(kind: FakeSourceErrorKind, endpoint = 'events.li
         kind: 'auth',
         authScope: endpoint === 'events.list' || endpoint === 'sites.list' ? 'endpoint' : 'all',
         endpoint,
+        attempts: 1,
       });
     case 'unauthorized':
       return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 401 UNAUTHORIZED`, {
@@ -134,6 +159,7 @@ export function fakeSourceError(kind: FakeSourceErrorKind, endpoint = 'events.li
         kind: 'auth',
         authScope: 'all',
         endpoint,
+        attempts: 1,
       });
     case 'rate_limited':
       return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 429`, {
@@ -141,23 +167,51 @@ export function fakeSourceError(kind: FakeSourceErrorKind, endpoint = 'events.li
         code: 'RATE_LIMIT_EXCEEDED',
         kind: 'rate_limited',
         endpoint,
+        attempts: 2,
       });
     case 'budget_skipped':
       return namedError('BudgetSkippedError', 'DATOMS call skipped by the budget tracker', {
         waitMs: 600_000,
         reason: 'DATOMS Retry-After above the cap',
+        attempts: 0,
       });
     case 'window_too_slow':
       return namedError('DatomsWindowTooSlowError', `DATOMS ${endpoint} failed: HTTP 504`, {
         status: 504,
         kind: 'server',
         endpoint,
+        timedOut: false,
+        attempts: 1,
       });
+    case 'timed_out':
+      return namedError(
+        'DatomsWindowTooSlowError',
+        `DATOMS ${endpoint} failed: request timed out`,
+        {
+          status: 0,
+          code: 'TIMEOUT',
+          kind: 'server',
+          endpoint,
+          timedOut: true,
+          attempts: 1,
+        },
+      );
+    case 'walk_incomplete':
+      return namedError(
+        'DatomsEventsWalkIncompleteError',
+        'DATOMS events walk incomplete: page_mismatch',
+        {
+          reason: 'page_mismatch',
+          pagesRead: 0,
+          attempts: 1,
+        },
+      );
     case 'server':
       return namedError('DatomsApiError', `DATOMS ${endpoint} failed: HTTP 502`, {
         status: 502,
         kind: 'server',
         endpoint,
+        attempts: 2,
       });
   }
 }
@@ -188,7 +242,7 @@ export class FakeConnector implements SourceConnector {
   readonly sourceSystem: string;
   /** Every `readEvents` call in order. */
   readonly eventReads: FakeEventRead[] = [];
-  /** Source requests made for events: one per page served and one per error thrown (like DATOMS calls). */
+  /** Source requests made for events: each page's `attempts` and each error's `attempts` (like DATOMS calls). */
   eventCalls = 0;
   readonly readEvents?: (
     window: SourceEventWindow,
@@ -230,7 +284,11 @@ export class FakeConnector implements SourceConnector {
     window: SourceEventWindow,
     options: ReadEventsOptions,
   ): AsyncGenerator<SourceEventPage> {
-    const { signal } = options;
+    const { signal, maxPages } = options;
+    const attemptsOf = (e: Error): number => {
+      const n = (e as { attempts?: unknown }).attempts;
+      return typeof n === 'number' ? n : 1;
+    };
     const read: FakeEventRead = {
       window: { from: new Date(window.from), to: new Date(window.to) },
       pages: 0,
@@ -241,21 +299,32 @@ export class FakeConnector implements SourceConnector {
     try {
       if (answer instanceof Error) {
         signal?.throwIfAborted();
-        this.eventCalls++;
+        this.eventCalls += attemptsOf(answer);
         read.error = answer.name;
         throw answer;
       }
       for (const step of answer) {
         // Like the real client: the signal is checked before every request, so an abort stops between pages.
         signal?.throwIfAborted();
-        this.eventCalls++;
+        if (maxPages !== undefined && read.pages >= maxPages) {
+          // Like the real client: more pages than allowed is an incomplete walk, with no request made.
+          throw fakeSourceError('walk_incomplete', 'events.list', {
+            reason: 'page_cap',
+            pagesRead: read.pages,
+            attempts: 0,
+          });
+        }
         await Promise.resolve();
         if (step instanceof Error) {
+          this.eventCalls += attemptsOf(step);
           read.error = step.name;
           throw step;
         }
+        this.eventCalls += step.attempts;
         read.pages++;
         yield step;
+        // Like the real client: a capped page is the last one of the walk.
+        if (step.totalCapped) break;
       }
       read.stoppedEarly = false;
     } catch (error) {
