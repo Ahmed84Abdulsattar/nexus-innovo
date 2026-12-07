@@ -310,6 +310,9 @@ async function simulate(opts: SimOptions) {
 
   while (clock.t < END) {
     ticks++;
+    // Everything here resolves on microtasks only: give the event loop a turn now and then, or vitest's worker RPC
+    // times out ("Timeout calling onTaskUpdate") on a loaded machine.
+    if (ticks % 20 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     // Clock steps of the database clock (ADR 0015: `now` is the database clock).
     const h = (clock.t - START) / HOUR;
     clock.skew =
