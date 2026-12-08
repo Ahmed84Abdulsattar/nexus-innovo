@@ -20,7 +20,12 @@ function EnergyRow({ item }: { item: EnergyValues }) {
       </div>
       <Freshness lastPacketAt={item.ts} stale={item.stale} offline={item.offline} />
       <div className="mt-2">
-        <ReportedValues values={item.values} ts={item.ts} label={`${item.name} latest values`} />
+        {/* The values keep their own time when newer readings carried none (Q93). */}
+        <ReportedValues
+          values={item.values}
+          ts={item.valuesTs ?? item.ts}
+          label={`${item.name} latest values`}
+        />
       </div>
     </li>
   );

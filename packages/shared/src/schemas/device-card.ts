@@ -28,7 +28,7 @@ export type DeviceCardQuery = z.infer<typeof deviceCardQuerySchema>;
 /**
  * One reported parameter. `displayName`, `unit`, `category`, `dataType` and `displayFormat` come from telemetry.parameter for the
  * asset's own source type (ADR 0011); a key with no dictionary row is returned with them null (raw key, no unit).
- * `ts` is the device time of the packet the value is from.
+ * `ts` is the device time of the reading the value is from (`latest.valuesTs`, Q93).
  */
 export const deviceValueSchema = z.object({
   key: z.string().max(200),
@@ -53,10 +53,19 @@ export const deviceStatusSchema = z.object({
   detailsTruncated: z.boolean(),
 });
 
-/** Latest packet. `ts` null = no packet stored (then `values` is empty): "—", never a zero. */
+/**
+ * Latest packet. `ts` is the newest reading of any kind ("last seen", drives `stale` and `offline`); null = no packet
+ * stored (then `values` is empty): "—", never a zero. `receivedAt` is when Nexus stored that newest reading.
+ * `values` are the last REAL values (Q93, Ahmed 2026-12-07): a reading with no values (empty or all-null) moves only
+ * `ts`, so `values` stay those of the newest reading that had values, at `valuesTs`. `valuesTs` null = no reading with
+ * values yet (then `values` is empty). `valuesTs` equals `ts` unless newer readings carried no values; a newer reading
+ * with values replaces them all (never merged).
+ */
 export const deviceLatestSchema = z.object({
   ts: orNull(z.iso.datetime()),
   receivedAt: orNull(z.iso.datetime()),
+  /** Always sent by the API; optional in the schema only so older clients and fixtures stay valid (additive). */
+  valuesTs: orNull(z.iso.datetime()).optional(),
   stale: z.boolean(),
   offline: z.boolean(),
   values: z.array(deviceValueSchema),

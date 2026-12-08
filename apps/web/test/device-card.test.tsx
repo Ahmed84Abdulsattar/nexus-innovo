@@ -148,6 +148,39 @@ describe('device card: identity, status and values as reported', () => {
     expect(screen.queryByText(/alert/i)).toBeNull();
   });
 
+  it('Q93: keeps the last real values with their own time when newer readings carried none', async () => {
+    const VALUES_TS = '2026-11-30T09:40:00.000Z'; // 13:40 Dubai; the newest reading is later
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(project.id, asset('Diesel generator DG-01'));
+        const body = {
+          ...card,
+          latest: {
+            ...card.latest,
+            valuesTs: VALUES_TS,
+            values: card.latest.values.map((v) => ({ ...v, ts: VALUES_TS })),
+          },
+        };
+        return HttpResponse.json(body);
+      }),
+    );
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const values = region('Latest values');
+    expect(within(values).getByText(/^Values as of/)).toBeInTheDocument();
+    expect(within(values).getByText(/newer readings carried no values/)).toBeInTheDocument();
+    expect(within(values).getByText('312.5 kW')).toBeInTheDocument();
+    const times = [...values.querySelectorAll('dd time')].map((t) => t.getAttribute('datetime'));
+    expect(times.length).toBe(4);
+    expect(times.every((t) => t === VALUES_TS)).toBe(true);
+  });
+
+  it('shows no separate values time when the values are from the newest reading', async () => {
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    expect(within(region('Latest values')).queryByText(/^Values as of/)).toBeNull();
+  });
+
   it('shows "—" and "No data yet" when there is no packet and no status', async () => {
     renderCard('Tower crane TC-02');
     await heading('Tower crane TC-02');

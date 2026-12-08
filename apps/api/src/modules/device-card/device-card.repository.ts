@@ -26,6 +26,7 @@ import {
   locationKeySql,
   locationShownSql,
   MAX_TEXT,
+  valuesTsSql,
 } from '../project-summary/project-summary.repository.js';
 
 export const DEVICE_CARD_REPOSITORY = Symbol('DEVICE_CARD_REPOSITORY');
@@ -152,6 +153,7 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         's.details as status_details',
         'lp.ts',
         'lp.received_at',
+        valuesTsSql.as('values_ts'),
         sql<boolean>`${stale}`.as('is_stale'),
         sql<boolean>`${offline}`.as('is_offline'),
         // Every non-hidden scalar value of the latest packet with the metadata of the asset's own source type
@@ -183,6 +185,8 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
     const window = await this.dayWindow(date);
     const segments = await this.timeline(access, allAdmin, row.id, row.source_system, window);
     const ts = iso(row.ts);
+    // The last real values and their own time (Q93): newer readings with no values moved only `ts`.
+    const valuesTs = iso(row.values_ts);
 
     return {
       id: row.id,
@@ -207,9 +211,10 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
       latest: {
         ts,
         receivedAt: iso(row.received_at),
+        valuesTs,
         stale: row.is_stale,
         offline: row.is_offline,
-        values: ts === null ? [] : cleanValues(row.params, ts),
+        values: valuesTs === null ? [] : cleanValues(row.params, valuesTs),
       },
       location:
         row.latitude === null || row.longitude === null || row.location_at === null

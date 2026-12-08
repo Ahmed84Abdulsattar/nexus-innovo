@@ -227,8 +227,9 @@ export const livePollDetailsSchema = z.object({
   /** Written packets whose history row was skipped (older than the oldest partition). */
   historySkipped: z.number().int().min(0),
   /**
-   * Written readings with an empty parameter set: `latest_packet` was updated (freshness), no history row was
-   * written (Q86). Optional: older rows do not have it. Expected for categories with no parameters, so not a warning.
+   * Written readings with no values (an empty parameter set, Q86, or only nulls, Q92): only the "last seen" time of
+   * `latest_packet` moved (freshness) and the last real values stayed (Q93); no history row was written. Optional:
+   * older rows do not have it. Expected for categories with no parameters, so not a warning.
    */
   emptySkipped: z.number().int().min(0).optional(),
   newParameters: z.number().int().min(0),

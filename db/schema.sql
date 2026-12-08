@@ -801,11 +801,15 @@ CREATE TABLE telemetry.asset_parameter (
 
 -- Latest packet per asset (live screens read only this). Updated every poll for every asset:
 -- fillfactor leaves room on each page so updates stay HOT (no index churn).
+-- Q93 (migration 0019): a reading with values replaces `values` completely and sets `ts` and `values_ts`; a reading
+-- with no values (empty or all-null, Q86/Q92) moves only `ts` and `received_at`, so the last real values stay with
+-- their own time. Both only when the reading is newer than `ts`.
 CREATE TABLE telemetry.latest_packet (
   asset_id     uuid PRIMARY KEY REFERENCES core.asset(id) ON DELETE CASCADE,
-  ts           timestamptz NOT NULL,         -- device-reported time (DATOMS data.time)
-  values       jsonb NOT NULL,               -- {"hz":50.0,"rpm":1500,...} exactly as reported
-  received_at  timestamptz NOT NULL DEFAULT now()
+  ts           timestamptz NOT NULL,         -- newest reading of any kind ("last seen", drives freshness; DATOMS data.time)
+  values       jsonb NOT NULL,               -- {"hz":50.0,"rpm":1500,...} exactly as reported by the reading at values_ts
+  received_at  timestamptz NOT NULL DEFAULT now(),  -- when Nexus stored the reading at `ts`
+  values_ts    timestamptz                   -- device time of the newest reading WITH values; NULL = none yet ({} values)
 ) WITH (fillfactor = 70);
 ALTER TABLE telemetry.latest_packet ALTER COLUMN values SET COMPRESSION lz4;
 
@@ -1281,8 +1285,8 @@ SELECT a.id               AS asset_id,
        s.source_value     AS status_source_value,
        coalesce(m.display_status, 'unknown') AS status_display,
        s.since            AS status_since,
-       lp.ts              AS last_packet_at,
-       lp.values          AS latest_values,
+       lp.ts              AS last_packet_at,   -- newest reading ("last seen")
+       lp.values          AS latest_values,    -- from the newest reading with values (latest_packet.values_ts, Q93)
        l.latitude, l.longitude, l.observed_at AS location_at
 FROM core.asset a
 LEFT JOIN core.asset_type t                 ON t.id = a.asset_type_id

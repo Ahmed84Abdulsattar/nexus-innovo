@@ -395,7 +395,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
           observedAt: null,
           details: null,
         },
-        latest: { ts: null, receivedAt: null, stale: false, offline: false, values: [] },
+        latest: {
+          ts: null,
+          receivedAt: null,
+          valuesTs: null,
+          stale: false,
+          offline: false,
+          values: [],
+        },
         location: null,
       });
       expect(c.timeline.segments).toEqual([]);
@@ -453,7 +460,53 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       // Metadata is the asset's own type: DGX, never the same key of another type ("Other type power").
       expect(byKey['kw']?.displayName).toBe('Active power');
       expect(c.latest.values.every((v) => v.ts === ts)).toBe(true);
+      // A row written without values_ts (this fixture, like a row of before migration 0019) has the values of `ts`.
+      expect(c.latest.valuesTs).toBe(ts);
       expect(c.latest.stale).toBe(false);
+    });
+
+    it('Q93: keeps the last real values with their own time when newer readings had none; ts is last seen', async () => {
+      // The live poll after an empty reading: ts (last seen) moved, values and values_ts stayed.
+      await admin.query(
+        `UPDATE telemetry.latest_packet SET values_ts = now() - interval '10 minutes' WHERE asset_id = $1`,
+        [dg],
+      );
+      try {
+        const c = await card(dg);
+        const ts = c.latest.ts as string;
+        const valuesTs = c.latest.valuesTs as string;
+        expect(Date.parse(ts) - Date.parse(valuesTs)).toBeGreaterThan(9 * 60_000);
+        expect(c.latest.values.map((v) => v.key)).toContain('kw');
+        expect(c.latest.values.every((v) => v.ts === valuesTs)).toBe(true);
+        // Freshness follows the newest reading, not the values' time.
+        expect(c.latest).toMatchObject({ stale: false, offline: false });
+      } finally {
+        await admin.query(
+          `UPDATE telemetry.latest_packet SET values_ts = NULL WHERE asset_id = $1`,
+          [dg],
+        );
+      }
+    });
+
+    it('Q93: only readings with no values so far: last seen is set, no values and no values time', async () => {
+      const saved = await admin.query<{ values: unknown }>(
+        `SELECT values FROM telemetry.latest_packet WHERE asset_id = $1`,
+        [dg],
+      );
+      await admin.query(
+        `UPDATE telemetry.latest_packet SET values = '{}'::jsonb, values_ts = NULL WHERE asset_id = $1`,
+        [dg],
+      );
+      try {
+        const c = await card(dg);
+        expect(c.latest.ts).not.toBeNull();
+        expect(c.latest).toMatchObject({ valuesTs: null, values: [] });
+      } finally {
+        await admin.query(
+          `UPDATE telemetry.latest_packet SET values = $2::jsonb WHERE asset_id = $1`,
+          [dg, JSON.stringify(saved.rows[0]?.values)],
+        );
+      }
     });
 
     it('labels an old packet stale and offline from the settings, not as a status', async () => {

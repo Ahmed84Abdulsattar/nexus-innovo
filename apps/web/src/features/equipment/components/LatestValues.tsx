@@ -42,6 +42,8 @@ const heading = (category: string | null) =>
  * this asset's own source type (ADR 0011), the raw key and no unit when the dictionary has no entry,
  * the value as reported (a 0 or false stays) and the time of its packet. Stale data is greyed with a
  * clock and the label, from the API's flag. No packet at all is "—" and "No data yet".
+ * The freshness line shows the newest reading ("last seen"); when newer readings carried no values,
+ * the values are the last real ones and their own time is shown too (Q93, `latest.valuesTs`).
  */
 export function LatestValues({
   latest,
@@ -63,7 +65,7 @@ export function LatestValues({
     return (
       <div className="text-sm text-fg-muted">
         <p>
-          <span aria-hidden="true">—</span> The latest packet carried no value Nexus can show.
+          <span aria-hidden="true">—</span> No reading so far carried a value Nexus can show.
         </p>
         <p className="mt-1">{packet}</p>
       </div>
@@ -71,6 +73,8 @@ export function LatestValues({
   }
   const groups = groupValues(latest.values);
   const received = formatDubai(latest.receivedAt);
+  const valuesTs = latest.valuesTs ?? null;
+  const olderValues = valuesTs !== null && valuesTs !== latest.ts;
   return (
     <div className="flex flex-col gap-4" data-stale={latest.stale || undefined}>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -78,6 +82,12 @@ export function LatestValues({
         {received ? (
           <span className="text-xs text-fg-muted">
             Received by Nexus <time dateTime={latest.receivedAt ?? undefined}>{received}</time>
+          </span>
+        ) : null}
+        {olderValues ? (
+          <span className="text-xs text-fg-muted">
+            Values as of <time dateTime={valuesTs}>{formatDubai(valuesTs)}</time>; newer readings
+            carried no values
           </span>
         ) : null}
       </p>

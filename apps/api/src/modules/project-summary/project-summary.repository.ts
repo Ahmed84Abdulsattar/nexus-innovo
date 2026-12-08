@@ -75,6 +75,14 @@ const DISPLAY: readonly string[] = ['running', 'idle', 'maintenance', 'off', 'un
 export const asDisplay = (v: string | null): DisplayStatus =>
   v !== null && DISPLAY.includes(v) ? (v as DisplayStatus) : 'unknown';
 
+/**
+ * The time of the latest VALUES, `latest_packet.values_ts` (Q93, migration 0019): the newest reading that had values.
+ * `ts` stays the newest reading of any kind ("last seen"). The live poll writes `values_ts` with every reading that has
+ * values; a row written without it (a seed or test fixture, or a worker older than 0019 during a deploy) holds the
+ * values of the reading at `ts`, as before Q93, so that time is used. No values = null. `lp` = latest_packet.
+ */
+export const valuesTsSql = sql<Date | null>`coalesce(lp.values_ts, CASE WHEN lp.values <> '{}'::jsonb THEN lp.ts END)`;
+
 /** Raw SQL fragments of the ADR 0013 freshness labels. `lp` = latest_packet, `t` = asset_type. */
 export function freshnessSql(s: LiveSettings) {
   const secs = (n: number) => sql`${n}::double precision`;
@@ -381,6 +389,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
         sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
         'lp.ts',
         'lp.received_at',
+        valuesTsSql.as('values_ts'),
         sql<boolean>`${stale}`.as('is_stale'),
         sql<boolean>`${offline}`.as('is_offline'),
         cats.length === 0
@@ -416,6 +425,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       statusDisplay: asDisplay(r.display_status),
       ts: iso(r.ts),
       receivedAt: iso(r.received_at),
+      valuesTs: iso(r.values_ts),
       stale: r.is_stale,
       offline: r.is_offline,
       values: cleanValues(r.params),
@@ -464,6 +474,10 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
           sql<Date | null>`(SELECT received_at FROM telemetry.latest_packet WHERE asset_id = v.asset_id)`.as(
             'received_at',
           ),
+          // The time of `latest_values` (Q93); the view's `last_packet_at` is the newest reading of any kind.
+          sql<Date | null>`(SELECT ${valuesTsSql} FROM telemetry.latest_packet lp WHERE lp.asset_id = v.asset_id)`.as(
+            'values_ts',
+          ),
           sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => greatest(${staleSecs}::double precision, 2 * ${settings.pollIntervalSeconds}::double precision)))`.as(
             'is_stale',
           ),
@@ -491,6 +505,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       statusDisplay: 'unknown',
       ts: iso(r.last_packet_at),
       receivedAt: iso(r.received_at),
+      valuesTs: iso(r.values_ts),
       stale: r.is_stale,
       offline: r.is_offline,
       values: cleanValues(r.params),

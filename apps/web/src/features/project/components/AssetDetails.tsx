@@ -56,12 +56,14 @@ function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId
       </p>
     );
   }
+  // The values keep their own time when newer readings carried none (Q93).
+  const valuesTs = item.valuesTs ?? item.ts;
   return (
     <>
-      <ReportedValues values={item.values} ts={item.ts} label={`${asset.name} latest values`} />
-      {item.ts ? (
+      <ReportedValues values={item.values} ts={valuesTs} label={`${asset.name} latest values`} />
+      {valuesTs ? (
         <p className="mt-2 text-xs text-fg-muted">
-          Values from the packet of <time dateTime={item.ts}>{formatDubai(item.ts)}</time>
+          Values from the packet of <time dateTime={valuesTs}>{formatDubai(valuesTs)}</time>
         </p>
       ) : null}
     </>

@@ -431,12 +431,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
               value: 0,
             },
           ]);
+          // A row written without values_ts (this fixture) holds the values of `ts` (Q93).
+          expect(dg1?.valuesTs).toBe(dg1?.ts);
           // An asset with no packet has no values and no time: nothing is filled in.
           const dg2 = s.assets.find((a) => a.name === 'DG 2 nodata');
           expect(dg2).toMatchObject({
             values: [],
             ts: null,
             receivedAt: null,
+            valuesTs: null,
             stale: false,
             offline: false,
           });
@@ -475,6 +478,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
         );
         expect(eq.total).toBe(10);
+      });
+
+      it('Q93: assets and site metrics return the time of their values next to last seen', async () => {
+        await setSetting('display.energy_parameter_category', 'energy_cat');
+        // The live poll after an empty reading: ts (last seen) moved, values and values_ts stayed.
+        await admin.query(
+          `UPDATE telemetry.latest_packet lp SET values_ts = lp.ts - interval '7 minutes'
+             FROM core.asset a WHERE a.id = lp.asset_id AND a.name IN ('DG 1', 'Site solar')`,
+        );
+        try {
+          const s = energySummarySchema.parse(
+            (await get(`/v1/projects/${P1}/energy/summary`)).json(),
+          );
+          for (const item of [s.assets.find((a) => a.name === 'DG 1'), s.siteMetrics[0]]) {
+            expect(item?.values.length).toBeGreaterThan(0);
+            expect(Date.parse(item?.ts as string) - Date.parse(item?.valuesTs as string)).toBe(
+              7 * 60_000,
+            );
+            expect(item).toMatchObject({ stale: false, offline: false });
+          }
+        } finally {
+          await admin.query(
+            `UPDATE telemetry.latest_packet lp SET values_ts = NULL
+               FROM core.asset a WHERE a.id = lp.asset_id AND a.name IN ('DG 1', 'Site solar')`,
+          );
+          await deleteSetting('display.energy_parameter_category');
+        }
       });
 
       it('a project with no energy data returns empty lists', async () => {

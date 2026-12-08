@@ -56,7 +56,7 @@ export interface BatchResult {
   packets: number;
   latest: number;
   historySkipped: number;
-  /** Written readings with no values (an empty parameter set): latest only, no history row (Q86). */
+  /** Written readings with no values (empty or all-null, Q86, Q92): "last seen" only, no history row; the last real values stay (Q93). */
   emptySkipped: number;
   newParameters: number;
   newAssetParameters: number;
@@ -73,7 +73,8 @@ interface ParamRow {
  * The database side of the live poll (docs/06 section 4). Rules it keeps:
  * - one short transaction per page of at most 500 readings, a handful of multi-row statements;
  * - `telemetry.packet`: INSERT ... ON CONFLICT DO NOTHING; never for a reading with no values (Q86);
- * - `telemetry.latest_packet`: upsert only when `ts` is newer, `values` REPLACED (never merged);
+ * - `telemetry.latest_packet`: upsert only when `ts` is newer. A reading with values REPLACES `values` (never merged)
+ *   and sets `ts` and `values_ts`; a reading with no values moves only `ts`, so the last real values stay (Q93);
  * - `telemetry.parameter`: insert new (source type, key) pairs; `data_type` from the first value;
  * - `telemetry.asset_parameter`: insert new pairs only. The known pairs live in memory, so a poll
  *   does no bookkeeping UPDATE; `last_seen_at` of both tables is refreshed at most daily;
@@ -330,10 +331,10 @@ export class PollStore {
         a: asset.id,
         ts: reading.ts.toISOString(),
         v: reading.values,
+        empty: isEmptyValues(reading.values),
       }));
-      // An empty parameter set (Q86, Ahmed 2026-12-04) updates `latest_packet` (its reading time drives
-      // freshness) but writes no history row: there is nothing to chart or export.
-      const withValues = rows.filter((r) => !isEmptyValues(r.v));
+      // A reading with no values (Q86, Q92) writes no history row: there is nothing to chart or export.
+      const withValues = rows.filter((r) => !r.empty);
       const inRange = range
         ? withValues.filter((r) => {
             const t = Date.parse(r.ts);
@@ -350,13 +351,22 @@ export class PollStore {
           RETURNING 1 AS x`.execute(trx);
         packets = r.rows.length;
       }
-      // Replace, never merge: the new object is stored as it is. Only when ts is newer.
+      // Latest values, only when ts is newer (Q93, Ahmed 2026-12-07):
+      // - a reading WITH values replaces `values` as it is (never merged with the old keys) and sets both times;
+      // - a reading with NO values moves only `ts` ("last seen", drives freshness) and `received_at`: the last real
+      //   values stay, with their own time in `values_ts`. A first reading with no values stores {} and a NULL
+      //   `values_ts` ("no values yet"). EXCLUDED.values_ts IS NULL marks a reading with no values.
       const latest = await sql<{ x: number }>`
-        INSERT INTO telemetry.latest_packet AS lp (asset_id, ts, values)
-        SELECT x.a, x.ts, x.v
-        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb)
+        INSERT INTO telemetry.latest_packet AS lp (asset_id, ts, values, values_ts)
+        SELECT x.a, x.ts,
+               CASE WHEN x.empty THEN '{}'::jsonb ELSE x.v END,
+               CASE WHEN x.empty THEN NULL ELSE x.ts END
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb, empty boolean)
         ON CONFLICT (asset_id) DO UPDATE
-          SET ts = EXCLUDED.ts, values = EXCLUDED.values, received_at = now()
+          SET ts = EXCLUDED.ts,
+              values = CASE WHEN EXCLUDED.values_ts IS NULL THEN lp.values ELSE EXCLUDED.values END,
+              values_ts = coalesce(EXCLUDED.values_ts, lp.values_ts),
+              received_at = now()
           WHERE EXCLUDED.ts > lp.ts
         RETURNING 1 AS x`.execute(trx);
       return {
@@ -447,12 +457,13 @@ export class PollStore {
 }
 
 /**
- * True when a reading has no values to keep as history (Q86): DATOMS sent an empty `parameters` object, or only
- * null-valued keys (null means "no data" and is dropped before this point, docs/07 section 4 item 7). The all-null case
- * is built behaviour, not part of the Q86 answer: change this function to keep history rows for it.
+ * True when a reading has no values: DATOMS sent an empty `parameters` object (Q86) or only null-valued keys (Q92,
+ * Ahmed 2026-12-07: an all-null reading counts as empty). Null means "no data"; the mapping already drops null keys
+ * (docs/07 section 4 item 7), and a null that still arrives here is not a value either. Such a reading writes no
+ * history row and moves only the "last seen" time of `latest_packet`, keeping the last real values (Q93).
  */
 export function isEmptyValues(values: Record<string, unknown>): boolean {
-  for (const key in values) if (Object.hasOwn(values, key)) return false;
+  for (const key in values) if (Object.hasOwn(values, key) && values[key] !== null) return false;
   return true;
 }
 

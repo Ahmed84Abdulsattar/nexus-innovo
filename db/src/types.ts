@@ -429,6 +429,7 @@ export interface TelemetryLatestPacket {
   received_at: Generated<Timestamp>;
   ts: Timestamp;
   values: Json;
+  values_ts: Timestamp | null;
 }
 
 export interface TelemetryPacket {

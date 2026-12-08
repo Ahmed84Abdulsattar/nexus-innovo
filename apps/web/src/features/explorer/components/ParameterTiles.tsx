@@ -184,6 +184,12 @@ function PacketLine({ latest }: { latest: DeviceCard['latest'] }) {
       <span>
         Latest packet <time dateTime={latest.ts}>{formatDubaiShort(latest.ts)}</time> (Dubai)
       </span>
+      {/* Newer readings carried no values: the tiles show the last real ones, from this time (Q93). */}
+      {latest.valuesTs && latest.valuesTs !== latest.ts ? (
+        <span>
+          Values as of <time dateTime={latest.valuesTs}>{formatDubaiShort(latest.valuesTs)}</time>
+        </span>
+      ) : null}
       {latest.stale ? (
         <span className="inline-flex items-center gap-1 font-medium text-fg">
           <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none">
