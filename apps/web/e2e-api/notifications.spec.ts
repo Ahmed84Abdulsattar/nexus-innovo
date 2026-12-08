@@ -216,10 +216,20 @@ for (const viewport of [
       await page.goto('/');
       await signInAs(page, 'Admin');
       const bell = page.getByRole('banner').getByRole('link', { name: /^Notifications/ });
-      await expect(bell).toBeVisible();
+      // Wait for the count: only a bell with a count opens the unread view.
+      await expect(bell).toHaveAttribute('aria-label', /unread$/);
       const before = (await bell.getAttribute('aria-label')) ?? '';
       await bell.click();
+      // Q101: with a count the bell opens the unread events of the whole unread window.
+      await expect(page).toHaveURL(/\/notifications\?range=30d&unread=1$/);
       await expect(page.getByRole('heading', { level: 1, name: 'Notifications' })).toBeVisible();
+      await expect(page.getByRole('checkbox', { name: 'Unread only' })).toBeChecked();
+      // Back to the default view (7 days, every event) for the rest of the flow.
+      // A click, then the URL: the box is controlled by the URL, so it changes only after the navigation.
+      await page.getByRole('checkbox', { name: 'Unread only' }).click();
+      await expect(page).toHaveURL(/\/notifications\?range=30d$/);
+      await page.getByRole('combobox', { name: 'Time' }).selectOption('7d');
+      await expect(page).toHaveURL(/\/notifications$/);
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
       // A table row at 1440 px, a card at 390 px (the Category filter also lists the value, hidden in its menu).
       const item = (text: string) =>
@@ -241,6 +251,7 @@ for (const viewport of [
       await expect(page.getByText('E2E crane activity 100')).toBeVisible();
 
       await page.getByRole('combobox', { name: 'Category' }).selectOption('violation');
+      await expect(page).toHaveURL(/category=violation/);
       await expect(page.getByText('E2E fuel below 20 %')).toBeVisible();
       await expect(page.getByText('E2E fuel back above 20 %')).toBeVisible();
       await page.getByRole('button', { name: 'Mark read' }).first().click();
@@ -267,9 +278,10 @@ for (const viewport of [
       // The project filter only, over the bell's 30-day window (Q100: a narrower period is "Mark these read"):
       // "Mark all read" moves that project's marker.
       await page.getByRole('combobox', { name: 'Category' }).selectOption('');
+      await expect(page).not.toHaveURL(/category=/);
       await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
       await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
-      await expect(page).toHaveURL(/range=30d/);
+      await expect(page).toHaveURL(new RegExp(`\\?project=${PROJECT_01}&range=30d$`));
       await expect(item('E2E crane activity 120')).toBeVisible();
       // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
       // "Mark all read" covers only what the list was read with, so the late event stays unread.

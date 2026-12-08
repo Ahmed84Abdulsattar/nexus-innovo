@@ -170,8 +170,17 @@ for (const [name, viewport] of Object.entries(viewports)) {
       const bell = page.getByRole('banner').getByRole('link', { name: 'Notifications, 6 unread' });
       await expect(bell).toBeVisible();
       await bell.click();
-      await expect(page).toHaveURL(/\/notifications$/);
+      // Q101: with a count the bell opens the unread events of the whole unread window.
+      await expect(page).toHaveURL(/\/notifications\?range=30d&unread=1$/);
       await expect(page.getByRole('heading', { level: 1, name: 'Notifications' })).toBeVisible();
+      await expect(page.getByRole('checkbox', { name: 'Unread only' })).toBeChecked();
+      await expect(page.getByRole('combobox', { name: 'Time' })).toHaveValue('30d');
+      // Back to the default view (7 days, every event) for the rest of the flow.
+      // A click, then the URL: the box is controlled by the URL, so it changes only after the navigation.
+      await page.getByRole('checkbox', { name: 'Unread only' }).click();
+      await expect(page).toHaveURL(/\/notifications\?range=30d$/);
+      await page.getByRole('combobox', { name: 'Time' }).selectOption('7d');
+      await expect(page).toHaveURL(/\/notifications$/);
       await expect(page.getByText('8 events shown, newest first.')).toBeVisible();
       await expect(page.getByText('Hidden for privacy').first()).toBeVisible();
       await checkPage(page);
@@ -202,8 +211,10 @@ for (const [name, viewport] of Object.entries(viewports)) {
       // Without a filter, over the bell's 30-day window (Q100: the default 7 days is "Mark these read"):
       // Mark all read, after the confirmation: the badge goes.
       await page.getByRole('combobox', { name: 'Category' }).selectOption('');
+      await expect(page).toHaveURL(/\/notifications$/);
       await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
       await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
+      await expect(page).toHaveURL(/\/notifications\?range=30d$/);
       await expect(page.getByText('8 events shown, newest first.')).toBeVisible();
       await page.getByRole('button', { name: 'Mark all read' }).click();
       const dialog = page.getByRole('alertdialog', { name: 'Mark all read?' });

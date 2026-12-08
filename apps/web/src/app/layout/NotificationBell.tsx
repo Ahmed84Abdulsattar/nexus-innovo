@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import { eventsKey, useUnreadEventCount } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
+import { unreadNotificationsLink } from '../../features/notifications';
 import { NOTIFICATIONS } from '../navigation';
 
 /** The badge text: none at 0, the count up to 99, "99+" when the API says the count is capped. */
@@ -41,7 +42,9 @@ function BellIcon() {
  * The bell with the unread count from `GET /v1/events/unread-count` (D21-04c). Which categories count
  * is the API's setting (`events.bell_categories`); the bell shows the number it gets and nothing else.
  * The count is asked again every 60 s while the tab is visible. A failed request leaves the bell with
- * no badge (a count is never guessed). A link, because it opens the Notifications page.
+ * no badge (a count is never guessed). A link, because it opens the Notifications page: with a count, on the unread
+ * events of the whole unread window ("Last 30 days", unread only; Q101, Ahmed 2026-12-08), so every event the badge
+ * counts is listed and "Mark all read" is offered; with no count (none, or not known), on the default view.
  */
 function Bell() {
   const unread = useUnreadEventCount(true);
@@ -50,7 +53,7 @@ function Bell() {
   const badge = count === undefined ? null : badgeText(count, capped);
   return (
     <Link
-      to={NOTIFICATIONS.to}
+      to={badge ? unreadNotificationsLink() : NOTIFICATIONS.to}
       aria-label={bellLabel(count, capped)}
       className="relative inline-flex size-11 shrink-0 items-center justify-center rounded-md text-fg hover:bg-surface"
     >

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import {
@@ -435,9 +435,21 @@ export function NotificationsPage() {
     return [...all].sort((a, b) => a.localeCompare(b));
   }, [seen, filters.category]);
 
+  // D21-04h QA M1: every filter change starts from the newest URL, not from this render's `filters`, so two changes
+  // before a re-render (clear the category, then pick "Last 30 days") both stay. react-router's functional
+  // `setParams(prev => ...)` would not help: its `prev` is this render's params too.
+  // Synced in the commit (a layout effect), so no user event can fall between a render and the sync.
+  const latestParams = useRef(params);
+  useLayoutEffect(() => {
+    latestParams.current = params;
+  }, [params]);
+  const replaceParams = (next: URLSearchParams) => {
+    latestParams.current = next;
+    setParams(next, { replace: true });
+  };
   const update = (patch: Partial<NotificationFilters>) =>
-    setParams(toSearchParams({ ...filters, ...patch }), { replace: true });
-  const clear = () => setParams(toSearchParams(NO_FILTERS), { replace: true });
+    replaceParams(toSearchParams({ ...parseFilters(latestParams.current), ...patch }));
+  const clear = () => replaceParams(toSearchParams(NO_FILTERS));
 
   const markRead = (event: EventData) => {
     if (!event.read) mark.mutate({ items: [readItem(event)] });

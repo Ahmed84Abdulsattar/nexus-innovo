@@ -16,3 +16,6 @@ export const notificationsRoutes: RouteObject[] = [
  * project page. Each renders nothing and asks nothing without `events.read`.
  */
 export { AssetRecentEvents, ProjectRecentEvents } from './components/RecentEvents';
+
+/** Where the header bell goes when it shows an unread count (Q101): the unread events of the whole unread window. */
+export { unreadNotificationsLink } from './filters';

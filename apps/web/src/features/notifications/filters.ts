@@ -1,6 +1,6 @@
 import { DEFAULT_EVENTS_SETTINGS } from '@nexus/shared';
 import type { EventListFilters } from '../../api/queries';
-import { customWindow } from './time';
+import { customWindow, dubaiToday } from './time';
 
 /**
  * The Notifications filters, kept in the URL (`?project=&asset=&category=&range=&from=&to=&unread=1`)
@@ -133,6 +133,38 @@ export function coversUnreadWindow(
   // A window of hours always ends at the time of the request.
   if ('hours' in window) return window.hours * 3_600_000 >= span;
   return Date.parse(window.from) <= now - span && Date.parse(window.to) >= now;
+}
+
+/**
+ * The view the bell opens when it shows an unread count (Q101, Ahmed 2026-12-08): unread only, over the bell's whole
+ * unread window. The period is the narrowest fixed range that covers the window (`coversUnreadWindow`; "Last 30 days"
+ * for the default 30), else custom Dubai days from the window's first day to today; never a range named in code.
+ */
+export function unreadWindowFilters(
+  unreadWindowDays: number = DEFAULT_EVENTS_SETTINGS.unreadWindowDays,
+  now: number = Date.now(),
+): NotificationFilters {
+  const base: NotificationFilters = { ...NO_FILTERS, unread: true };
+  const hours = (filters: NotificationFilters) => {
+    const window = toListFilters(filters).window;
+    return 'hours' in window ? window.hours : Number.POSITIVE_INFINITY;
+  };
+  const fixed = RANGES.filter((range) => range !== 'custom')
+    .map((range) => ({ ...base, range }))
+    .filter((filters) => coversUnreadWindow(filters, unreadWindowDays, now))
+    .sort((a, b) => hours(a) - hours(b))[0];
+  if (fixed) return fixed;
+  return {
+    ...base,
+    range: 'custom',
+    from: dubaiToday(now - unreadWindowDays * 86_400_000),
+    to: dubaiToday(now),
+  };
+}
+
+/** `/notifications?range=30d&unread=1` (for the default window): where the bell goes when it shows a count. */
+export function unreadNotificationsLink(now: number = Date.now()): string {
+  return `/notifications?${toSearchParams(unreadWindowFilters(undefined, now)).toString()}`;
 }
 
 /** `/notifications?asset=...&project=...`: the "See all" link of a recent-events box. */

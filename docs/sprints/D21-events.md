@@ -530,6 +530,7 @@ Each user sees exactly the expected set, and `project` is always one of the call
    - unread rows marked with text and a dot (never colour alone).
 3. **Read state:**
    - Opening a row's details or pressing "Mark read" posts `items`.
+   - The header bell with a count opens `/notifications?range=30d&unread=1` (the unread events of the whole unread window), with no count the default view (Q101, Ahmed 2026-12-08).
    - "Mark all read" posts `{ all: true, projectId?, before }` with the project filter and `before` = the list's `asOf` (Q89), after a confirm. Only when no asset or category filter is set and the period covers the bell's whole unread window (30 days up to now). Otherwise the button is "Mark these read" and posts only the loaded unread events as `items`, 200 per request, never a marker (D21-04h security review L3; Q100, Ahmed 2026-12-08: the default 7-day view must not mark unseen events of 8 to 30 days ago).
    - The list and the bell count are invalidated afterwards.
 4. **Copy (fixed):** "Events as DATOMS records them, read every minute. An event DATOMS records more than a day late may be missing." (ADR 0015 §6).

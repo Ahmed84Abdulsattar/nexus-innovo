@@ -1,6 +1,6 @@
 import type { PermissionKey } from '@nexus/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
@@ -22,6 +22,8 @@ import {
   NO_FILTERS,
   parseFilters,
   toSearchParams,
+  unreadNotificationsLink,
+  unreadWindowFilters,
 } from '../src/features/notifications/filters';
 import {
   EVENT_ASSETS,
@@ -317,6 +319,28 @@ describe('filters in the URL', () => {
     await waitFor(() => expect(rows()).toHaveLength(3));
     // The other categories stay offered, so the filter can be changed back.
     expect(within(select).getAllByRole('option')).toHaveLength(6);
+  });
+
+  it('QA M1: two filter changes before a re-render both stay in the URL', async () => {
+    renderPage('?category=violation');
+    await loaded();
+    const category = screen.getByRole('combobox', { name: 'Category' });
+    const time = screen.getByRole('combobox', { name: 'Time' });
+    // One act(): React renders once at the end, so the second handler still sees the first render's filters.
+    act(() => {
+      fireEvent.change(category, { target: { value: '' } });
+      fireEvent.change(time, { target: { value: '30d' } });
+    });
+    await waitFor(() => expect(currentSearch).toBe('?range=30d'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled(),
+    );
+    // And the other way round, with the project and the period.
+    act(() => {
+      fireEvent.change(time, { target: { value: '24h' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Unread only' }));
+    });
+    await waitFor(() => expect(currentSearch).toBe('?range=24h&unread=1'));
   });
 
   it('filters by project and then by one of its assets', async () => {
@@ -801,6 +825,26 @@ describe('states', () => {
 });
 
 describe('helpers', () => {
+  it('Q101: the bell opens unread only over the narrowest period covering the unread window', () => {
+    const now = Date.parse('2026-12-08T08:00:00Z'); // 12:00 in Dubai
+    expect(unreadWindowFilters(30, now)).toEqual({ ...NO_FILTERS, range: '30d', unread: true });
+    expect(unreadWindowFilters(7, now)).toMatchObject({ range: '7d', unread: true });
+    expect(unreadWindowFilters(1, now)).toMatchObject({ range: '24h', unread: true });
+    const wide = unreadWindowFilters(45, now);
+    expect(wide).toMatchObject({
+      range: 'custom',
+      from: '2026-10-24',
+      to: '2026-12-08',
+      unread: true,
+    });
+    expect(coversUnreadWindow(wide, 45, now)).toBe(true);
+    expect(unreadNotificationsLink(now)).toBe('/notifications?range=30d&unread=1');
+    // The link opens exactly that view.
+    expect(parseFilters(new URLSearchParams('range=30d&unread=1'))).toEqual(
+      unreadWindowFilters(30, now),
+    );
+  });
+
   it('Q100: only a period reaching back the whole unread window and up to now covers it', () => {
     const now = Date.parse('2026-12-08T08:00:00Z'); // 12:00 in Dubai
     const day = 86_400_000;
