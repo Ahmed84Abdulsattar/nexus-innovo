@@ -22,12 +22,16 @@ import {
   mapAssetListPage,
   mapBulkPage,
   mapEventsPage,
+  mapSitesPage,
+  SITES_PAGE_LIMIT,
   type AssetListPage,
   type EventsWindow,
   type MappedAsset,
   type MappedBulkPage,
   type MappedEventsPage,
   type MappedReading,
+  type MappedSite,
+  type RawSitesList,
 } from './mapping.js';
 import {
   DEFAULT_RETRY_AFTER_MS,
@@ -85,7 +89,7 @@ export type AuthScope = 'all' | 'endpoint';
 /** Logical endpoint names (what `integration.api_call.endpoint` stores); no URLs outside mapping.ts. */
 export const ENDPOINT_ASSETS = 'assets.list';
 export const ENDPOINT_BULK = 'telemetry.bulk';
-/** Not called yet (D21-06): named here so its limits, groups and errors are settled in one place. */
+/** List Sites (`GET /sites`, D21-06): read once per catalogue run by `DatomsApi.listSites`. */
 export const ENDPOINT_SITES = 'sites.list';
 /** Customer Events, organisation-wide list (`GET /events`, ADR 0015). Stored with `credits = 0`. */
 export const ENDPOINT_EVENTS = 'events.list';
@@ -209,6 +213,45 @@ export const MAX_LOGGED_HEADER_CHARS = 64;
  */
 export const MIN_LEARNED_PAGE_LIMIT = 50;
 export const MAX_CATALOGUE_ASSETS = 20_000;
+/**
+ * The most sites a List Sites walk accepts: ten times the 500-site design target. A larger `pagination.total` makes the
+ * walk `capped` (and so not complete) after its first page.
+ */
+export const MAX_CATALOGUE_SITES = 5_000;
+/** Tries per List Sites page: one retry at most (a 429, 5xx or network error). One page covers 1,000 sites. */
+export const SITES_MAX_TRIES = 2;
+
+/** Why a List Sites walk could not vouch for the whole list (counts and codes only; never a site). */
+export type SitesWalkIncompleteReason =
+  /** A page had no usable pagination. */
+  | 'missing_pagination'
+  /** `pagination.page` is not the page asked for. */
+  | 'page_mismatch'
+  /** `pagination.limit` is not the page size asked for (the walk would skip or repeat sites). */
+  | 'limit_mismatch'
+  /** `pagination.total` differs between pages (the list changed during the walk). */
+  | 'total_changed'
+  /** A page before the last one reported came back empty. */
+  | 'pages_short';
+
+/** A whole List Sites walk (`DatomsApi.listSites`). Same shape as `SourceSiteCatalogue` (packages/connectors/core). */
+export interface SitesCatalogue {
+  /** Unique by `externalId` (the first row of an id wins: the list is newest first). */
+  sites: MappedSite[];
+  /** `pagination.total` as DATOMS reported it; absent when no page carried one. */
+  total: number | undefined;
+  /**
+   * True only when every page was read, no page was untrusted, no row was invalid, the walk was not capped, and the
+   * unique ids equal `total`. The safe-retire rule (docs/07 section 6) needs it.
+   */
+  complete: boolean;
+  /** Rows dropped as invalid (count only). */
+  invalidRows: number;
+  /** True when `total` was above `MAX_CATALOGUE_SITES`, or the page cap was hit. */
+  capped: boolean;
+  /** Set when a page was not trusted (the walk stopped there). */
+  incompleteReason?: SitesWalkIncompleteReason;
+}
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface DatomsApiOptions {
@@ -586,6 +629,109 @@ export class DatomsApi {
         assets.length === total &&
         unique === total,
     };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // GET /sites (List Sites, D21-06)
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * One whole List Sites walk (the paging walker of docs/07 section 4 item 1), `limit` 1,000, page by page up
+   * to the last page DATOMS reports. The catalogue sync calls it once per run.
+   * - Budget group `sites` (60 a minute times the share), no credits; at most `SITES_MAX_TRIES` (2) tries per page; a
+   *   429 pauses only this group.
+   * - A page whose `pagination` is missing, or whose `page` or `limit` is not the one asked for, or whose `total`
+   *   differs from the first page's, or an empty page before the last one, ends the walk: its rows are not used and
+   *   the walk is not complete (`incompleteReason`).
+   * - A `total` above `MAX_CATALOGUE_SITES` ends the walk after that page (`capped`, not complete).
+   * - **Complete** only when no page was untrusted, no row was invalid, nothing was capped, and both the rows read and
+   *   the unique ids equal `pagination.total`.
+   * - Errors: 403 (no sites read permission) is `DatomsApiError` with `authScope 'endpoint'` and `endpoint
+   *   'sites.list'`; 401 is the global auth error; 400 is a bug; none of them is retried. A budget refusal or a
+   *   429 whose Retry-After is above 120 s is `BudgetSkippedError` (a 503 Retry-After is capped, not skipped).
+   * - `signal` aborts between and during pages. Logs carry counts and codes only, never a site name or position.
+   */
+  async listSites(options: { signal?: AbortSignal } = {}): Promise<SitesCatalogue> {
+    const { signal } = options;
+    const limit = SITES_PAGE_LIMIT;
+    const maxPages = Math.ceil(MAX_CATALOGUE_SITES / limit);
+    const byId = new Map<string, MappedSite>();
+    let read = 0;
+    let total: number | undefined;
+    let invalidRows = 0;
+    let capped = false;
+    let reason: SitesWalkIncompleteReason | undefined;
+    let expectedPages = 0;
+    for (let page = 1; ; page++) {
+      signal?.throwIfAborted();
+      if (page > maxPages) {
+        capped = true;
+        this.log.error('DATOMS sites walk hit the page cap', { maxPages });
+        break;
+      }
+      const info: CallInfo = { endpoint: ENDPOINT_SITES, mode: 'sites', page };
+      const res = await this.call<RawSitesList>(
+        info,
+        0,
+        () => this.o.client.listSitesPage(page, limit, signal),
+        () => 0,
+        signal,
+        { maxTries: SITES_MAX_TRIES },
+      );
+      if (!res.ok || !res.body) this.fail(res, info);
+      const mapped = mapSitesPage(res.body, limit);
+      const p = mapped.pagination;
+      expectedPages = Math.max(expectedPages, p?.totalPages ?? 0);
+      reason = !p
+        ? 'missing_pagination'
+        : p.page !== page
+          ? 'page_mismatch'
+          : p.limit !== limit
+            ? 'limit_mismatch'
+            : total !== undefined && p.total !== total
+              ? 'total_changed'
+              : mapped.rows === 0 && page < expectedPages
+                ? 'pages_short'
+                : undefined;
+      if (reason || !p) {
+        this.log.warn('DATOMS sites page not trusted: the walk is not complete', { page, reason });
+        break;
+      }
+      total = p.total;
+      invalidRows += mapped.invalidRows;
+      for (const site of mapped.sites) {
+        read++;
+        if (!byId.has(site.externalId)) byId.set(site.externalId, site);
+      }
+      if (total > MAX_CATALOGUE_SITES) {
+        capped = true;
+        this.log.error('DATOMS sites walk: more sites than Nexus accepts', {
+          total,
+          max: MAX_CATALOGUE_SITES,
+        });
+        break;
+      }
+      if (page >= p.totalPages) break;
+    }
+    if (invalidRows > 0) {
+      this.log.warn('DATOMS sites walk had invalid rows', { invalidRows });
+    }
+    const sites = [...byId.values()];
+    const out: SitesCatalogue = {
+      sites,
+      total,
+      invalidRows,
+      capped,
+      complete:
+        !capped &&
+        reason === undefined &&
+        invalidRows === 0 &&
+        total !== undefined &&
+        read === total &&
+        sites.length === total,
+    };
+    if (reason) out.incompleteReason = reason;
+    return out;
   }
 
   // -------------------------------------------------------------------------------------------

@@ -11,13 +11,43 @@
 /** `physical` = a sensored item; `site_metric` = values for a whole site as the source reports them (ADR 0009). */
 export type AssetKind = 'physical' | 'site_metric';
 
+/**
+ * One site as the source's site list reports it (DATOMS: List Sites, D21-06). Every field but the id is absent when the
+ * source sends none or an unusable value; a consumer never fills one in. The source supplies no state, district or
+ * client (Q2, Q62): those stay with admins.
+ */
 export interface SourceSite {
   externalId: string;
   name?: string;
+  /** The source's site type id (DATOMS: `category_id`). A site type, never an asset category. */
+  siteTypeId?: string;
+  /** The source's site type name, as reported. */
+  siteTypeName?: string;
+  /** WGS84 degrees; both set or both absent (never 0,0, never a guess). */
   latitude?: number;
   longitude?: number;
-  state?: string;
-  district?: string;
+}
+
+/** The result of one site list walk (`SourceConnector.listSites`). */
+export interface SourceSiteCatalogue {
+  /** Unique by `externalId`. */
+  sites: SourceSite[];
+  /** The total the source reported; absent when it reported none. */
+  total?: number;
+  /**
+   * True only when the whole list was read, no row was invalid, nothing was capped and the sites seen equal `total`.
+   * Retiring a site depends on this (ADR 0012 amendment D21-06); an incomplete walk retires nothing.
+   */
+  complete: boolean;
+  /** Rows dropped as invalid (count only). */
+  invalidRows: number;
+  /** True when the source reported more sites than the connector accepts, or a page cap was hit. */
+  capped: boolean;
+  /**
+   * Why the walk stopped early, as a short code (for example `page_mismatch`); absent when no page was untrusted.
+   * Counts and codes only: for logs and `sync_run.details`, never a decision input beyond `complete`.
+   */
+  incompleteReason?: string;
 }
 
 /**

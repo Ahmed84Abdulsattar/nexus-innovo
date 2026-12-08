@@ -3,14 +3,17 @@ import { DatomsHttp, type DatomsResponse } from './http.js';
 import {
   BULK_LATEST_PATH,
   EVENTS_PAGE_LIMIT,
+  SITES_PAGE_LIMIT,
   assetListQuery,
   bulkFleetRequest,
   bulkIdRequest,
   eventsListQuery,
+  sitesListQuery,
   type EventsWindow,
   type RawAssetList,
   type RawBulkResponse,
   type RawEventsList,
+  type RawSitesList,
 } from './mapping.js';
 
 /**
@@ -45,6 +48,18 @@ export class DatomsClient {
     signal?: AbortSignal,
   ): Promise<DatomsResponse<RawBulkResponse>> {
     return this.http.request('POST', BULK_LATEST_PATH, bulkIdRequest(ids), signal);
+  }
+
+  /**
+   * One page of List Sites (`GET /sites`, D21-06): `page`, `limit` up to 1,000; 60 requests per rolling minute per API
+   * key and organisation. Needs the sites read permission (403 otherwise).
+   */
+  listSitesPage(
+    page = 1,
+    limit: number = SITES_PAGE_LIMIT,
+    signal?: AbortSignal,
+  ): Promise<DatomsResponse<RawSitesList>> {
+    return this.http.request('GET', sitesListQuery(page, limit), undefined, signal);
   }
 
   /**

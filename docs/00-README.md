@@ -42,7 +42,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0009 | `core.asset.kind`: physical equipment vs site-level metrics |
 | 0010 | The DATOMS bulk endpoint is the only telemetry source |
 | 0011 | Parameter dictionary per source asset type (names and units per source type, not per key) |
-| 0012 | Project source identity: a link table (`core.project_source`) |
+| 0012 | Project source identity: a link table (`core.project_source`); amended by D21-06 (site records, field owners) |
 | 0013 | Stale and offline: data-freshness display rules (5 min / 24 h settings; labels, never statuses) |
 | 0014 | API-only scope: show everything the DATOMS API supplies; build nothing it cannot (no placeholders, no derived values) |
 | 0015 | DATOMS Customer Events are the source of Notifications (worker-only, 60 s poll + hourly 24 h sweep, stored as reported, scoped by period; supersedes ADR 0014 for Notifications) |

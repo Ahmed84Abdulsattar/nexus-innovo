@@ -45,7 +45,7 @@ export const CREDIT_WINDOWS: readonly WindowSpec[] = [
 export const REQUESTS_PER_MINUTE = 240;
 /** Request limit for GET /assets: 60 per rolling minute per API key and organisation; no hourly or daily cap. */
 export const ASSET_LIST_REQUESTS_PER_MINUTE = 60;
-/** Request limit for GET /sites: 60 per rolling minute per API key and organisation (not called yet, D21-06). */
+/** Request limit for GET /sites: 60 per rolling minute per API key and organisation (D21-06, catalogue sync). */
 export const SITES_REQUESTS_PER_MINUTE = 60;
 /**
  * Customer Events (ADR 0015): one quota per API key and organisation, shared by all four events endpoints: 30 per

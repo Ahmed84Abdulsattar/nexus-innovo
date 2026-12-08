@@ -1,5 +1,6 @@
 import type {
   ListAssetsOptions,
+  ListSitesOptions,
   ReadEventsOptions,
   ReadLatestOptions,
   ReadScope,
@@ -9,11 +10,14 @@ import type {
   SourceEventPage,
   SourceEventWindow,
   SourceReadingBatch,
+  SourceSite,
+  SourceSiteCatalogue,
 } from '@nexus/connectors-core';
 
 /**
  * A scripted `SourceConnector` for worker tests (D21-03c): no network, no client package. It serves a fixed
- * catalogue, fixed reading batches and, for events, scripted pages and errors per window (ADR 0015).
+ * catalogue, fixed reading batches, scripted site walks (D21-06c) and, for events, scripted pages and errors per window
+ * (ADR 0015).
  *
  * Errors are made to look like the DATOMS client's own (`fakeSourceError`): the worker recognises them by `name`
  * and a few fields only, never by class (it may not import the client).
@@ -237,6 +241,53 @@ function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Site walks (D21-06c): `listSites` answers one scripted walk per call.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One scripted site walk. `pages` are served in order, one source request each; an `Error` among them is thrown at
+ * that point (after the pages before it). `total`, `invalidRows`, `capped` and `incompleteReason` are what the source
+ * reported; `complete` defaults to the client's rule: not capped, no `incompleteReason`, no invalid row, and both the
+ * rows served and the unique sites equal `total` (`total` defaults to the rows served, so a duplicate row makes the
+ * walk incomplete).
+ */
+export interface FakeSitesWalk {
+  pages: readonly (readonly SourceSite[] | Error)[];
+  total?: number;
+  incompleteReason?: string;
+  invalidRows?: number;
+  capped?: boolean;
+  complete?: boolean;
+}
+
+/** Decides what one `listSites` call answers (`call` counts from 1): a walk, or an error before any page. */
+export type FakeSitesScript = (call: number) => FakeSitesWalk | Error;
+
+let nextSiteId = 1;
+
+/** A site with an id and a name; override what the test cares about. */
+export function fakeSite(overrides: Partial<SourceSite> = {}): SourceSite {
+  const id = String(nextSiteId++);
+  return { externalId: `site-${id}`, name: `Site ${id}`, ...overrides };
+}
+
+/** A complete one-page walk of these sites (the source reported exactly them). */
+export function sitesWalk(
+  sites: readonly SourceSite[],
+  extra: Omit<Partial<FakeSitesWalk>, 'pages'> = {},
+): FakeSitesWalk {
+  return { pages: [sites], ...extra };
+}
+
+/** What one `listSites` call did, for assertions. */
+export interface FakeSiteRead {
+  /** Pages served before the walk ended. */
+  pages: number;
+  /** The error name it ended with, if any. */
+  error?: string;
+}
+
 /** What one `readEvents` call did, for assertions. */
 export interface FakeEventRead {
   window: SourceEventWindow;
@@ -256,6 +307,11 @@ export interface FakeConnectorOptions {
   latest?: (scope: ReadScope) => readonly SourceReadingBatch[];
   /** The events script. Absent: the connector has no `readEvents` at all (a source without events). */
   events?: FakeEventsScript | readonly FakeEventsRule[];
+  /**
+   * The site walks: one script, or a list answered in order (the last one repeats). Absent: the connector has no
+   * `listSites` at all (a source without a site list).
+   */
+  sites?: FakeSitesScript | FakeSitesWalk | Error | readonly (FakeSitesWalk | Error)[];
 }
 
 /** The fake connector. `readEvents` exists only when an events script is given. */
@@ -270,6 +326,12 @@ export class FakeConnector implements SourceConnector {
     options?: ReadEventsOptions,
   ) => AsyncIterable<SourceEventPage>;
   private readonly script: FakeEventsScript | undefined;
+  /** Every `listSites` call in order. */
+  readonly siteReads: FakeSiteRead[] = [];
+  /** Source requests made for sites: one per page served, one per error (like DATOMS calls). */
+  siteCalls = 0;
+  readonly listSites?: (options?: ListSitesOptions) => Promise<SourceSiteCatalogue>;
+  private readonly sitesScript: FakeSitesScript | undefined;
 
   constructor(private readonly options: FakeConnectorOptions = {}) {
     this.sourceSystem = options.sourceSystem ?? 'datoms';
@@ -281,6 +343,58 @@ export class FakeConnector implements SourceConnector {
           ? scriptEvents(events)
           : (events as FakeEventsScript);
     if (this.script) this.readEvents = (window, opts) => this.events(window, opts ?? {});
+    this.sitesScript = toSitesScript(options.sites);
+    if (this.sitesScript) this.listSites = (opts) => this.sites(opts ?? {});
+  }
+
+  private async sites(options: ListSitesOptions): Promise<SourceSiteCatalogue> {
+    const { signal } = options;
+    const read: FakeSiteRead = { pages: 0 };
+    this.siteReads.push(read);
+    const answer = this.sitesScript!(this.siteReads.length);
+    const fail = (error: Error): never => {
+      this.siteCalls += 1;
+      read.error = error.name;
+      throw error;
+    };
+    if (answer instanceof Error) {
+      signal?.throwIfAborted();
+      return fail(answer);
+    }
+    const byId = new Map<string, SourceSite>();
+    let rowsServed = 0;
+    for (const page of answer.pages) {
+      // Like the real client: the signal is checked before every request, so an abort stops between pages.
+      signal?.throwIfAborted();
+      await Promise.resolve();
+      if (page instanceof Error) return fail(page);
+      this.siteCalls += 1;
+      read.pages++;
+      for (const site of page) {
+        rowsServed++;
+        if (!byId.has(site.externalId)) byId.set(site.externalId, { ...site });
+      }
+    }
+    const sites = [...byId.values()];
+    const total = answer.total ?? rowsServed;
+    const invalidRows = answer.invalidRows ?? 0;
+    const capped = answer.capped ?? false;
+    // The client's rule (security review L3): a duplicate row never stands in for a missing site.
+    const out: SourceSiteCatalogue = {
+      sites,
+      total,
+      invalidRows,
+      capped,
+      complete:
+        answer.complete ??
+        (!capped &&
+          answer.incompleteReason === undefined &&
+          invalidRows === 0 &&
+          rowsServed === total &&
+          sites.length === total),
+    };
+    if (answer.incompleteReason !== undefined) out.incompleteReason = answer.incompleteReason;
+    return out;
   }
 
   async listAssets(options: ListAssetsOptions = {}): Promise<SourceCatalogue> {
@@ -360,4 +474,14 @@ export class FakeConnector implements SourceConnector {
       throw error;
     }
   }
+}
+
+function toSitesScript(sites: FakeConnectorOptions['sites']): FakeSitesScript | undefined {
+  if (sites === undefined) return undefined;
+  if (typeof sites === 'function') return sites;
+  const list: readonly (FakeSitesWalk | Error)[] = Array.isArray(sites)
+    ? sites
+    : [sites as FakeSitesWalk | Error];
+  if (list.length === 0) throw new RangeError('FakeConnector: give at least one site walk');
+  return (call) => list[Math.min(call, list.length) - 1]!;
 }

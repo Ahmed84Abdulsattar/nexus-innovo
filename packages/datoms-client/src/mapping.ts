@@ -348,12 +348,21 @@ export function mapCategoryId(v: unknown): string | undefined {
   return typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : undefined;
 }
 
-/** A site id: a trimmed string matching SITE_ID_PATTERN, or an integer; otherwise absent. */
+/**
+ * A site id: a trimmed string matching SITE_ID_PATTERN, or a non-negative SAFE integer whose digits match it;
+ * otherwise absent. An unsafe integer (above 2^53, or `1e21`, which prints as "1e+21") is absent: its digits are not
+ * the id DATOMS meant (D21-06 security review L2; the asset `site_id` and List Sites `id` rule).
+ */
 export function mapSiteId(v: unknown): string | undefined {
-  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? String(v) : undefined;
-  if (typeof v !== 'string') return undefined;
-  const t = v.trim();
-  return SITE_ID_PATTERN.test(t) ? t : undefined;
+  const t =
+    typeof v === 'number'
+      ? Number.isSafeInteger(v) && v >= 0
+        ? String(v)
+        : undefined
+      : typeof v === 'string'
+        ? v.trim()
+        : undefined;
+  return t !== undefined && SITE_ID_PATTERN.test(t) ? t : undefined;
 }
 
 /**
@@ -1102,6 +1111,196 @@ export function eventRows(body: unknown): unknown[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// List Sites (21 Oct 2026 reference section 4; D21-06; docs/07 section 2.4)
+//
+// `GET /sites`, organisation-wide, newest first, deleted sites never listed. Read by the catalogue sync only, once per
+// run (`DatomsApi.listSites`). A site's `id` equals `site_id` on the Asset List. Every value passes through as
+// reported (sanitised); a field that is missing or unusable is absent, never a default. The site type
+// (`category_id`, `category_name`) is a SITE type: it is never compared with the asset category lists (Q55).
+// ---------------------------------------------------------------------------------------------
+
+export const SITES_LIST_PATH = '/sites';
+/** The query parameter names Nexus sends (each once). */
+export const SITES_QUERY_PARAMS = { page: 'page', limit: 'limit' } as const;
+/** Sites per page: DATOMS accepts 1 to 1,000 (default 20). Nexus always asks for 1,000. */
+export const SITES_PAGE_LIMIT = 1000;
+/** Longest site type name stored (after the sanitiser); longer is absent, never cut. */
+export const SITE_TYPE_NAME_MAX_CHARS = 512;
+/** A site type id given as text: letters, digits, `_` and `-`, 1 to 64 (the asset category id rule). */
+export const SITE_TYPE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** A whole site row over this many UTF-8 bytes (as received) is invalid. */
+export const SITE_MAX_BYTES = 16 * 1024;
+
+/** The path and query of one List Sites page: `page`, then `limit` (1,000). Each parameter once. */
+export function sitesListQuery(page: number, limit: number = SITES_PAGE_LIMIT): string {
+  if (!Number.isInteger(page) || page < 1) {
+    throw new RangeError('sites page must be an integer >= 1');
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > SITES_PAGE_LIMIT) {
+    throw new RangeError(`sites limit must be 1 to ${SITES_PAGE_LIMIT}`);
+  }
+  const q = new URLSearchParams();
+  q.set(SITES_QUERY_PARAMS.page, String(page));
+  q.set(SITES_QUERY_PARAMS.limit, String(limit));
+  return `${SITES_LIST_PATH}?${q.toString()}`;
+}
+
+/** The page number of a List Sites request (fixture mode); 1 when absent or not a positive integer. */
+export function sitesPageOf(params: URLSearchParams): number {
+  const n = Number(params.get(SITES_QUERY_PARAMS.page) ?? '1');
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+/** One List Sites row as DATOMS documents it. */
+export interface RawSite {
+  id: string | number;
+  name?: string | null;
+  category_id?: number | string | null;
+  category_name?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  [key: string]: unknown;
+}
+
+export interface RawSitesList {
+  success?: boolean;
+  data: unknown[];
+  pagination?: RawPagination;
+}
+
+/**
+ * One site as Nexus reads it. Same shape as `SourceSite` in packages/connectors/core (the DATOMS connector checks it
+ * at compile time). Every field but the id is absent when DATOMS sends none or an unusable value.
+ */
+export interface MappedSite {
+  externalId: string;
+  name?: string;
+  siteTypeId?: string;
+  siteTypeName?: string;
+  /** Set together with `longitude` or not at all (the asset position rule, `mapLocation`). */
+  latitude?: number;
+  longitude?: number;
+}
+
+/**
+ * A site type id: a non-negative SAFE integer as its digits, or text; either way it must match SITE_TYPE_ID_PATTERN.
+ * Otherwise absent (an unsafe integer such as `1e21` or one above 2^53 too; security review L2).
+ */
+export function mapSiteTypeId(v: unknown): string | undefined {
+  const t =
+    typeof v === 'number'
+      ? Number.isSafeInteger(v) && v >= 0
+        ? String(v)
+        : undefined
+      : typeof v === 'string'
+        ? v
+        : undefined;
+  return t !== undefined && SITE_TYPE_ID_PATTERN.test(t) ? t : undefined;
+}
+
+/**
+ * One List Sites row, or `undefined` when it is invalid as a whole (counted by the caller, and the walk is then not
+ * complete): not an object, over 16 KB, or no usable `id` (trimmed `^[A-Za-z0-9_-]{1,128}$`, or a non-negative
+ * integer read as its digits). Unknown fields are ignored.
+ * - `name`: sanitised text up to 500 characters (the API text limit); longer, empty or not text = absent.
+ * - `category_id` / `category_name`: the site type id (`mapSiteTypeId`) and name (text up to 512).
+ * - `latitude` / `longitude`: both finite, in range and not both 0, else both absent; one without the other = both
+ *   absent (`mapLocation`).
+ */
+export function mapSite(raw: unknown): MappedSite | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  let bytes: number;
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(raw), 'utf8');
+  } catch {
+    return undefined;
+  }
+  if (bytes > SITE_MAX_BYTES) return undefined;
+  const r = raw as Record<string, unknown>;
+  const own = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(r, key) ? r[key] : undefined;
+  const externalId = mapSiteId(own('id'));
+  if (externalId === undefined) return undefined;
+  const site: MappedSite = { externalId };
+  const name = sanitizeText(own('name'), SITE_NAME_MAX_CHARS);
+  if (name !== null) site.name = name;
+  const typeId = mapSiteTypeId(own('category_id'));
+  if (typeId !== undefined) site.siteTypeId = typeId;
+  const typeName = sanitizeText(own('category_name'), SITE_TYPE_NAME_MAX_CHARS);
+  if (typeName !== null) site.siteTypeName = typeName;
+  const position = mapLocation(own('latitude'), own('longitude'));
+  if (position) {
+    site.latitude = position.lat;
+    site.longitude = position.lon;
+  }
+  return site;
+}
+
+const rawSitesPaginationSchema = z.looseObject({
+  page: z.number().int().min(0),
+  limit: z.number().int().min(0),
+  total: z.number().int().min(0),
+  total_pages: z.number().int().min(0),
+});
+
+/** One mapped List Sites page. `invalidRows` counts rows that were dropped (count only; nothing of them is kept). */
+export interface MappedSitesPage {
+  sites: MappedSite[];
+  invalidRows: number;
+  /** Absent when the body has no usable pagination (the walk is then not complete). */
+  pagination: Pagination | undefined;
+  /** Rows in the body, valid or not. */
+  rows: number;
+}
+
+/** One List Sites page. Rows beyond `maxRows` (more than the page size asked for) are not trusted: counted invalid. */
+export function mapSitesPage(
+  body: RawSitesList | undefined,
+  maxRows: number = SITES_PAGE_LIMIT,
+): MappedSitesPage {
+  const rows: unknown[] = Array.isArray(body?.data) ? body.data : [];
+  const sites: MappedSite[] = [];
+  let invalidRows = Math.max(0, rows.length - maxRows);
+  for (const row of rows.slice(0, maxRows)) {
+    const site = mapSite(row);
+    if (site) sites.push(site);
+    else invalidRows++;
+  }
+  const p = rawSitesPaginationSchema.safeParse(body?.pagination);
+  const pagination = p.success
+    ? {
+        total: p.data.total,
+        page: p.data.page,
+        limit: p.data.limit,
+        totalPages: p.data.total_pages,
+      }
+    : undefined;
+  return { sites, invalidRows, pagination, rows: rows.length };
+}
+
+/**
+ * Fixture mode: the List Sites answer for `page` over the recorded pages (`bodies`, in page order). A recorded page is
+ * served as recorded; a page past the recorded ones has no rows and names the requested page.
+ */
+export function sitesFixtureAnswer(
+  bodies: readonly RawSitesList[],
+  params: URLSearchParams,
+): RawSitesList {
+  const page = sitesPageOf(params);
+  const base = bodies[Math.min(page, bodies.length) - 1]!;
+  if (page <= bodies.length) return base;
+  const out: RawSitesList = { ...base, data: [] };
+  if (base.pagination) out.pagination = { ...base.pagination, page };
+  return out;
+}
+
+/** Rows in a List Sites body (for the CLI summary). */
+export function siteRows(body: unknown): unknown[] {
+  const data = (body as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? data : [];
+}
+
+// ---------------------------------------------------------------------------------------------
 // Fixture-mode helpers (src/fixtures.ts). They live here because they touch raw field names.
 // ---------------------------------------------------------------------------------------------
 
@@ -1517,6 +1716,56 @@ export function redactFixtureEvents<T>(body: T, options: FixtureEventRedactionOp
   }
 
   return rebuildEventsBody(holder, Array.isArray(data) ? out : single ? out[0] : undefined) as T;
+}
+
+/** The six documented keys of a List Sites row: nothing else is ever saved. */
+const SITE_KEYS = ['id', 'name', 'category_id', 'category_name', 'latitude', 'longitude'] as const;
+
+/**
+ * A copy of a recorded List Sites body that is safe to commit (D21-06; `07` section 4 item 19). Its own path, never
+ * `redactFixtureCoordinates` (the asset path), because a site's `category_id` is a SITE type: a site type that
+ * happens to equal a withheld asset category id (Car 67, Truck 98) must not null the site's position, and sites are
+ * spread across the UAE by design, so there is no off-site median rule either.
+ * - The body is rebuilt as `{ success, status, data, pagination: { total, page, limit, total_pages } }` (plus
+ *   `error: { code, message }` for a refusal), scalars only, each part only when it was there; a `data` row that is
+ *   not an object is dropped.
+ * - Every row is rebuilt from its six documented keys only; a value that is not a scalar becomes null.
+ * - Positions are rounded to 3 decimals (Q79 (3): site positions are treated like project positions). A position that
+ *   is not a finite number (text, for example) becomes null (security review L1).
+ * - A `name` or `category_name` that looks like a position (`containsCoordinates`) becomes null.
+ */
+export function redactFixtureSites<T>(body: T): T {
+  const holder = JSON.parse(JSON.stringify(body ?? null)) as Record<string, unknown> | null;
+  if (!holder || typeof holder !== 'object' || Array.isArray(holder)) return null as T;
+  const factor = 10 ** FIXTURE_COORDINATE_DECIMALS;
+  // Security review L1: only a finite number is kept (rounded); a position sent as text, or anything else, is null,
+  // so no full-precision position can reach a committed file.
+  const round = (v: Scalar | undefined): Scalar =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(v * factor) / factor : null;
+  // A name or type name that looks like a position is not committed either.
+  const text = (v: Scalar | undefined): Scalar =>
+    typeof v === 'string' && containsCoordinates(v) ? null : (v ?? null);
+  const out: Record<string, unknown> = {};
+  if ('success' in holder) out['success'] = scalarOrNull(holder['success']);
+  if ('status' in holder) out['status'] = scalarOrNull(holder['status']);
+  if ('data' in holder) {
+    const rows = Array.isArray(holder['data']) ? (holder['data'] as unknown[]) : [];
+    out['data'] = rows
+      .map((r) => scalarsOf(r, SITE_KEYS))
+      .filter((r): r is Record<string, Scalar> => r !== undefined)
+      .map((r) => ({
+        ...r,
+        name: text(r['name']),
+        category_name: text(r['category_name']),
+        latitude: round(r['latitude']),
+        longitude: round(r['longitude']),
+      }));
+  }
+  const pagination = scalarsOf(holder['pagination'], ['total', 'page', 'limit', 'total_pages']);
+  if (pagination) out['pagination'] = pagination;
+  const error = scalarsOf(holder['error'], ['code', 'message']);
+  if (error) out['error'] = error;
+  return out as T;
 }
 
 /** The scalars of `keys` in `raw` (non-scalars null), or undefined when `raw` is not an object. */

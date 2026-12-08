@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 import { assertLive, type DatomsConfig } from './config.js';
-import { ASSET_LIST_PATH, BULK_LATEST_PATH, EVENTS_LIST_PATH } from './mapping.js';
+import { ASSET_LIST_PATH, BULK_LATEST_PATH, EVENTS_LIST_PATH, SITES_LIST_PATH } from './mapping.js';
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 /** A DATOMS response bigger than this is refused (content-length first, then counted while streaming). */
@@ -102,11 +102,12 @@ export function redact(text: string, token: string): string {
 
 /**
  * The only DATOMS paths the product may call, per method, compared exactly on the URL's pathname after
- * `/orgs/{orgId}` (security review L2): the Asset List and Customer Events (GET), the bulk endpoint (POST). Anything
- * else is refused before a request is made, unless the CLI allows one of the two CLI-only families below.
+ * `/orgs/{orgId}` (security review L2): the Asset List, List Sites (D21-06) and Customer Events (GET), the bulk
+ * endpoint (POST). Anything else is refused before a request is made, unless the CLI allows one of the two CLI-only
+ * families below.
  */
 const PRODUCT_PATHS: Readonly<Record<'GET' | 'POST', readonly string[]>> = {
-  GET: [ASSET_LIST_PATH, EVENTS_LIST_PATH],
+  GET: [ASSET_LIST_PATH, SITES_LIST_PATH, EVENTS_LIST_PATH],
   POST: [BULK_LATEST_PATH],
 };
 /** The per-asset latest endpoint. CLI-only (ADR 0010). Escaped so a text search for the path finds only the CLI. */

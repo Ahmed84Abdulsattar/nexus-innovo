@@ -11,6 +11,10 @@
 //   events --hours N     GET /events for the last N hours (1 to 24), at most 2 pages, then stop (ADR 0015).
 //                        Prints the shape only (counts, keys, rate-limit headers), never message text. Add
 //                        --record to save the pages, redacted, as fixtures/events-list-recorded-page<n>.json.
+//   sites                GET /sites (List Sites, D21-06), at most 2 pages of 1,000, then stop (60 per minute per
+//                        API key and organisation, shared with the worker). Prints the shape only (counts, field
+//                        names, how many have a type and a position, rate-limit headers), never names or positions.
+//                        Add --record to save the pages, redacted, as fixtures/sites-list-recorded-page<n>.json.
 //   event <id>           exactly ONE single-event call (CLI only)
 //   asset-events <id> --hours N   exactly ONE call for one asset's events (CLI only)
 //   site-events <id> --hours N    exactly ONE call for one site's events (CLI only)
@@ -25,14 +29,20 @@ import {
   eventsListQuery,
   loadDatomsConfig,
   mapEventsPage,
+  mapSitesPage,
+  siteRows,
+  sitesListQuery,
+  SITES_PAGE_LIMIT,
   type DatomsResponse,
   type RawEventsList,
+  type RawSitesList,
 } from '../src/index.js';
 import { DatomsHttp } from '../src/http.js';
 import {
   MAX_BULK_IDS,
   MAX_EVENTS_PAGES,
   MAX_LATEST_IDS,
+  MAX_SITES_PAGES,
   assetEventsPath,
   eventPath,
   eventsWindowOfHours,
@@ -106,6 +116,26 @@ function showEvents(body: RawEventsList | undefined): void {
   console.log('  trigger types', JSON.stringify([...triggers.entries()]));
   console.log('  entity types', JSON.stringify([...entities.entries()]));
   console.log('  rule_params keys', JSON.stringify([...paramKeys.entries()]));
+}
+
+/**
+ * The shape of a List Sites body: counts, field names, how many sites have a type and a position. Never a name, type
+ * name, id or position (Q79 (3): site positions are treated like project positions).
+ */
+function showSites(body: RawSitesList | undefined): void {
+  const rows = siteRows(body);
+  const mapped = mapSitesPage(body);
+  const keys = new Map<string, number>();
+  for (const r of rows) {
+    if (r && typeof r === 'object') for (const k of Object.keys(r)) keys.set(k, (keys.get(k) ?? 0) + 1);
+  }
+  const withType = mapped.sites.filter((s) => s.siteTypeId !== undefined || s.siteTypeName !== undefined);
+  const withPosition = mapped.sites.filter((s) => s.latitude !== undefined);
+  console.log(
+    `  rows=${rows.length} mapped=${mapped.sites.length} invalid=${mapped.invalidRows} withType=${withType.length} withPosition=${withPosition.length}`,
+  );
+  console.log('  pagination', JSON.stringify(mapped.pagination ?? null));
+  console.log('  site fields', JSON.stringify([...keys.entries()]));
 }
 
 interface LatestBody {
@@ -301,6 +331,25 @@ if (cmd === 'list') {
     const totalPages = res.body.pagination?.total_pages ?? page;
     if (page >= totalPages || eventRows(res.body).length === 0) break;
   }
+} else if (cmd === 'sites') {
+  // One walk, at most MAX_SITES_PAGES calls, no retry, no loop.
+  for (let page = 1; page <= MAX_SITES_PAGES; page++) {
+    const res = await client.listSitesPage(page, SITES_PAGE_LIMIT);
+    show(`GET /sites page ${page}`, res);
+    if (record) {
+      saveFixture(
+        `sites-list-recorded-page${page}.json`,
+        'GET',
+        sitesListQuery(page, SITES_PAGE_LIMIT),
+        res,
+        config.token,
+      );
+    }
+    if (!res.ok || !res.body) break;
+    showSites(res.body);
+    const totalPages = res.body.pagination?.total_pages ?? page;
+    if (page >= totalPages || siteRows(res.body).length === 0) break;
+  }
 } else if (cmd === 'event' || cmd === 'asset-events' || cmd === 'site-events') {
   // Exactly one call. These paths are CLI only (ADR 0015 section 1): the product reads GET /events only.
   const [id] = args;
@@ -320,7 +369,7 @@ if (cmd === 'list') {
   }
 } else {
   console.log(
-    'usage: live.ts list | latest <id>... | bulk <id>... | fleet-watch --fleet | events --hours N [--record] | event <id> | asset-events <id> --hours N | site-events <id> --hours N',
+    'usage: live.ts list | latest <id>... | bulk <id>... | fleet-watch --fleet | sites [--record] | events --hours N [--record] | event <id> | asset-events <id> --hours N | site-events <id> --hours N',
   );
   process.exitCode = 1;
 }

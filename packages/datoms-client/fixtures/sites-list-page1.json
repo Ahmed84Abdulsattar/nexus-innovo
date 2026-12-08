@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "endpoint": "/sites",
+    "method": "GET",
+    "date": "2026-12-07T00:00:00.000Z",
+    "status": 200,
+    "rateLimit": {
+      "limit": "60",
+      "remaining": "59",
+      "reset": "60"
+    },
+    "synthetic": true,
+    "source": "docs/source/datoms-api-v4.md §4 sample",
+    "note": "NOT recorded. Made by hand from the List Sites sample of the DATOMS reference of 21 Oct 2026 (sites 4127 and 4130, positions rounded to 3 decimals), until a key with the sites read permission exists (Q77). Site 1270 GHAFWOODS is the site of the recorded asset lists: its type and position are null because Nexus does not know them (nothing is invented about Innovo's site). 4127 is a site with no assets. The row with id \"41 27/x\" is invalid on purpose. Site 4133 has the site type id 67, which equals the Car asset category id: the site fixture redaction must not null its position. Its name, type and position are made up (near the reference sample, not in the UAE). The rate-limit headers are made up. The 6 rows are split over two pages by hand, although one page of 1,000 would hold them. Replace with a recorded, redacted response (D21-06i; meta.synthetic removed)."
+  },
+  "body": {
+    "success": true,
+    "status": "success",
+    "data": [
+      {
+        "id": "4133",
+        "name": "Sample Yard 67",
+        "category_id": 67,
+        "category_name": "Sample Site Type",
+        "latitude": 18.6,
+        "longitude": 73.8
+      },
+      {
+        "id": "4130",
+        "name": "Chakan Plant",
+        "category_id": 7,
+        "category_name": "Manufacturing Plant",
+        "latitude": null,
+        "longitude": null
+      },
+      {
+        "id": "4127",
+        "name": "Pune WTP",
+        "category_id": 12,
+        "category_name": "Water Treatment Plant",
+        "latitude": 18.52,
+        "longitude": 73.857
+      },
+      {
+        "id": "41 27/x",
+        "name": "Invalid Id Site",
+        "category_id": 12,
+        "category_name": "Water Treatment Plant",
+        "latitude": null,
+        "longitude": null
+      },
+      {
+        "id": "1270",
+        "name": "GHAFWOODS",
+        "category_id": null,
+        "category_name": null,
+        "latitude": null,
+        "longitude": null
+      }
+    ],
+    "pagination": {
+      "total": 6,
+      "page": 1,
+      "limit": 1000,
+      "total_pages": 2
+    }
+  }
+}

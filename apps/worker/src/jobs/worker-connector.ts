@@ -1,11 +1,12 @@
 import type {
   ListAssetsOptions,
+  ListSitesOptions,
   ReadLatestOptions,
   ReadScope,
   SourceCatalogue,
   SourceConnector,
   SourceReadingBatch,
-  SourceSite,
+  SourceSiteCatalogue,
 } from '@nexus/connectors-core';
 import { sanitizeErrorText } from '@nexus/connectors-core';
 import type { CallGroup, DatomsConnectorHandle } from '@nexus/connectors-datoms';
@@ -122,8 +123,14 @@ export class WorkerConnector implements SourceConnector {
     yield* (await this.connector()).connector.readLatest(scope, options);
   }
 
-  async listSites(): Promise<SourceSite[]> {
+  /**
+   * The source's site list (D21-06c seam; the catalogue sync uses it from D21-06e). A connector without a site list
+   * gives an empty, NOT complete walk, so nothing is ever retired for it.
+   */
+  async listSites(options?: ListSitesOptions): Promise<SourceSiteCatalogue> {
     const c = (await this.connector()).connector;
-    return c.listSites ? c.listSites() : [];
+    return c.listSites
+      ? c.listSites(options)
+      : { sites: [], complete: false, invalidRows: 0, capped: false };
   }
 }
