@@ -72,7 +72,7 @@ describe('Q90: the asset-only "See all" link', () => {
     await user.click(screen.getByRole('button', { name: 'Mark these read' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
     expect(dialog).toHaveTextContent(
-      `This marks the ${shown.length} unread ${shown.length === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events not loaded yet, and events that arrive later, stay unread.`,
+      `This marks the ${shown.length} unread ${shown.length === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events outside this list's period and filters, events not loaded yet, and events that arrive later stay unread.`,
     );
     await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
     await waitFor(() => expect(posts().length).toBeGreaterThan(0));
@@ -86,7 +86,7 @@ describe('Q90: the asset-only "See all" link', () => {
 describe('Q89: `before` is the asOf of the list on screen', () => {
   it('the exact confirm text for one project', async () => {
     const user = userEvent.setup();
-    renderPage(`?project=${EVENT_PROJECT_A.id}`);
+    renderPage(`?project=${EVENT_PROJECT_A.id}&range=30d`);
     await loaded();
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
@@ -97,7 +97,7 @@ describe('Q89: `before` is the asOf of the list on screen', () => {
 
   it('follows the newest read of the list (after "Mark read" asks it again), not the first one', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPage('?range=30d');
     await loaded();
     const asOf = (at: number) => new Date(at - EVENTS_AS_OF_MARGIN_SECONDS * 1000).toISOString();
     const first = asOf(clock);

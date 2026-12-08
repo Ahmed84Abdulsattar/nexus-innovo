@@ -179,7 +179,8 @@ for (const viewport of [
       });
       await page.goto('/');
       await signInAs(page, 'Admin');
-      await page.goto(`/notifications?project=${PROJECT_02}`);
+      // Q100: only a view over the bell's whole 30-day window offers "Mark all read".
+      await page.goto(`/notifications?project=${PROJECT_02}&range=30d`);
       await expect(rows(page).filter({ hasText: AFTER })).toHaveCount(1);
       await expect.poll(() => asOfs.length).toBeGreaterThan(0);
 

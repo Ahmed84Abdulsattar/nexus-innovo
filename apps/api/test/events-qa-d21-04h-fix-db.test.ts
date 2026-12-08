@@ -10,7 +10,11 @@ import {
   type UnreadCount,
 } from '@nexus/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { EventReadLimiter } from '../src/modules/events/event-read-limiter.js';
+import {
+  EventReadLimiter,
+  MAX_EVENT_READS_PER_USER,
+  MAX_EVENT_WRITES_PER_USER,
+} from '../src/modules/events/event-read-limiter.js';
 import {
   A,
   C,
@@ -26,7 +30,8 @@ import {
  *   then posts the shown unread events the marker does not cover one by one (`markSeen`). Replayed here against the
  *   real API: afterwards nothing shown is unread, and an event stored after the list was read stays unread.
  * - L3: "Mark these read" posts only `items`: such posts never create or move a marker.
- * - L5: the per-user read limit covers the three reads only; `POST /events/read` is not limited.
+ * - L5 and its re-check (a500715): the three reads share a per-user limit (4) and `POST /events/read` has its own (2);
+ *   one full limit never blocks the other.
  */
 describe.skipIf(testDatabaseAdminUrl === undefined)(
   'D21-04h QA: security fixes (PostgreSQL)',
@@ -173,21 +178,49 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await markers('leadership')).toEqual(set);
     });
 
-    it('L5: the limit covers the three reads only; marking read still works while two reads run', async () => {
+    it('L5 (a500715): reads and writes have separate per-user limits; a full read limit never blocks a write', async () => {
       const limiter = f.app.get(EventReadLimiter);
       const id = await f.userId('admin');
       let release: () => void = () => undefined;
       const held = new Promise<void>((resolve) => (release = resolve));
-      const running = [limiter.run(id, () => held), limiter.run(id, () => held)];
+      const reads = Array.from({ length: MAX_EVENT_READS_PER_USER }, () =>
+        limiter.run(id, () => held),
+      );
       try {
-        expect((await f.get('/v1/events', 'admin')).statusCode).toBe(429);
+        const refused = await f.get('/v1/events', 'admin');
+        expect(refused.statusCode).toBe(429);
+        expect(refused.headers['retry-after']).toBe('2');
         const res = await f.post('/v1/events/read', { all: true }, 'admin');
         expect(res.statusCode, res.body).toBe(200);
       } finally {
         release();
-        await Promise.all(running);
+        await Promise.all(reads);
       }
       expect(limiter.running(id)).toBe(0);
+    });
+
+    it('L5 (a500715): a full write limit refuses POST /events/read with 429 but never blocks a read', async () => {
+      const limiter = f.app.get(EventReadLimiter);
+      const id = await f.userId('admin');
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const writes = Array.from({ length: MAX_EVENT_WRITES_PER_USER }, () =>
+        limiter.write(id, () => held),
+      );
+      try {
+        const refused = await f.post('/v1/events/read', { all: true }, 'admin');
+        expect(refused.statusCode).toBe(429);
+        expect(refused.headers['retry-after']).toBe('2');
+        expect(refused.headers['content-type']).toMatch(/application\/problem\+json/);
+        expect((await f.get('/v1/events/unread-count', 'admin')).statusCode).toBe(200);
+        // Another user is not affected.
+        expect((await f.post('/v1/events/read', { all: true }, 'leadership')).statusCode).toBe(200);
+      } finally {
+        release();
+        await Promise.all(writes);
+      }
+      expect(limiter.writing(id)).toBe(0);
+      expect((await f.post('/v1/events/read', { all: true }, 'admin')).statusCode).toBe(200);
     });
   },
 );
