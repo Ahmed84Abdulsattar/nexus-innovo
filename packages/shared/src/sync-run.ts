@@ -64,13 +64,27 @@ export const sitesIncompleteWarningSchema = z.object({
   total: z.number().int().min(0).nullable(),
 });
 
-/** More sites were due to retire than `catalogue.retire_max_sites_per_run`: none was retired. Counts only. */
+/**
+ * Why a catalogue run retired no site although the site retire rule was reached (D21-06e):
+ * - `over_cap`: more sites were due than `catalogue.retire_max_sites_per_run`;
+ * - `empty_walk`: a complete site walk listed 0 sites while active site records of the source exist (security review
+ *   M1: an empty answer never retires anything);
+ * - `last_site`: retiring the due sites would leave the source with no active site (M1).
+ */
+export const SITE_RETIRE_BLOCKED_REASONS = ['over_cap', 'empty_walk', 'last_site'] as const;
+
+/** The site retire rule was stopped (see `SITE_RETIRE_BLOCKED_REASONS`): none was retired. Counts and a code only. */
 export const siteRetireBlockedWarningSchema = z.object({
   code: z.literal('site_retire_blocked'),
-  /** Sites that met the miss rule in this run. */
+  /**
+   * Sites that met the miss rule in this run; for `empty_walk`, the active site records the walk did not list (all of
+   * them, so at least 1).
+   */
   wouldRetire: z.number().int().min(1),
   /** `catalogue.retire_max_sites_per_run` in force. */
   maxPerRun: z.number().int().min(0),
+  /** Absent only on runs written before D21-06e. */
+  reason: z.enum(SITE_RETIRE_BLOCKED_REASONS).optional(),
 });
 
 export const catalogueWarningSchema = z.discriminatedUnion('code', [

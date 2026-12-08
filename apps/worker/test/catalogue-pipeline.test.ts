@@ -422,7 +422,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       } as unknown as SchedulerService);
       const first = await job.run();
       expect(first).toMatchObject({ seen: 22, inserted: 22, complete: true });
-      expect(incrementCalls).toEqual([]);
+      // The site list (D21-06e) is read too: its synthetic fixture walk holds one invalid row, so it is incomplete.
+      expect(incrementCalls).toEqual([
+        {
+          name: 'nexus.sync.warning',
+          attributes: { code: 'sites_incomplete', job: 'catalogue_sync' },
+        },
+      ]);
+      incrementCalls.length = 0;
 
       // A second job instance over a shortened, incomplete walk raises the warning metric.
       const short: SourceConnector = {

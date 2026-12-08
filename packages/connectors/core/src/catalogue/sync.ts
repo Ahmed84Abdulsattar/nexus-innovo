@@ -1,11 +1,14 @@
 import {
   DEFAULT_LINKING_SETTINGS,
+  DEFAULT_SITE_CATALOGUE_SETTINGS,
+  type CatalogueSitesDetails,
   type CatalogueSyncDetails,
   type CatalogueWarning,
+  type SiteCatalogueSettings,
 } from '@nexus/shared';
 import type { SourceConnector } from '../connector.js';
 import { sanitizeErrorText } from '../safe-error.js';
-import type { NameplateColumns, ReportedSiteFields, SourceAsset } from '../types.js';
+import type { NameplateColumns, ReportedSiteFields, SourceAsset, SourceSite } from '../types.js';
 import { emptySiteLinkCounts, type AssetPlacement, type ReportedSite } from './linking.js';
 import type {
   AssetPatch,
@@ -15,6 +18,7 @@ import type {
   LinkTodoRow,
   NewAssetRow,
   StoredAsset,
+  StoredSiteRecord,
 } from './types.js';
 
 /** The code of the fallback asset type (seeded; docs/07 section 6). */
@@ -35,7 +39,8 @@ export const NO_NAMEPLATE_COLUMNS: Readonly<NameplateColumns> = Object.freeze({
 });
 
 export interface CatalogueSyncDeps {
-  connector: Pick<SourceConnector, 'sourceSystem' | 'listAssets'>;
+  /** `listSites` is optional: a source without a site list has no site step (and no `details.sites`). */
+  connector: Pick<SourceConnector, 'sourceSystem' | 'listAssets' | 'listSites'>;
   repo: CatalogueRepository;
   settings: CatalogueSettings;
   /**
@@ -82,6 +87,10 @@ export interface CatalogueSyncResult {
  *   `last_seen_at` is before the start of the oldest of the last N-1 earlier complete runs (recorded
  *   in `sync_run.details.complete`). An incomplete walk is not a complete run, so it neither counts a
  *   miss nor resets one (an asset it did contain has a newer `last_seen_at` and starts from zero).
+ * - Sites first (D21-06e, `runSitesStep`): when the connector has a site list and `catalogue.sites_enabled` is on,
+ *   the site list is read once, stored in the site records and retired safely BEFORE the asset walk. It is a step of
+ *   its own: a 403 from it (the key lacks the permission), a budget skip or any other error is recorded in
+ *   `details.sites` and the asset walk goes on. Only a shared auth failure (a 401) and an abort end the run.
  */
 export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<CatalogueSyncResult> {
   const { connector, repo, settings } = deps;
@@ -96,6 +105,18 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
 
   try {
     const signal = deps.signal;
+    // ---- The source's site list (D21-06e): its own step, before the asset walk ----
+    const siteStep = await runSitesStep({
+      connector,
+      repo,
+      settings: settings.sites ?? DEFAULT_SITE_CATALOGUE_SETTINGS,
+      retireAfterMisses: settings.retireAfterMisses,
+      startedAt,
+      now,
+      warn,
+      ...(signal ? { signal } : {}),
+    });
+    signal?.throwIfAborted();
     const catalogue = await connector.listAssets(signal ? { signal } : undefined);
     signal?.throwIfAborted();
     // The same id twice in one walk would insert twice; the last one wins.
@@ -263,6 +284,7 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         assetsKept,
         links: (resolution.links ?? []).slice(0, 100),
       },
+      ...(siteStep ? { sites: siteStep } : {}),
       ...(deps.mode ? { mode: deps.mode } : {}),
     };
     await repo.writeSyncRun(sys, {
@@ -271,7 +293,12 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       finishedAt: now(),
       status: warnings.length === 0 ? 'ok' : 'partial',
       itemsRead: details.seen,
-      itemsWritten: inserts.length + patches.length + retired + assetsPlaced,
+      itemsWritten:
+        inserts.length +
+        patches.length +
+        retired +
+        assetsPlaced +
+        (siteStep ? siteStep.inserted + siteStep.updated + siteStep.retired : 0),
       details,
     });
     return { details };
@@ -292,6 +319,212 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     }
     throw err;
   }
+}
+
+// -----------------------------------------------------------------------------------------------
+// The site step (D21-06e; ADR 0012 as amended by D21-06; docs/07 section 6 "Retire safely")
+// -----------------------------------------------------------------------------------------------
+
+interface SitesStepDeps {
+  connector: Pick<SourceConnector, 'sourceSystem' | 'listSites'>;
+  repo: CatalogueRepository;
+  settings: SiteCatalogueSettings;
+  retireAfterMisses: number;
+  /** The run's start: the baseline of a one-miss retire rule, like the asset rule. */
+  startedAt: Date;
+  now: () => Date;
+  warn: (w: CatalogueWarning) => void;
+  signal?: AbortSignal;
+}
+
+function emptySitesDetails(state: CatalogueSitesDetails['state']): CatalogueSitesDetails {
+  return {
+    state,
+    listed: 0,
+    total: null,
+    complete: false,
+    inserted: 0,
+    updated: 0,
+    unchanged: 0,
+    reappeared: 0,
+    retired: 0,
+    invalid: 0,
+  };
+}
+
+/** The fields the step reads from an error. Errors are recognised by their fields, never by a client import. */
+interface ErrorFields {
+  name?: unknown;
+  kind?: unknown;
+  authScope?: unknown;
+  status?: unknown;
+}
+
+function fieldsOf(error: unknown): ErrorFields {
+  return error instanceof Error ? (error as ErrorFields) : {};
+}
+
+/** A refusal that only this endpoint gets (the key lacks the site list permission: DATOMS 403 on List Sites). */
+export function isEndpointForbidden(error: unknown): boolean {
+  const e = fieldsOf(error);
+  return e.kind === 'auth' && e.authScope === 'endpoint';
+}
+
+/** Any other auth failure (a 401): the shared pause of every DATOMS job, so the run ends and the job trips the gate. */
+function isSharedAuth(error: unknown): boolean {
+  const e = fieldsOf(error);
+  return e.kind === 'auth' && e.authScope !== 'endpoint';
+}
+
+const ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+
+/**
+ * The code stored for a failed site step (`details.sites.errorCode`): the error's name, plus its HTTP status when it
+ * has one (`DatomsApiError:429`, `BudgetSkippedError`). Never a message or anything from a response body.
+ */
+export function siteStepErrorCode(error: unknown): string {
+  const e = fieldsOf(error);
+  const name = typeof e.name === 'string' && ERROR_NAME.test(e.name) ? e.name : 'Error';
+  const status = e.status;
+  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
+    ? `${name}:${status}`
+    : name;
+}
+
+/**
+ * One read of the source's site list, stored and retired safely. Returns undefined when the connector has no site
+ * list (nothing is recorded). It never throws for the site list itself, except for a shared auth failure and an abort:
+ *
+ * - `catalogue.sites_enabled = false`: `disabled`, no call.
+ * - A 403 that only this endpoint gets: `forbidden` plus the `sites_forbidden` warning; nothing written or retired.
+ * - Any other error (a budget skip, a 429, a 5xx, a network or database error): `failed` with the error's code;
+ *   nothing is retired.
+ * - A walk: the records are written on change only (`repo.upsertSites`); then, ONLY for a complete walk, the safe
+ *   retire rule (`retireSites`). An incomplete walk adds `sites_incomplete`.
+ */
+async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails | undefined> {
+  const { connector, repo, settings, signal } = deps;
+  if (!connector.listSites) return undefined;
+  if (!settings.sitesEnabled) return emptySitesDetails('disabled');
+  const sys = connector.sourceSystem;
+  const out = emptySitesDetails('read');
+  try {
+    const walk = await connector.listSites(signal ? { signal } : undefined);
+    signal?.throwIfAborted();
+    // Unique by id (the connector promises it; a repeat is never written twice).
+    const listed = new Map<string, SourceSite>();
+    for (const site of walk.sites) {
+      if (!listed.has(site.externalId)) listed.set(site.externalId, site);
+    }
+    const invalid = walk.invalidRows ?? 0;
+    const complete =
+      walk.complete &&
+      walk.capped !== true &&
+      invalid === 0 &&
+      walk.total !== undefined &&
+      walk.sites.length === walk.total &&
+      listed.size === walk.total;
+    out.listed = listed.size;
+    out.total = walk.total ?? null;
+    out.invalid = invalid;
+
+    // Read before the write: which records were active before this walk, and when each was last listed.
+    const stored = await repo.loadSiteRecords(sys);
+    signal?.throwIfAborted();
+    const at = deps.now();
+    const written = await repo.upsertSites(sys, [...listed.values()], at);
+    out.inserted = written.inserted;
+    out.updated = written.updated;
+    out.unchanged = written.unchanged;
+    out.reappeared = written.reappeared;
+    signal?.throwIfAborted();
+
+    if (!complete) {
+      deps.warn({ code: 'sites_incomplete', listed: listed.size, total: walk.total ?? null });
+      return out;
+    }
+    out.complete = true;
+    out.retired = await retireSites(deps, stored, listed, at);
+    return out;
+  } catch (error) {
+    if (signal?.aborted || fieldsOf(error).name === 'AbortError') throw error;
+    if (isSharedAuth(error)) throw error;
+    if (isEndpointForbidden(error)) {
+      deps.warn({ code: 'sites_forbidden' });
+      return emptySitesDetails('forbidden');
+    }
+    // Counts of batches that committed stay true; nothing was retired, and the walk counts as incomplete.
+    return {
+      ...out,
+      state: 'failed',
+      complete: false,
+      retired: 0,
+      errorCode: siteStepErrorCode(error),
+    };
+  }
+}
+
+/**
+ * The site retire rule (ADR 0012 amendment D21-06; docs/07 section 6), after a COMPLETE site walk only:
+ * - due = active records absent from this walk whose `last_seen_at` is before the start of the oldest of the last
+ *   `retire_after_misses - 1` earlier runs with a complete site walk (with fewer on record nothing is due);
+ * - a walk that lists 0 sites while active records exist retires nothing (`site_retire_blocked`, `empty_walk`;
+ *   security review M1), whether or not any site is due yet;
+ * - more due than `catalogue.retire_max_sites_per_run`: none (`over_cap`);
+ * - never the last active site of the source (`last_site`, M1);
+ * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects are D21-06f.
+ */
+async function retireSites(
+  deps: SitesStepDeps,
+  stored: readonly StoredSiteRecord[],
+  listed: ReadonlyMap<string, SourceSite>,
+  at: Date,
+): Promise<number> {
+  const { repo, settings } = deps;
+  const sys = deps.connector.sourceSystem;
+  const active = stored.filter((s) => !s.retiredAt);
+  const missing = active.filter((s) => !listed.has(s.externalId));
+  if (missing.length === 0) return 0;
+  const maxPerRun = settings.retireMaxSitesPerRun;
+  if (listed.size === 0) {
+    deps.warn({
+      code: 'site_retire_blocked',
+      wouldRetire: missing.length,
+      maxPerRun,
+      reason: 'empty_walk',
+    });
+    return 0;
+  }
+  // This walk is miss number 1; the other N-1 come from earlier runs with a complete site walk.
+  const needed = Math.max(1, deps.retireAfterMisses);
+  const baseline =
+    needed === 1 ? deps.startedAt : await repo.loadSiteRetireBaseline(sys, needed - 1);
+  const due = baseline ? missing.filter((s) => s.lastSeenAt < baseline) : [];
+  if (due.length === 0) return 0;
+  if (due.length > maxPerRun) {
+    deps.warn({
+      code: 'site_retire_blocked',
+      wouldRetire: due.length,
+      maxPerRun,
+      reason: 'over_cap',
+    });
+    return 0;
+  }
+  // Active after this run: every listed site (inserted, kept or reappeared) plus the active ones that are not due.
+  // Belt and braces: with at least one listed site this is never 0 today, but the rule must not depend on that.
+  const dueIds = new Set(due.map((s) => s.externalId));
+  const activeAfter = listed.size + missing.filter((s) => !dueIds.has(s.externalId)).length;
+  if (activeAfter === 0) {
+    deps.warn({
+      code: 'site_retire_blocked',
+      wouldRetire: due.length,
+      maxPerRun,
+      reason: 'last_site',
+    });
+    return 0;
+  }
+  deps.signal?.throwIfAborted();
+  return repo.retireSites(sys, [...dueIds], at);
 }
 
 // -----------------------------------------------------------------------------------------------

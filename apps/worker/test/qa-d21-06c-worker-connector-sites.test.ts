@@ -15,7 +15,8 @@ import { WorkerConnector } from '../src/jobs/worker-connector.js';
 /**
  * QA for D21-06c on the worker side: `WorkerConnector.listSites` passes the walk (and the signal) through; a connector
  * without a site list gives an empty, NOT complete walk; the worker never imports the DATOMS client; and the non-prod
- * `scopeConnector` has no `listSites` yet (D21-06e adds the wrapper that filters to the subset and forces incomplete).
+ * `scopeConnector` wraps `listSites` (added by D21-06e: it filters to the subset and forces incomplete; tested in
+ * `d21-06e-sites.test.ts`).
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -133,10 +134,11 @@ describe('QA D21-06c: WorkerConnector.listSites', () => {
     expect(built).toBe(0);
   });
 
-  it('scopeConnector (non-prod live subset) has no listSites until D21-06e adds its wrapper', () => {
+  it('scopeConnector (non-prod live subset) wraps listSites since D21-06e; without a site list it has none', () => {
     const fake = new FakeConnector({ sites: { pages: [[{ externalId: 'a' }]] } });
     const scoped = scopeConnector(fake, ['asset-1']);
-    expect(scoped.listSites).toBeUndefined();
+    expect(scoped.listSites).toBeTypeOf('function');
+    expect(scopeConnector(new FakeConnector(), ['asset-1']).listSites).toBeUndefined();
     const plan = readFileSync(
       join(here, '..', '..', '..', 'docs', 'sprints', 'D21-06-sites.md'),
       'utf8',

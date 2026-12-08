@@ -43,13 +43,24 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       try {
         // Wait for the finished run: the sync_run row is written after the assets, so polling on
         // the asset count alone races the end of the job on a slow CI runner.
-        const runQuery = `SELECT status, details->>'inserted' AS inserted FROM integration.sync_run WHERE job = 'catalogue_sync'`;
+        const runQuery = `SELECT status, details->>'inserted' AS inserted, details->'sites'->>'state' AS sites,
+                                 details->'warnings' AS warnings
+                            FROM integration.sync_run WHERE job = 'catalogue_sync'`;
         let run = await admin.query(runQuery);
         for (let i = 0; i < 300 && run.rows.length === 0; i++) {
           await new Promise((r) => setTimeout(r, 100));
           run = await admin.query(runQuery);
         }
-        expect(run.rows).toEqual([{ status: 'ok', inserted: '22' }]);
+        // D21-06e: the site list is read first; its synthetic fixture walk holds one invalid row, so the run is
+        // `partial` with `sites_incomplete` only (the asset walk itself is complete).
+        expect(run.rows).toEqual([
+          {
+            status: 'partial',
+            inserted: '22',
+            sites: 'read',
+            warnings: [{ code: 'sites_incomplete', listed: 5, total: 6 }],
+          },
+        ]);
         const assets = Number(
           (await admin.query('SELECT count(*) AS n FROM core.asset')).rows[0].n,
         );
