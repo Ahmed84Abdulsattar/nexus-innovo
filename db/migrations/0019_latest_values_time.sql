@@ -18,7 +18,7 @@
 -- core.v_site_metric_live) are unchanged: the API reads values_ts from the table.
 -- db:migrate runs every migration in one transaction (singleTransaction), so SET LOCAL lock_timeout makes a busy table
 -- fail the run after 5 s instead of queueing every poll behind the ALTER, and statement_timeout bounds the backfill
--- (one row per asset). The column is nullable with no default (an instant change) and is the last column of the table,
+-- (one row per asset); both are set back to DEFAULT at the end of the Up section. The column is nullable with no default (an instant change) and is the last column of the table,
 -- in db/schema.sql too (pg_dump lists columns in creation order).
 
 -- Up Migration
@@ -36,6 +36,10 @@ UPDATE telemetry.latest_packet
             THEN EXISTS (SELECT 1 FROM jsonb_each(values) e WHERE e.value <> 'null'::jsonb)
             ELSE false
        END;
+
+-- Back to the session values, so later migrations of the same run (one transaction) do not inherit these limits.
+SET LOCAL statement_timeout = DEFAULT;
+SET LOCAL lock_timeout = DEFAULT;
 
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
