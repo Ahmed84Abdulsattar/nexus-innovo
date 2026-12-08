@@ -2,8 +2,10 @@ import type { EnergySummary, EnergyValues, StatusCount } from '@nexus/shared';
 import { type ReactNode } from 'react';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatCount, formatDubai, UNMAPPED_TYPE_LABEL } from '../format';
-import { ClockIcon, Freshness } from './Freshness';
-import { StatusTag } from './StatusTag';
+import { ClockIcon } from '../../../components/data/ClockIcon';
+import { Freshness } from '../../../components/data/Freshness';
+import { FRESHNESS_LABELS, freshnessCountParts } from '../../../components/data/labels';
+import { StatusTag } from '../../../components/data/StatusTag';
 
 function Tile({
   title,
@@ -49,13 +51,9 @@ function StatusCounts({ items, label }: { items: readonly StatusCount[]; label: 
  * labels about the age of the data, never statuses, and they change no colour or count.
  */
 function FreshnessCounts({ freshness }: { freshness: EnergySummary['equipment']['freshness'] }) {
-  const parts = [
-    { key: 'stale', count: freshness.stale - freshness.offline, label: 'stale' },
-    { key: 'offline', count: freshness.offline, label: 'offline' },
-    { key: 'noData', count: freshness.noData, label: 'no data yet' },
-  ].filter((part) => part.count > 0);
+  const parts = freshnessCountParts(freshness);
   if (parts.length === 0) {
-    return <p className="text-sm text-fg-muted">No asset is stale or offline.</p>;
+    return <p className="text-sm text-fg-muted">Every energy asset has recent data.</p>;
   }
   return (
     <ul aria-label="Data freshness counts" className="flex flex-col gap-1 text-sm">
@@ -81,7 +79,7 @@ function SiteRecord({ item }: { item: EnergyValues }) {
           <span aria-hidden="true">—</span> no values reported
         </p>
       ) : (
-        <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 text-sm">
+        <dl className="mt-1 grid grid-cols-[minmax(7rem,1fr)_minmax(0,auto)] gap-x-3 text-sm">
           {item.values.map((entry) => (
             <div key={entry.key} className="col-span-2 grid grid-cols-subgrid">
               <dt className="min-w-0 text-fg-muted [overflow-wrap:anywhere]">
@@ -114,7 +112,7 @@ export function EnergyRibbon({ summary }: { summary: EnergySummary }) {
           <p className="text-3xl font-semibold tracking-tight">{formatCount(equipment.total)}</p>
           <p className="mt-1 text-xs text-fg-muted">
             {newest === null ? (
-              'No data yet'
+              FRESHNESS_LABELS.noData
             ) : (
               <>
                 Newest data{' '}

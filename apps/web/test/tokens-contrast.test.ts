@@ -24,7 +24,13 @@ function block(selector: string): Record<string, string> {
 }
 
 const light = block(':root');
-const themes = { light, dark: { ...light, ...block("[data-theme='dark']") } };
+const dark = { ...light, ...block("[data-theme='dark']") };
+const themes = { light, dark };
+/** `.surface-slate` (header, not-found, map notice) re-scopes the tokens on a Slate panel in either theme. */
+const slateThemes = {
+  'slate in light': { ...light, ...block('.surface-slate') },
+  'slate in dark': { ...dark, ...block('.surface-slate') },
+};
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -74,5 +80,59 @@ describe.each(Object.entries(themes))('%s theme contrast (WCAG AA)', (_name, t) 
   it('borders and focus ring are at least 3:1 where they carry meaning', () => {
     expect(contrast(get('border-strong'), get('bg'))).toBeGreaterThanOrEqual(3);
     expect(contrast(get('focus-ring'), get('bg'))).toBeGreaterThanOrEqual(3);
+  });
+});
+
+/** Hex value of a token in a theme; fails the test when it is missing. */
+const read = (t: Record<string, string>, k: string) => {
+  const v = t[k];
+  if (!v) throw new Error(`token --${k} missing`);
+  return v;
+};
+
+// S8-03: the pairs the screens use beyond the ones above.
+describe.each(Object.entries(themes))('%s theme, more pairs (S8-03)', (_name, t) => {
+  it.each([
+    ['fg', 'selected'],
+    ['fg-muted', 'selected'],
+    ['error', 'bg'],
+    ['error', 'surface'],
+    ['error', 'surface-raised'],
+  ])('text --%s on --%s is at least 4.5:1', (fg, bg) => {
+    expect(contrast(read(t, fg), read(t, bg))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('markers and the focus ring are at least 3:1 on the raised surface and a selected row', () => {
+    for (const s of SWATCHES) {
+      expect(contrast(read(t, s.token), read(t, 'surface-raised')), s.token).toBeGreaterThanOrEqual(
+        3,
+      );
+    }
+    for (const bg of ['surface-raised', 'surface', 'selected']) {
+      expect(contrast(read(t, 'focus-ring'), read(t, bg)), bg).toBeGreaterThanOrEqual(3);
+      expect(contrast(read(t, 'primary'), read(t, bg)), bg).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe.each(Object.entries(slateThemes))('%s (S8-03)', (_name, t) => {
+  const surfaces = ['bg', 'surface', 'surface-raised'];
+  it.each(['fg', 'fg-muted', 'error'])(
+    'text --%s is at least 4.5:1 on every Slate surface',
+    (fg) => {
+      for (const bg of surfaces) {
+        expect(contrast(read(t, fg), read(t, bg)), bg).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it('markers, the focus ring and primary are at least 3:1 on every Slate surface', () => {
+    for (const bg of surfaces) {
+      for (const token of [...SWATCHES.map((s) => s.token), 'focus-ring', 'primary']) {
+        expect(contrast(read(t, token), read(t, bg)), `${token} on ${bg}`).toBeGreaterThanOrEqual(
+          3,
+        );
+      }
+    }
   });
 });

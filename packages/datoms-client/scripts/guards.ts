@@ -4,6 +4,8 @@ import { eventsListQuery, type EventsWindow } from '../src/mapping.js';
 const ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 export const MAX_LATEST_IDS = 10;
 export const MAX_BULK_IDS = 10;
+/** The `sites` command reads at most this many List Sites pages of 1,000, then stops (D21-06). */
+export const MAX_SITES_PAGES = 2;
 
 /** Asset ids from the command line: letters, digits and "-" only, 1 to 64 characters. */
 export function assertValidId(id: string): string {

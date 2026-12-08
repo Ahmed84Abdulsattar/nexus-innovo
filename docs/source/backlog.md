@@ -545,6 +545,7 @@
 - **Steps (how to do it):** 1. Write ADR 0012 (project source identity, link table) first.
   2. `/v1/admin/projects`: create, edit and retire projects with the admin-held fields (name, location, district, state, type, client / consultant / PM); never delete (hard rule 8).
   3. Assign DATOMS assets to projects from the linking to-do; every change goes to the audit log.
+  4. Web (admin Projects screen): show `locationOrigin` / `typeOrigin` and the sources' `sourceSite` fields (D21-06h step 4).
   (Added 2026-10-14 (architect S2 plan, decisions D2 and D10).)
 - **Output when done:** Admins can build the portfolio until DATOMS sends site data (Q21, Q22, Q43)
 - **Now done by:** You (backend)
@@ -1306,3 +1307,97 @@
 - **Depends on:** D21-04a to D21-04e, D21-03f
 - **Estimate (days):** 2
 - **Acceptance check:** Section 7 QA plan of docs/sprints/D21-events.md passes; results pasted in the PR
+
+## D21-06 · DATOMS List Sites (ADR 0012 amendment)
+
+> Added 2026-12-07 (Q79 answered by Ahmed 2026-12-04; plan `docs/sprints/D21-06-sites.md`). `Nexus_Phase1_Sprint_Plan.xlsx` needs the same rows added by hand.
+
+### D21-06a · Docs: ADR 0012 amendment (site records, field owners, site retire walk) and the scope edits (no code)
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06a details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-10, R-62, R-63
+- **Depends on:** Ahmed accepts the D21-06 plan
+- **Estimate (days):** 0.5
+- **Acceptance check:** Section 8 "D21-06a" edits applied word for word; `pnpm lint` (markdown) passes
+
+### D21-06b · DATOMS client: List Sites path, zod mapping to `SourceSite`, paged walk, `sites` budget group in use, endpoint-scoped 403, product path allow-list, synthetic fixtures, site fixture redaction, CLI `sites`
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06b details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-10, R-62, N-07
+- **Depends on:** none (D21-01 merged)
+- **Estimate (days):** 2
+- **Acceptance check:** Field names only in `mapping.ts` (grep test); every reference field maps; an invalid row is dropped, counted and makes the walk incomplete; a 403 raises `authScope = 'endpoint'`, `endpoint = 'sites.list'`; the 55th call in a minute refused at share 1.0, the 6th at 0.1 (the 90% rule of the tracker); a 429 on `sites` leaves `assets` and `bulk` callable; `GET /sites` passes the product path allow-list and nothing else new does; a recorded site with `category_id` 67 is not nulled (separate redaction path); fixtures marked synthetic
+
+### D21-06c · Connector seam: `SourceSite` (type id and name), `SourceSiteCatalogue`, `listSites(options)`; the DATOMS and fake connectors implement it
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06c details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-62
+- **Depends on:** D21-06b
+- **Estimate (days):** 0.5
+- **Acceptance check:** The worker reads sites through the interface without importing `@nexus/datoms-client`; the fake connector serves scripted walks (complete, incomplete, 403, 429, abort); the signal is honoured between pages
+
+### D21-06d · Migration 0020: `core.source_site`, field owners on `core.project`, the owner trigger, worker grants, two settings; shared parsers
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06d details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-63, N-06
+- **Depends on:** none (parallel with D21-06b and D21-06c)
+- **Estimate (days):** 1.5
+- **Acceptance check:** `pnpm db:check` green; the worker cannot change an admin-owned position or type (42501); an API update of position or type sets the owner to `admin`; nobody can DELETE `core.source_site`; settings classification test passes
+
+### D21-06e · Worker: sites walk in the catalogue sync, `core.source_site` written on change only, safe site retire, `sites_forbidden`, non-prod limits
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06e details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-62, R-61, N-07
+- **Depends on:** D21-06c, D21-06d
+- **Estimate (days):** 2
+- **Acceptance check:** 1 sites call per catalogue run; re-running writes nothing; a site missing from 2 complete walks gets `retired_at`, never a delete; an incomplete walk or a 403 retires nothing; more than `catalogue.retire_max_sites_per_run` due gives `site_retire_blocked`; a complete walk with 0 sites while active site records exist, or one that would retire the last active site, retires nothing and records `site_retire_blocked`; a sites 403 does not pause the poll or the asset walk
+
+### D21-06f · Worker linking: every site goes to `SiteLinker`; created projects get position and type; source-owned fields fed on change; link and project retirement per ADR 0012 section 5
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06f details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-10, R-62, R-63
+- **Depends on:** D21-06e
+- **Estimate (days):** 2.5
+- **Acceptance check:** A site with no assets gets a `site` to-do; a created project has the DATOMS position and type with owner `source`; an admin-edited field is never changed again; a null position never clears one; a project is retired only when no other active link exists; never un-retired
+
+### D21-06g · API: admin sites list; type and position on link-to-do and source links; owners on admin projects; `sourceSites` on project detail; health `sites` and `siteCalls`; OpenAPI
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06g details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-13, R-20, R-61, R-62, R-63, R-03
+- **Depends on:** D21-06d
+- **Estimate (days):** 1.5
+- **Acceptance check:** `GET /admin/source-sites` all-projects admin only; `sourceSites` lists only the project's own active links, never ids or positions; default-deny test; OpenAPI regenerated
+
+### D21-06h · Web: linking items (type, position), "DATOMS sites" tab, project page "DATOMS site" line, integration health sites counts and message, admin project field owners (if the screen exists)
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06h details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-13, R-61, R-62, R-63
+- **Depends on:** D21-06g (contract; MSW until merged)
+- **Estimate (days):** 2
+- **Acceptance check:** Every site field as returned, "—" for null; no position drawn on a map; tab and line hidden without data; axe clean; 44 px targets; no sideways scroll at 390 px
+
+### D21-06i · QA: end-to-end, rule-4 check, budget check; live contract check once Q77 gives a key with the sites permission
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (section 2 and the D21-06i details in section 3).
+- **Now done by:** Both
+- **Requirement:** N-04, N-07, R-62
+- **Depends on:** D21-06b to D21-06h
+- **Estimate (days):** 1.5
+- **Acceptance check:** Section 7 QA plan of `docs/sprints/D21-06-sites.md` passes; results pasted in the PR

@@ -66,12 +66,6 @@ const dayOnly = new Intl.DateTimeFormat('en-GB', {
   year: 'numeric',
 });
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: DUBAI });
-const timeOnly = new Intl.DateTimeFormat('en-GB', {
-  timeZone: DUBAI,
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
 
 function valid(iso: string | number | null | undefined): Date | null {
   if (iso === null || iso === undefined) return null;
@@ -89,15 +83,6 @@ export function formatDubaiDateTime(iso: string | number | null | undefined): st
 export function formatDubaiDay(iso: string | number | null | undefined): string | null {
   const when = valid(iso);
   return when ? dayOnly.format(when) : null;
-}
-
-/** "14:05" for today, else "30 Nov 2026, 14:05" (Dubai time). */
-export function formatDubaiShort(iso: string | number | null | undefined): string | null {
-  const when = valid(iso);
-  if (!when) return null;
-  return dayKey.format(when) === dayKey.format(new Date())
-    ? timeOnly.format(when)
-    : dateTime.format(when);
 }
 
 /** Today's Dubai date, `2026-11-30` (for a file name). */

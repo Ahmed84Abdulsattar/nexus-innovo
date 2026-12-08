@@ -19,3 +19,8 @@ apps/web/src/api/schema.d.ts
 # k6 binary download and generated fleet (S5-04)
 tests/load/.k6dl
 tests/load/worker-5000-assets/out
+
+# datoms-client CLI build output (gitignored)
+packages/datoms-client/.cli-build/
+# Playwright run results (gitignored)
+apps/web/e2e/results/

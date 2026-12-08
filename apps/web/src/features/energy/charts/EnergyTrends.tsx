@@ -347,7 +347,9 @@ function TrendCard({
                   return (
                     <li key={entry.trend.assetId} className="flex flex-wrap items-center gap-x-2">
                       <Swatch index={i} />
-                      <span className="font-medium">{entry.name}</span>
+                      <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+                        {entry.name}
+                      </span>
                       <span className="text-fg-muted">
                         {entry.parameterName}
                         {entry.unit ? ` (${entry.unit})` : ''}

@@ -63,7 +63,7 @@ DG 42485, DG 42484 and AC Sub-Meter 33851 are stored and shown like any other as
 - **S3-03:** the location and status mapping above.
 
 **To watch**
-- The DATOMS status `offline` and the Nexus label "Offline" use the same word. The label always carries its time ("last data …"). If users confuse the two, change the label text in the UI only; the setting keeps its name.
+- The DATOMS status `offline` and the Nexus label "Offline" used the same word. **Done 2026-12-04 (Q78 (b), Ahmed):** the UI label is now "No data for 24 h" (one place: `apps/web/src/components/data/labels.ts`), for example "No data for 24 h · last data 5 Oct 08:28"; the setting, the API field `offline` and this ADR's rule names keep their names. Where this ADR says the "Offline" label, the screen shows "No data for 24 h".
 - If DATOMS answers Q8 with a rule that is not a time limit (for example a field), map that field in `mapping.ts` and supersede this ADR.
 
 **To reverse:** set `display.offline_after_seconds` very high (the label never appears), or supersede this ADR.

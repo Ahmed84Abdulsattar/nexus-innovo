@@ -76,7 +76,7 @@ describe('project page: header, boxes and list', () => {
     expect(within(box).getAllByText('No status yet').length).toBeGreaterThan(0);
     // Freshness: counts above zero only, never an idle or hoist row.
     expect(within(box).getByText(/1 stale/)).toBeInTheDocument();
-    expect(within(box).getByText(/1 offline/)).toBeInTheDocument();
+    expect(within(box).getByText(/1 no data for 24 h/)).toBeInTheDocument();
     expect(within(box).getByText(/1 no data yet/)).toBeInTheDocument();
     expect(within(box).queryByText(/idle|hoist/i)).toBeNull();
   });
@@ -92,12 +92,13 @@ describe('project page: header, boxes and list', () => {
     expect(within(dg1).getByText('312.5 kW')).toBeInTheDocument();
     expect(within(dg1).getByText('18,432.25 kWh')).toBeInTheDocument();
     expect(within(dg1).getByText(/Updated/)).toBeInTheDocument();
-    // A reported 0 stays 0; an offline asset says Offline with its last data time.
+    // A reported 0 stays 0; an asset with no packet for 24 h says so with its last data time (Q78 (b)).
     const dg2 = within(rows)
       .getAllByRole('listitem')
       .find((li) => within(li).queryByText('Diesel generator DG-02'))!;
     expect(within(dg2).getByText('0 kW')).toBeInTheDocument();
-    expect(within(dg2).getByText('Offline')).toBeInTheDocument();
+    expect(within(dg2).getByText('No data for 24 h')).toBeInTheDocument();
+    expect(within(dg2).queryByText('Offline')).toBeNull();
     // No total, no ratio: only the per-asset rows.
     expect(within(box).queryByText(/total|ratio|co2/i)).toBeNull();
   });
@@ -131,7 +132,7 @@ describe('project page: header, boxes and list', () => {
       .find((li) => within(li).queryByText('Truck T-01'))!;
     expect(within(truck).getByText('No position')).toBeInTheDocument();
     expect(within(truck).getByText('No status yet')).toBeInTheDocument();
-    expect(within(truck).getByText('Offline')).toBeInTheDocument();
+    expect(within(truck).getByText('No data for 24 h')).toBeInTheDocument();
     const forklift = within(rows)
       .getAllByRole('listitem')
       .find((li) => within(li).queryByText('Forklift F-01'))!;

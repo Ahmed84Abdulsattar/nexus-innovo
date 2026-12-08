@@ -104,17 +104,37 @@ test('drawer closes on overlay click and the close button, focus returns to open
   await expect(opener).toBeFocused();
 });
 
-test('touch targets: every visible interactive control is at least 44x44 on mobile', async ({
-  page,
-}) => {
-  await open(page, PROJECT, 390, 844);
-  const small = await page.evaluate(() => {
+for (const path of paths) {
+  for (const [width, height] of [
+    [390, 844],
+    [768, 1024],
+    [1440, 900],
+  ] as const) {
+    test(`touch targets: every visible control is at least 44x44: ${path} ${width}px`, async ({
+      page,
+    }) => {
+      await open(page, path, width, height);
+      expect(await smallTargets(page)).toEqual([]);
+    });
+  }
+}
+
+/** Visible controls under 44 x 44 px (a sentence's inline links are exempt, WCAG 2.5.8). */
+const smallTargets = (page: Page) =>
+  page.evaluate(() => {
     const out: string[] = [];
     document
       .querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [role="button"]')
       .forEach((el) => {
         const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) return;
+        if (r.width <= 1 || r.height <= 1) return; // not shown, or a visually hidden skip link
+        const inline =
+          el.tagName === 'A' &&
+          getComputedStyle(el).display === 'inline' &&
+          [...(el.parentElement?.childNodes ?? [])].some(
+            (n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== '',
+          );
+        if (inline) return;
         if (r.width < 44 || r.height < 44) {
           out.push(
             `${el.tagName} "${(el.getAttribute('aria-label') ?? el.textContent ?? '').trim().slice(0, 30)}" ${Math.round(r.width)}x${Math.round(r.height)}`,
@@ -123,8 +143,6 @@ test('touch targets: every visible interactive control is at least 44x44 on mobi
       });
     return out;
   });
-  expect(small).toEqual([]);
-});
 
 test('landmarks: one main, one banner, unique accessible names, no nested main', async ({
   page,

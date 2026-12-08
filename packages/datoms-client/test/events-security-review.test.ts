@@ -367,7 +367,9 @@ describe('L1, L2: the HTTP layer', () => {
     const f = fakeFetch(() => ({ body: { data: [] } }));
     const http = new DatomsHttp(testConfig, f.impl);
     for (const [method, path] of [
-      ['GET', '/sites'],
+      ['POST', '/sites'],
+      ['GET', '/sites/'],
+      ['GET', '/sites/1270'],
       ['GET', '/assets/telemetry/latest/query'],
       ['POST', '/events'],
       ['POST', '/assets'],
@@ -388,6 +390,8 @@ describe('L1, L2: the HTTP layer', () => {
     for (const [method, path] of [
       ['GET', '/assets?page=1&limit=1000&lifecycle_status=all'],
       ['GET', '/events?from=2026-10-18T11%3A00%3A00.000Z&to=x&page=1&limit=1000'],
+      // D21-06: List Sites is a product path.
+      ['GET', '/sites?page=1&limit=1000'],
       ['POST', '/assets/telemetry/latest/query'],
     ] as const) {
       await expect(

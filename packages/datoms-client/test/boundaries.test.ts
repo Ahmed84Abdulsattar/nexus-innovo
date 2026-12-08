@@ -110,6 +110,11 @@ describe('DATOMS field names live only in src/mapping.ts', () => {
     'rule_template_name',
     'rule_params',
     'total_capped',
+    // List Sites (D21-06) and the asset site and position fields
+    'latitude',
+    'longitude',
+    'site_id',
+    'site_name',
   ];
   it('no other file under src/ uses them', () => {
     const offenders: string[] = [];

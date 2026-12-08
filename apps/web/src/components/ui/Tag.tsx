@@ -23,17 +23,19 @@ export function Tag({ label, token, hollow, className }: TagProps) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-2 rounded-full border bg-surface-raised px-3 py-1 text-xs font-medium whitespace-nowrap text-fg',
+        // Never squeezed by a long name beside it (shrink-0), but a long DATOMS label wraps inside the
+        // pill at the width of its container rather than widen the page (max-w-full, S7-06).
+        'inline-flex max-w-full shrink-0 items-center gap-2 rounded-full border bg-surface-raised px-3 py-1 text-xs font-medium text-fg',
         className,
       )}
       style={{ borderColor: color }}
     >
       <span
         aria-hidden="true"
-        className="inline-block size-2.5 rounded-full border-2"
+        className="inline-block size-2.5 shrink-0 rounded-full border-2"
         style={{ borderColor: color, background: hollow ? 'transparent' : color }}
       />
-      {label}
+      <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
     </span>
   );
 }

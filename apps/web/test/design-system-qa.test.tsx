@@ -36,7 +36,11 @@ describe('token names match docs/11 exactly', () => {
       [...block.matchAll(/--((?:state|status)-[a-z-]+)\s*:/g)].map((m) => m[1]!).sort();
     expect(darkAt).toBeGreaterThan(0);
     expect(declared(tokensCss.slice(0, darkAt))).toEqual([...docTokens].sort());
-    expect(declared(tokensCss.slice(darkAt))).toEqual([...docTokens].sort());
+    // .surface-slate re-scopes them too (S8-03: the dark values, for contrast on Slate).
+    const slateAt = tokensCss.indexOf('.surface-slate');
+    expect(slateAt).toBeGreaterThan(darkAt);
+    expect(declared(tokensCss.slice(darkAt, slateAt))).toEqual([...docTokens].sort());
+    expect(declared(tokensCss.slice(slateAt))).toEqual([...docTokens].sort());
   });
 
   it('every colour token set in light is also set in dark (no silent fallback)', () => {

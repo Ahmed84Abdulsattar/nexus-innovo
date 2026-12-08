@@ -7,6 +7,7 @@ import {
   BULK_LATEST_PATH,
   EVENTS_LIST_PATH,
   LIFECYCLE_QUERY_PARAM,
+  SITES_LIST_PATH,
   assetListForLifecycle,
   bulkRowId,
   deactivatedAssetIds,
@@ -14,10 +15,13 @@ import {
   eventsPageOf,
   noDataRow,
   parseBulkRequest,
+  sitesFixtureAnswer,
+  sitesPageOf,
   withoutRows,
   type RawAssetList,
   type RawBulkResponse,
   type RawEventsList,
+  type RawSitesList,
 } from './mapping.js';
 
 /**
@@ -78,7 +82,24 @@ export interface FixtureNames {
    * the last one with no rows). Read only when an events request arrives. Default `DEFAULT_EVENT_PAGES`.
    */
   eventPages?: readonly string[];
+  /**
+   * The List Sites pages, in page order (`GET /sites?page=n` answers file n, with that file's recorded status; a page
+   * past the last answers the last one with no rows). Read only when a sites request arrives. Default
+   * `DEFAULT_SITE_PAGES`.
+   */
+  sitePages?: readonly string[];
 }
+
+/**
+ * The default List Sites pages: SYNTHETIC (`meta.synthetic`), made from the sample of the 21 Oct 2026 reference
+ * (section 4), until a key with the sites read permission exists (Q77). Site 1270 (`GHAFWOODS`, the site of the
+ * recorded asset lists) has its type and position null: nothing is invented about Innovo's site. Other files:
+ * `sites-list-empty.json`, `sites-403.json` (no sites read permission).
+ */
+export const DEFAULT_SITE_PAGES: readonly string[] = [
+  'sites-list-page1.json',
+  'sites-list-page2.json',
+];
 
 /**
  * The default Customer Events pages: SYNTHETIC (`meta.synthetic`), made from the sample of the 21 Oct 2026 reference
@@ -114,6 +135,8 @@ export const DEFAULT_FIXTURES: FixtureNames = {
  * - `GET /events` returns the events page file of its `page` query parameter, with that file's recorded status
  *   (ADR 0015), with the requested window echoed. A window that holds every recorded event gets the pages as
  *   recorded; any other window gets only its events, on page 1 (`eventsFixtureAnswer`).
+ * - `GET /sites` returns the List Sites page file of its `page` query parameter, with that file's recorded status
+ *   (D21-06); a page past the recorded ones has no rows (`sitesFixtureAnswer`).
  * Anything else is a 404 with the DATOMS error shape.
  */
 export function createFixtureFetch(
@@ -135,6 +158,18 @@ export function createFixtureFetch(
   };
   // Names are checked now (L4), the files are read on the first events request.
   for (const name of eventPages) fixturePath(dir, name);
+
+  const sitePages = names.sitePages ?? DEFAULT_SITE_PAGES;
+  const siteFiles = new Map<string, Recorded<RawSitesList>>();
+  const siteFile = (name: string): Recorded<RawSitesList> => {
+    let rec = siteFiles.get(name);
+    if (!rec) {
+      rec = load<RawSitesList>(dir, name);
+      siteFiles.set(name, rec);
+    }
+    return rec;
+  };
+  for (const name of sitePages) fixturePath(dir, name);
 
   const reply = (body: unknown, rec?: Recorded<unknown>, status = 200): Response => {
     const rl = rec?.meta?.rateLimit;
@@ -185,6 +220,19 @@ export function createFixtureFetch(
         status === 200
           ? eventsFixtureAnswer(
               eventPages.map((n) => eventFile(n).body),
+              url.searchParams,
+            )
+          : rec.body;
+      return Promise.resolve(reply(body, rec, status));
+    }
+    if (method === 'GET' && path === SITES_LIST_PATH && sitePages.length > 0) {
+      const page = sitesPageOf(url.searchParams);
+      const rec = siteFile(sitePages[Math.min(page, sitePages.length) - 1]!);
+      const status = rec.meta?.status ?? 200;
+      const body =
+        status === 200
+          ? sitesFixtureAnswer(
+              sitePages.map((n) => siteFile(n).body),
               url.searchParams,
             )
           : rec.body;

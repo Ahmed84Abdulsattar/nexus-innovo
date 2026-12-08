@@ -174,7 +174,7 @@ export function BucketTables({
             setOpen((previous) => ({ ...previous, [entry.key]: isOpen }));
           }}
         >
-          <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium break-words">
+          <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium min-w-0 [overflow-wrap:anywhere]">
             {entry.label} ({formatCount(entry.points.length)} {raw ? 'reading' : 'bucket'}
             {entry.points.length === 1 ? '' : 's'})
           </summary>

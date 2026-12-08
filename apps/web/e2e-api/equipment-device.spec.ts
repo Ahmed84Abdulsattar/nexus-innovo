@@ -226,7 +226,7 @@ for (const viewport of [
       await expect(generator).toContainText('Updated');
       const crane = rows.filter({ hasText: CRANE });
       await expect(crane).toContainText(STOPPED);
-      await expect(crane).toContainText('Offline');
+      await expect(crane).toContainText('No data for 24 h');
 
       // The status filter offers the labels present and filters through the API.
       const status = page.getByRole('combobox', { name: 'DATOMS status' });

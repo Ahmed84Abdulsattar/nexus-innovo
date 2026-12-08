@@ -1,0 +1,36 @@
+{
+  "meta": {
+    "endpoint": "/sites",
+    "method": "GET",
+    "date": "2026-12-07T00:00:00.000Z",
+    "status": 200,
+    "rateLimit": {
+      "limit": "60",
+      "remaining": "58",
+      "reset": "59"
+    },
+    "synthetic": true,
+    "source": "docs/source/datoms-api-v4.md §4 sample",
+    "note": "NOT recorded. Page 2 of sites-list-page1.json (see its note). The UUID id stands for \"a UUID for a site created without one\" (21 Oct 2026 reference); its name and type are made up, its position null. Replace with a recorded, redacted response (D21-06i; meta.synthetic removed)."
+  },
+  "body": {
+    "success": true,
+    "status": "success",
+    "data": [
+      {
+        "id": "3f6c1a2e-8b4d-4c1e-9a7f-2d5e6b7c8d90",
+        "name": "Sample Depot",
+        "category_id": 12,
+        "category_name": "Water Treatment Plant",
+        "latitude": null,
+        "longitude": null
+      }
+    ],
+    "pagination": {
+      "total": 6,
+      "page": 2,
+      "limit": 1000,
+      "total_pages": 2
+    }
+  }
+}

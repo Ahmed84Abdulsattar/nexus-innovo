@@ -192,7 +192,7 @@ for (const viewport of [
       const equipment = page.getByRole('region', { name: 'Equipment' });
       await expect(equipment.getByText('Tower crane')).toBeAttached();
       await expect(equipment).toContainText(/2\s*assets/);
-      await expect(equipment.getByText(/1 offline/)).toBeAttached();
+      await expect(equipment.getByText(/1 no data for 24 h/)).toBeAttached();
       const energy = page.getByRole('region', { name: 'Energy' });
       if (phone) await energy.getByRole('button', { name: 'Details' }).click();
       const energyRows = energy.getByRole('list', { name: 'Energy assets', exact: true });
@@ -210,7 +210,7 @@ for (const viewport of [
       const truck = rows.filter({ hasText: 'E2E truck' });
       await expect(truck).toContainText('No position');
       await expect(truck).toContainText('No status yet');
-      await expect(truck).toContainText('Offline');
+      await expect(truck).toContainText('No data for 24 h');
       await shot(page, `project-${viewport.name}-list`);
 
       // Select the generator: the panel shows its DATOMS status, times and values as reported.
@@ -238,7 +238,7 @@ for (const viewport of [
         : page.getByRole('region', { name: 'Selected asset' });
       await expect(truckPanel).toContainText('No position');
       await expect(truckPanel).toContainText('No status yet');
-      await expect(truckPanel).toContainText('Offline');
+      await expect(truckPanel).toContainText('No data for 24 h');
 
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
