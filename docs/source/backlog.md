@@ -1028,14 +1028,14 @@
 - **Week:** W2
 - **Work package:** Hardening
 - **Steps (how to do it):** 1. 'Report a data issue' link on data boxes.
-  2. Sends the site, asset and description to the site/technical team contact.
-  3. Scope (ADR 0014, Ahmed 2026-11-27): DATOMS holds no site or team contacts, so per-site routing is not built. Who receives the reports is Q64; build nothing until it is answered.
+  2. Sends an in-app report (project, optional asset, parameter and time, description) to the holders of `data_issue.read` for that project: admins, leadership, project managers (Q64, Ahmed 2026-12-04). No email. Read-only towards DATOMS.
+  3. Build plan: `docs/sprints/Q64-data-issue.md` (DI-01 to DI-08; migration 0021; ADR 0016).
 - **Output when done:** Data problems reach the right team
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Risks: data quality
-- **External blocker:** Recipient of data-issue reports (Q64)
-- **Estimate (days):** 1
-- **Acceptance check:** Sends issue to site/technical team contact
+- **External blocker:** none (Q95, answered 2026-12-07, decides the header indicator only)
+- **Estimate (days):** about 13 (plan)
+- **Acceptance check:** A report reaches every recipient of the project in-app and no one else; it changes no data
 
 ### S8-05 · Penetration test and fixes
 - **Sprint:** S8
@@ -1401,3 +1401,87 @@
 - **Depends on:** D21-06b to D21-06h
 - **Estimate (days):** 1.5
 - **Acceptance check:** Section 7 QA plan of `docs/sprints/D21-06-sites.md` passes; results pasted in the PR
+
+## Q64 · Report a data issue
+
+> Added 2026-12-08 (Q64 answered by Ahmed 2026-12-04, Q95 on 2026-12-07; plan `docs/sprints/Q64-data-issue.md`; ADR 0016). `Nexus_Phase1_Sprint_Plan.xlsx` needs the same rows added by hand.
+
+### DI-01 · Docs: ADR 0016 (data issue reports: Nexus-made, in-app, apart from DATOMS events), S8-04 rewrite, scope notes (no code)
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-01 details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** S8-04, R-05
+- **Depends on:** Ahmed accepts the plan
+- **Estimate (days):** 0.5
+- **Acceptance check:** Section 8 "DI-01" edits applied; the ADR is in the README table; S8-04 has no "build nothing" blocker left
+
+### DI-02 · Migration 0021 and shared rules: tables, permissions, role grants, settings, settings guard, DB grants; shared keys, schemas, parser, audit actions
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-02 details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** R-03, R-05, N-06
+- **Depends on:** none
+- **Estimate (days):** 1.5
+- **Acceptance check:** As section 2 of the plan (DI-02 row); `pnpm db:check` passes
+
+### DI-03 · API: `POST /v1/data-issues` and `GET /v1/data-issues/mine`, with scope, asset and parameter checks, limits, sanitising and audit
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-03 details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** S8-04, R-03, R-05, N-06
+- **Depends on:** DI-02
+- **Estimate (days):** 2
+- **Acceptance check:** As section 2 of the plan (DI-03 row)
+
+### DI-04 · API for recipients: `GET /v1/data-issues`, `GET /v1/data-issues/unread-count`, `POST /v1/data-issues/read`, `PATCH /v1/data-issues/{id}`
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-04 details in section 3).
+- **Now done by:** You (backend)
+- **Requirement:** S8-04, R-03, R-05, N-04
+- **Depends on:** DI-03
+- **Estimate (days):** 2.5
+- **Acceptance check:** As section 2 of the plan (DI-04 row)
+
+### DI-05 · Web: the report dialog, its entry points and the "My reports" page
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-05 details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** S8-04, R-04, N-09
+- **Depends on:** DI-03 (MSW until merged)
+- **Estimate (days):** 2.5
+- **Acceptance check:** As section 2 of the plan (DI-05 row)
+
+### DI-06 · Web: the "Data issue reports" tab on the Notifications page and the nav rule
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-06 details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** S8-04, R-04, R-41
+- **Depends on:** DI-04, D21-04c, D21-04d
+- **Estimate (days):** 2
+- **Acceptance check:** As section 2 of the plan (DI-06 row)
+
+### DI-07 · Web: the second, separately labelled badge on the bell for unread reports (Q95)
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-07 details in section 3).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** S8-04, R-41
+- **Depends on:** DI-04, D21-04c
+- **Estimate (days):** 0.5
+- **Acceptance check:** The DATOMS events count and the reports count are never added together; the bell's DATOMS count stays Q88's
+
+### DI-08 · QA: end-to-end, scope, abuse limits, performance
+- **Sprint:** S8
+- **Work package:** Hardening
+- **Steps (how to do it):** See `docs/sprints/Q64-data-issue.md` (section 2 and the DI-08 details in section 3).
+- **Now done by:** Both
+- **Requirement:** N-04, R-03
+- **Depends on:** DI-03 to DI-07
+- **Estimate (days):** 1.5
+- **Acceptance check:** Section 7 QA plan of `docs/sprints/Q64-data-issue.md` passes; results pasted in the PR
