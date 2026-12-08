@@ -95,8 +95,8 @@ const SEEDS: Seed[] = [
     ageSeconds: 30,
     offset: [-0.0009, -0.0006],
     values: [
-      { key: 'watt', displayName: 'Active power', unit: 'kW', value: 312.5 },
-      { key: 'enrg', displayName: 'Energy', unit: 'kWh', value: 18432.25 },
+      { key: 'watt', displayName: 'Active power', unit: 'kW', energyRole: 'load', value: 312.5 },
+      { key: 'enrg', displayName: 'Energy', unit: 'kWh', energyRole: null, value: 18432.25 },
     ],
   },
   {
@@ -108,7 +108,9 @@ const SEEDS: Seed[] = [
     status: 'offline',
     ageSeconds: 5 * 86_400,
     offset: [-0.0011, 0.0003],
-    values: [{ key: 'watt', displayName: 'Active power', unit: 'kW', value: 0 }],
+    values: [
+      { key: 'watt', displayName: 'Active power', unit: 'kW', energyRole: 'load', value: 0 },
+    ],
   },
   {
     n: 7,
@@ -119,7 +121,15 @@ const SEEDS: Seed[] = [
     status: 'connected',
     ageSeconds: 60,
     offset: [0.0013, 0.0005],
-    values: [{ key: 'inv_power', displayName: 'AC power', unit: 'kW', value: 84.2 }],
+    values: [
+      {
+        key: 'inv_power',
+        displayName: 'AC power',
+        unit: 'kW',
+        energyRole: 'generation',
+        value: 84.2,
+      },
+    ],
   },
 ];
 

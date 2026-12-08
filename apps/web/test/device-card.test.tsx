@@ -327,6 +327,99 @@ describe('device card: identity, status and values as reported', () => {
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
   });
 
+  it('Q84: shows a Unix time as a Dubai date-time and a duration as hours and minutes; 0 stays 0', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(project.id, asset('Diesel generator DG-01'));
+        const base = { ...card.latest.values[0]!, category: 'fuel', dataType: 'number' };
+        return HttpResponse.json({
+          ...card,
+          latest: {
+            ...card.latest,
+            values: [
+              {
+                ...base,
+                key: 't1',
+                displayName: 'Fill start',
+                unit: null,
+                value: 1_760_000_000,
+                displayFormat: 'unix_seconds',
+              },
+              {
+                ...base,
+                key: 't2',
+                displayName: 'Drain start',
+                unit: null,
+                value: 0,
+                displayFormat: 'unix_seconds',
+              },
+              {
+                ...base,
+                key: 'd1',
+                displayName: 'Idle Run Hour',
+                unit: 'Sec',
+                value: 12_300,
+                displayFormat: 'duration_seconds',
+              },
+              {
+                ...base,
+                key: 'd2',
+                displayName: 'Idle today',
+                unit: 'Sec',
+                value: 0,
+                displayFormat: 'duration_seconds',
+              },
+            ],
+          },
+        });
+      }),
+    );
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const fuel = within(region('Latest values')).getByLabelText('Diesel generator DG-01 Fuel');
+    const time = within(fuel).getByText(/^09 Oct 2025,? 12:53:20$/);
+    expect(time).toHaveAttribute('title', 'Reported value: 1760000000');
+    expect(within(fuel).getByText('3 h 25 min')).toHaveAttribute(
+      'title',
+      'Reported value: 12300 Sec',
+    );
+    expect(fuel.textContent).not.toMatch(/min Sec/); // the unit is not doubled
+    expect(within(fuel).getByText('0 Sec')).toBeInTheDocument();
+    expect(within(fuel).getByText('0')).toBeInTheDocument(); // never 01 Jan 1970
+    expect(within(fuel).queryByText(/1970/)).toBeNull();
+  });
+
+  it('Q85: shows the nameplate units and labels the API sends, and no unit where it sends none', async () => {
+    server.use(
+      http.get('*/v1/assets/:assetId', () => {
+        const card = mockDeviceCard(project.id, asset('Diesel generator DG-01'));
+        return HttpResponse.json({
+          ...card,
+          nameplate: {
+            ...card.nameplate,
+            ratedKva: 500,
+            capacity: '1000',
+            info: { kva: 500, capacity: 1000, battery_voltage: 24, phase: '3' },
+            units: { capacity: 'L', battery_voltage: 'V' },
+            labels: { capacity: 'Fuel tank capacity' },
+          },
+        });
+      }),
+    );
+    renderCard('Diesel generator DG-01');
+    await heading('Diesel generator DG-01');
+    const identity = region('Identity and nameplate');
+    // Typed fields: the API's label for `capacity` (key under it) and its unit; `kva` has none.
+    expect(within(identity).getAllByText('Fuel tank capacity')).toHaveLength(2);
+    expect(within(identity).getByText('1000 L')).toBeInTheDocument();
+    expect(within(identity).getByText('Rated kVA')).toBeInTheDocument();
+    const plate = within(identity).getByLabelText('Nameplate fields');
+    expect(within(plate).getByText('1,000 L')).toBeInTheDocument(); // a number, by rule 5
+    expect(within(plate).getByText('24 V')).toBeInTheDocument();
+    expect(within(plate).getAllByText('500')).toHaveLength(1); // kva: no unit added
+    expect(within(plate).getByText('3')).toBeInTheDocument();
+  });
+
   it('shows the error with a retry for a server problem', async () => {
     server.use(
       http.get('*/v1/assets/:assetId', () =>

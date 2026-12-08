@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo } from 'react';
 import type { ExplorerResponse } from '@nexus/shared';
 import { LoadingState } from '../../../components/feedback';
-import { buildOption, groupByUnit, seriesLabels } from '../chart/option';
+import { axisName, buildOption, groupByUnit, seriesLabels, type ChartGroup } from '../chart/option';
 import { readPalette, useThemeName } from '../chart/palette';
 import { RESOLUTION_LABELS } from '../selection';
 import { dubaiOffsetMs, formatDubaiDateTime } from '../time';
@@ -10,7 +10,9 @@ import { WindowSummary } from './WindowSummary';
 
 const EchartsCanvas = lazy(() => import('../chart/EchartsCanvas'));
 
-const unitName = (unit: string | null) => unit ?? 'no unit';
+/** "kW and Hz": the axis names of a chart (a display hint names what its axis shows, Q84). */
+const axesName = (group: ChartGroup) =>
+  group.units.map((unit, i) => axisName(unit, group.formats?.[i] ?? null)).join(' and ');
 
 /** "5-minute buckets" etc.: the resolution the API used, always shown (docs/11 Charts). */
 export function resolutionText(response: ExplorerResponse): string {
@@ -67,10 +69,10 @@ export function ExplorerChart({
       {groups.map((group, i) => {
         const title =
           groups.length > 1
-            ? `Chart ${i + 1} of ${groups.length}: ${group.units.map(unitName).join(' and ')}`
-            : `Chart: ${group.units.map(unitName).join(' and ')}`;
+            ? `Chart ${i + 1} of ${groups.length}: ${axesName(group)}`
+            : `Chart: ${axesName(group)}`;
         return (
-          <figure key={group.units.map(unitName).join('|')} className="min-w-0">
+          <figure key={axesName(group)} className="min-w-0">
             <figcaption className="mb-1 text-sm font-medium">{title}</figcaption>
             <Suspense fallback={<LoadingState label="Loading the chart…" />}>
               <EchartsCanvas

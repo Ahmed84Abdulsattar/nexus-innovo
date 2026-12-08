@@ -36,8 +36,10 @@ test.beforeAll(async () => {
       "SELECT core.create_range_partitions('telemetry.rollup_5m', 'month', (now() - interval '2 days')::date, 2)",
     );
     await q(
-      `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category)
-       VALUES ('sample', $1, 'watt', 'QA Active Power', 'kW', 'energy')`,
+      // Q72: the chart role is data (telemetry.parameter.energy_role); the Load chart follows it.
+      `INSERT INTO telemetry.parameter
+         (source_system, source_type_name, key, display_name, unit, category, energy_role)
+       VALUES ('sample', $1, 'watt', 'QA Active Power', 'kW', 'energy', 'load')`,
       [`${TAG} DG`],
     );
     for (const [n, name, value] of [

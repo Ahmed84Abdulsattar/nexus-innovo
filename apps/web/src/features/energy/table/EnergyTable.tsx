@@ -38,7 +38,9 @@ function ValueCell({ row, column }: { row: EnergyRow; column: ParamColumn }) {
   const value = row.values.get(column.key);
   // The packet did not carry it: "—", never 0; its time is in "Last data" (docs/11 rule 3).
   if (!value) return <Missing srLabel="Not in the last packet" />;
-  return <ReportedValue value={value.value} unit={value.unit} />;
+  return (
+    <ReportedValue value={value.value} unit={value.unit} displayFormat={value.displayFormat} />
+  );
 }
 
 function StatusSince({ value }: { value: string | null | undefined }) {
