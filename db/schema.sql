@@ -316,7 +316,8 @@ CREATE TRIGGER project_name_changed BEFORE INSERT OR UPDATE ON core.project
 -- current_user or session_user in nexus_api / nexus_worker (the 0011 pattern); a session that is also a member of
 -- nexus_migrator passes untouched, and a member of both app roles gets the worker rules. API: an insert gets 'admin'
 -- for both owners, a change of the position or the type makes that field 'admin'. Worker (SQLSTATE 42501 otherwise):
--- an insert gets 'source' for both (a position only as a pair; no retired_at, default state and state_origin); an
+-- an insert gets 'source' for both and created_at = now() (a position only as a pair; no retired_at, default state
+-- and state_origin; the API's insert also gets created_at = now()); an
 -- update may change the position or the type only while it is source-owned and an active link feeds fields, never to
 -- NULL, never changes an owner, never clears or moves a set retired_at, retires (stamped now()) only a project whose
 -- own created link (linked_at = created_at) is retired and still linked while no other link is active, and changes
@@ -360,6 +361,7 @@ BEGIN
       END IF;
       NEW.location_origin := 'source';
       NEW.type_origin := 'source';
+      NEW.created_at := now();
       RETURN NEW;
     END IF;
     IF NEW.location_origin IS DISTINCT FROM OLD.location_origin OR NEW.type_origin IS DISTINCT FROM OLD.type_origin THEN
@@ -401,8 +403,9 @@ BEGIN
         RAISE EXCEPTION 'core.project %: the worker never un-retires a project (ADR 0012 section 4.1.1)', OLD.id
           USING ERRCODE = 'insufficient_privilege';
       END IF;
-      -- ADR 0012 section 5: the project's own created link (made with the project: linked_at = created_at, which neither
-      -- app role can set) is retired and still linked, and no other link is active and not retired.
+      -- ADR 0012 section 5: the project's own created link (made with the project in one transaction: linked_at =
+      -- created_at; an app session cannot choose either, see the INSERT branches and core.project_source_worker_insert)
+      -- is retired and still linked, and no other link is active and not retired.
       IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.link_method = 'created'
                         AND s.linked_at = OLD.created_at AND s.unlinked_at IS NULL AND s.retired_at IS NOT NULL)
          OR EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id
@@ -423,6 +426,7 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
       NEW.location_origin := 'admin';
       NEW.type_origin := 'admin';
+      NEW.created_at := now();
     ELSE
       NEW.location_origin := CASE
         WHEN NEW.latitude IS DISTINCT FROM OLD.latitude OR NEW.longitude IS DISTINCT FROM OLD.longitude THEN 'admin'
@@ -740,6 +744,41 @@ CREATE UNIQUE INDEX project_source_created_uq ON core.project_source (project_id
 CREATE TRIGGER project_source_touch BEFORE UPDATE ON core.project_source
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 CREATE INDEX project_source_project_idx ON core.project_source (project_id) WHERE unlinked_at IS NULL;
+
+-- Worker link inserts (migration 0020): the worker's column grant includes link_method and feeds_fields, so a worker
+-- session (role membership, the 0011 pattern) may set feeds_fields only on a 'created' link, and make a 'created' link
+-- only for a project created in the same transaction (created_at = now()). SQLSTATE 42501 otherwise.
+CREATE FUNCTION core.project_source_worker_insert() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_worker') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.feeds_fields AND NEW.link_method IS DISTINCT FROM 'created' THEN
+    RAISE EXCEPTION 'core.project_source: only a link the worker creates with its project may feed fields (ADR 0012 section 4.4)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.link_method = 'created'
+     AND (SELECT p.created_at FROM core.project p WHERE p.id = NEW.project_id) IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'core.project_source: the worker makes a created link only for a project it created in the same transaction (ADR 0012 section 4.1)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source
+  FOR EACH ROW EXECUTE FUNCTION core.project_source_worker_insert();
 
 -- Site records (migration 0020, D21-06; ADR 0012 as amended): one row per source site (DATOMS List Sites), exactly as
 -- last reported, including sites with no link and no assets. The record behind the links, not a replacement for them:

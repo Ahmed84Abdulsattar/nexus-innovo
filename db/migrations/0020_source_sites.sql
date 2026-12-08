@@ -12,8 +12,10 @@
 --   * core.project.location_origin and type_origin ('source' | 'admin', NOT NULL DEFAULT 'admin'): who owns the
 --     position (latitude and longitude together) and the project type, like state_origin (R-63). Added as the last
 --     columns (pg_dump lists columns in creation order). A constant default makes ADD COLUMN instant on PostgreSQL 16.
---     Backfill: a project gets 'source' for a field only when it has an active (unlinked_at IS NULL) 'created' link and
---     that field is NULL today (both coordinates NULL for the position). Every other project keeps 'admin'. Worker-made
+--     Backfill: a project gets 'source' for a field only when it has its own active 'created' link (unlinked_at IS NULL
+--     and linked_at = the project's created_at, true for the 0008 backfill and for the worker's create, which inserts
+--     both in one transaction) and that field is NULL today (both coordinates NULL for the position). Every other
+--     project keeps 'admin'. Worker-made
 --     projects (name only so far) therefore become 'source' for both and are filled by the first sites walk; seeded and
 --     admin projects keep what they have. The backfill does not move updated_at (project_touch is off for it).
 --   * Trigger project_field_owner (core.project_field_owner(), BEFORE INSERT OR UPDATE on core.project). "The API" and
@@ -21,10 +23,12 @@
 --     in Azure the apps log in as Entra principals that are members, and a SECURITY DEFINER wrapper changes current_user
 --     only), never a name compare. A session user that is also a member of nexus_migrator (the administrator,
 --     db:migrate, the seeds, superusers) passes untouched. A member of both app roles gets the worker rules (stricter).
---       API:    an insert always gets 'admin' for both owners; an update that changes latitude or longitude sets
+--       API:    an insert always gets 'admin' for both owners and created_at = now() (whatever it sent); an update
+--               that changes latitude or longitude sets
 --               location_origin = 'admin', one that changes project_type sets type_origin = 'admin'; otherwise the
 --               owners keep their old values. The API can never set an owner to 'source'.
---       Worker: an insert gets 'source' for both owners, a position only as a pair, and is refused (42501) with a
+--       Worker: an insert gets 'source' for both owners and created_at = now(), a position only as a pair, and is
+--               refused (42501) with a
 --               retired_at or a state / state_origin other than the defaults ('unknown', 'source'). On update
 --               (SQLSTATE 42501): a change of latitude/longitude is refused unless OLD.location_origin = 'source', a
 --               change of project_type unless OLD.type_origin = 'source', and either only while the project has an
@@ -33,10 +37,18 @@
 --               refused; a set retired_at may not be cleared or moved (the worker never un-retires a project, ADR 0012
 --               section 4.1.1); retired_at may be set only when the project's own 'created' link (linked_at =
 --               the project's created_at: made in the same transaction as the project by the worker, or by the 0008
---               backfill; neither app role can set linked_at or created_at) is retired and not unlinked, and no
+--               backfill; no app session can choose either: neither role may set linked_at, both INSERT branches stamp
+--               created_at = now(), and project_source_worker_insert refuses a worker 'created' link for a project
+--               not created in the same transaction) is retired and not unlinked, and no
 --               other link is active and not retired (ADR 0012 section 5), and it is then stamped now() whatever value
 --               the worker sent; any other column is refused (matters only if a wider grant ever reaches a worker
 --               login). Writing an unchanged value is allowed on any owner, so a re-run is safe.
+--   * Trigger project_source_worker_insert (core.project_source_worker_insert(), BEFORE INSERT on
+--     core.project_source; worker sessions only, same membership test; SECURITY INVOKER, pinned search_path): the
+--     worker's column grant includes link_method and feeds_fields, so it refuses (42501) feeds_fields = true on any
+--     link but 'created', and a 'created' link unless the project was created in the same transaction
+--     (core.project.created_at = now()). The worker's create (apps/worker/src/linking/site-linker.ts) inserts the
+--     project and its created link in one transaction; its auto_name links never feed fields.
 --   * Grants (db/roles.sql carries the same, re-applied after every `up`; the DO blocks keep this migration
 --     self-contained, like 0015 and 0017):
 --       nexus_worker  core.project: INSERT (name, latitude, longitude, project_type), UPDATE (latitude, longitude,
@@ -53,7 +65,7 @@
 --                                                   of a handful of sites would block every retirement)
 --     Read by parseSiteCatalogueSettings (packages/shared/src/settings.ts).
 --
--- Down: drops the trigger, the function, the owner columns, the table and the settings, and gives the worker back
+-- Down: drops the two triggers and their functions, the owner columns, the table and the settings, and gives the worker back
 -- INSERT (name) only and no UPDATE on core.project, the grants and the roles.sql comment of a branch without 0020
 -- ("The worker has no UPDATE on core.project at all"). db/roles.sql is re-applied only after `up`, so after a `down`
 -- the DO block below is what holds. The down is lossy for the site records (accepted: the next walk reads them again)
@@ -101,7 +113,8 @@ UPDATE core.project p
    SET location_origin = CASE WHEN p.latitude IS NULL AND p.longitude IS NULL THEN 'source' ELSE 'admin' END,
        type_origin     = CASE WHEN p.project_type IS NULL THEN 'source' ELSE 'admin' END
  WHERE EXISTS (SELECT 1 FROM core.project_source s
-                WHERE s.project_id = p.id AND s.link_method = 'created' AND s.unlinked_at IS NULL);
+                WHERE s.project_id = p.id AND s.link_method = 'created' AND s.unlinked_at IS NULL
+                  AND s.linked_at = p.created_at);
 ALTER TABLE core.project ENABLE TRIGGER project_touch;
 
 CREATE FUNCTION core.project_field_owner() RETURNS trigger
@@ -143,6 +156,7 @@ BEGIN
       END IF;
       NEW.location_origin := 'source';
       NEW.type_origin := 'source';
+      NEW.created_at := now();
       RETURN NEW;
     END IF;
     IF NEW.location_origin IS DISTINCT FROM OLD.location_origin OR NEW.type_origin IS DISTINCT FROM OLD.type_origin THEN
@@ -184,8 +198,9 @@ BEGIN
         RAISE EXCEPTION 'core.project %: the worker never un-retires a project (ADR 0012 section 4.1.1)', OLD.id
           USING ERRCODE = 'insufficient_privilege';
       END IF;
-      -- ADR 0012 section 5: the project's own created link (made with the project: linked_at = created_at, which neither
-      -- app role can set) is retired and still linked, and no other link is active and not retired.
+      -- ADR 0012 section 5: the project's own created link (made with the project in one transaction: linked_at =
+      -- created_at; an app session cannot choose either, see the INSERT branches and core.project_source_worker_insert)
+      -- is retired and still linked, and no other link is active and not retired.
       IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.link_method = 'created'
                         AND s.linked_at = OLD.created_at AND s.unlinked_at IS NULL AND s.retired_at IS NOT NULL)
          OR EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id
@@ -206,6 +221,7 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
       NEW.location_origin := 'admin';
       NEW.type_origin := 'admin';
+      NEW.created_at := now();
     ELSE
       NEW.location_origin := CASE
         WHEN NEW.latitude IS DISTINCT FROM OLD.latitude OR NEW.longitude IS DISTINCT FROM OLD.longitude THEN 'admin'
@@ -220,6 +236,38 @@ END $$;
 
 CREATE TRIGGER project_field_owner BEFORE INSERT OR UPDATE ON core.project
   FOR EACH ROW EXECUTE FUNCTION core.project_field_owner();
+
+CREATE FUNCTION core.project_source_worker_insert() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_worker') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.feeds_fields AND NEW.link_method IS DISTINCT FROM 'created' THEN
+    RAISE EXCEPTION 'core.project_source: only a link the worker creates with its project may feed fields (ADR 0012 section 4.4)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.link_method = 'created'
+     AND (SELECT p.created_at FROM core.project p WHERE p.id = NEW.project_id) IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'core.project_source: the worker makes a created link only for a project it created in the same transaction (ADR 0012 section 4.1)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source
+  FOR EACH ROW EXECUTE FUNCTION core.project_source_worker_insert();
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('catalogue.sites_enabled', 'true', 'Read the source''s site list (DATOMS List Sites) with each catalogue sync (D21-06). false = sites come only from the asset list, as before. A 403 switches it off for that run by itself (sites_forbidden).'),
@@ -258,6 +306,8 @@ BEGIN
 END $$;
 
 DELETE FROM core.setting WHERE key IN ('catalogue.sites_enabled', 'catalogue.retire_max_sites_per_run');
+DROP TRIGGER IF EXISTS project_source_worker_insert ON core.project_source;
+DROP FUNCTION IF EXISTS core.project_source_worker_insert();
 DROP TRIGGER IF EXISTS project_field_owner ON core.project;
 DROP FUNCTION IF EXISTS core.project_field_owner();
 ALTER TABLE core.project
