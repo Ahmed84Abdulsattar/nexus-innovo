@@ -91,7 +91,7 @@ export function startSweep(
   let from = readThrough - settings.sweepHours * 3_600_000;
   if (lastTo !== null && lastTo < from) from = lastTo;
   from = Math.max(from, readThrough - MAX_SWEEP_MS);
-  return { from: new Date(from).toISOString(), to, upTo: to };
+  return { from: new Date(from).toISOString(), to, upTo: to, walk: null };
 }
 
 /** The next sweep chunk: at most `spanMs` ending at `upTo` (the sweep is read newest first, like DATOMS sorts). */

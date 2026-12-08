@@ -7,7 +7,11 @@ import { loadCatalogueSettings } from '../src/catalogue/catalogue-settings.js';
 import { KyselyCatalogueRepository } from '../src/catalogue/kysely-catalogue.repository.js';
 import { loadEventPrivacy } from '../src/events/event-resolver.js';
 import type { EventPrivacyLists } from '../src/events/events-rules.js';
-import { EventsStore, type EventPartition } from '../src/events/events-store.js';
+import {
+  EVENTS_STORE_MAX_TRANSACTION_MS,
+  EventsStore,
+  type EventPartition,
+} from '../src/events/events-store.js';
 import { makeDbRig, scalar, setSetting, type DbRig } from './poll-rig.js';
 
 /**
@@ -485,6 +489,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(at.get('tx-a')!).toBeGreaterThanOrEqual(before.getTime());
       expect(at.get('tx-b')!).toBeGreaterThanOrEqual(between.getTime());
       expect(at.get('tx-b')!).toBeGreaterThan(at.get('tx-a')!);
+    });
+
+    it('a write transaction past the time limit is rolled back: nothing stored, EventsStoreError too_slow (D21-04h Low-1)', async () => {
+      expect(EVENTS_STORE_MAX_TRANSACTION_MS).toBe(90_000);
+      // A limit of 0 ms: every transaction has run past it by the time it would commit.
+      const slow = new EventsStore(rig.db, 'datoms', 0);
+      const err = await slow
+        .writePage(
+          [fakeEvent({ externalId: 'too-slow', occurredAt: new Date('2026-10-18T10:00:00Z') })],
+          privacy,
+          partitions,
+        )
+        .catch((e: unknown) => e);
+      expect(err).toMatchObject({ name: 'EventsStoreError', reason: 'too_slow', events: 1 });
+      expect(await rows('external_id = $1', ['too-slow'])).toHaveLength(0);
+      // The resolve pass is rolled back the same way.
+      await expect(slow.resolveUnlinked(new Date('2026-10-01T00:00:00Z'))).rejects.toMatchObject({
+        reason: 'too_slow',
+      });
+      // Within the limit the same page is stored.
+      await store.writePage(
+        [fakeEvent({ externalId: 'too-slow', occurredAt: new Date('2026-10-18T10:00:00Z') })],
+        privacy,
+        partitions,
+      );
+      expect(await rows('external_id = $1', ['too-slow'])).toHaveLength(1);
     });
 
     it('a known id with another occurrence time: stored as a new row and counted once (event_time_changed)', async () => {

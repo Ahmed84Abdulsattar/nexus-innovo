@@ -786,10 +786,14 @@ export class DatomsApi {
    *   `events_read`): `DatomsApiError` with `authScope 'endpoint'`. 400 and 401: `DatomsApiError`, never retried.
    * - Every error thrown for a page carries `attempts` (the HTTP calls that page made), so the caller counts real calls.
    * - `signal` aborts between and during pages.
+   * - `startPage` (1 to 100, default 1) resumes a walk of the same window cut short earlier (D21-03f re-check 3 M1):
+   *   `maxPages` then counts the pages of this call. DATOMS sorts by `generated_at` descending, then id, and pages by
+   *   offset, so an event inserted into the window in between only moves later rows down a place: a resumed walk may
+   *   repeat a row, never skip one. The page count is the one DATOMS reports from this call's pages on.
    */
   async *listEvents(
     window: EventsWindow,
-    options: { signal?: AbortSignal; maxPages?: number } = {},
+    options: { signal?: AbortSignal; maxPages?: number; startPage?: number } = {},
   ): AsyncGenerator<MappedEventsPage & { attempts: number; readTo: Date; last: boolean }> {
     const { signal } = options;
     const fixed: EventsWindow = { from: new Date(window.from), to: new Date(window.to) };
@@ -798,18 +802,22 @@ export class DatomsApi {
     if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > EVENTS_MAX_PAGES) {
       throw new RangeError(`events maxPages must be an integer from 1 to ${EVENTS_MAX_PAGES}`);
     }
+    const startPage = options.startPage ?? 1;
+    if (!Number.isInteger(startPage) || startPage < 1 || startPage > EVENTS_MAX_PAGES) {
+      throw new RangeError(`events startPage must be an integer from 1 to ${EVENTS_MAX_PAGES}`);
+    }
     const limit = EVENTS_PAGE_LIMIT;
     // The largest page count DATOMS reported on any page of this walk (N2): an empty page before it is a short walk.
     let expectedPages = 0;
     // The earliest `to` DATOMS echoed so far (N1); the requested `to` until it echoes one.
     let readTo = new Date(fixed.to);
-    for (let page = 1; ; page++) {
+    for (let page = startPage; ; page++) {
       signal?.throwIfAborted();
-      if (page > maxPages) {
+      if (page - startPage >= maxPages || page > EVENTS_MAX_PAGES) {
         this.log.warn('DATOMS events walk hit the page cap: the window is not complete', {
           maxPages,
         });
-        throw new DatomsEventsWalkIncompleteError('page_cap', page - 1);
+        throw new DatomsEventsWalkIncompleteError('page_cap', page - startPage);
       }
       const info: CallInfo = { endpoint: ENDPOINT_EVENTS, mode: 'events', page };
       const attempts = { count: 0 };

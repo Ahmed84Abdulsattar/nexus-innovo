@@ -83,10 +83,13 @@ function apiWith(fetchImpl: typeof fetch, timeoutMs?: number) {
 
 async function walk(
   api: DatomsApi,
-  options: { maxPages?: number } = {},
+  options: { maxPages?: number; startPage?: number } = {},
   window = WINDOW,
-): Promise<{ pages: (MappedEventsPage & { attempts: number; readTo: Date })[]; error: unknown }> {
-  const pages: (MappedEventsPage & { attempts: number; readTo: Date })[] = [];
+): Promise<{
+  pages: (MappedEventsPage & { attempts: number; readTo: Date; last: boolean })[];
+  error: unknown;
+}> {
+  const pages: (MappedEventsPage & { attempts: number; readTo: Date; last: boolean })[] = [];
   try {
     for await (const p of api.listEvents(window, options)) pages.push(p);
     return { pages, error: undefined };
@@ -202,6 +205,39 @@ describe('M2: the page walker never reports a window it did not read whole as co
     // Within the cap, the same window is complete.
     const ok = await walk(apiWith(f.impl).api, { maxPages: 3 });
     expect(ok.error).toBeUndefined();
+  });
+
+  it('startPage resumes the same window at that page; maxPages counts this call (D21-03f re-check 3 M1)', async () => {
+    const f = fakeFetch((c) =>
+      reply([`e${pageOf(c.path)}`], { page: pageOf(c.path), total_pages: 5 }),
+    );
+    const { api } = apiWith(f.impl);
+    const cut = await walk(api, { startPage: 3, maxPages: 2 });
+    expect(f.calls.map((c) => pageOf(c.path))).toEqual([3, 4]);
+    expect(cut.pages.map((p) => p.events[0]!.externalId)).toEqual(['e3', 'e4']);
+    expect(cut.error).toMatchObject({ reason: 'page_cap', pagesRead: 2, attempts: 0 });
+    // Resumed again at 5: the last page reported, so the walk is complete.
+    const rest = await walk(api, { startPage: 5, maxPages: 2 });
+    expect(rest.error).toBeUndefined();
+    expect(rest.pages.map((p) => p.last)).toEqual([true]);
+    // A window that has fewer pages now: an empty page past the end is the end of the walk.
+    const f2 = fakeFetch((c) => reply([], { page: pageOf(c.path), total_pages: 2 }));
+    const past = await walk(apiWith(f2.impl).api, { startPage: 4 });
+    expect(past.error).toBeUndefined();
+    expect(past.pages).toHaveLength(1);
+  });
+
+  it('startPage must be 1 to 100, and a walk never asks past page 100', async () => {
+    const { api } = apiWith(fakeFetch(() => reply([], { page: 1, total_pages: 0 })).impl);
+    for (const startPage of [0, 101, 2.5]) {
+      expect((await walk(api, { startPage })).error).toBeInstanceOf(RangeError);
+    }
+    const f = fakeFetch((c) =>
+      reply([`e${pageOf(c.path)}`], { page: pageOf(c.path), total_pages: 100 }),
+    );
+    const end = await walk(apiWith(f.impl).api, { startPage: 99, maxPages: 5 });
+    expect(f.calls.map((c) => pageOf(c.path))).toEqual([99, 100]);
+    expect(end.error).toBeUndefined();
   });
 
   it('maxPages must be 1 to 100', async () => {

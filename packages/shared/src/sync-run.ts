@@ -366,10 +366,17 @@ export const eventsSyncWarningSchema = z.discriminatedUnion('code', [
    */
   z.object({ code: z.literal('sweep_starved') }),
   /**
-   * The sweep met one instant holding more events than a tick's calls can read and went on past it (QA F4): events at
-   * that instant on the pages not read are missing (count of such instants).
+   * The sweep met a stretch DATOMS caps even at the shortest window or at one instant (more than 100,000 events there:
+   * `totalCapped`) and went on past it (D21-03f re-check 3 L1): events there may be missing (count of such stretches).
+   * A stretch that is only more than a tick's pages is read page by page instead, never skipped.
    */
   z.object({ code: z.literal('sweep_instant_skipped'), count: z.number().int().min(1) }),
+  /**
+   * A page write (or the resolve pass) was rolled back because its transaction ran past the store's time limit (90 s,
+   * under the API's 120 s "as of" margin; D21-04h security re-check Low-1): nothing of it was stored, and it is read
+   * again next tick (count of such rollbacks).
+   */
+  z.object({ code: z.literal('store_too_slow'), count: z.number().int().min(1) }),
 ]);
 export type EventsSyncWarning = z.infer<typeof eventsSyncWarningSchema>;
 

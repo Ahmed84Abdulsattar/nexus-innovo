@@ -9,9 +9,11 @@ import {
   HOUR_MS,
   MAX_SPAN_MS,
   MIN_SLOW_SPAN_MS,
+  MAX_SOURCE_PAGE,
   MIN_SPAN_MS,
   initialEventsState,
   plausibleEventsState,
+  plausibleForwardWalk,
   plausibleSweep,
   type EventsRunRecord,
   type EventsState,
@@ -19,7 +21,7 @@ import {
 import { nextForwardWindow, startSweep, sweepChunk, sweepDue } from './events-windows.js';
 
 /** The events pages per walk the source allows (DATOMS: 100 pages of 1,000). */
-const SOURCE_MAX_PAGES = 100;
+const SOURCE_MAX_PAGES = MAX_SOURCE_PAGE;
 /** The resolve pass runs at most this often (hourly, ADR 0015 section 4). */
 const RESOLVE_EVERY_MS = HOUR_MS;
 /** After a cut, the window is not made longer again for this long. */
@@ -122,6 +124,11 @@ type WalkEnd =
   | { kind: 'budget' }
   /** 403 from the events endpoint (no `events_read`): only this job stops. */
   | { kind: 'forbidden' }
+  /**
+   * The store rolled a page back: its transaction ran past the time limit (`EventsStoreError` `too_slow`, D21-04h
+   * Low-1). Nothing of the page is stored; the window is read again next tick.
+   */
+  | { kind: 'store_too_slow' }
   /** Anything else: the run fails (a 401 also trips the shared auth pause in the job). */
   | { kind: 'error'; error: unknown };
 
@@ -167,6 +174,11 @@ export class EventsRunner {
    * forward tick loses nothing, the next poll window just starts at the same mark.
    */
   private sweepTurn = false;
+  /**
+   * The forward part reached the poll window (or had nothing to read) on its last turn. With one call per tick the
+   * sweep takes a turn only then, never while the forward part is behind (security re-check 3 L3).
+   */
+  private forwardCaughtUp = false;
 
   constructor(private readonly deps: EventsRunnerDeps) {}
 
@@ -202,6 +214,11 @@ export class EventsRunner {
         // Only the sweep in progress is dropped; the read mark stays (security review L3).
         warnings.push({ code: 'cursor_invalid' });
         st.sweep.active = null;
+      }
+      if (!plausibleForwardWalk(st, startedAt)) {
+        // Only the window being read page by page is dropped: it is planned again from the read mark (re-check 3).
+        warnings.push({ code: 'cursor_invalid' });
+        st.forwardWalk = null;
       }
     }
 
@@ -260,9 +277,14 @@ export class EventsRunner {
     const totals: Totals = { ...emptyPageResult(), invalid: 0, paramsDropped: 0 };
     let calls = 0;
     let shrunk = 0;
-    /** Sweep instants skipped because one instant held more pages than a tick can read (QA F4). */
+    /**
+     * Sweep stretches skipped because DATOMS capped them at the shortest window (more than 100,000 events in a minute
+     * or at one instant: unreadable through the list; re-check 3 L1).
+     */
     let instantsSkipped = 0;
     let capped = 0;
+    /** Pages (or a resolve pass) rolled back because the write transaction ran too long (D21-04h Low-1). */
+    let storeTooSlow = 0;
     let incomplete = false;
     let stopReason: 'budget' | 'forbidden' | undefined;
     let failure: unknown;
@@ -282,9 +304,11 @@ export class EventsRunner {
     let sweepOnly = false;
     if (sweepWasDue && st.forbiddenSince === null) {
       if (maxCalls >= 2) forwardMax = maxCalls - 1;
-      else {
-        sweepOnly = this.sweepTurn;
-        this.sweepTurn = !this.sweepTurn;
+      else if (this.sweepTurn && this.forwardCaughtUp) {
+        sweepOnly = true;
+        this.sweepTurn = false;
+      } else {
+        this.sweepTurn = true;
       }
     }
     let sweepProgressed = false;
@@ -350,6 +374,10 @@ export class EventsRunner {
         case 'forbidden':
           stopReason = 'forbidden';
           return 'stop';
+        case 'store_too_slow':
+          storeTooSlow++;
+          deps.log.error(JSON.stringify({ event: 'nexus.datoms.events_store_too_slow' }));
+          return 'stop';
         case 'error':
           failure = w.end.error;
           return 'stop';
@@ -363,10 +391,64 @@ export class EventsRunner {
 
       // 1. Forward windows: catch-up (oldest first), then the poll. Only a complete walk moves readThrough.
       let firstOfTick = true;
-      while (!sweepOnly) {
+      let forwardCaughtUp = false;
+      // 1a. A window at the shortest span that did not fit a tick, read on from its next page (re-check 3 M1). The
+      // same fixed window every tick; readThrough moves only when it completes, to the smallest readTo of all its pages.
+      if (!sweepOnly && st.forwardWalk !== null) {
+        const fw = st.forwardWalk;
+        const from = Date.parse(fw.from);
+        const to = Date.parse(fw.to);
+        const left = forwardMax - calls;
+        if (left > 0) {
+          firstOfTick = false;
+          const walk = await this.walk(from, to, left, signal, totals, ctx, fw.nextPage);
+          calls += walk.attempts;
+          addWindow('catchup', from, to, walk);
+          const readTo = Math.min(Date.parse(fw.readTo), walk.readTo);
+          if (walk.end.kind === 'complete') {
+            const rt = st.readThrough === null ? null : Date.parse(st.readThrough);
+            st.readThrough = new Date(Math.max(rt ?? 0, readTo)).toISOString();
+            st.forwardWalk = null;
+            await deps.state.save(st, signal);
+          } else {
+            const resumable =
+              walk.end.kind === 'tick_budget' ||
+              walk.end.kind === 'budget' ||
+              walk.end.kind === 'forbidden';
+            const nextPage = fw.nextPage + walk.pages;
+            if (resumable && nextPage <= MAX_SOURCE_PAGE) {
+              // The pages read are stored: go on from the next one.
+              st.forwardWalk = {
+                ...fw,
+                nextPage,
+                readTo: new Date(Math.max(from, readTo)).toISOString(),
+              };
+              onEnd(walk, to - from);
+            } else {
+              // Anything else (an incomplete walk, a 504, a capped page): the window is planned again from page 1.
+              st.forwardWalk = null;
+              onEnd(
+                resumable ? { ...walk, end: { kind: 'capped' } } : walk,
+                Math.min(to - from, st.spanMs),
+              );
+            }
+            await deps.state.save(st, signal);
+          }
+        }
+      }
+      while (
+        !sweepOnly &&
+        st.forwardWalk === null &&
+        failure === undefined &&
+        stopReason === undefined &&
+        !incomplete
+      ) {
         const rt = st.readThrough === null ? null : Date.parse(st.readThrough);
         const w = nextForwardWindow(now, rt, st.spanMs, settings, firstOfTick);
-        if (!w) break;
+        if (!w) {
+          forwardCaughtUp = true;
+          break;
+        }
         if (w.backfillLimited) backfillLimited = true;
         const left = forwardMax - calls;
         if (left <= 0) break;
@@ -394,23 +476,35 @@ export class EventsRunner {
           await deps.state.save(st, signal);
           // The poll ends the forward part even when DATOMS read it only up to its own now: the next tick's lookback
           // covers the rest (another call now would read the same few seconds again).
-          if (w.kind === 'poll') break;
+          if (w.kind === 'poll') {
+            forwardCaughtUp = true;
+            break;
+          }
           continue;
         }
-        if (walk.end.kind === 'tick_budget' && left >= forwardMax && fullTick) {
-          // The window did not fit a whole tick's calls: read a shorter one next time (the lookback shrinks with it,
-          // events-windows.ts, so the next window really is shorter). Not a normal tick: `window_shrunk`, partial.
-          // At the shortest window it can never fit: the run fails (like a capped window there; re-check N3).
-          if (!this.cutForCalls(st, w.to - w.from, now)) {
-            failure = new Error("events window does not fit a tick's calls at the shortest window");
+        if (walk.end.kind === 'tick_budget') {
+          if (st.spanMs <= MIN_SPAN_MS && walk.pages > 0 && 1 + walk.pages <= MAX_SOURCE_PAGE) {
+            // At the shortest window no shorter one helps (more than a tick's pages in a minute): read this one on
+            // from its next page in the next ticks instead (re-check 3 M1). Never a failed run for that.
+            st.forwardWalk = {
+              from: new Date(w.from).toISOString(),
+              to: new Date(w.to).toISOString(),
+              nextPage: 1 + walk.pages,
+              readTo: new Date(Math.max(w.from, walk.readTo)).toISOString(),
+            };
+          } else if (st.spanMs > MIN_SPAN_MS && left >= forwardMax && fullTick) {
+            // The window did not fit a whole tick's calls: read a shorter one next time (the lookback shrinks with
+            // it, events-windows.ts, so the next window really is shorter). Not a normal tick: `window_shrunk`.
+            this.cutForCalls(st, w.to - w.from, now);
+            cut = true;
+            shrunk++;
           }
-          cut = true;
-          shrunk++;
         }
         const next = onEnd(walk, w.to - w.from);
         await deps.state.save(st, signal);
         if (next === 'stop') break;
       }
+      if (!sweepOnly) this.forwardCaughtUp = forwardCaughtUp;
 
       // 2. The sweep, with the call kept for it (ADR 0015 section 2; re-check N2): paced over ticks. It re-reads what
       // the forward part has already read, so it does not wait for the catch-up. `active` is created only when a call
@@ -428,17 +522,22 @@ export class EventsRunner {
           settings,
           st.sweep.lastTo === null ? null : Date.parse(st.sweep.lastTo),
         );
-        const sweepCalls = maxCalls - calls;
         let sweepDone = false;
         while (calls < maxCalls) {
           const active: NonNullable<EventsState['sweep']['active']> = st.sweep.active;
-          const chunk = sweepChunk(active, st.spanMs);
+          // A chunk being read page by page goes first (re-check 3 L1); otherwise the next chunk, newest first.
+          const paged = active.walk;
+          const chunk = paged
+            ? { from: Date.parse(paged.from), to: Date.parse(paged.to) }
+            : sweepChunk(active, st.spanMs);
           if (!chunk) break;
+          const startPage = paged ? paged.nextPage : 1;
           const left = maxCalls - calls;
-          const walk = await this.walk(chunk.from, chunk.to, left, signal, totals, ctx);
+          const walk = await this.walk(chunk.from, chunk.to, left, signal, totals, ctx, startPage);
           calls += walk.attempts;
           addWindow('sweep', chunk.from, chunk.to, walk);
           if (walk.end.kind === 'complete') {
+            active.walk = null;
             active.upTo = new Date(chunk.from).toISOString();
             sweepProgressed = true;
             // The chunk that starts at the sweep's own `from` was read whole: the sweep is done (QA F4).
@@ -446,46 +545,74 @@ export class EventsRunner {
             // A whole chunk in one page: the span may grow again (re-check N1), as for the forward windows.
             const cutLately =
               st.spanCutAt !== null && now - Date.parse(st.spanCutAt) < RESIZE_COOLDOWN_MS;
-            if (walk.pages <= 1 && !cut && !cutLately && chunk.to - chunk.from >= st.spanMs) {
+            if (
+              startPage === 1 &&
+              walk.pages <= 1 &&
+              !cut &&
+              !cutLately &&
+              chunk.to - chunk.from >= st.spanMs
+            ) {
               st.spanMs = Math.min(MAX_SPAN_MS, st.spanMs * 2);
             }
-          } else if (walk.end.kind === 'tick_budget') {
+          } else if (
+            walk.end.kind === 'tick_budget' &&
+            walk.pages > 0 &&
+            startPage + walk.pages <= MAX_SOURCE_PAGE
+          ) {
             // DATOMS sorts newest first: every event after the oldest one read is in the pages read. What is left is
-            // `[from, oldest]`, both ends inclusive, so the instant `oldest` is read again; when `oldest` is the sweep's
-            // own `from`, that is the one instant `[from, from]` (QA F4: it is read, never dropped).
-            if (walk.oldest !== undefined && walk.oldest < chunk.to) {
-              active.upTo = new Date(walk.oldest).toISOString();
-              sweepProgressed = true;
-            } else if (left >= sweepCalls && fullTick) {
-              // No progress with all the sweep's calls. When every event read is at the chunk's newest instant, that
-              // one instant holds more pages than a tick can read, and no shorter window helps: it is skipped, loudly
-              // (`sweep_instant_skipped`, an error log), so the sweep never loops on it (QA F4). Otherwise halve.
-              if (walk.oldest === chunk.to) {
-                instantsSkipped++;
-                this.logOnce(`sweep_instant:${chunk.to}`, {
-                  event: 'nexus.datoms.events_sweep_instant_skipped',
-                  at: new Date(chunk.to).toISOString(),
-                  pages: walk.pages,
-                });
-                if (chunk.to <= Date.parse(active.from)) sweepDone = true;
-                else active.upTo = new Date(chunk.to - 1).toISOString();
-                sweepProgressed = true;
-              } else {
-                if (!this.cutForCalls(st, chunk.to - chunk.from, now)) {
-                  failure = new Error(
-                    "events window does not fit a tick's calls at the shortest window",
-                  );
-                }
-                cut = true;
-                shrunk++;
-              }
+            // `[from, oldest]`, both ends inclusive, so the instant `oldest` is read again (QA F4). An event a little
+            // before the chunk (the event-time tolerance) never moves `upTo` before it (re-check 3 L2).
+            const newUpTo =
+              walk.oldest === undefined ? chunk.to : Math.max(walk.oldest, chunk.from);
+            if (startPage === 1 && newUpTo < chunk.to) {
+              active.upTo = new Date(newUpTo).toISOString();
+            } else {
+              // No progress by time (every event read is at the chunk's newest instant), or a chunk already being
+              // paged: read it on from the next page next tick (re-check 3 L1), never skipped, never halved.
+              active.walk = {
+                from: new Date(chunk.from).toISOString(),
+                to: new Date(chunk.to).toISOString(),
+                nextPage: startPage + walk.pages,
+              };
             }
+            sweepProgressed = true;
+            await deps.state.save(st, signal);
+            break;
+          } else if (
+            (walk.end.kind === 'capped' || walk.end.kind === 'tick_budget') &&
+            Math.floor((chunk.to - chunk.from) / 2) < MIN_SPAN_MS
+          ) {
+            // Capped at the shortest window or at one instant (more than 100,000 events there): no read through the
+            // list can complete it. Skipped, loudly (`sweep_instant_skipped`, an error log), so the sweep never loops
+            // on it (re-check 3 L1, L4); the forward part fails on the same case instead.
+            if (walk.end.kind === 'capped') capped++;
+            instantsSkipped++;
+            this.logOnce(
+              `sweep_instant:${chunk.to}`,
+              {
+                event: 'nexus.datoms.events_sweep_instant_skipped',
+                from: new Date(chunk.from).toISOString(),
+                to: new Date(chunk.to).toISOString(),
+              },
+              'error',
+            );
+            active.walk = null;
+            if (chunk.from <= Date.parse(active.from)) sweepDone = true;
+            else active.upTo = new Date(chunk.from - 1).toISOString();
+            sweepProgressed = true;
             if (!sweepDone) {
               await deps.state.save(st, signal);
-              break;
+              continue;
             }
           } else {
-            const next = onEnd(walk, chunk.to - chunk.from);
+            // A capped chunk is halved (the paged walk, if any, is planned again; a walk past DATOMS's last page is
+            // capped too); the rest stops the tick.
+            const overPages = walk.end.kind === 'tick_budget' && walk.pages > 0;
+            if (walk.end.kind === 'capped' || overPages) active.walk = null;
+            const next = onEnd(
+              overPages ? { ...walk, end: { kind: 'capped' } } : walk,
+              chunk.to - chunk.from,
+            );
             await deps.state.save(st, signal);
             if (next === 'stop') break;
             continue;
@@ -512,10 +639,17 @@ export class EventsRunner {
       ) {
         // Marked before the pass: a failing pass is retried in an hour, not every tick (security review L6).
         st.lastResolveAt = new Date(now).toISOString();
-        totals.linked += await deps.store.resolveUnlinked(
-          new Date(now - settings.backfillDays * DAY_MS),
-          signal,
-        );
+        try {
+          totals.linked += await deps.store.resolveUnlinked(
+            new Date(now - settings.backfillDays * DAY_MS),
+            signal,
+          );
+        } catch (error) {
+          if (!isStoreTooSlow(error)) throw error;
+          // Rolled back, nothing linked: the next hourly pass links them (D21-04h Low-1).
+          storeTooSlow++;
+          deps.log.error(JSON.stringify({ event: 'nexus.datoms.events_store_too_slow' }));
+        }
       }
     } catch (error) {
       if (isAbort(error) || signal.aborted) throw error;
@@ -578,6 +712,7 @@ export class EventsRunner {
       warnings.push({ code: 'history_skipped', count: totals.historySkipped });
     }
     if (shrunk > 0) warnings.push({ code: 'window_shrunk', count: shrunk });
+    if (storeTooSlow > 0) warnings.push({ code: 'store_too_slow', count: storeTooSlow });
     if (instantsSkipped > 0) {
       warnings.push({ code: 'sweep_instant_skipped', count: instantsSkipped });
     }
@@ -629,6 +764,7 @@ export class EventsRunner {
     signal: AbortSignal,
     totals: Totals,
     ctx: { partitions: readonly EventPartition[]; privacy: EventPrivacyLists },
+    startPage = 1,
   ): Promise<WalkResult> {
     const { connector, store } = this.deps;
     const result: WalkResult = {
@@ -642,9 +778,13 @@ export class EventsRunner {
       result.end = { kind: 'error', error: new Error('the source connector has no events') };
       return result;
     }
-    const maxPages = Math.min(SOURCE_MAX_PAGES, Math.max(1, callsLeft));
+    // Never past the last page DATOMS serves (a resumed walk starts later; re-check 3 M1).
+    const maxPages = Math.min(SOURCE_MAX_PAGES - startPage + 1, Math.max(1, callsLeft));
     const iterator = connector
-      .readEvents({ from: new Date(from), to: new Date(to) }, { signal, maxPages })
+      .readEvents(
+        { from: new Date(from), to: new Date(to) },
+        startPage > 1 ? { signal, maxPages, startPage } : { signal, maxPages },
+      )
       [Symbol.asyncIterator]();
     // The page just read was the last of the walk: the iterator ends with no request (security review L2).
     let lastPage = false;
@@ -679,7 +819,9 @@ export class EventsRunner {
     } catch (error) {
       if (isAbort(error) || signal.aborted) throw error;
       result.attempts += attemptsOf(error);
-      result.end = classify(error, maxPages);
+      result.end = isStoreTooSlow(error)
+        ? { kind: 'store_too_slow' }
+        : classify(error, startPage - 1 + maxPages);
     } finally {
       await iterator.return?.().catch(() => undefined);
     }
@@ -744,22 +886,24 @@ export class EventsRunner {
 
   /**
    * Halves the span after a window that did not fit a tick's calls (to at most half that window, at least the
-   * shortest window). False when the span already is the shortest window (the caller fails the run).
+   * shortest window). At the shortest window the caller reads the window on page by page instead (re-check 3 M1).
    */
-  private cutForCalls(st: EventsState, length: number, now: number): boolean {
+  private cutForCalls(st: EventsState, length: number, now: number): void {
     st.spanCutAt = new Date(now).toISOString();
-    if (st.spanMs <= MIN_SPAN_MS) return false;
     st.spanMs = Math.max(MIN_SPAN_MS, Math.min(st.spanMs, Math.floor(length / 2)));
-    return true;
   }
 
   /** One log line per distinct key, until the key changes (log volume: one line per state change). */
   private readonly onceKeys = new Set<string>();
-  private logOnce(key: string, line: Record<string, unknown>): void {
+  private logOnce(
+    key: string,
+    line: Record<string, unknown>,
+    level: 'warn' | 'error' = 'warn',
+  ): void {
     if (this.onceKeys.has(key)) return;
     this.onceKeys.clear();
     this.onceKeys.add(key);
-    this.deps.log.warn(JSON.stringify(line));
+    this.deps.log[level](JSON.stringify(line));
   }
 }
 
@@ -773,6 +917,11 @@ function addPage(totals: Totals, page: PageWriteResult): void {
   totals.positionRedacted += page.positionRedacted;
   totals.historySkipped += page.historySkipped;
   totals.timeChanged += page.timeChanged;
+}
+
+/** The store rolled a write back because its transaction ran too long (recognised by name and reason). */
+function isStoreTooSlow(error: unknown): boolean {
+  return nameOf(error) === 'EventsStoreError' && reasonOf(error) === 'too_slow';
 }
 
 /** Sorts an error of an events walk into what the runner does next. */

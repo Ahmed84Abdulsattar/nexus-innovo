@@ -252,6 +252,8 @@ function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
 /** What one `readEvents` call did, for assertions. */
 export interface FakeEventRead {
   window: SourceEventWindow;
+  /** The page the read started at (1 unless the caller resumed a walk). */
+  startPage: number;
   /** Pages yielded to the caller. */
   pages: number;
   /** The error name it ended with, if any. */
@@ -323,6 +325,12 @@ export class FakeConnector implements SourceConnector {
     if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > FAKE_EVENTS_MAX_PAGES) {
       throw new RangeError('events maxPages must be an integer from 1 to 100');
     }
+    // Like the real client: 1 to 100. The script answers the whole window; the read starts at that page of it (an
+    // empty last page when the window has fewer pages, as DATOMS answers a page past the end).
+    const startPage = options.startPage ?? 1;
+    if (!Number.isInteger(startPage) || startPage < 1 || startPage > FAKE_EVENTS_MAX_PAGES) {
+      throw new RangeError('events startPage must be an integer from 1 to 100');
+    }
     let readTo = new Date(window.to);
     const attemptsOf = (e: Error): number => {
       const n = (e as { attempts?: unknown }).attempts;
@@ -330,11 +338,18 @@ export class FakeConnector implements SourceConnector {
     };
     const read: FakeEventRead = {
       window: { from: new Date(window.from), to: new Date(window.to) },
+      startPage,
       pages: 0,
       stoppedEarly: true,
     };
     this.eventReads.push(read);
-    const answer = this.script!(read.window, this.eventReads.length);
+    const whole = this.script!(read.window, this.eventReads.length);
+    const answer: readonly FakeEventStep[] | Error =
+      whole instanceof Error || startPage === 1
+        ? whole
+        : whole.length >= startPage
+          ? whole.slice(startPage - 1)
+          : [eventPage([], { last: true })];
     try {
       if (answer instanceof Error) {
         signal?.throwIfAborted();

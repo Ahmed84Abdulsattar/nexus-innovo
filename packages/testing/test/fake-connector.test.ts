@@ -156,6 +156,30 @@ describe('FakeConnector: events', () => {
     ]);
   });
 
+  it('startPage: the read starts at that page of the scripted window; past the end, one empty last page', async () => {
+    const a = fakeEvent();
+    const b = fakeEvent();
+    const c = new FakeConnector({
+      events: () => [eventPage([fakeEvent()]), eventPage([a]), eventPage([b])],
+    });
+    const seen: SourceEventPage[] = [];
+    for await (const p of c.readEvents!(win(1), { startPage: 2, maxPages: 5 })) seen.push(p);
+    expect(seen.map((p) => p.events)).toEqual([[a], [b]]);
+    expect(seen.map((p) => p.last)).toEqual([false, true]);
+    expect(c.eventReads[0]).toMatchObject({ startPage: 2, pages: 2 });
+    const past: SourceEventPage[] = [];
+    for await (const p of c.readEvents!(win(1), { startPage: 9 })) past.push(p);
+    expect(past).toHaveLength(1);
+    expect(past[0]).toMatchObject({ events: [], last: true });
+    for (const startPage of [0, 101, 1.5]) {
+      await expect(
+        (async () => {
+          for await (const _p of c.readEvents!(win(1), { startPage })) void _p;
+        })(),
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+  });
+
   it('maxPages outside 1 to 100 is a RangeError, like the real client', async () => {
     const c = new FakeConnector({ events: () => [eventPage([])] });
     for (const maxPages of [0, 101, 1.5]) {

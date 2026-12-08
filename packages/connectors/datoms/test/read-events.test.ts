@@ -208,6 +208,17 @@ describe('DatomsConnector.readEvents', () => {
     expect(paths).toHaveLength(2);
   });
 
+  it('startPage passes through: a resumed walk asks for that page first (D21-03f re-check 3 M1)', async () => {
+    const { connector, paths } = connectorWith((p) => listPage(p, 4, [`e${p}`]));
+    const seen: SourceEventPage[] = [];
+    for await (const p of connector.readEvents!(WINDOW, { startPage: 3 })) seen.push(p);
+    expect(paths.map((p) => Number(new URL(`https://x${p}`).searchParams.get('page')))).toEqual([
+      3, 4,
+    ]);
+    expect(seen.map((p) => p.events[0]!.externalId)).toEqual(['e3', 'e4']);
+    expect(seen.at(-1)!.last).toBe(true);
+  });
+
   it('readTo passes through: a `to` clamped to now by DATOMS comes back as readTo (re-check N1)', async () => {
     const poll = { from: new Date(T0 - 15 * 60_000), to: new Date(T0 + 60_000) };
     const clamped = new Date(T0 - 2_000);

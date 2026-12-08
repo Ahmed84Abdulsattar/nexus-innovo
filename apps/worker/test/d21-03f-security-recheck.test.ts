@@ -127,9 +127,14 @@ describe('N1: the span grows back after a storm', () => {
 });
 
 describe('N2: the sweep is never starved or pinned', () => {
-  it.each([3, 1])(
-    'max_calls_per_tick %i: events recorded 25 min late during a storm longer than sweep_hours are still stored',
-    async (max) => {
+  // With one call a tick the sweep waits while the forward part is behind (re-check 3 L3), so it covers less per hour:
+  // `sweep_hours` 3 there (still shorter than the storm).
+  it.each([
+    [3, 2],
+    [1, 3],
+  ])(
+    'max_calls_per_tick %i, sweep_hours %i: events recorded 25 min late during a storm longer than sweep_hours are still stored',
+    async (max, sweepHours) => {
       const ref: { rig?: RunnerRig } = {};
       // A storm longer than `sweep_hours`: once it is over, a sweep of the last 2 h no longer reaches its start, so
       // late events there are found only if sweeps ran DURING the storm.
@@ -149,7 +154,7 @@ describe('N2: the sweep is never starved or pinned', () => {
       const r = makeRunner(
         new FakeConnector({ events: source }),
         {},
-        { ...ON, maxCallsPerTick: max, sweepHours: 2 },
+        { ...ON, maxCallsPerTick: max, sweepHours },
       );
       ref.rig = r;
       r.state.value = caughtUp(T0 - MIN);
@@ -262,28 +267,33 @@ describe('QA F4: a sweep stopped at its own `from` finishes; an instant too big 
     );
   });
 
-  it('one instant with more pages than the sweep can read in a full tick: skipped with sweep_instant_skipped, the sweep goes on', async () => {
+  it('one instant with more pages than the sweep can read in a tick: read on page by page next tick (re-check 3 L1)', async () => {
     const crowd = ['a', 'b', 'c', 'd'].map((id) => at(id, X));
     const r = makeRunner(
       new FakeConnector({ events: onePerPage([...crowd, at('older', X - 30 * MIN)]) }),
     );
     r.state.value = caughtUp(T0 - MIN, { sweep: active(X - HOUR, X, X) });
     await tick(r);
-    // The poll took 1 call, the sweep 2: both pages at the instant X, no progress.
-    expect(r.state.lastRun.details.warnings).toContainEqual({
-      code: 'sweep_instant_skipped',
-      count: 1,
+    // The poll took 1 call, the sweep 2: both pages at the instant X, no progress by time: paged on, not skipped.
+    expect(r.state.lastRun.details.warnings).not.toContainEqual(
+      expect.objectContaining({ code: 'sweep_instant_skipped' }),
+    );
+    expect(r.state.state.sweep.active).toMatchObject({
+      upTo: iso(X),
+      walk: { from: iso(X - HOUR), to: iso(X), nextPage: 3 },
     });
-    expect(r.state.lastRun.status).toBe('partial');
-    expect(r.state.state.sweep.active).toMatchObject({ upTo: iso(X - 1) });
-    r.clock.t += MIN;
-    await tick(r);
+    // One page a call: pages 3 and 4 next tick, then page 5 (the last) and the sweep is done.
+    for (let i = 0; i < 2; i++) {
+      r.clock.t += MIN;
+      await tick(r);
+    }
     expect(r.state.state.sweep.active).toBeNull();
-    expect([...r.store.rows.values()].some((e) => e.externalId === 'older')).toBe(true);
+    const stored = new Set([...r.store.rows.values()].map((e) => e.externalId));
+    expect(['a', 'b', 'c', 'd', 'older'].every((id) => stored.has(id))).toBe(true);
   });
 });
 
-describe('N3: no cut on a reduced tick; a window that cannot fit at the floor fails', () => {
+describe('N3: no cut on a reduced tick; at the floor the window is read on page by page (re-check 3 M1)', () => {
   const busy = () => [
     eventPage([fakeEvent()]),
     eventPage([fakeEvent()]),
@@ -317,17 +327,23 @@ describe('N3: no cut on a reduced tick; a window that cannot fit at the floor fa
     expect(r.state.state.spanMs).toBe(DAY);
   });
 
-  it('at the shortest window, a window that still does not fit fails the run', async () => {
+  it('at the shortest window, a window that still does not fit goes on from its next page next tick', async () => {
     const r = makeRunner(new FakeConnector({ events: busy }));
     r.state.value = caughtUp(T0 - MIN, {
       spanMs: MIN_SPAN_MS,
       sweep: { lastFinishedAt: iso(T0), active: null, lastTo: null, progressAt: null },
     });
-    const out = await tick(r);
-    expect('error' in out).toBe(true);
-    expect(r.state.lastRun.status).toBe('failed');
-    expect(r.state.lastRun.error).toContain("does not fit a tick's calls at the shortest window");
+    await tick(r);
+    expect(r.state.lastRun.status).not.toBe('failed');
     expect(r.state.state.readThrough).toBe(iso(T0 - MIN));
+    expect(r.state.state.forwardWalk).toMatchObject({ nextPage: 4 });
+    const c = (r.runner as unknown as { deps: { connector: FakeConnector } }).deps.connector;
+    r.clock.t += MIN;
+    await tick(r);
+    // Page 4 of the same window (the last), then the read mark moves; the next poll window is busy again.
+    expect(c.eventReads.some((x) => x.startPage === 4)).toBe(true);
+    expect(r.state.lastRun.details.windows[0]).toMatchObject({ complete: true });
+    expect(Date.parse(r.state.state.readThrough!)).toBeGreaterThan(T0 - MIN);
   });
 });
 

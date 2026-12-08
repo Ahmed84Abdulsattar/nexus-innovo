@@ -84,7 +84,12 @@ describe('QA finding F4 (high): a paced sweep whose oldest event read is at its 
       ['sweep', 2, false],
     ]);
     // `upTo` moved back to the oldest event read, which is the sweep's own `from`.
-    expect(rig.state.state.sweep.active).toEqual({ from: iso(F), to: iso(T0), upTo: iso(F) });
+    expect(rig.state.state.sweep.active).toEqual({
+      from: iso(F),
+      to: iso(T0),
+      upTo: iso(F),
+      walk: null,
+    });
 
     // Four more hours of ticks.
     let sweepWindows = 0;

@@ -89,10 +89,11 @@ export class DatomsConnector implements SourceConnector {
     window: SourceEventWindow,
     options: ReadEventsOptions = {},
   ): AsyncGenerator<SourceEventPage> {
-    const { signal, maxPages } = options;
+    const { signal, maxPages, startPage } = options;
     const walk = this.api.listEvents(window, {
       ...(signal ? { signal } : {}),
       ...(maxPages !== undefined ? { maxPages } : {}),
+      ...(startPage !== undefined ? { startPage } : {}),
     });
     for await (const page of walk) {
       yield {

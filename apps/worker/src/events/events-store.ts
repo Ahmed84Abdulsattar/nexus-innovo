@@ -66,9 +66,30 @@ export class EventsStoreError extends Error {
   constructor(
     readonly sqlState: string | undefined,
     readonly events: number,
+    /** `too_slow`: the transaction ran past `EVENTS_STORE_MAX_TRANSACTION_MS` and was rolled back (nothing stored). */
+    readonly reason?: 'too_slow',
   ) {
-    super(`events page write failed (SQLSTATE ${sqlState ?? 'unknown'}, ${events} events)`);
+    super(
+      reason === 'too_slow'
+        ? `events write rolled back: transaction over the time limit (${events} events)`
+        : `events page write failed (SQLSTATE ${sqlState ?? 'unknown'}, ${events} events)`,
+    );
   }
+}
+
+/**
+ * The longest an events write transaction may run before it is rolled back instead of committed (D21-04h security
+ * re-check Low-1). The API reads events "as of the read transaction's start minus 120 s"
+ * (`EVENTS_AS_OF_MARGIN_SECONDS` = 120, D21-04h) and "Mark all read" covers `received_at <= asOf`; `received_at` is
+ * the start of the inserting transaction. A transaction that commits more than 120 s after it started could add rows
+ * that a mark already covers although the user never saw them. 90 s keeps a 30 s margin under the 120 s. Keep the
+ * two in step: lowering the API margin needs this lowered first (ADR 0015 section 5).
+ */
+export const EVENTS_STORE_MAX_TRANSACTION_MS = 90_000;
+
+/** Thrown inside the transaction to roll it back when it ran too long (mapped to `EventsStoreError('too_slow')`). */
+class TransactionTooSlowError extends Error {
+  override name = 'TransactionTooSlowError';
 }
 
 function sqlStateOf(error: unknown): string | undefined {
@@ -90,6 +111,8 @@ export class EventsStore {
   constructor(
     private readonly db: Database,
     private readonly sourceSystem: string,
+    /** Tests pass a smaller limit; production uses the 90 s of `EVENTS_STORE_MAX_TRANSACTION_MS`. */
+    private readonly maxTransactionMs: number = EVENTS_STORE_MAX_TRANSACTION_MS,
   ) {}
 
   /**
@@ -101,6 +124,11 @@ export class EventsStore {
    * one transaction per page (`writePage`) and one for the resolve pass, database work only, never a call to DATOMS
    * inside (the runner reads the next page only after `writePage` has returned). Pinned by the DB test
    * "one short transaction per page" in `d21-03e-events-store-db.test.ts`.
+   *
+   * The time limit (D21-04h security re-check Low-1): no network await other than the database inside;
+   * `idle_in_transaction_session_timeout` 10 s; and just before COMMIT, a transaction that has run longer than
+   * `maxTransactionMs` (90 s) is rolled back instead (`EventsStoreError` with `reason: 'too_slow'`; the runner warns
+   * `store_too_slow` and reads the page again next tick).
    */
   private tx<T>(
     signal: AbortSignal | undefined,
@@ -110,7 +138,15 @@ export class EventsStore {
     return this.db.transaction().execute(async (trx) => {
       await sql`SET LOCAL lock_timeout = '5s'`.execute(trx);
       await sql`SET LOCAL statement_timeout = '30s'`.execute(trx);
-      return fn(trx);
+      await sql`SET LOCAL idle_in_transaction_session_timeout = '10s'`.execute(trx);
+      const out = await fn(trx);
+      const limitSeconds = this.maxTransactionMs / 1000;
+      const age = await sql<{ slow: boolean }>`
+        SELECT (clock_timestamp() - now()) > make_interval(secs => ${limitSeconds}::double precision) AS slow`.execute(
+        trx,
+      );
+      if (age.rows[0]?.slow !== false) throw new TransactionTooSlowError();
+      return out;
     });
   }
 
@@ -249,7 +285,11 @@ export class EventsStore {
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new EventsStoreError(sqlStateOf(error), storable.length);
+      throw new EventsStoreError(
+        sqlStateOf(error),
+        storable.length,
+        error instanceof TransactionTooSlowError ? 'too_slow' : undefined,
+      );
     }
   }
 
@@ -306,7 +346,11 @@ export class EventsStore {
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new EventsStoreError(sqlStateOf(error), 0);
+      throw new EventsStoreError(
+        sqlStateOf(error),
+        0,
+        error instanceof TransactionTooSlowError ? 'too_slow' : undefined,
+      );
     }
   }
 }

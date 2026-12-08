@@ -29,6 +29,12 @@ export interface ReadEventsOptions {
    * `DatomsEventsWalkIncompleteError` (`reason: 'page_cap'`) after the last allowed page: not complete.
    */
   maxPages?: number;
+  /**
+   * Start at this page (1 to 100, default 1): resumes a walk of the SAME window cut short by the caller's per-tick
+   * call budget (D21-03f security re-check 3 M1). `maxPages` counts the pages of this call. The source sorts newest
+   * first with offset paging, so a resumed walk may repeat a row inserted in between, never skip one.
+   */
+  startPage?: number;
 }
 
 export interface SourceConnector {
