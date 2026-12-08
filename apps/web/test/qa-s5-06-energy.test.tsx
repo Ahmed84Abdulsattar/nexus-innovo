@@ -22,6 +22,7 @@ const watt = (value: number): LiveValue => ({
   key: 'watt',
   displayName: 'Generator Total Active Power',
   unit: 'kW',
+  energyRole: 'load',
   value,
 });
 

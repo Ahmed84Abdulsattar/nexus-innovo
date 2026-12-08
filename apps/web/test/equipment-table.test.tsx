@@ -158,6 +158,47 @@ describe('equipment table: columns and values as reported', () => {
     expect(screen.queryByLabelText('Diesel generator DG-01 nameplate')).toBeNull();
   });
 
+  it('Q85: shows the API unit after a nameplate value and its label, never a guessed unit', async () => {
+    const user = userEvent.setup();
+    const HOSTILE = '<b>L</b>';
+    server.use(
+      equipmentHandler((id) =>
+        mockEquipment(id).map((item) =>
+          item.name === 'Diesel generator DG-01'
+            ? {
+                ...item,
+                nameplate: {
+                  ...item.nameplate,
+                  ratedKva: 500,
+                  capacity: '1000',
+                  info: { kva: 500, capacity: 1000, battery_voltage: 24, phase: '3', sl_no: null },
+                  units: { kva: 'kVA', capacity: HOSTILE, battery_voltage: 'V', sl_no: 'X' },
+                  labels: { capacity: 'Fuel tank capacity' },
+                },
+              }
+            : item,
+        ),
+      ),
+    );
+    const { container } = renderPage();
+    const row = await rowOf('Diesel generator DG-01');
+    expect(within(row).getByText('500 kVA')).toBeInTheDocument(); // the kVA column
+    await user.click(
+      screen.getByRole('button', { name: 'Show nameplate of Diesel generator DG-01' }),
+    );
+    // The typed capacity: the API's label (the key stays under it) and unit, as plain text.
+    const fields = screen.getByLabelText('Diesel generator DG-01 DATOMS fields');
+    expect(within(fields).getByText('Fuel tank capacity')).toBeInTheDocument();
+    expect(within(fields).getByText(`1000 ${HOSTILE}`)).toBeInTheDocument();
+    const plate = screen.getByLabelText('Diesel generator DG-01 nameplate');
+    expect(within(plate).getByText('24 V')).toBeInTheDocument();
+    expect(within(plate).getByText('Fuel tank capacity')).toBeInTheDocument();
+    expect(within(plate).getByText('battery_voltage')).toBeInTheDocument(); // no label: the key
+    expect(within(plate).getByText('3')).toBeInTheDocument(); // no unit: none added
+    expect(within(plate).queryByText(/X/)).toBeNull(); // a "—" never gets a unit
+    expect(container.querySelector('b')).toBeNull();
+  });
+
   it('D21-07 (Q80): a deactivated asset stays in the table with its lifecycle status as reported', async () => {
     const user = userEvent.setup();
     server.use(

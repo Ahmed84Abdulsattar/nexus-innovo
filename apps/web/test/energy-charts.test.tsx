@@ -4,14 +4,15 @@ import axe from 'axe-core';
 import type { EChartsOption } from 'echarts';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import type { HistoryPoint, TrendResponse } from '@nexus/shared';
+import type { EnergyValues, HistoryPoint, TrendResponse } from '@nexus/shared';
+import { chartChoices } from '../src/features/energy/charts/choices';
 import {
   axisTickFormatter,
   buildTrendOption,
   withGaps,
 } from '../src/features/energy/charts/trendOption';
 import { server } from '../src/test/server';
-import { MIXED, renderEnergy, serveEnergyData, VIEWER } from './energy-helpers';
+import { energyAsset, MIXED, renderEnergy, serveEnergyData, VIEWER } from './energy-helpers';
 
 // ECharts draws on a canvas, which jsdom does not have: the chart module is replaced by a recorder of
 // the options it is given, so the tests check exactly what would be drawn.
@@ -289,6 +290,60 @@ describe('energy trends (S5-08)', () => {
     // Four buckets, the missing one is simply not there.
     expect(within(table).getAllByRole('row')).toHaveLength(5);
     expect(within(table).getByText('30 of 60')).toBeInTheDocument();
+  });
+
+  it('Q72: picks the series by the energyRole the API sends, never by the parameter key', async () => {
+    const value = (
+      key: string,
+      energyRole: 'load' | 'generation' | null,
+      v: number | string,
+    ): EnergyValues['values'][number] => ({
+      key,
+      displayName: `Name of ${key}`,
+      unit: 'kW',
+      energyRole,
+      value: v,
+    });
+    serveEnergyData([
+      // A key the old code knew, untagged: not charted. A new key tagged load: charted.
+      energyAsset(1, 'Gen A', 'diesel_generator', 'running', [
+        value('p_untagged', null, 9),
+        value('p_out', 'load', 5),
+      ]),
+      // The same key tagged on this asset's source type only for the first asset.
+      energyAsset(2, 'Gen B', 'diesel_generator', 'running', [value('p_out', null, 7)]),
+      // A generation value that is text is not charted, so no generation chart is drawn.
+      energyAsset(3, 'PV', 'solar', 'connected', [value('p_pv', 'generation', 'n/a')]),
+    ]);
+    const calls = serveTrends();
+    renderEnergy();
+    const load = await screen.findByRole('region', { name: 'Load' });
+    await within(load).findByRole('img');
+    expect(load).toHaveTextContent('Value: Name of p_out (kW)');
+    // Only the asset whose own value carries the role is offered.
+    expect(
+      within(load)
+        .getAllByRole('checkbox')
+        .map((box) => box.closest('label')?.textContent),
+    ).toEqual(['Gen A']);
+    expect(screen.queryByRole('region', { name: 'Solar generation' })).toBeNull();
+    expect(new Set(calls.map((c) => c.parameter))).toEqual(new Set(['p_out']));
+  });
+
+  it('chartChoices keeps the API order of the keys and lists each asset once per key', () => {
+    const a = energyAsset(1, 'A', 'mains', null, [
+      { key: 'k2', displayName: 'Two', unit: 'kW', energyRole: 'load', value: 1 },
+      { key: 'k1', displayName: 'One', unit: 'kW', energyRole: 'load', value: 2 },
+    ]);
+    const b = energyAsset(2, 'B', 'mains', null, [
+      { key: 'k1', displayName: 'One (B)', unit: 'W', energyRole: 'load', value: 3 },
+    ]);
+    const choices = chartChoices([a, b], 'load');
+    expect(choices.map((c) => [c.key, c.label, c.units, c.assets.map((x) => x.name)])).toEqual([
+      ['k2', 'Two', ['kW'], ['A']],
+      ['k1', 'One / One (B)', ['kW', 'W'], ['A', 'B']],
+    ]);
+    expect(chartChoices([a, b], 'generation')).toEqual([]);
   });
 
   it('a role without telemetry.history sees a message and no trend is requested', async () => {

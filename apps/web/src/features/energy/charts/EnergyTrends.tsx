@@ -11,7 +11,7 @@ import { hasPermission, useAccess } from '../../../auth';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Button } from '../../../components/ui';
-import { formatReportedNumber } from '../../../lib/format-reported';
+import { formatReportedNumber, unitForHint } from '../../../lib/format-reported';
 import { cn } from '../../../components/ui/cn';
 import { formatCount } from '../format';
 import {
@@ -150,7 +150,7 @@ function DataTable({ series }: { series: readonly ChartSeries[] }) {
                   </td>
                   {[point.min, point.avg, point.max, point.last].map((value, i) => (
                     <td key={i} className="px-3 py-1 text-right tabular-nums">
-                      <ReportedValue value={value} />
+                      <ReportedValue value={value} displayFormat={entry.displayFormat} />
                     </td>
                   ))}
                   <td className="px-3 py-1 text-right tabular-nums">{point.count}</td>
@@ -211,10 +211,13 @@ function TrendCard({
       trends.data?.map((trend, i) => {
         const asset = assets[i]!;
         const meta = seriesMeta(asset, trend.parameter);
+        const displayFormat = trend.displayFormat ?? meta.displayFormat;
         return {
           name: asset.name,
           parameterName: trend.displayName ?? meta.name,
-          unit: trend.unit ?? meta.unit,
+          // A hinted value (Q84) reads as a time or a duration and carries its own unit.
+          unit: unitForHint(trend.unit ?? meta.unit, displayFormat),
+          displayFormat,
           trend,
         };
       }) ?? [],
@@ -409,7 +412,7 @@ export function EnergyTrends({
     () =>
       TREND_CHARTS.map((chart) => ({
         chart,
-        choices: chartChoices(assets ?? [], chart.keys),
+        choices: chartChoices(assets ?? [], chart.role),
       })).filter((entry) => entry.choices.length > 0),
     [assets],
   );

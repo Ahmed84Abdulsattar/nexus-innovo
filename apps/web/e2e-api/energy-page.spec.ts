@@ -49,6 +49,8 @@ interface Param {
   unit: string;
   /** The level the seeded rollups move around. */
   base: number;
+  /** Q72: the chart role, data in telemetry.parameter.energy_role (the charts follow it, no key list). */
+  role: 'load' | 'generation' | null;
 }
 
 interface NewAsset {
@@ -63,15 +65,15 @@ interface NewAsset {
 }
 
 const DG_PARAMS: Param[] = [
-  { key: 'watt', name: 'Generator Total Active Power', unit: 'kW', base: 250 },
-  { key: 'enrg', name: 'Generator Active Energy', unit: 'kWh', base: 1200 },
+  { key: 'watt', name: 'Generator Total Active Power', unit: 'kW', base: 250, role: 'load' },
+  { key: 'enrg', name: 'Generator Active Energy', unit: 'kWh', base: 1200, role: null },
 ];
 const SOLAR_PARAMS: Param[] = [
-  { key: 'inv_power', name: 'Inverter Total Power', unit: 'kW', base: 80 },
-  { key: 'sol_enrg', name: 'Solar Generation', unit: 'kWh', base: 1500 },
+  { key: 'inv_power', name: 'Inverter Total Power', unit: 'kW', base: 80, role: 'generation' },
+  { key: 'sol_enrg', name: 'Solar Generation', unit: 'kWh', base: 1500, role: 'generation' },
 ];
 const MAINS_PARAMS: Param[] = [
-  { key: 'mt_power', name: 'Total Active Power', unit: 'kW', base: 120 },
+  { key: 'mt_power', name: 'Total Active Power', unit: 'kW', base: 120, role: 'load' },
 ];
 
 const ASSETS: NewAsset[] = [
@@ -149,9 +151,10 @@ async function seed() {
     ] as const) {
       for (const p of params) {
         await q(
-          `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category)
-           VALUES ('sample', $1, $2, $3, $4, 'energy')`,
-          [sourceType, p.key, p.name, p.unit],
+          `INSERT INTO telemetry.parameter
+             (source_system, source_type_name, key, display_name, unit, category, energy_role)
+           VALUES ('sample', $1, $2, $3, $4, 'energy', $5)`,
+          [sourceType, p.key, p.name, p.unit, p.role],
         );
       }
     }

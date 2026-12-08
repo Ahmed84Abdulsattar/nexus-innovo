@@ -41,7 +41,11 @@ export function ReportedValues({
             {entry.displayName ?? entry.key}
           </dt>
           <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
-            <ReportedValue value={entry.value} unit={entry.unit} />
+            <ReportedValue
+              value={entry.value}
+              unit={entry.unit}
+              displayFormat={entry.displayFormat}
+            />
           </dd>
         </div>
       ))}

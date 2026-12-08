@@ -2,11 +2,11 @@ import type { EquipmentItem, EquipmentSort } from '@nexus/shared';
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
-import { formatDubai, formatDubaiFull } from '../format';
+import { formatDubai, formatDubaiFull, nameplateUnit, TYPED_NAMEPLATE_KEYS } from '../format';
 import { Freshness } from '../../../components/data/Freshness';
 import { Missing } from '../../../components/data/Missing';
 import { StatusTag } from '../../../components/data/StatusTag';
-import { Field, InfoList, NumberOrDash, OrDash } from './display';
+import { Field, InfoList, NameplateLabel, NumberOrDash, OrDash } from './display';
 
 /** Where a row links to. The table's own URL travels along, so the card can link back to this view. */
 export const deviceCardPath = (id: string) => `/assets/${encodeURIComponent(id)}`;
@@ -83,8 +83,19 @@ export function NameplateDetails({ item }: { item: EquipmentItem }) {
         <Field label="In DATOMS since">
           <OrDash value={formatDubaiFull(item.createdAt)} />
         </Field>
-        <Field label="Capacity">
-          <OrDash value={item.nameplate.capacity} />
+        <Field
+          label={
+            <NameplateLabel
+              labels={item.nameplate.labels}
+              keyName={TYPED_NAMEPLATE_KEYS.capacity}
+              fallback="Capacity"
+            />
+          }
+        >
+          <OrDash
+            value={item.nameplate.capacity}
+            unit={nameplateUnit(item.nameplate, TYPED_NAMEPLATE_KEYS.capacity)}
+          />
         </Field>
         <Field label="Category">
           <OrDash value={item.category} />
@@ -98,6 +109,8 @@ export function NameplateDetails({ item }: { item: EquipmentItem }) {
         <InfoList
           info={item.nameplate.info}
           truncated={item.nameplate.infoTruncated}
+          units={item.nameplate.units}
+          labels={item.nameplate.labels}
           label={`${item.name} nameplate`}
           emptyText="DATOMS sent no nameplate fields for this asset."
         />
@@ -192,7 +205,10 @@ export function EquipmentTable({
                   <OrDash value={item.nameplate.serialNo} />
                 </Td>
                 <Td className="text-right align-top">
-                  <NumberOrDash value={item.nameplate.ratedKva} />
+                  <NumberOrDash
+                    value={item.nameplate.ratedKva}
+                    unit={nameplateUnit(item.nameplate, TYPED_NAMEPLATE_KEYS.ratedKva)}
+                  />
                 </Td>
                 <Td className="align-top">
                   <StatusTag sourceValue={item.statusSourceValue} display={item.statusDisplay} />
@@ -287,7 +303,10 @@ export function EquipmentCards({
               <OrDash value={item.nameplate.serialNo} />
             </CardField>
             <CardField label="kVA">
-              <NumberOrDash value={item.nameplate.ratedKva} />
+              <NumberOrDash
+                value={item.nameplate.ratedKva}
+                unit={nameplateUnit(item.nameplate, TYPED_NAMEPLATE_KEYS.ratedKva)}
+              />
             </CardField>
             <CardField label="Status since (observed by Nexus)">
               <Since iso={item.statusSince} />

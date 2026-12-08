@@ -1,6 +1,14 @@
 import type { EChartsCoreOption } from 'echarts/core';
 import type { ExplorerResponse, ExplorerSeries, HistoryPoint } from '@nexus/shared';
-import { formatReportedNumber } from '../../../lib/format-reported';
+import {
+  formatByHint,
+  formatHintedNumber,
+  formatReportedNumber,
+  hintAxisLabel,
+  hintAxisScale,
+  unitForHint,
+  type DisplayFormat,
+} from '../../../lib/format-reported';
 import { formatCount, unitSuffix } from '../format';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
@@ -40,29 +48,62 @@ export interface ChartPalette {
   font: string;
 }
 
-/** Series of one chart: at most two units, one y-axis each (left, then right). */
+/**
+ * Series of one chart: at most two axes (left, then right). An axis is one unit and one display hint
+ * (`formats[i]` goes with `units[i]`, Q84): a Unix time, a duration in seconds and a plain number
+ * never share an axis, even with the same unit.
+ */
 export interface ChartGroup {
   units: (string | null)[];
+  /** Absent = no axis has a hint. */
+  formats?: (DisplayFormat | null)[];
   /** Positions in `response.series`. */
   members: number[];
 }
 
+const hintOf = (s: ExplorerSeries): DisplayFormat | null => s.displayFormat ?? null;
+const axisKey = (unit: string | null, format: DisplayFormat | null) =>
+  `${format ?? ''}\u0000${unit ?? ''}`;
+
+/** The position of a series' axis in its chart (0 left, 1 right). */
+export function axisIndexOf(group: ChartGroup, s: ExplorerSeries): number {
+  const key = axisKey(s.unit, hintOf(s));
+  return Math.max(
+    0,
+    group.units.findIndex((unit, i) => axisKey(unit, group.formats?.[i] ?? null) === key),
+  );
+}
+
+/** The name of an axis: the unit, or what a display hint shows instead of the unit "Sec". */
+export function axisName(unit: string | null, format: DisplayFormat | null): string {
+  if (format === 'unix_seconds') return 'date-time (Dubai)';
+  if (format === 'duration_seconds') return 'duration (h, min)';
+  return unit ?? 'no unit';
+}
+
 /**
- * Splits the charted series into charts of at most two units: the first unit on the left axis, the
+ * Splits the charted series into charts of at most two axes: the first unit on the left axis, the
  * second on the right. A third and fourth unit go to a second chart, and so on, so values with
- * different units never share an axis. Withheld series are left out (they have no points).
+ * different units (or display hints) never share an axis. Withheld series are left out (no points).
  */
 export function groupByUnit(series: readonly ExplorerSeries[]): ChartGroup[] {
-  const units: (string | null)[] = [];
+  const axes: { unit: string | null; format: DisplayFormat | null; key: string }[] = [];
   series.forEach((s) => {
-    if (!s.withheld && !units.includes(s.unit)) units.push(s.unit);
+    const key = axisKey(s.unit, hintOf(s));
+    if (!s.withheld && !axes.some((axis) => axis.key === key)) {
+      axes.push({ unit: s.unit, format: hintOf(s), key });
+    }
   });
   const groups: ChartGroup[] = [];
-  for (let i = 0; i < units.length; i += 2) {
-    const pair = units.slice(i, i + 2);
+  for (let i = 0; i < axes.length; i += 2) {
+    const pair = axes.slice(i, i + 2);
+    const keys = pair.map((axis) => axis.key);
     groups.push({
-      units: pair,
-      members: series.flatMap((s, index) => (!s.withheld && pair.includes(s.unit) ? [index] : [])),
+      units: pair.map((axis) => axis.unit),
+      formats: pair.map((axis) => axis.format),
+      members: series.flatMap((s, index) =>
+        !s.withheld && keys.includes(axisKey(s.unit, hintOf(s))) ? [index] : [],
+      ),
     });
   }
   return groups;
@@ -72,7 +113,9 @@ export function groupByUnit(series: readonly ExplorerSeries[]): ChartGroup[] {
 export function seriesLabels(series: readonly ExplorerSeries[]): string[] {
   const seen = new Map<string, number>();
   return series.map((s) => {
-    const base = `${s.assetName} · ${s.displayName ?? s.parameter}${s.unit ? ` (${s.unit})` : ''}`;
+    // A hinted series reads as a time or a duration, so its unit ("Sec") is not repeated here.
+    const unit = unitForHint(s.unit, s.displayFormat);
+    const base = `${s.assetName} · ${s.displayName ?? s.parameter}${unit ? ` (${unit})` : ''}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
     return n === 1 ? base : `${base} #${n}`;
@@ -144,16 +187,42 @@ function coverageText(p: HistoryPoint): string {
     : `${formatCount(p.packets)} of ${formatCount(Math.round(p.expectedPackets))} samples`;
 }
 
-/** Tooltip line of one bucket: the stored numbers, never a computed one. */
-export function bucketText(p: HistoryPoint, unit: string | null, raw: boolean): string {
-  const u = unitSuffix(unit);
-  if (raw) return `${formatReportedNumber(p.avg)}${u}`;
-  return `avg ${formatReportedNumber(p.avg)}${u} (min ${formatReportedNumber(p.min)}, max ${formatReportedNumber(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
+/**
+ * Tooltip line of one bucket: the stored numbers, never a computed one. With a display hint (Q84) a
+ * positive number reads as a Dubai date-time or hours and minutes, with no unit after it; a 0 keeps
+ * the API's unit, as everywhere (`lib/format-reported`).
+ */
+export function bucketText(
+  p: HistoryPoint,
+  unit: string | null,
+  raw: boolean,
+  format: DisplayFormat | null = null,
+): string {
+  const n = (value: number) => formatHintedNumber(value, format);
+  const withUnit = (value: number) =>
+    formatByHint(value, format) ?? `${formatReportedNumber(value)}${unitSuffix(unit)}`;
+  if (raw) return withUnit(p.avg);
+  return `avg ${withUnit(p.avg)} (min ${n(p.min)}, max ${n(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
+}
+
+/** The lowest stored min and highest stored max of the given series (and their previous periods). */
+function valueRange(series: readonly ExplorerSeries[], compare: boolean): [number, number] {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const s of series) {
+    const points = compare && s.compare ? [...s.points, ...s.compare.points] : s.points;
+    for (const p of points) {
+      low = Math.min(low, p.min);
+      high = Math.max(high, p.max);
+    }
+  }
+  return [low, high];
 }
 
 interface Meta {
   label: string;
   unit: string | null;
+  format: DisplayFormat | null;
   source: (HistoryPoint | null)[];
   previous: boolean;
 }
@@ -188,9 +257,10 @@ export function buildOption({
     const label = labels[index]!;
     const color = palette.series[index % palette.series.length] ?? palette.text;
     const symbol = SERIES_SYMBOLS[index % SERIES_SYMBOLS.length]!;
-    const yAxisIndex = Math.max(0, group.units.indexOf(s.unit));
+    const yAxisIndex = axisIndexOf(group, s);
+    const format = hintOf(s);
     const avg = withGaps(s.points, response.bucketSeconds, (p) => p.avg, offsetMs);
-    meta.set(`avg:${index}`, { label, unit: s.unit, source: avg.source, previous: false });
+    meta.set(`avg:${index}`, { label, unit: s.unit, format, source: avg.source, previous: false });
     legend.push({ name: label, icon: symbol });
 
     if (raw) {
@@ -249,7 +319,13 @@ export function buildOption({
       const shift = s.compare.shiftSeconds * 1000 + offsetMs;
       const prev = withGaps(s.compare.points, response.bucketSeconds, (p) => p.avg, shift);
       const name = `${label} (previous period)`;
-      meta.set(`cmp:${index}`, { label: name, unit: s.unit, source: prev.source, previous: true });
+      meta.set(`cmp:${index}`, {
+        label: name,
+        unit: s.unit,
+        format,
+        source: prev.source,
+        previous: true,
+      });
       legend.push({ name, icon: 'emptyCircle' });
       series.push({
         id: `cmp:${index}`,
@@ -287,7 +363,7 @@ export function buildOption({
       if (!m.previous && header === null) header = when(at + offsetMs);
       const prefix = m.previous ? ` (${escapeHtml(when(at + offsetMs) ?? '')})` : '';
       lines.push(
-        `${p.marker ?? ''}${escapeHtml(m.label)}${prefix}: ${escapeHtml(bucketText(point, m.unit, raw))}`,
+        `${p.marker ?? ''}${escapeHtml(m.label)}${prefix}: ${escapeHtml(bucketText(point, m.unit, raw, m.format))}`,
       );
     }
     if (lines.length === 0) return '';
@@ -295,20 +371,32 @@ export function buildOption({
     return [`<strong>${escapeHtml(title)}</strong> (Dubai)`, ...lines].join('<br/>');
   };
 
-  const axisFor = (unit: string | null, position: 'left' | 'right', first: boolean) => ({
-    type: 'value',
-    position,
-    scale: true,
-    name: unit ?? 'no unit',
-    nameTextStyle: { color: palette.muted, fontFamily: palette.font },
-    axisLine: { show: true, lineStyle: { color: palette.grid } },
-    axisLabel: {
-      color: palette.muted,
-      fontFamily: palette.font,
-      formatter: axisTickLabel,
-    },
-    splitLine: { show: first, lineStyle: { color: palette.grid } },
-  });
+  // A hinted axis (Q84) stays numeric (seconds); its labels read as a Dubai date-time or a duration,
+  // on ticks of whole minutes, hours or days (`hintAxisScale`).
+  const axisFor = (i: number, position: 'left' | 'right', first: boolean) => {
+    const unit = group.units[i] ?? null;
+    const format = group.formats?.[i] ?? null;
+    const onAxis = group.members
+      .map((m) => response.series[m]!)
+      .filter((s) => axisIndexOf(group, s) === i);
+    const [low, high] = valueRange(onAxis, compare);
+    const hinted = hintAxisScale(low, high, format);
+    return {
+      type: 'value',
+      position,
+      scale: true,
+      ...(hinted ?? {}),
+      name: axisName(unit, format),
+      nameTextStyle: { color: palette.muted, fontFamily: palette.font },
+      axisLine: { show: true, lineStyle: { color: palette.grid } },
+      axisLabel: {
+        color: palette.muted,
+        fontFamily: palette.font,
+        formatter: format ? (value: number) => hintAxisLabel(value, format) : axisTickLabel,
+      },
+      splitLine: { show: first, lineStyle: { color: palette.grid } },
+    };
+  };
 
   return {
     animation: false,
@@ -346,7 +434,7 @@ export function buildOption({
       axisLabel: { color: palette.muted, fontFamily: palette.font, hideOverlap: true },
       splitLine: { show: false },
     },
-    yAxis: group.units.map((unit, i) => axisFor(unit, i === 0 ? 'left' : 'right', i === 0)),
+    yAxis: group.units.map((_, i) => axisFor(i, i === 0 ? 'left' : 'right', i === 0)),
     series,
   };
 }
