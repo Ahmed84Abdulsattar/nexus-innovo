@@ -39,18 +39,27 @@ class MarkEventsReadResponseDto extends createDto(markEventsReadResponseSchema) 
 
 const assetIdSchema = z.uuid();
 
-/** The reads answer 429 above 2 concurrent reads per user and 503 at the statement timeout, with Retry-After (L5). */
+/**
+ * The reads answer 429 above 4 concurrent reads per user, `POST /events/read` above 2 concurrent writes per user, and
+ * every one 503 at the statement timeout, all with Retry-After (L5, re-check Low-2 and Nit-1; event-read-limiter.ts).
+ */
 const PROBLEM = {
   [PROBLEM_JSON]: { schema: { $ref: '#/components/schemas/ProblemDetails' } },
 } as const;
 const TOO_MANY = {
   status: 429,
-  description: 'The caller already has 2 event reads running (per API replica); see Retry-After.',
+  description: 'The caller already has 4 event reads running (per API replica); see Retry-After.',
+  content: PROBLEM,
+} as const;
+const TOO_MANY_WRITES = {
+  status: 429,
+  description:
+    'The caller already has 2 of these requests running (per API replica); see Retry-After.',
   content: PROBLEM,
 } as const;
 const BUSY = {
   status: 503,
-  description: 'The database cancelled the read at the statement timeout; see Retry-After.',
+  description: 'The database cancelled the statement at the statement timeout; see Retry-After.',
   content: PROBLEM,
 } as const;
 
@@ -110,12 +119,14 @@ export class EventsController {
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   @ApiResponse(NOT_FOUND)
+  @ApiResponse(TOO_MANY_WRITES)
+  @ApiResponse(BUSY)
   @ZodResponse({ status: 200, description: 'Read state updated.', type: MarkEventsReadResponseDto })
   async markRead(
     @CurrentAuth() auth: CurrentAuthValue,
     @Body() body: MarkEventsReadBodyDto,
   ): Promise<MarkEventsReadResponseDto> {
-    return this.service.markRead(auth, body);
+    return this.limiter.write(auth.userId, () => this.service.markRead(auth, body));
   }
 }
 

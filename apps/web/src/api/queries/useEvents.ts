@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
   keepPreviousData,
+  type QueryClient,
 } from '@tanstack/react-query';
 import {
   eventPageSchema,
@@ -14,7 +15,7 @@ import {
   type MarkEventsReadBody,
   type UnreadCount,
 } from '@nexus/shared';
-import { api } from '../client';
+import { ApiError, api } from '../client';
 
 /**
  * DATOMS Customer Events as Nexus stores them (ADR 0015; D21-04a/04b). Every call reads Nexus's own
@@ -44,6 +45,44 @@ export interface EventListFilters {
 }
 
 type PageParam = { cursor: string; from: string; to: string } | undefined;
+
+/** The longest wait a 429's `Retry-After` may ask of an event read before its one retry. */
+const MAX_EVENT_RETRY_AFTER_MS = 30_000;
+
+function isTooMany(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 429;
+}
+
+/**
+ * The retry policy of the event reads. The API runs at most 4 event reads of one user at a time per
+ * replica and answers a fifth with 429 + `Retry-After` (docs/10 "Events"). The app's own reads stay
+ * under that, but several tabs can meet it, so a 429 is retried once, after `Retry-After` (the app
+ * default never retries a 4xx, api/errors.ts). Every other error keeps the query client's default.
+ */
+export function eventReadRetry(defaults: ReturnType<QueryClient['getDefaultOptions']>['queries']) {
+  const retry = defaults?.retry;
+  const retryDelay = defaults?.retryDelay;
+  return {
+    retry: (failureCount: number, error: Error): boolean => {
+      if (isTooMany(error)) return failureCount < 1;
+      if (typeof retry === 'function') return retry(failureCount, error);
+      if (typeof retry === 'number') return failureCount < retry;
+      return retry ?? failureCount < 3;
+    },
+    retryDelay: (failureCount: number, error: Error): number => {
+      if (isTooMany(error)) {
+        return Math.min((error.retryAfterSeconds ?? 1) * 1000, MAX_EVENT_RETRY_AFTER_MS);
+      }
+      if (typeof retryDelay === 'function') return retryDelay(failureCount, error);
+      if (typeof retryDelay === 'number') return retryDelay;
+      return Math.min(1000 * 2 ** failureCount, 30_000);
+    },
+  };
+}
+
+function useEventReadRetry() {
+  return eventReadRetry(useQueryClient().getDefaultOptions().queries);
+}
 
 function resolveWindow(window: EventWindow, now = Date.now()): { from: string; to: string } {
   if ('from' in window) return window;
@@ -85,7 +124,9 @@ export async function fetchEvents(
  * stay on screen.
  */
 export function useEventList(filters: EventListFilters, enabled: boolean) {
+  const retry = useEventReadRetry();
   return useInfiniteQuery({
+    ...retry,
     queryKey: [...eventsKey, 'list', filters],
     enabled,
     initialPageParam: undefined as PageParam,
@@ -104,7 +145,9 @@ export function useEventList(filters: EventListFilters, enabled: boolean) {
 
 /** The newest events of one project (the project page's "Recent events" box). */
 export function useProjectEvents(projectId: string, limit: number, enabled: boolean) {
+  const retry = useEventReadRetry();
   return useQuery({
+    ...retry,
     queryKey: [...eventsKey, 'project', projectId, limit],
     enabled,
     queryFn: () => fetchEvents({ projectId, window: { hours: 7 * 24 } }, undefined, limit),
@@ -127,7 +170,9 @@ export async function fetchAssetEvents(assetId: string, limit: number): Promise<
 }
 
 export function useAssetEvents(assetId: string, limit: number, enabled: boolean) {
+  const retry = useEventReadRetry();
   return useQuery({
+    ...retry,
     queryKey: [...eventsKey, 'asset', assetId, limit],
     enabled,
     queryFn: () => fetchAssetEvents(assetId, limit),
@@ -145,7 +190,9 @@ export async function fetchUnreadCount(): Promise<UnreadCount> {
 
 /** Polled every 60 s while the tab is visible, and again when the window gets focus. */
 export function useUnreadEventCount(enabled: boolean) {
+  const retry = useEventReadRetry();
   return useQuery({
+    ...retry,
     queryKey: [...eventsKey, 'unread-count'],
     enabled,
     queryFn: fetchUnreadCount,

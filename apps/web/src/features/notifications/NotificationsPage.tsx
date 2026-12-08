@@ -412,8 +412,9 @@ export function NotificationsPage() {
   const events = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
   const markAll = useMarkSeen();
   // The API's `asOf` of the first page on screen: "Mark all read" covers what Nexus had stored by then (Q89).
-  // Placeholder rows (the previous filters, while new ones load) never count as "seen".
-  const seenAsOf = list.isPlaceholderData ? undefined : list.data?.pages[0]?.asOf;
+  // Placeholder rows (the previous filters, while new ones load) never count as "seen", and neither do rows kept from
+  // before a failed request (re-check Nit-2): their asOf is stale, and the error is what is on screen.
+  const seenAsOf = list.isPlaceholderData || list.isError ? undefined : list.data?.pages[0]?.asOf;
   // Security review L3: a list filtered by asset or category marks only its loaded events, one by one; a marker
   // (global, or the project's for a project-only list) would also cover events the list does not show.
   const narrowed = Boolean(filters.asset || filters.category);
@@ -469,9 +470,9 @@ export function NotificationsPage() {
   const markDescription = narrowed
     ? `This marks the ${unreadLoaded} unread ${unreadLoaded === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events not loaded yet, and events that arrive later, stay unread.`
     : `This marks ${scopeText} that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.`;
-  // Security review L4: nothing to mark until the list (and its asOf) is on screen.
+  // Security review L4: nothing to mark until the list (and its asOf) is on screen; Nit-2: nor after a failed request.
   const markDisabled =
-    seenAsOf === undefined || markAll.isPending || (narrowed && unreadLoaded === 0);
+    seenAsOf === undefined || list.isError || markAll.isPending || (narrowed && unreadLoaded === 0);
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">

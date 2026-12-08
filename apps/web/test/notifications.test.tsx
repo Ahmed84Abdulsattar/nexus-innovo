@@ -6,7 +6,9 @@ import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../src/api/client';
 import { markSeen, type EventItem } from '../src/api/queries';
+import { eventReadRetry } from '../src/api/queries/useEvents';
 import { AccessProvider, type Access } from '../src/auth';
 import { NotificationsPage } from '../src/features/notifications/NotificationsPage';
 import { customWindow, dubaiDayStart, recordedNote } from '../src/features/notifications/time';
@@ -63,8 +65,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+let client: QueryClient;
 function renderPage(search = '', as: Access = access) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <AccessProvider access={as}>
       <QueryClientProvider client={client}>
@@ -522,6 +525,32 @@ describe('read state', () => {
     );
   });
 
+  it('Nit-2: a failed refetch disables the button again; the stale asOf is never sent', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const button = () => screen.getByRole('button', { name: 'Mark all read' });
+    await waitFor(() => expect(button()).toBeEnabled());
+    server.use(
+      http.get('*/v1/events', () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Error', status: 500, detail: 'Down.' },
+          { status: 500 },
+        ),
+      ),
+    );
+    await client.refetchQueries({ queryKey: ['events'] });
+    await waitFor(() => expect(button()).toBeDisabled());
+    await user.click(button());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(posts()).toHaveLength(0);
+    // The next good answer brings a fresh asOf and enables it again.
+    server.resetHandlers();
+    server.use(...eventsHandlers(fake));
+    await client.refetchQueries({ queryKey: ['events'] });
+    await waitFor(() => expect(button()).toBeEnabled());
+  });
+
   it('L1: events shown on screen but stored inside the 120 s margin are marked one by one', async () => {
     const clock = Date.now();
     const base = sampleEvents(clock); // first: it restarts the fake's ids
@@ -624,6 +653,50 @@ describe('states', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Reference: ref-123');
     expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('Low-2: a 429 is asked again once, after its Retry-After; a second 429 is shown', async () => {
+    let refused = 0;
+    const tooMany = () => {
+      refused += 1;
+      return HttpResponse.json(
+        { type: 'about:blank', title: 'Too Many Requests', status: 429, detail: 'Busy.' },
+        { status: 429, headers: { 'Retry-After': '1' } },
+      );
+    };
+    server.use(http.get('*/v1/events', tooMany, { once: true }));
+    const started = Date.now();
+    renderPage();
+    await loaded();
+    expect(refused).toBe(1);
+    expect(lists()).toHaveLength(1);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+
+    server.use(http.get('*/v1/events', tooMany));
+    await client.refetchQueries({ queryKey: ['events'] }).catch(() => undefined);
+    await waitFor(() => expect(refused).toBe(3));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests');
+    expect(lists()).toHaveLength(1);
+  });
+
+  it('Low-2: the event retry policy keeps the client default for every other error', () => {
+    const tooMany = new ApiError(429, undefined, 2);
+    const failed = new ApiError(500, undefined);
+    const off = eventReadRetry({ retry: false });
+    expect(off.retry(0, tooMany)).toBe(true);
+    expect(off.retry(1, tooMany)).toBe(false);
+    expect(off.retryDelay(0, tooMany)).toBe(2000);
+    expect(off.retry(0, failed)).toBe(false);
+    expect(eventReadRetry({ retryDelay: 5 }).retryDelay(0, new ApiError(429, undefined, 600))).toBe(
+      30_000,
+    );
+    expect(eventReadRetry({ retryDelay: 5 }).retryDelay(0, new ApiError(429, undefined))).toBe(
+      1000,
+    );
+    const policy = eventReadRetry({ retry: (count) => count < 2, retryDelay: () => 7 });
+    expect(policy.retry(1, failed)).toBe(true);
+    expect(policy.retry(2, failed)).toBe(false);
+    expect(policy.retryDelay(1, failed)).toBe(7);
   });
 
   it('phones get cards, not a table', async () => {

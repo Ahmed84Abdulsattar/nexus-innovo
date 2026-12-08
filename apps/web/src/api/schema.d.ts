@@ -4729,7 +4729,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The caller already has 2 event reads running (per API replica); see Retry-After. */
+            /** @description The caller already has 4 event reads running (per API replica); see Retry-After. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4738,7 +4738,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The database cancelled the read at the statement timeout; see Retry-After. */
+            /** @description The database cancelled the statement at the statement timeout; see Retry-After. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4806,7 +4806,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The caller already has 2 event reads running (per API replica); see Retry-After. */
+            /** @description The caller already has 4 event reads running (per API replica); see Retry-After. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4815,7 +4815,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The database cancelled the read at the statement timeout; see Retry-After. */
+            /** @description The database cancelled the statement at the statement timeout; see Retry-After. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4877,6 +4877,24 @@ export interface operations {
             };
             /** @description Validation failed; see `errors`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The caller already has 2 of these requests running (per API replica); see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The database cancelled the statement at the statement timeout; see Retry-After. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4954,7 +4972,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The caller already has 2 event reads running (per API replica); see Retry-After. */
+            /** @description The caller already has 4 event reads running (per API replica); see Retry-After. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4963,7 +4981,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The database cancelled the read at the statement timeout; see Retry-After. */
+            /** @description The database cancelled the statement at the statement timeout; see Retry-After. */
             503: {
                 headers: {
                     [name: string]: unknown;

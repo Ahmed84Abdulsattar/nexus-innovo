@@ -8,7 +8,11 @@ import {
   type UnreadCount,
 } from '@nexus/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { EventReadLimiter } from '../src/modules/events/event-read-limiter.js';
+import {
+  EventReadLimiter,
+  MAX_EVENT_READS_PER_USER,
+  MAX_EVENT_WRITES_PER_USER,
+} from '../src/modules/events/event-read-limiter.js';
 import {
   A,
   B,
@@ -367,13 +371,35 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   });
 
   describe('errors', () => {
-    it('L5: a third concurrent event read of one user is 429 with Retry-After; other users are not affected', async () => {
+    /** The user's markers and per-event rows, to show a refused write changed nothing. */
+    const readState = async (userId: string) => ({
+      markers: (
+        await f.admin.query(
+          `SELECT project_id, read_before::text FROM events.read_marker WHERE user_id = $1 ORDER BY project_id NULLS FIRST`,
+          [userId],
+        )
+      ).rows,
+      reads: (
+        await f.admin.query(`SELECT count(*)::int AS n FROM events.event_read WHERE user_id = $1`, [
+          userId,
+        ])
+      ).rows[0].n,
+    });
+
+    it('L5: a fifth concurrent event read of one user is 429 with Retry-After; other users are not affected', async () => {
       const limiter = f.app.get(EventReadLimiter);
       const pm = await f.userId('project_manager');
+      // Re-check Low-2: the web alone makes 3 at once (bell + project and asset recent events), so 4 must pass.
+      expect(MAX_EVENT_READS_PER_USER).toBe(4);
       let release: () => void = () => undefined;
       const held = new Promise<void>((resolve) => (release = resolve));
-      const running = [limiter.run(pm, () => held), limiter.run(pm, () => held)];
+      const running = Array.from({ length: 3 }, () => limiter.run(pm, () => held));
       try {
+        // The fourth read still runs.
+        expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
+        running.push(limiter.run(pm, () => held));
+        // A write has its own counter, so the reads never block it.
+        await expect(limiter.write(pm, () => Promise.resolve('written'))).resolves.toBe('written');
         for (const url of [
           '/v1/events',
           '/v1/events/unread-count',
@@ -393,6 +419,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
       expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
     });
 
+    it('Nit-1: a third concurrent POST /events/read of one user is 429 with Retry-After and changes nothing', async () => {
+      const limiter = f.app.get(EventReadLimiter);
+      const pm = await f.userId('project_manager');
+      expect(MAX_EVENT_WRITES_PER_USER).toBe(2);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const running = [limiter.write(pm, () => held), limiter.write(pm, () => held)];
+      const before = await readState(pm);
+      try {
+        for (const body of [{ all: true }, { items: [pair(ev['a1'])] }]) {
+          const res = await f.post('/v1/events/read', body, 'project_manager');
+          expect(res.statusCode, res.body).toBe(429);
+          expect(res.headers['retry-after']).toBe('2');
+          expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+        }
+        // Reads have their own counter; other users are not affected.
+        expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
+        expect((await f.post('/v1/events/read', { all: true }, 'admin')).statusCode).toBe(200);
+        expect(await readState(pm)).toEqual(before);
+      } finally {
+        release();
+        await Promise.all(running);
+      }
+      expect(limiter.writing(pm)).toBe(0);
+    });
+
     it('L5: a read the database cancels at the statement timeout (57014) is 503 with Retry-After, never 500', async () => {
       // The API's settings read waits for this lock until the pool's 5 s statement_timeout cancels it.
       await f.admin.query('BEGIN');
@@ -409,6 +461,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
         await f.admin.query('ROLLBACK');
       }
       expect(f.app.get(EventReadLimiter).running(await f.userId('project_manager'))).toBe(0);
+    }, 30_000);
+
+    it('Nit-1: a POST /events/read the database cancels at the statement timeout (57014) is the same 503, never 500', async () => {
+      const pm = await f.userId('project_manager');
+      const before = await readState(pm);
+      // "Mark all read" writes events.read_marker; it waits for this lock until the 5 s statement_timeout.
+      await f.admin.query('BEGIN');
+      try {
+        await f.admin.query('LOCK TABLE events.read_marker IN ACCESS EXCLUSIVE MODE');
+        const res = await f.post('/v1/events/read', { all: true }, 'project_manager');
+        expect(res.statusCode, res.body).toBe(503);
+        expect(res.headers['retry-after']).toBe('10');
+        expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+        expect(JSON.parse(res.body)).toMatchObject({
+          status: 503,
+          detail: 'The data is busy. Try again shortly.',
+        });
+      } finally {
+        await f.admin.query('ROLLBACK');
+      }
+      expect(f.app.get(EventReadLimiter).writing(pm)).toBe(0);
+      expect(await readState(pm)).toEqual(before);
     }, 30_000);
 
     it('401 without a token and 403 for the viewer', async () => {
