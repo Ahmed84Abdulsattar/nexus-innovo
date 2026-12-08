@@ -22,3 +22,5 @@ tests/load/worker-5000-assets/out
 
 # datoms-client CLI build output (gitignored)
 packages/datoms-client/.cli-build/
+# Playwright run results (gitignored)
+apps/web/e2e/results/
