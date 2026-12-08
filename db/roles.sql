@@ -31,7 +31,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- ---------------------------------------------------------------------
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
--- core.project_field_owner) need no grant.
+-- core.project_field_owner, core.project_source_worker_insert) need no grant.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
 -- API: who has which roles and projects (docs/06 section 5).
@@ -154,8 +154,10 @@ GRANT INSERT (name, latitude, longitude, project_type) ON core.project TO nexus_
 -- the owners or anything else. The trigger project_field_owner (migration 0020) refuses a change of an admin-owned
 -- field, a change without an active feeding link, a NULL, an owner change, clearing retired_at (never un-retire), and
 -- retiring a project unless its own created link is retired and no other link is active; it stamps retired_at now().
--- The worker's INSERT on core.project_source does not include linked_at, so it cannot forge a project's own created
--- link (linked_at = the project's created_at) for an admin-made project.
+-- A project's own created link has linked_at = the project's created_at, and no app session can choose either: neither
+-- role may set linked_at, the trigger stamps created_at = now() on every API and worker insert (nexus_api has table-wide
+-- INSERT on core.project), and the trigger project_source_worker_insert refuses a worker 'created' link for a project
+-- not created in the same transaction, and feeds_fields on any other link (the column grant above includes both).
 GRANT UPDATE (latitude, longitude, project_type, retired_at) ON core.project TO nexus_worker;
 -- Site records (migration 0020): the catalogue sync inserts a site and updates what the source reports, last_seen_at
 -- and retired_at (set by the safe-retire rule, cleared when the site comes back). Never external_id, source_system or

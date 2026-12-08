@@ -479,6 +479,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
       expect(r.rows[0]).toEqual({ location_origin: 'admin', type_origin: 'admin' });
     });
 
+    it.each(['nexus_api', 'entra'])('%s: an insert gets created_at = now(), whatever it sends (Low-1)', async (who) => {
+      const name = `Old ${randomBytes(4).toString('hex')}`;
+      await asApi(who, (c) =>
+        c.query(`INSERT INTO core.project (name, created_at) VALUES ($1, '2000-01-01T00:00:00Z')`, [name]),
+      );
+      const r = await admin.query(
+        `SELECT created_at > now() - interval '1 minute' AS recent FROM core.project WHERE name = $1`,
+        [name],
+      );
+      expect(r.rows[0].recent).toBe(true);
+    });
+
     it('refuses the API role an owner column (no grant, 42501)', async () => {
       const id = await adminOwned();
       await asApi('nexus_api', async (c) => {
@@ -671,15 +683,130 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
             ),
           ),
         ).toBe('42501');
-        await c.query(
-          `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
-           VALUES ($1, 'datoms', $2, 'created', false)`,
-          [id, site],
-        );
-        await c.query(`UPDATE core.project_source SET retired_at = now() WHERE external_id = $1`, [site]);
+        // Low-2: a created link for a project not created in this transaction is refused at insert.
+        await expect(
+          c.query(
+            `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+             VALUES ($1, 'datoms', $2, 'created', false)`,
+            [id, site],
+          ),
+        ).rejects.toThrow(/only for a project it created in the same transaction/);
         expect(await sqlState(c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id]))).toBe('42501');
       });
       expect((await projectRow(id))['retired_at']).toBeNull();
+      expect((await admin.query(`SELECT count(*)::int AS n FROM core.project_source WHERE external_id = $1`, [site])).rows[0].n).toBe(0);
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: may not make a feeding link other than created, nor a created link for an older project (Low-2, 42501)', async (who) => {
+      // An admin unlinked the created link of a source project; the worker tries to feed it through another link.
+      const id = await sourceOwned();
+      await admin.query(`UPDATE core.project_source SET unlinked_at = now(), feeds_fields = false WHERE project_id = $1`, [id]);
+      await asWorker(who, async (c) => {
+        for (const method of ['auto_name', 'admin']) {
+          expect(
+            await sqlState(
+              c.query(
+                `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+                 VALUES ($1, 'datoms', $2, $3, true)`,
+                [id, `feed-${randomBytes(4).toString('hex')}`, method],
+              ),
+            ),
+            method,
+          ).toBe('42501');
+        }
+        await expect(
+          c.query(
+            `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+             VALUES ($1, 'datoms', $2, 'auto_name', true)`,
+            [id, `feed-${randomBytes(4).toString('hex')}`],
+          ),
+        ).rejects.toThrow(/only a link the worker creates with its project may feed fields/);
+        // A second created link for the (older) project is refused too, feeding or not.
+        expect(
+          await sqlState(
+            c.query(
+              `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+               VALUES ($1, 'datoms', $2, 'created', false)`,
+              [id, `again-${randomBytes(4).toString('hex')}`],
+            ),
+          ),
+        ).toBe('42501');
+        // The worker's legitimate links: an auto_name link that does not feed.
+        await c.query(
+          `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+           VALUES ($1, 'datoms', $2, 'auto_name', false)`,
+          [id, `auto-${randomBytes(4).toString('hex')}`],
+        );
+      });
+      const r = await admin.query(`SELECT count(*)::int AS n FROM core.project_source WHERE project_id = $1 AND feeds_fields`, [id]);
+      expect(r.rows[0].n).toBe(0);
+      // The position stays the admin's to change: no feeding link.
+      await asWorker(who, async (c) => {
+        expect(await sqlState(c.query(`UPDATE core.project SET latitude = 1, longitude = 1 WHERE id = $1`, [id]))).toBe('42501');
+      });
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: the real create sequence (one transaction, savepoint) links, feeds, and later retires (Low-3)', async (who) => {
+      const name = `Seq ${randomBytes(4).toString('hex')}`;
+      const site = `seq-${randomBytes(4).toString('hex')}`;
+      let id = '';
+      await asWorker(who, async (c) => {
+        await c.query('BEGIN');
+        await c.query('SAVEPOINT linker_create');
+        id = (
+          await c.query<{ id: string }>(
+            `INSERT INTO core.project (name, latitude, longitude, project_type) VALUES ($1, 25.2, 55.3, 'Plant') RETURNING id`,
+            [name],
+          )
+        ).rows[0]!.id;
+        await c.query(
+          `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields, source_name, first_seen_at, last_seen_at)
+           VALUES ($1, 'datoms', $2, 'created', true, $3, now(), now()) ON CONFLICT DO NOTHING`,
+          [id, site, name],
+        );
+        await c.query('RELEASE SAVEPOINT linker_create');
+        await c.query('COMMIT');
+        // A later run feeds the source-owned fields through that link.
+        await c.query(`UPDATE core.project SET latitude = 25.4, longitude = 55.5, project_type = 'Hospital' WHERE id = $1`, [id]);
+        // The site disappears: D21-06e retires the link, D21-06f the project.
+        await c.query(`UPDATE core.project_source SET retired_at = now() WHERE source_system = 'datoms' AND external_id = $1`, [site]);
+        await c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id]);
+      });
+      expect(await projectRow(id)).toMatchObject({
+        lat: 25.4,
+        lon: 55.5,
+        project_type: 'Hospital',
+        location_origin: 'source',
+        type_origin: 'source',
+        retired_at: expect.any(Date),
+      });
+      const link = await admin.query(
+        `SELECT s.linked_at = p.created_at AS same FROM core.project_source s JOIN core.project p ON p.id = s.project_id WHERE s.external_id = $1`,
+        [site],
+      );
+      expect(link.rows[0].same).toBe(true);
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: a created link in a later transaction than its project is refused (Low-3, 42501)', async (who) => {
+      const site = `late-${randomBytes(4).toString('hex')}`;
+      await asWorker(who, async (c) => {
+        const id = (
+          await c.query<{ id: string }>(`INSERT INTO core.project (name) VALUES ($1) RETURNING id`, [`Late ${randomBytes(4).toString('hex')}`])
+        ).rows[0]!.id;
+        await c.query('BEGIN');
+        expect(
+          await sqlState(
+            c.query(
+              `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+               VALUES ($1, 'datoms', $2, 'created', true)`,
+              [id, site],
+            ),
+          ),
+        ).toBe('42501');
+        await c.query('ROLLBACK');
+        // So the project can never be retired by the worker either (no own created link).
+        expect(await sqlState(c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id]))).toBe('42501');
+      });
     });
 
     it.each(['nexus_worker', 'entra'])('%s: feeds a field only through an active link with feeds_fields (L2, 42501)', async (who) => {
@@ -783,6 +910,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
     });
   });
 
+  it('project_source_worker_insert is a BEFORE INSERT row trigger, SECURITY INVOKER, pinned search_path, executable by nobody', async () => {
+    const t = await admin.query(
+      `SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgrelid = 'core.project_source'::regclass AND tgname = 'project_source_worker_insert'`,
+    );
+    expect(t.rows[0]?.def).toBe(
+      'CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source FOR EACH ROW EXECUTE FUNCTION core.project_source_worker_insert()',
+    );
+    const r = await admin.query(`
+      SELECT has_function_privilege('public', 'core.project_source_worker_insert()', 'EXECUTE') AS p,
+             has_function_privilege('nexus_api', 'core.project_source_worker_insert()', 'EXECUTE') AS a,
+             has_function_privilege('nexus_worker', 'core.project_source_worker_insert()', 'EXECUTE') AS w,
+             (SELECT prosecdef FROM pg_proc WHERE oid = 'core.project_source_worker_insert()'::regprocedure) AS definer,
+             (SELECT proconfig FROM pg_proc WHERE oid = 'core.project_source_worker_insert()'::regprocedure) AS config,
+             (SELECT proconfig FROM pg_proc WHERE oid = 'core.project_field_owner()'::regprocedure) AS owner_config`);
+    expect(r.rows[0]).toEqual({
+      p: false,
+      a: false,
+      w: false,
+      definer: false,
+      config: ['search_path=pg_catalog, pg_temp'],
+      owner_config: ['search_path=pg_catalog, pg_temp'],
+    });
+  });
+
   describe('settings', () => {
     it('seeds catalogue.sites_enabled (true) and catalogue.retire_max_sites_per_run (1)', async () => {
       const r = await admin.query<{ key: string; value: unknown; description: string }>(
@@ -823,6 +974,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
                  (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'core.project'::regclass
                      AND attname IN ('location_origin', 'type_origin') AND NOT attisdropped) AS owner_columns,
                  to_regprocedure('core.project_field_owner()') IS NOT NULL AS fn,
+                 (SELECT count(*)::int FROM pg_trigger WHERE tgname = 'project_source_worker_insert') AS link_guard,
+                 to_regprocedure('core.project_source_worker_insert()') IS NOT NULL AS link_guard_fn,
                  (SELECT count(*)::int FROM pg_trigger WHERE tgname = 'project_field_owner') AS triggers,
                  (SELECT count(*)::int FROM core.setting
                    WHERE key IN ('catalogue.sites_enabled', 'catalogue.retire_max_sites_per_run')) AS settings,
@@ -831,11 +984,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
                  has_column_privilege('nexus_worker', 'core.project', 'latitude', 'UPDATE') AS update_latitude,
                  has_column_privilege('nexus_worker', 'core.project', 'retired_at', 'UPDATE') AS update_retired`)
       ).rows[0];
-    const link = (projectId: string, method: string, unlinked = false): Promise<unknown> =>
+    /** A link; a created one is the project's own (linked_at = created_at) unless `later`. */
+    const link = (projectId: string, method: string, unlinked = false, later = false): Promise<unknown> =>
       c.query(
-        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields, unlinked_at)
-         VALUES ($1, 'datoms', $2, $3, false, CASE WHEN $4 THEN now() END)`,
-        [projectId, `bf-${randomBytes(4).toString('hex')}`, method, unlinked],
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields, unlinked_at, linked_at)
+         VALUES ($1, 'datoms', $2, $3, false, CASE WHEN $4 THEN now() END,
+                 CASE WHEN $3 = 'created' AND NOT $5 THEN (SELECT created_at FROM core.project WHERE id = $1) ELSE now() END)`,
+        [projectId, `bf-${randomBytes(4).toString('hex')}`, method, unlinked, later],
       );
     const add = async (name: string, lat: number | null, lon: number | null, type: string | null): Promise<string> =>
       (
@@ -850,6 +1005,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
         site_table: true,
         owner_columns: 2,
         fn: true,
+        link_guard: 1,
+        link_guard_fn: true,
         triggers: 1,
         settings: 2,
         insert_name: true,
@@ -863,6 +1020,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
         site_table: false,
         owner_columns: 0,
         fn: false,
+        link_guard: 0,
+        link_guard_fn: false,
         triggers: 0,
         settings: 0,
         insert_name: true,
@@ -888,10 +1047,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
       const createdPlusOther = await add('created and another link', null, null, null);
       await link(createdPlusOther, 'created');
       await link(createdPlusOther, 'auto_name');
+      const createdLater = await add('created link made later', null, null, null);
+      await link(createdLater, 'created', false, true);
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(up.applied).toEqual(FROM_0020);
-      expect(await state()).toMatchObject({ site_table: true, owner_columns: 2, fn: true, triggers: 1, settings: 2, update_latitude: true });
+      expect(await state()).toMatchObject({ site_table: true, owner_columns: 2, fn: true, link_guard: 1, link_guard_fn: true, triggers: 1, settings: 2, update_latitude: true });
 
       const owners = await c.query<{ id: string; location_origin: string; type_origin: string; touched: boolean }>(
         `SELECT id, location_origin, type_origin, updated_at <> '2001-02-03T04:05:06Z' AS touched FROM core.project`,
@@ -905,6 +1066,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
       expect(byId.get(autoName)).toEqual(['admin', 'admin']);
       expect(byId.get(noLink)).toEqual(['admin', 'admin']);
       expect(byId.get(createdPlusOther)).toEqual(['source', 'source']);
+      expect(byId.get(createdLater)).toEqual(['admin', 'admin']);
       // The backfill does not move updated_at.
       expect(owners.rows.filter((r) => r.touched)).toEqual([]);
     } finally {
