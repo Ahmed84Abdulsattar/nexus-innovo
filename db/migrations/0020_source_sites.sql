@@ -24,14 +24,19 @@
 --       API:    an insert always gets 'admin' for both owners; an update that changes latitude or longitude sets
 --               location_origin = 'admin', one that changes project_type sets type_origin = 'admin'; otherwise the
 --               owners keep their old values. The API can never set an owner to 'source'.
---       Worker: an insert gets 'source' for both owners, and a position only as a pair. On update (SQLSTATE 42501):
---               a change of latitude/longitude is refused unless OLD.location_origin = 'source', a change of
---               project_type unless OLD.type_origin = 'source'; setting either field to NULL is refused (a missing
---               value never clears a stored one, ADR 0012 section 4.4); any change of an owner column is refused;
---               a set retired_at may not be cleared or moved (the worker never un-retires a project, ADR 0012 section
---               4.1.1); retired_at may be set only on a project that has a 'created' link (the worker never retires a
---               project an admin created, ADR 0012 section 5); any other column is refused (matters only if a wider
---               grant ever reaches a worker login).
+--       Worker: an insert gets 'source' for both owners, a position only as a pair, and is refused (42501) with a
+--               retired_at or a state / state_origin other than the defaults ('unknown', 'source'). On update
+--               (SQLSTATE 42501): a change of latitude/longitude is refused unless OLD.location_origin = 'source', a
+--               change of project_type unless OLD.type_origin = 'source', and either only while the project has an
+--               active (not unlinked, not retired) link with feeds_fields; setting either field to NULL is refused (a
+--               missing value never clears a stored one, ADR 0012 section 4.4); any change of an owner column is
+--               refused; a set retired_at may not be cleared or moved (the worker never un-retires a project, ADR 0012
+--               section 4.1.1); retired_at may be set only when the project's own 'created' link (linked_at =
+--               the project's created_at: made in the same transaction as the project by the worker, or by the 0008
+--               backfill; neither app role can set linked_at or created_at) is retired and not unlinked, and no
+--               other link is active and not retired (ADR 0012 section 5), and it is then stamped now() whatever value
+--               the worker sent; any other column is refused (matters only if a wider grant ever reaches a worker
+--               login). Writing an unchanged value is allowed on any owner, so a re-run is safe.
 --   * Grants (db/roles.sql carries the same, re-applied after every `up`; the DO blocks keep this migration
 --     self-contained, like 0015 and 0017):
 --       nexus_worker  core.project: INSERT (name, latitude, longitude, project_type), UPDATE (latitude, longitude,
@@ -101,7 +106,7 @@ ALTER TABLE core.project ENABLE TRIGGER project_touch;
 
 CREATE FUNCTION core.project_field_owner() RETURNS trigger
 LANGUAGE plpgsql
-SET search_path = pg_catalog
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
@@ -132,6 +137,10 @@ BEGIN
         RAISE EXCEPTION 'core.project: the worker sets a position only as a pair (ADR 0012 section 4.4)'
           USING ERRCODE = 'insufficient_privilege';
       END IF;
+      IF NEW.retired_at IS NOT NULL OR NEW.state IS DISTINCT FROM 'unknown' OR NEW.state_origin IS DISTINCT FROM 'source' THEN
+        RAISE EXCEPTION 'core.project: a project the worker creates starts active, with state unknown from the source (ADR 0012 section 4.1)'
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
       NEW.location_origin := 'source';
       NEW.type_origin := 'source';
       RETURN NEW;
@@ -149,6 +158,11 @@ BEGIN
         RAISE EXCEPTION 'core.project %: a missing value never clears a stored position (ADR 0012 section 4.4)', OLD.id
           USING ERRCODE = 'insufficient_privilege';
       END IF;
+      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.feeds_fields
+                        AND s.unlinked_at IS NULL AND s.retired_at IS NULL) THEN
+        RAISE EXCEPTION 'core.project %: only an active link that feeds fields may change the position (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
     END IF;
     IF NEW.project_type IS DISTINCT FROM OLD.project_type THEN
       IF OLD.type_origin IS DISTINCT FROM 'source' THEN
@@ -159,16 +173,27 @@ BEGIN
         RAISE EXCEPTION 'core.project %: a missing value never clears a stored project type (ADR 0012 section 4.4)', OLD.id
           USING ERRCODE = 'insufficient_privilege';
       END IF;
+      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.feeds_fields
+                        AND s.unlinked_at IS NULL AND s.retired_at IS NULL) THEN
+        RAISE EXCEPTION 'core.project %: only an active link that feeds fields may change the project type (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
     END IF;
     IF NEW.retired_at IS DISTINCT FROM OLD.retired_at THEN
       IF OLD.retired_at IS NOT NULL THEN
         RAISE EXCEPTION 'core.project %: the worker never un-retires a project (ADR 0012 section 4.1.1)', OLD.id
           USING ERRCODE = 'insufficient_privilege';
       END IF;
-      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.link_method = 'created') THEN
-        RAISE EXCEPTION 'core.project %: the worker retires only a project a source created (ADR 0012 section 5)', OLD.id
+      -- ADR 0012 section 5: the project's own created link (made with the project: linked_at = created_at, which neither
+      -- app role can set) is retired and still linked, and no other link is active and not retired.
+      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.link_method = 'created'
+                        AND s.linked_at = OLD.created_at AND s.unlinked_at IS NULL AND s.retired_at IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id
+                       AND s.unlinked_at IS NULL AND s.retired_at IS NULL) THEN
+        RAISE EXCEPTION 'core.project %: the worker retires only a project a source created, once its created link is retired and no other link is active (ADR 0012 section 5)', OLD.id
           USING ERRCODE = 'insufficient_privilege';
       END IF;
+      NEW.retired_at := now();
     END IF;
     IF (to_jsonb(NEW) - frozen) IS DISTINCT FROM (to_jsonb(OLD) - frozen) THEN
       RAISE EXCEPTION 'core.project %: the worker may change only the position, the project type and retired_at', OLD.id

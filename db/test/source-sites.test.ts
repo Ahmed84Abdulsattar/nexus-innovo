@@ -101,14 +101,31 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
     );
     const id = r.rows[0]!.id;
     if (seed.created === true) {
+      // The project's own created link: made with the project (linked_at = created_at), as the worker's create does
+      // in one transaction and the 0008 backfill did.
       await admin.query(
-        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
-         VALUES ($1, 'datoms', $2, 'created', true)`,
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields, linked_at)
+         VALUES ($1, 'datoms', $2, 'created', true, (SELECT created_at FROM core.project WHERE id = $1))`,
         [id, `site-${randomBytes(4).toString('hex')}`],
       );
     }
     return id;
   };
+  /** Another link of a project (administrator), active unless told otherwise. */
+  const addLink = async (
+    projectId: string,
+    method: 'auto_name' | 'created',
+    state: { retired?: boolean; unlinked?: boolean; feeds?: boolean } = {},
+  ): Promise<void> => {
+    await admin.query(
+      `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields, retired_at, unlinked_at)
+       VALUES ($1, 'datoms', $2, $3, $4, CASE WHEN $5 THEN now() END, CASE WHEN $6 THEN now() END)`,
+      [projectId, `l-${randomBytes(4).toString('hex')}`, method, state.feeds === true, state.retired === true, state.unlinked === true],
+    );
+  };
+  /** The source stopped reporting the project's site: its created link is retired (D21-06e). */
+  const retireCreatedLink = (projectId: string): Promise<unknown> =>
+    admin.query(`UPDATE core.project_source SET retired_at = now() WHERE project_id = $1 AND link_method = 'created'`, [projectId]);
   const projectRow = async (id: string): Promise<Record<string, unknown>> =>
     (
       await admin.query(
@@ -579,27 +596,133 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
       expect(await projectRow(id)).toEqual({ ...before, lat: 2, lon: 3 });
     });
 
-    it.each(['nexus_worker', 'entra'])('%s: retires a source-created project once, never un-retires or moves it (42501)', async (who) => {
+    it.each(['nexus_worker', 'entra'])('%s: retires a source-created project once its created link is retired, stamped now(), never un-retires or moves it (42501)', async (who) => {
       const id = await sourceOwned();
+      await retireCreatedLink(id);
       await asWorker(who, async (c) => {
-        await c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id]);
+        // N3: the value the worker sends is not trusted; the trigger stamps now().
+        await c.query(`UPDATE core.project SET retired_at = '2000-01-01T00:00:00Z' WHERE id = $1`, [id]);
         expect(await sqlState(c.query(`UPDATE core.project SET retired_at = NULL WHERE id = $1`, [id]))).toBe('42501');
         await expect(c.query(`UPDATE core.project SET retired_at = NULL WHERE id = $1`, [id])).rejects.toThrow(/never un-retires/);
         expect(await sqlState(c.query(`UPDATE core.project SET retired_at = now() - interval '1 day' WHERE id = $1`, [id]))).toBe('42501');
       });
-      expect((await projectRow(id))['retired_at']).not.toBeNull();
+      const r = await admin.query(`SELECT retired_at > now() - interval '1 minute' AS recent FROM core.project WHERE id = $1`, [id]);
+      expect(r.rows[0].recent).toBe(true);
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: may retire while another link exists that is retired or unlinked', async (who) => {
+      const retiredOther = await sourceOwned();
+      await addLink(retiredOther, 'auto_name', { retired: true });
+      await retireCreatedLink(retiredOther);
+      const unlinkedOther = await sourceOwned();
+      await addLink(unlinkedOther, 'auto_name', { unlinked: true });
+      await retireCreatedLink(unlinkedOther);
+      await asWorker(who, async (c) => {
+        await c.query(`UPDATE core.project SET retired_at = now() WHERE id = ANY($1::uuid[])`, [[retiredOther, unlinkedOther]]);
+      });
+      expect((await projectRow(retiredOther))['retired_at']).not.toBeNull();
+      expect((await projectRow(unlinkedOther))['retired_at']).not.toBeNull();
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: refuses the retire while the created link is active or unlinked, or another link is active (42501)', async (who) => {
+      const active = await sourceOwned(); // created link not retired
+      const unlinked = await sourceOwned(); // created link retired, then unlinked by an admin
+      await admin.query(
+        `UPDATE core.project_source SET unlinked_at = now(), feeds_fields = false, retired_at = now() WHERE project_id = $1`,
+        [unlinked],
+      );
+      const otherActive = await sourceOwned(); // created link retired, another active link
+      await addLink(otherActive, 'auto_name');
+      await retireCreatedLink(otherActive);
+      await asWorker(who, async (c) => {
+        for (const id of [active, unlinked, otherActive]) {
+          expect(await sqlState(c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id])), id).toBe('42501');
+        }
+        await expect(c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [active])).rejects.toThrow(
+          /only a project a source created, once its created link is retired/,
+        );
+      });
+      for (const id of [active, unlinked, otherActive]) {
+        expect((await projectRow(id))['retired_at'], id).toBeNull();
+      }
     });
 
     it.each(['nexus_worker', 'entra'])('%s: never retires a project an admin created (no created link, 42501)', async (who) => {
       const id = await project({ created: false });
-      await admin.query(
-        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields) VALUES ($1, 'datoms', $2, 'auto_name', false)`,
-        [id, `auto-${randomBytes(4).toString('hex')}`],
-      );
+      await addLink(id, 'auto_name', { retired: true });
       await asWorker(who, async (c) => {
         await expect(c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id])).rejects.toThrow(/only a project a source created/);
       });
       expect((await projectRow(id))['retired_at']).toBeNull();
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: cannot forge a created link for an admin-made project to retire it (L1, 42501)', async (who) => {
+      const id = await project({ lat: 24, lon: 54, type: 'Mall', created: false });
+      const site = `forged-${randomBytes(4).toString('hex')}`;
+      await asWorker(who, async (c) => {
+        // The worker's INSERT grant on core.project_source has no linked_at: it defaults to now(), never the
+        // project's created_at.
+        expect(
+          await sqlState(
+            c.query(
+              `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields, linked_at)
+               VALUES ($1, 'datoms', $2, 'created', true, now())`,
+              [id, site],
+            ),
+          ),
+        ).toBe('42501');
+        await c.query(
+          `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+           VALUES ($1, 'datoms', $2, 'created', false)`,
+          [id, site],
+        );
+        await c.query(`UPDATE core.project_source SET retired_at = now() WHERE external_id = $1`, [site]);
+        expect(await sqlState(c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id]))).toBe('42501');
+      });
+      expect((await projectRow(id))['retired_at']).toBeNull();
+    });
+
+    it.each(['nexus_worker', 'entra'])('%s: feeds a field only through an active link with feeds_fields (L2, 42501)', async (who) => {
+      const notFeeding = await sourceOwned();
+      await admin.query(`UPDATE core.project_source SET feeds_fields = false WHERE project_id = $1`, [notFeeding]);
+      const unlinked = await sourceOwned();
+      await admin.query(`UPDATE core.project_source SET unlinked_at = now(), feeds_fields = false WHERE project_id = $1`, [unlinked]);
+      const retiredLink = await sourceOwned();
+      await retireCreatedLink(retiredLink);
+      const noLink = await project({ lat: 25, lon: 55, type: 'Villa', location: 'source', typeOrigin: 'source' });
+      const cases = [notFeeding, unlinked, retiredLink, noLink];
+      const before = await Promise.all(cases.map((id) => projectRow(id)));
+      await asWorker(who, async (c) => {
+        for (const id of cases) {
+          expect(await sqlState(c.query(`UPDATE core.project SET latitude = 1, longitude = 2 WHERE id = $1`, [id])), id).toBe('42501');
+          expect(await sqlState(c.query(`UPDATE core.project SET project_type = 'Other' WHERE id = $1`, [id])), id).toBe('42501');
+        }
+        await expect(c.query(`UPDATE core.project SET project_type = 'Other' WHERE id = $1`, [notFeeding])).rejects.toThrow(
+          /only an active link that feeds fields/,
+        );
+        // Writing the unchanged values stays allowed (a re-run).
+        await c.query(`UPDATE core.project SET latitude = 25.1, longitude = 55.2, project_type = 'Residential' WHERE id = $1`, [notFeeding]);
+      });
+      expect(await Promise.all(cases.map((id) => projectRow(id)))).toEqual(before);
+    });
+
+    it('refuses a worker insert of a retired project or another state to a member with a wider grant (N2, 42501)', async () => {
+      await admin.query(`GRANT INSERT ON core.project TO "${entraWorkerWide}"`);
+      try {
+        await login(entraWorkerWide, async (c) => {
+          for (const [cols, vals] of [
+            ['name, retired_at', "'R', now()"],
+            ['name, state', "'S', 'active'"],
+            ['name, state_origin', "'O', 'admin'"],
+          ] as const) {
+            expect(await sqlState(c.query(`INSERT INTO core.project (${cols}) VALUES (${vals})`)), cols).toBe('42501');
+          }
+          await expect(c.query(`INSERT INTO core.project (name, state) VALUES ('S', 'active')`)).rejects.toThrow(/starts active/);
+          await c.query(`INSERT INTO core.project (name, state, state_origin) VALUES ('Defaults spelt out', 'unknown', 'source')`);
+        });
+      } finally {
+        await admin.query(`REVOKE INSERT ON core.project FROM "${entraWorkerWide}"`);
+      }
     });
 
     it('checks session_user too: a SECURITY DEFINER wrapper owned by nexus_migrator does not get around it', async () => {

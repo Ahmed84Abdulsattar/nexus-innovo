@@ -152,7 +152,10 @@ GRANT INSERT (name, latitude, longitude, project_type) ON core.project TO nexus_
 -- The worker updates only the source-owned position and type (fed by the link with feeds_fields, ADR 0012 section 4.4
 -- as amended by D21-06) and retired_at (project retirement, ADR 0012 section 5). Never name, state, name_changed_at,
 -- the owners or anything else. The trigger project_field_owner (migration 0020) refuses a change of an admin-owned
--- field, a NULL, an owner change, clearing retired_at (never un-retire) and retiring a project with no created link.
+-- field, a change without an active feeding link, a NULL, an owner change, clearing retired_at (never un-retire), and
+-- retiring a project unless its own created link is retired and no other link is active; it stamps retired_at now().
+-- The worker's INSERT on core.project_source does not include linked_at, so it cannot forge a project's own created
+-- link (linked_at = the project's created_at) for an admin-made project.
 GRANT UPDATE (latitude, longitude, project_type, retired_at) ON core.project TO nexus_worker;
 -- Site records (migration 0020): the catalogue sync inserts a site and updates what the source reports, last_seen_at
 -- and retired_at (set by the safe-retire rule, cleared when the site comes back). Never external_id, source_system or
