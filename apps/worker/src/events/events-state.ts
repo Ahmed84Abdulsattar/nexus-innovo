@@ -44,7 +44,7 @@ export const MAX_SOURCE_PAGE = 100;
 
 /**
  * A window read page by page over ticks (security re-check 3, M1 and L1): the same fixed `[from, to]` every tick, from
- * `nextPage` on. DATOMS sorts by `generated_at` descending, then id, with offset paging: an event inserted later
+ * `nextPage` on. DATOMS sorts by occurrence time descending, then id, with offset paging: an event inserted later
  * into the window only moves the rows after it down a place, so a page may repeat a row (the store is insert-only and
  * idempotent: harmless), never skip one. An event recorded late, inside pages already read, is the sweep's job, as
  * for any window.
@@ -78,7 +78,14 @@ export const eventsStateSchema = z.object({
     progressAt: iso.nullable().default(null),
   }),
   /** A forward window being read page by page (re-check 3 M1), with the smallest `readTo` of its pages so far. */
-  forwardWalk: pageWalkSchema.extend({ readTo: iso }).nullable().default(null),
+  forwardWalk: pageWalkSchema
+    .extend({
+      readTo: iso,
+      /** What the window was when it was planned (for the run's details only). */
+      kind: z.enum(['poll', 'catchup']).default('catchup'),
+    })
+    .nullable()
+    .default(null),
   forbiddenSince: iso.nullable(),
   lastForbiddenTryAt: iso.nullable(),
   lastState: z.enum(['on', 'forbidden', 'disabled']).nullable(),
@@ -87,6 +94,32 @@ export const eventsStateSchema = z.object({
 export type EventsState = z.infer<typeof eventsStateSchema>;
 
 export const EVENTS_CURSOR = { source_system: 'datoms', job: 'events_sync' } as const;
+
+/**
+ * What a cursor load gives: the state, nothing saved yet (null), a cursor that cannot be read ('invalid', replaced
+ * whole), or a cursor whose page-by-page walk (`forwardWalk`, `sweep.active.walk`) failed the schema and was dropped
+ * alone (`walksDropped`): the read mark and the rest stand, as for an implausible walk (re-check 4).
+ */
+export type LoadedEventsState = EventsState | null | 'invalid' | { walksDropped: EventsState };
+
+/** Parses a saved cursor; a bad page walk is dropped alone (see `LoadedEventsState`). */
+export function parseEventsState(raw: unknown): Exclude<LoadedEventsState, null> {
+  const full = eventsStateSchema.safeParse(raw);
+  if (full.success) return full.data;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return 'invalid';
+  const value = raw as Record<string, unknown>;
+  let sweep = value.sweep;
+  if (sweep !== null && typeof sweep === 'object' && !Array.isArray(sweep)) {
+    const s = sweep as Record<string, unknown>;
+    const active = s.active;
+    sweep =
+      active !== null && typeof active === 'object' && !Array.isArray(active)
+        ? { ...s, active: { ...(active as Record<string, unknown>), walk: null } }
+        : s;
+  }
+  const retry = eventsStateSchema.safeParse({ ...value, forwardWalk: null, sweep });
+  return retry.success ? { walksDropped: retry.data } : 'invalid';
+}
 
 /** A fresh state: nothing read yet (the first run catches up from `now - events.backfill_days`). */
 export function initialEventsState(nowMs: number): EventsState {
@@ -154,15 +187,17 @@ export function plausibleSweep(state: EventsState, nowMs: number): boolean {
     to <= Date.parse(state.readThrough) &&
     to - from <= MAX_SWEEP_MS &&
     from >= nowMs - SOURCE_RETENTION_MS + DAY_MS &&
+    // A paged chunk always ends at `upTo` (the runner never moves `upTo` while it pages; re-check 4 Low-2).
     (w === null ||
       (Date.parse(w.from) >= from &&
         Date.parse(w.from) <= Date.parse(w.to) &&
-        Date.parse(w.to) <= upTo))
+        Date.parse(w.to) === upTo))
   );
 }
 
 /**
- * Is the forward window being read page by page possible (re-check 3 M1)? At most a span long, not after now, inside
+ * Is the forward window being read page by page possible (re-check 3 M1)? At most the shortest span long (re-check 4
+ * Low-2: the only windows the runner pages), not after now, inside
  * DATOMS's 365 days, and around the read mark (`from <= readThrough <= to`, when there is one). When not, the caller
  * drops only it (the window is planned again) and warns `cursor_invalid`.
  */
@@ -175,7 +210,8 @@ export function plausibleForwardWalk(state: EventsState, nowMs: number): boolean
   const rt = state.readThrough === null ? null : Date.parse(state.readThrough);
   return (
     from <= to &&
-    to - from <= MAX_SPAN_MS &&
+    // Only a window at the shortest span is ever read page by page (re-check 4 Low-2).
+    to - from <= MIN_SPAN_MS &&
     to <= nowMs + 5 * 60_000 &&
     from >= nowMs - SOURCE_RETENTION_MS + DAY_MS &&
     readTo >= from &&
@@ -202,8 +238,11 @@ export interface EventsRunRecord {
 export class EventsStateStore {
   constructor(private readonly db: Database) {}
 
-  /** The saved state, null when there is none, or 'invalid' when it cannot be read (it is then replaced). */
-  async load(): Promise<EventsState | null | 'invalid'> {
+  /**
+   * The saved state, null when there is none, 'invalid' when it cannot be read (it is then replaced), or the state with
+   * a bad page walk dropped (`walksDropped`).
+   */
+  async load(): Promise<LoadedEventsState> {
     const row = await this.db
       .selectFrom('integration.cursor')
       .select('value')
@@ -211,8 +250,7 @@ export class EventsStateStore {
       .where('job', '=', EVENTS_CURSOR.job)
       .executeTakeFirst();
     if (!row) return null;
-    const parsed = eventsStateSchema.safeParse(row.value);
-    return parsed.success ? parsed.data : 'invalid';
+    return parseEventsState(row.value);
   }
 
   save(state: EventsState, signal: AbortSignal | undefined): Promise<void> {

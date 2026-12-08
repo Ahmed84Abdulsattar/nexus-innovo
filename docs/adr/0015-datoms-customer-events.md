@@ -66,7 +66,7 @@
    - `from` and `to` are always sent in UTC with `Z`.
    - `to` is fixed when the window starts, so pages do not shift as new events arrive.
    - The 15-minute lookback catches events that DATOMS records a little later than they happened (`recorded_at` > `generated_at`).
-2. **Sweep.** Every `events.sweep_interval_minutes` (60), once the poll has caught up, the job reads `[now − events.sweep_hours (24 h), now]`. This catches events that DATOMS records up to a day late. This is the gap analysis proposal (§8.4).
+2. **Sweep.** Every `events.sweep_interval_minutes` (60), once the poll has caught up, the job reads `[now − events.sweep_hours (24 h), now]`. This catches events that DATOMS records up to about a day late: the real limit is about `events.sweep_hours − events.sweep_interval_minutes −` the sweep's own run time (by default a little under 23 h; less when the sweep is paced over many ticks), not the full `sweep_hours`: the last sweep that covers an event's time starts up to one interval before the event is `sweep_hours` old, and it reaches that time only after reading everything newer (D21-03f QA, re-check 4). This is the gap analysis proposal (§8.4).
 3. **Catch-up.**
    - After an outage, or on the very first run, the job starts from `max(readThrough − lookback, now − events.backfill_days (7))`.
    - It reads in windows of at most 24 h, oldest first, and moves `readThrough` after each complete window.
@@ -184,7 +184,7 @@
   - If Innovo later wants a grouping or colour per category, it is a data table like `telemetry.status_map` (for example `events.category_map (source_system, source_value, display_group)`), added by a new migration and an admin screen. It is never code. It is not built now.
 - **Nexus raises no event of its own.**
   - Sync warnings, the stale and offline freshness labels (ADR 0013) and budget states are never written to `events.event`.
-  - The notifications page says where the events come from and when they were read: "Events as DATOMS records them, read every minute. An event DATOMS records more than a day late may be missing." It never claims a complete history.
+  - The notifications page says where the events come from and when they were read: "Events as DATOMS records them, read every minute. An event DATOMS records about a day late or later may be missing." It never claims a complete history (the exact limit is in item 2 above: a little under `events.sweep_hours`).
 
 ### 7. Location privacy (Q55, Q71)
 - A rule can watch a position key, so `rule_params[].param` may be `lat`, `long` or similar, and its `value` and `threshold` are then positions. One shared function in `@nexus/shared`, `redactEventPositions(event, locationShown)`, applies `isLocationKey` and `isLocationShown`. It is used in two places:
@@ -242,7 +242,7 @@
 - When the DATOMS feed arrives, only `packages/datoms-client` and the connector change. That change is an **amendment of this ADR**, because it names a new endpoint and its limits (ADR 0010's rule).
 
 **Harder, or to watch**
-- **Completeness.** Events recorded more than `events.sweep_hours` (24 h) after they happened, or older than `events.backfill_days` after an outage, are missed. The health page shows `backfill_limited` and the run windows. A one-off backfill beyond 7 days, within DATOMS's 365 days, would be a CLI task (later).
+- **Completeness.** Events recorded more than about `events.sweep_hours − events.sweep_interval_minutes −` the sweep's run time (a little under 23 h by default; §2 item 2) after they happened, or older than `events.backfill_days` after an outage, are missed. The health page shows `backfill_limited` and the run windows. A one-off backfill beyond 7 days, within DATOMS's 365 days, would be a CLI task (later).
 - **Quota sharing (Q81).** The events quota is per key and organisation. A CLI check with the same key shares it, and other Innovo integrations do too if they use the key. The tracker uses the server's `X-RateLimit-*` headers as the truth (ADR 0005).
 - **Noise.** `activity` events (DG on/off, online/offline) may be frequent. Whether the bell counts every category is Q88; until then it counts all, as reported.
 - **API load at scale.** The bell polls the unread count. At 5,000 users that is up to about 80 reads a second. The count is capped at 100 and limited to `events.unread_window_days` (30), and QA measures it with the S5-04 harness. If p95 passes 300 ms (N-04), add a short per-user cache or move the bell to push (a decision, not a silent change).

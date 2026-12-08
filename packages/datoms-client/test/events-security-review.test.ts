@@ -604,8 +604,9 @@ describe('D21-03b security re-check', () => {
       const f = fakeFetch(() =>
         body(
           [
-            at('a', iso(new Date(WINDOW.from.getTime() - 500))),
+            // Newest first, as DATOMS sorts (re-check 4 Low-3).
             at('b', iso(new Date(WINDOW.to.getTime() + 500))),
+            at('a', iso(new Date(WINDOW.from.getTime() - 500))),
           ],
           { page: 1, total_pages: 1 },
           { from: iso(WINDOW.from), to: iso(WINDOW.to) },
@@ -614,6 +615,51 @@ describe('D21-03b security re-check', () => {
       const { pages, error } = await walk(apiWith(f.impl).api);
       expect(error).toBeUndefined();
       expect(pages[0]!.events).toHaveLength(2);
+    });
+  });
+
+  describe('D21-03f re-check 4 Low-3: events must come newest first', () => {
+    const t = (min: number) => iso(new Date(T0 - min * 60_000));
+    const win = { from: iso(WINDOW.from), to: iso(WINDOW.to) };
+
+    it('ties and a newest-first order pass, also across pages', async () => {
+      const f = fakeFetch((c) =>
+        pageOf(c.path) === 1
+          ? body([at('a', t(1)), at('b', t(1)), at('c', t(5))], { page: 1, total_pages: 2 }, win)
+          : body([at('d', t(5)), at('e', t(9))], { page: 2, total_pages: 2 }, win),
+      );
+      const { pages, error } = await walk(apiWith(f.impl).api);
+      expect(error).toBeUndefined();
+      expect(pages).toHaveLength(2);
+    });
+
+    it('an older event before a newer one on the same page is order_mismatch (no page yielded)', async () => {
+      const f = fakeFetch(() =>
+        body([at('a', t(5)), at('b', t(1))], { page: 1, total_pages: 1 }, win),
+      );
+      const { pages, error } = await walk(apiWith(f.impl).api);
+      expect(pages).toHaveLength(0);
+      expect(error).toBeInstanceOf(DatomsEventsWalkIncompleteError);
+      expect(error).toMatchObject({ reason: 'order_mismatch', pagesRead: 0, attempts: 1 });
+    });
+
+    it('a page starting newer than the previous page ended is order_mismatch after the first page', async () => {
+      const f = fakeFetch((c) =>
+        pageOf(c.path) === 1
+          ? body([at('a', t(1)), at('b', t(5))], { page: 1, total_pages: 2 }, win)
+          : body([at('c', t(3))], { page: 2, total_pages: 2 }, win),
+      );
+      const { pages, error } = await walk(apiWith(f.impl).api);
+      expect(pages).toHaveLength(1);
+      expect(error).toMatchObject({ reason: 'order_mismatch', pagesRead: 1, attempts: 1 });
+    });
+
+    it('a resumed walk (startPage) checks from its first page on', async () => {
+      const f = fakeFetch((c) =>
+        body([at('x', t(9)), at('y', t(2))], { page: pageOf(c.path), total_pages: 3 }, win),
+      );
+      const { error } = await walk(apiWith(f.impl).api, { startPage: 3 });
+      expect(error).toMatchObject({ reason: 'order_mismatch', pagesRead: 0 });
     });
   });
 

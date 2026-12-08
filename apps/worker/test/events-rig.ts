@@ -15,9 +15,10 @@ import {
   type EventsStorePort,
 } from '../src/events/events-runner.js';
 import {
-  eventsStateSchema,
+  parseEventsState,
   type EventsRunRecord,
   type EventsState,
+  type LoadedEventsState,
 } from '../src/events/events-state.js';
 import { emptyPageResult, type PageWriteResult } from '../src/events/events-store.js';
 
@@ -77,12 +78,11 @@ export class MemoryEventsState implements EventsStatePort {
   value: unknown = null;
   readonly runs: EventsRunRecord[] = [];
 
-  load(): Promise<EventsState | null | 'invalid'> {
+  load(): Promise<LoadedEventsState> {
     if (this.value === null) return Promise.resolve(null);
     if (this.value === 'damaged') return Promise.resolve('invalid');
-    // Through the same zod schema as the database cursor.
-    const parsed = eventsStateSchema.safeParse(JSON.parse(JSON.stringify(this.value)));
-    return Promise.resolve(parsed.success ? parsed.data : 'invalid');
+    // Through the same parser as the database cursor.
+    return Promise.resolve(parseEventsState(JSON.parse(JSON.stringify(this.value))));
   }
 
   save(state: EventsState): Promise<void> {

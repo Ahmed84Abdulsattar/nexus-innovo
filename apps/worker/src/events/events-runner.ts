@@ -17,6 +17,7 @@ import {
   plausibleSweep,
   type EventsRunRecord,
   type EventsState,
+  type LoadedEventsState,
 } from './events-state.js';
 import { nextForwardWindow, startSweep, sweepChunk, sweepDue } from './events-windows.js';
 
@@ -44,7 +45,7 @@ export interface EventsStorePort {
 
 /** What the runner needs of the job's bookkeeping (`EventsStateStore`). */
 export interface EventsStatePort {
-  load(): Promise<EventsState | null | 'invalid'>;
+  load(): Promise<LoadedEventsState>;
   save(state: EventsState, signal: AbortSignal | undefined): Promise<void>;
   recordRun(run: EventsRunRecord): Promise<void>;
 }
@@ -187,7 +188,11 @@ export class EventsRunner {
     const settings = await this.deps.settings();
     const base = settings.pollIntervalSeconds * 1000;
     if (!settings.enabled || !this.deps.callsAllowed) return base;
-    const state = await this.deps.state.load();
+    const loadedState = await this.deps.state.load();
+    const state =
+      loadedState !== null && loadedState !== 'invalid' && 'walksDropped' in loadedState
+        ? loadedState.walksDropped
+        : loadedState;
     if (state && state !== 'invalid' && state.forbiddenSince !== null) {
       const now = await this.deps.now();
       const last = state.lastForbiddenTryAt ? Date.parse(state.lastForbiddenTryAt) : now;
@@ -203,21 +208,33 @@ export class EventsRunner {
     const settings = await deps.settings();
     const warnings: EventsSyncWarning[] = [];
 
-    const loaded = await deps.state.load();
+    const raw = await deps.state.load();
+    const cursorInvalid = (): void => {
+      if (!warnings.some((w) => w.code === 'cursor_invalid'))
+        warnings.push({ code: 'cursor_invalid' });
+    };
+    let loaded: EventsState | null | 'invalid';
+    if (raw !== null && raw !== 'invalid' && 'walksDropped' in raw) {
+      // A page cursor that failed the schema was dropped alone; the rest of the cursor stands (re-check 4).
+      cursorInvalid();
+      loaded = raw.walksDropped;
+    } else {
+      loaded = raw;
+    }
     let st: EventsState;
     if (loaded === 'invalid' || (loaded !== null && !plausibleEventsState(loaded, startedAt))) {
-      warnings.push({ code: 'cursor_invalid' });
+      cursorInvalid();
       st = initialEventsState(startedAt);
     } else {
       st = loaded ?? initialEventsState(startedAt);
       if (!plausibleSweep(st, startedAt)) {
         // Only the sweep in progress is dropped; the read mark stays (security review L3).
-        warnings.push({ code: 'cursor_invalid' });
+        cursorInvalid();
         st.sweep.active = null;
       }
       if (!plausibleForwardWalk(st, startedAt)) {
         // Only the window being read page by page is dropped: it is planned again from the read mark (re-check 3).
-        warnings.push({ code: 'cursor_invalid' });
+        cursorInvalid();
         st.forwardWalk = null;
       }
     }
@@ -376,7 +393,11 @@ export class EventsRunner {
           return 'stop';
         case 'store_too_slow':
           storeTooSlow++;
-          deps.log.error(JSON.stringify({ event: 'nexus.datoms.events_store_too_slow' }));
+          this.logOnce(
+            'store_too_slow',
+            { event: 'nexus.datoms.events_store_too_slow', at: 'page' },
+            'error',
+          );
           return 'stop';
         case 'error':
           failure = w.end.error;
@@ -392,6 +413,11 @@ export class EventsRunner {
       // 1. Forward windows: catch-up (oldest first), then the poll. Only a complete walk moves readThrough.
       let firstOfTick = true;
       let forwardCaughtUp = false;
+      /**
+       * The resumed walk ended the forward part for this tick (out of calls, a refusal, a rolled-back page): no new
+       * window is planned after it (QA G2: it would start at the mark with no lookback).
+       */
+      let forwardStopped = false;
       // 1a. A window at the shortest span that did not fit a tick, read on from its next page (re-check 3 M1). The
       // same fixed window every tick; readThrough moves only when it completes, to the smallest readTo of all its pages.
       if (!sweepOnly && st.forwardWalk !== null) {
@@ -403,7 +429,7 @@ export class EventsRunner {
           firstOfTick = false;
           const walk = await this.walk(from, to, left, signal, totals, ctx, fw.nextPage);
           calls += walk.attempts;
-          addWindow('catchup', from, to, walk);
+          addWindow(fw.kind, from, to, walk);
           const readTo = Math.min(Date.parse(fw.readTo), walk.readTo);
           if (walk.end.kind === 'complete') {
             const rt = st.readThrough === null ? null : Date.parse(st.readThrough);
@@ -411,11 +437,15 @@ export class EventsRunner {
             st.forwardWalk = null;
             await deps.state.save(st, signal);
           } else {
+            // A page rolled back for a slow transaction (store_too_slow) was not stored: go on from THAT page; the
+            // pages before it were committed (re-check 4 nit).
+            const tooSlow = walk.end.kind === 'store_too_slow';
             const resumable =
               walk.end.kind === 'tick_budget' ||
               walk.end.kind === 'budget' ||
-              walk.end.kind === 'forbidden';
-            const nextPage = fw.nextPage + walk.pages;
+              walk.end.kind === 'forbidden' ||
+              tooSlow;
+            const nextPage = fw.nextPage + walk.pages - (tooSlow ? 1 : 0);
             if (resumable && nextPage <= MAX_SOURCE_PAGE) {
               // The pages read are stored: go on from the next one.
               st.forwardWalk = {
@@ -423,14 +453,15 @@ export class EventsRunner {
                 nextPage,
                 readTo: new Date(Math.max(from, readTo)).toISOString(),
               };
-              onEnd(walk, to - from);
+              if (onEnd(walk, to - from) === 'stop') forwardStopped = true;
             } else {
               // Anything else (an incomplete walk, a 504, a capped page): the window is planned again from page 1.
               st.forwardWalk = null;
-              onEnd(
-                resumable ? { ...walk, end: { kind: 'capped' } } : walk,
+              const next = onEnd(
+                resumable && !tooSlow ? { ...walk, end: { kind: 'capped' } } : walk,
                 Math.min(to - from, st.spanMs),
               );
+              if (next === 'stop') forwardStopped = true;
             }
             await deps.state.save(st, signal);
           }
@@ -438,6 +469,7 @@ export class EventsRunner {
       }
       while (
         !sweepOnly &&
+        !forwardStopped &&
         st.forwardWalk === null &&
         failure === undefined &&
         stopReason === undefined &&
@@ -486,7 +518,14 @@ export class EventsRunner {
           if (st.spanMs <= MIN_SPAN_MS && walk.pages > 0 && 1 + walk.pages <= MAX_SOURCE_PAGE) {
             // At the shortest window no shorter one helps (more than a tick's pages in a minute): read this one on
             // from its next page in the next ticks instead (re-check 3 M1). Never a failed run for that.
+            // A window moved up to the backfill floor starts after the read mark: the mark moves to the floor first
+            // (nothing before it is read any more), so the saved walk is around the mark and survives the next
+            // tick's check (re-check 4 Low-1).
+            if (w.backfillLimited && (rt === null || w.from > rt)) {
+              st.readThrough = new Date(w.from).toISOString();
+            }
             st.forwardWalk = {
+              kind: w.kind,
               from: new Date(w.from).toISOString(),
               to: new Date(w.to).toISOString(),
               nextPage: 1 + walk.pages,
@@ -513,6 +552,8 @@ export class EventsRunner {
         failure === undefined &&
         stopReason === undefined &&
         !incomplete &&
+        // A rolled-back page stops the tick: the page is read again next tick, nothing else now (QA G2).
+        storeTooSlow === 0 &&
         st.readThrough !== null &&
         calls < maxCalls &&
         sweepDue(st, now, settings)
@@ -648,7 +689,11 @@ export class EventsRunner {
           if (!isStoreTooSlow(error)) throw error;
           // Rolled back, nothing linked: the next hourly pass links them (D21-04h Low-1).
           storeTooSlow++;
-          deps.log.error(JSON.stringify({ event: 'nexus.datoms.events_store_too_slow' }));
+          this.logOnce(
+            'store_too_slow:resolve',
+            { event: 'nexus.datoms.events_store_too_slow', at: 'resolve' },
+            'error',
+          );
         }
       }
     } catch (error) {

@@ -157,7 +157,13 @@ export type EventsWalkIncompleteReason =
    * a `window` that is present but not whole or not readable (D21-03b QA F1), or an event's occurrence time outside
    * the window asked for (by more than 1 s).
    */
-  | 'window_mismatch';
+  | 'window_mismatch'
+  /**
+   * The events are not newest first (occurrence time descending; equal times allowed): within a page, or a page's first
+   * event newer than the previous page's last one (D21-03f security re-check 4 Low-3). The sweep moves its read mark
+   * back to the oldest event read on the strength of this order, so a walk that breaks it is not trusted.
+   */
+  | 'order_mismatch';
 
 /**
  * The events walk stopped before it could vouch for the whole window. Pages already yielded stay valid (events never
@@ -787,7 +793,7 @@ export class DatomsApi {
    * - Every error thrown for a page carries `attempts` (the HTTP calls that page made), so the caller counts real calls.
    * - `signal` aborts between and during pages.
    * - `startPage` (1 to 100, default 1) resumes a walk of the same window cut short earlier (D21-03f re-check 3 M1):
-   *   `maxPages` then counts the pages of this call. DATOMS sorts by `generated_at` descending, then id, and pages by
+   *   `maxPages` then counts the pages of this call. DATOMS sorts by occurrence time descending, then id, and pages by
    *   offset, so an event inserted into the window in between only moves later rows down a place: a resumed walk may
    *   repeat a row, never skip one. The page count is the one DATOMS reports from this call's pages on.
    */
@@ -811,6 +817,8 @@ export class DatomsApi {
     let expectedPages = 0;
     // The earliest `to` DATOMS echoed so far (N1); the requested `to` until it echoes one.
     let readTo = new Date(fixed.to);
+    // The occurrence time of the last event of the previous page: DATOMS sorts newest first (re-check 4 Low-3).
+    let previousOldest: number | undefined;
     for (let page = startPage; ; page++) {
       signal?.throwIfAborted();
       if (page - startPage >= maxPages || page > EVENTS_MAX_PAGES) {
@@ -862,7 +870,19 @@ export class DatomsApi {
             page,
             reason: 'pages_short',
           });
-          throw new DatomsEventsWalkIncompleteError('pages_short', page - 1);
+          throw new DatomsEventsWalkIncompleteError('pages_short', page - startPage);
+        }
+        // Newest first, ties allowed: within the page and against the previous page (re-check 4 Low-3).
+        for (const e of mapped.events) {
+          const t = e.occurredAt.getTime();
+          if (previousOldest !== undefined && t > previousOldest) {
+            this.log.warn('DATOMS events page not trusted: the window is not complete', {
+              page,
+              reason: 'order_mismatch',
+            });
+            throw new DatomsEventsWalkIncompleteError('order_mismatch', page - startPage);
+          }
+          previousOldest = t;
         }
       } catch (error) {
         throw withAttempts(error, attempts.count);

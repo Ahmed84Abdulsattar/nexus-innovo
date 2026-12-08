@@ -175,7 +175,8 @@ describe('QA re-check 3 M1: a forward walk resumed over ticks', () => {
    * the forward loop. The loop then plans the next window from `readThrough` WITHOUT the lookback (`firstOfTick` is
    * already false), so the unread, older part of the dropped window, `[walk.from, readThrough)`, is never read by the
    * forward part again. Only the sweep can find those events (none if `events.sweep_interval_minutes` is 0). Docs:
-   * "the page is read again next tick" (docs/07 section 5, D21-events step 3).
+   * "the page is read again next tick" (docs/07 section 5, D21-events step 3). Fixed in re-check 4: the 1a block
+   * honours 'stop', and a rolled-back page also skips the sweep for the rest of the tick.
    */
   const g2 = async () => {
     // s0..s6 at RT - 25 s .. RT + 5 s: pages 1-3 (s6, s5, s4) in tick 1, then page 4 (s3) and page 5 (s2) in tick 2.
@@ -203,29 +204,11 @@ describe('QA re-check 3 M1: a forward walk resumed over ticks', () => {
     return { c, r, second, events };
   };
 
-  it('QA finding G2, current behaviour: after a rolled-back page of a resumed walk the tick goes on from readThrough without the lookback, and the older rows of the dropped window are never read', async () => {
-    const { c, r, second } = await g2();
-    expect(second.status).toBe('partial');
-    expect(second.details.warnings).toContainEqual({ code: 'store_too_slow', count: 1 });
-    expect(r.logs.some((l) => l.includes('events_store_too_slow'))).toBe(true);
-    // The tick did not stop: a third call, on a new window that starts AT the read mark, not before it.
-    expect(second.apiCalls).toBe(3);
-    expect(c.eventReads[2]!.window.from.getTime()).toBe(RT);
-    expect(c.eventReads[2]!.startPage).toBe(1);
-    // The read mark has passed the dropped window, and s0..s2 (before RT, on the pages not stored) are missing.
-    expect(Date.parse(r.state.state.readThrough!)).toBeGreaterThan(W_TO);
-    const stored = storedIds(r);
-    expect(['s0', 's1', 's2'].filter((id) => !stored.has(id))).toEqual(['s0', 's1', 's2']);
+  it('QA finding G2, SHOULD (fixed in re-check 4): the tick stops at the rolled-back page and the window is read again, every row stored', async () => {
+    const { r, second, events } = await g2();
+    expect(second.apiCalls).toBe(2);
+    expect([...storedIds(r)].sort()).toEqual(events.map((e) => e.id).sort());
   });
-
-  it.fails(
-    'QA finding G2, SHOULD (fails until fixed): the tick stops at the rolled-back page and the window is read again, every row stored',
-    async () => {
-      const { r, second, events } = await g2();
-      expect(second.apiCalls).toBe(2);
-      expect([...storedIds(r)].sort()).toEqual(events.map((e) => e.id).sort());
-    },
-  );
 
   it('the resolve pass is rolled back (too_slow): partial with store_too_slow, not failed, retried in an hour', async () => {
     const r = makeRunner(new FakeConnector({ events: () => [eventPage([])] }));
@@ -388,7 +371,7 @@ describe('QA re-check 3: a damaged forward cursor', () => {
     ['nextPage 2.5', { nextPage: 2.5 }],
     ['no readTo', { readTo: undefined }],
   ])(
-    '%s (fails the schema): the WHOLE cursor is replaced and the job catches up 7 days again (cursor_invalid)',
+    '%s (fails the schema): dropped alone (cursor_invalid), the read mark stays (re-check 4)',
     async (_, over) => {
       const c = new FakeConnector({ events: () => [eventPage([])] });
       const r = makeRunner(c);
@@ -401,18 +384,21 @@ describe('QA re-check 3: a damaged forward cursor', () => {
       r.state.value = state(RT, { forwardWalk: { ...walk, ...over } });
       await tick(r);
       expect(r.state.lastRun.details.warnings).toContainEqual({ code: 'cursor_invalid' });
-      // Not only the walk: the read mark is lost too, so the first window starts at now - backfill_days. Nothing is
-      // lost (inserts are idempotent), but it costs the 7-day catch-up's calls (7 windows of 24 h at least).
-      expect(c.eventReads[0]!.window.from.getTime()).toBe(T0 - ON.backfillDays * DAY);
+      expect(r.state.state.forwardWalk).toBeNull();
+      // Only the walk: the first read is the normal poll from the mark (with its lookback), never a 7-day catch-up.
+      expect(c.eventReads[0]!.startPage).toBe(1);
+      expect(c.eventReads[0]!.window.from.getTime()).toBe(RT - 15 * MIN);
+      expect(r.state.state.sweep.lastFinishedAt).toBe(iso(T0));
     },
   );
 });
 
-describe('QA finding G1 (low): a forward walk at the backfill floor is rejected by its own plausibility check', () => {
+describe('QA finding G1 (low, fixed in re-check 4 Low-1): a forward walk at the backfill floor', () => {
   // The job was off (or forbidden) for more than `backfill_days`: the read mark is older than now - 7 d, so the
   // catch-up window starts at the floor, AFTER the mark. A window there with more pages than a tick has, at the
   // 1-minute span, becomes a forward walk whose `from` is after `readThrough`; `plausibleForwardWalk` demands
-  // `from <= readThrough <= to`, so the next tick drops it as damaged and plans a new window at the new floor.
+  // `from <= readThrough <= to`, so the next tick dropped it as damaged and planned a new window at the new floor.
+  // Fixed in re-check 4 Low-1: the mark moves up to the floor before the walk is saved.
   const RT = T0 - 8 * DAY;
   const floorAt = (now: number) => now - ON.backfillDays * DAY;
   const setup = () => {
@@ -423,40 +409,18 @@ describe('QA finding G1 (low): a forward walk at the backfill floor is rejected 
     return { c, r };
   };
 
-  it('documents current behaviour: cursor_invalid on every tick, no page past 3 is ever read, the mark never reaches the floor', async () => {
+  it('SHOULD (fixed in re-check 4 Low-1): the walk at the floor is read on from page 4, completes, and the mark passes the floor', async () => {
     const { c, r } = setup();
     for (let i = 0; i < 20; i++) {
       await tick(r);
       r.clock.t += MIN;
     }
-    expect(r.state.runs[0]!.details.warnings).toContainEqual({ code: 'backfill_limited' });
     expect(
-      r.state.runs
-        .slice(1)
-        .every((x) => x.details.warnings.some((w) => w.code === 'cursor_invalid')),
-    ).toBe(true);
-    expect(c.eventReads.every((x) => x.startPage === 1)).toBe(true);
-    expect(r.state.state.readThrough).toBe(iso(RT));
-    // Each tick reads 3 of the 7 pages of a NEW minute (the floor moves with the clock): the 4 older events of every
-    // minute at the floor are never read, and every run is partial.
-    expect(r.state.runs.every((x) => x.status === 'partial')).toBe(true);
+      r.state.runs.some((x) => x.details.warnings.some((w) => w.code === 'cursor_invalid')),
+    ).toBe(false);
+    expect(c.eventReads.some((x) => x.startPage === 4)).toBe(true);
+    expect(Date.parse(r.state.state.readThrough!)).toBeGreaterThan(floorAt(T0));
   });
-
-  it.fails(
-    'SHOULD: the walk at the floor is read on from page 4, completes, and the mark passes the floor (fails until fixed)',
-    async () => {
-      const { c, r } = setup();
-      for (let i = 0; i < 20; i++) {
-        await tick(r);
-        r.clock.t += MIN;
-      }
-      expect(
-        r.state.runs.some((x) => x.details.warnings.some((w) => w.code === 'cursor_invalid')),
-      ).toBe(false);
-      expect(c.eventReads.some((x) => x.startPage === 4)).toBe(true);
-      expect(Date.parse(r.state.state.readThrough!)).toBeGreaterThan(floorAt(T0));
-    },
-  );
 });
 
 describe('QA re-check 3 L1: a paged sweep chunk survives a budget refusal and a rolled-back page', () => {
