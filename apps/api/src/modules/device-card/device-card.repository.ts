@@ -153,7 +153,9 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
         's.details as status_details',
         'lp.ts',
         'lp.received_at',
-        valuesTsSql.as('values_ts'),
+        // An all-projects admin sees the whole history (docs/08 section 4); everyone else only values read while
+        // the asset was in its current project.
+        valuesTsSql(!allAdmin).as('values_ts'),
         sql<boolean>`${stale}`.as('is_stale'),
         sql<boolean>`${offline}`.as('is_offline'),
         // Every non-hidden scalar value of the latest packet with the metadata of the asset's own source type

@@ -777,6 +777,56 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
     });
   });
 
+  describe('Q93 last real values after a move (security review M1, docs/08 section 4)', () => {
+    // movedIn: P5 until 2026-03-10T08:00Z, then P1 (current). Values read in P5, then only empty readings in P1.
+    const IN_P5 = '2026-03-10T07:00:00.000Z';
+    const IN_P1 = '2026-03-10T09:00:00.000Z';
+    beforeAll(async () => {
+      await admin.query(`UPDATE core.asset SET source_type_name = 'DGX' WHERE id = $1`, [movedIn]);
+      await admin.query(
+        `INSERT INTO telemetry.latest_packet (asset_id, ts, values, values_ts)
+         VALUES ($1, now() - interval '20 seconds', '{"kw": 4.5}'::jsonb, $2)`,
+        [movedIn, IN_P5],
+      );
+    });
+    afterAll(async () => {
+      await admin.query('DELETE FROM telemetry.latest_packet WHERE asset_id = $1', [movedIn]);
+      await admin.query(`UPDATE core.asset SET source_type_name = NULL WHERE id = $1`, [movedIn]);
+    });
+
+    it.each(['project_manager', 'leadership'])(
+      '%s of the new project gets no values read in the old project; last seen is still returned',
+      async (user) => {
+        const c = await card(movedIn, user);
+        expect(c.latest.ts).not.toBeNull();
+        expect(c.latest).toMatchObject({ valuesTs: null, values: [], stale: false });
+      },
+    );
+
+    it('an all-projects admin sees the whole history, so the values with their own time', async () => {
+      const c = await card(movedIn, 'admin');
+      expect(c.latest.valuesTs).toBe(IN_P5);
+      expect(c.latest.values.map((v) => [v.key, v.value, v.ts])).toEqual([['kw', 4.5, IN_P5]]);
+    });
+
+    it('a real reading after the move shows normally', async () => {
+      await admin.query(`UPDATE telemetry.latest_packet SET values_ts = $2 WHERE asset_id = $1`, [
+        movedIn,
+        IN_P1,
+      ]);
+      try {
+        const c = await card(movedIn, 'project_manager');
+        expect(c.latest.valuesTs).toBe(IN_P1);
+        expect(c.latest.values.map((v) => [v.key, v.value, v.ts])).toEqual([['kw', 4.5, IN_P1]]);
+      } finally {
+        await admin.query(`UPDATE telemetry.latest_packet SET values_ts = $2 WHERE asset_id = $1`, [
+          movedIn,
+          IN_P5,
+        ]);
+      }
+    });
+  });
+
   describe('assets with no project (Q66)', () => {
     it('shows the card to an all-projects admin, with the history Nexus observed', async () => {
       const c = await card(unassigned, 'admin', `?date=${DAY}`);

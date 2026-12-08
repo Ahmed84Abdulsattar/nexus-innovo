@@ -390,9 +390,10 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 4. **Deploy dev (S0-03, S0-07).** On merge to `main`, `deploy-dev.yml` (planned):
    1. Build the images (`pnpm --filter @nexus/api build` and the worker build). The API build fails if `dist/dev` exists.
    2. Push the images to the registry.
-   3. Run `pnpm db:migrate` with `APP_ENV=dev` and `DATABASE_ADMIN_URL`.
-   4. Deploy new revisions of the Container Apps.
-   5. Build the web app with `pnpm --filter @nexus/web build` and deploy it to Static Web Apps.
+   3. **Stop the old worker first:** scale the worker Container App to 0 replicas (or deactivate its active revision) and wait until no replica runs. A worker built before a migration keeps writing in the old shape while the migration runs and after it, until its revision is replaced (for example migration 0019: an old worker writes `latest_packet.values` without `values_ts`, which leaves a wrong values time until the asset's next real reading, Q93). The worker is the only process that calls DATOMS, so a stop of a minute or two only delays the live poll; the catch-up on start covers the rollups.
+   4. Run `pnpm db:migrate` with `APP_ENV=dev` and `DATABASE_ADMIN_URL`.
+   5. Deploy new revisions of the Container Apps (the worker back to 1 replica on its new revision).
+   6. Build the web app with `pnpm --filter @nexus/web build` and deploy it to Static Web Apps.
 5. **Deploy prod (S7-05).** `deploy-prod.yml` (planned) runs the same steps after a **manual approval**.
 6. **Settings the pipeline must assert** (`docs/12` §6):
 

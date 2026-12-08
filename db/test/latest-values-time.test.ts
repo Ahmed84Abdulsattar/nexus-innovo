@@ -68,7 +68,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0019_latest_values_time (Po
     }
   });
 
-  it('backfills: values -> their own ts; an emptied row -> the newest history row with values; else NULL', async () => {
+  it('backfills values -> their own ts; an emptied, all-null or non-object row stays NULL (no history search)', async () => {
     // Back to the state before 0019 (and anything after it).
     const down = await migrate({
       url: db.adminUrl,
@@ -83,31 +83,29 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0019_latest_values_time (Po
     await c.query(`SELECT core.create_range_partitions('telemetry.packet', 'day', DATE '2031-01-10', 1)`);
     const full = await asset('q93-full');
     const emptied = await asset('q93-emptied');
-    const never = await asset('q93-never');
     const allNull = await asset('q93-all-null');
+    const scalar = await asset('q93-scalar');
     await c.query(
       `INSERT INTO telemetry.latest_packet (asset_id, ts, values) VALUES
-         ($1, $5, '{"hz": 50}'), ($2, $6, '{}'), ($3, $6, '{}'), ($4, $6, '{"x": null}')`,
-      [full, emptied, never, allNull, t(5), t(9)],
+         ($1, $5, '{"hz": 50, "x": null}'), ($2, $6, '{}'), ($3, $6, '{"x": null}'), ($4, $6, '7')`,
+      [full, emptied, allNull, scalar, t(5), t(9)],
     );
-    // History of the emptied asset: two real readings, an old empty one (before Q86) and one newer than its latest.
-    await c.query(
-      `INSERT INTO telemetry.packet (asset_id, ts, values) VALUES
-         ($1, $2, '{"kw": 1}'), ($1, $3, '{"kw": 2, "hz": 49}'), ($1, $4, '{}'), ($1, $5, '{"kw": 9}')`,
-      [emptied, t(1), t(3), t(4), t(20)],
-    );
+    // The emptied asset has real history: the migration does not restore it (security review M2).
+    await c.query(`INSERT INTO telemetry.packet (asset_id, ts, values) VALUES ($1, $2, '{"kw": 2}')`, [
+      emptied,
+      t(3),
+    ]);
 
     const up = await migrate({ url: db.adminUrl, direction: 'up', appEnv: 'local' });
     expect(up.applied).toEqual(later);
     const rows = await c.query<{ asset_id: string; ts: Date; values_ts: Date | null; values: unknown }>(
       `SELECT asset_id, ts, values_ts, values FROM telemetry.latest_packet WHERE asset_id = ANY($1::uuid[])`,
-      [[full, emptied, never, allNull]],
+      [[full, emptied, allNull, scalar]],
     );
     const by = new Map(rows.rows.map((r) => [r.asset_id, r]));
-    expect(by.get(full)).toMatchObject({ ts: t(5), values_ts: t(5), values: { hz: 50 } });
-    // `ts` (last seen) is kept; the values and their time come from the newest real history row up to it.
-    expect(by.get(emptied)).toMatchObject({ ts: t(9), values_ts: t(3), values: { kw: 2, hz: 49 } });
-    expect(by.get(never)).toMatchObject({ ts: t(9), values_ts: null, values: {} });
+    expect(by.get(full)).toMatchObject({ ts: t(5), values_ts: t(5), values: { hz: 50, x: null } });
+    expect(by.get(emptied)).toMatchObject({ ts: t(9), values_ts: null, values: {} });
     expect(by.get(allNull)).toMatchObject({ ts: t(9), values_ts: null, values: { x: null } });
+    expect(by.get(scalar)).toMatchObject({ ts: t(9), values_ts: null, values: 7 });
   });
 });

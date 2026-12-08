@@ -78,10 +78,29 @@ export const asDisplay = (v: string | null): DisplayStatus =>
 /**
  * The time of the latest VALUES, `latest_packet.values_ts` (Q93, migration 0019): the newest reading that had values.
  * `ts` stays the newest reading of any kind ("last seen"). The live poll writes `values_ts` with every reading that has
- * values; a row written without it (a seed or test fixture, or a worker older than 0019 during a deploy) holds the
- * values of the reading at `ts`, as before Q93, so that time is used. No values = null. `lp` = latest_packet.
+ * values; a row written without it (a seed or test fixture) holds the values of the reading at `ts`, as before Q93, so
+ * that time is used. No values = null. `lp` = latest_packet.
+ *
+ * History stays with its project (docs/08 section 4, Q93 security review M1): the last real values may have been read
+ * before the asset moved to its current project, and after the move only empty readings may follow. With
+ * `currentPeriod`, the time is kept only when the asset has an open `core.asset_project_period` and the values were
+ * read since that period started, or that period is the asset's first (no closed period: no other project ever owned
+ * a reading of it, and the first project also owns what the asset reported before it was assigned). Otherwise it is
+ * null, and the caller returns no values (and no values time) while `ts` (last seen) is still returned. Every
+ * project-scoped read uses it; only an all-projects admin on the device card, who may see the whole history (docs/08
+ * section 4), reads without it. A caller must return no values when this is null.
  */
-export const valuesTsSql = sql<Date | null>`coalesce(lp.values_ts, CASE WHEN lp.values <> '{}'::jsonb THEN lp.ts END)`;
+export function valuesTsSql(currentPeriod: boolean) {
+  const raw = sql<Date | null>`coalesce(lp.values_ts, CASE WHEN lp.values <> '{}'::jsonb THEN lp.ts END)`;
+  if (!currentPeriod) return raw;
+  return sql<Date | null>`CASE WHEN EXISTS (
+      SELECT 1 FROM core.asset_project_period cur
+       WHERE cur.asset_id = lp.asset_id AND cur.valid_to IS NULL
+         AND (${raw} >= cur.valid_from
+              OR NOT EXISTS (SELECT 1 FROM core.asset_project_period old
+                              WHERE old.asset_id = lp.asset_id AND old.valid_to IS NOT NULL)))
+    THEN ${raw} END`;
+}
 
 /** Raw SQL fragments of the ADR 0013 freshness labels. `lp` = latest_packet, `t` = asset_type. */
 export function freshnessSql(s: LiveSettings) {
@@ -389,7 +408,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
         sql<string>`coalesce(m.display_status, 'unknown')`.as('display_status'),
         'lp.ts',
         'lp.received_at',
-        valuesTsSql.as('values_ts'),
+        valuesTsSql(true).as('values_ts'),
         sql<boolean>`${stale}`.as('is_stale'),
         sql<boolean>`${offline}`.as('is_offline'),
         cats.length === 0
@@ -428,7 +447,8 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       valuesTs: iso(r.values_ts),
       stale: r.is_stale,
       offline: r.is_offline,
-      values: cleanValues(r.params),
+      // No values from before the asset joined this project (docs/08 section 4; valuesTsSql).
+      values: r.values_ts === null ? [] : cleanValues(r.params),
     }));
   }
 
@@ -475,7 +495,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
             'received_at',
           ),
           // The time of `latest_values` (Q93); the view's `last_packet_at` is the newest reading of any kind.
-          sql<Date | null>`(SELECT ${valuesTsSql} FROM telemetry.latest_packet lp WHERE lp.asset_id = v.asset_id)`.as(
+          sql<Date | null>`(SELECT ${valuesTsSql(true)} FROM telemetry.latest_packet lp WHERE lp.asset_id = v.asset_id)`.as(
             'values_ts',
           ),
           sql<boolean>`(v.last_packet_at IS NOT NULL AND v.last_packet_at < now() - make_interval(secs => greatest(${staleSecs}::double precision, 2 * ${settings.pollIntervalSeconds}::double precision)))`.as(
@@ -508,7 +528,7 @@ export class PostgresProjectSummaryRepository implements ProjectSummaryRepositor
       valuesTs: iso(r.values_ts),
       stale: r.is_stale,
       offline: r.is_offline,
-      values: cleanValues(r.params),
+      values: r.values_ts === null ? [] : cleanValues(r.params),
     }));
 
     return {
