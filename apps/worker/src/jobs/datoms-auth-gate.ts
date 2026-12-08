@@ -4,10 +4,11 @@ import { Injectable } from '@nestjs/common';
 export const AUTH_FAILURE_RETRY_MS = 15 * 60_000;
 
 /**
- * One pause for ALL DATOMS jobs (live poll, asset state, catalogue). A refused key in one job
+ * One pause for ALL DATOMS jobs (live poll, asset state, catalogue, events sync). A refused key in one job
  * must stop the others from hammering DATOMS with the same key (L7). Tripped only by a 401, or a 403 from the
  * Asset List or the bulk endpoint (`isSharedAuthFailure`): a 403 from an endpoint that needs its own key
- * permission (List Sites, Customer Events; 21 Oct 2026 reference) disables only that feature.
+ * permission (List Sites, Customer Events; 21 Oct 2026 reference) disables only that feature (the events job's
+ * `events_forbidden` state, D21-03f).
  */
 @Injectable()
 export class DatomsAuthGate {

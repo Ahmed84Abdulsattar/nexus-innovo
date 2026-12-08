@@ -1,10 +1,13 @@
 import type {
   ListAssetsOptions,
   ListSitesOptions,
+  ReadEventsOptions,
   ReadLatestOptions,
   ReadScope,
   SourceCatalogue,
   SourceConnector,
+  SourceEventPage,
+  SourceEventWindow,
   SourceReadingBatch,
   SourceSiteCatalogue,
 } from '@nexus/connectors-core';
@@ -45,7 +48,7 @@ export class WorkerConnector implements SourceConnector {
     return this.lastValid;
   }
 
-  /** `job` names the caller (for the clamp metric): `live_poll`, `catalogue_sync`, `asset_state`. */
+  /** `job` names the caller (for the clamp metric): `live_poll`, `catalogue_sync`, `asset_state`, `events_sync`. */
   async refreshBudgetShare(job: string): Promise<void> {
     const parsed = z
       .number()
@@ -121,6 +124,20 @@ export class WorkerConnector implements SourceConnector {
     options?: ReadLatestOptions,
   ): AsyncGenerator<SourceReadingBatch> {
     yield* (await this.connector()).connector.readLatest(scope, options);
+  }
+
+  /**
+   * DATOMS Customer Events (ADR 0015) through the SAME handle as every other DATOMS call of the worker: one `DatomsApi`,
+   * one budget tracker and one events queue, so the one-at-a-time rule and the events budget hold across jobs
+   * (D21-03b security review, carried forward).
+   */
+  async *readEvents(
+    window: SourceEventWindow,
+    options?: ReadEventsOptions,
+  ): AsyncGenerator<SourceEventPage> {
+    const c = (await this.connector()).connector;
+    if (!c.readEvents) throw new Error('the DATOMS connector has no events reader');
+    yield* c.readEvents(window, options);
   }
 
   /**

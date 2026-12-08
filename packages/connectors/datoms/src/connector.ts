@@ -111,10 +111,11 @@ export class DatomsConnector implements SourceConnector {
     window: SourceEventWindow,
     options: ReadEventsOptions = {},
   ): AsyncGenerator<SourceEventPage> {
-    const { signal, maxPages } = options;
+    const { signal, maxPages, startPage } = options;
     const walk = this.api.listEvents(window, {
       ...(signal ? { signal } : {}),
       ...(maxPages !== undefined ? { maxPages } : {}),
+      ...(startPage !== undefined ? { startPage } : {}),
     });
     for await (const page of walk) {
       yield {
@@ -124,6 +125,8 @@ export class DatomsConnector implements SourceConnector {
         paramsDropped: page.paramsDropped,
         attempts: page.attempts,
         readTo: page.readTo,
+        // Strictly true: anything else keeps the caller's per-tick call check (fail safe).
+        last: page.last === true,
       };
       // `listEvents` checks the signal before every request, so a lost leader term stops the walk between pages.
     }

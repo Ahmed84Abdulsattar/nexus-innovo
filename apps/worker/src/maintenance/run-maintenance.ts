@@ -1,6 +1,10 @@
 import { sanitizeErrorText } from '@nexus/connectors-core';
 import type { Database } from '@nexus/db';
-import type { MaintenanceDetails, MaintenanceWarning } from '@nexus/shared';
+import {
+  parseEventsSettings,
+  type MaintenanceDetails,
+  type MaintenanceWarning,
+} from '@nexus/shared';
 import { BUDGET_RESTORE_DAYS } from '@nexus/connectors-datoms';
 import { sql } from 'kysely';
 
@@ -20,6 +24,11 @@ export interface PartitionedTable {
   step: 'day' | 'month';
   /** The `core.setting` key holding the retention in days. */
   retention: RetentionKey;
+  /**
+   * Monthly tables that also get partitions back to the month of `now - events.backfill_days`, so an events catch-up
+   * early in a month has somewhere to go (ADR 0015 section 3.7; D21-03f).
+   */
+  backfill?: true;
 }
 
 export type RetentionKey =
@@ -49,9 +58,14 @@ export const PARTITIONED_TABLES: readonly PartitionedTable[] = [
     step: 'month',
     retention: 'retention.location_history_days',
   },
-  { table: 'events.event', step: 'month', retention: 'retention.event_days' },
+  { table: 'events.event', step: 'month', retention: 'retention.event_days', backfill: true },
   // Per-user read state; the worker cannot read it, the SECURITY DEFINER functions can.
-  { table: 'events.event_read', step: 'month', retention: 'retention.event_days' },
+  {
+    table: 'events.event_read',
+    step: 'month',
+    retention: 'retention.event_days',
+    backfill: true,
+  },
   { table: 'audit.log', step: 'month', retention: 'retention.audit_days' },
 ];
 
@@ -153,10 +167,17 @@ export async function runMaintenance(options: MaintenanceOptions): Promise<Maint
     );
   }
 
+  // `events.backfill_days` (1 to 31, else its default; parseEventsSettings): how far back the events partitions go.
+  const backfillDays = parseEventsSettings(
+    settings?.has(EVENTS_BACKFILL_KEY)
+      ? { [EVENTS_BACKFILL_KEY]: settings.get(EVENTS_BACKFILL_KEY) }
+      : {},
+  ).settings.backfillDays;
+
   // 1. Create ahead. Always first: a missing partition stops inserts, an old one only wastes disk.
   for (const t of PARTITIONED_TABLES) {
     try {
-      const made = await createAhead(db, t, now, days.get(t.retention)!);
+      const made = await createAhead(db, t, now, days.get(t.retention)!, backfillDays);
       if (made > 0) details.created.push({ table: t.table, count: made });
     } catch (error) {
       warn({ code: 'step_failed', step: 'create', table: t.table, message: safeError(error) });
@@ -275,8 +296,14 @@ export function clampRetention(
   return used;
 }
 
+const EVENTS_BACKFILL_KEY = 'events.backfill_days';
+
 async function readSettings(db: Database): Promise<Map<string, unknown>> {
-  const keys = [...Object.keys(RETENTION_LIMITS), 'catalogue.retire_after_misses'];
+  const keys = [
+    ...Object.keys(RETENTION_LIMITS),
+    'catalogue.retire_after_misses',
+    EVENTS_BACKFILL_KEY,
+  ];
   const rows = await db
     .selectFrom('core.setting')
     .select(['key', 'value'])
@@ -305,13 +332,15 @@ type Transaction = Parameters<Parameters<ReturnType<Database['transaction']>['ex
 /**
  * Daily tables: from max(now - retention, min(end of the newest existing partition, today - 7)) to
  * today + 7, so a long worker outage is filled (L5) and the last week always has partitions for late
- * packets. Capped to the function's 400 periods. Monthly tables: this month and the next two.
+ * packets. Capped to the function's 400 periods. Monthly tables: this month and the next two, and for the events
+ * tables (`backfill`) also every month back to the month of `now - events.backfill_days` (ADR 0015 section 3.7).
  */
 async function createAhead(
   db: Database,
   t: PartitionedTable,
   now: Date,
   retentionDays: number,
+  backfillDays: number,
 ): Promise<number> {
   const today = utcDate(now);
   let from: string;
@@ -335,6 +364,16 @@ async function createAhead(
   } else {
     from = `${today.slice(0, 7)}-01`;
     count = MONTHLY_MONTHS_COUNT;
+    if (t.backfill) {
+      const back = new Date(now.getTime() - backfillDays * DAY_MS);
+      const monthsBack =
+        (now.getUTCFullYear() - back.getUTCFullYear()) * 12 +
+        (now.getUTCMonth() - back.getUTCMonth());
+      if (monthsBack > 0) {
+        from = `${utcDate(back).slice(0, 7)}-01`;
+        count += monthsBack;
+      }
+    }
   }
   return withDdlTimeout(db, async (trx) => {
     const res = await sql<{ made: number }>`

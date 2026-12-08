@@ -26,6 +26,7 @@ function mappedPage(id: string, extra: Partial<MappedEventsPage> = {}): MappedEv
     paramsDropped: 2,
     pagination: { total: 2, page: 1, limit: 1000, totalPages: 2, totalCapped: false },
     window: { from: WINDOW.from, to: WINDOW.to },
+    windowUnreadable: false,
     ...extra,
   };
 }
@@ -86,6 +87,7 @@ describe('QA DatomsConnector.readEvents', () => {
         'attempts',
         'events',
         'invalid',
+        'last',
         'paramsDropped',
         'readTo',
         'totalCapped',

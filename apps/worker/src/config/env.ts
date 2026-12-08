@@ -21,6 +21,10 @@ const envSchema = z.object({
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.coerce.number().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   ),
+  // ADR 0015 section 2 (D21-03d security review L4): outside prod a LIVE worker reads DATOMS Customer Events only with
+  // this opt-in. Strict: 'true' or 'false' (blank counts as unset = 'false'); any other value fails the boot. Never set
+  // in the default dev pipeline, the GitHub Actions workflows or the Bicep app settings: set by hand for a live check.
+  DATOMS_EVENTS_NONPROD: z.preprocess(blankToUndefined, z.enum(['true', 'false']).default('false')),
   DATABASE_POOL_MAX: z.preprocess(
     blankToUndefined,
     z.coerce.number().int().min(1).max(100).default(10),
@@ -44,6 +48,11 @@ export interface WorkerConfig {
   maxShareCeiling: number;
   /** `DATOMS_MONTHLY_CREDIT_ALLOWANCE` (Q5): credits per month, or undefined when unset (no monthly bound). */
   monthlyCreditAllowance: number | undefined;
+  /**
+   * `DATOMS_EVENTS_NONPROD=true`: outside prod, a live worker may call the DATOMS events endpoint (ADR 0015 section 2,
+   * D21-03d security review L4). Ignored in prod and in fixtures mode.
+   */
+  eventsNonProd: boolean;
 }
 
 export class WorkerConfigError extends Error {}
@@ -86,6 +95,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
   return {
     maxShareCeiling: ceiling,
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
+    eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
     appEnv: parsed.data.APP_ENV,
     database: {
       url: database.url,

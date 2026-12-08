@@ -207,7 +207,7 @@
    | `events.sweep_interval_minutes` | `60` | How often the last `events.sweep_hours` are read again. 0 = off; else 15 to 1,440. |
    | `events.sweep_hours` | `24` | Length of the sweep window. 1 to 168. |
    | `events.backfill_days` | `7` | Furthest catch-up after an outage or on the first run. 1 to 31. |
-   | `events.max_calls_per_tick` | `3` | DATOMS events calls per tick. 1 to 5 (security review L3). |
+   | `events.max_calls_per_tick` | `3` | DATOMS events calls per tick. 1 to 5 (security review L3). Order as built: a window being read page by page, catch-up oldest first, the poll, then the sweep, which keeps one call when due (docs/07 §5). |
    | `events.forbidden_retry_minutes` | `60` | After a 403 (no `events_read`), try again this often. 15 to 1,440. |
    | `events.unread_window_days` | `30` | The bell and `unread=true` count only events this recent. 1 to 365 (read by the API). |
 
@@ -265,6 +265,7 @@
    - It applies `redactEventPositions` with `eventLocationDecision` (`locationShown` and `categoryWithheld`).
    - It decides the links: asset → `asset_id`; site → `project_id`; otherwise both NULL (unresolved).
 3. **`events-store.ts`:** one transaction per page (at most 1,000 events). It checks the term signal first (`07` §4 item 22).
+   - **Time limit (D21-04h security re-check Low-1):** no DATOMS call or other network await inside the transaction; `SET LOCAL idle_in_transaction_session_timeout = '10s'`; before COMMIT, a transaction with `clock_timestamp() - now() > 90 s` is rolled back (`EVENTS_STORE_MAX_TRANSACTION_MS`, `EventsStoreError` reason `too_slow`), the run warns `store_too_slow` (count, error log once per change) and the tick stops there: no new forward window and no sweep in that tick, and the page is read again next tick (a resumed `forwardWalk` goes on from that page; QA G2, re-check 4). 90 s stays under the API's 120 s "as of" margin (`EVENTS_AS_OF_MARGIN_SECONDS`, D21-04h): a later commit could add rows that "Mark all read" already covers.
    - Partition guard: drop rows older than the oldest `events.event` partition (read once per run from the catalog, as the live poll does) and count them `historySkipped`.
    - `INSERT INTO events.event (...) SELECT … FROM unnest(...)`, then `ON CONFLICT (source_system, external_id, occurred_at) DO UPDATE SET asset_id = COALESCE(events.event.asset_id, EXCLUDED.asset_id), project_id = COALESCE(events.event.project_id, EXCLUDED.project_id) WHERE (events.event.asset_id IS NULL AND EXCLUDED.asset_id IS NOT NULL) OR (events.event.project_id IS NULL AND EXCLUDED.project_id IS NOT NULL)`.
    - Use `RETURNING (xmax = 0)` to count `inserted` against `linked`.
@@ -293,6 +294,7 @@
 - `title` comes from the **redacted** rule name only (never the message, never the raw rule name).
 - Never log Postgres error details for an events page (`detail`, `where`, parameters): they can carry the row values. Log the SQLSTATE code and the page counts only.
 - Test: the synthetic Car `46493` and DG `43512` events carry a `lat` element; the stored rows must show it as redacted (no `lat` element in `payload`, the `redaction` marker present).
+- Every events write transaction (a page, the resolve pass) stays under 90 s, or is rolled back before COMMIT (D21-04h security re-check Low-1, step 3 above): the API reads events as of its read transaction's start minus 120 s.
 
 ### D21-03f · Worker `events-sync` job (datoms-integration, M)
 
@@ -302,7 +304,7 @@
    - Validated with zod. A damaged value is replaced and warned (`cursor_invalid`), as the rollup job does.
    - Saved after every complete window and every sweep page.
 3. **`events-windows.ts` (pure, injectable clock):**
-   - Builds the tick plan: catch-up windows of ≤ 24 h from `max(readThrough − lookback, now − backfill_days)` (warning `backfill_limited` when `readThrough` is older), then the poll window, then the sweep (when due and caught up).
+   - Builds the tick plan: catch-up windows of ≤ 24 h from `max(readThrough − lookback, now − backfill_days)` (warning `backfill_limited` when `readThrough` is older), then the poll window, then the sweep (when due; as built after the security re-check N2 it keeps one call and does not wait for the catch-up, docs/07 §5).
    - Budget of `max_calls_per_tick` calls.
    - `now` is the database clock (`clock_timestamp()`).
    - First run (no cursor): catch-up from `now − backfill_days`.
@@ -749,7 +751,7 @@ D21-03a: as soon as Ahmed merges ADR 0015 (docs only, first)
   - Requirement: "Alerts and notifications are DATOMS Customer Events (`GET /events`), read by the worker every 60 s with an hourly sweep of the last 24 h (ADR 0015), and shown exactly as DATOMS reports them. Nexus raises none of its own, adds no severity, and does not pair a start with its clear."
   - Source: "DATOMS Customer Events (ADR 0015)".
   - Sprint: "D21-03b to D21-03f, D21-04a".
-  - Acceptance: "Every DATOMS event of an allowed project appears exactly once, with DATOMS's category, trigger type, times, rule name, message and rule parameters. An event DATOMS records more than `events.sweep_hours` (24 h) late, or older than `events.backfill_days` after an outage, may be missing (ADR 0015)."
+  - Acceptance: "Every DATOMS event of an allowed project appears exactly once, with DATOMS's category, trigger type, times, rule name, message and rule parameters. An event DATOMS records more than about `events.sweep_hours − events.sweep_interval_minutes −` the sweep's run time late (a little under 23 h by default, not the full 24 h; ADR 0015 §2), or older than `events.backfill_days` after an outage, may be missing (ADR 0015)."
 - **R-41, whole row:**
   - Requirement: "A bell in the header with the unread count, and a list filtered by site (project), asset, category and time, with an unread-only option."
   - Source: "Nexus DB".

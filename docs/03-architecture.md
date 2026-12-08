@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 Key rules shown by the diagram:
-- **Only the worker talks to DATOMS.** The API and the browser never call DATOMS. Telemetry, status, location, alerts and site data come **only** from the bulk endpoint (ADR 0010).
+- **Only the worker talks to DATOMS.** The API and the browser never call DATOMS. Telemetry comes **only** from the bulk endpoint (ADR 0010); status and location from the Asset List (the asset-state job); events from DATOMS Customer Events, read by the worker's `events-sync` job (ADR 0015).
 - **Users read only from Nexus's own database.** So 5 users and 5,000 users cause the same DATOMS traffic.
 - **The browser gets live changes from Web PubSub**, not by polling DATOMS.
 
@@ -51,7 +51,7 @@ Each module has its own folder, its own tables (schema prefix or table list in `
 | `telemetry` | parameter dictionary, latest packets, raw packets, rollups, status and location history | 1 |
 | `energy` | energy views over assets and telemetry (no data of its own) | 1 |
 | `equipment` | equipment views and counts (no data of its own) | 1 |
-| `events` | DATOMS alerts and notifications, per-user read state | 1 |
+| `events` | DATOMS Customer Events (ADR 0015), per-user read state | 1 |
 | `integrations` | connectors, sync runs, linking to-do, health, rate and credit budget | 1 |
 | `live` | Web PubSub tokens and publishing | 1 |
 | `admin` | admin endpoints that combine the above (projects, settings, feature flags) | 1 |
@@ -98,17 +98,16 @@ sequenceDiagram
   B-->>W: yes / wait
   loop fleet pages of 500 (all due) or id-mode chunks of 500 (some due)
     C->>D: POST /assets/telemetry/latest/query
-    D-->>C: rows (asset_id, success, data.time, parameters, + status/location/alerts when present)
+    D-->>C: rows (asset_id, success, data.time, parameters)
     Note over C: 422 → halve page and resume<br/>429 → wait Retry-After<br/>5xx → backoff + jitter
   end
   W->>DB: for each row: skip if data.time ≤ stored time
   W->>DB: upsert telemetry.latest_packet (only if newer time)
   W->>DB: insert telemetry.packet (one row per asset packet, daily partition)
-  W->>DB: on change only: asset status / location; insert new alerts into events.event
   W->>P: publish slim messages to group project:{id} (status/location changes, summary, values hint)
   W->>DB: insert integration.sync_run
 ```
-Rollups are built separately, once per closed 5-minute bucket, by SQL (ADR 0007).
+Rollups are built separately, once per closed 5-minute bucket, by SQL (ADR 0007). Status and location come from the Asset List (the `asset-state` job). Events are not in the bulk rows: the `events-sync` job reads DATOMS Customer Events on its own schedule and budget group (ADR 0015, `07` §5), redacts them and stores them insert-only in `events.event`.
 
 ### 4.3 User reads a screen
 ```mermaid
@@ -142,6 +141,29 @@ sequenceDiagram
 | Web PubSub down | The browser falls back to polling the Nexus API every 60 s. |
 | Entra down | Already signed-in users keep working until their tokens expire. Nothing else can be done about it. |
 
+### 4.5 Events sync (every 60 s by default; ADR 0015, details in `07` §5)
+```mermaid
+sequenceDiagram
+  participant W as Worker (events-sync job, leader only)
+  participant C as datoms-client (budget group "events")
+  participant D as DATOMS API
+  participant DB as PostgreSQL
+  W->>DB: read events.* settings and the cursor (readThrough, span, sweep)
+  loop forward windows (catch-up of at most 24 h, then the poll), oldest first, at most max_calls_per_tick calls
+    C->>D: GET /events (window, newest first, paged)
+    D-->>C: events page
+    W->>DB: redact and insert the page (insert-only, fill-once links), one short transaction per page
+  end
+  Note over W: readThrough moves only after a complete window
+  opt sweep due (hourly re-read of the last sweep_hours; one call kept for it)
+    C->>D: GET /events (sweep chunk, paced over ticks)
+    W->>DB: insert the page (one short transaction)
+  end
+  W->>DB: hourly resolve pass (links stored events whose asset or site is now known)
+  W->>DB: save the cursor, insert integration.sync_run (job = events_sync)
+```
+A 403 from the events endpoint stops only this job (it retries now and then); a 401 trips the shared pause of every DATOMS job. The worker does not push events yet (a slim `event.created` to `project-events:{id}` comes later, ADR 0015); the bell reads them from the API.
+
 ## 5. Connector pattern (for future data sources)
 ```
 packages/connectors/
@@ -154,10 +176,10 @@ interface SourceConnector {
   readonly sourceSystem: string;                  // 'datoms'
   // the complete catalogue walk; `complete` is true only when seen == the source's total (safe retire)
   listAssets(): Promise<{ assets: SourceAsset[]; total?: number; complete: boolean }>;
-  // batches; a reading carries values plus status, location, kind and alerts when the source has them
+  // batches; a reading carries values (and kind) when the source has them
   readLatest(scope: { mode: 'fleet' } | { mode: 'ids'; externalIds: string[] }): AsyncIterable<SourceReadingBatch>;
   listSites?(): Promise<SourceSite[]>;                             // only sources with a site list; DATOMS sites come in the bulk rows
-  listEvents?(since: Date): AsyncIterable<SourceEvent>;          // other sources only; DATOMS alerts come in pollLatest (ADR 0010)
+  readEvents?(window: { from: Date; to: Date }, options?: { signal?: AbortSignal; maxPages?: number }): AsyncIterable<SourceEventPage>; // DATOMS Customer Events (ADR 0015)
   fetchHistory?(assetId: string, from: Date, to: Date): AsyncIterable<SourceReading>;  // DATOMS: on hold (ADR 0010)
 }
 ```

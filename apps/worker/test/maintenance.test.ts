@@ -444,6 +444,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(finishedAt.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
     });
 
+    it('D21-03f: events partitions go back to the month of now - events.backfill_days (ADR 0015 section 3.7)', async () => {
+      // Mid-month, so a 7-day backfill stays inside this month and a 31-day one reaches the month before.
+      const real = new Date();
+      const now = new Date(Date.UTC(real.getUTCFullYear(), real.getUTCMonth(), 15, 12));
+      const before = monthStart(now, -1);
+      const drop = async () => {
+        for (const t of ['event', 'event_read']) {
+          await admin.query(`DROP TABLE IF EXISTS events.${t}_p${ym(before)}`);
+        }
+      };
+      try {
+        await drop();
+        await setSetting('events.backfill_days', 7);
+        await runMaintenance({ db, now: () => now });
+        expect(await exists('events', `event_p${ym(before)}`)).toBe(false);
+
+        await setSetting('events.backfill_days', 31);
+        const { details } = await runMaintenance({ db, now: () => now });
+        expect(details.warnings).toEqual([]);
+        expect(await exists('events', `event_p${ym(before)}`)).toBe(true);
+        expect(await exists('events', `event_read_p${ym(before)}`)).toBe(true);
+        expect(details.created.map((c) => c.table)).toEqual(
+          expect.arrayContaining(['events.event', 'events.event_read']),
+        );
+
+        // A value out of range (here 400) falls back to the default (7 days): no partition further back.
+        await setSetting('events.backfill_days', 400);
+        const far = monthStart(now, -13);
+        await runMaintenance({ db, now: () => now });
+        expect(await exists('events', `event_p${ym(far)}`)).toBe(false);
+      } finally {
+        await setSetting('events.backfill_days', 7);
+      }
+    });
+
     it('fills a long gap: after 80 days without a run every daily partition up to +7 days exists', async () => {
       const real = new Date();
       const fake = daysFrom(real, 80);

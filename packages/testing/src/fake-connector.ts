@@ -25,9 +25,13 @@ import type {
 
 /**
  * A scripted page. `readTo` may be left out: the fake then reports the requested `to` (a source that echoed the
- * window as asked). Like the real client, the yielded `readTo` is the smallest one so far in the walk.
+ * window as asked). Like the real client, the yielded `readTo` is the smallest one so far in the walk. `last` may be
+ * left out: the fake then marks the final scripted step (and a capped page) as the last page.
  */
-export type FakeEventPage = Omit<SourceEventPage, 'readTo'> & { readTo?: Date };
+export type FakeEventPage = Omit<SourceEventPage, 'readTo' | 'last'> & {
+  readTo?: Date;
+  last?: boolean;
+};
 
 /** One step of a scripted events read: a page to yield, or an error to throw at that point. */
 export type FakeEventStep = FakeEventPage | Error;
@@ -153,8 +157,16 @@ export function fakeSourceError(
   endpoint = 'events.list',
   extra: Pick<FakeErrorFields, 'attempts' | 'reason' | 'pagesRead'> = {},
 ): Error {
-  return Object.assign(shapedError(kind, endpoint), extra);
+  const error = Object.assign(shapedError(kind, endpoint), extra);
+  // Like the real client, the message of an incomplete walk names its reason.
+  if (kind === 'walk_incomplete' && extra.reason !== undefined) {
+    error.message = `DATOMS events walk incomplete: ${extra.reason}`;
+  }
+  return error;
 }
+
+/** The real client's default and largest page count per events walk (`EVENTS_MAX_PAGES`). */
+export const FAKE_EVENTS_MAX_PAGES = 100;
 
 function shapedError(kind: FakeSourceErrorKind, endpoint: string): Error {
   switch (kind) {
@@ -291,6 +303,8 @@ export interface FakeSiteRead {
 /** What one `readEvents` call did, for assertions. */
 export interface FakeEventRead {
   window: SourceEventWindow;
+  /** The page the read started at (1 unless the caller resumed a walk). */
+  startPage: number;
   /** Pages yielded to the caller. */
   pages: number;
   /** The error name it ended with, if any. */
@@ -419,10 +433,17 @@ export class FakeConnector implements SourceConnector {
     window: SourceEventWindow,
     options: ReadEventsOptions,
   ): AsyncGenerator<SourceEventPage> {
-    const { signal, maxPages } = options;
-    if (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100)) {
-      // Like the real client (`EVENTS_MAX_PAGES`).
+    const { signal } = options;
+    // Like the real client: 100 pages when not given (`EVENTS_MAX_PAGES`, D21-03b QA F3), and 1 to 100 only.
+    const maxPages = options.maxPages ?? FAKE_EVENTS_MAX_PAGES;
+    if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > FAKE_EVENTS_MAX_PAGES) {
       throw new RangeError('events maxPages must be an integer from 1 to 100');
+    }
+    // Like the real client: 1 to 100. The script answers the whole window; the read starts at that page of it (an
+    // empty last page when the window has fewer pages, as DATOMS answers a page past the end).
+    const startPage = options.startPage ?? 1;
+    if (!Number.isInteger(startPage) || startPage < 1 || startPage > FAKE_EVENTS_MAX_PAGES) {
+      throw new RangeError('events startPage must be an integer from 1 to 100');
     }
     let readTo = new Date(window.to);
     const attemptsOf = (e: Error): number => {
@@ -431,11 +452,18 @@ export class FakeConnector implements SourceConnector {
     };
     const read: FakeEventRead = {
       window: { from: new Date(window.from), to: new Date(window.to) },
+      startPage,
       pages: 0,
       stoppedEarly: true,
     };
     this.eventReads.push(read);
-    const answer = this.script!(read.window, this.eventReads.length);
+    const whole = this.script!(read.window, this.eventReads.length);
+    const answer: readonly FakeEventStep[] | Error =
+      whole instanceof Error || startPage === 1
+        ? whole
+        : whole.length >= startPage
+          ? whole.slice(startPage - 1)
+          : [eventPage([], { last: true })];
     try {
       if (answer instanceof Error) {
         signal?.throwIfAborted();
@@ -443,10 +471,10 @@ export class FakeConnector implements SourceConnector {
         read.error = answer.name;
         throw answer;
       }
-      for (const step of answer) {
+      for (const [index, step] of answer.entries()) {
         // Like the real client: the signal is checked before every request, so an abort stops between pages.
         signal?.throwIfAborted();
-        if (maxPages !== undefined && read.pages >= maxPages) {
+        if (read.pages >= maxPages) {
           // Like the real client: more pages than allowed is an incomplete walk, with no request made.
           throw fakeSourceError('walk_incomplete', 'events.list', {
             reason: 'page_cap',
@@ -463,7 +491,8 @@ export class FakeConnector implements SourceConnector {
         this.eventCalls += step.attempts;
         read.pages++;
         if (step.readTo && step.readTo.getTime() < readTo.getTime()) readTo = new Date(step.readTo);
-        yield { ...step, readTo: new Date(readTo) };
+        const last = step.last ?? (step.totalCapped || index === answer.length - 1);
+        yield { ...step, readTo: new Date(readTo), last };
         // Like the real client: a capped page is the last one of the walk.
         if (step.totalCapped) break;
       }

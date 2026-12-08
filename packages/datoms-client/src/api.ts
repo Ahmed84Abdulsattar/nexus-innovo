@@ -151,14 +151,23 @@ export type EventsWalkIncompleteReason =
   | 'pages_beyond_total'
   /**
    * An empty page before the last page DATOMS reported on any page of this walk (the page count shrank, or a page
-   * came back empty early): the rest of the window was not read (security re-check N2).
+   * came back empty early): the rest of the window was not read (security re-check N2). Also a page that is not
+   * capped whose total needs more pages than its page count (`ceil(total / limit) > totalPages`): the walk
+   * would end before every event was read (D21-03b QA F2).
    */
   | 'pages_short'
   /**
    * The `window` DATOMS says it used is not the window asked for (only a `to` at or after now may be clamped to now),
-   * or an event's occurrence time is outside the window asked for (by more than 1 s).
+   * a `window` that is present but not whole or not readable (D21-03b QA F1), or an event's occurrence time outside
+   * the window asked for (by more than 1 s).
    */
-  | 'window_mismatch';
+  | 'window_mismatch'
+  /**
+   * The events are not newest first (occurrence time descending; equal times allowed): within a page, or a page's first
+   * event newer than the previous page's last one (D21-03f security re-check 4 Low-3). The sweep moves its read mark
+   * back to the oldest event read on the strength of this order, so a walk that breaks it is not trusted.
+   */
+  | 'order_mismatch';
 
 /**
  * The events walk stopped before it could vouch for the whole window. Pages already yielded stay valid (events never
@@ -929,11 +938,15 @@ export class DatomsApi {
    *   `events_read`): `DatomsApiError` with `authScope 'endpoint'`. 400 and 401: `DatomsApiError`, never retried.
    * - Every error thrown for a page carries `attempts` (the HTTP calls that page made), so the caller counts real calls.
    * - `signal` aborts between and during pages.
+   * - `startPage` (1 to 100, default 1) resumes a walk of the same window cut short earlier (D21-03f re-check 3 M1):
+   *   `maxPages` then counts the pages of this call. DATOMS sorts by occurrence time descending, then id, and pages by
+   *   offset, so an event inserted into the window in between only moves later rows down a place: a resumed walk may
+   *   repeat a row, never skip one. The page count is the one DATOMS reports from this call's pages on.
    */
   async *listEvents(
     window: EventsWindow,
-    options: { signal?: AbortSignal; maxPages?: number } = {},
-  ): AsyncGenerator<MappedEventsPage & { attempts: number; readTo: Date }> {
+    options: { signal?: AbortSignal; maxPages?: number; startPage?: number } = {},
+  ): AsyncGenerator<MappedEventsPage & { attempts: number; readTo: Date; last: boolean }> {
     const { signal } = options;
     const fixed: EventsWindow = { from: new Date(window.from), to: new Date(window.to) };
     assertEventsWindow(fixed, this.now());
@@ -941,18 +954,24 @@ export class DatomsApi {
     if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > EVENTS_MAX_PAGES) {
       throw new RangeError(`events maxPages must be an integer from 1 to ${EVENTS_MAX_PAGES}`);
     }
+    const startPage = options.startPage ?? 1;
+    if (!Number.isInteger(startPage) || startPage < 1 || startPage > EVENTS_MAX_PAGES) {
+      throw new RangeError(`events startPage must be an integer from 1 to ${EVENTS_MAX_PAGES}`);
+    }
     const limit = EVENTS_PAGE_LIMIT;
     // The largest page count DATOMS reported on any page of this walk (N2): an empty page before it is a short walk.
     let expectedPages = 0;
     // The earliest `to` DATOMS echoed so far (N1); the requested `to` until it echoes one.
     let readTo = new Date(fixed.to);
-    for (let page = 1; ; page++) {
+    // The occurrence time of the last event of the previous page: DATOMS sorts newest first (re-check 4 Low-3).
+    let previousOldest: number | undefined;
+    for (let page = startPage; ; page++) {
       signal?.throwIfAborted();
-      if (page > maxPages) {
+      if (page - startPage >= maxPages || page > EVENTS_MAX_PAGES) {
         this.log.warn('DATOMS events walk hit the page cap: the window is not complete', {
           maxPages,
         });
-        throw new DatomsEventsWalkIncompleteError('page_cap', page - 1);
+        throw new DatomsEventsWalkIncompleteError('page_cap', page - startPage);
       }
       const info: CallInfo = { endpoint: ENDPOINT_EVENTS, mode: 'events', page };
       const attempts = { count: 0 };
@@ -997,7 +1016,19 @@ export class DatomsApi {
             page,
             reason: 'pages_short',
           });
-          throw new DatomsEventsWalkIncompleteError('pages_short', page - 1);
+          throw new DatomsEventsWalkIncompleteError('pages_short', page - startPage);
+        }
+        // Newest first, ties allowed: within the page and against the previous page (re-check 4 Low-3).
+        for (const e of mapped.events) {
+          const t = e.occurredAt.getTime();
+          if (previousOldest !== undefined && t > previousOldest) {
+            this.log.warn('DATOMS events page not trusted: the window is not complete', {
+              page,
+              reason: 'order_mismatch',
+            });
+            throw new DatomsEventsWalkIncompleteError('order_mismatch', page - startPage);
+          }
+          previousOldest = t;
         }
       } catch (error) {
         throw withAttempts(error, attempts.count);
@@ -1005,11 +1036,11 @@ export class DatomsApi {
       if (mapped.window && mapped.window.to.getTime() < readTo.getTime()) {
         readTo = new Date(mapped.window.to);
       }
-      yield { ...mapped, attempts: attempts.count, readTo: new Date(readTo) };
-      // A capped page ends the walk: the window is too big to read whole (the caller splits it).
-      if (mapped.totalCapped) return;
-      // The last page (an empty first page with a page count of 0 is the normal end of an empty window).
-      if (page >= expectedPages) return;
+      // A capped page ends the walk: the window is too big to read whole (the caller splits it). The last page (an
+      // empty first page with a page count of 0 is the normal end of an empty window) ends it too, with no request.
+      const last = mapped.totalCapped || page >= expectedPages;
+      yield { ...mapped, attempts: attempts.count, readTo: new Date(readTo), last };
+      if (last) return;
     }
   }
 
@@ -1046,10 +1077,15 @@ export class DatomsApi {
           ? 'limit_mismatch'
           : rows > 0 && mapped.pagination.totalPages < page
             ? 'pages_beyond_total'
-            : !eventsWindowEchoMatches(mapped.window, window, this.now()) ||
-                !eventsWithinWindow(mapped.events, window)
-              ? 'window_mismatch'
-              : undefined;
+            : // F2: an uncapped total that needs more pages than DATOMS says there are.
+              !mapped.totalCapped &&
+                Math.ceil(mapped.pagination.total / limit) > mapped.pagination.totalPages
+              ? 'pages_short'
+              : mapped.windowUnreadable ||
+                  !eventsWindowEchoMatches(mapped.window, window, this.now()) ||
+                  !eventsWithinWindow(mapped.events, window)
+                ? 'window_mismatch'
+                : undefined;
     if (reason) {
       this.log.warn('DATOMS events page not trusted: the window is not complete', { page, reason });
       throw new DatomsEventsWalkIncompleteError(reason, page - 1);

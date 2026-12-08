@@ -353,7 +353,7 @@ export const eventsSyncWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('unresolved_entities'), count: z.number().int().min(1) }),
   /** Events older than the oldest `events.event` partition: not stored. */
   z.object({ code: z.literal('history_skipped'), count: z.number().int().min(1) }),
-  /** A window was halved after a 504 (how many times in this run). */
+  /** A window was halved after a 504, a timeout, or because it did not fit a tick's calls (how many times in this run). */
   z.object({ code: z.literal('window_shrunk'), count: z.number().int().min(1) }),
   /** A window reported `total_capped` and was split (how many times in this run). */
   z.object({ code: z.literal('total_capped'), count: z.number().int().min(1) }),
@@ -365,6 +365,23 @@ export const eventsSyncWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('backfill_limited') }),
   /** The saved cursor could not be read (damaged value) and was replaced (D21-03f, like the rollup job). */
   z.object({ code: z.literal('cursor_invalid') }),
+  /**
+   * A due sweep made no progress for a whole `events.sweep_interval_minutes` (D21-03f security re-check N2): events
+   * DATOMS records late may be missing until it catches up.
+   */
+  z.object({ code: z.literal('sweep_starved') }),
+  /**
+   * The sweep met a stretch DATOMS caps even at the shortest window or at one instant (more than 100,000 events there:
+   * `totalCapped`) and went on past it (D21-03f re-check 3 L1): events there may be missing (count of such stretches).
+   * A stretch that is only more than a tick's pages is read page by page instead, never skipped.
+   */
+  z.object({ code: z.literal('sweep_instant_skipped'), count: z.number().int().min(1) }),
+  /**
+   * A page write (or the resolve pass) was rolled back because its transaction ran past the store's time limit (90 s,
+   * under the API's 120 s "as of" margin; D21-04h security re-check Low-1): nothing of it was stored, and it is read
+   * again next tick (count of such rollbacks).
+   */
+  z.object({ code: z.literal('store_too_slow'), count: z.number().int().min(1) }),
 ]);
 export type EventsSyncWarning = z.infer<typeof eventsSyncWarningSchema>;
 

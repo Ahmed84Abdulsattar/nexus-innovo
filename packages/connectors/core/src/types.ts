@@ -263,4 +263,10 @@ export interface SourceEventPage {
    * never to the requested `to`.
    */
   readTo: Date;
+  /**
+   * True on the last page of the walk (the source's page count is reached, or the page is capped): the walk ends
+   * without another request. A caller counting calls per tick may then let the walk finish even when this page used
+   * its last call (D21-03e/03f security review L2).
+   */
+  last: boolean;
 }

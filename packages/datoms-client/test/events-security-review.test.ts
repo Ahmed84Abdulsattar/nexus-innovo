@@ -83,10 +83,13 @@ function apiWith(fetchImpl: typeof fetch, timeoutMs?: number) {
 
 async function walk(
   api: DatomsApi,
-  options: { maxPages?: number } = {},
+  options: { maxPages?: number; startPage?: number } = {},
   window = WINDOW,
-): Promise<{ pages: (MappedEventsPage & { attempts: number; readTo: Date })[]; error: unknown }> {
-  const pages: (MappedEventsPage & { attempts: number; readTo: Date })[] = [];
+): Promise<{
+  pages: (MappedEventsPage & { attempts: number; readTo: Date; last: boolean })[];
+  error: unknown;
+}> {
+  const pages: (MappedEventsPage & { attempts: number; readTo: Date; last: boolean })[] = [];
   try {
     for await (const p of api.listEvents(window, options)) pages.push(p);
     return { pages, error: undefined };
@@ -202,6 +205,39 @@ describe('M2: the page walker never reports a window it did not read whole as co
     // Within the cap, the same window is complete.
     const ok = await walk(apiWith(f.impl).api, { maxPages: 3 });
     expect(ok.error).toBeUndefined();
+  });
+
+  it('startPage resumes the same window at that page; maxPages counts this call (D21-03f re-check 3 M1)', async () => {
+    const f = fakeFetch((c) =>
+      reply([`e${pageOf(c.path)}`], { page: pageOf(c.path), total_pages: 5 }),
+    );
+    const { api } = apiWith(f.impl);
+    const cut = await walk(api, { startPage: 3, maxPages: 2 });
+    expect(f.calls.map((c) => pageOf(c.path))).toEqual([3, 4]);
+    expect(cut.pages.map((p) => p.events[0]!.externalId)).toEqual(['e3', 'e4']);
+    expect(cut.error).toMatchObject({ reason: 'page_cap', pagesRead: 2, attempts: 0 });
+    // Resumed again at 5: the last page reported, so the walk is complete.
+    const rest = await walk(api, { startPage: 5, maxPages: 2 });
+    expect(rest.error).toBeUndefined();
+    expect(rest.pages.map((p) => p.last)).toEqual([true]);
+    // A window that has fewer pages now: an empty page past the end is the end of the walk.
+    const f2 = fakeFetch((c) => reply([], { page: pageOf(c.path), total_pages: 2 }));
+    const past = await walk(apiWith(f2.impl).api, { startPage: 4 });
+    expect(past.error).toBeUndefined();
+    expect(past.pages).toHaveLength(1);
+  });
+
+  it('startPage must be 1 to 100, and a walk never asks past page 100', async () => {
+    const { api } = apiWith(fakeFetch(() => reply([], { page: 1, total_pages: 0 })).impl);
+    for (const startPage of [0, 101, 2.5]) {
+      expect((await walk(api, { startPage })).error).toBeInstanceOf(RangeError);
+    }
+    const f = fakeFetch((c) =>
+      reply([`e${pageOf(c.path)}`], { page: pageOf(c.path), total_pages: 100 }),
+    );
+    const end = await walk(apiWith(f.impl).api, { startPage: 99, maxPages: 5 });
+    expect(f.calls.map((c) => pageOf(c.path))).toEqual([99, 100]);
+    expect(end.error).toBeUndefined();
   });
 
   it('maxPages must be 1 to 100', async () => {
@@ -572,8 +608,9 @@ describe('D21-03b security re-check', () => {
       const f = fakeFetch(() =>
         body(
           [
-            at('a', iso(new Date(WINDOW.from.getTime() - 500))),
+            // Newest first, as DATOMS sorts (re-check 4 Low-3).
             at('b', iso(new Date(WINDOW.to.getTime() + 500))),
+            at('a', iso(new Date(WINDOW.from.getTime() - 500))),
           ],
           { page: 1, total_pages: 1 },
           { from: iso(WINDOW.from), to: iso(WINDOW.to) },
@@ -582,6 +619,51 @@ describe('D21-03b security re-check', () => {
       const { pages, error } = await walk(apiWith(f.impl).api);
       expect(error).toBeUndefined();
       expect(pages[0]!.events).toHaveLength(2);
+    });
+  });
+
+  describe('D21-03f re-check 4 Low-3: events must come newest first', () => {
+    const t = (min: number) => iso(new Date(T0 - min * 60_000));
+    const win = { from: iso(WINDOW.from), to: iso(WINDOW.to) };
+
+    it('ties and a newest-first order pass, also across pages', async () => {
+      const f = fakeFetch((c) =>
+        pageOf(c.path) === 1
+          ? body([at('a', t(1)), at('b', t(1)), at('c', t(5))], { page: 1, total_pages: 2 }, win)
+          : body([at('d', t(5)), at('e', t(9))], { page: 2, total_pages: 2 }, win),
+      );
+      const { pages, error } = await walk(apiWith(f.impl).api);
+      expect(error).toBeUndefined();
+      expect(pages).toHaveLength(2);
+    });
+
+    it('an older event before a newer one on the same page is order_mismatch (no page yielded)', async () => {
+      const f = fakeFetch(() =>
+        body([at('a', t(5)), at('b', t(1))], { page: 1, total_pages: 1 }, win),
+      );
+      const { pages, error } = await walk(apiWith(f.impl).api);
+      expect(pages).toHaveLength(0);
+      expect(error).toBeInstanceOf(DatomsEventsWalkIncompleteError);
+      expect(error).toMatchObject({ reason: 'order_mismatch', pagesRead: 0, attempts: 1 });
+    });
+
+    it('a page starting newer than the previous page ended is order_mismatch after the first page', async () => {
+      const f = fakeFetch((c) =>
+        pageOf(c.path) === 1
+          ? body([at('a', t(1)), at('b', t(5))], { page: 1, total_pages: 2 }, win)
+          : body([at('c', t(3))], { page: 2, total_pages: 2 }, win),
+      );
+      const { pages, error } = await walk(apiWith(f.impl).api);
+      expect(pages).toHaveLength(1);
+      expect(error).toMatchObject({ reason: 'order_mismatch', pagesRead: 1, attempts: 1 });
+    });
+
+    it('a resumed walk (startPage) checks from its first page on', async () => {
+      const f = fakeFetch((c) =>
+        body([at('x', t(9)), at('y', t(2))], { page: pageOf(c.path), total_pages: 3 }, win),
+      );
+      const { error } = await walk(apiWith(f.impl).api, { startPage: 3 });
+      expect(error).toMatchObject({ reason: 'order_mismatch', pagesRead: 0 });
     });
   });
 
