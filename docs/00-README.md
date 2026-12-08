@@ -46,6 +46,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0013 | Stale and offline: data-freshness display rules (5 min / 24 h settings; labels, never statuses) |
 | 0014 | API-only scope: show everything the DATOMS API supplies; build nothing it cannot (no placeholders, no derived values) |
 | 0015 | DATOMS Customer Events are the source of Notifications (worker-only, 60 s poll + hourly 24 h sweep, stored as reported, scoped by period; supersedes ADR 0014 for Notifications) |
+| 0016 | Report a data issue: in-app reports by users, stored apart from DATOMS events, recipients by permission and scope (Q64) |
 
 ## Which docs each agent must read
 | Agent | Must read |
