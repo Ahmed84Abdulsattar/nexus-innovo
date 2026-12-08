@@ -246,6 +246,27 @@ for (const viewport of [
       await page.getByRole('button', { name: 'Mark read' }).first().click();
       await expect(bell).not.toHaveAttribute('aria-label', before);
 
+      // A category filter: "Mark these read" marks the loaded events one by one, never a marker (security review L3).
+      await page.getByRole('button', { name: 'Mark these read' }).click();
+      await page
+        .getByRole('alertdialog', { name: 'Mark these read?' })
+        .getByRole('button', { name: 'Mark these read' })
+        .click();
+      await expect(page.getByText('Unread', { exact: true })).toHaveCount(0);
+      expect(
+        await withDb(
+          async (q) =>
+            (
+              (await q('SELECT count(*)::int AS n FROM events.read_marker')) as {
+                rows: { n: number }[];
+              }
+            ).rows[0]!.n,
+        ),
+      ).toBe(0);
+
+      // The project filter only: "Mark all read" moves that project's marker.
+      await page.getByRole('combobox', { name: 'Category' }).selectOption('');
+      await expect(item('E2E crane activity 120')).toBeVisible();
       // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
       // "Mark all read" covers only what the list was read with, so the late event stays unread.
       await withDb(async (q) => {

@@ -1,5 +1,11 @@
 import { http, HttpResponse } from 'msw';
-import type { EventItem, EventPage, MarkEventsReadBody, UnreadCount } from '@nexus/shared';
+import {
+  EVENTS_AS_OF_MARGIN_SECONDS,
+  type EventItem,
+  type EventPage,
+  type MarkEventsReadBody,
+  type UnreadCount,
+} from '@nexus/shared';
 import { mockAssets } from './projectLive';
 import { SAMPLE_PROJECTS } from './sampleProjects';
 
@@ -8,7 +14,7 @@ import { SAMPLE_PROJECTS } from './sampleProjects';
  * `packages/shared/src/schemas/events.ts`; the real-API check is e2e-api/notifications.spec.ts.
  * - `GET /v1/events` `?projectId=&assetId=&category=&from=&to=&unread=true|false&limit=&cursor=`,
  *   newest first by `occurredAt` then `id`; `{ items, nextCursor, window: { from, to }, asOf }`
- *   (`asOf`: the fake's clock when the page was read).
+ *   (`asOf`: the fake's clock when the page was read, minus the API's 120 s margin).
  *   An out-of-scope or unknown `projectId`, and an invisible `assetId`, answer 404 with one body.
  *   `category` is a comma list (at most 10, each 1 to 64 characters, exact match). The window
  *   defaults to the last 7 days; `from >= to`, more than 92 days, or outside 2000 to 2100 is 422.
@@ -347,7 +353,7 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
       items: page,
       nextCursor: offset + limit < rows.length ? encodeCursor(offset + limit, key) : null,
       window: { from: new Date(from).toISOString(), to: new Date(to).toISOString() },
-      asOf: new Date(now()).toISOString(),
+      asOf: new Date(now() - EVENTS_AS_OF_MARGIN_SECONDS * 1000).toISOString(),
     };
     return { status: 200, body };
   }

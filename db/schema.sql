@@ -1113,6 +1113,8 @@ CREATE INDEX event_asset_time_idx   ON events.event (asset_id, occurred_at DESC)
 CREATE INDEX event_time_idx         ON events.event (occurred_at, id);
 -- The unread reads after "mark all read": events Nexus stored after the user's marker (Q89, migration 0018).
 CREATE INDEX event_received_idx     ON events.event (received_at);
+-- A category filter that matches few or no events is an index probe, not a walk of the window (migration 0018, L5).
+CREATE INDEX event_category_time_idx ON events.event (category, occurred_at, id);
 CREATE INDEX event_title_trgm_idx   ON events.event USING gin (title gin_trgm_ops);  -- notification search
 
 -- Events never change (ADR 0015 section 3.3; migration 0015_customer_events). A worker session (role MEMBERSHIP of

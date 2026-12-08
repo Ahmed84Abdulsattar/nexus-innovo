@@ -6,7 +6,7 @@ import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventItem } from '../src/api/queries';
+import { markSeen, type EventItem } from '../src/api/queries';
 import { AccessProvider, type Access } from '../src/auth';
 import { NotificationsPage } from '../src/features/notifications/NotificationsPage';
 import { customWindow, dubaiDayStart, recordedNote } from '../src/features/notifications/time';
@@ -472,7 +472,8 @@ describe('read state', () => {
     const user = userEvent.setup();
     renderPage();
     await loaded();
-    const seenAt = new Date(clock).toISOString();
+    // asOf: the fake's clock when the list was read, minus the API's 120 s margin (security review L1).
+    const seenAt = new Date(clock - 120_000).toISOString();
     // A minute later Nexus stores an event DATOMS recorded late: it happened two hours ago.
     clock += 60_000;
     fake.addEvent(
@@ -510,6 +511,91 @@ describe('read state', () => {
     await waitFor(() =>
       expect(posts()[0]!.body).toEqual({ all: true, before: expect.stringMatching(/Z$/) }),
     );
+  });
+
+  it('L4: the button stays disabled until the list (and its asOf) is loaded', async () => {
+    renderPage();
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeDisabled();
+    await loaded();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled(),
+    );
+  });
+
+  it('L1: events shown on screen but stored inside the 120 s margin are marked one by one', async () => {
+    const clock = Date.now();
+    const base = sampleEvents(clock); // first: it restarts the fake's ids
+    const recent = makeEvent(
+      3,
+      {
+        category: 'fault',
+        ruleTemplateName: 'Stored a minute ago',
+        message: 'Stored a minute ago',
+        receivedAt: new Date(clock - 60_000).toISOString(),
+      },
+      clock,
+    );
+    fake = createEventsFake({ events: [...base, recent], now: () => clock });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[0]!.body).toMatchObject({ all: true });
+    // Only the event the marker does not cover (stored after asOf), as the API names it.
+    expect(posts()[1]!.body).toEqual({
+      items: [{ eventId: recent.id, occurredAt: recent.occurredAt }],
+    });
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+  });
+
+  it('L3: a list filtered by asset says "Mark these read" and marks only its loaded events, never a marker', async () => {
+    const user = userEvent.setup();
+    renderPage(`?asset=${EVENT_ASSETS.generator.id}`);
+    await loaded();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    expect(dialog).toHaveTextContent('3 unread events loaded in this list');
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const body = posts()[0]!.body as { items: { eventId: string }[]; all?: unknown };
+    expect(body.all).toBeUndefined();
+    const generatorIds = sampleEvents()
+      .filter((e) => e.asset?.id === EVENT_ASSETS.generator.id)
+      .map((e) => e.id);
+    expect(body.items.map((i) => i.eventId).sort()).toEqual([...generatorIds].sort());
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+    // Nothing left to mark: the button is disabled.
+    expect(screen.getByRole('button', { name: 'Mark these read' })).toBeDisabled();
+  });
+
+  it('L3: a category filter is "Mark these read" too and moves no marker', async () => {
+    const user = userEvent.setup();
+    renderPage('?category=fault');
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).not.toHaveProperty('all');
+  });
+
+  it('marks loaded events in requests of at most 200', async () => {
+    const clock = Date.now();
+    const many = Array.from({ length: 450 }, (_, n) =>
+      makeEvent(n + 1, { category: 'fault', message: `Event ${n}` }, clock),
+    );
+    fake = createEventsFake({ events: many, now: () => clock });
+    server.use(...eventsHandlers(fake));
+    await markSeen({ events: many });
+    expect(posts().map((p) => (p.body as { items: unknown[] }).items.length)).toEqual([
+      200, 200, 50,
+    ]);
+    expect(fake.readIds.size).toBe(450);
   });
 });
 

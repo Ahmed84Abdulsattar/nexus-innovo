@@ -311,6 +311,27 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
         expect(eventPageSchema.parse(JSON.parse(b)).items).toEqual([]);
       },
     );
+    // D21-04h security review L5: the plan of the asset branch of that list (the shape event-scope.ts builds for an
+    // all-projects reader) probes event_category_time_idx instead of walking the window (migration 0018).
+    await admin.query('SET max_parallel_workers_per_gather = 0');
+    const plan = (
+      await admin.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
+         SELECT e.id FROM events.event e
+           JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
+                AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
+           JOIN core.project pr ON pr.id = pp.project_id
+          WHERE e.occurred_at >= $1::timestamptz AND e.occurred_at < $2::timestamptz
+            AND e.category = ANY($3::text[]) AND pr.retired_at IS NULL
+          ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51`,
+        [from, to, ['no-such-category']],
+      )
+    ).rows.map((r) => r['QUERY PLAN']);
+    await admin.query('RESET max_parallel_workers_per_gather');
+    report.push(`EXPLAIN, 92 days, category matches nothing:\n  ${plan.join('\n  ')}`);
+    expect(plan.join('\n')).toMatch(
+      /(Index (Only )?Scan.* using|Bitmap Index Scan on) \S*category/,
+    );
   }, 120_000);
 
   it('unread count for leadership (100 projects) when every bell event of 30 days was read one by one, no marker', async () => {

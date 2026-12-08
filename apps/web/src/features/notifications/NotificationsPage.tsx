@@ -5,6 +5,7 @@ import {
   readItem,
   useEventList,
   useMarkEventsRead,
+  useMarkSeen,
   useProjectAssets,
   useProjectNames,
   type EventItem as EventData,
@@ -409,8 +410,13 @@ export function NotificationsPage() {
   const [confirmAll, setConfirmAll] = useState(false);
 
   const events = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
-  // When the API read the first page on screen: "Mark all read" covers what Nexus had stored by then (Q89).
-  const seenAsOf = list.data?.pages[0]?.asOf;
+  const markAll = useMarkSeen();
+  // The API's `asOf` of the first page on screen: "Mark all read" covers what Nexus had stored by then (Q89).
+  // Placeholder rows (the previous filters, while new ones load) never count as "seen".
+  const seenAsOf = list.isPlaceholderData ? undefined : list.data?.pages[0]?.asOf;
+  // Security review L3: a list filtered by asset or category marks only its loaded events, one by one; a marker
+  // (global, or the project's for a project-only list) would also cover events the list does not show.
+  const narrowed = Boolean(filters.asset || filters.category);
 
   // Category options: every category seen on this page so far plus the one in the URL; never a list in code.
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
@@ -458,6 +464,14 @@ export function NotificationsPage() {
   const scopeText = filters.project
     ? `every event of ${projectName ?? 'this project'}`
     : 'every event of all your projects';
+  const unreadLoaded = events.filter((event) => !event.read).length;
+  const markLabel = narrowed ? 'Mark these read' : 'Mark all read';
+  const markDescription = narrowed
+    ? `This marks the ${unreadLoaded} unread ${unreadLoaded === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events not loaded yet, and events that arrive later, stay unread.`
+    : `This marks ${scopeText} that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.`;
+  // Security review L4: nothing to mark until the list (and its asOf) is on screen.
+  const markDisabled =
+    seenAsOf === undefined || markAll.isPending || (narrowed && unreadLoaded === 0);
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
@@ -466,16 +480,16 @@ export function NotificationsPage() {
         title="Notifications"
         description={COMPLETENESS_NOTE}
         actions={
-          <Button variant="secondary" onClick={() => setConfirmAll(true)} disabled={mark.isPending}>
-            Mark all read
+          <Button variant="secondary" onClick={() => setConfirmAll(true)} disabled={markDisabled}>
+            {markLabel}
           </Button>
         }
       />
       <TriggerHelp />
       <Filters filters={filters} categories={categories} onChange={update} onClear={clear} />
-      {mark.isError ? (
+      {mark.isError || markAll.isError ? (
         <div className="mt-3">
-          <ErrorState error={mark.error} />
+          <ErrorState error={mark.error ?? markAll.error} />
         </div>
       ) : null}
       <section aria-label="Event list" className="mt-4">
@@ -565,21 +579,21 @@ export function NotificationsPage() {
       <ConfirmDialog
         open={confirmAll}
         onOpenChange={setConfirmAll}
-        title="Mark all read?"
-        description={`This marks ${scopeText} that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.`}
-        confirmLabel="Mark all read"
-        pending={mark.isPending}
-        onConfirm={() =>
-          mark.mutate(
+        title={`${markLabel}?`}
+        description={markDescription}
+        confirmLabel={markLabel}
+        pending={markAll.isPending}
+        onConfirm={() => {
+          if (seenAsOf === undefined) return;
+          markAll.mutate(
             {
-              all: true,
-              ...(filters.project ? { projectId: filters.project } : {}),
               // Q89: only what Nexus had when this list was read; events stored since stay unread.
-              ...(seenAsOf ? { before: seenAsOf } : {}),
+              marker: narrowed ? undefined : { projectId: filters.project, before: seenAsOf },
+              events,
             },
             { onSettled: () => setConfirmAll(false) },
-          )
-        }
+          );
+        }}
       />
     </main>
   );

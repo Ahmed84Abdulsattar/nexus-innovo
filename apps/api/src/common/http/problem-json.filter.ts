@@ -14,7 +14,7 @@ import {
 import { ZodValidationException } from 'nestjs-zod';
 import { correlationId } from './correlation.js';
 import { problemCodeOf } from './problem-code.js';
-import { TooManyRequestsException } from '../rate-limit/rate-limit.js';
+import { RetryLaterException, TooManyRequestsException } from '../rate-limit/rate-limit.js';
 import type { ZodError } from 'zod';
 
 interface Reply {
@@ -89,9 +89,10 @@ export class ProblemJsonFilter implements ExceptionFilter {
 
     reply.status(status).header('content-type', PROBLEM_JSON);
     if (status === 401) reply.header('www-authenticate', 'Bearer');
-    if (exception instanceof TooManyRequestsException) {
+    if (exception instanceof TooManyRequestsException || exception instanceof RetryLaterException) {
       reply.header('retry-after', String(exception.retryAfterSeconds));
     }
+    if (exception instanceof RetryLaterException) detail = BUSY_READ_DETAIL;
     const body: ProblemDetails & { code?: ProblemCode } = {
       type: 'about:blank',
       title: TITLES[status] ?? (status >= 500 ? 'Internal Server Error' : 'Error'),
@@ -106,6 +107,8 @@ export class ProblemJsonFilter implements ExceptionFilter {
 }
 
 const GENERIC_DETAIL = 'Unexpected error.';
+/** The fixed detail of a RetryLaterException (a 503 the client may retry). */
+const BUSY_READ_DETAIL = 'The data is busy. Try again shortly.';
 const MAX_FIELD_ERRORS = 20;
 /** Only these statuses may show the handler's own message; everything else gets fixed text. */
 const OWN_MESSAGE = new Set([401, 403, 409, 429]);

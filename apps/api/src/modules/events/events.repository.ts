@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { EVENTS_AS_OF_MARGIN_SECONDS } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
@@ -156,10 +157,13 @@ export class EventsRepository {
 
   /**
    * One page of the caller's visible events, newest first (`occurred_at`, then `id`), at most `limit` rows (none when
-   * `limit` is 0), and `asOf`: the database time the page was read (`now()` of the read's transaction, UTC text with
-   * microseconds). Every event Nexus had committed by then was there to be listed, so "Mark all read" sends it as
-   * `before` and an event stored later stays unread (Q89). `read` uses the same rule as the unread filter: covered by
-   * the global marker or the marker of the event's in-scope project (by `received_at`), or read one by one.
+   * `limit` is 0), and `asOf`: the start of the read's transaction minus EVENTS_AS_OF_MARGIN_SECONDS (UTC text with
+   * microseconds). `received_at` is the start of the worker transaction that stored an event, and that transaction can
+   * commit after this page is read, so only events COMMITTED before asOf minus the margin are sure to have been there
+   * to be listed (security review L1; the margin is at least the longest worker events transaction). "Mark all read"
+   * sends asOf as `before`: events stored later, or inside the margin, stay unread (Q89). `read` uses the same rule as
+   * the unread filter: covered by the global marker or the marker of the event's in-scope project (by `received_at`),
+   * or read one by one.
    */
   async page(
     access: AccessContext,
@@ -172,9 +176,8 @@ export class EventsRepository {
     return withoutParallelQuery(this.db, async (trx) => {
       // now() is the transaction's start, so it is never later than the snapshot the page is read with.
       const { rows: clock } = await sql<{ as_of: string }>`
-        SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS as_of`.execute(
-        trx,
-      );
+        SELECT to_char((now() - make_interval(secs => ${EVENTS_AS_OF_MARGIN_SECONDS})) AT TIME ZONE 'UTC',
+                       'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS as_of`.execute(trx);
       const asOf = (clock[0] as { as_of: string }).as_of;
       if (limit <= 0) return { rows: [], asOf };
       return { rows: (await query.execute(trx)).rows, asOf };

@@ -174,6 +174,57 @@ export function useMarkEventsRead() {
   });
 }
 
+/** At most this many events per `POST /v1/events/read` with `items` (the API's limit). */
+export const MARK_READ_BATCH = 200;
+
+/** What "Mark all read" / "Mark these read" on the Notifications list sends. */
+export interface MarkSeenInput {
+  /**
+   * Move the caller's marker first (an unfiltered list: global; a project-only list: that project), to `before` =
+   * the list's `asOf`. Omitted for a list filtered by asset or category: a marker would cover far more than the
+   * list shows (security review L3), so only the loaded events are marked.
+   */
+  marker?: { projectId?: string | undefined; before: string } | undefined;
+  /** The loaded events. The unread ones a marker does not cover are marked one by one, 200 per request. */
+  events: readonly EventItem[];
+}
+
+/**
+ * "Mark all read" and "Mark these read" (D21-04h). With a marker, the API moves it to the list's `asOf`, which is
+ * already 120 s before the list was read (Q89, security review L1), so events shown on screen but stored in those
+ * last 120 s are not covered: they were seen, so they are marked one by one, like every loaded event without a marker.
+ */
+export async function markSeen(input: MarkSeenInput): Promise<void> {
+  let readBefore: string | null = null;
+  const marker = input.marker;
+  if (marker) {
+    const moved = await markEventsRead({
+      all: true,
+      ...(marker.projectId ? { projectId: marker.projectId } : {}),
+      before: marker.before,
+    });
+    readBefore = moved.readBefore ?? null;
+  }
+  // Both times are UTC text with microseconds from the API, so they compare as text.
+  const covered = (event: EventItem) =>
+    readBefore !== null &&
+    event.receivedAt <= readBefore &&
+    (!marker?.projectId || event.project?.id === marker.projectId);
+  const todo = input.events.filter((event) => !event.read && !covered(event));
+  for (let start = 0; start < todo.length; start += MARK_READ_BATCH) {
+    await markEventsRead({ items: todo.slice(start, start + MARK_READ_BATCH).map(readItem) });
+  }
+}
+
+/** `markSeen`, then every events query is asked again (only the API knows the read state). */
+export function useMarkSeen() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: markSeen,
+    onSettled: () => client.invalidateQueries({ queryKey: eventsKey }),
+  });
+}
+
 /** The read-state pair the API checks for one event. */
 export const readItem = (event: Pick<EventItem, 'id' | 'occurredAt'>) => ({
   eventId: event.id,

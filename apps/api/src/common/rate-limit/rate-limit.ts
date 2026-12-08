@@ -11,6 +11,17 @@ export class TooManyRequestsException extends HttpException {
 }
 
 /**
+ * 503 carrying the Retry-After seconds: a read the database cancelled at the pool's statement_timeout (57014), so
+ * the client retries later instead of getting a 500 (D21-04h security review L5). ProblemJsonFilter sets the header
+ * and a fixed detail.
+ */
+export class RetryLaterException extends HttpException {
+  constructor(readonly retryAfterSeconds: number) {
+    super('The data is busy. Retry later.', HttpStatus.SERVICE_UNAVAILABLE);
+  }
+}
+
+/**
  * Cleans the client address Fastify derived from X-Forwarded-For before anything keys or stores it.
  * Some proxies (Application Gateway v2) append a port: "1.2.3.4:5000" or "[2001:db8::1]:5000". The
  * port is removed. When what is left is still not an IP address, the entry is garbage and the

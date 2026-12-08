@@ -26,6 +26,7 @@ import { z } from 'zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
+import { EventReadLimiter } from './event-read-limiter.js';
 import { EventsService } from './events.service.js';
 
 class EventListQueryDto extends createZodDto(eventListQuerySchema) {}
@@ -37,6 +38,21 @@ class MarkEventsReadBodyDto extends createZodDto(markEventsReadBodySchema) {}
 class MarkEventsReadResponseDto extends createDto(markEventsReadResponseSchema) {}
 
 const assetIdSchema = z.uuid();
+
+/** The reads answer 429 above 2 concurrent reads per user and 503 at the statement timeout, with Retry-After (L5). */
+const PROBLEM = {
+  [PROBLEM_JSON]: { schema: { $ref: '#/components/schemas/ProblemDetails' } },
+} as const;
+const TOO_MANY = {
+  status: 429,
+  description: 'The caller already has 2 event reads running (per API replica); see Retry-After.',
+  content: PROBLEM,
+} as const;
+const BUSY = {
+  status: 503,
+  description: 'The database cancelled the read at the statement timeout; see Retry-After.',
+  content: PROBLEM,
+} as const;
 
 /** `projectId` or `assetId` unknown, out of scope or invisible: one body for all (no oracle). */
 const NOT_FOUND = {
@@ -53,19 +69,24 @@ const NOT_FOUND = {
 @ApiTags('events')
 @Controller('events')
 export class EventsController {
-  constructor(@Inject(EventsService) private readonly service: EventsService) {}
+  constructor(
+    @Inject(EventsService) private readonly service: EventsService,
+    @Inject(EventReadLimiter) private readonly limiter: EventReadLimiter,
+  ) {}
 
   /** The caller's visible events, newest first, every category, as reported. Always time-bounded (default 7 days). */
   @RequirePermission('events.read')
   @Get()
   @Header('Cache-Control', 'no-store')
   @ApiResponse(NOT_FOUND)
+  @ApiResponse(TOO_MANY)
+  @ApiResponse(BUSY)
   @ZodResponse({ status: 200, description: 'Events, newest first.', type: EventPageDto })
   async list(
     @CurrentAuth() auth: CurrentAuthValue,
     @Query() query: EventListQueryDto,
   ): Promise<EventPageDto> {
-    return this.service.list(auth, {}, query);
+    return this.limiter.run(auth.userId, () => this.service.list(auth, {}, query));
   }
 
   /** The bell: unread visible events of the `events.bell_categories` within `events.unread_window_days`, capped at 100. */
@@ -73,12 +94,14 @@ export class EventsController {
   @Get('unread-count')
   @Header('Cache-Control', 'no-store')
   @ApiResponse(NOT_FOUND)
+  @ApiResponse(TOO_MANY)
+  @ApiResponse(BUSY)
   @ZodResponse({ status: 200, description: 'Unread count.', type: UnreadCountDto })
   async unreadCount(
     @CurrentAuth() auth: CurrentAuthValue,
     @Query() query: UnreadCountQueryDto,
   ): Promise<UnreadCountDto> {
-    return this.service.unreadCount(auth, query.projectId);
+    return this.limiter.run(auth.userId, () => this.service.unreadCount(auth, query.projectId));
   }
 
   /** Marks events read one by one (`items`) or moves the caller's marker (`all`). Invisible events are ignored. */
@@ -100,11 +123,16 @@ export class EventsController {
 @ApiTags('assets')
 @Controller('assets/:assetId')
 export class AssetEventsController {
-  constructor(@Inject(EventsService) private readonly service: EventsService) {}
+  constructor(
+    @Inject(EventsService) private readonly service: EventsService,
+    @Inject(EventReadLimiter) private readonly limiter: EventReadLimiter,
+  ) {}
 
   @RequirePermission('events.read')
   @Get('events')
   @Header('Cache-Control', 'no-store')
+  @ApiResponse(TOO_MANY)
+  @ApiResponse(BUSY)
   @ZodResponse({
     status: 200,
     description: 'Events of the asset, newest first.',
@@ -116,7 +144,9 @@ export class AssetEventsController {
     @Query() query: AssetEventListQueryDto,
   ): Promise<EventPageDto> {
     if (!assetIdSchema.safeParse(assetId).success) throw new NotFoundException('Asset not found.');
-    const id = await this.service.requireAsset(auth, assetId);
-    return this.service.list(auth, { assetId: id }, query);
+    return this.limiter.run(auth.userId, async () => {
+      const id = await this.service.requireAsset(auth, assetId);
+      return this.service.list(auth, { assetId: id }, query);
+    });
   }
 }

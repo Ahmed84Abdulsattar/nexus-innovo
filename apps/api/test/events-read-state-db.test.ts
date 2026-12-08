@@ -8,6 +8,7 @@ import {
   type UnreadCount,
 } from '@nexus/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EventReadLimiter } from '../src/modules/events/event-read-limiter.js';
 import {
   A,
   B,
@@ -266,13 +267,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     expect(rows.rows[0].n).toBe(1);
   });
 
-  it('"mark all read" with `before` = the list\'s asOf leaves events stored after the list was read unread (Q89)', async () => {
+  it('"mark all read" with `before` = the list\'s asOf (120 s before the read) leaves events stored after it unread (Q89, L1)', async () => {
     const XB = (
       await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
     ).rows[0]?.id;
+    // Everything stored so far was stored more than the margin ago.
+    await f.admin.query(
+      `UPDATE events.event SET received_at = received_at - interval '10 minutes'`,
+    );
+    // Stored a minute before the list is read: listed, but inside the 120 s margin (its storing transaction could
+    // have committed after the read), so "mark all read" does not cover it.
+    ev['insideMargin'] = await f.addEvent({
+      at: new Date(Date.now() - 2 * HOUR),
+      receivedAt: new Date(Date.now() - 60_000),
+      asset: XB,
+      category: 'fault',
+    });
+    const readAt = Date.now();
     const seen = await list('leadership');
+    expect(seen.items.map((i) => name(i.id))).toContain('insideMargin');
     expect(seen.asOf).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
-    expect(Math.abs(Date.parse(seen.asOf) - Date.now())).toBeLessThan(60_000);
+    // asOf = the database's now() minus EVENTS_AS_OF_MARGIN_SECONDS (120 s).
+    expect(Math.abs(readAt - 120_000 - Date.parse(seen.asOf))).toBeLessThan(30_000);
     // A window older than the unread window reads no rows, and still answers asOf.
     const empty = await list(
       'leadership',
@@ -289,8 +305,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     });
     const res = await mark('leadership', { all: true, before: seen.asOf });
     expect(res.readBefore).toBe(seen.asOf);
-    expect(await count('leadership')).toEqual({ count: 1, capped: false });
+    expect(await count('leadership')).toEqual({ count: 2, capped: false });
     expect((await list('leadership', '&unread=true')).items.map((i) => name(i.id))).toEqual([
+      'insideMargin',
       'afterView',
     ]);
   });
@@ -304,8 +321,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     const XB = (
       await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
     ).rows[0]?.id;
-    const before = await count('site_user'); // b1 and afterView (c1 was read one by one)
-    expect(before).toEqual({ count: 2, capped: false });
+    const before = await count('site_user'); // b1, insideMargin and afterView (c1 was read one by one)
+    expect(before).toEqual({ count: 3, capped: false });
     await f.admin.query(
       `INSERT INTO events.read_marker (user_id, project_id, read_before) VALUES ($1, NULL, now() - interval '1 hour')`,
       [site],
@@ -323,10 +340,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
       asset: XB,
       category: 'fault',
     });
-    // b1 and afterView were stored after the old marker too, so they stay unread.
-    expect(await count('site_user')).toEqual({ count: 3, capped: false });
+    // b1, insideMargin and afterView were stored after the old marker too, so they stay unread.
+    expect(await count('site_user')).toEqual({ count: 4, capped: false });
     const unread = (await list('site_user', '&unread=true')).items.map((i) => name(i.id)).sort();
-    expect(unread).toEqual(['afterView', 'b1', 'storedAfter']);
+    expect(unread).toEqual(['afterView', 'b1', 'insideMargin', 'storedAfter']);
     // Marking `storedBefore` one by one: a marker covers it, so it is read and gets no row.
     expect(await mark('site_user', { items: [pair(ev['storedBefore'])] })).toEqual({ marked: 1 });
     const rows = await f.admin.query(
@@ -350,6 +367,50 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   });
 
   describe('errors', () => {
+    it('L5: a third concurrent event read of one user is 429 with Retry-After; other users are not affected', async () => {
+      const limiter = f.app.get(EventReadLimiter);
+      const pm = await f.userId('project_manager');
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const running = [limiter.run(pm, () => held), limiter.run(pm, () => held)];
+      try {
+        for (const url of [
+          '/v1/events',
+          '/v1/events/unread-count',
+          `/v1/assets/${(await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG A'`)).rows[0]?.id}/events`,
+        ]) {
+          const res = await f.get(url, 'project_manager');
+          expect(res.statusCode, url).toBe(429);
+          expect(res.headers['retry-after']).toBe('2');
+          expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+        }
+        expect((await f.get('/v1/events/unread-count', 'admin')).statusCode).toBe(200);
+      } finally {
+        release();
+        await Promise.all(running);
+      }
+      expect(limiter.running(pm)).toBe(0);
+      expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
+    });
+
+    it('L5: a read the database cancels at the statement timeout (57014) is 503 with Retry-After, never 500', async () => {
+      // The API's settings read waits for this lock until the pool's 5 s statement_timeout cancels it.
+      await f.admin.query('BEGIN');
+      try {
+        await f.admin.query('LOCK TABLE core.setting IN ACCESS EXCLUSIVE MODE');
+        const res = await f.get('/v1/events/unread-count', 'project_manager');
+        expect(res.statusCode, res.body).toBe(503);
+        expect(res.headers['retry-after']).toBe('10');
+        expect(JSON.parse(res.body)).toMatchObject({
+          status: 503,
+          detail: 'The data is busy. Try again shortly.',
+        });
+      } finally {
+        await f.admin.query('ROLLBACK');
+      }
+      expect(f.app.get(EventReadLimiter).running(await f.userId('project_manager'))).toBe(0);
+    }, 30_000);
+
     it('401 without a token and 403 for the viewer', async () => {
       expect((await f.get('/v1/events/unread-count', null)).statusCode).toBe(401);
       expect((await f.post('/v1/events/read', { all: true }, null)).statusCode).toBe(401);

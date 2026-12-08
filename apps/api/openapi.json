@@ -4594,6 +4594,26 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "The caller already has 2 event reads running (per API replica); see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cancelled the read at the statement timeout; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4665,6 +4685,26 @@
           },
           "422": {
             "description": "Validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller already has 2 event reads running (per API replica); see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cancelled the read at the statement timeout; see Retry-After.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4884,6 +4924,26 @@
           },
           "422": {
             "description": "Validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller already has 2 event reads running (per API replica); see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cancelled the read at the statement timeout; see Retry-After.",
             "content": {
               "application/problem+json": {
                 "schema": {

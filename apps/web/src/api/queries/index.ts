@@ -34,10 +34,13 @@ export {
   fetchEvents,
   fetchUnreadCount,
   markEventsRead,
+  markSeen,
+  MARK_READ_BATCH,
   readItem,
   useAssetEvents,
   useEventList,
   useMarkEventsRead,
+  useMarkSeen,
   useProjectEvents,
   useUnreadEventCount,
   type EventItem,
@@ -45,6 +48,7 @@ export {
   type EventPage,
   type EventRuleParam,
   type EventWindow,
+  type MarkSeenInput,
   type UnreadCount,
 } from './useEvents';
 export {

@@ -19,10 +19,18 @@
 --     the same machine). The table has no rows yet in any environment (nothing writes it before
 --     D21-03e), so the build is instant; on a partitioned table the index is created on every partition, present and
 --     future.
+--   * Index event_category_time_idx ON events.event (category, occurred_at, id) (D21-04h security review L5). A
+--     `category` filter that matches few or no events (any text up to 64 characters, a cheap request) made the list walk
+--     the whole window through event_time_idx and drop every row: on 1 M events the leadership 92-day request with a
+--     category that matches nothing took 470 ms to over 2 s (p95, the 5 s statement timeout once on a busy machine).
+--     With the index each partition is one index probe per category value (p95 9.6 ms; EXPLAIN in the D21-04h fix commit), and
+--     the bell's `category = ANY(bell_categories)` can use it too.
 -- Self-contained: needs only events.event (0001).
 
 -- Up Migration
 CREATE INDEX event_received_idx ON events.event (received_at);
+CREATE INDEX event_category_time_idx ON events.event (category, occurred_at, id);
 
 -- Down Migration
+DROP INDEX events.event_category_time_idx;
 DROP INDEX events.event_received_idx;
