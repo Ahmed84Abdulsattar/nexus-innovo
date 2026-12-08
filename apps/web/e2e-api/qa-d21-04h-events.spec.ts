@@ -173,7 +173,8 @@ for (const viewport of [
           !url.searchParams.has('cursor') &&
           res.ok()
         ) {
-          const body = (await res.json()) as { asOf?: string };
+          // A response still arriving when the test ends (a 60 s refresh) has no body to read: ignore it.
+          const body = (await res.json().catch(() => ({}))) as { asOf?: string };
           if (body.asOf) asOfs.push(body.asOf);
         }
       });
