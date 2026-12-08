@@ -37,6 +37,7 @@ import {
 } from './components/EventParts';
 import { RuleParamsTable } from './components/RuleParamsTable';
 import {
+  coversUnreadWindow,
   hasFilters,
   NO_FILTERS,
   parseFilters,
@@ -416,8 +417,10 @@ export function NotificationsPage() {
   // before a failed request (re-check Nit-2): their asOf is stale, and the error is what is on screen.
   const seenAsOf = list.isPlaceholderData || list.isError ? undefined : list.data?.pages[0]?.asOf;
   // Security review L3: a list filtered by asset or category marks only its loaded events, one by one; a marker
-  // (global, or the project's for a project-only list) would also cover events the list does not show.
-  const narrowed = Boolean(filters.asset || filters.category);
+  // (global, or the project's for a project-only list) would also cover events the list does not show. Q100 (Ahmed,
+  // 2026-12-08): the same for a period that does not cover the bell's whole unread window (the default 7 days, or 24
+  // hours), so unseen events of 8 to 30 days ago stay unread.
+  const narrowed = Boolean(filters.asset || filters.category) || !coversUnreadWindow(filters);
 
   // Category options: every category seen on this page so far plus the one in the URL; never a list in code.
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
@@ -468,7 +471,7 @@ export function NotificationsPage() {
   const unreadLoaded = events.filter((event) => !event.read).length;
   const markLabel = narrowed ? 'Mark these read' : 'Mark all read';
   const markDescription = narrowed
-    ? `This marks the ${unreadLoaded} unread ${unreadLoaded === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events not loaded yet, and events that arrive later, stay unread.`
+    ? `This marks the ${unreadLoaded} unread ${unreadLoaded === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events outside this list's period and filters, events not loaded yet, and events that arrive later stay unread.`
     : `This marks ${scopeText} that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.`;
   // Security review L4: nothing to mark until the list (and its asOf) is on screen; Nit-2: nor after a failed request.
   const markDisabled =

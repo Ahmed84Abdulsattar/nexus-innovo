@@ -11,8 +11,18 @@ import { markSeen, type EventItem } from '../src/api/queries';
 import { eventReadRetry } from '../src/api/queries/useEvents';
 import { AccessProvider, type Access } from '../src/auth';
 import { NotificationsPage } from '../src/features/notifications/NotificationsPage';
-import { customWindow, dubaiDayStart, recordedNote } from '../src/features/notifications/time';
-import { parseFilters, toSearchParams } from '../src/features/notifications/filters';
+import {
+  customWindow,
+  dubaiDayStart,
+  dubaiToday,
+  recordedNote,
+} from '../src/features/notifications/time';
+import {
+  coversUnreadWindow,
+  NO_FILTERS,
+  parseFilters,
+  toSearchParams,
+} from '../src/features/notifications/filters';
 import {
   EVENT_ASSETS,
   EVENT_PROJECT_A,
@@ -450,7 +460,7 @@ describe('read state', () => {
 
   it('"Mark all read" asks first, then moves the marker for the chosen project', async () => {
     const user = userEvent.setup();
-    renderPage(`?project=${EVENT_PROJECT_A.id}`);
+    renderPage(`?project=${EVENT_PROJECT_A.id}&range=30d`);
     await loaded();
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
@@ -473,7 +483,7 @@ describe('read state', () => {
     fake = createEventsFake({ events: sampleEvents(clock), now: () => clock });
     server.use(...eventsHandlers(fake));
     const user = userEvent.setup();
-    renderPage();
+    renderPage('?range=30d');
     await loaded();
     // asOf: the fake's clock when the list was read, minus the API's 120 s margin (security review L1).
     const seenAt = new Date(clock - 120_000).toISOString();
@@ -503,7 +513,7 @@ describe('read state', () => {
 
   it('"Mark all read" without a project marks everything; Cancel sends nothing', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPage('?range=30d');
     await loaded();
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     await user.click(await screen.findByRole('button', { name: 'Cancel' }));
@@ -517,7 +527,7 @@ describe('read state', () => {
   });
 
   it('L4: the button stays disabled until the list (and its asOf) is loaded', async () => {
-    renderPage();
+    renderPage('?range=30d');
     expect(screen.getByRole('button', { name: 'Mark all read' })).toBeDisabled();
     await loaded();
     await waitFor(() =>
@@ -527,7 +537,7 @@ describe('read state', () => {
 
   it('Nit-2: a failed refetch disables the button again; the stale asOf is never sent', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPage('?range=30d');
     await loaded();
     const button = () => screen.getByRole('button', { name: 'Mark all read' });
     await waitFor(() => expect(button()).toBeEnabled());
@@ -567,7 +577,7 @@ describe('read state', () => {
     fake = createEventsFake({ events: [...base, recent], now: () => clock });
     server.use(...eventsHandlers(fake));
     const user = userEvent.setup();
-    renderPage();
+    renderPage('?range=30d');
     await loaded();
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
@@ -579,6 +589,77 @@ describe('read state', () => {
       items: [{ eventId: recent.id, occurredAt: recent.occurredAt }],
     });
     await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+  });
+
+  it('Q100: the default 7-day view is "Mark these read"; an unseen event 8 to 30 days old stays unread', async () => {
+    const clock = Date.now();
+    const base = sampleEvents(clock); // first: it restarts the fake's ids
+    const old = makeEvent(
+      10 * 24 * 60,
+      { category: 'fault', ruleTemplateName: 'Ten days ago', message: 'Ten days ago' },
+      clock,
+    );
+    fake = createEventsFake({ events: [...base, old], now: () => clock });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    expect(screen.queryByText('Ten days ago')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    const shown = screen.getAllByText('Unread').length;
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    expect(dialog).toHaveTextContent(`${shown} unread events loaded in this list`);
+    expect(dialog).toHaveTextContent("Events outside this list's period and filters");
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const body = posts()[0]!.body as { items: { eventId: string }[] };
+    expect(body).not.toHaveProperty('all');
+    expect(body.items).toHaveLength(shown);
+    expect(body.items.map((i) => i.eventId)).not.toContain(old.id);
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+    // No marker moved: the 30-day view (the bell's window) still shows the old event as unread.
+    expect(fake.readIds.has(old.id)).toBe(false);
+    await user.selectOptions(screen.getByLabelText('Time'), '30d');
+    await waitFor(() => expect(rowWith('Ten days ago')).toHaveTextContent('Unread'));
+    expect(screen.getAllByText('Unread')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled();
+  });
+
+  it('Q100: the last 24 hours are "Mark these read" and post only the loaded events of that day', async () => {
+    const user = userEvent.setup();
+    renderPage('?range=24h');
+    await loaded();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    const shown = screen.getAllByText('Unread').length;
+    expect(shown).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const body = posts()[0]!.body as { items: { eventId: string; occurredAt: string }[] };
+    expect(body).not.toHaveProperty('all');
+    expect(body.items).toHaveLength(shown);
+    const dayAgo = Date.now() - 24 * 3_600_000 - 60_000;
+    for (const item of body.items) expect(Date.parse(item.occurredAt)).toBeGreaterThan(dayAgo);
+  });
+
+  it('Q100: 30 days, or custom dates covering the last 30 days up to today, keep "Mark all read"', async () => {
+    const day = 86_400_000;
+    const wide = `?range=custom&from=${dubaiToday(Date.now() - 40 * day)}&to=${dubaiToday()}`;
+    for (const search of ['?range=30d', wide]) {
+      const { unmount } = renderPage(search);
+      await loaded();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled(),
+      );
+      unmount();
+    }
+    // Wide, but ending yesterday: today's events are not in it.
+    const past = `?range=custom&from=${dubaiToday(Date.now() - 40 * day)}&to=${dubaiToday(Date.now() - day)}`;
+    renderPage(past);
+    await screen.findByRole('button', { name: 'Mark these read' });
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
   });
 
   it('L3: a list filtered by asset says "Mark these read" and marks only its loaded events, never a marker', async () => {
@@ -720,6 +801,29 @@ describe('states', () => {
 });
 
 describe('helpers', () => {
+  it('Q100: only a period reaching back the whole unread window and up to now covers it', () => {
+    const now = Date.parse('2026-12-08T08:00:00Z'); // 12:00 in Dubai
+    const day = 86_400_000;
+    const view = (range: '24h' | '7d' | '30d') => ({ ...NO_FILTERS, range });
+    const custom = (from: string, to: string) => ({
+      ...NO_FILTERS,
+      range: 'custom' as const,
+      from,
+      to,
+    });
+    expect(coversUnreadWindow(view('24h'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(view('7d'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(view('30d'), 30, now)).toBe(true);
+    // Derived from the window, not from a list of ranges.
+    expect(coversUnreadWindow(view('7d'), 7, now)).toBe(true);
+    expect(coversUnreadWindow(view('30d'), 31, now)).toBe(false);
+    expect(coversUnreadWindow(custom('2026-11-01', '2026-12-08'), 30, now)).toBe(true);
+    expect(coversUnreadWindow(custom('2026-11-08', '2026-12-08'), 30, now)).toBe(true);
+    expect(coversUnreadWindow(custom('2026-11-20', '2026-12-08'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(custom('2026-10-01', '2026-12-07'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(custom('2026-10-01', '2026-12-07'), 30, now - day)).toBe(true);
+  });
+
   it('Dubai days start at 20:00 UTC the day before; bad dates are rejected', () => {
     expect(dubaiDayStart('2026-12-04')).toBe(Date.parse('2026-12-03T20:00:00Z'));
     expect(dubaiDayStart('2026-02-30')).toBeNull();

@@ -264,8 +264,12 @@ for (const viewport of [
         ),
       ).toBe(0);
 
-      // The project filter only: "Mark all read" moves that project's marker.
+      // The project filter only, over the bell's 30-day window (Q100: a narrower period is "Mark these read"):
+      // "Mark all read" moves that project's marker.
       await page.getByRole('combobox', { name: 'Category' }).selectOption('');
+      await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
+      await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
+      await expect(page).toHaveURL(/range=30d/);
       await expect(item('E2E crane activity 120')).toBeVisible();
       // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
       // "Mark all read" covers only what the list was read with, so the late event stays unread.

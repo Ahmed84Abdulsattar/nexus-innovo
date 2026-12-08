@@ -199,8 +199,11 @@ for (const [name, viewport] of Object.entries(viewports)) {
         page.getByRole('banner').getByRole('link', { name: /^Notifications, \d+ unread$/ }),
       ).toBeVisible();
 
-      // Without a filter: Mark all read, after the confirmation: the badge goes.
+      // Without a filter, over the bell's 30-day window (Q100: the default 7 days is "Mark these read"):
+      // Mark all read, after the confirmation: the badge goes.
       await page.getByRole('combobox', { name: 'Category' }).selectOption('');
+      await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
+      await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
       await expect(page.getByText('8 events shown, newest first.')).toBeVisible();
       await page.getByRole('button', { name: 'Mark all read' }).click();
       const dialog = page.getByRole('alertdialog', { name: 'Mark all read?' });

@@ -1,3 +1,4 @@
+import { DEFAULT_EVENTS_SETTINGS } from '@nexus/shared';
 import type { EventListFilters } from '../../api/queries';
 import { customWindow } from './time';
 
@@ -112,6 +113,26 @@ export function toListFilters(filters: NotificationFilters): EventListFilters {
       hours: RANGE_HOURS[filters.range === 'custom' ? DEFAULT_RANGE : filters.range],
     },
   };
+}
+
+/**
+ * Whether the list's period covers the bell's whole unread window (Q100, Ahmed 2026-12-08): it reaches back at least
+ * `unreadWindowDays` and up to now. Only then may "Mark all read" move a marker; a narrower period ("Last 7 days", the
+ * default, or "Last 24 hours", or custom dates that start later or end before today) is "Mark these read" and marks
+ * only the loaded events, so unseen unread events outside it stay unread. Derived from the window, never from a list
+ * of ranges. The API's `events.unread_window_days` is a setting the web cannot read; the web uses the shared default
+ * (30 days, `DEFAULT_EVENTS_SETTINGS`), so a different setting needs this default changed too (Q100).
+ */
+export function coversUnreadWindow(
+  filters: NotificationFilters,
+  unreadWindowDays: number = DEFAULT_EVENTS_SETTINGS.unreadWindowDays,
+  now: number = Date.now(),
+): boolean {
+  const window = toListFilters(filters).window;
+  const span = unreadWindowDays * 86_400_000;
+  // A window of hours always ends at the time of the request.
+  if ('hours' in window) return window.hours * 3_600_000 >= span;
+  return Date.parse(window.from) <= now - span && Date.parse(window.to) >= now;
 }
 
 /** `/notifications?asset=...&project=...`: the "See all" link of a recent-events box. */
