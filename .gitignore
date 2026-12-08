@@ -17,6 +17,8 @@ coverage/
 
 # Claude Code personal settings (shared settings are .claude/settings.json)
 .claude/settings.local.json
+# Claude Code agent work copies (one full copy of the repo per agent, local only)
+.claude/worktrees/
 
 # editors / OS
 .DS_Store
