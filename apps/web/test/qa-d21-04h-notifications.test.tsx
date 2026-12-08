@@ -1,4 +1,4 @@
-import type { PermissionKey } from '@nexus/shared';
+import { EVENTS_AS_OF_MARGIN_SECONDS, type PermissionKey } from '@nexus/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -18,10 +18,10 @@ import { server } from '../src/test/server';
 
 /**
  * D21-04h QA (Q89, Q90; Ahmed 2026-12-07), against the MSW fake of the events API:
- * - the "See all" link of an asset (`?asset=` only) asks for the asset with no project, and "Mark all read" there
- *   covers all the user's projects, with the exact confirm text;
- * - `before` is the `asOf` of the list on screen, also after the list was asked again (it follows the newest page,
- *   never the first one ever loaded).
+ * - the "See all" link of an asset (`?asset=` only) asks for the asset with no project; there the button is "Mark these
+ *   read" (security review L3): it posts only the loaded unread events of that asset and never moves a marker;
+ * - `before` is the `asOf` of the list on screen (the read time minus EVENTS_AS_OF_MARGIN_SECONDS), also after the
+ *   list was asked again (it follows the newest page, never the first one ever loaded).
  */
 const PERMISSIONS: PermissionKey[] = [
   'portfolio.read',
@@ -59,22 +59,27 @@ const posts = () => fake.requests.filter((r) => r.path === '/v1/events/read');
 const loaded = () => screen.findByRole('region', { name: 'Events' });
 
 describe('Q90: the asset-only "See all" link', () => {
-  it('asks for the asset without a project; "Mark all read" covers all projects and says so', async () => {
+  it('asks for the asset without a project; "Mark these read" posts its loaded unread events, never a marker', async () => {
     const user = userEvent.setup();
     renderPage(`?asset=${EVENT_ASSETS.generator.id}`);
     await loaded();
     const query = lists()[0]!.query;
     expect(query['assetId']).toBe(EVENT_ASSETS.generator.id);
     expect(query['projectId']).toBeUndefined();
-    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    const shown = fake.events.filter((e) => e.asset?.id === EVENT_ASSETS.generator.id && !e.read);
+    expect(shown.length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
     expect(dialog).toHaveTextContent(
-      'This marks every event of all your projects that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.',
+      `This marks the ${shown.length} unread ${shown.length === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events not loaded yet, and events that arrive later, stay unread.`,
     );
-    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
-    await waitFor(() =>
-      expect(posts()[0]!.body).toEqual({ all: true, before: new Date(clock).toISOString() }),
-    );
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    // Only `items`, and only this asset's events: no marker moved for any project.
+    for (const post of posts()) expect(post.body).not.toHaveProperty('all');
+    const ids = posts().flatMap((p) => (p.body as { items: { eventId: string }[] }).items);
+    expect(ids.map((i) => i.eventId).sort()).toEqual(shown.map((e) => e.id).sort());
   });
 });
 
@@ -94,14 +99,15 @@ describe('Q89: `before` is the asOf of the list on screen', () => {
     const user = userEvent.setup();
     renderPage();
     await loaded();
-    const first = new Date(clock).toISOString();
+    const asOf = (at: number) => new Date(at - EVENTS_AS_OF_MARGIN_SECONDS * 1000).toISOString();
+    const first = asOf(clock);
     // Five minutes later the user marks one event read: the list is asked again with the new clock.
     clock += 5 * 60_000;
     const before = lists().length;
     const buttons = screen.getAllByRole('button', { name: 'Mark read' }).length;
     await user.click(screen.getAllByRole('button', { name: 'Mark read' })[0]!);
     await waitFor(() => expect(lists().length).toBeGreaterThan(before));
-    const second = new Date(clock).toISOString();
+    const second = asOf(clock);
     expect(second).not.toBe(first);
     // Wait until the refreshed page is on screen (nothing is patched locally: one "Mark read" button fewer).
     await waitFor(() =>
@@ -111,7 +117,9 @@ describe('Q89: `before` is the asOf of the list on screen', () => {
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
     await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
-    await waitFor(() => expect(posts()).toHaveLength(2));
+    await waitFor(() => expect(posts().length).toBeGreaterThanOrEqual(2));
+    // The marker first, at the newest asOf; then (L1) any shown event stored inside the margin, one by one.
     expect(posts()[1]!.body).toEqual({ all: true, before: second });
+    for (const post of posts().slice(2)) expect(post.body).toHaveProperty('items');
   });
 });
