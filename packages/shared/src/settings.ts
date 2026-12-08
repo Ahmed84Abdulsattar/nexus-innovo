@@ -55,6 +55,11 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'telemetry.expected_packets_per_minute',
   'catalogue.retire_after_misses',
   'catalogue.retire_max_fraction',
+  // DATOMS List Sites in the catalogue sync (D21-06, migration 0020; parsed by parseSiteCatalogueSettings below).
+  // Deploy-only: the switch decides whether the worker calls DATOMS for sites, and the retire cap guards against a
+  // mass retirement. The 0011 guard refuses both to the API role (every catalogue.* key but interval_minutes).
+  'catalogue.sites_enabled',
+  'catalogue.retire_max_sites_per_run',
   'retention.packet_days',
   'retention.rollup_5m_days',
   'retention.rollup_1h_days',
@@ -132,4 +137,72 @@ export function parseAdminSettingValue(key: string, value: unknown): SettingValu
     };
   }
   return { ok: true, key: k, value: parsed.data };
+}
+
+/**
+ * The site settings of the catalogue sync (D21-06, migration 0020), read by the worker at every catalogue run.
+ *
+ * - `catalogue.sites_enabled`: boolean, seeded `true`. Read the source's site list (DATOMS List Sites) with each sync.
+ *   Missing or not a boolean → **false** (fail closed: no sites call, sites come from the asset list as before), like
+ *   `events.enabled` (events-settings.ts).
+ * - `catalogue.retire_max_sites_per_run`: whole number 0 to 100, seeded and default 1. The most sites one sync may
+ *   retire; if more are due, none is retired and the run records `site_retire_blocked`. A count, not a fraction: with a
+ *   handful of sites any single retirement is above `catalogue.retire_max_fraction`.
+ *
+ * A bad value never throws and never loosens anything. Every key that was present but invalid is listed in `invalid`,
+ * so the caller logs the key name only (never the stored value). A missing key is not "invalid": the default applies.
+ */
+export const SITE_CATALOGUE_SETTING_KEYS = [
+  'catalogue.sites_enabled',
+  'catalogue.retire_max_sites_per_run',
+] as const;
+
+export interface SiteCatalogueSettings {
+  sitesEnabled: boolean;
+  retireMaxSitesPerRun: number;
+}
+
+/** What the sync uses when nothing valid is stored. `sitesEnabled` is false here (fail closed); the migration seeds true. */
+export const DEFAULT_SITE_CATALOGUE_SETTINGS: Readonly<SiteCatalogueSettings> = Object.freeze({
+  sitesEnabled: false,
+  retireMaxSitesPerRun: 1,
+});
+
+/** Bounds of `catalogue.retire_max_sites_per_run` (inclusive). */
+export const RETIRE_MAX_SITES_PER_RUN_RANGE = Object.freeze({ min: 0, max: 100 });
+
+const retireMaxSitesSchema = z
+  .number()
+  .int()
+  .min(RETIRE_MAX_SITES_PER_RUN_RANGE.min)
+  .max(RETIRE_MAX_SITES_PER_RUN_RANGE.max);
+
+export interface ParsedSiteCatalogueSettings {
+  settings: SiteCatalogueSettings;
+  /** Keys that were present but invalid (log the key name only). */
+  invalid: string[];
+}
+
+export function parseSiteCatalogueSettings(
+  values: Readonly<Record<string, unknown>>,
+): ParsedSiteCatalogueSettings {
+  const invalid: string[] = [];
+  let { sitesEnabled, retireMaxSitesPerRun } = DEFAULT_SITE_CATALOGUE_SETTINGS;
+
+  const rawEnabled = Object.hasOwn(values, 'catalogue.sites_enabled')
+    ? values['catalogue.sites_enabled']
+    : undefined;
+  if (rawEnabled !== undefined) {
+    if (typeof rawEnabled === 'boolean') sitesEnabled = rawEnabled;
+    else invalid.push('catalogue.sites_enabled');
+  }
+  const rawMax = Object.hasOwn(values, 'catalogue.retire_max_sites_per_run')
+    ? values['catalogue.retire_max_sites_per_run']
+    : undefined;
+  if (rawMax !== undefined) {
+    const parsed = retireMaxSitesSchema.safeParse(rawMax);
+    if (parsed.success) retireMaxSitesPerRun = parsed.data;
+    else invalid.push('catalogue.retire_max_sites_per_run');
+  }
+  return { settings: { sitesEnabled, retireMaxSitesPerRun }, invalid };
 }

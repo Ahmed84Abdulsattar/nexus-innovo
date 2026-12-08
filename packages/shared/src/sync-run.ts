@@ -49,6 +49,30 @@ export const creationCappedWarningSchema = z.object({
   count: z.number().int().min(1),
 });
 
+/**
+ * The source's site list answered 403 (DATOMS List Sites: the key lacks the sites read permission, Q77). The run went on
+ * with the sites the asset list reports, as before D21-06, and nothing was retired.
+ */
+export const sitesForbiddenWarningSchema = z.object({ code: z.literal('sites_forbidden') });
+
+/** The site walk was not complete (a page, row or total check failed, or the cap was hit): no site was retired. Counts only. */
+export const sitesIncompleteWarningSchema = z.object({
+  code: z.literal('sites_incomplete'),
+  /** Valid sites the walk returned. */
+  listed: z.number().int().min(0),
+  /** The total the source reported; null when it gave none. */
+  total: z.number().int().min(0).nullable(),
+});
+
+/** More sites were due to retire than `catalogue.retire_max_sites_per_run`: none was retired. Counts only. */
+export const siteRetireBlockedWarningSchema = z.object({
+  code: z.literal('site_retire_blocked'),
+  /** Sites that met the miss rule in this run. */
+  wouldRetire: z.number().int().min(1),
+  /** `catalogue.retire_max_sites_per_run` in force. */
+  maxPerRun: z.number().int().min(0),
+});
+
 export const catalogueWarningSchema = z.discriminatedUnion('code', [
   retireBlockedWarningSchema,
   incompleteWalkWarningSchema,
@@ -56,6 +80,9 @@ export const catalogueWarningSchema = z.discriminatedUnion('code', [
   invalidRowsWarningSchema,
   cappedWarningSchema,
   creationCappedWarningSchema,
+  sitesForbiddenWarningSchema,
+  sitesIncompleteWarningSchema,
+  siteRetireBlockedWarningSchema,
 ]);
 export type CatalogueWarning = z.infer<typeof catalogueWarningSchema>;
 export type CatalogueWarningCode = CatalogueWarning['code'];
@@ -86,6 +113,13 @@ export const catalogueLinkingDetailsSchema = z.object({
   assetsPlaced: z.number().int().min(0),
   /** Assets whose project differs from the one their site resolves to: left alone (an admin set it). */
   assetsKept: z.number().int().min(0),
+  /**
+   * Projects whose source-owned position or type the feeding link changed in this run (D21-06f; ADR 0012 section 4.4
+   * as amended). Absent on runs written before D21-06.
+   */
+  fieldsFed: z.number().int().min(0).optional(),
+  /** Projects retired because their `created` link was retired and no other active link exists (ADR 0012 section 5). */
+  projectsRetired: z.number().int().min(0).optional(),
   /** The links made in this run (at most 100): site id and project id, never names. */
   links: z
     .array(
@@ -99,6 +133,37 @@ export const catalogueLinkingDetailsSchema = z.object({
     .optional(),
 });
 export type CatalogueLinkingDetails = z.infer<typeof catalogueLinkingDetailsSchema>;
+
+/** What the site step of the catalogue sync did (`read` the list, `forbidden` by a 403, `disabled` by the setting, `failed`). */
+export const CATALOGUE_SITES_STATES = ['read', 'forbidden', 'disabled', 'failed'] as const;
+
+/**
+ * The site step of one catalogue run (D21-06e: the source's site list, written to `core.source_site` on change only).
+ * Counts and codes only: never a site id, name, type or position. Absent on runs written before D21-06.
+ */
+export const catalogueSitesDetailsSchema = z.object({
+  state: z.enum(CATALOGUE_SITES_STATES),
+  /** Valid sites the walk returned (0 unless `read`). */
+  listed: z.number().int().min(0),
+  /** The total the source reported; null when it gave none or nothing was read. */
+  total: z.number().int().min(0).nullable(),
+  /** True only for a complete walk (`read`); only complete walks count for the site retire rule. */
+  complete: z.boolean(),
+  inserted: z.number().int().min(0),
+  updated: z.number().int().min(0),
+  unchanged: z.number().int().min(0),
+  /** Retired site records that came back (`retired_at` cleared). */
+  reappeared: z.number().int().min(0),
+  retired: z.number().int().min(0),
+  /** Rows dropped as invalid (bad id, text too long, row too large). */
+  invalid: z.number().int().min(0),
+  /** For `failed`: the sanitised error code (an error name or HTTP status), never a message or a response body. */
+  errorCode: z
+    .string()
+    .regex(/^[A-Za-z0-9_.:-]{1,64}$/)
+    .optional(),
+});
+export type CatalogueSitesDetails = z.infer<typeof catalogueSitesDetailsSchema>;
 
 export const catalogueSyncDetailsSchema = z.object({
   job: z.literal('catalogue_sync'),
@@ -124,6 +189,8 @@ export const catalogueSyncDetailsSchema = z.object({
   warnings: z.array(catalogueWarningSchema),
   /** Site and asset linking (S3-02). */
   linking: catalogueLinkingDetailsSchema.optional(),
+  /** The source's site list (D21-06). */
+  sites: catalogueSitesDetailsSchema.optional(),
   /** Where the data came from. Absent on runs written before this field existed. */
   mode: z.enum(['live', 'fixtures']).optional(),
 });
