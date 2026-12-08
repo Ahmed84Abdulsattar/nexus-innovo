@@ -469,7 +469,7 @@ Each user sees exactly the expected set, and `project` is always one of the call
 1. **`GET /v1/events/unread-count?projectId=` (`events.read`, scoped)** → `{ count, capped }`.
    - `count` is at most 100 (`capped: true` when 100 or more).
    - Counts the visible events with `occurred_at >= now − events.unread_window_days` that are unread.
-   - **Unread** means `occurred_at` later than the newer of the user's global marker and the marker of the event's in-scope project, and no `event_read` row.
+   - **Unread** means `received_at` (when Nexus stored the event) later than the newer of the user's global marker and the marker of the event's in-scope project, and no `event_read` row (Q89, D21-04h: an event DATOMS records late stays unread after "Mark all read"). The window above stays on `occurred_at`.
    - Implemented as `SELECT count(*) FROM (… LIMIT 100)`, so many unread events stop early.
 2. **`POST /v1/events/read` (`events.read`, scoped).** Body:
    - `{ items: [{ eventId, occurredAt }] }` (1 to 200), **or**
