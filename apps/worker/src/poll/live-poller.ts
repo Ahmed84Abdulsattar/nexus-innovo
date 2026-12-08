@@ -305,8 +305,9 @@ export class LivePoller {
       : ({ mode: 'ids', externalIds: due } as const);
     for await (const batch of connector.readLatest(scope, { signal })) {
       signal.throwIfAborted();
-      // One reading per asset in a page: the newest ts wins (a duplicate id would fail the upsert, M1).
-      const best = new Map<string, Accepted>();
+      // Every newer reading of the page; the store keeps one row per asset (its newest real reading and the newest
+      // reading time, dedupeAccepted, M1 and Q93).
+      const accepted: Accepted[] = [];
       this.countBatch(details, batch);
       for (const reading of batch.readings) {
         const asset = active.get(reading.externalAssetId);
@@ -334,10 +335,8 @@ export class LivePoller {
           asset.sourceTypeId,
           reading,
         );
-        const prev = best.get(asset.id);
-        if (!prev || tsMs > prev.reading.ts.getTime()) best.set(asset.id, { asset, reading: safe });
+        accepted.push({ asset, reading: safe });
       }
-      const accepted = [...best.values()];
       if (accepted.length === 0) continue;
       const written = await store.writeBatch(accepted, range, signal);
       parameterFlood += written.parameterFlood;
@@ -347,8 +346,8 @@ export class LivePoller {
       details.newParameters += written.newParameters;
       details.newAssetParameters += written.newAssetParameters;
       for (const { asset, reading } of accepted) {
-        latest.set(asset.id, reading.ts.getTime());
         const tsMs = reading.ts.getTime();
+        latest.set(asset.id, Math.max(tsMs, latest.get(asset.id) ?? tsMs));
         oldestTs = oldestTs === undefined ? tsMs : Math.min(oldestTs, tsMs);
         const bucket = bucketStartMs(tsMs);
         if (isClosedBucket(bucket, startedMs, graceMs)) lateBuckets.add(bucket);

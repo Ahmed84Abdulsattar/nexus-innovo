@@ -22,8 +22,7 @@ const MIN = 60_000;
  *   - an older real reading arriving after a newer empty one (dropped: only readings newer than `ts` count);
  *   - a partly-null reading is a real reading (null keys dropped by the mapping, the others kept, docs/07 s4 item 7);
  *   - the rolling deploy: a worker older than 0019 writing after the migration ran (why the runbook stops it first).
- * `it.fails` marks a known gap: the test states the Q93 behaviour and passes while the code does NOT do it yet, so it
- * turns red (and must become a plain `it`) when the gap is closed.
+ * The two page-dedupe gaps QA found are fixed (`dedupeAccepted` keeps the newest real reading and the newest time).
  */
 describe.skipIf(testDatabaseAdminUrl === undefined)(
   'Q93 last real values on PostgreSQL (QA, edges)',
@@ -127,36 +126,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await latest(DG)).toEqual({ ts: t1, values_ts: t1, values: { qa_hz: 50 } });
     });
 
-    // Known gap (Low): dedupeAccepted keeps only the newest reading per asset and page, so a real reading followed in
-    // the SAME page by a newer empty one is lost: not in latest_packet (the older values stay) and not in history.
-    // Q93 says the last real values are kept; here they would be t1's. The bulk endpoint sends one row per asset, so
-    // this needs DATOMS to repeat an asset in a page.
-    it.fails(
-      'one page with a real reading then a newer empty one for the same asset keeps the real one (Q93)',
-      async () => {
-        const t0 = new Date(base - 5 * MIN);
-        const t1 = new Date(base - 3 * MIN);
-        const t2 = new Date(base - 2 * MIN);
-        const c = fakeConnector((call) => [
-          batch(
-            call === 1
-              ? [reading(DG, t0, { qa_hz: 49 })]
-              : [reading(DG, t1, { qa_hz: 50, qa_kw: 7 }), reading(DG, t2, {})],
-          ),
-        ]);
-        const r = makePoller(rig.db, c, {}, { t: base });
-        await run(r);
-        r.clock.t += MIN;
-        await run(r);
-        expect(await latest(DG)).toEqual({
-          ts: t2,
-          values_ts: t1,
-          values: { qa_hz: 50, qa_kw: 7 },
-        });
-      },
-    );
-
-    it('(current behaviour of the gap above) the older real reading of the page is dropped entirely', async () => {
+    // QA Low 3 (fixed): a real reading followed in the SAME page by a newer empty one was lost. The bulk endpoint
+    // sends one row per asset, so this needs DATOMS to repeat an asset in a page.
+    it('one page with a real reading then a newer empty one for the same asset keeps the real one (Q93)', async () => {
       const t0 = new Date(base - 5 * MIN);
       const t1 = new Date(base - 3 * MIN);
       const t2 = new Date(base - 2 * MIN);
@@ -171,24 +143,24 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await run(r);
       r.clock.t += MIN;
       await run(r);
-      expect(await latest(DG)).toEqual({ ts: t2, values_ts: t0, values: { qa_hz: 49 } });
-      expect((await history(DG)).map((h) => h.ts)).toEqual([t0]);
+      expect(await latest(DG)).toEqual({
+        ts: t2,
+        values_ts: t1,
+        values: { qa_hz: 50, qa_kw: 7 },
+      });
+      // The real reading of the page is history too; the empty one is not.
+      expect((await history(DG)).map((h) => h.ts)).toEqual([t0, t1]);
     });
 
-    // Known gap (Low): with two readings of one asset at the same time in one page, the first one wins
-    // (dedupeAccepted uses a strict >). An empty one listed first hides the real one.
-    it.fails(
-      'same time in one page: the real reading wins over the empty one, whatever the order',
-      async () => {
-        const t1 = new Date(base - 3 * MIN);
-        const c = fakeConnector(() => [
-          batch([reading(AC, t1, {}), reading(AC, t1, { qa_v: 230 })]),
-        ]);
-        const r = makePoller(rig.db, c, {}, { t: base });
-        await run(r);
-        expect(await latest(AC)).toEqual({ ts: t1, values_ts: t1, values: { qa_v: 230 } });
-      },
-    );
+    // QA Low 3 (fixed): with two readings of one asset at the same time in one page, an empty one listed first hid
+    // the real one.
+    it('same time in one page: the real reading wins over the empty one, whatever the order', async () => {
+      const t1 = new Date(base - 3 * MIN);
+      const c = fakeConnector(() => [batch([reading(AC, t1, {}), reading(AC, t1, { qa_v: 230 })])]);
+      const r = makePoller(rig.db, c, {}, { t: base });
+      await run(r);
+      expect(await latest(AC)).toEqual({ ts: t1, values_ts: t1, values: { qa_v: 230 } });
+    });
 
     it('an older real reading after a newer empty one is dropped (not newer than last seen), no history either', async () => {
       const t1 = new Date(base - 5 * MIN);

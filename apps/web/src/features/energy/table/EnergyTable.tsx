@@ -5,6 +5,7 @@ import { describeError } from '../../../api/errors';
 import { stoppedEarly, type useEnergyAssets, type useProjectAssets } from '../../../api/queries';
 import { useLayoutMode } from '../../../app/layout';
 import { ReportedValue } from '../../../components/data/ReportedValue';
+import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { Button, Table, TBody, Td, Th, THead, Tr } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
@@ -187,6 +188,12 @@ function GroupTable({
                 stale={row.asset.stale}
                 offline={row.asset.offline}
               />
+              <ValuesAsOf
+                ts={row.asset.ts}
+                valuesTs={row.asset.valuesTs}
+                format={formatDubai}
+                className="block max-w-56 whitespace-normal"
+              />
             </Td>
             {columns.map((column) => (
               <Td key={column.key} className="text-right tabular-nums">
@@ -229,6 +236,12 @@ function GroupCards({ rows, columns }: { rows: EnergyRow[]; columns: ParamColumn
                   lastPacketAt={row.asset.ts}
                   stale={row.asset.stale}
                   offline={row.asset.offline}
+                />
+                <ValuesAsOf
+                  ts={row.asset.ts}
+                  valuesTs={row.asset.valuesTs}
+                  format={formatDubai}
+                  className="block"
                 />
               </dd>
             </div>

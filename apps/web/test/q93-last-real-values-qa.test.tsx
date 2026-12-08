@@ -14,7 +14,7 @@ import {
   explorerHandlers,
   mockDeviceCard as explorerCard,
 } from '../src/test/explorer';
-import { mockAssets } from '../src/test/projectLive';
+import { mockAssets, mockEnergySummary } from '../src/test/projectLive';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
 import { energyAsset, renderEnergy, serveEnergyData, setWidth, watt } from './energy-helpers';
@@ -22,7 +22,7 @@ import { energyAsset, renderEnergy, serveEnergyData, setWidth, watt } from './en
 /**
  * QA of Q93 (Ahmed 2026-12-07) in the browser: when newer readings carried no values, the values shown are the last
  * real ones and must carry THEIR time (`valuesTs`); "last seen" (`ts`) drives the Stale / Offline labels.
- * `it.fails` marks a known gap: it passes while the gap is there and turns red when it is closed.
+ * The QA gaps (energy box, energy page) are fixed: `ValuesAsOf` (components/data) shows the values time.
  */
 vi.mock('../src/features/energy/charts/echarts', () => ({
   createChart: () => ({ setOption: () => {}, resize: () => {}, dispose: () => {} }),
@@ -119,7 +119,7 @@ describe('device card (Q93)', () => {
     const ts = iso(30_000);
     serveCard((c) => ({ ...c.latest, ts, receivedAt: ts, valuesTs: null, values: [] }));
     const region = await values();
-    expect(within(region).getByText(/No reading so far carried a value/)).toBeInTheDocument();
+    expect(within(region).getByText(/No values to show for this project yet/)).toBeInTheDocument();
     expect(within(region).queryByText(/^Values as of/)).toBeNull();
     expect(within(region).queryByText(/^0(\.0+)?\b/)).toBeNull();
   });
@@ -167,25 +167,8 @@ describe('energy screens (Q93): the values must show their own time', () => {
     valuesTs: VALUES_TS,
   });
 
-  // Known gap (Medium): EnergyBox passes valuesTs to ReportedValues, which uses the time only when there are NO
-  // values; with values the row shows "Updated <ts>" only, so 3-day-old values read as fresh. docs/11 says the energy
-  // box shows valuesTs as the time of its values.
-  it.fails(
-    'project page energy box shows the values time of an asset whose values are older than last seen',
-    async () => {
-      serveEnergyData([carried()]);
-      providers(
-        <EnergyBox projectId={project.id} />,
-        `/projects/${project.id}`,
-        'projects/:projectId',
-      );
-      const list = await screen.findByRole('list', { name: 'Energy assets' });
-      expect(within(list).getByText('312.5 kW')).toBeInTheDocument();
-      expect(list.querySelector(`time[datetime="${VALUES_TS}"]`)).not.toBeNull();
-    },
-  );
-
-  it('(current behaviour of the gap above) the energy box shows only the last seen time', async () => {
+  // QA Medium 1 (fixed): with values, the row showed "Updated <ts>" only, so 3-day-old values read as fresh.
+  it('project page energy box shows the values time of an asset whose values are older than last seen', async () => {
     serveEnergyData([carried()]);
     providers(
       <EnergyBox projectId={project.id} />,
@@ -194,13 +177,11 @@ describe('energy screens (Q93): the values must show their own time', () => {
     );
     const list = await screen.findByRole('list', { name: 'Energy assets' });
     expect(within(list).getByText('312.5 kW')).toBeInTheDocument();
-    expect(within(list).getByText('Updated')).toBeInTheDocument();
-    expect(list.querySelector(`time[datetime="${VALUES_TS}"]`)).toBeNull();
+    expect(list.querySelector(`time[datetime="${VALUES_TS}"]`)).not.toBeNull();
   });
 
-  // Known gap (Medium): the energy page (S5-07 table on desktop, cards on mobile) shows each asset's values with
-  // "Last data" = ts only; nothing on the page reads valuesTs. docs/10 says the UI shows "values as of valuesTs".
-  it.fails('energy page table (desktop) shows the values time', async () => {
+  // QA Medium 2 (fixed): the energy page (S5-07 table on desktop, cards on mobile) showed "Last data" = ts only.
+  it('energy page table (desktop) shows the values time', async () => {
     setWidth(1280);
     serveEnergyData([carried()]);
     renderEnergy();
@@ -209,24 +190,37 @@ describe('energy screens (Q93): the values must show their own time', () => {
     expect(region.querySelector(`time[datetime="${VALUES_TS}"]`)).not.toBeNull();
   });
 
-  it.fails('energy page cards (mobile, 375 px) show the values time', async () => {
+  it('energy page site-level records show the values time', async () => {
+    setWidth(1280);
+    serveEnergyData([carried()]);
+    server.use(
+      http.get('*/v1/projects/:projectId/energy/summary', ({ params }) => {
+        const summary = mockEnergySummary(String(params['projectId']));
+        return HttpResponse.json({
+          ...summary,
+          siteMetrics: [
+            {
+              ...carried(),
+              assetId: 'b0000000-0000-4000-8000-000000000001',
+              name: 'Site meter',
+              assetType: null,
+            },
+          ],
+        });
+      }),
+    );
+    renderEnergy();
+    const site = await screen.findByRole('region', { name: 'Site-level records' });
+    expect(within(site).getByText(/^Values as of/)).toBeInTheDocument();
+    expect(site.querySelector(`time[datetime="${VALUES_TS}"]`)).not.toBeNull();
+  });
+
+  it('energy page cards (mobile, 375 px) show the values time', async () => {
     setWidth(375);
     serveEnergyData([carried()]);
     renderEnergy();
     const region = await dgGroup();
     expect(within(region).getByText('312.5 kW')).toBeInTheDocument();
     expect(region.querySelector(`time[datetime="${VALUES_TS}"]`)).not.toBeNull();
-  });
-
-  it('(current behaviour) the energy page shows the values with the last seen time only, desktop and mobile', async () => {
-    for (const width of [1280, 375]) {
-      setWidth(width);
-      serveEnergyData([carried()]);
-      const view = renderEnergy();
-      const region = await dgGroup();
-      expect(within(region).getByText('312.5 kW')).toBeInTheDocument();
-      expect(region.querySelector(`time[datetime="${VALUES_TS}"]`)).toBeNull();
-      view.unmount();
-    }
   });
 });

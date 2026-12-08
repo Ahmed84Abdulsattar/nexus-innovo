@@ -47,6 +47,14 @@ export interface Accepted {
   reading: SourceReading;
 }
 
+/**
+ * One asset of a page after `dedupeAccepted`: `reading` is the newest reading WITH values when the page has one (else
+ * the newest one), and `lastSeen` the newest reading time of any kind (Q93).
+ */
+export interface Deduped extends Accepted {
+  lastSeen: Date;
+}
+
 export interface PartitionRange {
   fromMs: number;
   toMs: number;
@@ -197,7 +205,8 @@ export class PollStore {
     range: PartitionRange | undefined,
     signal?: AbortSignal,
   ): Promise<BatchResult> {
-    // One row per asset: the newest ts wins (a duplicate id in one page would fail the upsert, M1).
+    // One row per asset (a duplicate id in one page would fail the upsert, M1): its newest real reading and the
+    // newest reading time of any kind (Q93).
     const accepted = dedupeAccepted(input);
     if (accepted.length === 0) {
       return {
@@ -327,14 +336,20 @@ export class PollStore {
       }
 
       // 3. History rows (only where a partition exists) and latest values.
-      const rows = accepted.map(({ asset, reading }) => ({
-        a: asset.id,
-        ts: reading.ts.toISOString(),
-        v: reading.values,
-        empty: isEmptyValues(reading.values),
-      }));
-      // A reading with no values (Q86, Q92) writes no history row: there is nothing to chart or export.
-      const withValues = rows.filter((r) => !r.empty);
+      // `ts` = last seen; `vts` = the time of the values, null for a reading with no values (Q86, Q92).
+      const rows = accepted.map(({ asset, reading, lastSeen }) => {
+        const empty = isEmptyValues(reading.values);
+        return {
+          a: asset.id,
+          ts: lastSeen.toISOString(),
+          v: empty ? {} : reading.values,
+          vts: empty ? null : reading.ts.toISOString(),
+        };
+      });
+      // A reading with no values writes no history row: there is nothing to chart or export.
+      const withValues = rows.flatMap((r) =>
+        r.vts === null ? [] : [{ a: r.a, ts: r.vts, v: r.v }],
+      );
       const inRange = range
         ? withValues.filter((r) => {
             const t = Date.parse(r.ts);
@@ -351,21 +366,19 @@ export class PollStore {
           RETURNING 1 AS x`.execute(trx);
         packets = r.rows.length;
       }
-      // Latest values, only when ts is newer (Q93, Ahmed 2026-12-07):
-      // - a reading WITH values replaces `values` as it is (never merged with the old keys) and sets both times;
-      // - a reading with NO values moves only `ts` ("last seen", drives freshness) and `received_at`: the last real
-      //   values stay, with their own time in `values_ts`. A first reading with no values stores {} and a NULL
-      //   `values_ts` ("no values yet"). EXCLUDED.values_ts IS NULL marks a reading with no values.
+      // Latest values, only for readings newer than the stored `ts` (Q93, Ahmed 2026-12-07):
+      // - `ts` ("last seen", drives freshness) and `received_at` move to the newest reading of any kind;
+      // - a reading WITH values that is newer than the stored `ts` replaces `values` as it is (never merged with the
+      //   old keys) and sets `values_ts`; otherwise the last real values stay, with their own time. A first reading
+      //   with no values stores {} and a NULL `values_ts` ("no values yet"). In SET, `lp` is the stored row.
       const latest = await sql<{ x: number }>`
         INSERT INTO telemetry.latest_packet AS lp (asset_id, ts, values, values_ts)
-        SELECT x.a, x.ts,
-               CASE WHEN x.empty THEN '{}'::jsonb ELSE x.v END,
-               CASE WHEN x.empty THEN NULL ELSE x.ts END
-        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb, empty boolean)
+        SELECT x.a, x.ts, x.v, x.vts
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb, vts timestamptz)
         ON CONFLICT (asset_id) DO UPDATE
           SET ts = EXCLUDED.ts,
-              values = CASE WHEN EXCLUDED.values_ts IS NULL THEN lp.values ELSE EXCLUDED.values END,
-              values_ts = coalesce(EXCLUDED.values_ts, lp.values_ts),
+              values = CASE WHEN EXCLUDED.values_ts > lp.ts THEN EXCLUDED.values ELSE lp.values END,
+              values_ts = CASE WHEN EXCLUDED.values_ts > lp.ts THEN EXCLUDED.values_ts ELSE lp.values_ts END,
               received_at = now()
           WHERE EXCLUDED.ts > lp.ts
         RETURNING 1 AS x`.execute(trx);
@@ -467,13 +480,26 @@ export function isEmptyValues(values: Record<string, unknown>): boolean {
   return true;
 }
 
-/** One accepted reading per asset: the newest `ts` wins; an equal `ts` keeps the first (M1). */
-export function dedupeAccepted(items: readonly Accepted[]): Accepted[] {
-  const byAsset = new Map<string, Accepted>();
+/**
+ * One row per asset of a page (M1; Q93 QA): the reading is the newest one WITH values, or the newest one when none
+ * has values (a real reading beats an empty one at the same time; an equal time otherwise keeps the first), and
+ * `lastSeen` is the newest reading time of any kind. So a real reading followed in the same page by a newer empty one
+ * still gives the values and their time, and the empty one gives "last seen".
+ */
+export function dedupeAccepted(items: readonly Accepted[]): Deduped[] {
+  const byAsset = new Map<string, Deduped>();
   for (const item of items) {
     const prev = byAsset.get(item.asset.id);
-    if (!prev || item.reading.ts.getTime() > prev.reading.ts.getTime())
-      byAsset.set(item.asset.id, item);
+    const t = item.reading.ts.getTime();
+    if (!prev) {
+      byAsset.set(item.asset.id, { ...item, lastSeen: item.reading.ts });
+      continue;
+    }
+    const lastSeen = t > prev.lastSeen.getTime() ? item.reading.ts : prev.lastSeen;
+    const real = !isEmptyValues(item.reading.values);
+    const prevReal = !isEmptyValues(prev.reading.values);
+    const better = real === prevReal ? t > prev.reading.ts.getTime() : real; // a real reading always beats an empty one
+    byAsset.set(item.asset.id, better ? { ...item, lastSeen } : { ...prev, lastSeen });
   }
   return [...byAsset.values()];
 }

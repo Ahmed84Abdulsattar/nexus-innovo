@@ -1,5 +1,6 @@
 import type { DeviceCard, DeviceValue } from '@nexus/shared';
 import { ReportedValue } from '../../../components/data/ReportedValue';
+import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { formatDubai } from '../format';
 import { Freshness } from './display';
 
@@ -65,7 +66,7 @@ export function LatestValues({
     return (
       <div className="text-sm text-fg-muted">
         <p>
-          <span aria-hidden="true">—</span> No reading so far carried a value Nexus can show.
+          <span aria-hidden="true">—</span> No values to show for this project yet.
         </p>
         <p className="mt-1">{packet}</p>
       </div>
@@ -73,8 +74,6 @@ export function LatestValues({
   }
   const groups = groupValues(latest.values);
   const received = formatDubai(latest.receivedAt);
-  const valuesTs = latest.valuesTs ?? null;
-  const olderValues = valuesTs !== null && valuesTs !== latest.ts;
   return (
     <div className="flex flex-col gap-4" data-stale={latest.stale || undefined}>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -84,12 +83,7 @@ export function LatestValues({
             Received by Nexus <time dateTime={latest.receivedAt ?? undefined}>{received}</time>
           </span>
         ) : null}
-        {olderValues ? (
-          <span className="text-xs text-fg-muted">
-            Values as of <time dateTime={valuesTs}>{formatDubai(valuesTs)}</time>; newer readings
-            carried no values
-          </span>
-        ) : null}
+        <ValuesAsOf ts={latest.ts} valuesTs={latest.valuesTs} format={formatDubai} />
       </p>
       <div className={`grid items-start gap-4 ${wide ? 'lg:grid-cols-2 lg:gap-x-8' : ''}`}>
         {groups.map((group) => (
