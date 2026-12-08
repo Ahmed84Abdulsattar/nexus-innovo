@@ -830,7 +830,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await sync([ghafAsset('a1')]);
         expect(await assetProject('a1')).toBe(project);
         const other = await makeProject('Other');
-        // INSERT on core.project is limited to name.
+        // INSERT on core.project is limited to name, position and type (D21-06, migration 0020).
         await expect(
           sql`INSERT INTO core.project (name, state) VALUES ('x', 'active')`.execute(db),
         ).rejects.toThrow(/permission denied/);
@@ -920,7 +920,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(renamed.getTime()).toBeGreaterThanOrEqual(before.getTime());
       });
 
-      it('N2: the worker role cannot UPDATE core.project at all', async () => {
+      it('N2: the worker role cannot UPDATE core.project beyond position, type and retired_at (0020)', async () => {
         const project = await makeProject('Worker cannot touch');
         await expect(
           sql`UPDATE core.project SET state = 'active' WHERE id = ${project}::uuid`.execute(db),

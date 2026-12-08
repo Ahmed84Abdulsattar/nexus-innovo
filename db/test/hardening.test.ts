@@ -435,6 +435,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.building', ['SELECT']], ['core.district', ['SELECT']], ['core.feature_flag', ['SELECT']],
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
+      ['core.source_site', ['SELECT']], // INSERT and UPDATE are column-level, checked in source-sites.test.ts (0020)
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['SELECT'] : rw]), // parameter: INSERT and UPDATE are column-level, checked below (0017 review M1)
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below
@@ -456,11 +457,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'telemetry.parameter'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'telemetry.parameter', attname, 'INSERT') ORDER BY 1`);
     expect(paramInsert.rows.map((x) => x.a)).toEqual(['data_type', 'key', 'source_system', 'source_type_name']);
-    // S3-02 review (L4): the linking writes only these columns.
+    // S3-02 review (L4): the linking writes only these columns; D21-06 (0020) adds the site's position and type, and an
+    // UPDATE of the source-owned position and type and of retired_at (the owner trigger guards each one).
     const projectInsert = await admin.query<{ a: string }>(`
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'core.project'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'core.project', attname, 'INSERT') ORDER BY 1`);
-    expect(projectInsert.rows.map((x) => x.a)).toEqual(['name']);
+    expect(projectInsert.rows.map((x) => x.a)).toEqual(['latitude', 'longitude', 'name', 'project_type']);
+    const projectUpdate = await admin.query<{ a: string }>(`
+      SELECT attname AS a FROM pg_attribute WHERE attrelid = 'core.project'::regclass AND attnum > 0 AND NOT attisdropped
+        AND has_column_privilege('nexus_worker', 'core.project', attname, 'UPDATE') ORDER BY 1`);
+    expect(projectUpdate.rows.map((x) => x.a)).toEqual(['latitude', 'longitude', 'project_type', 'retired_at']);
     const todoInsert = await admin.query<{ a: string }>(`
        SELECT attname AS a FROM pg_attribute WHERE attrelid = 'integration.link_todo'::regclass AND attnum > 0 AND NOT attisdropped
          AND has_column_privilege('nexus_worker', 'integration.link_todo', attname, 'INSERT') ORDER BY 1`);

@@ -30,7 +30,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 
 -- ---------------------------------------------------------------------
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
--- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update) need no grant.
+-- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
+-- core.project_field_owner) need no grant.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
 -- API: who has which roles and projects (docs/06 section 5).
@@ -81,7 +82,9 @@ GRANT INSERT (user_id, action, target_type, target_id, details, ip, user_agent, 
 -- R-63 admin projects. New rows may be inserted (an admin-created project or spatial row carries its
 -- own identity), but UPDATE is limited to the admin-held columns: id and created_at are never changed.
 -- A project's source ids live in core.project_source (ADR 0012), whose grants are below. `retired_at` on
--- a project is the admin's retire / restore (S3-09; never a delete, CLAUDE.md rule 8).
+-- a project is the admin's retire / restore (S3-09; never a delete, CLAUDE.md rule 8). The field owners
+-- location_origin and type_origin (migration 0020) are not granted: the trigger project_field_owner sets them to
+-- 'admin' on every API insert and whenever the API changes the position or the type.
 GRANT INSERT ON core.project, core.district, core.building, core.level, core.zone TO nexus_api;
 GRANT UPDATE (name, code, state, state_origin, project_type, district_id, address, latitude, longitude,
               boundary, timezone, client_name, consultant_name, manager_name, retired_at) ON core.project TO nexus_api;
@@ -141,12 +144,25 @@ GRANT INSERT, UPDATE ON core.project, core.asset, core.asset_type TO nexus_worke
 GRANT INSERT (project_id, source_system, external_id, link_method, feeds_fields, source_name, source_payload, first_seen_at, last_seen_at)
   ON core.project_source TO nexus_worker;
 GRANT UPDATE (source_name, source_payload, first_seen_at, last_seen_at, retired_at) ON core.project_source TO nexus_worker;
--- A project the worker creates from a site (linking.create_projects_for_new_sites) carries only its name; the
--- column defaults give state 'unknown'. Everything else about a project is an admin's (S3-02 security review, L4).
+-- A project the worker creates from a site (linking.create_projects_for_new_sites) carries its name and, from the
+-- site record, its position and type (D21-06, Q79); the column defaults give state 'unknown'. Everything else about
+-- a project is an admin's (S3-02 security review, L4).
 REVOKE INSERT, UPDATE ON core.project FROM nexus_worker;
-GRANT INSERT (name) ON core.project TO nexus_worker;
--- The worker has no UPDATE on core.project at all (nothing in it updates a project). A column list comes back
--- with the feeding of descriptive fields by a source (ADR 0012 section 4.4), and then name_changed_at stays out of it.
+GRANT INSERT (name, latitude, longitude, project_type) ON core.project TO nexus_worker;
+-- The worker updates only the source-owned position and type (fed by the link with feeds_fields, ADR 0012 section 4.4
+-- as amended by D21-06) and retired_at (project retirement, ADR 0012 section 5). Never name, state, name_changed_at,
+-- the owners or anything else. The trigger project_field_owner (migration 0020) refuses a change of an admin-owned
+-- field, a NULL, an owner change, clearing retired_at (never un-retire) and retiring a project with no created link.
+GRANT UPDATE (latitude, longitude, project_type, retired_at) ON core.project TO nexus_worker;
+-- Site records (migration 0020): the catalogue sync inserts a site and updates what the source reports, last_seen_at
+-- and retired_at (set by the safe-retire rule, cleared when the site comes back). Never external_id, source_system or
+-- first_seen_at after insert. Nobody has DELETE; the API only reads (schema-wide SELECT above).
+REVOKE ALL ON core.source_site FROM nexus_worker, nexus_api;
+GRANT SELECT ON core.source_site TO nexus_worker, nexus_api;
+GRANT INSERT (source_system, external_id, name, site_type_id, site_type_name, latitude, longitude, first_seen_at, last_seen_at)
+  ON core.source_site TO nexus_worker;
+GRANT UPDATE (name, site_type_id, site_type_name, latitude, longitude, last_seen_at, retired_at)
+  ON core.source_site TO nexus_worker;
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
 -- events.event: events never change (ADR 0015 section 3.3, migration 0015). The worker inserts an event once and may
