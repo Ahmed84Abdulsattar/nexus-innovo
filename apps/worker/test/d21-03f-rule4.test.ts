@@ -25,36 +25,43 @@ const rel = (p: string) => relative(root, p).replaceAll('\\', '/');
 const DATOMS_IMPORT =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"`]@nexus\/(?:datoms-client|connectors-datoms)/;
 
-describe('rule 4: only the worker events job reads DATOMS events', () => {
-  it('the API has no runtime DATOMS dependency and its source imports none (so its traffic makes no DATOMS call)', () => {
-    const pkg = JSON.parse(readFileSync(join(root, 'apps/api/package.json'), 'utf8')) as Record<
-      string,
-      Record<string, string> | undefined
-    >;
-    // Runtime dependencies only: the API's tests may seed with the fixture connector (a dev dependency).
-    expect(
-      Object.keys(pkg['dependencies'] ?? {}).filter((d) => /datoms|connectors-/.test(d)),
-    ).toEqual([]);
-    const offenders = files(join(root, 'apps/api/src')).filter((f) =>
-      DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
-    );
-    expect(offenders.map(rel)).toEqual([]);
-  });
+// These tests read source files across the repo; under a full parallel run that can pass the 5 s default.
+const WALK_TIMEOUT_MS = 30_000;
 
-  it('in the worker, only the events runner reads events (through the one connector handle)', () => {
-    const callers = files(join(root, 'apps/worker/src')).filter((f) =>
-      /\.readEvents\b/.test(readFileSync(f, 'utf8')),
-    );
-    expect(callers.map(rel).sort()).toEqual([
-      'apps/worker/src/events/events-runner.ts',
-      'apps/worker/src/jobs/worker-connector.ts',
-    ]);
-  });
+describe(
+  'rule 4: only the worker events job reads DATOMS events',
+  { timeout: WALK_TIMEOUT_MS },
+  () => {
+    it('the API has no runtime DATOMS dependency and its source imports none (so its traffic makes no DATOMS call)', () => {
+      const pkg = JSON.parse(readFileSync(join(root, 'apps/api/package.json'), 'utf8')) as Record<
+        string,
+        Record<string, string> | undefined
+      >;
+      // Runtime dependencies only: the API's tests may seed with the fixture connector (a dev dependency).
+      expect(
+        Object.keys(pkg['dependencies'] ?? {}).filter((d) => /datoms|connectors-/.test(d)),
+      ).toEqual([]);
+      const offenders = files(join(root, 'apps/api/src')).filter((f) =>
+        DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
+      );
+      expect(offenders.map(rel)).toEqual([]);
+    });
 
-  it('the worker events module never imports the DATOMS client or connector package', () => {
-    const offenders = files(join(root, 'apps/worker/src/events')).filter((f) =>
-      DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
-    );
-    expect(offenders.map(rel)).toEqual([]);
-  });
-});
+    it('in the worker, only the events runner reads events (through the one connector handle)', () => {
+      const callers = files(join(root, 'apps/worker/src')).filter((f) =>
+        /\.readEvents\b/.test(readFileSync(f, 'utf8')),
+      );
+      expect(callers.map(rel).sort()).toEqual([
+        'apps/worker/src/events/events-runner.ts',
+        'apps/worker/src/jobs/worker-connector.ts',
+      ]);
+    });
+
+    it('the worker events module never imports the DATOMS client or connector package', () => {
+      const offenders = files(join(root, 'apps/worker/src/events')).filter((f) =>
+        DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
+      );
+      expect(offenders.map(rel)).toEqual([]);
+    });
+  },
+);
