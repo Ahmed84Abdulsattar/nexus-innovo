@@ -411,7 +411,12 @@ export class EventsService {
       globalReadBefore,
       projectFloor,
     });
-    return { count: Math.min(count, UNREAD_COUNT_CAP), capped: count >= UNREAD_COUNT_CAP };
+    // windowDays is the window this count used (Q113), so the web's link and "Mark all read" match the badge.
+    return {
+      count: Math.min(count, UNREAD_COUNT_CAP),
+      capped: count >= UNREAD_COUNT_CAP,
+      windowDays: settings.unreadWindowDays,
+    };
   }
 
   /** `POST /events/read` (D21-04b). */

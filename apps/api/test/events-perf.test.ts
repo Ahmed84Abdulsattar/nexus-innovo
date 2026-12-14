@@ -220,7 +220,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       'project_manager',
       () => '/v1/events/unread-count',
       (b) => {
-        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 100, capped: true });
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 100,
+          capped: true,
+          windowDays: 30,
+        });
       },
     );
   }, 120_000);
@@ -245,7 +249,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       'project_manager',
       () => '/v1/events/unread-count',
       (b) => {
-        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 0, capped: false });
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 0,
+          capped: false,
+          windowDays: 30,
+        });
       },
     );
     await measure(
@@ -273,7 +281,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       'project_manager',
       () => '/v1/events/unread-count',
       (b) => {
-        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 40, capped: false });
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 40,
+          capped: false,
+          windowDays: 30,
+        });
       },
     );
     await measure(
@@ -355,7 +367,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       'leadership',
       () => '/v1/events/unread-count',
       (b) => {
-        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 0, capped: false });
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 0,
+          capped: false,
+          windowDays: 30,
+        });
       },
     );
   }, 240_000);
@@ -374,7 +390,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       'leadership',
       () => '/v1/events/unread-count',
       (b) => {
-        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({ count: 10, capped: false });
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 10,
+          capped: false,
+          windowDays: 30,
+        });
       },
     );
     await measure(

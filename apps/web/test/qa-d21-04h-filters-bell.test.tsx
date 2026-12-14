@@ -184,11 +184,12 @@ describe('Q101: the bell with a count opens the unread view of the whole unread 
     expect(unreadWindowFilters(45, now)).toMatchObject({ from: '2026-10-25', to: '2026-12-09' });
   });
 
-  it('records the limit: a window of 92 days or more cannot be shown by the list (92-day maximum), so the link falls back to 7 days', () => {
-    // events.unread_window_days accepts 1 to 365 (packages/shared/src/events-settings.ts); the web uses the shared
-    // default of 30 today, so this is reachable only if that default or the web's source of the setting changes.
+  it('a window of 92 days or more is clamped to the widest list (92 days) and never falls back to 7 days', () => {
+    // events.unread_window_days accepts 1 to 365 (packages/shared/src/events-settings.ts). This test recorded the
+    // fallback to 7 days as a QA finding; D21-04h-unread-window clamps instead (test/notifications-unread-window*).
     const now = Date.parse('2026-12-08T08:00:00Z');
     const view = unreadWindowFilters(92, now);
-    expect(parseFilters(toSearchParams(view)).range).toBe('7d');
+    expect(parseFilters(toSearchParams(view))).toEqual(view);
+    expect(view).toMatchObject({ range: 'custom', from: '2026-09-08', to: '2026-12-08' });
   });
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EVENTS_NUMBER_RANGES } from '../events-settings.js';
 import { hasNoControlCharacters } from '../safe-text.js';
 import { historyTimeSchema } from './history.js';
 
@@ -198,10 +199,24 @@ export const unreadCountQuerySchema = z.object({
 });
 export type UnreadCountQuery = z.infer<typeof unreadCountQuerySchema>;
 
-/** The bell badge: at most UNREAD_COUNT_CAP; `capped` when there are that many or more. */
+const UNREAD_WINDOW_RANGE = EVENTS_NUMBER_RANGES['events.unread_window_days'];
+
+/**
+ * The bell badge: at most UNREAD_COUNT_CAP; `capped` when there are that many or more. `windowDays` is the unread
+ * window the count used (`events.unread_window_days`, read with the count, so they always match; the default when the
+ * stored value is invalid). The web builds the bell's link and the "Mark all read" coverage from it (Q113).
+ */
 export const unreadCountSchema = z.object({
   count: z.number().int().min(0).max(UNREAD_COUNT_CAP),
   capped: z.boolean(),
+  windowDays: z
+    .number()
+    .int()
+    .min(UNREAD_WINDOW_RANGE.min)
+    .max(UNREAD_WINDOW_RANGE.max)
+    .describe(
+      'The unread window the count covers, in days (`events.unread_window_days`, 1 to 365, default 30).',
+    ),
 });
 export type UnreadCount = z.infer<typeof unreadCountSchema>;
 

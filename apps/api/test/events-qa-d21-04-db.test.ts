@@ -122,7 +122,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     );
 
     it.each(Object.keys(BELL))('%s: the bell counts only its visible bell events', async (user) => {
-      expect(await count(user)).toEqual({ count: BELL[user], capped: false });
+      expect(await count(user)).toEqual({ count: BELL[user], capped: false, windowDays: 30 });
     });
 
     it('viewer (no events.read): 403 on all four endpoints', async () => {
@@ -159,7 +159,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         (await f.admin.query(`SELECT count(*)::int AS n FROM events.event_read`)).rows[0].n,
       ).toBe(0);
       for (const user of Object.keys(BELL)) {
-        expect(await count(user)).toEqual({ count: BELL[user], capped: false });
+        expect(await count(user)).toEqual({ count: BELL[user], capped: false, windowDays: 30 });
       }
     });
 
@@ -167,10 +167,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await mark('project_manager', { items: [pair(ev['e1'])] })).toEqual({ marked: 1 });
       expect(await mark('admin', { items: [pair(ev['e5'])] })).toEqual({ marked: 1 });
       expect(await mark('site_user', { items: [pair(ev['e11'])] })).toEqual({ marked: 1 });
-      expect(await count('project_manager')).toEqual({ count: 3, capped: false });
-      expect(await count('admin')).toEqual({ count: 7, capped: false });
-      expect(await count('site_user')).toEqual({ count: 2, capped: false });
-      expect(await count('leadership')).toEqual({ count: 5, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
+      expect(await count('admin')).toEqual({ count: 7, capped: false, windowDays: 30 });
+      expect(await count('site_user')).toEqual({ count: 2, capped: false, windowDays: 30 });
+      expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
 
       const all = await list('project_manager', '&unread=false');
       expect(names(all.items)).toEqual(SEES['project_manager']);
@@ -181,12 +181,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     it('mark all for one project (site_user, B) covers the moved asset after the move and B site events only', async () => {
       await mark('site_user', { all: true, projectId: B });
-      expect(await count('site_user')).toEqual({ count: 1, capped: false }); // c1
+      expect(await count('site_user')).toEqual({ count: 1, capped: false, windowDays: 30 }); // c1
       const page = await list('site_user');
       const read = Object.fromEntries(page.items.map((i) => [names([i])[0], i.read]));
       expect(read).toMatchObject({ e2: true, e3: true, s2: true, e11: true, c1: false });
       // Another user's view of the same events is unchanged.
-      expect(await count('leadership')).toEqual({ count: 5, capped: false });
+      expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
       // A project out of scope, or retired for a non-admin, is 404; the admin may mark a retired project.
       expect(
         (await f.post('/v1/events/read', { all: true, projectId: A }, 'site_user')).statusCode,
@@ -196,19 +196,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           .statusCode,
       ).toBe(404);
       await mark('admin', { all: true, projectId: R });
-      expect(await count('admin')).toEqual({ count: 5, capped: false }); // e7 s3 now read
+      expect(await count('admin')).toEqual({ count: 5, capped: false, windowDays: 30 }); // e7 s3 now read
     });
 
     it('the global marker clamps a future `before` to now and never moves back', async () => {
       const first = await mark('leadership', { all: true, before: '2100-01-01T00:00:00Z' });
       expect(Date.parse(first.readBefore as string)).toBeLessThanOrEqual(Date.now() + 1_000);
-      expect(await count('leadership')).toEqual({ count: 0, capped: false });
+      expect(await count('leadership')).toEqual({ count: 0, capped: false, windowDays: 30 });
       const back = await mark('leadership', {
         all: true,
         before: new Date(f.now.getTime() - 10 * DAY).toISOString(),
       });
       expect(back.readBefore).toBe(first.readBefore);
-      expect(await count('leadership')).toEqual({ count: 0, capped: false });
+      expect(await count('leadership')).toEqual({ count: 0, capped: false, windowDays: 30 });
       const unread = await list('leadership', '&unread=true');
       expect(unread.items).toEqual([]);
     });
@@ -221,7 +221,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
          FROM generate_series(1, 150) g`,
         [new Date(f.now.getTime() - 5 * HOUR).toISOString(), C],
       );
-      expect(await count('project_manager')).toEqual({ count: 3, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
       const page = await list('project_manager', `&projectId=${C}&category=activity`);
       expect(page.items.length).toBe(150);
     });

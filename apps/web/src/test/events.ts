@@ -21,9 +21,10 @@ import { SAMPLE_PROJECTS } from './sampleProjects';
  *   `limit` 1 to 200 (default 50), else 422. The cursor is bound to the filters: another filter set is 422.
  * - `GET /v1/assets/{assetId}/events`: the same query; `projectId` or `assetId` in the query is 422
  *   (the API's strict query); an invisible asset is 404.
- * - `GET /v1/events/unread-count` `?projectId=` → `{ count, capped }`: unread visible events of the
- *   last `unreadWindowDays` (30) whose category is in `bellCategories` (the API's
- *   `events.bell_categories`, Ahmed 2026-12-04: fault, violation, maintenance), at most 100.
+ * - `GET /v1/events/unread-count` `?projectId=` → `{ count, capped, windowDays }`: unread visible events
+ *   of the last `unreadWindowDays` (30) whose category is in `bellCategories` (the API's
+ *   `events.bell_categories`, Ahmed 2026-12-04: fault, violation, maintenance), at most 100;
+ *   `windowDays` is that window (Q113).
  * - `POST /v1/events/read` (200) `{ items: [{ eventId, occurredAt }] }` (1 to 200) → `{ marked }`, how
  *   many of them are now read; pairs that are invisible or whose `occurredAt` differs are ignored
  *   silently. Or `{ all: true, projectId?, before? }` → `{ readBefore }`, the marker moves to
@@ -371,7 +372,11 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
         (!projectId || e.project?.id === projectId) &&
         !isRead(e),
     ).length;
-    const body: UnreadCount = { count: Math.min(count, 100), capped: count >= 100 };
+    const body: UnreadCount = {
+      count: Math.min(count, 100),
+      capped: count >= 100,
+      windowDays: unreadWindow / DAY,
+    };
     return { status: 200, body };
   }
 

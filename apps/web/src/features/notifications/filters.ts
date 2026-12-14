@@ -1,6 +1,6 @@
 import { DEFAULT_EVENTS_SETTINGS } from '@nexus/shared';
 import type { EventListFilters } from '../../api/queries';
-import { customWindow, dubaiToday } from './time';
+import { customWindow, dubaiToday, formatDubaiDay, MAX_RANGE_DAYS } from './time';
 
 /**
  * The Notifications filters, kept in the URL (`?project=&asset=&category=&range=&from=&to=&unread=1`)
@@ -120,8 +120,8 @@ export function toListFilters(filters: NotificationFilters): EventListFilters {
  * `unreadWindowDays` and up to now. Only then may "Mark all read" move a marker; a narrower period ("Last 7 days", the
  * default, or "Last 24 hours", or custom dates that start later or end before today) is "Mark these read" and marks
  * only the loaded events, so unseen unread events outside it stay unread. Derived from the window, never from a list
- * of ranges. The API's `events.unread_window_days` is a setting the web cannot read; the web uses the shared default
- * (30 days, `DEFAULT_EVENTS_SETTINGS`), so a different setting needs this default changed too (Q100).
+ * of ranges. `unreadWindowDays` is the API's `events.unread_window_days` as `GET /v1/events/unread-count` returns it
+ * (`windowDays`, Q113), through `unreadWindowDaysOf`; the shared default only when the answer has none.
  */
 export function coversUnreadWindow(
   filters: NotificationFilters,
@@ -136,9 +136,19 @@ export function coversUnreadWindow(
 }
 
 /**
+ * The longest unread window the list can show whole: 91 days. The list asks for at most `MAX_RANGE_DAYS` (92, the
+ * API's limit for `GET /v1/events`), so the widest view is 92 Dubai days ending today, and its first day starts at
+ * most 91 whole days ago. The API refuses a wider list (422).
+ */
+export const MAX_LISTED_UNREAD_DAYS = MAX_RANGE_DAYS - 1;
+
+/**
  * The view the bell opens when it shows an unread count (Q101, Ahmed 2026-12-08): unread only, over the bell's whole
  * unread window. The period is the narrowest fixed range that covers the window (`coversUnreadWindow`; "Last 30 days"
  * for the default 30), else custom Dubai days from the window's first day to today; never a range named in code.
+ * A window longer than the list can show (over `MAX_LISTED_UNREAD_DAYS`; `events.unread_window_days` allows up to
+ * 365) is clamped to the widest view the API accepts, the last `MAX_RANGE_DAYS` days, so the link always parses back
+ * to itself and never falls back to the default period; the page then says so (`unreadWindowNote`).
  */
 export function unreadWindowFilters(
   unreadWindowDays: number = DEFAULT_EVENTS_SETTINGS.unreadWindowDays,
@@ -154,17 +164,54 @@ export function unreadWindowFilters(
     .filter((filters) => coversUnreadWindow(filters, unreadWindowDays, now))
     .sort((a, b) => hours(a) - hours(b))[0];
   if (fixed) return fixed;
+  const listed = Math.min(unreadWindowDays, MAX_LISTED_UNREAD_DAYS);
   return {
     ...base,
     range: 'custom',
-    from: dubaiToday(now - unreadWindowDays * 86_400_000),
+    from: dubaiToday(now - listed * 86_400_000),
     to: dubaiToday(now),
   };
 }
 
-/** `/notifications?range=30d&unread=1` (for the default window): where the bell goes when it shows a count. */
-export function unreadNotificationsLink(now: number = Date.now()): string {
-  return `/notifications?${toSearchParams(unreadWindowFilters(undefined, now)).toString()}`;
+/**
+ * What the page says on the clamped view of an unread window longer than the list can show (rule 1: a shorter
+ * period is never shown silently): the period on screen, and that older unread events are not listed and stay
+ * unread ("Mark these read" is offered there, because the view does not cover the window, Q100). Null for every
+ * other view, and for a window the list can show whole.
+ */
+export function unreadWindowNote(
+  filters: NotificationFilters,
+  unreadWindowDays: number = DEFAULT_EVENTS_SETTINGS.unreadWindowDays,
+  now: number = Date.now(),
+): string | null {
+  if (!filters.unread || unreadWindowDays <= MAX_LISTED_UNREAD_DAYS) return null;
+  const widest = unreadWindowFilters(unreadWindowDays, now);
+  if (filters.range !== widest.range || filters.from !== widest.from || filters.to !== widest.to)
+    return null;
+  const first = widest.from ? formatDubaiDay(widest.from) : null;
+  if (first === null) return null;
+  return `Showing the last ${MAX_RANGE_DAYS} days, the longest period one list can show. Unread events reach back ${unreadWindowDays} days; those from before ${first} are not listed here and stay unread.`;
+}
+
+/**
+ * The unread window to use: the `windowDays` of the bell's `GET /v1/events/unread-count` answer (Q113, answered
+ * 2026-12-14: the window the badge counted, so the link and "Mark all read" match it), else the shared default
+ * (`DEFAULT_EVENTS_SETTINGS.unreadWindowDays`) when the answer is not there yet or has none.
+ */
+export function unreadWindowDaysOf(windowDays: number | undefined): number {
+  return windowDays ?? DEFAULT_EVENTS_SETTINGS.unreadWindowDays;
+}
+
+/**
+ * Where the bell goes when it shows a count: `/notifications?range=30d&unread=1` for a 30-day window, custom dates for
+ * a longer one (clamped to 92 days, `unreadWindowFilters`). `unreadWindowDays` is the count's `windowDays`.
+ */
+export function unreadNotificationsLink(
+  now: number = Date.now(),
+  unreadWindowDays?: number | undefined,
+): string {
+  const days = unreadWindowDaysOf(unreadWindowDays);
+  return `/notifications?${toSearchParams(unreadWindowFilters(days, now)).toString()}`;
 }
 
 /** `/notifications?asset=...&project=...`: the "See all" link of a recent-events box. */

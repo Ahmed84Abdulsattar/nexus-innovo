@@ -44,6 +44,7 @@ export {
   useMarkSeen,
   useProjectEvents,
   useUnreadEventCount,
+  type BellCount,
   type EventItem,
   type EventListFilters,
   type EventPage,

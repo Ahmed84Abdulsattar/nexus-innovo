@@ -65,7 +65,7 @@ async function mockApi(page: Page) {
       );
       if (!SETS[user]?.permissions.includes('events.read'))
         return json({ title: 'Forbidden' }, 403);
-      return json({ count: 3, capped: false });
+      return json({ count: 3, capped: false, windowDays: 30 });
     }
     return json({ title: 'Not Found' }, 404);
   });

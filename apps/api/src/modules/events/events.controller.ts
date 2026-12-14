@@ -98,7 +98,10 @@ export class EventsController {
     return this.limiter.run(auth.userId, () => this.service.list(auth, {}, query));
   }
 
-  /** The bell: unread visible events of the `events.bell_categories` within `events.unread_window_days`, capped at 100. */
+  /**
+   * The bell: unread visible events of the `events.bell_categories` within `events.unread_window_days`, capped at 100,
+   * with the window it counted (`windowDays`, Q113).
+   */
   @RequirePermission('events.read')
   @Get('unread-count')
   @Header('Cache-Control', 'no-store')

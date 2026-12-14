@@ -170,14 +170,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
       expect(
         (await listAll('project_manager', '&unread=true')).map((i) => nameOf(i.id)).sort(),
       ).toEqual(unread);
-      expect(await count('project_manager')).toEqual({ count: 3, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
       expect(await count('project_manager', `?projectId=${A}`)).toEqual({
         count: 2,
         capped: false,
+        windowDays: 30,
       });
       expect(await count('project_manager', `?projectId=${C}`)).toEqual({
         count: 1,
         capped: false,
+        windowDays: 30,
       });
       // Mark one: a covered event gets no row; an uncovered one gets its row.
       expect(
@@ -189,7 +191,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
           .filter((k) => rows.has(ev[k]?.id as string))
           .sort(),
       ).toEqual(unread);
-      expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
     });
 
     it('global newer, project older: the global marker wins for every project', async () => {
@@ -223,7 +225,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
       expect((await listAll('project_manager', '&unread=true')).map((i) => i.id)).toEqual([
         aLate.id,
       ]);
-      expect(await count('project_manager')).toEqual({ count: 1, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 1, capped: false, windowDays: 30 });
     });
 
     it('a project marker alone covers only its project; other projects stay unread', async () => {
@@ -258,8 +260,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
       const unread = (await listAll('site_user', '&unread=true')).map((i) => i.id).sort();
       expect(unread).toEqual([cLate.id, b.id].sort());
       expect(unread).not.toContain(c.id);
-      expect(await count('site_user', `?projectId=${C}`)).toEqual({ count: 1, capped: false });
-      expect(await count('site_user', `?projectId=${B}`)).toEqual({ count: 1, capped: false });
+      expect(await count('site_user', `?projectId=${C}`)).toEqual({
+        count: 1,
+        capped: false,
+        windowDays: 30,
+      });
+      expect(await count('site_user', `?projectId=${B}`)).toEqual({
+        count: 1,
+        capped: false,
+        windowDays: 30,
+      });
     });
 
     it('a future `before` is clamped to the time of the request: an event stored after it stays unread', async () => {
@@ -276,7 +286,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
         receivedAt: new Date(marker + 1_000),
         asset: XA,
       });
-      expect(await count('leadership')).toEqual({ count: 1, capped: false });
+      expect(await count('leadership')).toEqual({ count: 1, capped: false, windowDays: 30 });
       expect((await listAll('leadership', '&unread=true')).map((i) => i.id)).toEqual([late.id]);
       // The marker never moves back: an older `before` answers the stored marker, and the late event stays unread.
       const back = await mark('leadership', {
@@ -284,7 +294,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
         before: new Date(now - DAY).toISOString(),
       });
       expect(back.readBefore).toBe(res.readBefore);
-      expect(await count('leadership')).toEqual({ count: 1, capped: false });
+      expect(await count('leadership')).toEqual({ count: 1, capped: false, windowDays: 30 });
     });
 
     it('a project marker created before Q89 keeps its meaning: what was stored by then is read', async () => {
@@ -314,6 +324,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
       expect(await count('project_manager', `?projectId=${A}`)).toEqual({
         count: 1,
         capped: false,
+        windowDays: 30,
       });
     });
 
@@ -333,7 +344,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
         at: new Date(now - 25 * DAY),
         asset: XA,
       });
-      expect(await count('project_manager')).toEqual({ count: 1, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 1, capped: false, windowDays: 30 });
       const unread = (await listAll('project_manager', '&unread=true')).map((i) => i.id);
       expect(unread).toEqual([inside.id]);
       // Listed with a 40-day window, the event outside the unread window has no marker over it, so its flag says
@@ -354,10 +365,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
            FROM generate_series(1, 120) g`,
         [new Date(now - 10 * DAY).toISOString(), XB],
       );
-      expect(await count('site_user')).toEqual({ count: 100, capped: true });
+      expect(await count('site_user')).toEqual({ count: 100, capped: true, windowDays: 30 });
       expect((await listAll('site_user', '&unread=true')).length).toBe(120);
       await mark('site_user', { all: true });
-      expect(await count('site_user')).toEqual({ count: 0, capped: false });
+      expect(await count('site_user')).toEqual({ count: 0, capped: false, windowDays: 30 });
       await dropEvents('m7-');
     });
   });
@@ -483,12 +494,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
       // 3. The bell = the same set, bell categories only; per project too.
       const bell = expectedUnread.filter((i) => BELL.has(i.category ?? ''));
       expect(bell.length).toBeLessThan(100);
-      expect(await count(user)).toEqual({ count: bell.length, capped: false });
+      expect(await count(user)).toEqual({ count: bell.length, capped: false, windowDays: 30 });
       for (const project of SCOPE[user] as string[]) {
         if (project === R && user !== 'admin') continue;
         expect(await count(user, `?projectId=${project}`), `project ${project}`).toEqual({
           count: bell.filter((i) => i.project?.id === project).length,
           capped: false,
+          windowDays: 30,
         });
       }
       // 4. Mark-one's "already covered" check: marking every listed event writes a row exactly for the events no
@@ -506,7 +518,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
         if (singles.has(i.id) && !covered(i)) expect(before.has(i.id)).toBe(true);
         if (covered(i)) expect(before.has(i.id)).toBe(false);
       }
-      expect(await count(user)).toEqual({ count: 0, capped: false });
+      expect(await count(user)).toEqual({ count: 0, capped: false, windowDays: 30 });
       expect(await listAll(user, '&unread=true')).toEqual([]);
     });
   });
