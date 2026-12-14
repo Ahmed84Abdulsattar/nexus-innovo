@@ -35,6 +35,9 @@ export const PROBLEM_CODES = [
   'group_role_exists',
   'project_access_exists',
   'unknown_role', // 422
+  // POST /data-issues: the caller sent more reports than data_issue.max_per_user_per_hour or _per_day allow (429,
+  // with Retry-After). Nothing was stored.
+  'data_issue_rate_limited', // 429
 ] as const;
 
 export const problemCodeSchema = z.enum(PROBLEM_CODES);

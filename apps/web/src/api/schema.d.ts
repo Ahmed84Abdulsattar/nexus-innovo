@@ -696,6 +696,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/data-issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["DataIssuesController_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/data-issues/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["DataIssuesController_mine"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1939,6 +1971,72 @@ export interface components {
             marked?: number;
             /** Format: date-time */
             readBefore?: string;
+        };
+        CreateDataIssueBodyDto: {
+            /** Format: uuid */
+            projectId: string;
+            /** Format: uuid */
+            assetId?: string;
+            parameterKey?: string;
+            /**
+             * Format: date-time
+             * @description The reading time, or the start of the chart range the reporter looked at.
+             */
+            dataFrom?: string;
+            /**
+             * Format: date-time
+             * @description The end of the chart range.
+             */
+            dataTo?: string;
+            /** @enum {string} */
+            context: "device_card" | "asset_panel" | "equipment" | "energy" | "project" | "explorer";
+            /** @description Plain text, 1 to 1000 characters and at most 20 lines after cleaning (control, bidi, invisible and tag characters are removed; line breaks are kept). Do not include personal information. */
+            description: string;
+        };
+        CreateDataIssueResponseDto_Output: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            reportedAt: string;
+            /** @enum {string} */
+            status: "open" | "resolved";
+        };
+        MyDataIssuePageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                /** Format: date-time */
+                reportedAt: string;
+                project: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                };
+                asset: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                } | null;
+                parameter: {
+                    key: string;
+                    displayName: string | null;
+                } | null;
+                dataFrom: string | null;
+                dataTo: string | null;
+                context: string;
+                description: string;
+                /** @enum {string} */
+                status: "open" | "resolved";
+                resolvedAt: string | null;
+                resolutionNote: string | null;
+            }[];
+            nextCursor: string | null;
+            window: {
+                /** Format: date-time */
+                from: string;
+                /** Format: date-time */
+                to: string;
+            };
         };
         ProblemFieldError: {
             path: string;
@@ -4897,6 +4995,162 @@ export interface operations {
             };
             /** @description Not found, or out of the caller's project scope. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DataIssuesController_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDataIssueBodyDto"];
+            };
+        };
+        responses: {
+            /** @description The same report was sent by the same user within 60 s: the existing one (nothing stored, nothing audited). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateDataIssueResponseDto_Output"];
+                };
+            };
+            /** @description Stored. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateDataIssueResponseDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or asset is unknown, retired or out of the caller's scope (one body for every case). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The data was busy; nothing was stored. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "data_busy";
+                    };
+                };
+            };
+            /** @description Validation failed; see `errors`. A parameter the asset does not report, a hidden one, or a position key of an asset whose location is not shown, all answer one body: `errors: [{ path: "parameterKey", message: "Parameter not available for this asset." }]`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description More reports than `data_issue.max_per_user_per_hour` or `data_issue.max_per_user_per_day` allow; nothing stored. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before trying again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "data_issue_rate_limited";
+                    };
+                };
+            };
+        };
+    };
+    DataIssuesController_mine: {
+        parameters: {
+            query?: {
+                /** @description Start of the window on `reportedAt` (inclusive). Default: 90 days before `to`; at most 400 days. */
+                from?: string;
+                /** @description End of the window (exclusive). Default: now. */
+                to?: string;
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. Bound to the filters (another set is 422). */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your reports, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyDataIssuePageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

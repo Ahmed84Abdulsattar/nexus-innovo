@@ -36,6 +36,27 @@ export function ApiConflictCodes(
 }
 
 /**
+ * Declares a route's own 429 (a feature limit, not the flood guards) with its code. The response always carries
+ * `Retry-After` (seconds).
+ */
+export function ApiTooManyRequestsCodes(
+  codes: readonly ProblemCode[],
+  description: string,
+): MethodDecorator & ClassDecorator {
+  return ApiResponse({
+    status: 429,
+    description: `${description} Always carries \`Retry-After\` (seconds). The flood guards (per address, per user) answer 429 without \`code\`.`,
+    headers: {
+      'Retry-After': {
+        description: 'Seconds to wait before trying again.',
+        schema: { type: 'integer' },
+      },
+    },
+    content: { [PROBLEM_JSON]: { schema: codedProblem(codes, false) as never } },
+  });
+}
+
+/**
  * Declares a route's 422 with the codes of its own checks. A body, query or parameter that fails its zod schema is
  * also 422, without `code` and with `errors`.
  */

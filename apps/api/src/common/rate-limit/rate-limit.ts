@@ -1,12 +1,23 @@
 import { isIP } from 'node:net';
 import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
+import type { ProblemCode } from '@nexus/shared';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
 import { FixedWindowLimiter } from './fixed-window-limiter.js';
 
-/** 429 carrying the Retry-After seconds; ProblemJsonFilter turns it into the header. */
+/**
+ * 429 carrying the Retry-After seconds; ProblemJsonFilter turns it into the header. A feature limit (not the flood
+ * guards) passes its own `code` (PROBLEM_CODES, docs/10 "Errors") and message, which the problem body carries.
+ */
 export class TooManyRequestsException extends HttpException {
-  constructor(readonly retryAfterSeconds: number) {
-    super('Too many requests. Retry later.', HttpStatus.TOO_MANY_REQUESTS);
+  constructor(
+    readonly retryAfterSeconds: number,
+    options: { code?: ProblemCode; message?: string } = {},
+  ) {
+    const message = options.message ?? 'Too many requests. Retry later.';
+    super(
+      options.code !== undefined ? { message, code: options.code } : message,
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 }
 

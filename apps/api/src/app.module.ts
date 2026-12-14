@@ -11,6 +11,7 @@ import { AdminLinkTodosModule } from './modules/admin-link-todos/admin-link-todo
 import { AdminProjectsModule } from './modules/admin-projects/admin-projects.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AccessModule } from './modules/access/access.module.js';
+import { DataIssuesModule } from './modules/data-issues/data-issues.module.js';
 import { DeviceCardModule } from './modules/device-card/device-card.module.js';
 import { EquipmentModule } from './modules/equipment/equipment.module.js';
 import { EventsModule } from './modules/events/events.module.js';
@@ -41,6 +42,7 @@ import { TrendsModule } from './modules/trends/trends.module.js';
     TrendsModule,
     ExplorerModule,
     EventsModule,
+    DataIssuesModule,
   ],
   providers: [
     // Every body, query and param typed with a zod DTO from @nexus/shared is validated (422).
