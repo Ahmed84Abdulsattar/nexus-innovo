@@ -47,6 +47,14 @@ export interface Accepted {
   reading: SourceReading;
 }
 
+/**
+ * One asset of a page after `dedupeAccepted`: `reading` is the newest reading WITH values when the page has one (else
+ * the newest one), and `lastSeen` the newest reading time of any kind (Q93).
+ */
+export interface Deduped extends Accepted {
+  lastSeen: Date;
+}
+
 export interface PartitionRange {
   fromMs: number;
   toMs: number;
@@ -56,7 +64,7 @@ export interface BatchResult {
   packets: number;
   latest: number;
   historySkipped: number;
-  /** Written readings with no values (an empty parameter set): latest only, no history row (Q86). */
+  /** Written readings with no values (empty or all-null, Q86, Q92): "last seen" only, no history row; the last real values stay (Q93). */
   emptySkipped: number;
   newParameters: number;
   newAssetParameters: number;
@@ -73,7 +81,8 @@ interface ParamRow {
  * The database side of the live poll (docs/06 section 4). Rules it keeps:
  * - one short transaction per page of at most 500 readings, a handful of multi-row statements;
  * - `telemetry.packet`: INSERT ... ON CONFLICT DO NOTHING; never for a reading with no values (Q86);
- * - `telemetry.latest_packet`: upsert only when `ts` is newer, `values` REPLACED (never merged);
+ * - `telemetry.latest_packet`: upsert only when `ts` is newer. A reading with values REPLACES `values` (never merged)
+ *   and sets `ts` and `values_ts`; a reading with no values moves only `ts`, so the last real values stay (Q93);
  * - `telemetry.parameter`: insert new (source type, key) pairs; `data_type` from the first value;
  * - `telemetry.asset_parameter`: insert new pairs only. The known pairs live in memory, so a poll
  *   does no bookkeeping UPDATE; `last_seen_at` of both tables is refreshed at most daily;
@@ -196,7 +205,8 @@ export class PollStore {
     range: PartitionRange | undefined,
     signal?: AbortSignal,
   ): Promise<BatchResult> {
-    // One row per asset: the newest ts wins (a duplicate id in one page would fail the upsert, M1).
+    // One row per asset (a duplicate id in one page would fail the upsert, M1): its newest real reading and the
+    // newest reading time of any kind (Q93).
     const accepted = dedupeAccepted(input);
     if (accepted.length === 0) {
       return {
@@ -326,14 +336,20 @@ export class PollStore {
       }
 
       // 3. History rows (only where a partition exists) and latest values.
-      const rows = accepted.map(({ asset, reading }) => ({
-        a: asset.id,
-        ts: reading.ts.toISOString(),
-        v: reading.values,
-      }));
-      // An empty parameter set (Q86, Ahmed 2026-12-04) updates `latest_packet` (its reading time drives
-      // freshness) but writes no history row: there is nothing to chart or export.
-      const withValues = rows.filter((r) => !isEmptyValues(r.v));
+      // `ts` = last seen; `vts` = the time of the values, null for a reading with no values (Q86, Q92).
+      const rows = accepted.map(({ asset, reading, lastSeen }) => {
+        const empty = isEmptyValues(reading.values);
+        return {
+          a: asset.id,
+          ts: lastSeen.toISOString(),
+          v: empty ? {} : reading.values,
+          vts: empty ? null : reading.ts.toISOString(),
+        };
+      });
+      // A reading with no values writes no history row: there is nothing to chart or export.
+      const withValues = rows.flatMap((r) =>
+        r.vts === null ? [] : [{ a: r.a, ts: r.vts, v: r.v }],
+      );
       const inRange = range
         ? withValues.filter((r) => {
             const t = Date.parse(r.ts);
@@ -350,13 +366,20 @@ export class PollStore {
           RETURNING 1 AS x`.execute(trx);
         packets = r.rows.length;
       }
-      // Replace, never merge: the new object is stored as it is. Only when ts is newer.
+      // Latest values, only for readings newer than the stored `ts` (Q93, Ahmed 2026-12-07):
+      // - `ts` ("last seen", drives freshness) and `received_at` move to the newest reading of any kind;
+      // - a reading WITH values that is newer than the stored `ts` replaces `values` as it is (never merged with the
+      //   old keys) and sets `values_ts`; otherwise the last real values stay, with their own time. A first reading
+      //   with no values stores {} and a NULL `values_ts` ("no values yet"). In SET, `lp` is the stored row.
       const latest = await sql<{ x: number }>`
-        INSERT INTO telemetry.latest_packet AS lp (asset_id, ts, values)
-        SELECT x.a, x.ts, x.v
-        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb)
+        INSERT INTO telemetry.latest_packet AS lp (asset_id, ts, values, values_ts)
+        SELECT x.a, x.ts, x.v, x.vts
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(a uuid, ts timestamptz, v jsonb, vts timestamptz)
         ON CONFLICT (asset_id) DO UPDATE
-          SET ts = EXCLUDED.ts, values = EXCLUDED.values, received_at = now()
+          SET ts = EXCLUDED.ts,
+              values = CASE WHEN EXCLUDED.values_ts > lp.ts THEN EXCLUDED.values ELSE lp.values END,
+              values_ts = CASE WHEN EXCLUDED.values_ts > lp.ts THEN EXCLUDED.values_ts ELSE lp.values_ts END,
+              received_at = now()
           WHERE EXCLUDED.ts > lp.ts
         RETURNING 1 AS x`.execute(trx);
       return {
@@ -447,22 +470,36 @@ export class PollStore {
 }
 
 /**
- * True when a reading has no values to keep as history (Q86): DATOMS sent an empty `parameters` object, or only
- * null-valued keys (null means "no data" and is dropped before this point, docs/07 section 4 item 7). The all-null case
- * is built behaviour, not part of the Q86 answer: change this function to keep history rows for it.
+ * True when a reading has no values: DATOMS sent an empty `parameters` object (Q86) or only null-valued keys (Q92,
+ * Ahmed 2026-12-07: an all-null reading counts as empty). Null means "no data"; the mapping already drops null keys
+ * (docs/07 section 4 item 7), and a null that still arrives here is not a value either. Such a reading writes no
+ * history row and moves only the "last seen" time of `latest_packet`, keeping the last real values (Q93).
  */
 export function isEmptyValues(values: Record<string, unknown>): boolean {
-  for (const key in values) if (Object.hasOwn(values, key)) return false;
+  for (const key in values) if (Object.hasOwn(values, key) && values[key] !== null) return false;
   return true;
 }
 
-/** One accepted reading per asset: the newest `ts` wins; an equal `ts` keeps the first (M1). */
-export function dedupeAccepted(items: readonly Accepted[]): Accepted[] {
-  const byAsset = new Map<string, Accepted>();
+/**
+ * One row per asset of a page (M1; Q93 QA): the reading is the newest one WITH values, or the newest one when none
+ * has values (a real reading beats an empty one at the same time; an equal time otherwise keeps the first), and
+ * `lastSeen` is the newest reading time of any kind. So a real reading followed in the same page by a newer empty one
+ * still gives the values and their time, and the empty one gives "last seen".
+ */
+export function dedupeAccepted(items: readonly Accepted[]): Deduped[] {
+  const byAsset = new Map<string, Deduped>();
   for (const item of items) {
     const prev = byAsset.get(item.asset.id);
-    if (!prev || item.reading.ts.getTime() > prev.reading.ts.getTime())
-      byAsset.set(item.asset.id, item);
+    const t = item.reading.ts.getTime();
+    if (!prev) {
+      byAsset.set(item.asset.id, { ...item, lastSeen: item.reading.ts });
+      continue;
+    }
+    const lastSeen = t > prev.lastSeen.getTime() ? item.reading.ts : prev.lastSeen;
+    const real = !isEmptyValues(item.reading.values);
+    const prevReal = !isEmptyValues(prev.reading.values);
+    const better = real === prevReal ? t > prev.reading.ts.getTime() : real; // a real reading always beats an empty one
+    byAsset.set(item.asset.id, better ? { ...item, lastSeen } : { ...prev, lastSeen });
   }
   return [...byAsset.values()];
 }

@@ -431,12 +431,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
               value: 0,
             },
           ]);
+          // A row written without values_ts (this fixture) holds the values of `ts` (Q93).
+          expect(dg1?.valuesTs).toBe(dg1?.ts);
           // An asset with no packet has no values and no time: nothing is filled in.
           const dg2 = s.assets.find((a) => a.name === 'DG 2 nodata');
           expect(dg2).toMatchObject({
             values: [],
             ts: null,
             receivedAt: null,
+            valuesTs: null,
             stale: false,
             offline: false,
           });
@@ -475,6 +478,109 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           (await get(`/v1/projects/${P1}/equipment/summary`)).json(),
         );
         expect(eq.total).toBe(10);
+      });
+
+      it('Q93: assets and site metrics return the time of their values next to last seen', async () => {
+        await setSetting('display.energy_parameter_category', 'energy_cat');
+        // The live poll after an empty reading: ts (last seen) moved, values and values_ts stayed.
+        await admin.query(
+          `UPDATE telemetry.latest_packet lp SET values_ts = lp.ts - interval '7 minutes'
+             FROM core.asset a WHERE a.id = lp.asset_id AND a.name IN ('DG 1', 'Site solar')`,
+        );
+        try {
+          const s = energySummarySchema.parse(
+            (await get(`/v1/projects/${P1}/energy/summary`)).json(),
+          );
+          for (const item of [s.assets.find((a) => a.name === 'DG 1'), s.siteMetrics[0]]) {
+            expect(item?.values.length).toBeGreaterThan(0);
+            expect(Date.parse(item?.ts as string) - Date.parse(item?.valuesTs as string)).toBe(
+              7 * 60_000,
+            );
+            expect(item).toMatchObject({ stale: false, offline: false });
+          }
+        } finally {
+          await admin.query(
+            `UPDATE telemetry.latest_packet lp SET values_ts = NULL
+               FROM core.asset a WHERE a.id = lp.asset_id AND a.name IN ('DG 1', 'Site solar')`,
+          );
+          await deleteSetting('display.energy_parameter_category');
+        }
+      });
+
+      it('Q93 M1: values read before the asset moved into this project are not returned; last seen is', async () => {
+        await setSetting('display.energy_parameter_category', 'energy_cat');
+        const id = (
+          await admin.query<{ id: string }>(
+            `SELECT id FROM core.asset WHERE name = 'DG 1' AND project_id = $1`,
+            [P1],
+          )
+        ).rows[0]!.id;
+        const saved = (
+          await admin.query<{ project_id: string; valid_from: Date; valid_to: Date | null }>(
+            `SELECT project_id, valid_from, valid_to FROM core.asset_project_period WHERE asset_id = $1`,
+            [id],
+          )
+        ).rows;
+        const setPeriods = async (
+          rows: { project_id: string; valid_from: Date | string; valid_to: Date | string | null }[],
+        ) => {
+          await admin.query('DELETE FROM core.asset_project_period WHERE asset_id = $1', [id]);
+          for (const r of rows) {
+            await admin.query(
+              `INSERT INTO core.asset_project_period (asset_id, project_id, valid_from, valid_to) VALUES ($1, $2, $3, $4)`,
+              [id, r.project_id, r.valid_from, r.valid_to],
+            );
+          }
+        };
+        const moved = new Date(Date.now() - 3_600_000).toISOString(); // P5, then P1 since an hour ago
+        await setPeriods([
+          { project_id: P5, valid_from: '2026-01-01T00:00:00Z', valid_to: moved },
+          { project_id: P1, valid_from: moved, valid_to: null },
+        ]);
+        const dg1 = async () => {
+          const s = energySummarySchema.parse(
+            (await get(`/v1/projects/${P1}/energy/summary`)).json(),
+          );
+          const page = (await get(`/v1/projects/${P1}/energy/assets`)).json<{
+            items: {
+              name: string;
+              valuesTs?: string | null;
+              ts: string | null;
+              values: unknown[];
+            }[];
+          }>();
+          return [
+            s.assets.find((a) => a.name === 'DG 1'),
+            page.items.find((a) => a.name === 'DG 1'),
+          ];
+        };
+        try {
+          // Values read in P5 two hours ago; only empty readings since (ts is recent).
+          await admin.query(
+            `UPDATE telemetry.latest_packet SET values_ts = now() - interval '2 hours' WHERE asset_id = $1`,
+            [id],
+          );
+          for (const item of await dg1()) {
+            expect(item?.ts).not.toBeNull();
+            expect(item).toMatchObject({ valuesTs: null, values: [] });
+          }
+          // A real reading after the move shows normally.
+          await admin.query(
+            `UPDATE telemetry.latest_packet SET values_ts = now() - interval '10 minutes' WHERE asset_id = $1`,
+            [id],
+          );
+          for (const item of await dg1()) {
+            expect(item?.valuesTs).not.toBeNull();
+            expect(item?.values.length).toBeGreaterThan(0);
+          }
+        } finally {
+          await admin.query(
+            `UPDATE telemetry.latest_packet SET values_ts = NULL WHERE asset_id = $1`,
+            [id],
+          );
+          await setPeriods(saved);
+          await deleteSetting('display.energy_parameter_category');
+        }
       });
 
       it('a project with no energy data returns empty lists', async () => {

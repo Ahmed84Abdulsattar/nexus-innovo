@@ -198,6 +198,7 @@ export function mockDeviceCard(
     latest: {
       ts,
       receivedAt: ts,
+      valuesTs: ts,
       stale: asset.stale,
       offline: asset.offline,
       values:

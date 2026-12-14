@@ -84,7 +84,11 @@ export const liveValueSchema = z.object({
 });
 export type LiveValue = z.infer<typeof liveValueSchema>;
 
-/** Latest values of one asset (or site-level record) with the time of the packet they came from. */
+/**
+ * Latest values of one asset (or site-level record). `ts` is the newest reading of any kind ("last seen", drives
+ * `stale` and `offline`); `valuesTs` is the time of the reading the `values` came from, the newest one that had
+ * values (Q93): a reading with no values moves only `ts`. `valuesTs` null = no reading with values yet.
+ */
 export const energyValuesSchema = z.object({
   assetId: z.uuid(),
   externalId: text,
@@ -94,6 +98,8 @@ export const energyValuesSchema = z.object({
   statusDisplay: displayStatusSchema,
   ts: orNull(z.iso.datetime()),
   receivedAt: orNull(z.iso.datetime()),
+  /** Always sent by the API; optional in the schema only so older clients and fixtures stay valid (additive). */
+  valuesTs: orNull(z.iso.datetime()).optional(),
   stale: z.boolean(),
   offline: z.boolean(),
   values: z.array(liveValueSchema),

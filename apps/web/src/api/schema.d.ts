@@ -900,6 +900,7 @@ export interface components {
                 statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
                 ts: string | null;
                 receivedAt: string | null;
+                valuesTs?: string | null;
                 stale: boolean;
                 offline: boolean;
                 values: {
@@ -925,6 +926,7 @@ export interface components {
                 statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
                 ts: string | null;
                 receivedAt: string | null;
+                valuesTs?: string | null;
                 stale: boolean;
                 offline: boolean;
                 values: {
@@ -956,6 +958,7 @@ export interface components {
                 statusDisplay: "running" | "idle" | "maintenance" | "off" | "unknown";
                 ts: string | null;
                 receivedAt: string | null;
+                valuesTs?: string | null;
                 stale: boolean;
                 offline: boolean;
                 values: {
@@ -1085,6 +1088,7 @@ export interface components {
             latest: {
                 ts: string | null;
                 receivedAt: string | null;
+                valuesTs?: string | null;
                 stale: boolean;
                 offline: boolean;
                 values: {

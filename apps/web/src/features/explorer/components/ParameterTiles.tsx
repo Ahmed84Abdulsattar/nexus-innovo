@@ -5,6 +5,7 @@ import { Button } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Freshness } from '../../../components/data/Freshness';
+import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { Missing } from '../../../components/data/Missing';
 import { formatDubai } from '../../../lib/format-dubai';
 import { formatByHint, type DisplayFormat } from '../../../lib/format-reported';
@@ -207,6 +208,13 @@ function PacketLine({ latest }: { latest: DeviceCard['latest'] }) {
         lastPacketAt={latest.ts}
         stale={latest.stale}
         offline={latest.offline}
+        className="text-sm"
+      />
+      {/* Newer readings carried no values: the tiles show the last real ones, from this time (Q93). */}
+      <ValuesAsOf
+        ts={latest.ts}
+        valuesTs={latest.valuesTs}
+        format={formatDubai}
         className="text-sm"
       />
     </p>

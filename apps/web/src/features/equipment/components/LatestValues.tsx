@@ -1,5 +1,6 @@
 import type { DeviceCard, DeviceValue } from '@nexus/shared';
 import { ReportedValue } from '../../../components/data/ReportedValue';
+import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { formatDubai } from '../format';
 import { Freshness } from '../../../components/data/Freshness';
 
@@ -42,6 +43,8 @@ const heading = (category: string | null) =>
  * this asset's own source type (ADR 0011), the raw key and no unit when the dictionary has no entry,
  * the value as reported (a 0 or false stays) and the time of its packet. Stale data is greyed with a
  * clock and the label, from the API's flag. No packet at all is "—" and "No data yet".
+ * The freshness line shows the newest reading ("last seen"); when newer readings carried no values,
+ * the values are the last real ones and their own time is shown too (Q93, `latest.valuesTs`).
  */
 export function LatestValues({
   latest,
@@ -63,7 +66,7 @@ export function LatestValues({
     return (
       <div className="text-sm text-fg-muted">
         <p>
-          <span aria-hidden="true">—</span> The latest packet carried no value Nexus can show.
+          <span aria-hidden="true">—</span> No values to show for this project yet.
         </p>
         <p className="mt-1">{packet}</p>
       </div>
@@ -80,6 +83,7 @@ export function LatestValues({
             Received by Nexus <time dateTime={latest.receivedAt ?? undefined}>{received}</time>
           </span>
         ) : null}
+        <ValuesAsOf ts={latest.ts} valuesTs={latest.valuesTs} format={formatDubai} />
       </p>
       <div className={`grid items-start gap-4 ${wide ? 'lg:grid-cols-2 lg:gap-x-8' : ''}`}>
         {groups.map((group) => (

@@ -1,6 +1,7 @@
 import type { EnergySummary, EnergyValues, StatusCount } from '@nexus/shared';
 import { type ReactNode } from 'react';
 import { ReportedValue } from '../../../components/data/ReportedValue';
+import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { formatCount, formatDubai, UNMAPPED_TYPE_LABEL } from '../format';
 import { ClockIcon } from '../../../components/data/ClockIcon';
 import { Freshness } from '../../../components/data/Freshness';
@@ -74,6 +75,7 @@ function SiteRecord({ item }: { item: EnergyValues }) {
     <li className="min-w-0 rounded-md border border-border bg-surface p-3">
       <p className="text-sm font-semibold [overflow-wrap:anywhere]">{item.name}</p>
       <Freshness lastPacketAt={item.ts} stale={item.stale} offline={item.offline} />
+      <ValuesAsOf ts={item.ts} valuesTs={item.valuesTs} format={formatDubai} className="block" />
       {item.values.length === 0 ? (
         <p className="mt-1 text-sm text-fg-muted">
           <span aria-hidden="true">—</span> no values reported

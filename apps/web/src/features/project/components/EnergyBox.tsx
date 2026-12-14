@@ -1,7 +1,9 @@
 import type { EnergySummary, EnergyValues } from '@nexus/shared';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
+import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { ErrorState, LoadingState } from '../../../components/feedback';
+import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
 import { FreshnessSummary } from './EquipmentBox';
@@ -19,9 +21,15 @@ function EnergyRow({ item }: { item: EnergyValues }) {
         <StatusTag sourceValue={item.statusSourceValue} display={item.statusDisplay} />
       </div>
       <Freshness lastPacketAt={item.ts} stale={item.stale} offline={item.offline} />
+      <ValuesAsOf ts={item.ts} valuesTs={item.valuesTs} format={formatDubai} className="block" />
       {item.ts === null ? null : (
         <div className="mt-2">
-          <ReportedValues values={item.values} ts={item.ts} label={`${item.name} latest values`} />
+          {/* The values keep their own time when newer readings carried none (Q93). */}
+          <ReportedValues
+            values={item.values}
+            ts={item.valuesTs ?? item.ts}
+            label={`${item.name} latest values`}
+          />
         </div>
       )}
     </li>
