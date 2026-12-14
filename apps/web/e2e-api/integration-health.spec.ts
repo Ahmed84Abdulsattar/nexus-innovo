@@ -106,11 +106,40 @@ async function seed() {
         null,
       );
     }
+    // D21-03g: the events job switched off by a 403 (the key lacks events_read), as the worker records it.
+    await run(
+      'events_sync',
+      '5 minutes',
+      'skipped',
+      null,
+      {
+        e2eTag: TAG,
+        job: 'events_sync',
+        mode: 'live',
+        state: 'forbidden',
+        windows: [],
+        calls: 1,
+        received: 0,
+        inserted: 0,
+        alreadyStored: 0,
+        linked: 0,
+        unresolved: 0,
+        invalid: 0,
+        paramsDropped: 0,
+        positionRedacted: 0,
+        historySkipped: 0,
+        timeChanged: 0,
+        readThrough: null,
+        warnings: [{ code: 'events_forbidden' }],
+      },
+      null,
+    );
     await q(
       `INSERT INTO integration.api_call (at, source_system, endpoint, http_status, credits, rate_limit, correlation_id)
        VALUES (now() - interval '30 seconds', 'datoms', 'telemetry.bulk', 200, 22,
                '{"unit":"credits","limit":200,"remaining":150,"mode":"fleet"}', $1),
-              (now() - interval '2 minutes', 'datoms', 'assets.list', 429, 0, null, $1)`,
+              (now() - interval '2 minutes', 'datoms', 'assets.list', 429, 0, null, $1),
+              (now() - interval '5 minutes', 'datoms', 'events.list', 403, 0, '{"mode":"events"}', $1)`,
       [TAG],
     );
     await q(
@@ -162,9 +191,30 @@ for (const viewport of [
       await expect(
         page.getByRole('heading', { level: 1, name: 'Integration health' }),
       ).toBeVisible();
-      for (const name of ['Catalogue sync', 'Asset state', 'Live poll', 'Rollup', 'Maintenance']) {
+      for (const name of [
+        'Catalogue sync',
+        'Asset state',
+        'Live poll',
+        'Rollup',
+        'Maintenance',
+        'Events sync',
+      ]) {
         await expect(page.getByRole('heading', { level: 2, name })).toBeVisible();
       }
+      // D21-03g: the events card says in words that events are switched off, with the recorded time.
+      const events = page.locator('[data-job="events_sync"]');
+      const off = events.getByRole('group', { name: 'DATOMS events are switched off' });
+      await expect(off).toBeVisible();
+      await expect(off).toContainText('events_read');
+      await expect(off).toContainText('Recorded as events_forbidden by the run at');
+      await expect(off).toContainText('(Dubai)');
+      const budget = page.locator('section', {
+        has: page.getByRole('heading', { name: 'DATOMS call budget' }),
+      });
+      // A table column from md up, a row of each window card on phones: one of them is visible.
+      await expect(
+        budget.getByText('Events calls').filter({ visible: true }).first(),
+      ).toBeVisible();
       const poll = page.locator('[data-job="live_poll"]');
       await expect(poll).toContainText('Last run');
       await expect(poll).toContainText('partial');

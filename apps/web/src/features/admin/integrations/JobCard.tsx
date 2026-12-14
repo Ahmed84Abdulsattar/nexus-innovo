@@ -12,6 +12,7 @@ import {
   statusTag,
   words,
 } from './format';
+import { EventsOffNotice, EventsSyncRows, eventsDetails, eventsOffCode } from './EventsSync';
 import { RunHistory } from './RunHistory';
 
 /**
@@ -60,6 +61,8 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
   const last = job.lastRun;
   const tag = last ? statusTag(last.status) : undefined;
   const headingId = `job-${job.job}`;
+  // Only the events job has an "off" state, and only when its last run recorded one (D21-03g).
+  const offCode = job.job === 'events_sync' ? eventsOffCode(eventsDetails(last)) : null;
   return (
     <Card aria-labelledby={headingId} data-job={job.job} className="min-w-0">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
@@ -75,6 +78,8 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
           <Tag label="never ran" hollow />
         )}
       </div>
+
+      {offCode && last ? <EventsOffNotice code={offCode} run={last} /> : null}
 
       <dl>
         <Row label="Last run started">
@@ -153,6 +158,8 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
             </Row>
           )
         ) : null}
+
+        {job.job === 'events_sync' ? <EventsSyncRows run={last} /> : null}
       </dl>
 
       {last?.error ? (

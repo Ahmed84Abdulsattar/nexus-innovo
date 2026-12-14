@@ -1380,6 +1380,7 @@ export interface components {
                     calls: number;
                     listCalls: number;
                     bulkCalls: number;
+                    eventCalls: number;
                     credits: number;
                     errors: number;
                     rateLimited: number;

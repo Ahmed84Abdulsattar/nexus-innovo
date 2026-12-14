@@ -138,14 +138,26 @@ export type JobHealth = z.infer<typeof jobHealthSchema>;
 
 export const BUDGET_WINDOWS = ['1h', '24h', '30d'] as const;
 
+/**
+ * The logical endpoint names the worker writes to `integration.api_call.endpoint` that the budget sums split out
+ * (`ENDPOINT_ASSETS` and `ENDPOINT_EVENTS` of packages/datoms-client; a test there keeps them equal). Names only:
+ * the API never calls the source.
+ */
+export const API_CALL_ENDPOINTS = { assetsList: 'assets.list', eventsList: 'events.list' } as const;
+
 /** `integration.api_call` summed over one window. Numbers as stored; no caps are invented. */
 export const budgetWindowSchema = z.object({
   window: z.enum(BUDGET_WINDOWS),
   calls: z.number().int().min(0),
   /** Calls to `assets.list` (counted against the request limit, no bulk credits). */
   listCalls: z.number().int().min(0),
-  /** All other calls (the bulk reads). */
+  /**
+   * `calls` minus `listCalls` and `eventCalls`: the bulk reads (`telemetry.bulk`), and any other endpoint the worker
+   * logs (today also the `sites.list` calls of the site catalogue, D21-06).
+   */
   bulkCalls: z.number().int().min(0),
+  /** Calls to `events.list` (DATOMS Customer Events, ADR 0015; their own request limits, no bulk credits). */
+  eventCalls: z.number().int().min(0),
   /** Sum of `credits` as the worker recorded it (as charged, or the estimate for a timeout). */
   credits: z.number().int().min(0),
   /** `http_status` 0 or 400 and above, or an `error_code`. */

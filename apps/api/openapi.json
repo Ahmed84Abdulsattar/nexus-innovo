@@ -9496,6 +9496,11 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "eventCalls": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
                     "credits": {
                       "type": "integer",
                       "minimum": 0,
@@ -9517,6 +9522,7 @@
                     "calls",
                     "listCalls",
                     "bulkCalls",
+                    "eventCalls",
                     "credits",
                     "errors",
                     "rateLimited"
