@@ -269,5 +269,52 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect((await patch(id, { status: 'resolved' }, 'project_manager')).statusCode).toBe(404);
       ok(await patch(id, { status: 'resolved' }, 'admin'));
     });
+
+    it('needs data_issue.read as well as data_issue.resolve: resolve without read is 403 and changes nothing (Q118)', async () => {
+      // Test-only grant in this throwaway database: the site user (project C, no data_issue.read) gets resolve.
+      const permissionsOf = async (): Promise<string[]> =>
+        (await f.req('GET', '/v1/me', 'site_user')).json<{ permissions: string[] }>().permissions;
+      const waitFor = async (done: (p: string[]) => boolean): Promise<void> => {
+        for (let i = 0; i < 100; i += 1) {
+          if (done(await permissionsOf())) return;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error('the access change was not seen');
+      };
+      const grant = (key: string) =>
+        f.admin.query(
+          `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('site_user', $1)`,
+          [key],
+        );
+      const id = await f.addReport({ project: C, by: reporter });
+      await grant('data_issue.resolve');
+      try {
+        await waitFor((p) => p.includes('data_issue.resolve'));
+        expect(await permissionsOf()).not.toContain('data_issue.read');
+        for (const body of [{ status: 'resolved', note: 'Not allowed' }, { status: 'open' }]) {
+          const res = await patch(id, body, 'site_user');
+          expect(res.statusCode, res.body).toBe(403);
+          expect(res.body).not.toContain(reporter);
+        }
+        expect(await stored(id)).toMatchObject({
+          status: 'open',
+          resolved_by: null,
+          resolution_note: null,
+        });
+        expect(await audits(id)).toEqual([]);
+        // With both keys the same caller may resolve: the 403 was the missing read key.
+        await grant('data_issue.read');
+        await waitFor((p) => p.includes('data_issue.read'));
+        expect(ok(await patch(id, { status: 'resolved' }, 'site_user')).resolvedBy?.id).toBe(
+          f.userIds['site_user'],
+        );
+      } finally {
+        await f.admin.query(
+          `DELETE FROM access.role_permission
+            WHERE role_code = 'site_user' AND permission_key IN ('data_issue.read', 'data_issue.resolve')`,
+        );
+      }
+      await waitFor((p) => !p.includes('data_issue.resolve') && !p.includes('data_issue.read'));
+    });
   },
 );

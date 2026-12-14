@@ -294,7 +294,7 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
    - Ids not visible to the caller are ignored silently (same response shape).
    - `all` inserts read rows for the visible, open, unread reports in the unread window, at most 1,000 per call (`ON CONFLICT DO NOTHING`). The response has `{ marked, more }`, so the UI can call again.
    - Not audited: it is user read state.
-4. **`PATCH /v1/data-issues/{id}` (`data_issue.resolve` · scoped).** Body `{ status: 'resolved', note? }` or `{ status: 'open' }`.
+4. **`PATCH /v1/data-issues/{id}` (`data_issue.read` and `data_issue.resolve` · scoped; both keys since Q118, Ahmed 2026-12-14).** Body `{ status: 'resolved', note? }` or `{ status: 'open' }`.
    - Not visible → 404.
    - Same status → 200 no-op, no audit.
    - `resolved` sets `resolved_at = now()`, `resolved_by` from the token, and the cleaned note.
@@ -332,7 +332,7 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 - Mark read: `ids` are sorted and inserted `ORDER BY` id; `all` takes 1,001 candidates in id order and inserts 1,000. Both run through `adminWrite()`. The deadlock test fails (409 from 40P01) when the order is removed; the racing-resolver test fails (500 from 42501) when the compare-and-set is removed.
 - Reads run with parallel query off (`serialRead`): on the bench machine a parallel worker's start cost about 300 ms on a 3 ms query. `read` is a scalar subquery (one primary-key probe per returned row), not `EXISTS` (which the planner hashed over all the caller's read rows).
 - Performance on 100,000 reports (`data-issues-perf.test.ts`, p95 over 30 requests through the API): PM open list (24 projects) about 15 to 30 ms; leadership unread count about 6 to 12 ms; PM count about 8 ms; leadership open list about 40 to 60 ms; PM unread only about 30 ms; leadership `status=all` over 399 days about 250 to 290 ms (held to 1 s; Q119). The test prints `EXPLAIN (ANALYZE, BUFFERS)` of the compiled statements.
-- Questions raised: Q116 (own reports read), Q117 (404 text), Q118 (PATCH permission vs the item it returns), Q119 (index for the widest list).
+- Questions raised and answered 2026-12-14: Q116 (own reports count as read: kept), Q117 (one "Not found." body: kept, orchestrator), Q118 (PATCH needs `data_issue.read` and `data_issue.resolve`: `@RequirePermission('data_issue.read', 'data_issue.resolve')`, tested with a test-only grant of `resolve` alone to the site user: 403, nothing changed), Q119 (no index now; revisit with real data).
 
 ### DI-05 · Web: report dialog, entry points, "My reports" (frontend, M)
 

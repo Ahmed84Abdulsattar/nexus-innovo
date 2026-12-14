@@ -78,7 +78,7 @@ const NOT_FOUND = {
  * DATOMS event and changes no data.
  *   - The reporter's side (DI-03): create and "mine", with `data_issue.report` (every role holds it, docs/08 §3).
  *   - The recipients' side (DI-04): the list, the unread count and mark read with `data_issue.read`, resolve and
- *     reopen with `data_issue.resolve`.
+ *     reopen with `data_issue.read` and `data_issue.resolve` (Q118).
  * Scope is checked in the queries (`data-issue-scope.ts`); out of scope, unknown or retired is the one 404 body.
  */
 @ApiTags('data-issues')
@@ -203,8 +203,10 @@ export class DataIssuesController {
   /**
    * Resolves (optional note) or reopens a report. `resolvedBy` is the caller from the token; a body with any other
    * key (for example `resolvedBy` or `reportedBy`) is 422. The same status is a 200 no-op (no audit row).
+   * Needs both `data_issue.read` and `data_issue.resolve` (Q118, Ahmed 2026-12-14): the answer is the recipient's item,
+   * with the reporter's name, which only a recipient may see.
    */
-  @RequirePermission('data_issue.resolve')
+  @RequirePermission('data_issue.read', 'data_issue.resolve')
   @Patch(':id')
   @Header('Cache-Control', 'no-store')
   @ApiResponse(RECIPIENT_NOT_FOUND)
