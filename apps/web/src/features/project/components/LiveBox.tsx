@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
+import { FOCUS_RING, REFRESH_FOCUS_TARGET } from '../../../components/feedback';
 import { cn } from '../../../components/ui/cn';
 
 /**
@@ -10,12 +11,15 @@ export function LiveBox({
   title,
   headline,
   footer,
+  notice,
   children,
   className,
 }: {
   title: string;
   headline: ReactNode;
   footer: ReactNode;
+  /** Shown under the footer on every size, e.g. the `RefreshFailedNote` of a failed refresh. */
+  notice?: ReactNode;
   children?: ReactNode;
   className?: string;
 }) {
@@ -24,8 +28,11 @@ export function LiveBox({
   return (
     <section
       aria-label={title}
+      // Focus lands here when "Try again" of a failed refresh succeeds and its note goes away.
+      {...REFRESH_FOCUS_TARGET}
       className={cn(
         'min-w-0 rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-4 text-fg shadow-card',
+        FOCUS_RING,
         className,
       )}
     >
@@ -50,6 +57,7 @@ export function LiveBox({
         </div>
       ) : null}
       <p className="mt-3 text-xs text-fg-muted">{footer}</p>
+      {notice ? <div className="mt-2">{notice}</div> : null}
     </section>
   );
 }

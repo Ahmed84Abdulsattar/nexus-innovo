@@ -1,8 +1,15 @@
 import type { EnergySummary, EnergyValues } from '@nexus/shared';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
+import type { ReactNode } from 'react';
 import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
-import { ErrorState, LoadingState } from '../../../components/feedback';
+import {
+  ErrorState,
+  isRefreshFailure,
+  LoadingState,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
@@ -36,11 +43,31 @@ function EnergyRow({ item }: { item: EnergyValues }) {
   );
 }
 
-function Loaded({ summary, projectId }: { summary: EnergySummary; projectId: string }) {
+/**
+ * The box while loading (`summary` undefined) and once loaded. One component for both, so the
+ * phone's "Details" state survives the first answer (a tap while loading is kept).
+ */
+function Box({
+  summary,
+  projectId,
+  notice,
+}: {
+  summary: EnergySummary | undefined;
+  projectId: string;
+  notice: ReactNode;
+}) {
   const access = useAssetAccess();
+  if (!summary) {
+    return (
+      <LiveBox title="Energy" headline="—" footer="Loading">
+        <LoadingState label="Loading energy" />
+      </LiveBox>
+    );
+  }
   return (
     <LiveBox
       title="Energy"
+      notice={notice}
       headline={
         <>
           {summary.equipment.total}
@@ -112,17 +139,16 @@ function Loaded({ summary, projectId }: { summary: EnergySummary; projectId: str
   );
 }
 
-/** Box 3 (R-25): energy assets and the values DATOMS reported for them, from GET .../energy/summary. */
+/**
+ * Box 3 (R-25): energy assets and the values DATOMS reported for them, from GET .../energy/summary.
+ * Refreshed every 60 s while the tab is visible (ADR 0017); the asset panel's latest values read the
+ * same query, so they update with it.
+ */
 export function EnergyBox({ projectId }: { projectId: string }) {
-  const query = useEnergySummary(projectId);
-  if (query.isPending) {
-    return (
-      <LiveBox title="Energy" headline="—" footer="Loading">
-        <LoadingState label="Loading energy" />
-      </LiveBox>
-    );
-  }
-  if (query.isError) {
+  const query = useEnergySummary(projectId, { refresh: true });
+  if (query.isPending) return <Box summary={undefined} projectId={projectId} notice={null} />;
+  // A failed first load, or access ended (403/404). A failed refresh keeps the last data instead.
+  if (query.data === undefined || showsErrorState(query)) {
     return (
       <ErrorState
         error={query.error}
@@ -131,5 +157,11 @@ export function EnergyBox({ projectId }: { projectId: string }) {
       />
     );
   }
-  return <Loaded summary={query.data} projectId={projectId} />;
+  return (
+    <Box
+      summary={query.data}
+      projectId={projectId}
+      notice={isRefreshFailure(query) ? <RefreshFailedNote query={query} label="Energy" /> : null}
+    />
+  );
 }

@@ -1,5 +1,12 @@
 import type { EquipmentSummary, FreshnessCounts } from '@nexus/shared';
-import { ErrorState, LoadingState } from '../../../components/feedback';
+import type { ReactNode } from 'react';
+import {
+  ErrorState,
+  isRefreshFailure,
+  LoadingState,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
 import { useEquipmentSummary } from '../../../api/queries';
 import { FRESHNESS_LABELS, freshnessCountParts } from '../../../components/data/labels';
 import { formatDubai } from '../format';
@@ -21,10 +28,22 @@ export function FreshnessSummary({ freshness }: { freshness: FreshnessCounts }) 
   );
 }
 
-function Loaded({ summary }: { summary: EquipmentSummary }) {
+/**
+ * The box while loading (`summary` undefined) and once loaded. One component for both, so the
+ * phone's "Details" state survives the first answer (a tap while loading is kept).
+ */
+function Box({ summary, notice }: { summary: EquipmentSummary | undefined; notice: ReactNode }) {
+  if (!summary) {
+    return (
+      <LiveBox title="Equipment" headline="—" footer="Loading">
+        <LoadingState label="Loading equipment" />
+      </LiveBox>
+    );
+  }
   return (
     <LiveBox
       title="Equipment"
+      notice={notice}
       headline={
         <>
           {summary.total}
@@ -52,17 +71,15 @@ function Loaded({ summary }: { summary: EquipmentSummary }) {
   );
 }
 
-/** Box 2 (R-24): equipment counts per asset type and DATOMS status, from GET .../equipment/summary. */
+/**
+ * Box 2 (R-24): equipment counts per asset type and DATOMS status, from GET .../equipment/summary.
+ * Refreshed every 60 s while the tab is visible (ADR 0017); the last data time updates with it.
+ */
 export function EquipmentBox({ projectId }: { projectId: string }) {
-  const query = useEquipmentSummary(projectId);
-  if (query.isPending) {
-    return (
-      <LiveBox title="Equipment" headline="—" footer="Loading">
-        <LoadingState label="Loading equipment" />
-      </LiveBox>
-    );
-  }
-  if (query.isError) {
+  const query = useEquipmentSummary(projectId, { refresh: true });
+  if (query.isPending) return <Box summary={undefined} notice={null} />;
+  // A failed first load, or access ended (403/404). A failed refresh keeps the last data instead.
+  if (query.data === undefined || showsErrorState(query)) {
     return (
       <ErrorState
         error={query.error}
@@ -71,5 +88,12 @@ export function EquipmentBox({ projectId }: { projectId: string }) {
       />
     );
   }
-  return <Loaded summary={query.data} />;
+  return (
+    <Box
+      summary={query.data}
+      notice={
+        isRefreshFailure(query) ? <RefreshFailedNote query={query} label="Equipment" /> : null
+      }
+    />
+  );
 }

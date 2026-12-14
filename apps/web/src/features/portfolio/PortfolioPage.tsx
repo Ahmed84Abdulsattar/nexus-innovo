@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConfig, useProjectList, useProjectsSummary } from '../../api/queries';
+import { FOCUS_RING, isAccessError, REFRESH_FOCUS_TARGET } from '../../components/feedback';
 import { MapView, ModeSwitch } from '../../components/map';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { PageHeading } from '../../components/ui';
@@ -42,12 +43,20 @@ export function PortfolioPage() {
   const config = useConfig();
   const summary = useProjectsSummary();
   const { filters, update, clear, selectedId, setSelectedId } = usePortfolioFilters();
-  const list = useProjectList(filters);
+  // The pins and rows refresh every 60 s while the tab is visible (ADR 0017); the camera, the
+  // selected project and its card stay as they are.
+  const list = useProjectList(filters, { refresh: true });
   const [mode, setMode] = useState<MapMode>('2d');
   const [view, setView] = useState<PortfolioView>('map');
   const [focus, setFocus] = useState<MapFocus | undefined>(undefined);
 
-  const items = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  // Access ended (a refresh of the list or the summary answered 403 or 404): cached projects are not
+  // drawn any more, so no pins, no rows and no card (the project page rule, ADR 0017 item 4).
+  const lost = isAccessError(list.error) || isAccessError(summary.error);
+  const items = useMemo(
+    () => (lost ? [] : (list.data?.pages.flatMap((page) => page.items) ?? [])),
+    [lost, list.data],
+  );
   const stateLabels = useMemo(
     () =>
       new Map((config.data?.enums.projectStates ?? []).map((entry) => [entry.key, entry.label])),
@@ -226,14 +235,16 @@ export function PortfolioPage() {
           id={panelId('list')}
           role="tabpanel"
           aria-labelledby={tabId('list')}
-          className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${view === 'list' ? '' : 'max-md:hidden'}`}
+          // Focus lands here when "Try again" of a failed list refresh succeeds.
+          {...REFRESH_FOCUS_TARGET}
+          className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${FOCUS_RING} ${view === 'list' ? '' : 'max-md:hidden'}`}
         >
           <h2 className="mb-3 text-lg font-semibold tracking-tight">Projects</h2>
           <div className="flex flex-col gap-3">
             <SearchBox value={filters.q} onSearch={(q) => update({ q })} />
             <FilterBar
               filters={filters}
-              summary={summary.data}
+              summary={lost ? undefined : summary.data}
               states={config.data?.enums.projectStates ?? []}
               onChange={update}
               onClear={clear}

@@ -6,6 +6,7 @@ import {
   type ProjectSort,
 } from '@nexus/shared';
 import { api } from '../client';
+import { liveRefresh } from './refresh';
 
 export const projectsQueryKey = ['projects'] as const;
 
@@ -57,14 +58,17 @@ export async function fetchProjects(
  * The project list for the portfolio: every page the API has for these filters, loaded with
  * `fetchNextPage` (the page keeps calling it until `hasNextPage` is false, so the map pins are the
  * whole filtered list). While a new filter loads, the previous result stays on screen.
+ * `refresh: true` (the portfolio map) asks for every loaded page again every 60 s while the tab is
+ * visible (ADR 0017); other pickers read the list once.
  */
-export function useProjectList(filters: ProjectListFilters) {
+export function useProjectList(filters: ProjectListFilters, options: { refresh?: boolean } = {}) {
   return useInfiniteQuery({
     queryKey: [...projectsQueryKey, 'list', filters],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchProjects(filters, pageParam),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     placeholderData: keepPreviousData,
+    ...liveRefresh(options.refresh),
   });
 }
 
@@ -75,8 +79,13 @@ export async function fetchProjectsSummary() {
   return projectSummarySchema.parse(data);
 }
 
-export function useProjectsSummary() {
-  return useQuery({ queryKey: [...projectsQueryKey, 'summary'], queryFn: fetchProjectsSummary });
+/** `refresh: true` asks again every 60 s while the tab is visible (ADR 0017; one observer only). */
+export function useProjectsSummary(options: { refresh?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...projectsQueryKey, 'summary'],
+    queryFn: fetchProjectsSummary,
+    ...liveRefresh(options.refresh),
+  });
 }
 
 /** GET /v1/projects/{projectId}: the list item plus the details only the project page needs. */
@@ -88,9 +97,11 @@ export async function fetchProject(projectId: string) {
   return projectDetailSchema.parse(data);
 }
 
-export function useProject(projectId: string) {
+/** `refresh: true` (the project page header) asks again every 60 s while the tab is visible. */
+export function useProject(projectId: string, options: { refresh?: boolean } = {}) {
   return useQuery({
     queryKey: [...projectsQueryKey, 'detail', projectId],
     queryFn: () => fetchProject(projectId),
+    ...liveRefresh(options.refresh),
   });
 }

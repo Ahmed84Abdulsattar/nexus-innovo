@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
-import { ErrorState, LoadingState } from '../../../components/feedback';
+import { ErrorState, LoadingState, showsErrorState } from '../../../components/feedback';
 import { AssetRecentEvents } from '../../notifications';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
@@ -29,11 +29,14 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
  * `GET /v1/assets/{id}` (the device card API, S6-02) is not built. Until then the only source is the
  * energy summary, which carries the approved energy values of the project's energy assets. An asset
  * that is not in that list is told so; no value is invented and no extra call is made.
+ * No refresh timer here: the Energy box (always mounted on the project page) refreshes this query
+ * every 60 s, and this reader gets the new values through the shared cache (ADR 0017).
  */
 function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId: string }) {
   const energy = useEnergySummary(projectId);
   if (energy.isPending) return <LoadingState label="Loading latest values" />;
-  if (energy.isError) {
+  // A failed refresh keeps the last values (the Energy box shows the "could not refresh" note).
+  if (energy.data === undefined || showsErrorState(energy)) {
     return (
       <ErrorState
         error={energy.error}

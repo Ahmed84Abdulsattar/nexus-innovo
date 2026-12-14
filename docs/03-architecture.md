@@ -9,14 +9,14 @@
 flowchart LR
   U[Innovo employees<br/>desktop · tablet · mobile] -->|HTTPS| WEB[Nexus Web<br/>React SPA]
   WEB -->|REST + JWT| API[Nexus API<br/>NestJS]
-  WEB <-->|WebSocket| PUB[Azure Web PubSub]
+  WEB -.->|WebSocket, deferred ADR 0017| PUB[Azure Web PubSub]
   WEB -->|tiles, basemaps, 3D| ESRI[ArcGIS Location Platform]
   U -->|sign-in| ENTRA[Microsoft Entra ID]
   WEB -->|MSAL tokens| ENTRA
   API -->|validate JWT, read groups| ENTRA
   API --> DB[(PostgreSQL 16<br/>partitioned telemetry)]
   WK[Nexus Worker<br/>DATOMS sync] --> DB
-  WK -->|publish changes| PUB
+  WK -.->|publish changes, deferred| PUB
   WK -->|REST v4 bulk endpoint, Bearer token<br/>read-only| DATOMS[DATOMS Public API]
   API --> KV[Key Vault]
   WK --> KV
@@ -26,7 +26,7 @@ flowchart LR
 Key rules shown by the diagram:
 - **Only the worker talks to DATOMS.** The API and the browser never call DATOMS. Telemetry comes **only** from the bulk endpoint (ADR 0010); status and location from the Asset List (the asset-state job); events from DATOMS Customer Events, read by the worker's `events-sync` job (ADR 0015).
 - **Users read only from Nexus's own database.** So 5 users and 5,000 users cause the same DATOMS traffic.
-- **The browser gets live changes from Web PubSub**, not by polling DATOMS.
+- **The browser gets changes by refreshing its reads from the Nexus API every 60 s** while a screen is open and visible (ADR 0017), never by polling DATOMS. Web PubSub push (dashed above) is deferred; its design stays in `docs/proposals/live-push-plan.md`.
 
 ## 2. Containers (deployables)
 | App | Tech | Hosting | Scales by | Notes |
@@ -35,7 +35,7 @@ Key rules shown by the diagram:
 | `apps/api` | NestJS 11 (Fastify) on Node 22 LTS | Azure Container Apps | 1→N replicas on HTTP load | Stateless. Any replica can serve any request. |
 | `apps/worker` | NestJS standalone application, same codebase | Azure Container Apps (min 1, max 1 for the poller) | Leader lock; split jobs later | The only DATOMS caller. Scheduled jobs plus a job runner. |
 | Database | Azure Database for PostgreSQL Flexible Server 16 | Managed, zone-redundant HA in prod | Vertical first, then read replica | Schemas: `core`, `access`, `telemetry`, `events`, `integration`, `audit` (see `06-database.md`) |
-| Live push | Azure Web PubSub | Managed | Units | One hub `nexus`, one group per project. Slim messages; joins are done on the server after a scope check (ADR 0008). |
+| Live push | Azure Web PubSub | Managed | Units | **Not used in phase 1 (ADR 0017):** the resource may exist (S0-02) but nothing connects to it. When push is built: one hub `nexus`, one group per project, slim messages, joins done on the server after a scope check (ADR 0008). |
 | Files (later) | Azure Blob Storage | Managed | — | Private. Short-lived SAS links only. |
 
 ## 3. Modules inside the API and worker
@@ -53,7 +53,7 @@ Each module has its own folder, its own tables (schema prefix or table list in `
 | `equipment` | equipment views and counts (no data of its own) | 1 |
 | `events` | DATOMS Customer Events (ADR 0015), per-user read state | 1 |
 | `integrations` | connectors, sync runs, linking to-do, health, rate and credit budget | 1 |
-| `live` | Web PubSub tokens and publishing | 1 |
+| `live` | Web PubSub tokens and publishing. **Not built in phase 1** (ADR 0017) | 2+ |
 | `admin` | admin endpoints that combine the above (projects, settings, feature flags) | 1 |
 | `materials`, `manpower`, `media`, `weather`, `bim`, `reporting` | future | 2+ |
 
@@ -92,7 +92,6 @@ sequenceDiagram
   participant C as datoms-client
   participant D as DATOMS API
   participant DB as PostgreSQL
-  participant P as Web PubSub
   W->>W: which assets are due? (per-type interval; env subset, ADR 0005)
   W->>B: can spend credits (× budget.max_share)?
   B-->>W: yes / wait
@@ -104,9 +103,10 @@ sequenceDiagram
   W->>DB: for each row: skip if data.time ≤ stored time
   W->>DB: upsert telemetry.latest_packet (only if newer time)
   W->>DB: insert telemetry.packet (one row per asset packet, daily partition)
-  W->>P: publish slim messages to group project:{id} (status/location changes, summary, values hint)
   W->>DB: insert integration.sync_run
 ```
+Phase 1 publishes nothing (ADR 0017): open screens pick the new rows up at their next 60 s refresh. When push is built, the worker also publishes slim messages to `project:{id}` here (`docs/proposals/live-push-plan.md`).
+
 Rollups are built separately, once per closed 5-minute bucket, by SQL (ADR 0007). Status and location come from the Asset List (the `asset-state` job). Events are not in the bulk rows: the `events-sync` job reads DATOMS Customer Events on its own schedule and budget group (ADR 0015, `07` §5), redacts them and stores them insert-only in `events.event`.
 
 ### 4.3 User reads a screen
@@ -115,20 +115,17 @@ sequenceDiagram
   participant B as Browser
   participant A as API
   participant DB as PostgreSQL
-  participant P as Web PubSub
   B->>A: GET /v1/projects/{projectId}/equipment/summary (Bearer Entra JWT)
   A->>A: validate JWT → load user, roles, project scope (5-min cache)
   A->>A: guard: permission 'project.read' and projectId in scope (else 404)
   A->>DB: read latest_packet + rollups
   A-->>B: JSON
-  B->>A: POST /v1/live/token
-  A-->>B: Web PubSub URL (identifies the user, no group-join rights)
-  B->>P: connect (gets connectionId)
-  B->>A: POST /v1/live/subscriptions {connectionId, projectIds}
-  A->>A: permission + scope check per project (out-of-scope ids dropped)
-  A->>P: add connection to project:{projectId} (server side)
-  P-->>B: slim changes pushed every poll; panels refetch values from the API
+  loop every 60 s while the screen is open and the tab visible (ADR 0017)
+    B->>A: the same reads again (same guard, so removed access ends at the next refresh)
+    A-->>B: JSON (pins and boxes update in place)
+  end
 ```
+The token and subscription steps of the deferred push design are in `docs/proposals/live-push-plan.md`.
 
 ### 4.4 Failure behaviour
 | Failure | What happens |
@@ -136,9 +133,9 @@ sequenceDiagram
 | DATOMS down or 5xx | The worker backs off and retries. Screens keep showing the last values with their timestamps. The health page turns red after 5 min. An App Insights alert fires. |
 | DATOMS 429 or limit near | The budget tracker slows polling (every interval × 2, then × 5; 60 s → 120 s → 300 s by default) and logs a warning. It never breaks the limits. |
 | Worker crash | Container Apps restarts it. The leader lock is released when the session ends. On the next poll, time-based dedupe stops duplicates. Rollups have no in-memory state; any missed closed buckets are refreshed on start. |
-| Access removed by an admin | The API closes the affected live connections. Clients reconnect and re-subscribe through the scope check (ADR 0008). |
+| Access removed by an admin | The next 60 s refresh goes through the scope check and answers 403/404; the page stops drawing the cached data (at most 60 s plus the 5-minute access cache, ADR 0017). |
 | Database failover | Zone-redundant HA (prod). Apps reconnect through the pool with retry. |
-| Web PubSub down | The browser falls back to polling the Nexus API every 60 s. |
+| API down or a refresh fails | Phase 1 has no Web PubSub. A screen keeps the data it has, with its "as of" times and a "Could not refresh; showing data as of hh:mm" note, and tries again at the next 60 s refresh. |
 | Entra down | Already signed-in users keep working until their tokens expire. Nothing else can be done about it. |
 
 ### 4.5 Events sync (every 60 s by default; ADR 0015, details in `07` §5)

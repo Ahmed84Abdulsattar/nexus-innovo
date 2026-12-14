@@ -1,6 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { useProjectsSummary } from '../../../api/queries';
-import { ErrorState } from '../../../components/feedback';
+import {
+  ErrorState,
+  FOCUS_RING,
+  isRefreshFailure,
+  REFRESH_FOCUS_TARGET,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
 import { StateTag } from './StateTag';
 
 function Tile({
@@ -51,13 +58,15 @@ export function SummaryTiles({
 }: {
   stateLabel: (state: string) => string | undefined;
 }) {
-  const summary = useProjectsSummary();
+  // The tiles own the 60 s refresh of the summary (ADR 0017); the filter lists read the same query.
+  const summary = useProjectsSummary({ refresh: true });
   const data = summary.data;
   // Phones: one compact row that expands on tap, so the Map/List tabs and the map stay near the top.
   const [expanded, setExpanded] = useState(false);
   const dash = (value: number | undefined) => (value === undefined ? '—' : String(value));
 
-  if (summary.isError) {
+  // A failed first load or a 403/404 shows the error; a failed refresh keeps the tiles with a note.
+  if (showsErrorState(summary)) {
     return (
       <ErrorState
         error={summary.error}
@@ -67,7 +76,8 @@ export function SummaryTiles({
     );
   }
   return (
-    <>
+    // Focus lands here when "Try again" of a failed summary refresh succeeds.
+    <div {...REFRESH_FOCUS_TARGET} className={`rounded-lg ${FOCUS_RING}`}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -126,6 +136,9 @@ export function SummaryTiles({
           )}
         </Tile>
       </div>
-    </>
+      {isRefreshFailure(summary) ? (
+        <RefreshFailedNote query={summary} label="Portfolio summary" className="mt-2" />
+      ) : null}
+    </div>
   );
 }

@@ -1,5 +1,12 @@
 import type { UseInfiniteQueryResult } from '@tanstack/react-query';
-import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
+import {
+  EmptyState,
+  ErrorState,
+  isRefreshFailure,
+  LoadingState,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
 import { Button } from '../../../components/ui';
 import { ProjectRow, type ProjectItem } from './ProjectRow';
 
@@ -12,6 +19,10 @@ type ListQuery = Pick<
   | 'hasNextPage'
   | 'isFetchingNextPage'
   | 'fetchNextPage'
+  | 'isError'
+  | 'data'
+  | 'errorUpdatedAt'
+  | 'dataUpdatedAt'
 > & { isFetchNextPageError: boolean };
 
 /**
@@ -42,8 +53,9 @@ export function ProjectList({
   stateLabel: (state: string) => string | undefined;
 }) {
   if (query.status === 'pending') return <LoadingState label="Loading projects" />;
-  // A failure while loading a further page keeps the rows already loaded (handled below).
-  if (query.status === 'error' && !query.isFetchNextPageError) {
+  // A failure while loading a further page keeps the rows already loaded (handled below), and so
+  // does a failed refresh (the note below); a failed first load or a 403/404 shows the error.
+  if (query.status === 'error' && !query.isFetchNextPageError && showsErrorState(query)) {
     return (
       <ErrorState
         error={query.error}
@@ -52,8 +64,12 @@ export function ProjectList({
       />
     );
   }
+  const note =
+    isRefreshFailure(query) && !query.isFetchNextPageError ? (
+      <RefreshFailedNote query={query} label="Projects" className="mb-2" />
+    ) : null;
   if (items.length === 0) {
-    return filtered ? (
+    const empty = filtered ? (
       <EmptyState
         title="No projects match"
         message="Nothing matches this search and these filters."
@@ -69,9 +85,16 @@ export function ProjectList({
         message="Projects you can see will appear here."
       />
     );
+    return (
+      <>
+        {note}
+        {empty}
+      </>
+    );
   }
   return (
     <div>
+      {note}
       <p className="text-sm text-fg-muted" aria-live="polite">
         {items.length} {items.length === 1 ? 'project' : 'projects'}, {onMapCount} on the map
         {query.hasNextPage && !query.isFetchNextPageError ? ', loading more…' : ''}

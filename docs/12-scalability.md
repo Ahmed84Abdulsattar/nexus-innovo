@@ -9,7 +9,7 @@
 ## 1. Why this design scales
 | Pressure | Why it doesn't break |
 |---|---|
-| More users | Users read only Nexus's DB and Web PubSub. DATOMS calls stay the same for 1 user or 5,000. The API is stateless, so add replicas. |
+| More users | Users read only Nexus's DB, through the API (phase 1 refreshes open screens every 60 s, ADR 0017; Web PubSub push is deferred). DATOMS calls stay the same for 1 user or 5,000. The API is stateless, so add replicas. |
 | More sites / assets | One bulk call covers 500 assets (ADR 0010: the bulk endpoint is the only telemetry source). Pages grow linearly (20,000 assets = 40 calls per minute, under the 240/min limit). **Credits grow linearly too:** 43,200 per asset per month at 60 s, which is 864 M at 20,000 assets. The levers are the monthly allowance (Q5, Q14) and per-type poll intervals (ADR 0006). Catalogue sync is automatic. |
 | More data | Daily partitions, rollups and retention by partition drop (5-minute rollups kept 60 days). Charts read rollups, never raw packets, for ranges over 6 h. Raw packets need the planned storage step from about 5,600 assets (section 2). |
 | More sensor types | Generic parameter model (jsonb), auto-discovered dictionary, generic UI rendering |
@@ -25,8 +25,9 @@
 | Mostly read load on the DB | Add a **read replica**; route history and explorer queries to it | small (a second Kysely pool) |
 | Front Door or App Gateway added in front of the API | Change `TRUST_PROXY` from `1` to `2`, **only with the conditions in docs/08 section 6**: the ingress must accept traffic from the front proxy alone (Front Door: `AzureFrontDoor.Backend` service tag restriction plus an `X-Azure-FDID` check; App Gateway: internal-only Container Apps environment). It is a network-exposure change and needs its own security review (Q20, ADR 0008). Otherwise the audit IP and the per-address limit see the front proxy's address | config + review |
 | More than 3 API replicas, or auth/lookup cache misses | Add **Azure Cache for Redis** for AccessContext, `latest_packet` and summaries | small |
-| More than ~800 concurrent live connections (1 Standard unit = 1,000) | Raise Web PubSub units (1 unit per 1,000 connections) | config |
-| Web PubSub outbound message units above the included daily quota | Check the messages are still slim (`10-api-design.md`); join project groups only while a project page is open | small |
+| 60 s refresh load (ADR 0017) above what the API replicas or the DB serve within N-04, or a project whose asset list is many pages | Build push (`docs/proposals/live-push-plan.md`, ADR 0017 "How to reverse"); before that, scale the API out and check the refreshed queries use their indexes | medium |
+| (After push is built) more than ~800 concurrent live connections (1 Standard unit = 1,000) | Raise Web PubSub units (1 unit per 1,000 connections) | config |
+| (After push is built) Web PubSub outbound message units above the included daily quota | Check the messages are still slim (`10-api-design.md`); join project groups only while a project page is open | small |
 | Poll takes more than 30 s (≈ 10k+ assets; DATOMS page latency still to be measured, Q13) | Process pages in parallel (2–4 at a time, within the 240/min limit); keep one leader. Record the measured page latency here after the S2 CLI run. | small |
 | 422 halving keeps pages below 500 rows (learned page size in `integration.cursor`) | Check the request count stays under 240/min (125-row pages need 160 requests at 20,000 assets); ask DATOMS for the size bound (Q13) | small |
 | Monthly credit use > 80% of the allowance, or fleet growth above what the allowance covers at 60 s | Set a longer `asset_type.poll_interval_seconds` for the types Innovo chooses (ADR 0006, Q14), or buy a higher tier | config |
@@ -49,7 +50,8 @@
   - daily close: under 15 min.
 
   Missing a target hits the matching trigger in section 2.
-- **Live:** 1,000 Web PubSub clients receiving updates.
+- **Refresh (ADR 0017; Web PubSub clients only once push is built):** the k6 mix includes the 60 s refresh of open screens, with the tab visible. Per open **project page** and minute: the project (header), the equipment and energy summaries, one request per loaded page of the asset list (500 assets a page), and with `events.read` the project's recent events plus, with the asset panel open, that asset's events: about 4 to 6 requests for a typical site. Per open **portfolio**: the summary plus one request per loaded page of the project list (100 projects a page): 2 for up to 100 projects, 6 at 500. On every screen, the header bell adds `GET /v1/events/unread-count` once per user per minute for users with `events.read`. Hidden tabs ask nothing. 1,000 users on project pages are therefore about 83 to 117 requests per second (5 to 7 a minute each, bell included); the k6 mix includes the bell.
+  - **Every loaded page is asked again.** A refresh of the asset list re-asks each page it has loaded (TanStack Query refetches an infinite query page by page), so the largest project costs most: 20,000 assets in one project would be 40 pages a minute per open page (`MAX_AUTO_PAGES`). Chosen deliberately: re-asking only the first page would leave every pin after the first 500 as it was, with no sign that it is older than the rest, which hard rule 1 and "nothing looks more current than it is" forbid. Real sites are far smaller (20,000 assets over 500 sites is about 40 per site; a large site of 2,000 is 4 pages), so the cost is small in phase 1. If one project grows past a few thousand assets, the fix is push or a "changed since" read, not a partial refresh (trigger row in section 2).
 - **Proof of independence:** while load-testing the API with 1,000 users, the worker's DATOMS calls per minute must not change.
 - Run these again at every major release and after any schema change on telemetry tables.
 - **How to run:** scripts, thresholds and the fleet generator are in `tests/load/README.md` (S5-04).

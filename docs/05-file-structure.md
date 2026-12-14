@@ -84,15 +84,15 @@ nexus/
 │   │       ├── app/
 │   │       │   ├── App.tsx
 │   │       │   ├── router.tsx        # all routes (see table below)
-│   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme, LiveProvider
+│   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme (LiveProvider deferred, ADR 0017)
 │   │       │   └── layout/           # AppShell, Header, MainNav, UserMenu, NotificationBell
 │   │       │                         # (the bell: unread count of DATOMS Customer Events, events.read, ADR 0015)
 │   │       ├── auth/                 # msal config, RequireAuth, usePermissions, Can component
 │   │       ├── api/
 │   │       │   ├── client.ts         # openapi-fetch instance + auth header + error mapping
 │   │       │   ├── schema.d.ts       # GENERATED from apps/api openapi.json (do not edit)
-│   │       │   └── queries/          # TanStack Query hooks per resource (useProjects, useAsset…)
-│   │       ├── live/                 # Web PubSub client, LiveProvider, useLiveProject
+│   │       │   └── queries/          # TanStack Query hooks per resource (useProjects, useAsset…); refresh.ts = the 60 s refresh (ADR 0017)
+│   │       ├── live/                 # DEFERRED (ADR 0017): Web PubSub client, LiveProvider, useLiveProject
 │   │       ├── components/
 │   │       │   ├── ui/               # Button, Card, Badge, Table, Tabs, Dialog… (Radix + Tailwind)
 │   │       │   ├── map/              # provider-neutral map wrapper (pages import only from here)
@@ -157,7 +157,7 @@ nexus/
 │   │   │       ├── explorer/         # any asset/parameter/range + CSV export
 │   │   │       ├── trends/           # S5-03: GET /assets/{id}/trend and HistoryReader (period-scoped rollup reads, shared with explorer/)
 │   │   │       ├── integrations/     # health, sync runs, linking to-do
-│   │   │       ├── live/             # Web PubSub client token
+│   │   │       ├── live/             # DEFERRED (ADR 0017): Web PubSub client token
 │   │   │       ├── config/           # /v1/config: feature flags, ArcGIS settings, enums
 │   │   │       ├── admin/            # /v1/admin/projects, settings, feature flags (combines other modules' services)
 │   │   │       └── health/           # /health/live, /health/ready
@@ -201,7 +201,7 @@ nexus/
 │           │                               #   event_read for the events backfill), drop old ones (archive deferred, ADR 0008)
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)
 │           ├── pipeline/             # map SourceReading → DB writes, change detection, publish
-│           ├── publish/              # Web PubSub publisher (group per project)
+│           ├── publish/              # DEFERRED (ADR 0017): Web PubSub publisher (group per project)
 │           ├── observability/        # Metrics (logging today; OpenTelemetry in S8-02): nexus.sync.warning
 │           └── metrics/              # sync_run writer, OpenTelemetry metrics
 │

@@ -7,6 +7,7 @@ import {
   type ExplorerQuery,
 } from '@nexus/shared';
 import { api } from '../client';
+import { LIVE_REFRESH_MS } from './refresh';
 import { fetchProjects, NO_PROJECT_FILTERS } from './useProjects';
 
 /**
@@ -15,8 +16,8 @@ import { fetchProjects, NO_PROJECT_FILTERS } from './useProjects';
  */
 export const explorerKey = ['explorer'] as const;
 
-/** Latest values refresh at the live fallback interval (docs/11 Live updates); there is no push here yet. */
-export const EXPLORER_LATEST_REFRESH_MS = 60_000;
+/** Latest values refresh every 60 s while shown (ADR 0017, docs/11 Live updates). */
+export const EXPLORER_LATEST_REFRESH_MS = LIVE_REFRESH_MS;
 
 /**
  * Every project in the caller's scope for the site picker: the hook keeps asking for the next page
@@ -71,6 +72,7 @@ export function useAssetLatest(assetId: string | undefined, enabled = true) {
     enabled: enabled && assetId !== undefined,
     queryFn: () => fetchAssetLatest(assetId!),
     refetchInterval: EXPLORER_LATEST_REFRESH_MS,
+    refetchIntervalInBackground: false,
   });
 }
 

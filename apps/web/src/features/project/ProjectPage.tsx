@@ -1,12 +1,27 @@
 import type { ProjectAssetItem, ProjectDetail } from '@nexus/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
-import { useProject, useProjectAssets } from '../../api/queries';
+import {
+  useEnergySummary,
+  useEquipmentSummary,
+  useProject,
+  useProjectAssets,
+} from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
-import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
+import {
+  ErrorState,
+  FOCUS_RING,
+  isRefreshFailure,
+  REFRESH_FOCUS_TARGET,
+  LoadingState,
+  NotFound,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../components/feedback';
 import { MapView, ModeSwitch, iconForAssetType } from '../../components/map';
 import { hasPermission, useAccess } from '../../auth';
+import { useAccessLoss } from '../energy/useAccessLoss';
 import { ProjectRecentEvents } from '../notifications';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { Button, PageHeading, SidePanel } from '../../components/ui';
@@ -45,11 +60,35 @@ function toMarkers(assets: readonly ProjectAssetItem[], selectedId: string | und
   );
 }
 
-function ProjectView({ project }: { project: ProjectDetail }) {
+function ProjectView({
+  project,
+  onGone,
+  headerNote,
+}: {
+  project: ProjectDetail;
+  onGone: () => void;
+  /** The "could not refresh" note of the header's own read, if its last refresh failed. */
+  headerNote: ReactNode;
+}) {
   const layout = useLayoutMode();
   const access = useAssetAccess();
   const canReadEvents = hasPermission(useAccess(), 'events.read');
-  const assets = useProjectAssets(project.id, access.allowed && !access.resolving);
+  // Pins, list and panel: status and position refresh every 60 s while the tab is visible (ADR
+  // 0017). The adapter updates the changed pins in place, so the view, zoom and selection stay.
+  const assets = useProjectAssets(project.id, access.allowed && !access.resolving, {
+    refresh: true,
+  });
+  // The boxes own their refresh; these readers of the same queries only watch for lost access.
+  const equipment = useEquipmentSummary(project.id);
+  const energy = useEnergySummary(project.id);
+  // A refresh that answers 404 (the project left the caller's scope) shows not-found; a 403 or 404
+  // stops drawing the cached pins (ADR 0017 item 4).
+  const lost = useAccessLoss({
+    projectId: project.id,
+    errors: [assets.error, equipment.error, energy.error],
+    assetIds: [],
+    onGone,
+  });
   const [params, setParams] = useSearchParams();
   const [mode, setMode] = useState<MapMode>('2d');
   const [view, setView] = useState<ProjectView>('map');
@@ -58,8 +97,8 @@ function ProjectView({ project }: { project: ProjectDetail }) {
   // Cached data must not outlive the permission: without asset.read there are no items, so no
   // pins, no list rows and no panel.
   const items = useMemo(
-    () => (access.allowed ? (assets.data?.pages.flatMap((page) => page.items) ?? []) : []),
-    [access.allowed, assets.data],
+    () => (access.allowed && !lost ? (assets.data?.pages.flatMap((page) => page.items) ?? []) : []),
+    [access.allowed, lost, assets.data],
   );
   const selectedId = params.get(ASSET_PARAM) ?? undefined;
   const selected = items.find((asset) => asset.id === selectedId);
@@ -116,28 +155,32 @@ function ProjectView({ project }: { project: ProjectDetail }) {
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
-      <PageHeading
-        eyebrow="Innovo Nexus"
-        title={project.name}
-        description={
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <ProjectStateTag state={project.state} />
-            <span>
-              <span className="sr-only">Code </span>
-              {project.code ?? '—'}
+      {/* The header and its "could not refresh" note; focus lands here after a good retry. */}
+      <div {...REFRESH_FOCUS_TARGET} className={`rounded-lg ${FOCUS_RING}`}>
+        <PageHeading
+          eyebrow="Innovo Nexus"
+          title={project.name}
+          description={
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <ProjectStateTag state={project.state} />
+              <span>
+                <span className="sr-only">Code </span>
+                {project.code ?? '—'}
+              </span>
+              <span>
+                <span className="sr-only">District </span>
+                {place === '' ? '—' : place}
+              </span>
             </span>
-            <span>
-              <span className="sr-only">District </span>
-              {place === '' ? '—' : place}
-            </span>
-          </span>
-        }
-        actions={
-          <Button asChild variant="secondary">
-            <Link to="/">Back to portfolio</Link>
-          </Button>
-        }
-      />
+          }
+          actions={
+            <Button asChild variant="secondary">
+              <Link to="/">Back to portfolio</Link>
+            </Button>
+          }
+        />
+        {headerNote}
+      </div>
       <ProjectViewTabs view={view} onChange={setView} />
       <div className="mt-4 grid gap-4 md:gap-6 lg:grid-cols-[minmax(0,13fr)_minmax(0,7fr)]">
         <div
@@ -205,14 +248,15 @@ function ProjectView({ project }: { project: ProjectDetail }) {
             id={panelId('list')}
             role="tabpanel"
             aria-labelledby={tabId('list')}
-            className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${view === 'list' ? '' : 'max-md:hidden'}`}
+            {...REFRESH_FOCUS_TARGET}
+            className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${FOCUS_RING} ${view === 'list' ? '' : 'max-md:hidden'}`}
           >
             <h2 className="mb-3 text-lg font-semibold tracking-tight">Assets</h2>
             {!access.allowed ? (
               <p className="text-sm text-fg-muted">The asset list is not available to your role.</p>
             ) : assets.isPending ? (
               <LoadingState label="Loading assets" />
-            ) : assets.isError && !assets.isFetchNextPageError ? (
+            ) : assets.isError && !assets.isFetchNextPageError && showsErrorState(assets) ? (
               <ErrorState
                 error={assets.error}
                 retrying={assets.isFetching}
@@ -220,6 +264,10 @@ function ProjectView({ project }: { project: ProjectDetail }) {
               />
             ) : (
               <>
+                {/* A failed refresh keeps the rows, the pins and the search (they stay in step). */}
+                {isRefreshFailure(assets) && !assets.isFetchNextPageError ? (
+                  <RefreshFailedNote query={assets} label="Assets" className="mb-3" />
+                ) : null}
                 <AssetList assets={items} selectedId={selectedId} onSelect={select} />
                 {assets.isFetchNextPageError ? (
                   <div className="mt-3">
@@ -259,8 +307,20 @@ function ProjectView({ project }: { project: ProjectDetail }) {
  */
 export function ProjectPage() {
   const { projectId = '' } = useParams();
-  const project = useProject(projectId);
+  // The header (name, state, district) refreshes with the rest of the page (ADR 0017).
+  const project = useProject(projectId, { refresh: true });
+  // Set when a refresh answers 404 (access removed while the page is open).
+  const [goneId, setGoneId] = useState<string | null>(null);
+  const onGone = useCallback(() => setGoneId(projectId), [projectId]);
 
+  if (goneId === projectId) {
+    return (
+      <NotFound
+        title="Project not found"
+        message="This project does not exist, or it is not available to you."
+      />
+    );
+  }
   if (project.isPending) {
     return (
       <main className="mx-auto w-full max-w-[110rem] p-4 md:p-6">
@@ -271,7 +331,8 @@ export function ProjectPage() {
       </main>
     );
   }
-  if (project.isError) {
+  // A failed first load, or access ended (403/404). A failed refresh keeps the header (below).
+  if (project.data === undefined || showsErrorState(project)) {
     if (describeError(project.error).kind === 'not-found') {
       return (
         <NotFound
@@ -293,5 +354,16 @@ export function ProjectPage() {
       </main>
     );
   }
-  return <ProjectView key={project.data.id} project={project.data} />;
+  return (
+    <ProjectView
+      key={project.data.id}
+      project={project.data}
+      onGone={onGone}
+      headerNote={
+        isRefreshFailure(project) ? (
+          <RefreshFailedNote query={project} label="Project details" className="mt-3" />
+        ) : null
+      }
+    />
+  );
 }

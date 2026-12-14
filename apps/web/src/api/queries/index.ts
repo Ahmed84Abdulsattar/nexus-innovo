@@ -16,6 +16,7 @@ export {
 } from './useAdminAccess';
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
 export { MAX_AUTO_PAGES, nextCursor, stoppedEarly } from './paging';
+export { LIVE_REFRESH, LIVE_REFRESH_MS, liveRefresh } from './refresh';
 export {
   ENERGY_ASSET_PAGE_SIZE,
   ENERGY_REFRESH_MS,
@@ -114,4 +115,5 @@ export {
   useEnergySummary,
   useEquipmentSummary,
   useProjectAssets,
+  type LiveOptions,
 } from './useProjectLive';
