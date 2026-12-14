@@ -231,11 +231,13 @@ nexus/
 ├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)
 │   ├── main.bicep                    # one environment in one resource group; same file for dev and prod
 │   ├── bicepconfig.json              # linter levels (CI job `bicep` builds and lints, never deploys)
-│   ├── modules/                      # appInsights (+ Log Analytics), identities, keyVault,
-│   │                                 # keyVaultGeneratedSecrets, keyVaultSecretReaders, acr, postgres,
+│   ├── modules/                      # network (VNet, NSGs, NAT gateway, private DNS), privateEndpoint,
+│   │                                 # appInsights (+ Log Analytics), identities (api, worker, migrate,
+│   │                                 # ops), keyVault, keyVaultGeneratedSecrets, keyVaultPlaceholders,
+│   │                                 # keyVaultSecretReaders (per-secret read/write), acr, postgres,
 │   │                                 # webPubSub, storage, staticWebApp, containerAppsEnvironment,
-│   │                                 # containerApps (api, worker, migrate job); later: network (S7-02),
-│   │                                 # frontDoor (only after Q20)
+│   │                                 # containerApps (api, worker), migrateJob, shared (helpers);
+│   │                                 # later: frontDoor (only after Q20)
 │   └── env/                          # dev.bicepparam, prod.bicepparam (two cloud environments, ADR 0008)
 │
 └── tests/

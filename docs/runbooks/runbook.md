@@ -316,9 +316,11 @@ Users keep seeing the last values with their times while this is going on.
 
 ### 7.6 Rotating secrets in Key Vault [waiting for Azure]
 
-These secrets are in Key Vault: the DATOMS token, the ArcGIS key and any database credentials. Managed identities are preferred: the apps reach Key Vault and PostgreSQL with Entra, so there is no password. **Rotate every 90 days** (`docs/08` §6).
+These secrets are in Key Vault: the DATOMS token (prod), the ArcGIS key and the database URLs of the api and worker. The apps reach Key Vault with their managed identities, but they sign in to PostgreSQL with **interim password logins** kept in Key Vault (`database-url-api`, `database-url-worker`; Q103) until `@nexus/db` supports Entra tokens. **Rotate every 90 days** (`docs/08` §6).
 
-1. Add the new value as a **new version** of the secret. Never edit or reuse an old value.
+Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Every write happens from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session.
+
+1. Add the new value as a **new version** of the secret, from the ops container. Never edit or reuse an old value. For a database login, rotate it with the loop of `azure-environment.md` 4.1 step 4 (it changes the password in PostgreSQL and writes the new URL); see its section 6.
 2. Restart the app that reads it. A new Container App revision reads the new version.
 
    | Secret | Read by |
@@ -331,7 +333,7 @@ These secrets are in Key Vault: the DATOMS token, the ArcGIS key and any databas
    - DATOMS: `ok` runs on the health page.
    - ArcGIS: the maps load in 2D, Satellite and 3D.
    - Database: `/health/ready`.
-4. Disable the old version, and revoke it at the issuer.
+4. Disable the old version (from the ops container: `az keyvault secret set-attributes --vault-name $KV -n <name> --version <old version> --enabled false`), and revoke it at the issuer.
 5. Write the date (never the value) in the team log.
 
 ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOMS see section 12.
@@ -477,7 +479,7 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 
 1. Ask DATOMS for the new key with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read, `events_read` (Q77). Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
 2. **Before** you install it, check it once from an approved machine with the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
-3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (`docs/runbooks/azure-environment.md` section 5; prod only for now). Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
+3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (prod only for now; secret list in `azure-environment.md` section 5) from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session. Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
 4. Check the health page:
    - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
    - `api_call` shows 200s;
@@ -524,7 +526,7 @@ Phase 1 reads only DATOMS (`docs/13`). A new source is a new package `packages/c
 
 **Infrastructure and security**
 
-- [ ] Bicep for dev and prod. Private endpoints for PostgreSQL and Key Vault in prod. Firewall: only the Container Apps reach the database (S7-02).
+- [ ] Bicep for dev and prod (S0-02 dev, S7-05 prod). Private endpoints for PostgreSQL and Key Vault in dev and prod, NSGs on every subnet, no firewall rule; checked by S7-02.
 - [ ] `APP_ENV`, `CORS_ALLOWED_ORIGINS`, `TRUST_PROXY=1` and TLS database URLs are set. The database marker says `prod`. The real Flexible Server check is done (`docs/12` §6).
 - [ ] The `X-Forwarded-For` audit check passes (Q46).
 - [ ] The web CSP and security headers pass a header scan, and sign-in and the map still work (S7-02).
