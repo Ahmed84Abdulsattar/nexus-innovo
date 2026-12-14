@@ -8,8 +8,10 @@ import type {
   AdminProjectListItem,
   AdminProjectListQuery,
   AdminProjectUpdate,
+  FieldOrigin,
   GeoJsonPolygon,
 } from '@nexus/shared';
+import { FIELD_ORIGINS } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import type { JsonObject, JsonValue } from '../../common/audit/sanitize.js';
@@ -37,6 +39,16 @@ import {
 
 /** Longest text a response field takes (the schema bound), so one over-long stored value cannot fail a whole list. */
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
+
+/**
+ * A stored field owner (`location_origin`, `type_origin`). The CHECK constraints allow only these two values; anything
+ * else is a broken database and fails loudly rather than being reported or audited as something it is not.
+ */
+function fieldOrigin(value: string): FieldOrigin {
+  const found = FIELD_ORIGINS.find((o) => o === value);
+  if (found === undefined) throw new Error('Unexpected field owner value in core.project.');
+  return found;
+}
 
 /** The core.project columns in the order the select builds them. */
 function projectQuery(db: Database) {
@@ -92,8 +104,8 @@ function toListItem(row: ProjectRow): AdminProjectListItem {
     address: clip(row.address),
     latitude: row.latitude,
     longitude: row.longitude,
-    locationOrigin: row.location_origin as AdminProjectListItem['locationOrigin'],
-    typeOrigin: row.type_origin as AdminProjectListItem['typeOrigin'],
+    locationOrigin: fieldOrigin(row.location_origin),
+    typeOrigin: fieldOrigin(row.type_origin),
     hasBoundary: row.has_boundary,
     timezone: row.timezone,
     clientName: clip(row.client_name),
@@ -390,13 +402,18 @@ export class AdminProjectsRepository {
           beforeAudit[AUDIT_KEY[field]] = auditValue(field, before[field]);
           afterAudit[AUDIT_KEY[field]] = auditValue(field, next[field] ?? null);
         }
-        if (owners.location_origin !== current.location_origin) {
-          beforeAudit['locationOrigin'] = current.location_origin;
-          afterAudit['locationOrigin'] = owners.location_origin;
-        }
-        if (owners.type_origin !== current.type_origin) {
-          beforeAudit['typeOrigin'] = current.type_origin;
-          afterAudit['typeOrigin'] = owners.type_origin;
+        const ownerChanges: [string, FieldOrigin, FieldOrigin][] = [
+          [
+            'locationOrigin',
+            fieldOrigin(current.location_origin),
+            fieldOrigin(owners.location_origin),
+          ],
+          ['typeOrigin', fieldOrigin(current.type_origin), fieldOrigin(owners.type_origin)],
+        ];
+        for (const [key, was, now] of ownerChanges) {
+          if (was === now) continue;
+          beforeAudit[key] = was;
+          afterAudit[key] = now;
         }
         await this.audit.record(
           {

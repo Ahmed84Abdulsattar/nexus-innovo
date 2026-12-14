@@ -49,6 +49,24 @@ function siteQuery(db: Database) {
           .onRef('l.external_id', '=', 's.external_id')
           .on('l.unlinked_at', 'is', null),
       )
+      // Physical, non-retired assets that report each site (ADR 0009): a count of records (ADR 0014 item 3). One
+      // grouped pass over core.asset for the whole page, not one scan per site (there is no index on source_site_id,
+      // 06 section 7; D21-06g security review L2).
+      .leftJoin(
+        (eb) =>
+          eb
+            .selectFrom('core.asset as a')
+            .select(['a.source_system', 'a.source_site_id', sql<number>`count(*)::int`.as('n')])
+            .where('a.kind', '=', 'physical')
+            .where('a.retired_at', 'is', null)
+            .where('a.source_site_id', 'is not', null)
+            .groupBy(['a.source_system', 'a.source_site_id'])
+            .as('ac'),
+        (join) =>
+          join
+            .onRef('ac.source_system', '=', 's.source_system')
+            .onRef('ac.source_site_id', '=', 's.external_id'),
+      )
       .select([
         's.id',
         's.source_system',
@@ -65,10 +83,7 @@ function siteQuery(db: Database) {
         'l.link_method as link_method',
         'l.feeds_fields as link_feeds_fields',
         isoTs('l.retired_at').as('link_retired_at'),
-        // Physical, non-retired assets that report this site (ADR 0009): a count of records, ADR 0014 item 3.
-        sql<number>`(SELECT count(*)::int FROM core.asset a
-                       WHERE a.source_system = s.source_system AND a.source_site_id = s.external_id
-                         AND a.kind = 'physical' AND a.retired_at IS NULL)`.as('asset_count'),
+        sql<number>`coalesce(ac.n, 0)`.as('asset_count'),
       ])
   );
 }

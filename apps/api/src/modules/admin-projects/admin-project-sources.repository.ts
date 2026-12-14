@@ -26,14 +26,19 @@ function payloadName(payload: unknown): string | null {
 
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
 
-/** Every link column, plus the site as the source last listed it (`ss`, D21-06), for comparison with the project. */
+/**
+ * Every link column, plus the site as the source last listed it (`ss`, D21-06), for comparison with the project. Only a
+ * link in force gets the record: an unlinked (history) row says nothing about the site today, which may now belong to
+ * another project (Q67 rule, docs/08 section 4; D21-06g security review M1), so its `sourceSite` is null.
+ */
 function sourceQuery(db: Database) {
   return db
     .selectFrom('core.project_source as s')
     .leftJoin('core.source_site as ss', (join) =>
       join
         .onRef('ss.source_system', '=', 's.source_system')
-        .onRef('ss.external_id', '=', 's.external_id'),
+        .onRef('ss.external_id', '=', 's.external_id')
+        .on('s.unlinked_at', 'is', null),
     )
     .select([
       's.id',

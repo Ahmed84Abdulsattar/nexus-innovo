@@ -121,8 +121,8 @@ export const adminProjectSourceSchema = z.object({
   active: z.boolean(),
   /**
    * The site as the source last listed it (`core.source_site`, D21-06), for comparison with the project's own fields;
-   * null when Nexus holds no site record for this id (the source has not listed it, or the key may not read sites).
-   * Each field is as reported, null when the source gave none. Always sent; optional only for older clients (additive).
+   * null when Nexus holds no site record for this id (the source has not listed it, or the key may not read sites), and
+   * always null for an unlinked (history) link, whose site may now belong to another project. Each field is as reported, null when the source gave none. Always sent; optional only for older clients (additive).
    */
   sourceSite: orNull(
     z.object({
@@ -139,6 +139,7 @@ export type AdminProjectSource = z.infer<typeof adminProjectSourceSchema>;
 
 /** Who owns a project field: `source` while the source feeds it, `admin` once an admin set it (for good). */
 export const FIELD_ORIGINS = ['source', 'admin'] as const;
+export type FieldOrigin = (typeof FIELD_ORIGINS)[number];
 
 /** One project in the admin list: the stored fields without the boundary (see `hasBoundary`). */
 export const adminProjectListItemSchema = z.object({

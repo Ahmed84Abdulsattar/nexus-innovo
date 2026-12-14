@@ -75,29 +75,54 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
   throw new UnprocessableEntityException('Invalid cursor.');
 }
 
+/** The site warning codes of a catalogue run (`sites_forbidden`, `sites_incomplete`, `sites_failed`, `site_retire_blocked`). */
+const SITE_WARNING_CODE = /^sites?_/;
+
+const isSiteWarning = (warning: unknown): boolean =>
+  typeof warning === 'object' &&
+  warning !== null &&
+  typeof (warning as { code?: unknown }).code === 'string' &&
+  SITE_WARNING_CODE.test((warning as { code: string }).code);
+
 /**
- * The site counts of a catalogue run (`details.sites`, D21-06) describe every DATOMS site, across all projects, so
- * they are for a role with all projects only (D21-06g, like `/admin/source-sites`): for any other caller the run is
- * returned without them. Never mutates the shared (cached) answer. Counts and codes only either way.
+ * What a catalogue run says about sites and links across all projects is for a role with all projects only (D21-06g,
+ * like `/admin/source-sites` and `/admin/link-todo`): `details.sites` (counts of every DATOMS site), `details.linking`
+ * (the links the run made, with site and project ids) and the site warnings (`sites_*`, `site_*`, with their counts).
+ * For any other caller the run is returned without them. Never mutates the shared (cached) answer.
  *
  * Defence in depth only: the primary guard is Q115, which makes `admin.integrations` all-projects only (a database
  * trigger plus an API backstop), so no caller of these routes lacks all projects (Q120 (a), 2026-12-14).
  */
-export function withoutSiteCounts(run: IntegrationRun): IntegrationRun {
-  if (run.job !== 'catalogue_sync' || run.details === null || !('sites' in run.details)) {
-    return run;
-  }
-  const { sites: _sites, ...details } = run.details;
+export function withoutSiteDetails(run: IntegrationRun): IntegrationRun {
+  if (run.job !== 'catalogue_sync' || run.details === null) return run;
+  const { sites: _sites, linking: _linking, ...details } = run.details;
   void _sites;
-  return { ...run, details };
+  void _linking;
+  const warnings = details['warnings'];
+  return {
+    ...run,
+    details: {
+      ...details,
+      ...(Array.isArray(warnings)
+        ? { warnings: warnings.filter((w: unknown) => !isSiteWarning(w)) }
+        : {}),
+    },
+  };
 }
 
+/** The health answer for one caller: without the site details of `withoutSiteDetails` unless they see all projects. */
 export function healthFor(health: IntegrationHealth, allProjects: boolean): IntegrationHealth {
   if (allProjects) return health;
   return {
     ...health,
     jobs: health.jobs.map((j) =>
-      j.lastRun === null ? j : { ...j, lastRun: withoutSiteCounts(j.lastRun) },
+      j.job !== 'catalogue_sync'
+        ? j
+        : {
+            ...j,
+            lastRun: j.lastRun === null ? null : withoutSiteDetails(j.lastRun),
+            warnings24h: j.warnings24h.filter((w) => !isSiteWarning(w)),
+          },
     ),
   };
 }
@@ -158,7 +183,7 @@ export class AdminIntegrationsController {
       decoded?.keyset ?? null,
     );
     return {
-      items: auth.access.allProjects ? items : items.map(withoutSiteCounts),
+      items: auth.access.allProjects ? items : items.map(withoutSiteDetails),
       nextCursor: next ? encodeRunCursor(next, from, to) : null,
     };
   }

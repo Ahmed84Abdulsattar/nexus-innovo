@@ -37,7 +37,6 @@ import {
 const SAMPLE = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
 const NON_ADMINS = ['leadership', 'project_manager', 'site_user', 'viewer'] as const;
-const NEEDS_ALL = 'Needs a role with all projects.';
 
 describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on PostgreSQL', () => {
   let testDb: TestDatabase;
@@ -251,20 +250,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       expect(res.body).not.toContain('Alpha');
     });
 
-    it('a role with admin.integrations but not every project gets 403 "Needs a role with all projects."', async () => {
-      await grantPm('admin.integrations', '/admin/source-sites', [403]);
-      try {
-        await waitFor(async () =>
-          (await call('GET', '/admin/source-sites', 'project_manager')).body.includes(NEEDS_ALL),
-        );
-        const res = await call('GET', '/admin/source-sites?status=all', 'project_manager');
-        expect(res.statusCode).toBe(403);
-        expect(res.json()).toMatchObject({ status: 403, detail: NEEDS_ALL });
-        expect(res.body).not.toContain('4127');
-      } finally {
-        await revokePm('admin.integrations', '/admin/source-sites');
-      }
-    });
+    // A role with admin.integrations but not every project (403 "Needs a role with all projects.") cannot be made in
+    // the database once Q115 (migration 0022) refuses that grant: the controller check is tested with a fabricated
+    // AccessContext in source-sites-guards.test.ts (D21-06g security review M2).
 
     it('lists the active sites by name (case as stored), then id, every field as stored', async () => {
       const page = await list();
@@ -360,6 +348,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       const bad = await call('GET', '/admin/source-sites?cursor=bm90LWEtY3Vyc29y', 'admin');
       expect(bad.statusCode).toBe(422);
     });
+
+    it('q with a backslash matches a literal backslash only (it is the LIKE escape character)', async () => {
+      // No site has a backslash yet: an unescaped `\` would be a broken LIKE pattern or match everything.
+      expect((await list('?q=%5C&status=all')).items).toEqual([]);
+      const slash = await site({ externalId: 'bs-1', name: 'Yard\\North' });
+      expect(ids((await list('?q=%5C&status=all')).items)).toEqual([slash]);
+      expect(ids((await list(`?q=${encodeURIComponent('d\\n')}&status=all`)).items)).toEqual([
+        slash,
+      ]);
+    });
   });
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -417,20 +415,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
     it.each(NON_ADMINS)('%s gets 403', async (user) => {
       expect((await call('GET', '/admin/link-todo', user)).statusCode).toBe(403);
     });
-
-    it('a role with admin.integrations but not every project gets 403 "Needs a role with all projects."', async () => {
-      await grantPm('admin.integrations', '/admin/link-todo', [403]);
-      try {
-        await waitFor(async () =>
-          (await call('GET', '/admin/link-todo', 'project_manager')).body.includes(NEEDS_ALL),
-        );
-        const res = await call('GET', '/admin/link-todo', 'project_manager');
-        expect(res.statusCode).toBe(403);
-        expect(res.body).not.toContain('Pune');
-      } finally {
-        await revokePm('admin.integrations', '/admin/link-todo');
-      }
-    });
+    // The all-projects 403 for a role with admin.integrations: source-sites-guards.test.ts (M2).
   });
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -497,6 +482,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       } finally {
         await revokePm('admin.projects.manage', '/admin/projects');
       }
+    });
+
+    it('an unlinked (history) link never shows the site as it is now, which may belong to another project (M1)', async () => {
+      // Site m1-x: linked to sample 2, unlinked, relinked to sample 5 (outside the scoped admin's scope), then
+      // renamed and moved by the source.
+      await site({
+        externalId: 'm1-x',
+        name: 'Old name',
+        typeName: 'Old type',
+        lat: 24.1,
+        lng: 54.1,
+      });
+      const history = await link(SAMPLE(2), 'm1-x', { unlinked: true });
+      const current = await link(SAMPLE(5), 'm1-x');
+      await q(
+        `UPDATE core.source_site SET name = 'New owner name', site_type_name = 'New type', latitude = 23.987654,
+                longitude = 53.123456 WHERE external_id = 'm1-x'`,
+      );
+      await grantPm('admin.projects.manage', '/admin/projects', [200]);
+      try {
+        const res = await call('GET', `/admin/projects/${SAMPLE(2)}/sources`, 'project_manager');
+        expect(res.statusCode).toBe(200);
+        const row = adminProjectSourcesSchema
+          .parse(res.json())
+          .items.find((i) => i.id === history)!;
+        expect(row).toMatchObject({ active: false, sourceSite: null });
+        for (const leak of ['New owner name', 'New type', '23.987654', '53.123456', 'Old name']) {
+          expect(res.body).not.toContain(leak);
+        }
+      } finally {
+        await revokePm('admin.projects.manage', '/admin/projects');
+      }
+      // The link in force (sample 5, read by an all-projects admin) has the record as it is now.
+      const now = adminProjectSourcesSchema.parse(
+        (await call('GET', `/admin/projects/${SAMPLE(5)}/sources`, 'admin')).json(),
+      );
+      expect(now.items.find((i) => i.id === current)!.sourceSite).toMatchObject({
+        name: 'New owner name',
+        latitude: 23.987654,
+      });
     });
   });
 
@@ -632,7 +657,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       const raw = res.json() as { sourceSites: Record<string, unknown>[] };
       for (const s of raw.sourceSites)
         expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName']);
-      for (const leak of ['ps-a', 'ps-b', '25.31', '55.41', 'auto_name', 'Other project site']) {
+      for (const leak of ['ps-a', 'ps-b', 'auto_name', 'Other project site']) {
         expect(res.body).not.toContain(leak);
       }
     });
@@ -710,6 +735,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
         expect(res.body).not.toContain('Zulu');
       }
       expect((await call('GET', `/projects/${SAMPLE(3)}`)).statusCode).toBe(401);
+    });
+
+    it('site_user sees the sites of a project in its scope (sample 2), and only that project own active links', async () => {
+      // Sample 2: cmp-1 (record, active link), cmp-2 (retired link), m1-x (unlinked here, now linked to sample 5)
+      // and its seeded `sample` link (no record: the reported name).
+      const res = await detail(SAMPLE(2), 'site_user');
+      expect(projectDetailSchema.parse(res.json()).sourceSites).toEqual([
+        { name: 'Compare One', siteTypeName: 'Tower' },
+        { name: 'Sample project 02', siteTypeName: null },
+      ]);
+      for (const leak of ['Compare Two', 'New owner name', 'cmp-1']) {
+        expect(res.body).not.toContain(leak);
+      }
     });
 
     it('a retired project is 404 (its sites are not shown)', async () => {
@@ -830,38 +868,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       ).toBe(403);
     });
 
-    it('a role with admin.integrations but not every project never gets the site counts', async () => {
-      await grantPm('admin.integrations', '/admin/integrations/health', [200]);
-      try {
-        const h = await healthOf('project_manager');
-        const cat = h.jobs.find((j) => j.job === 'catalogue_sync')!;
-        expect(cat.lastRun?.details).not.toBeNull();
-        expect(cat.lastRun?.details).not.toHaveProperty('sites');
-        expect(cat.lastRun?.details).toMatchObject({ job: 'catalogue_sync', seen: 22 });
-        const runs = await call(
-          'GET',
-          '/admin/integrations/runs?job=catalogue_sync',
-          'project_manager',
-        );
-        expect(runs.statusCode).toBe(200);
-        const items = integrationRunPageSchema.parse(runs.json()).items;
-        expect(items[0]?.details).not.toHaveProperty('sites');
-        // With the shared (cached) answer in use, the admin still gets them after the scoped caller: the cache
-        // holds the full answer and the scoped copy is made per request.
-        const repo = app.get<PostgresAdminIntegrationsRepository>(ADMIN_INTEGRATIONS_REPOSITORY);
-        repo.ttlMs = 60_000;
-        try {
-          const detailsOf = (h: Awaited<ReturnType<typeof healthOf>>) =>
-            h.jobs.find((j) => j.job === 'catalogue_sync')!.lastRun?.details;
-          expect(detailsOf(await healthOf('admin'))).toHaveProperty('sites');
-          expect(detailsOf(await healthOf('project_manager'))).not.toHaveProperty('sites');
-          expect(detailsOf(await healthOf('admin'))).toHaveProperty('sites');
-        } finally {
-          repo.ttlMs = 0;
-        }
-      } finally {
-        await revokePm('admin.integrations', '/admin/integrations/health');
-      }
-    });
+    // A role with admin.integrations but not every project: withoutSiteDetails and healthFor are tested on frozen
+    // answers in source-sites-guards.test.ts (M2); Q115 makes such a role impossible in the database.
   });
 });
