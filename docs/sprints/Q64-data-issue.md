@@ -324,6 +324,16 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 - Mark-read inserts go in a fixed order (`ORDER BY data_issue_id`), for `ids` and for `all`, so two overlapping calls cannot deadlock (40P01).
 - Keep the `PATCH` transaction short: `data_issue_resolved_after_report_chk` compares with `now()`, the transaction start, so nothing slow may run before the update.
 
+**Built (DI-04, 2026-12-14; branch `DI-04-data-issue-recipients` on DI-03):**
+- Files: `data-issue-recipients.{service,repository}.ts`, `data-issue-paging.ts` (the cursor and window shared with `mine`) in `apps/api/src/modules/data-issues/`; tests `apps/api/test/data-issues-{scope,read,resolve,perf}.test.ts` with `test/helpers/data-issues-fixture.ts` (the app as the `nexus_api` role); bench cases in `db/bench/screens.ts` and a `--data-issues` load in `db/seeds/scale-100-sites.ts`.
+- All four endpoints start from `visibleDataIssues` (`data-issue-scope.ts`). Every 404 of the module is the one `"Not found."` body (Q117), including a PATCH path that is not a UUID. `assetId` is a filter on the stored asset only: never 404 (an invisible asset lists nothing).
+- `read` is true for the caller's own reports; `unread=true` keeps to the unread window, like the events list (Q116).
+- `PATCH` body: one strict object (`status`, `note?`; a note only with `resolved`) instead of a union, so the DTO class can extend it. The 23514 of `data_issue_resolved_after_report_chk` (a report newer than the PATCH's transaction) is 409 `data_busy`, not 500. `SET LOCAL lock_timeout = '1s'` before the update. A same-status PATCH ignores a new note (no-op).
+- Mark read: `ids` are sorted and inserted `ORDER BY` id; `all` takes 1,001 candidates in id order and inserts 1,000. Both run through `adminWrite()`. The deadlock test fails (409 from 40P01) when the order is removed; the racing-resolver test fails (500 from 42501) when the compare-and-set is removed.
+- Reads run with parallel query off (`serialRead`): on the bench machine a parallel worker's start cost about 300 ms on a 3 ms query. `read` is a scalar subquery (one primary-key probe per returned row), not `EXISTS` (which the planner hashed over all the caller's read rows).
+- Performance on 100,000 reports (`data-issues-perf.test.ts`, p95 over 30 requests through the API): PM open list (24 projects) about 15 to 30 ms; leadership unread count about 6 to 12 ms; PM count about 8 ms; leadership open list about 40 to 60 ms; PM unread only about 30 ms; leadership `status=all` over 399 days about 250 to 290 ms (held to 1 s; Q119). The test prints `EXPLAIN (ANALYZE, BUFFERS)` of the compiled statements.
+- Questions raised: Q116 (own reports read), Q117 (404 text), Q118 (PATCH permission vs the item it returns), Q119 (index for the widest list).
+
 ### DI-05 · Web: report dialog, entry points, "My reports" (frontend, M)
 
 **Steps**
