@@ -174,7 +174,7 @@ Two cloud environments only (ADR 0008):
 
 - All infrastructure is defined in Bicep (`infra/`). The same templates are used for every environment, with different parameter files (`dev`, `prod`).
 - Deferred until there is a decision: Azure Front Door + WAF (Q20) and the Blob/Parquet archive (Q15).
-- Private networking in prod: the API and worker run in a VNet-integrated Container Apps environment, and Postgres and Key Vault use private endpoints.
+- Private networking in dev and prod (Q104, answered 2026-12-14): the API and worker run in a VNet-integrated Container Apps environment, and Postgres and Key Vault are reachable only through private endpoints (no public endpoint, no firewall rule). Built in `infra/modules/network.bicep` (S0-02), checked by S7-02.
 - Managed identities for app → Key Vault and app → Postgres (Entra auth for Postgres where possible).
 
 ## 7. Cross-cutting

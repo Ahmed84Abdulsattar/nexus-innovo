@@ -377,7 +377,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 1. **Infra (S0-02, S7-05).** One set of Bicep templates in `infra/`, with one parameter file per environment (`dev`, `prod`), in UAE North. It creates:
    - Container Apps for the API (1 to 10 replicas) and the worker (exactly 1);
    - Static Web Apps;
-   - a PostgreSQL 16 Flexible Server (zone-redundant HA in prod; private endpoints in prod);
+   - a PostgreSQL 16 Flexible Server (zone-redundant HA in prod) and Key Vault, both only through private endpoints in a VNet, in dev and prod (Q104);
    - Web PubSub (hub `nexus`), Key Vault, Container Registry, Application Insights and Log Analytics;
    - managed identities.
 

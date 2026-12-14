@@ -1,10 +1,11 @@
-# Runbook: the Azure environment (dev and prod)
+# Runbook: the Azure environment (dev, and prod from S7-05)
 
-- **For:** the person who builds or changes a Nexus environment in Azure (backend or DevOps). Backlog S0-02 (dev) and S7-05 (prod).
+- **For:** the person who builds or changes a Nexus environment in Azure (backend or DevOps). Backlog S0-02 (dev), S7-02 (network checks) and S7-05 (prod).
 - **Templates:** `infra/main.bicep`, `infra/modules/*.bicep`, `infra/env/dev.bicepparam`, `infra/env/prod.bicepparam`. One set of templates; only the parameter file changes (ADR 0008: dev and prod only, no test environment).
-- **State (2026-12-14):** written before anyone had Azure access (Q25), on a machine without a Bicep compiler. The `bicep` job in `.github/workflows/ci.yml` compiles and lints the templates and both parameter files; run it (or `az bicep build --file infra/main.bicep`) before the first deploy. The templates **have never been deployed**: expect small fixes on the first run, and record them here.
+- **Dev only for now** (security review M2): `main.bicep` accepts only `environmentName = 'dev'`, and CI builds only `dev.bicepparam`. S7-05 adds `prod` back to both, after S7-02 has passed its checks on dev.
+- **State (2026-12-14):** written before anyone had Azure access (Q25), on a machine without a Bicep compiler. The `bicep` job in `.github/workflows/ci.yml` compiles and lints the template and the dev parameter file (Bicep v0.49.2); run it, or `az bicep build --file infra/main.bicep`, before the first deploy. The templates **have never been deployed**: expect small fixes on the first run, and record them here.
 - **Rules that win over this file:** `CLAUDE.md` and `docs/` (`03` section 6, `04`, `08` section 6, `12` section 6).
-- **Secrets:** this file holds none. Never paste a password, key, token, connection string or database URL into a chat, a PR, a log, a parameter file or this file. Never open `.env` with an agent.
+- **Secrets:** this file holds none. Never paste a password, key, token, connection string or database URL into a chat, a PR, a log, a parameter file or this file. Never open `.env` with an agent. Never run these commands with `--debug` (it prints request bodies, including secure parameters).
 
 Related: `docs/runbooks/runbook.md` (operations: section 7.5 migrations, 7.6 secret rotation, 7.7 restore, 8 deploy), `docs/runbooks/arcgis-key.md` (the ArcGIS key).
 
@@ -14,165 +15,219 @@ Related: `docs/runbooks/runbook.md` (operations: section 7.5 migrations, 7.6 sec
 
 Everything is in one resource group per environment, in **UAE North**, except the Static Web App (not offered in UAE North; it holds static files only, Q108).
 
-| Resource | Name (dev; prod uses `prod`) | Module | Purpose |
+| Resource | Name (dev) | Module | Purpose |
 |---|---|---|---|
+| Virtual network | `vnet-nexus-dev` (`10.60.0.0/16`) with `snet-aca`, `snet-pe`, `snet-ops` | `network.bicep` | Private network (Q104). `snet-ops` is empty except while the ops container of section 4.1 runs |
+| Private DNS zones | `privatelink.postgres.database.azure.com`, `privatelink.vaultcore.azure.net` | `network.bicep` | The normal host names resolve to the private endpoints inside the VNet |
+| Private endpoints | `pe-psql-nexus-dev`, `pe-kv-nexus-dev` | `privateEndpoint.bicep` | The only way to PostgreSQL and Key Vault |
 | Log Analytics workspace | `log-nexus-dev` | `appInsights.bicep` | All logs and diagnostic settings |
-| Application Insights | `appi-nexus-dev` | `appInsights.bicep` | App telemetry (workspace-based) |
+| Application Insights | `appi-nexus-dev` | `appInsights.bicep` | App telemetry (workspace-based). Local auth off: Entra tokens only |
 | Managed identities | `id-nexus-dev-api`, `id-nexus-dev-worker`, `id-nexus-dev-migrate` | `identities.bicep` | One per process; no passwords for Azure access |
-| Key Vault | `kv-nexus-dev` | `keyVault.bicep` | Every secret (section 5). RBAC mode, soft delete |
-| Container Registry | `crnexusdev` | `acr.bicep` | Images; no admin user, pulls by managed identity |
-| PostgreSQL Flexible Server 16 | `psql-nexus-dev`, database `nexus` | `postgres.bicep` | The database. `azure.extensions = PG_TRGM`, TLS required, Entra auth on, no TimescaleDB |
-| Web PubSub | `wps-nexus-dev`, hub `nexus` | `webPubSub.bicep` | Live push. Access keys off; managed identities only |
-| Storage account | `stnexusdev` | `storage.bicep` | Hook for later (files, phase 2). No containers, no shared keys, no public blobs |
+| Key Vault | `kv-nexus-dev` | `keyVault.bicep` | Every secret (section 5). RBAC mode, soft delete, **no public endpoint** |
+| Container Registry | `crnexusdev` | `acr.bicep` | Images; no admin user, pulls by managed identity. Public endpoint (Entra only) |
+| PostgreSQL Flexible Server 16 | `psql-nexus-dev`, database `nexus` | `postgres.bicep` | **No public endpoint, no firewall rule.** `PG_TRGM` allowed, TLS 1.2+, connection throttling, Entra auth on, no TimescaleDB |
+| Web PubSub | `wps-nexus-dev`, hub `nexus` | `webPubSub.bicep` | Live push. **Unused for now:** push is deferred in phase 1 (ADR 0017, on another branch); kept so the push work needs no infra change. Access keys off |
+| Storage account | `stnexusdev` | `storage.bicep` | Hook for later (files, phase 2). No containers, no shared keys, **no public endpoint** |
 | Static Web App | `stapp-nexus-dev` | `staticWebApp.bicep` | `apps/web` (deployed by S0-07) |
-| Container Apps environment | `cae-nexus-dev` | `containerAppsEnvironment.bicep` | Hosts the apps; logs to Log Analytics |
+| Container Apps environment | `cae-nexus-dev` | `containerAppsEnvironment.bicep` | VNet-integrated (`snet-aca`), external ingress for the api only |
 | Container App `api` | `ca-nexus-dev-api` | `containerApps.bicep` | External HTTPS ingress, port 3000, 1 to N replicas |
 | Container App `worker` | `ca-nexus-dev-worker` | `containerApps.bicep` | No ingress, exactly 1 replica |
-| Container Apps job `migrate` | `caj-nexus-dev-migrate` | `containerApps.bicep` | Manual job: `pnpm db:migrate` before each rollout (image and command from S0-03) |
+| Container Apps job `migrate` | `caj-nexus-dev-migrate` | `migrateJob.bicep` | Manual job: `pnpm db:migrate` before each rollout, from inside the VNet (image and command from S0-03) |
 
-Every resource that supports it sends its logs and metrics to the Log Analytics workspace through a diagnostic setting.
+Every resource that supports it sends its logs and metrics to the Log Analytics workspace through a diagnostic setting. Web PubSub sends only `ConnectivityLogs` and `MessagingLogs`, because request URIs can carry client access tokens.
 
-**Not built, on purpose:** Front Door and WAF (Q20), the archive job and Blob containers (Q15), a test environment, a Microsoft Graph secret (ADR 0008), a DATOMS token in dev (ADR 0005, Q7, Q77), and private networking (Q104, S7-02).
+**Not built, on purpose:** Front Door and WAF (Q20), the archive job and Blob containers (Q15), a test environment, a Microsoft Graph secret (ADR 0008), a DATOMS token in dev (ADR 0005, Q7, Q77).
 
 **Global names.** Key Vault, the registry, the storage account, the Postgres server and Web PubSub need names that are unique in all of Azure. If one is taken, set `uniqueSuffix` (up to 6 lower-case letters or digits) in the parameter file; it is added to those five names (Q105).
 
 ## 2. What must exist first
 
-1. **An Azure subscription and an empty resource group in UAE North**, for example `rg-nexus-dev` (Q25 a). Ask Innovo IT which Azure Policies apply (allowed SKUs, required tags, public network access; Q25 c). Required tags go into `extraTags`.
-2. **Your rights on that resource group:** Owner, or Contributor plus Role Based Access Control Administrator. The templates create role assignments for the managed identities (Q25 b).
-3. **Resource providers registered** in the subscription (once, needs subscription rights):
-   `Microsoft.App`, `Microsoft.DBforPostgreSQL`, `Microsoft.KeyVault`, `Microsoft.ContainerRegistry`, `Microsoft.SignalRService`, `Microsoft.Web`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, `Microsoft.ManagedIdentity`, `Microsoft.Storage`.
+1. **An Azure subscription and an empty resource group in UAE North**, `rg-nexus-dev` (Q25 a). Ask Innovo IT which Azure Policies apply (allowed SKUs, required tags; Q25 c). Required tags go into `extraTags`. Ask whether `10.60.0.0/16` (dev) and `10.61.0.0/16` (prod) clash with any Innovo network that may be peered later (Q104).
+2. **The deployer's rights on that resource group** (Q25 b, Q107 d): Contributor plus **Role Based Access Control Administrator with a condition** ("Allow user to only assign selected roles to selected principals"): only the roles the templates assign (Key Vault Secrets User `4633458b-17de-408a-b874-0445c86b69e6`, Key Vault Secrets Officer `b86a8fe4-44ce-4948-aee5-eccb2c155cd7`, AcrPull `7f951dda-4ed3-4680-a7ca-43fe172d538d`, Web PubSub Service Owner `12cf5a90-567b-43ae-8102-96cf46c7d9b4`, Monitoring Metrics Publisher `3913510d-42f4-4e42-8a64-420c390055eb`) and only to service principals and groups. Owner works too but is wider than needed.
+3. **Resource providers registered** in the subscription (once, needs subscription rights): `Microsoft.App`, `Microsoft.ContainerInstance`, `Microsoft.DBforPostgreSQL`, `Microsoft.KeyVault`, `Microsoft.ContainerRegistry`, `Microsoft.Network`, `Microsoft.SignalRService`, `Microsoft.Web`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, `Microsoft.ManagedIdentity`, `Microsoft.Storage`.
    ```
    az provider register --namespace Microsoft.App
    ```
    (repeat for each; `az provider show -n <namespace> --query registrationState` must say `Registered`).
-4. **Azure CLI** 2.60 or newer, signed in to the right tenant and subscription (`az login`, `az account set --subscription <id>`). It brings Bicep (`az bicep install`, `az bicep version`).
+4. **Azure CLI** 2.60 or newer, signed in to the right tenant and subscription. **Azure Cloud Shell (bash) is the simplest place** to run everything in this runbook: nothing is installed on a laptop and no secret touches a laptop disk.
 5. **The Entra app registrations from S0-04** (`nexus-api`, `nexus-web`; Q16, Q24). Put their public ids in the parameter file (`entraApiClientId`, `entraApiAudience`, `entraWebClientId`). You can deploy before S0-04: everything is created, but the API refuses to start until the ids are set.
-6. **The people who may write secrets** (`keyVaultSecretOfficerIds`, object ids of a group is best) and, optionally, the **Entra administrator of the database** (`postgresEntraAdmin`). Who they are is Q107. Without an officer, nobody can add the hand-made secrets of section 5 (Owner on the resource group does not include reading or writing secrets).
+6. **A Key Vault officer group** (`keyVaultOfficerGroupIds`: object ids of Entra groups, never single people; membership through PIM where Innovo has it, and no standing personal grant in prod) and, optionally, the **Entra administrator group of the database** (`postgresEntraAdmin`). Who they are is Q107. Without an officer group nobody can add the hand-made secrets of section 5 (Owner or Contributor on the resource group does not include reading or writing secrets).
+7. **The migrate image from S0-03.** A new database can only be migrated from inside the VNet, which is what the migrate job does. Until S0-03 pushes the image, the first deploy stops after section 4.1 step 1.
 
-## 3. Parameters and deploy-time variables
+## 3. Variables used by every command
 
-The parameter files hold sizes and public settings only. Three kinds of input come from **environment variables of the shell that runs the deploy**, so they are never written to a file:
+Set these once per shell. They hold names only, never a secret:
+```
+ENV=dev
+RG=rg-nexus-$ENV
+KV=kv-nexus-$ENV
+PG=psql-nexus-$ENV
+PARAMS=infra/env/$ENV.bicepparam
+```
 
-| Variable | Needed | What |
+The parameter files hold sizes and public settings. Three kinds of input come from **environment variables of the shell that runs the deploy**, so they are never written to a file:
+
+| Variable | When | What |
 |---|---|---|
-| `NEXUS_PG_ADMIN_PASSWORD` | always | The Postgres server administrator password. First run: a new random value. Every later run: the current value from Key Vault (`postgres-admin-password`). Changing it rotates the password (section 6). |
-| `NEXUS_DEPLOY_APPS` | first run only | `false` builds the platform without the api, worker and migrate job (section 4, step 1). Default `true`. |
-| `NEXUS_API_IMAGE`, `NEXUS_WORKER_IMAGE`, `NEXUS_MIGRATE_IMAGE` | after S0-03 | Full image names, e.g. `crnexusdev.azurecr.io/nexus-api:<git sha>`. Empty = a public placeholder image. **Always pass the currently deployed images** when you redeploy the infra, or the apps go back to the placeholder. |
+| `NEXUS_PG_ADMIN_PASSWORD` | **only** the first run, and to rotate the password | A new random administrator password. The template sets it on the server and stores it in Key Vault (`postgres-admin-password`). Unset (the normal case), the password is left as it is. **`unset` it straight after the deploy.** |
+| `NEXUS_DEPLOY_APPS` | first run only | `false` builds the platform and the migrate job without the api and worker (section 4.1, step 1). Default `true`. |
+| `NEXUS_API_IMAGE`, `NEXUS_WORKER_IMAGE`, `NEXUS_MIGRATE_IMAGE` | after S0-03 | Full image names, e.g. `crnexusdev.azurecr.io/nexus-api:<git sha>`. Empty = the pinned public placeholder image (dev only; prod fails without real images). **Always pass the currently deployed images** when you redeploy the infra, or the apps go back to the placeholder. |
 
-Settings the templates fix for every environment (`docs/12` section 6): `APP_ENV` = `dev` or `prod`; `AUTH_MODE` unset; `TRUST_PROXY=1`; `CORS_ALLOWED_ORIGINS` = the Static Web App origin (plus `extraCorsOrigins`); `DATOMS_MAX_SHARE_CEILING` explicit (`0.1` dev, `1` prod); `DATOMS_LIVE=false` in dev, `true` in prod.
+Settings the templates fix (`docs/12` section 6): `APP_ENV` = `dev`; `AUTH_MODE` unset; `TRUST_PROXY=1`; `CORS_ALLOWED_ORIGINS` = the Static Web App origin (plus `extraCorsOrigins`); `DATOMS_MAX_SHARE_CEILING` explicit, and never above `0.1` in dev (the template clamps it); `DATOMS_LIVE=false` in dev.
 
 ## 4. Deploy
 
-All commands run from the repository root, in bash (Azure Cloud Shell or Git Bash). Nothing here prints a secret; keep it that way (no `echo`, no `set -x`).
+All commands are bash (Cloud Shell). Nothing here prints a secret; keep it that way (no `echo`, no `set -x`, no `--debug`).
 
 **Check first, every time** (shows what would change, changes nothing):
 ```
-az deployment group what-if \
-  --resource-group rg-nexus-dev \
-  --template-file infra/main.bicep \
-  --parameters infra/env/dev.bicepparam
+az deployment group what-if --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
 ```
 
 ### 4.1 The very first run of a new environment
 
-1. **Platform only.** Generate the administrator password straight into the shell (never shown, never saved), then deploy without the apps:
+1. **Platform and migrate job.** Generate the administrator password straight into the shell (never shown, never saved), deploy without the apps, then forget the password:
    ```
-   export NEXUS_PG_ADMIN_PASSWORD="$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-40)Aa9-"
+   export NEXUS_PG_ADMIN_PASSWORD="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)Aa9-"
    export NEXUS_DEPLOY_APPS=false
-   az deployment group create \
-     --name nexus-dev-$(date +%Y%m%d%H%M) \
-     --resource-group rg-nexus-dev \
-     --template-file infra/main.bicep \
-     --parameters infra/env/dev.bicepparam
+   export NEXUS_MIGRATE_IMAGE=<the S0-03 migrate image>
+   az deployment group create --name nexus-$ENV-$(date +%Y%m%d%H%M) \
+     --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
+   unset NEXUS_PG_ADMIN_PASSWORD
    ```
-   This creates every resource in section 1 except the three apps, and writes `postgres-admin-password`, `database-admin-url` and `appinsights-connection-string` into Key Vault. Read the outputs (`az deployment group show -g rg-nexus-dev -n <name> --query properties.outputs`): they are names and URLs only.
-2. **Migrate the empty database** as the administrator (until S0-03 provides the migrate image, from a developer machine):
-   1. Add a temporary firewall rule for your own public IP (`az postgres flexible-server firewall-rule create -g rg-nexus-dev -n psql-nexus-dev --rule-name tmp-<you> --start-ip-address <ip> --end-ip-address <ip>`).
-   2. Load the admin URL into the shell, not a file: `export DATABASE_ADMIN_URL="$(az keyvault secret show --vault-name kv-nexus-dev -n database-admin-url --query value -o tsv)"`.
-   3. `APP_ENV=dev pnpm db:migrate`, then `APP_ENV=dev pnpm db:seed` (the seeds for dev). The database is new and empty, so no `--confirm-database` is needed (`db/README.md`).
-   4. Do the **real Flexible Server check** of `docs/12` section 6 (marker owned by `nexus_migrator`, roles and grants applied).
-   5. `unset DATABASE_ADMIN_URL` and delete the firewall rule (`az postgres flexible-server firewall-rule delete … --rule-name tmp-<you> --yes`).
-3. **Create the app logins** (interim, Q103). Each is a member of its role **only**; the apps refuse to boot as a superuser or a member of `nexus_migrator`. As the administrator, in `psql` (Azure Cloud Shell can reach the server through the "Azure services" rule):
-   ```sql
+   This creates every resource in section 1 except the api and worker, and writes `postgres-admin-password` into Key Vault. Read the outputs (`az deployment group show -g $RG -n <name> --query properties.outputs`): they are names and URLs only.
+2. **Migrate the empty database with the migrate job** (it runs inside the VNet; S0-03 sets its command to `pnpm db:migrate`, then `pnpm db:seed` for dev):
+   ```
+   az containerapp job start -g $RG -n caj-nexus-$ENV-migrate
+   az containerapp job execution list -g $RG -n caj-nexus-$ENV-migrate -o table
+   ```
+   Wait for `Succeeded`; the logs are in Log Analytics (`ContainerAppConsoleLogs`). The database is new and empty, so no `--confirm-database` is needed (`db/README.md`). Then do the **real Flexible Server check** of `docs/12` section 6 from the ops container (next step).
+3. **Open the ops container** (a temporary jump host in `snet-ops`; PostgreSQL and Key Vault have no public endpoint, so this is the only place a person can reach them). From Cloud Shell:
+   ```
+   az container create -g $RG -n aci-nexus-$ENV-ops \
+     --image mcr.microsoft.com/azure-cli@sha256:32a819682322c5479caff119b47bf5d74ee2c745f779220b719046560c37903a \
+     --vnet vnet-nexus-$ENV --subnet snet-ops --os-type Linux --cpu 1 --memory 1.5 \
+     --restart-policy Never --command-line "sleep 7200"
+   az container exec -g $RG -n aci-nexus-$ENV-ops --exec-command /bin/bash
+   ```
+   Inside the container (it has no volume; everything is gone when it is deleted):
+   ```
+   az login --use-device-code          # as yourself, a member of the officer group (activate PIM first)
+   tdnf install -y postgresql          # psql; check `psql --version` says 16 (package name: verify on first use)
+   ENV=dev; KV=kv-nexus-$ENV; PGFQDN=psql-nexus-$ENV.postgres.database.azure.com
+   export PGPASSWORD="$(az keyvault secret show --vault-name $KV -n postgres-admin-password --query value -o tsv)"
+   ADMIN="host=$PGFQDN dbname=nexus user=nexusadmin sslmode=verify-full sslrootcert=system"
+   ```
+   If Container Instances in a VNet is not offered in UAE North, or `az container exec` does not work, stop and record it here; the fallback is a small VM in `snet-ops` reached through Azure Bastion (more cost, more setup).
+4. **Create the app logins** (interim, Q103). Each is a member of its role **only**; the apps refuse to boot as a superuser or a member of `nexus_migrator`. Passwords are generated, never typed, and reach psql through an environment variable (`\getenv`), never the command line:
+   ```
+   psql "$ADMIN" -v ON_ERROR_STOP=1 <<'SQL'
    CREATE ROLE nexus_api_login    LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
    CREATE ROLE nexus_worker_login LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
    GRANT nexus_api    TO nexus_api_login;
    GRANT nexus_worker TO nexus_worker_login;
-   \password nexus_api_login
-   \password nexus_worker_login
+   SQL
+   for who in api worker; do
+     export NEXUS_LOGIN_PW="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)"
+     psql "$ADMIN" -v ON_ERROR_STOP=1 -v login="nexus_${who}_login" <<'SQL'
+   \getenv pw NEXUS_LOGIN_PW
+   ALTER ROLE :"login" PASSWORD :'pw';
+   SQL
+     printf 'postgresql://nexus_%s_login:%s@%s:5432/nexus?sslmode=verify-full' "$who" "$NEXUS_LOGIN_PW" "$PGFQDN" \
+       | az keyvault secret set --vault-name $KV -n database-url-$who --file /dev/stdin --query name -o tsv
+     unset NEXUS_LOGIN_PW
+   done
    ```
-   `\password` asks for the password without echoing it and sends only a hash. Use a new random password for each.
-4. **Add the hand-made secrets** (section 5): at least `database-url-api` and `database-url-worker`; in prod also `datoms-token` and `arcgis-api-key`. Use the portal (Key Vault, Secrets, Generate/Import) or `az keyvault secret set --vault-name kv-nexus-dev -n <name> --file <path>` from a file you delete straight after. Never `--value` (it lands in the shell history).
-5. **Full run.** `export NEXUS_DEPLOY_APPS=true` (or unset it) and run the same `az deployment group create` again. It grants each identity its own secrets and creates the api, worker and migrate job.
-6. **Checks** (section 7).
+5. **Other hand-made secrets** (section 5; dev has none until Q23 gives an ArcGIS key). Type or paste the value into a silent prompt, never into a file or a command line:
+   ```
+   read -rs VALUE && printf '%s' "$VALUE" | az keyvault secret set --vault-name $KV -n arcgis-api-key --file /dev/stdin --query name -o tsv; unset VALUE
+   ```
+6. **Close the ops container:** `unset PGPASSWORD`, `exit`, then from Cloud Shell `az container delete -g $RG -n aci-nexus-$ENV-ops --yes`.
+7. **Full run** (password unset, apps on):
+   ```
+   unset NEXUS_DEPLOY_APPS
+   export NEXUS_API_IMAGE=... NEXUS_WORKER_IMAGE=... NEXUS_MIGRATE_IMAGE=...
+   az deployment group create --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
+   ```
+   It grants each identity its own secrets and creates the api and worker.
+8. **Checks** (section 7).
 
 ### 4.2 Every later run
 
 ```
-export NEXUS_PG_ADMIN_PASSWORD="$(az keyvault secret show --vault-name kv-nexus-dev -n postgres-admin-password --query value -o tsv)"
-export NEXUS_API_IMAGE=... NEXUS_WORKER_IMAGE=... NEXUS_MIGRATE_IMAGE=...   # the images running now (after S0-03)
-az deployment group what-if  --resource-group rg-nexus-dev --template-file infra/main.bicep --parameters infra/env/dev.bicepparam
-az deployment group create   --resource-group rg-nexus-dev --template-file infra/main.bicep --parameters infra/env/dev.bicepparam
+export NEXUS_API_IMAGE=... NEXUS_WORKER_IMAGE=... NEXUS_MIGRATE_IMAGE=...   # the images running now
+az deployment group what-if --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
+az deployment group create  --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
 ```
-`what-if` cannot see secret values, so the three generated Key Vault secrets may always show as "modify"; everything else should show no change.
+No password is needed; `what-if` should show no change.
 
 If a run fails with "unable to fetch secret" or "forbidden" on a Container App, the new role assignment had not reached Key Vault yet. Wait five minutes and run it again.
 
 ### 4.3 Prod (S7-05)
 
-The same commands with `rg-nexus-prod`, `kv-nexus-prod` and `infra/env/prod.bicepparam`. Before the first prod run:
+Not possible yet: `main.bicep` allows only `dev` (security review M2). **S7-05** adds `'prod'` back to `environmentName` and `infra/env/prod.bicepparam` back to the CI `bicep` job, once S7-02's checks have passed on dev. Then:
 
-- **S7-02 must be merged.** `docs/03` section 6 requires a VNet-integrated Container Apps environment and private endpoints for PostgreSQL and Key Vault in prod. The templates do not have them yet (Q104), and a Container Apps environment cannot be moved into a VNet after it is created.
-- Separate prod Entra app registrations and a separate prod ArcGIS key (S7-05 step 2, `arcgis-key.md`).
-- The prod DATOMS key as `datoms-token` (prod runs `DATOMS_LIVE=true`; the worker refuses fixtures in prod).
-- Deploys to prod need a manual approval in the pipeline (S0-03, S7-05).
+1. **When `rg-nexus-prod` is created, before anything is deployed,** assign the built-in policies with effect **Deny** on it: "Azure PostgreSQL flexible server should have public network access disabled" (or the current built-in with that meaning) and "Azure Key Vault should disable public network access". Find their ids with `az policy definition list --query "[?contains(displayName, 'public network access')].{name:name, displayName:displayName}" -o table`.
+2. The same steps as 4.1, with `ENV=prod` and `infra/env/prod.bicepparam`. Prod has no placeholder: the three images must be set.
+3. Separate prod Entra app registrations and a separate prod ArcGIS key (S7-05 step 2, `arcgis-key.md`).
+4. The prod DATOMS contract key as `datoms-token` (prod runs `DATOMS_LIVE=true`; the worker refuses fixtures in prod). Only that key, never the provisional test key.
+5. Deploys to prod need a manual approval in the pipeline (S0-03, S7-05).
 
 ## 5. Secrets in Key Vault
 
-The apps never see Key Vault directly: Container Apps resolves each secret with the app's own managed identity and passes it in as an environment variable. Each identity may read **only its own secrets** (one role assignment per secret), so the API cannot read the DATOMS token and the worker cannot read the ArcGIS key or the administrator URL.
+The apps never see Key Vault directly: Container Apps resolves each secret through the private endpoint with the app's own managed identity and passes it in as an environment variable. Each identity may read **only its own secrets** (one role assignment per secret), so the API cannot read the DATOMS token and the worker cannot read the ArcGIS key or the administrator password.
 
 | Secret | Written by | Read by | Becomes | Notes |
 |---|---|---|---|---|
-| `postgres-admin-password` | the template | the person or pipeline that deploys | `NEXUS_PG_ADMIN_PASSWORD` | Server administrator. Only the migration step uses it |
-| `database-admin-url` | the template | `migrate` job | `DATABASE_ADMIN_URL` | `postgresql://nexusadmin:…@<server>:5432/nexus?sslmode=verify-full` |
-| `appinsights-connection-string` | the template | api, worker | `APPLICATIONINSIGHTS_CONNECTION_STRING` | |
-| `database-url-api` | **by hand** (section 4.1 step 4) | api | `DATABASE_URL` | `postgresql://nexus_api_login:<password>@<server fqdn>:5432/nexus?sslmode=verify-full`; port 5432, never 6432 |
-| `database-url-worker` | **by hand** | worker | `WORKER_DATABASE_URL` | the same with `nexus_worker_login` |
-| `arcgis-api-key` | **by hand** (`arcgis-key.md`) | api | `ARCGIS_API_KEY` | Only when `arcgisKeyConfigured = true` (dev: after Q23) |
-| `datoms-token` | **by hand** (`runbook.md` section 12) | worker | `DATOMS_TOKEN` | Only when `datomsLive = true`: **prod only** for now. Never in dev Key Vault (ADR 0005, Q7, Q77) |
+| `postgres-admin-password` | the template (first run, rotation) | `migrate` job; the ops container (a person) | `PGPASSWORD` | Server administrator. The job's `DATABASE_ADMIN_URL` (`postgresql://nexusadmin@<server>:5432/nexus?sslmode=verify-full`) has no password in it; the pg client takes `PGPASSWORD` |
+| `database-url-api` | **by hand** (4.1 step 4) | api | `DATABASE_URL` | `postgresql://nexus_api_login:<password>@<server fqdn>:5432/nexus?sslmode=verify-full`; port 5432, never 6432 |
+| `database-url-worker` | **by hand** (4.1 step 4) | worker | `WORKER_DATABASE_URL` | the same with `nexus_worker_login` |
+| `arcgis-api-key` | **by hand** (4.1 step 5, `arcgis-key.md`) | api | `ARCGIS_API_KEY` | Only when `arcgisKeyConfigured = true` (dev: after Q23) |
+| `datoms-token` | **by hand** (4.1 step 5, `runbook.md` section 12) | worker | `DATOMS_TOKEN` | Only when `datomsLive = true`: **prod only**, and only the contract key. Never in dev Key Vault (ADR 0005, Q7, Q77) |
 
-A hand-made secret that is missing makes the full run fail at the role assignment, before an app would fail to start. Rotation: `runbook.md` section 7.6 (new version, then a new revision); the administrator password: section 6.
+Not a secret any more: the Application Insights connection string. Local authentication is off, so it cannot be used to send telemetry without an Entra token; it is a plain setting.
+
+A hand-made secret that is missing makes the full run fail at the role assignment, before an app would fail to start. Rotation: `runbook.md` section 7.6 (new version, then a new revision), from the ops container; the administrator password: section 6.
 
 ## 6. Changes and maintenance
 
-- **Rotate the administrator password:** generate a new value into `NEXUS_PG_ADMIN_PASSWORD` (as in 4.1 step 1, with `NEXUS_DEPLOY_APPS` unset and the current images exported) and run the deployment. The template sets it on the server and writes both Key Vault secrets. The apps do not use it; the migrate job reads the new URL on its next run.
-- **Rotate an app login password:** `\password nexus_api_login` as the administrator, then a new version of `database-url-api`, then restart the api's active revision (`az containerapp revision restart`) or redeploy. The same for the worker.
-- **Scale:** change the parameter file (`apiMaxReplicas`, `postgresSkuName`, `webPubSubUnits`, …) in a PR, then deploy. `docs/12` section 2 says when.
+- **Rotate the administrator password:** set a new value in `NEXUS_PG_ADMIN_PASSWORD` (as in 4.1 step 1, with `NEXUS_DEPLOY_APPS` unset and the current images exported), run the deployment, `unset` it. The template sets it on the server and writes the Key Vault secret. The apps do not use it; the migrate job reads the new value on its next run.
+- **Rotate an app login password:** in the ops container, the loop of 4.1 step 4 for that login (without the `CREATE ROLE` part), then restart the app's active revision (`az containerapp revision restart`) or redeploy.
+- **Turn password logins off** once Q103 (a) is built (apps and migrations sign in with Entra tokens): `postgresLocalLogins = false` in the parameter file, deploy, then delete `database-url-*` and `postgres-admin-password`.
+- **Scale:** change the parameter file (`apiMaxReplicas`, `postgresSkuName`, `webPubSubUnits`, ...) in a PR, then deploy. `docs/12` section 2 says when.
 - **Delete an environment:** delete the resource group. Key Vault stays soft-deleted for 90 days and keeps its name; in prod purge protection stops anyone from purging it early. Postgres backups go with the server.
 
 ## 7. Checks after a deploy
 
-1. `az resource list -g rg-nexus-dev -o table` shows every resource of section 1.
-2. Postgres: `az postgres flexible-server show -g rg-nexus-dev -n psql-nexus-dev --query "{version:version, ha:highAvailability.mode, backup:backup.backupRetentionDays}"` says version 16; `az postgres flexible-server parameter show -g rg-nexus-dev -s psql-nexus-dev -n azure.extensions --query value` says `PG_TRGM` (no TimescaleDB).
-3. Key Vault: the secrets of section 5 exist; `az role assignment list --scope <secret id>` shows only the identity that needs it.
-4. The worker: `az containerapp show -g rg-nexus-dev -n ca-nexus-dev-worker --query "properties.template.containers[0].env[?name=='DATOMS_LIVE'].value"` says `false` in dev; min and max replicas are 1.
-5. No secret in the repository: `infra/` and the parameter files contain no password, key, token or connection string (security review, `docs/14`).
-6. After S0-03 and S0-07, with real images: `GET https://<api>/health/live` is 200; the **public-IP check** of `docs/08` section 6 (Q46); `/docs` and `/openapi.json` answer 404 in prod.
+1. `az resource list -g $RG -o table` shows every resource of section 1, and no `aci-nexus-*-ops` container is left over.
+2. **Network:**
+   - `az postgres flexible-server firewall-rule list -g $RG -n $PG -o table` is **empty**.
+   - `az postgres flexible-server show -g $RG -n $PG --query network.publicNetworkAccess` says `Disabled`.
+   - `az keyvault show -n $KV --query properties.publicNetworkAccess` says `Disabled`.
+   - `az storage account show -g $RG -n stnexus$ENV --query publicNetworkAccess` says `Disabled`.
+   - From a laptop, `nslookup $PG.postgres.database.azure.com` gives no reachable public address, and a connection attempt fails.
+3. **Postgres:** `az postgres flexible-server show -g $RG -n $PG --query "{version:version, ha:highAvailability.mode, backup:backup.backupRetentionDays}"` says version 16; `az postgres flexible-server parameter show -g $RG -s $PG -n azure.extensions --query value` says `PG_TRGM` (no TimescaleDB); `ssl_min_protocol_version` is `TLSv1.2` and `connection_throttle.enable` is `on`.
+4. **Role assignments and stale grants:** `az role assignment list -g $RG --include-inherited --all -o table` (and `az role assignment list --scope <secret id> -o table` per secret). Each identity has only the grants of section 5 plus AcrPull (and, for api and worker, Web PubSub Service Owner and Monitoring Metrics Publisher). Bicep only adds grants: **remove by hand** any assignment, firewall rule or private endpoint the templates no longer define (Azure deployment stacks could do this later).
+5. **Key Vault references resolve through the private endpoint:** the api and worker revisions are `Running`, with no "unable to fetch secret" in their system logs. If they fail although the role assignments exist, record it here (the trusted-services bypass of `keyVault.bicep` is the suspect).
+6. The worker: `az containerapp show -g $RG -n ca-nexus-$ENV-worker --query "properties.template.containers[0].env[?name=='DATOMS_LIVE' || name=='DATOMS_MAX_SHARE_CEILING']"` says `false` and at most `0.1` in dev; min and max replicas are 1.
+7. No secret in the repository: `infra/` and the parameter files contain no password, key, token or connection string (security review, `docs/14`).
+8. After S0-03 and S0-07, with real images: `GET https://<api>/health/live` is 200; the **public-IP check** of `docs/08` section 6 (Q46); `/docs` and `/openapi.json` answer 404 in prod. Once telemetry is wired: data arrives in Application Insights (the exporter must use the managed identity credential, section 9).
 
 ## 8. Cost-relevant SKUs
 
 Check prices for UAE North in the Azure pricing calculator before the first deploy; they are not copied here because they change. The main cost drivers, from largest:
 
-| Resource | dev | prod | What drives the cost |
+| Resource | dev | prod (S7-05) | What drives the cost |
 |---|---|---|---|
 | PostgreSQL Flexible Server | Burstable `Standard_B2s`, 32 GB, 7 days PITR, no HA | General Purpose `Standard_D2ds_v5`, 256 GB, 35 days PITR, **zone-redundant HA** (doubles compute) | vCores, HA, storage, backup beyond the storage size |
-| Container Apps (Consumption) | api 0.5 vCPU / 1 GiB, 1 to 2 replicas; worker 0.5 vCPU / 1 GiB | api 0.5 vCPU / 1 GiB, 1 to 10; worker 1 vCPU / 2 GiB | vCPU and memory seconds; `apiMinReplicas` keeps one api always on |
+| Container Apps (Consumption) | api 0.5 vCPU / 1 GiB, 1 to 2 replicas; worker 0.5 vCPU / 1 GiB | api 0.5 vCPU / 1 GiB, 1 to 10; worker 1 vCPU / 2 GiB; zone-redundant environment | vCPU and memory seconds; `apiMinReplicas` keeps one api always on |
 | Log Analytics | 30 days, 1 GB/day cap | 90 days, no cap | GB ingested (log level, diagnostic settings), retention beyond 31 days |
-| Web PubSub | `Free_F1` (20 connections, no SLA) | `Standard_S1`, 1 unit (1,000 connections) | units |
+| Private endpoints and DNS | 2 endpoints, 2 private DNS zones | the same | per endpoint-hour plus data; a few cents a month per zone |
+| Web PubSub | `Free_F1` (20 connections, no SLA) | `Standard_S1`, 1 unit (1,000 connections) | units (unused until push is built, ADR 0017) |
 | Static Web Apps | Free | Standard | flat per app |
-| Container Registry | Basic | Standard (Premium only if S7-02 needs a private endpoint) | SKU, storage |
-| Key Vault, Storage, managed identities | standard / LRS | standard / ZRS | almost nothing at Nexus volumes |
+| Container Registry | Basic | Standard | SKU, storage |
+| Ops container | only while 4.1 steps 3 to 6 run | the same | per second; delete it after use |
+| VNet, Key Vault, Storage, managed identities | free / standard / LRS | free / standard / ZRS | almost nothing at Nexus volumes |
 
 Set Azure cost alerts per resource group (S10-02).
 
@@ -180,11 +235,13 @@ Set Azure cost alerts per resource group (S10-02).
 
 | Choice (default now) | Why | Open question |
 |---|---|---|
-| Apps sign in to Postgres with password logins kept in Key Vault; Entra auth is switched on but not used by the apps | `@nexus/db` connects with a URL and has no Entra token support yet; `docs/06` section 9 prefers Entra managed identities | Q103 |
-| No VNet and no private endpoints in dev; Postgres allows only "Azure services"; Key Vault, registry, Web PubSub and storage have public endpoints with Entra-only access | The docs ask for private networking in prod only (S7-02); the S0 plan says no network module in S0-02 | Q104 |
-| CAF-style names (`kv-nexus-dev`), optional `uniqueSuffix`, tags `application`, `environment`, `managedBy` | Matches the examples in `docs/04` (`kv-nexus-dev`, `wps-nexus-dev`) | Q105 |
+| Apps sign in to Postgres with password logins kept in Key Vault; Entra auth is on but not used by the apps; `postgresLocalLogins` turns passwords off later | `@nexus/db` connects with a URL and has no Entra token support yet; `docs/06` section 9 prefers Entra managed identities | Q103 |
+| **Private network in dev and prod**: VNet-integrated Container Apps, PostgreSQL and Key Vault only through private endpoints, Storage with no endpoint at all; the registry, Web PubSub, Log Analytics and the api ingress stay public (Entra only, or a public API) | Ahmed 2026-12-14 (Q104 (a)); prod reuses the tested module | Q104 (remaining: IP ranges, private registry) |
+| Admin work inside the VNet through a temporary ops container (Container Instances) started from Cloud Shell | The simplest path with no permanent jump host and no public endpoint | — (record here if it does not work) |
+| App Insights with local auth off and Monitoring Metrics Publisher for the api and worker | The connection string stops being a secret. **Follow-up for the telemetry task (S8-02):** pass `credential: new ManagedIdentityCredential(AZURE_CLIENT_ID)` to `@azure/monitor-opentelemetry` (`azureMonitorExporterOptions.credential`), or no telemetry arrives | — |
+| CAF-style names (`kv-nexus-dev`), optional `uniqueSuffix`, tags `application`, `environment`, `managedBy` | Matches the examples in `docs/04` | Q105 |
 | Dev sizes below `docs/12` section 5; dev PITR 7 days; no geo-redundant backup; purge protection prod only; log retention 30 / 90 days | Cost; dev has no real data | Q106 |
-| No Key Vault secret officers and no Postgres Entra admin set in the files | Who gets access is Innovo's decision | Q107 |
+| Officer and database-admin groups not set in the files | Who gets access is Innovo's decision | Q107 |
 | Static Web App in West Europe | Not offered in UAE North; static files only | Q108 |
-| User-assigned identities, one per process, per-secret Key Vault access | Least privilege; grants exist before the apps start | — |
-| Web PubSub with access keys disabled | No connection string to keep; the apps use their identities | — |
+| User-assigned identities, one per process, per-secret Key Vault access; principalType on every role assignment | Least privilege; grants exist before the apps start | — |
+| Placeholder image pinned by digest, dev only | A public image must not change under us; prod must run real images | — |
