@@ -1,3 +1,4 @@
+import type { DataIssueReportedAuditDetails } from '@nexus/shared';
 import type { JsonObject } from './sanitize.js';
 
 /** What an audit row is about: `target_type` and `target_id` of audit.log. */
@@ -110,6 +111,15 @@ export type AuditEvent =
         sourceSystem?: string;
         externalId?: string;
       };
+    }
+  /**
+   * A data issue report was stored (DI-03, ADR 0016). Target: the data_issue id. The description is never here (user
+   * free text); the details are parsed with the strict `dataIssueReportedAuditDetailsSchema` before they are written.
+   */
+  | {
+      action: 'data_issue.reported';
+      target: AuditTarget;
+      details: DataIssueReportedAuditDetails;
     }
   /** An admin edit of catalogue mappings: status labels, asset types, parameters, linking items (R-61, R-62). */
   | {
