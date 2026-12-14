@@ -232,23 +232,26 @@ Body:
 
 Checks, in one transaction, in this order. Every 404 is the same "Not found." body:
 1. **Project:** in the caller's scope (`withProjectScope`) and not retired. Otherwise 404. An all-projects admin may report on a retired project, following the `/trend` rule.
-2. **Asset** (when given): `kind` either (ADR 0009: this is not an equipment list; a `site_metric` value in Box 3 may be reported). It must be visible **for that project**:
-   - (a) its current `project_id` equals `projectId`, it is not retired, and the caller may see it under the device-card rule (`08` §4); **or**
-   - (b) a `core.asset_project_period` of `projectId` overlaps `[dataFrom, dataTo or dataFrom]`. This covers the explorer and history after a move, by the history rule.
+2. **Asset** (when given): `kind` either (ADR 0009: this is not an equipment list; a `site_metric` value in Box 3 may be reported). A retired asset and an asset with no project now are always 404, under every rule (Q110 (2), (3), Ahmed 2026-12-14). Otherwise it must be visible **for that project**:
+   - (a) **no time sent:** its current `project_id` equals `projectId` (the device-card rule, `08` §4);
+   - (b) **a time sent** (`dataFrom`, with or without `dataTo`): the time lies inside **one** non-empty `core.asset_project_period` of `projectId` for this asset (`valid_from <= dataFrom`, and `dataFrom < valid_to` for a reading or `dataTo <= valid_to` for a range; an open period has no end). So a moved asset is reportable by the new project's users only from the move on, and by the old project's users only for the old period (Q110 (1), Ahmed 2026-12-14).
+   - A past period (the asset is in another project now, or the period is closed) counts only for callers who hold `telemetry.history` (QA O1). Without it, only the current project and its open period count.
 
-   Otherwise 404. An unassigned asset is always 404: an admin assigns it first (Q66).
-3. **Parameter** (when given): a row of `telemetry.asset_parameter` for the asset, not hidden (`telemetry.parameter.is_hidden`). If `isLocationKey(key)`, the asset's location must be shown (`locationShownSql`, Q55/Q71). Any failure → 422 with one fixed body ("parameter not available for this asset"), so hidden, position and unknown keys look the same.
-4. **Limits:**
-   - `pg_advisory_xact_lock(hashtextextended('nexus.data_issue.user:' || user_id, 0))`, then count the caller's reports in the last hour and the last 24 h (`parseDataIssueSettings`).
+   Otherwise 404. `reportableAsset` returns which rule matched (`current` or `period`, with the period's start).
+   Accepted residual (Q110): with a time in an old period, a `telemetry.history` holder can tell "now unassigned" (404) from "now in another project" (passes).
+3. **Parameter** (when given): a row of `telemetry.asset_parameter` for the asset, not hidden (`telemetry.parameter.is_hidden`). When the asset matched only through a past period, the key must also have been seen since that period began (`last_seen_at >= valid_from`, the explorer `parameters()` rule; security review L2). If `isLocationKey(key)`, the asset's location must be shown (`locationShownSql`, Q55/Q71); the settings are read for every request with a key, so all answers take the same work (security review I3). Any failure → 422 with one fixed body ("parameter not available for this asset"), so hidden, position and unknown keys look the same.
+4. **Per-user lock:** `SET LOCAL lock_timeout = '1s'`, then `pg_advisory_xact_lock(hashtextextended('nexus.data_issue.user:' || user_id, 0))`. A burst from one user waits at most 1 s, then 55P03 → 409 `data_busy` through `adminWrite()` (security review L3).
+5. **Duplicate guard** (before the limits, Q111, Ahmed 2026-12-14): the same user, project, asset, parameter, `dataFrom`, `dataTo`, `context` and cleaned description within 60 s (`IS NOT DISTINCT FROM`; only reports the caller can still see, `visibleDataIssues`) returns **200** with the existing report instead of a new row (a double click or a retry, also at the limit), and writes no second audit row. A report about another time is a new report (security review I4, QA O2).
+6. **Limits:**
+   - Count the caller's reports in the last hour and the last 24 h (`parseDataIssueSettings`).
    - Over a limit → 429 problem+json with `Retry-After` (seconds until the oldest counted report leaves the window, at least 1) and `code: "data_issue_rate_limited"` (a new `PROBLEM_CODES` entry, `10` Conventions).
    - Nothing is stored.
-5. **Duplicate guard:** the same user, project, asset, parameter and cleaned description within 60 s returns **200** with the existing report instead of a new row (a double click or a retry), and writes no second audit row.
-6. **Insert and audit:** insert the row (typed `DataIssueApiInsert` from `@nexus/db`), parse the details with `dataIssueReportedAuditDetailsSchema` (strict, `@nexus/shared`; DI-02 review L4), then `audit.record('data_issue.reported', ctx, trx)`. A failed audit write rolls the report back (`08` §2 step 6).
+7. **Insert and audit:** insert the row (typed `DataIssueApiInsert` from `@nexus/db`), parse the details with `dataIssueReportedAuditDetailsSchema` (strict, `@nexus/shared`; DI-02 review L4), then `audit.record('data_issue.reported', ctx, trx)`. A failed audit write rolls the report back (`08` §2 step 6).
 
 Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
 **2. `GET /v1/data-issues/mine` (`data_issue.report`)**
-- The caller's own reports, newest first. Paged (`limit` ≤ 100, keyset cursor `(reportedAt, id)`). Window `from`/`to`, default the last 90 days, at most 400.
+- The caller's own reports, newest first. Paged (`limit` ≤ 100, keyset cursor `(reportedAt, id)`). Window `from`/`to`, default the last 90 days, at most 400. The default `to` is the **database** clock (`reportedAt` is too), so a report sent a moment ago is listed whatever the API clock says (QA D1); a cursor pins the window. The cursor is not a security boundary: scope and reporter are checked again on every request (security review I1).
 - Item: `{ id, reportedAt, project { id, name }, asset { id, name } | null, parameter { key, displayName } | null, dataFrom, dataTo, context, description, status, resolvedAt, resolutionNote }`.
 - `displayName` comes from the asset's own source type (ADR 0011), else null (the UI shows the raw key).
 - **Scope:** only reports whose project is still in the caller's scope and not retired (all-projects admin: retired too). A user who lost access to a project no longer sees its reports, not even their own (default deny, R-03). The rows stay stored.
@@ -256,7 +259,7 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
 **Tests (`apps/api/test/data-issues-create.test.ts`):**
 - Every 404 and 422 case, with byte-equal bodies.
-- The period case (asset moved from A to B; reporting on A's range works for an A user, and for a B user only from the move on).
+- The period case (asset moved from A to B; reporting on A's range works for an A user, and for a B user only from the move on). A past period only with `telemetry.history`; a parameter through a past period only if seen since it began.
 - Unassigned asset; retired project and asset; `site_metric` asset accepted.
 - Position key on a withheld category → 422; on a reviewed category → ok.
 - Hidden parameter.
