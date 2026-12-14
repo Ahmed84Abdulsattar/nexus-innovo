@@ -30,7 +30,7 @@ import { scanHandlers, unprotected, type RegisteredHandler } from './helpers/rou
  *
  * Callers: one user per role in `access.role` (read from the database), a deactivated user per role, a token
  * whose group maps to no role, a token with no groups claim, a user holding a role directly, a user holding two
- * roles, and no token at all. A test-only role `s7_04_scoped_admin` (admin's permissions, not all projects;
+ * roles, and no token at all. A test-only role `s7_04_scoped_admin` (admin's permissions minus the Q115 admin-wide keys, not all projects;
  * this database only) exercises the scoped branches of the admin routes. Every caller limited to its projects
  * is granted project A only (the scoped admin also the scratch project). For every route the app registers:
  *   - allowed: the route's 2xx, and nothing in the body that the caller may not see (computed from the database
@@ -193,7 +193,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
     );
     await q(
       `INSERT INTO access.role_permission (role_code, permission_key)
-         SELECT $1, permission_key FROM access.role_permission WHERE role_code = 'admin'`,
+         SELECT $1, permission_key FROM access.role_permission
+          WHERE role_code = 'admin'
+            AND permission_key <> ALL (access.admin_wide_permission_keys())`,
       TEST_ROLE,
     );
     const seeded = (r: { code: string }) => !r.code.startsWith('s7_04_');
@@ -333,8 +335,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       },
     );
 
-    // Nothing in the database enforces this yet: a migration could give an admin-wide key to a scoped role.
-    // Open question Q115 (recommended: a constraint trigger on access.role_permission plus this test).
+    // Q115: migration 0022 refuses an admin-wide key on a role without all projects; this test checks the seed.
     it('admin-wide routes (docs/10) are reachable only by seeded roles that see all projects', () => {
       const wrong: string[] = [];
       for (const [key, spec] of Object.entries(ROUTE_SPECS)) {

@@ -73,7 +73,8 @@ export interface RouteSpec {
   /**
    * docs/10 says the route is admin-wide, not project-scoped ("the only role that can call it sees every
    * project"). Its body is not leak-checked; the matrix test checks instead that every seeded role that may call
-   * it sees all projects. The database does not enforce that rule yet (open question Q115).
+   * it sees all projects. Migration 0022 (Q115) enforces the rule in the database, and the API drops admin-wide
+   * keys from a user without all projects.
    */
   adminWide?: string;
   /** A rule of the handler on top of the permission: only a role with all projects (docs/10), else this status. */
@@ -148,6 +149,8 @@ async function linkTodo(ctx: MatrixContext, suggested: boolean): Promise<string>
 const ADMIN_WIDE_ACCESS =
   'docs/10 "Admin changes": admin-wide and not project-scoped (access.* data has no project scope)';
 const ADMIN_WIDE_AUDIT = 'docs/10 GET /admin/audit: admin-wide, audit.log has no project column';
+const ADMIN_WIDE_INTEGRATIONS =
+  'Q115: admin.integrations is admin-wide (sync_run details and link to-dos name every project)';
 
 /**
  * How to call every route of the API. Keys are `METHOD path` as Nest registers them (without `/v1`).
@@ -364,24 +367,29 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
 
   // ---- Admin: integrations and data quality (S3-06, ADR 0012) ----
   'GET /admin/integrations/health': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
     request: () => get('/v1/admin/integrations/health'),
   },
   'GET /admin/integrations/runs': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
     request: () => get('/v1/admin/integrations/runs?job=live_poll'),
   },
   'GET /admin/link-todo': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
     allProjectsOnly: 403,
     request: () => get('/v1/admin/link-todo'),
   },
   'POST /admin/link-todo/:id/confirm': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 201,
     allProjectsOnly: 403,
     request: async (_d, c) => post(`/v1/admin/link-todo/${await linkTodo(c, true)}/confirm`),
   },
   'POST /admin/link-todo/:id/dismiss': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
     allProjectsOnly: 403,
     request: async (_d, c) => post(`/v1/admin/link-todo/${await linkTodo(c, false)}/dismiss`, {}),
