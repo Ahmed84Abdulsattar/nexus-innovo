@@ -160,16 +160,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         },
       );
 
-      it('a role that holds admin.integrations but not every project gets 403 too', async () => {
+      it('a role without every project cannot hold admin.integrations: the database refuses it, the API drops it (Q115)', async () => {
+        const grant = `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.integrations')`;
+        const refused = await admin.query(grant).then(
+          () => undefined,
+          (e: { code?: string; message?: string }) => e,
+        );
+        expect(refused?.code).toBe('23514');
+        expect(refused?.message).toMatch(/^Q115: /);
+        // With the trigger off (a superuser or the owner disabled it), the API's backstop still drops the key.
         await q(
-          `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.integrations')`,
+          `ALTER TABLE access.role_permission DISABLE TRIGGER role_permission_admin_wide_chk`,
         );
         try {
-          // Until the access cache picks the new permission up the answer is the plain 403 (no permission).
-          await waitFor(async () => {
-            const res = await call('GET', '/admin/link-todo', 'project_manager');
-            return JSON.stringify(res.json()).includes('all projects');
-          });
+          await q(grant);
+          // admin.projects.manage (not admin-wide) shows when the access cache has picked the change up.
+          await q(
+            `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.projects.manage')`,
+          );
+          const permissions = async (): Promise<string[]> =>
+            (await call('GET', '/me', 'project_manager')).json<{ permissions: string[] }>()
+              .permissions;
+          await waitFor(async () => (await permissions()).includes('admin.projects.manage'));
+          expect(await permissions()).not.toContain('admin.integrations');
+          expect((await call('GET', '/admin/link-todo', 'project_manager')).statusCode).toBe(403);
           const todo = await makeTodo({ name: 'Scoped' });
           for (const [url, body] of [
             [`/admin/link-todo/${todo.id}/confirm`, undefined],
@@ -186,7 +200,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           ).toBe('open');
         } finally {
           await q(
-            `DELETE FROM access.role_permission WHERE role_code = 'project_manager' AND permission_key = 'admin.integrations'`,
+            `DELETE FROM access.role_permission WHERE role_code = 'project_manager'
+               AND permission_key IN ('admin.integrations', 'admin.projects.manage')`,
+          );
+          await q(
+            `ALTER TABLE access.role_permission ENABLE ALWAYS TRIGGER role_permission_admin_wide_chk`,
           );
         }
       });

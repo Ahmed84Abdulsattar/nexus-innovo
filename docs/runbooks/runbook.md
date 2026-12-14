@@ -411,6 +411,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
    | `DATOMS_MAX_SHARE_CEILING` | `0.1` in dev, `1` in prod |
    | Database URLs | TLS (`sslmode=verify-full`) and direct connections |
    | API and worker logins | Members of `nexus_api` and `nexus_worker` only |
+   | PostgreSQL server parameter `default_transaction_isolation` | `read committed` (the default). **Never change it.** At any other level the Q115 guard refuses every write to the access reference data (SQLSTATE 55000), so later access migrations fail and block the deploy (fail-safe), and the API's last-admin check needs it too (`docs/06` §3 item 18). |
 
 7. **First deploy checks:**
    - The `X-Forwarded-For: 203.0.113.77` test (Q46, `docs/08` §6).
