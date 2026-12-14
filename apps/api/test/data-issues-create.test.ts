@@ -744,6 +744,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       });
 
+      it('the 1 s lock_timeout also covers the insert: a project row held FOR UPDATE gives 409 data_busy, nothing stored (security N3)', async () => {
+        const holder = new pg.Client({ connectionString: db.adminUrl });
+        await holder.connect();
+        try {
+          await holder.query('BEGIN');
+          await holder.query('SELECT id FROM core.project WHERE id = $1 FOR UPDATE', [A]);
+          const stored = await reportsOf('leadership');
+          const started = Date.now();
+          const res = await post(
+            { projectId: A, context: 'project', description: text('Row held') },
+            'leadership',
+          );
+          const took = Date.now() - started;
+          expect(res.statusCode).toBe(409);
+          expect(res.json()).toMatchObject({ code: 'data_busy' });
+          expect(took).toBeGreaterThanOrEqual(900);
+          expect(took).toBeLessThan(4_000);
+          expect(await reportsOf('leadership')).toBe(stored);
+        } finally {
+          await holder.query('ROLLBACK');
+          await holder.end();
+        }
+      });
+
       it('needs a token (401) and data_issue.report (403, default deny)', async () => {
         expect(
           (await post({ projectId: A, context: 'project', description: text() }, null)).statusCode,

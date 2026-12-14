@@ -149,8 +149,10 @@ export class DataIssuesRepository {
    *   - `pastPeriods` false (the caller lacks `telemetry.history`, QA O1): only the current-project rule, with a time
    *     inside the current (open) period. A past period would tell where the asset was.
    * The project is re-checked in scope (`reportableProjects`), so the query never answers for another project.
-   * Accepted one-bit leak (Q110): with a time in an old period, a history holder can tell "now unassigned" (404)
-   * from "now in another project" (passes).
+   * Accepted one-bit leak (Q110): with a time in an old period, a history holder can tell "now unassigned or
+   * retired" (404) from "now active in another project" (passes). Accepted too (Q110): a caller without history
+   * can find when an asset joined their own project by varying `dataFrom` with a bad parameter key (422 vs 404;
+   * nothing stored, no limit used).
    */
   async reportableAsset(
     trx: Database,
