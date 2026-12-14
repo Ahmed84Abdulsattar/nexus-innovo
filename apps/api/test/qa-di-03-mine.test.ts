@@ -43,8 +43,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: GET /v1/data-issu
     return myDataIssuePageSchema.parse(res.json());
   };
   /**
-   * An explicit window end a minute ahead. The default `to` is the API's clock while `reportedAt` is the database's,
-   * so a report sent a moment ago can fall outside the default window (see the it.fails skew test below).
+   * An explicit window end a minute ahead. Since QA D1 was fixed the default `to` is the database's clock, like
+   * `reportedAt` (see the skew test below); the explicit end is kept so these tests do not depend on it.
    */
   const soon = (): string => `to=${new Date(Date.now() + 60_000).toISOString()}`;
   const all = async (user: UserKey, query = ''): Promise<string[]> =>
@@ -431,42 +431,24 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: GET /v1/data-issu
     });
   });
 
-  describe('clock skew between the API and the database (DEFECT, see the QA report)', () => {
-    // reportedAt is the database's now() (column default); the default window end of mine is the API's Date.now()
-    // (data-issues.service.ts `mine`). In Azure they are two machines. Simulate an API clock 2 s behind the database.
+  describe('clock skew between the API and the database (QA D1, fixed: the default window end is the database clock)', () => {
+    // reportedAt is the database's now() (column default); the default window end of mine is the database's clock
+    // too (data-issues.service.ts `mine`, DataIssuesRepository.databaseNow). In Azure the API and the database are
+    // two machines. Simulate an API clock 2 s behind the database.
     const behind = (ms: number) => {
       const real = Date.now.bind(Date);
       return vi.spyOn(Date, 'now').mockImplementation(() => real() - ms);
     };
 
-    it('today: the report is stored and listed with an explicit window end, but missing from the default window', async () => {
+    it('a report sent a moment ago is in "My reports" (default window) even with the API clock 2 s behind', async () => {
       const spy = behind(2_000);
       try {
-        const id = await report('project_manager', { description: text('Skew today') });
-        const explicit = await mine(
-          'project_manager',
-          `?to=${new Date(Date.now() + 60_000).toISOString()}`,
-        );
-        expect(explicit.items.map((i) => i.id)).toContain(id);
+        const id = await report('project_manager', { description: text('Skew') });
         const page = await mine('project_manager');
-        expect(page.items.map((i) => i.id)).not.toContain(id);
+        expect(page.items.map((i) => i.id)).toContain(id);
       } finally {
         spy.mockRestore();
       }
     });
-
-    it.fails(
-      'a report sent a moment ago is in "My reports" (default window) even with the API clock 2 s behind',
-      async () => {
-        const spy = behind(2_000);
-        try {
-          const id = await report('project_manager', { description: text('Skew') });
-          const page = await mine('project_manager');
-          expect(page.items.map((i) => i.id)).toContain(id);
-        } finally {
-          spy.mockRestore();
-        }
-      },
-    );
   });
 });

@@ -165,6 +165,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         WHERE asset_id = $1 AND project_id = $2 AND valid_to IS NULL`,
         [asset['moved'], B, moveAt.toISOString()],
       );
+      // A's period starts 5 days before the move, so a key last seen 20 days before it was never seen in A.
+      await admin.query(
+        `UPDATE core.asset_project_period SET valid_from = $3 WHERE asset_id = $1 AND project_id = $2`,
+        [asset['moved'], A, new Date(moveAt.getTime() - 5 * DAY).toISOString()],
+      );
 
       // The dictionary (DG Set and Car) and what each asset reports (telemetry.asset_parameter).
       const param = async (typeName: string, key: string, hidden = false): Promise<number> => {
@@ -193,6 +198,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await reports(asset['A_withheld'], [carHz, carLat]);
       await reports(asset['A_site'], [dgHz]);
       await reports(asset['moved'], [dgHz]);
+      const dgOld = await param('DG Set', 'di_old');
+      await admin.query(
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at) VALUES ($1, $2, $3)`,
+        [asset['moved'], dgOld, new Date(moveAt.getTime() - 20 * DAY).toISOString()],
+      );
 
       for (const u of ['admin', 'leadership', 'project_manager', 'site_user', 'viewer']) {
         userIds[u] = (await get('/v1/me', u)).json<{ id: string }>().id;
@@ -358,31 +368,94 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             },
             user,
           );
-        // A's user (project manager): A's range works; after the move or with no time it does not.
+        const justBefore = new Date(moveAt.getTime() - HOUR).toISOString();
+        // A's user (project manager, holds telemetry.history): a time inside A's period works; after the move,
+        // across it, or with no time (the asset is in B now) it does not (Q110, Ahmed 2026-12-14).
         created(await send(A, 'project_manager', before));
-        created(await send(A, 'project_manager', before, after)); // a chart range that overlaps A's period
+        created(await send(A, 'project_manager', before, justBefore)); // a chart range inside A's period
+        expect((await send(A, 'project_manager', before, after)).statusCode).toBe(404); // across the move
         expect((await send(A, 'project_manager', after)).statusCode).toBe(404);
         expect((await send(A, 'project_manager')).statusCode).toBe(404);
-        // B's user (site user): from the move on, and now (the asset's current project, rule (a)).
+        // B's user (site user): from the move on, and now; never before the move (Q110 (1)).
         created(await send(B, 'site_user', after));
         created(await send(B, 'site_user'));
-        // Rule (a) of plan DI-03 step 2 does not look at the time, so a time before the move is accepted for B as
-        // long as the asset is in B now. The plan's test list says "for a B user only from the move on": open
-        // question Q110 asks which of the two is meant.
-        created(await send(B, 'site_user', before));
-        // A retired asset is 404 without a time (rule (a)), but rule (b) has no retired condition, so a time in a
-        // period of the project is accepted (also part of Q110).
-        created(
-          await post({
-            projectId: A,
-            assetId: asset['A_retired'],
-            dataFrom: before,
-            context: 'explorer',
-            description: text('Retired asset history'),
-          }),
-        );
+        created(await send(B, 'site_user', after, new Date(Date.now()).toISOString()));
+        expect((await send(B, 'site_user', before)).statusCode).toBe(404);
+        expect((await send(B, 'site_user', before, after)).statusCode).toBe(404);
+        // A retired asset is 404 under every rule, also with a time in its project's period (Q110 (2)).
+        const retired = await post({
+          projectId: A,
+          assetId: asset['A_retired'],
+          dataFrom: before,
+          context: 'explorer',
+          description: text('Retired asset history'),
+        });
+        expect(retired.statusCode).toBe(404);
         // Someone who sees neither project gets 404 for both.
         expect((await send(A, 'viewer', before)).statusCode).toBe(404);
+      });
+
+      it('a past period needs telemetry.history: without it, only the current project and its open period (QA O1)', async () => {
+        await admin.query(
+          'INSERT INTO access.project_access (project_id, entra_group_id) VALUES ($1, $2)',
+          [A, '00000000-0000-4000-8000-00000000a005'],
+        );
+        try {
+          await waitForMe('viewer', (me) =>
+            (me['projectScope'] as { projectIds: string[] }).projectIds.includes(A),
+          );
+          const me = (await get('/v1/me', 'viewer')).json<{ permissions: string[] }>();
+          expect(me.permissions).not.toContain('telemetry.history');
+          const send = (assetId: string | undefined, dataFrom?: string) =>
+            post(
+              {
+                projectId: A,
+                assetId,
+                ...(dataFrom !== undefined ? { dataFrom } : {}),
+                context: 'explorer',
+                description: text('Viewer'),
+              },
+              'viewer',
+            );
+          // The moved asset's past period in A is not named for the viewer: 404, like an unknown asset.
+          expect(
+            (await send(asset['moved'], new Date(moveAt.getTime() - DAY).toISOString())).statusCode,
+          ).toBe(404);
+          // An asset in A now: without a time, and with a time in its current period.
+          created(await send(asset['A']));
+          created(await send(asset['A'], new Date(now.getTime() - HOUR).toISOString()));
+          // A time before the asset's current period began is not in it.
+          expect(
+            (await send(asset['A'], new Date(now.getTime() - 61 * DAY).toISOString())).statusCode,
+          ).toBe(404);
+        } finally {
+          await admin.query(
+            'DELETE FROM access.project_access WHERE project_id = $1 AND entra_group_id = $2',
+            [A, '00000000-0000-4000-8000-00000000a005'],
+          );
+          await waitForMe(
+            'viewer',
+            (me) => (me['projectScope'] as { projectIds: string[] }).projectIds.length === 0,
+          );
+        }
+      });
+
+      it('through a past period, a parameter must have been seen since that period began (security L2)', async () => {
+        const send = (parameterKey: string) =>
+          post({
+            projectId: A,
+            assetId: asset['moved'],
+            parameterKey,
+            dataFrom: new Date(moveAt.getTime() - DAY).toISOString(),
+            context: 'explorer',
+            description: text('Past key'),
+          });
+        created(await send('di_hz')); // seen since (last_seen_at is recent)
+        const old = await send('di_old'); // last seen 20 days before the move, before A's period began
+        expect(old.statusCode).toBe(422);
+        expect(old.json()).toMatchObject({
+          errors: [{ path: 'parameterKey', message: 'Parameter not available for this asset.' }],
+        });
       });
 
       it('every parameter refusal has one 422 body: not reported, unknown, hidden, position key of a withheld category', async () => {
@@ -525,11 +598,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         };
         const first = created(await post(payload));
         const before = await reportsOf('project_manager');
-        // A double click: the description differs only by what cleaning removes, and the context differs too.
+        // A double click: the description differs only by what cleaning removes.
         const again = await post({
           ...payload,
-          context: 'asset_panel',
-          description: `\u200B${payload.description} `,
+          description: '\u200B' + payload.description + ' ',
         });
         expect(again.statusCode).toBe(200);
         expect(again.headers['cache-control']).toBe('no-store');
@@ -540,9 +612,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           [first.id],
         );
         expect(rows).toHaveLength(1);
-        // Another user, another parameter or another text is a new report.
+        // Another user, parameter, text, context or data time is a new report (security I4, QA O2).
         created(await post({ ...payload, parameterKey: undefined }));
         created(await post({ ...payload, description: `${payload.description}!` }));
+        created(await post({ ...payload, context: 'asset_panel' }));
+        const at = new Date(now.getTime() - HOUR).toISOString();
+        created(await post({ ...payload, dataFrom: at }));
+        const sameTime = await post({ ...payload, dataFrom: at });
+        expect(sameTime.statusCode).toBe(200);
+        created(
+          await post({ ...payload, dataFrom: at, dataTo: new Date(now.getTime()).toISOString() }),
+        );
         created(
           await post(
             { ...payload, context: 'project', assetId: undefined, parameterKey: undefined },
@@ -575,14 +655,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(retryAfter).toBeLessThanOrEqual(3600);
           expect(res.json()).toMatchObject({ status: 429, code: 'data_issue_rate_limited' });
           expect(await reportsOf('site_user')).toBe(10);
-          // The same report sent again at the limit is refused too: the limits come before the duplicate guard
-          // (plan DI-03, steps 4 and 5).
+          // A double click on the report that took the last slot gets that report (200): the duplicate guard comes
+          // before the limits (Q111, Ahmed 2026-12-14).
           const last = (await mine('site_user', '?limit=1')).items[0];
           const resend = await post(
             { projectId: C, context: 'project', description: last?.description },
             'site_user',
           );
-          expect(resend.statusCode).toBe(429);
+          expect(resend.statusCode).toBe(200);
+          expect(resend.json<{ id: string }>().id).toBe(last?.id);
+          expect(await reportsOf('site_user')).toBe(10);
           // The daily limit: lower it under what the user sent today.
           await setSetting('data_issue.max_per_user_per_hour', 100);
           await setSetting('data_issue.max_per_user_per_day', 10);
@@ -617,6 +699,48 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(await reportsOf('leadership')).toBe(already + 1);
         } finally {
           await setSetting('data_issue.max_per_user_per_hour', 100);
+        }
+      });
+
+      it("a burst of 20 POSTs from one user never holds the pool: another user's GET /v1/projects stays under 1 s (security L3)", async () => {
+        const burst = Promise.all(
+          Array.from({ length: 20 }, (_, i) =>
+            post(
+              { projectId: A, context: 'project', description: text(`Burst ${i}`) },
+              'leadership',
+            ),
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 10));
+        const started = Date.now();
+        const projects = await get('/v1/projects', 'site_user');
+        const took = Date.now() - started;
+        expect(projects.statusCode).toBe(200);
+        expect(took).toBeLessThan(1_000);
+        const codes = (await burst).map((r) => r.statusCode);
+        // Each is stored, limited, or (after waiting 1 s for the per-user lock) 409 data_busy; never a 500.
+        expect(codes.every((c) => c === 201 || c === 429 || c === 409)).toBe(true);
+        expect(codes).toContain(201);
+      });
+
+      it('the per-user lock waits at most 1 s (lock_timeout), then 409 data_busy; nothing stored', async () => {
+        const key = `nexus.data_issue.user:${userIds['leadership']}`;
+        await admin.query('SELECT pg_advisory_lock(hashtextextended($1::text, 0))', [key]);
+        try {
+          const stored = await reportsOf('leadership');
+          const started = Date.now();
+          const res = await post(
+            { projectId: A, context: 'project', description: text('Held') },
+            'leadership',
+          );
+          const took = Date.now() - started;
+          expect(res.statusCode).toBe(409);
+          expect(res.json()).toMatchObject({ code: 'data_busy' });
+          expect(took).toBeGreaterThanOrEqual(900);
+          expect(took).toBeLessThan(4_000);
+          expect(await reportsOf('leadership')).toBe(stored);
+        } finally {
+          await admin.query('SELECT pg_advisory_unlock(hashtextextended($1::text, 0))', [key]);
         }
       });
 
@@ -717,6 +841,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
         expect(other.statusCode).toBe(422);
         expect((await get('/v1/data-issues/mine?cursor=garbage')).statusCode).toBe(422);
+      });
+
+      it("a hand-made cursor naming another user's report still returns only the caller's reports (security I1)", async () => {
+        const first = await mine('project_manager', '?limit=1');
+        expect(first.nextCursor).not.toBeNull();
+        const decoded = JSON.parse(
+          Buffer.from(first.nextCursor ?? '', 'base64url').toString(),
+        ) as Record<string, string>;
+        const { rows } = await admin.query<{ id: string; at: string }>(
+          `SELECT id, to_char(reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
+             FROM events.data_issue WHERE reported_by = $1 ORDER BY reported_at DESC LIMIT 1`,
+          [userIds['site_user']],
+        );
+        const other = rows[0];
+        const forged = Buffer.from(
+          JSON.stringify({ ...decoded, a: other?.at, i: other?.id }),
+        ).toString('base64url');
+        const page = await mine('project_manager', `?limit=100&cursor=${forged}`);
+        const own = await admin.query<{ id: string }>(
+          'SELECT id FROM events.data_issue WHERE reported_by = $1',
+          [userIds['project_manager']],
+        );
+        const ownIds = new Set(own.rows.map((r) => r.id));
+        expect(page.items.length).toBeGreaterThan(0);
+        expect(page.items.every((i) => ownIds.has(i.id))).toBe(true);
+        expect(page.items.some((i) => i.id === other?.id)).toBe(false);
+      });
+
+      it('the default window ends at the database clock: a report sent a moment ago is listed (QA D1)', async () => {
+        const r = created(
+          await post({ projectId: A, context: 'project', description: text('Just now') }),
+        );
+        const page = await mine('project_manager', '?limit=1');
+        expect(page.items[0]?.id).toBe(r.id);
+        expect(Date.parse(page.window.to)).toBeGreaterThan(Date.parse(r.reportedAt));
       });
 
       it('takes a window on reportedAt: default 90 days, at most 400, from before to', async () => {

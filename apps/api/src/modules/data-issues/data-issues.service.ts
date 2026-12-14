@@ -156,10 +156,10 @@ export class DataIssuesService {
   ) {}
 
   /**
-   * `POST /data-issues` (plan DI-03 steps 1 to 6), in one transaction: project → asset → parameter → per-user limits
-   * (under an advisory lock) → duplicate guard → insert and audit. Every 404 has the one "Not found." body, every
-   * parameter 422 the one fixed body. A failed audit write rolls the report back. A busy database is 409
-   * `data_busy` (nothing stored), never a 500.
+   * `POST /data-issues` (plan DI-03), in one transaction: project, asset, parameter, then under the per-user
+   * advisory lock the duplicate guard (Q111) and the per-user limits, then insert and audit. Every 404 has the one
+   * "Not found." body, every parameter 422 the one fixed body. A failed audit write rolls the report back. A busy
+   * database (including the 1 s lock_timeout of the per-user lock) is 409 `data_busy` (nothing stored), never a 500.
    */
   async create(
     auth: AuthPrincipal,
@@ -183,30 +183,54 @@ export class DataIssuesService {
         if (!(await this.repo.projectReportable(db, access, projectId))) {
           throw new NotFoundException('Not found.');
         }
-        // 2. The asset: visible for this project now, or in a period of it at the reported time.
+        // 2. The asset (Q110): no time, in this project now; a time, inside a period of this project (a past one
+        // only for holders of telemetry.history). Never retired, never without a project.
         let assetTypeId: string | null = null;
+        let seenSince: string | null = null;
         if (assetId !== null) {
-          const range = dataFrom !== null ? { from: dataFrom, to: dataTo ?? dataFrom } : null;
-          const asset = await this.repo.reportableAsset(db, access, projectId, assetId, range);
+          const range = dataFrom !== null ? { from: dataFrom, to: dataTo } : null;
+          const asset = await this.repo.reportableAsset(
+            db,
+            access,
+            projectId,
+            assetId,
+            range,
+            access.permissions.has('telemetry.history'),
+          );
           if (asset === null) throw new NotFoundException('Not found.');
           assetTypeId = asset.source_type_id;
+          seenSince = asset.rule === 'period' ? asset.period_from : null;
         }
-        // 3. The parameter: one the asset reports, not hidden; a position key only where positions are shown.
+        // 3. The parameter: one the asset reports, not hidden (seen during the matched period when the asset is
+        // reportable only through a past one); a position key only where positions are shown. The settings are read
+        // for every request with a key, so the answer takes the same work whatever the key (security review I3).
         if (parameterKey !== null) {
           if (assetId === null) throw parameterNotAvailable(); // the DTO refuses this first
-          let available = await this.repo.parameterReported(db, assetId, parameterKey);
-          if (available && isLocationKey(parameterKey)) {
-            const live = await loadLiveSettings(db);
-            available = isLocationShown(
-              live.reviewedCategoryIds,
-              live.withheldCategoryIds,
-              assetTypeId,
-            );
-          }
-          if (!available) throw parameterNotAvailable();
+          const live = await loadLiveSettings(db);
+          const reported = await this.repo.parameterReported(db, assetId, parameterKey, seenSince);
+          const shown =
+            !isLocationKey(parameterKey) ||
+            isLocationShown(live.reviewedCategoryIds, live.withheldCategoryIds, assetTypeId);
+          if (!reported || !shown) throw parameterNotAvailable();
         }
-        // 4. The per-user limits, serialised per user so two requests at the limit cannot both pass.
+        // 4. Serialise this user's reports (lock_timeout 1 s, then 409 data_busy), so two requests at the limit
+        // cannot both pass and a click storm stores one report.
         await this.repo.lockUser(db, userId);
+        const report = {
+          project_id: projectId,
+          asset_id: assetId,
+          parameter_key: parameterKey,
+          data_from: dataFrom,
+          data_to: dataTo,
+          context: body.context,
+          description: body.description,
+          reported_by: userId,
+        };
+        // 5. The same report again within 60 s (a double click or a retry): the existing one, no second audit row.
+        // Before the limits (Q111, Ahmed 2026-12-14), so a double click at the limit gets 200, not 429.
+        const duplicate = await this.repo.recentDuplicate(db, access, report);
+        if (duplicate !== null) return { created: false, report: toResponse(duplicate) };
+        // 6. The per-user limits.
         const settings = await loadDataIssueSettings(db);
         const counts = await this.repo.recentCounts(db, userId);
         const waits: number[] = [];
@@ -238,20 +262,7 @@ export class DataIssuesService {
             message: RATE_LIMITED_MESSAGE,
           });
         }
-        // 5. The same report again within 60 s (a double click or a retry): the existing one, no second audit row.
-        const report = {
-          project_id: projectId,
-          asset_id: assetId,
-          parameter_key: parameterKey,
-          data_from: dataFrom,
-          data_to: dataTo,
-          context: body.context,
-          description: body.description,
-          reported_by: userId,
-        };
-        const duplicate = await this.repo.recentDuplicate(db, access, report);
-        if (duplicate !== null) return { created: false, report: toResponse(duplicate) };
-        // 6. Insert, then the audit row in the same transaction (strict details: no free text can slip in).
+        // 7. Insert, then the audit row in the same transaction (strict details: no free text can slip in).
         const stored = await this.repo.insert(db, report);
         const details = dataIssueReportedAuditDetailsSchema.parse({
           projectId,
@@ -272,9 +283,13 @@ export class DataIssuesService {
   /** `GET /data-issues/mine`: the caller's own reports in projects they can still see, newest first. */
   async mine(auth: AuthPrincipal, query: MyDataIssuesQuery): Promise<MyDataIssuePage> {
     const decoded = query.cursor !== undefined ? decodeCursor(query.cursor) : null;
-    const now = Date.now();
+    // The default end is the database's clock (reported_at is too), never the API's (QA D1). A cursor pins it.
     const to =
-      query.to !== undefined ? Date.parse(query.to) : decoded ? Date.parse(decoded.t) : now;
+      query.to !== undefined
+        ? Date.parse(query.to)
+        : decoded
+          ? Date.parse(decoded.t)
+          : (await this.repo.databaseNow()).getTime();
     const from =
       query.from !== undefined
         ? Date.parse(query.from)

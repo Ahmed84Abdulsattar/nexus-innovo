@@ -5026,7 +5026,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The same report was sent by the same user within 60 s: the existing one (nothing stored, nothing audited). */
+            /** @description The same report (project, asset, parameter, data times, context, cleaned description) was sent by the same user within 60 s: the existing one (nothing stored, nothing audited; also at the limit). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5122,7 +5122,7 @@ export interface operations {
                 /** @description End of the window (exclusive). Default: now. */
                 to?: string;
                 limit?: number;
-                /** @description Opaque; copy `nextCursor` from the last page. Bound to the filters (another set is 422). */
+                /** @description Opaque; copy `nextCursor` from the last page. It only marks a position, it is not a security boundary: the caller's scope (and, for `mine`, the reporter) is checked again on every request. A cursor made for other filters or another window is 422. */
                 cursor?: string;
             };
             header?: never;

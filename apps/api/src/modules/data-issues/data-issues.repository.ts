@@ -14,6 +14,10 @@ import { reportableProjects, visibleDataIssues } from './data-issue-scope.js';
 const utcText = (column: string) =>
   sql<string>`to_char(${sql.ref(column)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
+/** A timestamp value as ISO text for a bound parameter (null stays null). */
+const toIso = (v: Date | string | null | undefined): string | null =>
+  v === null || v === undefined ? null : v instanceof Date ? v.toISOString() : v;
+
 /** A stored report as the create endpoint answers it. */
 export interface StoredReport {
   id: string;
@@ -21,16 +25,23 @@ export interface StoredReport {
   status: string;
 }
 
-/** What the asset check returns: enough for the location rule of the parameter check. */
+/**
+ * What the asset check returns: enough for the location rule and the time bound of the parameter check.
+ * `rule`: `current` when the asset is in the reported project now (the device card rule), `period` when it is
+ * reportable only through a past period of that project (the history rule; the asset is in another project now).
+ * `period_from`: the start of the matched period (`period` only), the lower bound of the parameter's last sighting.
+ */
 export interface ReportableAsset {
   id: string;
   source_type_id: string | null;
+  rule: 'current' | 'period';
+  period_from: string | null;
 }
 
-/** The time the reporter looked at: `[from, to]` (`to` = `from` for a single reading). */
+/** The time the reporter looked at: one reading (`to` null) or a chart range `[from, to)`. */
 export interface DataRange {
   from: string;
-  to: string;
+  to: string | null;
 }
 
 /** Reports of the caller in the two rolling windows (the per-user limits). */
@@ -129,12 +140,17 @@ export class DataIssuesRepository {
 
   /**
    * Step 2: the asset, when it may be reported for this project (either `kind`, ADR 0009: this is not an equipment
-   * list). Null otherwise. The asset must have a project now (an unassigned asset is never reportable, Q66), and
-   *   (a) its current project is `projectId` and it is not retired (the device card rule, docs/08 section 4); or
-   *   (b) `range` is given and a non-empty `core.asset_project_period` of `projectId` overlaps `[range.from,
-   *       range.to]` (the history rule: the explorer and history after a move).
-   * The project itself is re-checked in scope (`reportableProjects`), so the query never answers for another
-   * project.
+   * list). Null otherwise. Rules (Q110, answered by Ahmed 2026-12-14):
+   *   - A retired asset and an asset with no project now are never reportable, under any rule.
+   *   - No time (`range` null): the asset's current project is `projectId` (the device card rule, docs/08 section 4).
+   *   - A time: it must lie inside ONE non-empty `core.asset_project_period` of `projectId` for this asset
+   *     (`valid_from <= from`, and `from < valid_to` for a reading or `to <= valid_to` for a range; an open period has
+   *     no end). So a moved asset is reportable by the new project's users only from the move on.
+   *   - `pastPeriods` false (the caller lacks `telemetry.history`, QA O1): only the current-project rule, with a time
+   *     inside the current (open) period. A past period would tell where the asset was.
+   * The project is re-checked in scope (`reportableProjects`), so the query never answers for another project.
+   * Accepted one-bit leak (Q110): with a time in an old period, a history holder can tell "now unassigned" (404)
+   * from "now in another project" (passes).
    */
   async reportableAsset(
     trx: Database,
@@ -142,31 +158,69 @@ export class DataIssuesRepository {
     projectId: string,
     assetId: string,
     range: DataRange | null,
+    pastPeriods: boolean,
   ): Promise<ReportableAsset | null> {
-    const current = sql<SqlBool>`(a.project_id = pr.id AND a.retired_at IS NULL)`;
-    const period =
-      range === null
-        ? sql<SqlBool>`false`
-        : sql<SqlBool>`EXISTS (SELECT 1 FROM core.asset_project_period pp
-             WHERE pp.asset_id = a.id AND pp.project_id = pr.id
-               AND (pp.valid_to IS NULL OR pp.valid_to > pp.valid_from)
-               AND pp.valid_from <= ${range.to}::timestamptz
-               AND (pp.valid_to IS NULL OR pp.valid_to > ${range.from}::timestamptz))`;
-    const row = await reportableProjects(trx, access)
+    const rule = sql<
+      'current' | 'period'
+    >`CASE WHEN a.project_id = pr.id THEN 'current' ELSE 'period' END`;
+    const base = reportableProjects(trx, access)
       .innerJoin('core.asset as a', (j) => j.on('a.id', '=', assetId))
-      .select(['a.id', 'a.source_type_id'])
       .where('pr.id', '=', projectId)
       .where('a.project_id', 'is not', null)
-      .where(sql<SqlBool>`(${current} OR ${period})`)
+      .where('a.retired_at', 'is', null);
+    if (range === null) {
+      const row = await base
+        .select([
+          'a.id',
+          'a.source_type_id',
+          rule.as('rule'),
+          sql<string | null>`NULL::text`.as('period_from'),
+        ])
+        .where(sql<SqlBool>`a.project_id = pr.id`)
+        .executeTakeFirst();
+      return row ?? null;
+    }
+    const end =
+      range.to === null
+        ? sql<SqlBool>`${range.from}::timestamptz < pp.valid_to`
+        : sql<SqlBool>`${range.to}::timestamptz <= pp.valid_to`;
+    const row = await base
+      .innerJoin('core.asset_project_period as pp', (j) =>
+        j.onRef('pp.asset_id', '=', 'a.id').onRef('pp.project_id', '=', 'pr.id'),
+      )
+      .$if(!pastPeriods, (q) =>
+        q.where(sql<SqlBool>`a.project_id = pr.id`).where('pp.valid_to', 'is', null),
+      )
+      .select([
+        'a.id',
+        'a.source_type_id',
+        rule.as('rule'),
+        sql<string | null>`CASE WHEN a.project_id = pr.id THEN NULL
+          ELSE to_char(pp.valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END`.as(
+          'period_from',
+        ),
+      ])
+      .where(sql<SqlBool>`(pp.valid_to IS NULL OR pp.valid_to > pp.valid_from)`)
+      .where(sql<SqlBool>`pp.valid_from <= ${range.from}::timestamptz`)
+      .where(sql<SqlBool>`(pp.valid_to IS NULL OR ${end})`)
+      .orderBy('pp.valid_from', 'desc')
+      .limit(1)
       .executeTakeFirst();
     return row ?? null;
   }
 
   /**
    * Step 3: does the asset report this key (a `telemetry.asset_parameter` row, never a hard-coded list) whose
-   * dictionary row is not hidden? The key is matched exactly as stored.
+   * dictionary row is not hidden? The key is matched exactly as stored. `seenSince` (an asset reportable only
+   * through a past period): the key must have been seen since that period began (`last_seen_at >= valid_from`, the
+   * explorer's parameters() rule; security review L2), so a key first reported elsewhere later is not named.
    */
-  async parameterReported(trx: Database, assetId: string, key: string): Promise<boolean> {
+  async parameterReported(
+    trx: Database,
+    assetId: string,
+    key: string,
+    seenSince: string | null,
+  ): Promise<boolean> {
     const row = await trx
       .selectFrom('telemetry.asset_parameter as ap')
       .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
@@ -174,6 +228,9 @@ export class DataIssuesRepository {
       .where('ap.asset_id', '=', assetId)
       .where('p.key', '=', key)
       .where('p.is_hidden', '=', false)
+      .$if(seenSince !== null, (b) =>
+        b.where(sql<SqlBool>`ap.last_seen_at >= ${seenSince}::timestamptz`),
+      )
       .limit(1)
       .executeTakeFirst();
     return row !== undefined;
@@ -184,6 +241,9 @@ export class DataIssuesRepository {
    * both pass the count. The key is a hash of a fixed prefix and the user id (no other lock uses the prefix).
    */
   async lockUser(trx: Database, userId: string): Promise<void> {
+    // A burst from one user waits at most 1 s here (then 55P03, which adminWrite turns into 409 data_busy), so it
+    // cannot hold pool connections for long (security review L3). Local to this short transaction.
+    await sql`SET LOCAL lock_timeout = '1s'`.execute(trx);
     await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`nexus.data_issue.user:${userId}`}::text, 0))`.execute(
       trx,
     );
@@ -235,15 +295,23 @@ export class DataIssuesRepository {
   }
 
   /**
-   * Step 5: the same report from the same user within 60 seconds (a double click or a retry): same project, asset,
-   * parameter and cleaned description. The newest one, or null.
+   * The duplicate guard: the same report from the same user within 60 seconds (a double click or a retry): same
+   * project, asset, parameter, data times, context and cleaned description (a report about another time is a new
+   * report; security review I4, QA O2). Only reports the caller can still see. The newest one, or null.
    */
   async recentDuplicate(
     trx: Database,
     access: AccessContext,
     report: Pick<
       DataIssueApiInsert,
-      'project_id' | 'asset_id' | 'parameter_key' | 'description' | 'reported_by'
+      | 'project_id'
+      | 'asset_id'
+      | 'parameter_key'
+      | 'data_from'
+      | 'data_to'
+      | 'context'
+      | 'description'
+      | 'reported_by'
     >,
   ): Promise<StoredReport | null> {
     const row = await visibleDataIssues(trx, access)
@@ -254,6 +322,9 @@ export class DataIssuesRepository {
       .where(
         sql<SqlBool>`d.parameter_key IS NOT DISTINCT FROM ${report.parameter_key ?? null}::text`,
       )
+      .where(sql<SqlBool>`d.data_from IS NOT DISTINCT FROM ${toIso(report.data_from)}::timestamptz`)
+      .where(sql<SqlBool>`d.data_to IS NOT DISTINCT FROM ${toIso(report.data_to)}::timestamptz`)
+      .where('d.context', '=', report.context)
       .where('d.description', '=', report.description)
       .where(sql<SqlBool>`d.reported_at > now() - interval '60 seconds'`)
       .orderBy('d.reported_at', 'desc')
@@ -270,6 +341,19 @@ export class DataIssuesRepository {
       .values(report)
       .returning(['id', utcText('reported_at').as('reported_at'), 'status'])
       .executeTakeFirstOrThrow();
+  }
+
+  /**
+   * The database clock, rounded up to the next millisecond: the default end of the "mine" window. `reported_at` is
+   * the database's clock, so the API's clock must not decide whether a report sent a moment ago is listed (QA D1).
+   */
+  async databaseNow(): Promise<Date> {
+    const { rows } = await sql<{
+      t: Date;
+    }>`SELECT date_trunc('milliseconds', now()) + interval '1 millisecond' AS t`.execute(this.db);
+    const t = rows[0]?.t;
+    if (!t) throw new Error('no database time');
+    return t;
   }
 
   /**

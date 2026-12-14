@@ -48,7 +48,7 @@ export class DataIssuesController {
   /**
    * Sends a report. `reportedBy` comes from the token; a body with any other key (for example `reportedBy`, `status`
    * or `resolvedBy`) is 422. 201 when stored; 200 with the existing report when the same user sent the same report
-   * (project, asset, parameter, cleaned description) within 60 s.
+   * (project, asset, parameter, data times, context, cleaned description) within 60 s, also at the limit.
    */
   @RequirePermission('data_issue.report')
   @Post()
@@ -60,7 +60,7 @@ export class DataIssuesController {
   @ApiResponse({
     status: 200,
     description:
-      'The same report was sent by the same user within 60 s: the existing one (nothing stored, nothing audited).',
+      'The same report (project, asset, parameter, data times, context, cleaned description) was sent by the same user within 60 s: the existing one (nothing stored, nothing audited; also at the limit).',
     type: CreateDataIssueResponseDto.Output,
   })
   @ApiResponse(NOT_FOUND)

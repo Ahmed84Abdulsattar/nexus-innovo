@@ -41,8 +41,8 @@ const PARAM_422 = JSON.stringify({
   errors: [{ path: 'parameterKey', message: 'Parameter not available for this asset.' }],
 });
 /** Characters that must never survive cleaning (docs/07 section 4 item 13 set, minus the line feed; Cf; lone halves). */
-// eslint-disable-next-line no-control-regex, no-misleading-character-class
 const UNSAFE =
+  // eslint-disable-next-line no-control-regex, no-misleading-character-class
   /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|\p{Cf}|[\u{E0000}-\u{E0FFF}]/u;
 
 describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-issues', () => {
@@ -307,7 +307,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
     });
   });
 
-  describe('an asset that moved between projects (Q110: documented, not decided)', () => {
+  describe('an asset that moved between projects (Q110, answered by Ahmed 2026-12-14)', () => {
     // A = P1 (project manager only), B = P5 (site user only). The admin sees both.
     let mv = '';
     let moveAt = 0; // epoch ms (floor) of the end of the asset's period in A
@@ -371,24 +371,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       expect(await code(send(P(1), 'project_manager', moveAt - 1))).toBe(201); // last ms of A's period
       expect(await code(send(P(1), 'project_manager', moveAt + 1))).toBe(404); // first ms after it
       expect(await code(send(P(1), 'project_manager', now))).toBe(404);
-      expect(await code(send(P(1), 'project_manager', before, now))).toBe(201); // a chart range across the move
+      // A chart range must lie inside one period of the project: across the move it is 404 (Q110, 2026-12-14).
+      expect(await code(send(P(1), 'project_manager', before, now))).toBe(404);
+      expect(await code(send(P(1), 'project_manager', before, moveAt))).toBe(201); // ends at the move
       // A user on B: never (out of scope).
       expect(await code(send(P(5), 'project_manager'))).toBe(404);
       expect(await code(send(P(5), 'project_manager', now))).toBe(404);
-      // B user (site user) on B: rule (a) accepts any time while the asset is in B now. Q110 reading 1: the plan's
-      // test list says "for a B user only from the move on", so a time before the move is accepted here.
+      // B user (site user) on B: no time, or a time from the move on; never before the move (Q110 (1), Ahmed
+      // 2026-12-14: a time must lie inside a period of the reported project).
       expect(await code(send(P(5), 'site_user'))).toBe(201);
       expect(await code(send(P(5), 'site_user', now))).toBe(201);
-      expect(await code(send(P(5), 'site_user', before))).toBe(201); // Q110 (1): built as rule (a) reads
+      expect(await code(send(P(5), 'site_user', moveAt + 1))).toBe(201);
+      expect(await code(send(P(5), 'site_user', before))).toBe(404);
       // B user on A: never.
       expect(await code(send(P(1), 'site_user', before))).toBe(404);
       // The admin: like an A user on A, like a B user on B.
       expect(await code(send(P(1), 'admin'))).toBe(404);
       expect(await code(send(P(1), 'admin', before))).toBe(201);
-      expect(await code(send(P(5), 'admin', before))).toBe(201);
+      expect(await code(send(P(5), 'admin', before))).toBe(404);
+      expect(await code(send(P(5), 'admin', now))).toBe(201);
     });
 
-    it('Q110 (observation): rule (b) does not look at telemetry.history, so a viewer (no history permission) may name a past period', async () => {
+    it('Q110 (QA O1, fixed): a past period needs telemetry.history, so a viewer (no history permission) cannot name one', async () => {
       await f.admin.query(
         'INSERT INTO access.project_access (project_id, entra_group_id) VALUES ($1, $2)',
         [P(1), GROUP(5)],
@@ -400,9 +404,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
         });
         const me = (await f.get('/v1/me', 'viewer')).json<{ permissions: string[] }>();
         expect(me.permissions).not.toContain('telemetry.history');
-        // The viewer cannot open the trend of a past period, but 201 vs 404 here tells it that the asset was in
-        // A at that time.
-        expect(await code(send(P(1), 'viewer', moveAt - DAY))).toBe(201);
+        // The viewer cannot open the trend of a past period, so naming one is 404 like an unknown asset: it no
+        // longer tells where the asset was.
+        expect(await code(send(P(1), 'viewer', moveAt - DAY))).toBe(404);
         expect(await code(send(P(1), 'viewer', Date.now()))).toBe(404);
       } finally {
         await f.admin.query(
@@ -421,16 +425,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       expect(await code(send(P(5), 'site_user'))).toBe(404);
     });
 
-    it('Q110 (2): back in B and retired, it is 404 without a time but 201 with a time in a B period', async () => {
+    it('Q110 (2): back in B and retired, it is 404 under every rule, also with a time in a period', async () => {
       await f.admin.query(
         'UPDATE core.asset SET project_id = $2, retired_at = now() WHERE id = $1',
         [mv, P(5)],
       );
       await new Promise((r) => setTimeout(r, 30));
       expect(await code(send(P(5), 'site_user'))).toBe(404);
-      expect(await code(send(P(5), 'site_user', moveAt + 1))).toBe(201); // the first B period
-      expect(await code(send(P(5), 'site_user', Date.now()))).toBe(201); // the B period now open
-      expect(await code(send(P(1), 'project_manager', moveAt - DAY))).toBe(201); // A's period, asset now retired in B
+      expect(await code(send(P(5), 'site_user', moveAt + 1))).toBe(404); // the first B period
+      expect(await code(send(P(5), 'site_user', Date.now()))).toBe(404); // the B period now open
+      expect(await code(send(P(1), 'project_manager', moveAt - DAY))).toBe(404); // A's period
     });
   });
 
@@ -848,7 +852,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
   });
 
   describe('duplicate guard (60 s)', () => {
-    it('same body within 60 s: 200 with the same id and time; context and data times are not compared (plan step 5)', async () => {
+    it('same body within 60 s: 200 with the same id and time; another context or data time is a new report (security I4, QA O2)', async () => {
       const payload = {
         projectId: P(2),
         assetId: asset['dg2'],
@@ -858,13 +862,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       };
       const audited = await f.auditRowsOf('site_user');
       const first = created(await f.post(payload, 'site_user'));
-      const again = await f.post(
-        { ...payload, context: 'explorer', dataFrom: new Date(Date.now() - HOUR).toISOString() },
-        'site_user',
-      );
+      const again = await f.post(payload, 'site_user');
       expect(again.statusCode).toBe(200);
       expect(createDataIssueResponseSchema.parse(again.json())).toEqual(first);
       expect(await f.auditRowsOf('site_user')).toBe(audited + 1);
+      const otherContext = created(await f.post({ ...payload, context: 'explorer' }, 'site_user'));
+      expect(otherContext.id).not.toBe(first.id);
+      const at = new Date(Date.now() - HOUR).toISOString();
+      const otherTime = created(await f.post({ ...payload, dataFrom: at }, 'site_user'));
+      expect(otherTime.id).not.toBe(first.id);
+      const sameTime = await f.post({ ...payload, dataFrom: at }, 'site_user');
+      expect(sameTime.statusCode).toBe(200);
+      expect(createDataIssueResponseSchema.parse(sameTime.json()).id).toBe(otherTime.id);
+      expect(await f.auditRowsOf('site_user')).toBe(audited + 3);
       // A different user with the same project, asset, parameter and text never gets the other user's report.
       const other = created(await f.post(payload, 'project_manager'));
       expect(other.id).not.toBe(first.id);
@@ -1088,7 +1098,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       expect(l.statusCode).toBe(201);
     });
 
-    it('Q111 (shown, not decided): a double click on the report that reached the limit answers 429, though it was stored', async () => {
+    it('Q111 (answered 2026-12-14): a double click on the report that reached the limit answers 200 with the stored report', async () => {
       await f.resetCounts('admin');
       await limits(3, 1000);
       created(await post({ projectId: P(2) }, 'admin'));
@@ -1096,10 +1106,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       const payload = { projectId: P(2), context: 'project', description: text('Last slot') };
       const stored = await f.reportsOf('admin');
       // Sequential: the click that took the last slot, then its double.
-      created(await f.post(payload, 'admin'));
+      const took = created(await f.post(payload, 'admin'));
       const second = await f.post(payload, 'admin');
-      expect(second.statusCode).toBe(429); // with the guard first it would be 200 with the stored report
+      expect(second.statusCode).toBe(200); // the duplicate guard runs before the limits
+      expect(createDataIssueResponseSchema.parse(second.json()).id).toBe(took.id);
       expect(await f.reportsOf('admin')).toBe(stored + 1);
+      // A different report at the limit is still 429.
+      expect((await post({ projectId: P(2) }, 'admin')).statusCode).toBe(429);
       // Parallel: the same, both clicks in flight together at one slot left.
       await f.resetCounts('admin');
       created(await post({ projectId: P(2) }, 'admin'));
@@ -1112,11 +1125,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       const codes = (await Promise.all([f.post(both, 'admin'), f.post(both, 'admin')]))
         .map((r) => r.statusCode)
         .sort();
-      expect(codes).toEqual([201, 429]);
+      expect(codes).toEqual([200, 201]);
     });
   });
 
-  it('a busy database (the per-user lock held past the 5 s statement timeout) is 409 data_busy; nothing stored', async () => {
+  it('a busy database (the per-user lock held past its 1 s lock_timeout) is 409 data_busy; nothing stored', async () => {
     await f.setSetting('data_issue.max_per_user_per_hour', 100);
     await f.setSetting('data_issue.max_per_user_per_day', 1000);
     const key = `nexus.data_issue.user:${f.userIds.viewer}`;
