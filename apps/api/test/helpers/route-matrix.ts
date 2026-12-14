@@ -73,7 +73,7 @@ export interface RouteSpec {
   /**
    * docs/10 says the route is admin-wide, not project-scoped ("the only role that can call it sees every
    * project"). Its body is not leak-checked; the matrix test checks instead that every seeded role that may call
-   * it sees all projects.
+   * it sees all projects. The database does not enforce that rule yet (open question Q115).
    */
   adminWide?: string;
   /** A rule of the handler on top of the permission: only a role with all projects (docs/10), else this status. */

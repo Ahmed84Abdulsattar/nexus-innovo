@@ -333,6 +333,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       },
     );
 
+    // Nothing in the database enforces this yet: a migration could give an admin-wide key to a scoped role.
+    // Open question Q115 (recommended: a constraint trigger on access.role_permission plus this test).
     it('admin-wide routes (docs/10) are reachable only by seeded roles that see all projects', () => {
       const wrong: string[] = [];
       for (const [key, spec] of Object.entries(ROUTE_SPECS)) {
