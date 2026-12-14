@@ -8,16 +8,17 @@ import {
 } from '@nexus/shared';
 import { api } from '../client';
 import { nextCursor } from './paging';
+import { LIVE_REFRESH, LIVE_REFRESH_MS } from './refresh';
 import { projectsQueryKey } from './useProjects';
 
 /** Rows per request of GET /v1/projects/{id}/energy/assets. The API allows 500. */
 export const ENERGY_ASSET_PAGE_SIZE = 500;
 
 /**
- * How often the energy page asks again while it is open (the 60 s poll fallback of docs/11 "Live
- * updates"; there is no Web PubSub client yet). Reads Nexus's database only, never DATOMS (hard rule 4).
+ * How often the energy page asks again while it is open (the 60 s refresh of ADR 0017, docs/11
+ * "Live updates"). Reads Nexus's database only, never DATOMS (hard rule 4).
  */
-export const ENERGY_REFRESH_MS = 60_000;
+export const ENERGY_REFRESH_MS = LIVE_REFRESH_MS;
 
 /** One page of GET /v1/projects/{projectId}/energy/assets (`asset.read`, keyset paging by name). */
 export async function fetchEnergyAssets(projectId: string, cursor?: string) {
@@ -45,7 +46,7 @@ export function useEnergyAssets(projectId: string, enabled = true) {
     queryFn: ({ pageParam }) => fetchEnergyAssets(projectId, pageParam),
     // At most MAX_AUTO_PAGES pages, and never a cursor the API already gave (no endless loop).
     getNextPageParam: nextCursor,
-    refetchInterval: ENERGY_REFRESH_MS,
+    ...LIVE_REFRESH,
   });
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
   // The page count is a dependency on purpose (see useProjectAssets): a fast page can finish inside

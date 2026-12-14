@@ -99,8 +99,8 @@ async function seed() {
     }
     await q(
       `INSERT INTO telemetry.status_map (source_system, source_value, display_status)
-       VALUES ('sample', $1, 'running')`,
-      [`${TAG}-running`],
+       VALUES ('sample', $1, 'running'), ('sample', $2, 'off')`,
+      [`${TAG}-running`, `${TAG}-stopped`],
     );
     await q(
       `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category)
@@ -270,3 +270,52 @@ for (const viewport of [
     });
   });
 }
+
+// S4-06 (ADR 0017): the page refreshes its reads every 60 s, so a status the worker writes shows up
+// without a reload. This run has no ArcGIS key, so the pin itself is not drawn; its colour comes from
+// the same list item (`statusDisplay`), which the component test test/live-refresh.test.tsx follows
+// into the map adapter. Here the status text in the list, the panel and Box 2 is checked instead.
+test.describe('live refresh at 1440 px (S4-06)', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  const setCraneStatus = (status: string) =>
+    withDb(async (q) => {
+      await q(
+        `UPDATE telemetry.asset_status_current
+            SET source_value = $1, since = now(), observed_at = now()
+          WHERE asset_id = (SELECT id FROM core.asset WHERE external_id = $2)`,
+        [status, `${TAG}-1`],
+      );
+    });
+
+  test('a status changed in the database shows in the list, panel and box without a reload', async ({
+    page,
+  }) => {
+    test.setTimeout(300_000);
+    await page.goto(`/projects/${PROJECT_01}`, { waitUntil: 'domcontentloaded' });
+    await signInAs(page, 'Admin');
+    const rows = page.getByRole('list', { name: 'Assets', exact: true }).getByRole('listitem');
+    const crane = rows.filter({ hasText: 'E2E tower crane' });
+    await expect(crane).toContainText(`${TAG}-running`);
+    await crane.getByRole('button').click();
+    const panel = page.getByRole('region', { name: 'Selected asset' });
+    await expect(panel).toContainText(`${TAG}-running`);
+    // A reload would drop this marker.
+    await page.evaluate(() => {
+      (window as unknown as { s406?: boolean }).s406 = true;
+    });
+
+    try {
+      await setCraneStatus(`${TAG}-stopped`);
+      // One refresh is at most 60 s away; allow a second one.
+      await expect(panel).toContainText(`${TAG}-stopped`, { timeout: 130_000 });
+      await expect(crane).toContainText(`${TAG}-stopped`);
+      await expect(page.getByRole('region', { name: 'Equipment' })).toContainText(`${TAG}-stopped`);
+      expect(await page.evaluate(() => (window as unknown as { s406?: boolean }).s406)).toBe(true);
+      // The selection is kept.
+      await expect(page).toHaveURL(/[?&]asset=/);
+      await expect(page.getByText('3 assets, 2 on the map')).toBeVisible();
+    } finally {
+      await setCraneStatus(`${TAG}-running`);
+    }
+  });
+});

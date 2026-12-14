@@ -2,13 +2,7 @@ import type { ProjectDetail } from '@nexus/shared';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { describeError } from '../../api/errors';
-import {
-  ENERGY_REFRESH_MS,
-  useEnergyAssets,
-  useEnergySummary,
-  useProject,
-  useProjectAssets,
-} from '../../api/queries';
+import { useEnergyAssets, useEnergySummary, useProject, useProjectAssets } from '../../api/queries';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { EnergyRibbon } from './components/EnergyRibbon';
@@ -33,7 +27,7 @@ function Shell({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function EnergyView({ project, onGone }: { project: ProjectDetail; onGone: () => void }) {
-  const summary = useEnergySummary(project.id, { refetchInterval: ENERGY_REFRESH_MS });
+  const summary = useEnergySummary(project.id, { refresh: true });
   const energy = useEnergyAssets(project.id);
   // "Status since" is not in energy/assets; it comes from the project's asset list, which is not
   // polled here (it refreshes when the page is opened again).

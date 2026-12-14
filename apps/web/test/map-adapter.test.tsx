@@ -12,6 +12,7 @@ const sdk = vi.hoisted(() => ({
   destroyed: [] as string[],
   apiKeys: [] as string[],
   basemap: 'loaded' as 'loaded' | 'failed',
+  layerCalls: [] as { view: string; layers: MapLayerSpec[] }[],
 }));
 vi.mock('../src/components/map/arcgis/factory', () => ({
   configureArcgis: (key: string) => sdk.apiKeys.push(key),
@@ -26,7 +27,7 @@ vi.mock('../src/components/map/arcgis/factory', () => ({
       sdk.alive.add(id);
       getHandlers().onBasemapStatus?.(sdk.basemap);
       return {
-        setLayers: () => undefined,
+        setLayers: (next: MapLayerSpec[]) => sdk.layerCalls.push({ view: id, layers: next }),
         setFocus: () => undefined,
         destroy: () => {
           sdk.alive.delete(id);
@@ -52,6 +53,7 @@ function reset() {
   sdk.destroyed.length = 0;
   sdk.apiKeys.length = 0;
   sdk.basemap = 'loaded';
+  sdk.layerCalls.length = 0;
 }
 
 describe('<ArcgisMap> adapter component', () => {
@@ -79,6 +81,32 @@ describe('<ArcgisMap> adapter component', () => {
     view.rerender(<ArcgisMap {...base} mode="2d" layers={[...layers]} />);
     expect(sdk.created).toHaveLength(1);
     expect(sdk.apiKeys).toEqual(['test-key']);
+    view.unmount();
+  });
+
+  it('hands refreshed pins to the same view: a status change never re-creates it (S4-06)', async () => {
+    reset();
+    const marker = {
+      id: 'a1',
+      kind: 'asset' as const,
+      lat: 25.1,
+      lng: 55.2,
+      icon: 'generic',
+      colorKey: 'running',
+      label: 'Crane',
+      selected: true,
+    };
+    const at = (colorKey: string): MapLayerSpec[] => [
+      { id: 'markers', markers: [{ ...marker, colorKey }], cluster: true },
+    ];
+    const view = render(<ArcgisMap {...base} mode="satellite" layers={at('running')} />);
+    await waitFor(() => expect(sdk.alive.size).toBe(1));
+    view.rerender(<ArcgisMap {...base} mode="satellite" layers={at('off')} />);
+    await waitFor(() => expect(sdk.layerCalls.at(-1)?.layers[0]?.markers[0]?.colorKey).toBe('off'));
+    expect(sdk.created).toEqual(['satellite#1']);
+    expect(sdk.destroyed).toEqual([]);
+    // Every layer update went to the one view; the factory's surface diffs them by marker id.
+    expect(new Set(sdk.layerCalls.map((call) => call.view))).toEqual(new Set(['satellite#1']));
     view.unmount();
   });
 

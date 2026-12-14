@@ -52,9 +52,12 @@ function Loaded({ summary }: { summary: EquipmentSummary }) {
   );
 }
 
-/** Box 2 (R-24): equipment counts per asset type and DATOMS status, from GET .../equipment/summary. */
+/**
+ * Box 2 (R-24): equipment counts per asset type and DATOMS status, from GET .../equipment/summary.
+ * Refreshed every 60 s while the tab is visible (ADR 0017); the last data time updates with it.
+ */
 export function EquipmentBox({ projectId }: { projectId: string }) {
-  const query = useEquipmentSummary(projectId);
+  const query = useEquipmentSummary(projectId, { refresh: true });
   if (query.isPending) {
     return (
       <LiveBox title="Equipment" headline="—" footer="Loading">

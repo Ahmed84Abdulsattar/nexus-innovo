@@ -6,12 +6,13 @@ import {
   type SyncRunStatus,
 } from '@nexus/shared';
 import { api } from '../client';
+import { LIVE_REFRESH_MS } from './refresh';
 
 /** Integration health (S3-06, docs/10 `admin.integrations`). Everything comes from Nexus's own API. */
 export const integrationKey = ['admin', 'integrations'] as const;
 
 /** The page re-reads Nexus's API every minute; the API reads Nexus's database only (hard rule 4). */
-export const INTEGRATION_REFRESH_MS = 60_000;
+export const INTEGRATION_REFRESH_MS = LIVE_REFRESH_MS;
 export const RUN_PAGE_SIZE = 10;
 
 export const RUN_RANGES = [

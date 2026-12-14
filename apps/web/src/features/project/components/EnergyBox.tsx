@@ -104,9 +104,13 @@ function Loaded({ summary, projectId }: { summary: EnergySummary; projectId: str
   );
 }
 
-/** Box 3 (R-25): energy assets and the values DATOMS reported for them, from GET .../energy/summary. */
+/**
+ * Box 3 (R-25): energy assets and the values DATOMS reported for them, from GET .../energy/summary.
+ * Refreshed every 60 s while the tab is visible (ADR 0017); the asset panel's latest values read the
+ * same query, so they update with it.
+ */
 export function EnergyBox({ projectId }: { projectId: string }) {
-  const query = useEnergySummary(projectId);
+  const query = useEnergySummary(projectId, { refresh: true });
   if (query.isPending) {
     return (
       <LiveBox title="Energy" headline="—" footer="Loading">

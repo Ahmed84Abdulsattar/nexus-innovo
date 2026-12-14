@@ -42,7 +42,9 @@ export function PortfolioPage() {
   const config = useConfig();
   const summary = useProjectsSummary();
   const { filters, update, clear, selectedId, setSelectedId } = usePortfolioFilters();
-  const list = useProjectList(filters);
+  // The pins and rows refresh every 60 s while the tab is visible (ADR 0017); the camera, the
+  // selected project and its card stay as they are.
+  const list = useProjectList(filters, { refresh: true });
   const [mode, setMode] = useState<MapMode>('2d');
   const [view, setView] = useState<PortfolioView>('map');
   const [focus, setFocus] = useState<MapFocus | undefined>(undefined);

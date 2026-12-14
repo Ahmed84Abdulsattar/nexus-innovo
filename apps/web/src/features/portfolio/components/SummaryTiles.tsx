@@ -51,7 +51,8 @@ export function SummaryTiles({
 }: {
   stateLabel: (state: string) => string | undefined;
 }) {
-  const summary = useProjectsSummary();
+  // The tiles own the 60 s refresh of the summary (ADR 0017); the filter lists read the same query.
+  const summary = useProjectsSummary({ refresh: true });
   const data = summary.data;
   // Phones: one compact row that expands on tap, so the Map/List tabs and the map stay near the top.
   const [expanded, setExpanded] = useState(false);

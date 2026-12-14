@@ -15,6 +15,7 @@ import {
   type UnreadCount,
 } from '@nexus/shared';
 import { api } from '../client';
+import { LIVE_REFRESH_MS } from './refresh';
 
 /**
  * DATOMS Customer Events as Nexus stores them (ADR 0015; D21-04a/04b). Every call reads Nexus's own
@@ -26,7 +27,7 @@ import { api } from '../client';
 export const eventsKey = ['events'] as const;
 
 /** The bell, open lists and recent-events boxes ask again every 60 s while the tab is visible (ADR 0015 section 9). */
-export const EVENTS_REFRESH_MS = 60_000;
+export const EVENTS_REFRESH_MS = LIVE_REFRESH_MS;
 
 /** Rows per page of the Notifications list (the API's default; the maximum is 200). */
 export const EVENT_PAGE_SIZE = 50;

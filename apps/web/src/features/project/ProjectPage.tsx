@@ -2,11 +2,17 @@ import type { ProjectAssetItem, ProjectDetail } from '@nexus/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
-import { useProject, useProjectAssets } from '../../api/queries';
+import {
+  useEnergySummary,
+  useEquipmentSummary,
+  useProject,
+  useProjectAssets,
+} from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { MapView, ModeSwitch, iconForAssetType } from '../../components/map';
 import { hasPermission, useAccess } from '../../auth';
+import { useAccessLoss } from '../energy/useAccessLoss';
 import { ProjectRecentEvents } from '../notifications';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { Button, PageHeading, SidePanel } from '../../components/ui';
@@ -45,11 +51,26 @@ function toMarkers(assets: readonly ProjectAssetItem[], selectedId: string | und
   );
 }
 
-function ProjectView({ project }: { project: ProjectDetail }) {
+function ProjectView({ project, onGone }: { project: ProjectDetail; onGone: () => void }) {
   const layout = useLayoutMode();
   const access = useAssetAccess();
   const canReadEvents = hasPermission(useAccess(), 'events.read');
-  const assets = useProjectAssets(project.id, access.allowed && !access.resolving);
+  // Pins, list and panel: status and position refresh every 60 s while the tab is visible (ADR
+  // 0017). The adapter updates the changed pins in place, so the view, zoom and selection stay.
+  const assets = useProjectAssets(project.id, access.allowed && !access.resolving, {
+    refresh: true,
+  });
+  // The boxes own their refresh; these readers of the same queries only watch for lost access.
+  const equipment = useEquipmentSummary(project.id);
+  const energy = useEnergySummary(project.id);
+  // A refresh that answers 404 (the project left the caller's scope) shows not-found; a 403 or 404
+  // stops drawing the cached pins (ADR 0017 item 4).
+  const lost = useAccessLoss({
+    projectId: project.id,
+    errors: [assets.error, equipment.error, energy.error],
+    assetIds: [],
+    onGone,
+  });
   const [params, setParams] = useSearchParams();
   const [mode, setMode] = useState<MapMode>('2d');
   const [view, setView] = useState<ProjectView>('map');
@@ -58,8 +79,8 @@ function ProjectView({ project }: { project: ProjectDetail }) {
   // Cached data must not outlive the permission: without asset.read there are no items, so no
   // pins, no list rows and no panel.
   const items = useMemo(
-    () => (access.allowed ? (assets.data?.pages.flatMap((page) => page.items) ?? []) : []),
-    [access.allowed, assets.data],
+    () => (access.allowed && !lost ? (assets.data?.pages.flatMap((page) => page.items) ?? []) : []),
+    [access.allowed, lost, assets.data],
   );
   const selectedId = params.get(ASSET_PARAM) ?? undefined;
   const selected = items.find((asset) => asset.id === selectedId);
@@ -260,7 +281,18 @@ function ProjectView({ project }: { project: ProjectDetail }) {
 export function ProjectPage() {
   const { projectId = '' } = useParams();
   const project = useProject(projectId);
+  // Set when a refresh answers 404 (access removed while the page is open).
+  const [goneId, setGoneId] = useState<string | null>(null);
+  const onGone = useCallback(() => setGoneId(projectId), [projectId]);
 
+  if (goneId === projectId) {
+    return (
+      <NotFound
+        title="Project not found"
+        message="This project does not exist, or it is not available to you."
+      />
+    );
+  }
   if (project.isPending) {
     return (
       <main className="mx-auto w-full max-w-[110rem] p-4 md:p-6">
@@ -293,5 +325,5 @@ export function ProjectPage() {
       </main>
     );
   }
-  return <ProjectView key={project.data.id} project={project.data} />;
+  return <ProjectView key={project.data.id} project={project.data} onGone={onGone} />;
 }

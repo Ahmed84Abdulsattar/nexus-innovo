@@ -29,6 +29,8 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
  * `GET /v1/assets/{id}` (the device card API, S6-02) is not built. Until then the only source is the
  * energy summary, which carries the approved energy values of the project's energy assets. An asset
  * that is not in that list is told so; no value is invented and no extra call is made.
+ * No refresh timer here: the Energy box (always mounted on the project page) refreshes this query
+ * every 60 s, and this reader gets the new values through the shared cache (ADR 0017).
  */
 function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId: string }) {
   const energy = useEnergySummary(projectId);
