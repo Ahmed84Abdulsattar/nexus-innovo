@@ -69,9 +69,17 @@ export const sitesIncompleteWarningSchema = z.object({
  * - `over_cap`: more sites were due than `catalogue.retire_max_sites_per_run`;
  * - `empty_walk`: a complete site walk listed 0 sites while active site records of the source exist (security review
  *   M1: an empty answer never retires anything);
- * - `last_site`: retiring the due sites would leave the source with no active site (M1).
+ * - `last_site`: retiring the due sites would leave the source with no active site known before the miss window (M1);
+ * - `no_overlap`: the walk lists none of the active sites known before the miss window (first seen before the retire
+ *   baseline; only ids that appeared since), so it cannot be trusted to say which known site is gone (D21-06e
+ *   security review L1).
  */
-export const SITE_RETIRE_BLOCKED_REASONS = ['over_cap', 'empty_walk', 'last_site'] as const;
+export const SITE_RETIRE_BLOCKED_REASONS = [
+  'over_cap',
+  'empty_walk',
+  'last_site',
+  'no_overlap',
+] as const;
 
 /** The site retire rule was stopped (see `SITE_RETIRE_BLOCKED_REASONS`): none was retired. Counts and a code only. */
 export const siteRetireBlockedWarningSchema = z.object({
@@ -87,6 +95,16 @@ export const siteRetireBlockedWarningSchema = z.object({
   reason: z.enum(SITE_RETIRE_BLOCKED_REASONS).optional(),
 });
 
+/**
+ * The site step failed (a budget skip, a 429, a 5xx, a network or database error): nothing was retired and the asset
+ * walk went on (D21-06e security review L3). `errorCode` is the error's name and HTTP status only, never a message or
+ * a response body (the same value as `details.sites.errorCode`).
+ */
+export const sitesFailedWarningSchema = z.object({
+  code: z.literal('sites_failed'),
+  errorCode: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
+});
+
 export const catalogueWarningSchema = z.discriminatedUnion('code', [
   retireBlockedWarningSchema,
   incompleteWalkWarningSchema,
@@ -97,6 +115,7 @@ export const catalogueWarningSchema = z.discriminatedUnion('code', [
   sitesForbiddenWarningSchema,
   sitesIncompleteWarningSchema,
   siteRetireBlockedWarningSchema,
+  sitesFailedWarningSchema,
 ]);
 export type CatalogueWarning = z.infer<typeof catalogueWarningSchema>;
 export type CatalogueWarningCode = CatalogueWarning['code'];

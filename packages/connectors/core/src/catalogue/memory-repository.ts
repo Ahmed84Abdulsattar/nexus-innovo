@@ -248,6 +248,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         externalId: r.externalId,
         retiredAt: r.retiredAt,
         lastSeenAt: r.lastSeenAt,
+        firstSeenAt: r.firstSeenAt,
       })),
     );
   }
@@ -310,11 +311,17 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
     );
   }
 
-  retireSites(_sys: string, externalIds: readonly string[], at: Date): Promise<number> {
+  retireSites(
+    _sys: string,
+    externalIds: readonly string[],
+    at: Date,
+    lastSeenBefore: Date,
+  ): Promise<number> {
     let retired = 0;
     for (const id of externalIds) {
       const row = this.siteRecords.get(id);
-      if (!row || row.retiredAt) continue;
+      // The miss rule again, per row: a site seen since the baseline is never retired.
+      if (!row || row.retiredAt || !(row.lastSeenAt < lastSeenBefore)) continue;
       row.retiredAt = at;
       retired++;
       // The site's active link is retired with it (never a project here: D21-06f).

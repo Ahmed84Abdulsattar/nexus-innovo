@@ -64,13 +64,13 @@ describe('parseSiteCatalogueSettings', () => {
     [true],
     [[1]],
   ])(
-    'falls back to 1 for an invalid catalogue.retire_max_sites_per_run (%j) and names the key only',
+    'fails closed to 0 for an invalid catalogue.retire_max_sites_per_run (%j) and names the key only',
     (value) => {
       const r = parseSiteCatalogueSettings({
         'catalogue.sites_enabled': true,
         'catalogue.retire_max_sites_per_run': value,
       });
-      expect(r.settings).toEqual({ sitesEnabled: true, retireMaxSitesPerRun: 1 });
+      expect(r.settings).toEqual({ sitesEnabled: true, retireMaxSitesPerRun: 0 });
       expect(r.invalid).toEqual(['catalogue.retire_max_sites_per_run']);
     },
   );

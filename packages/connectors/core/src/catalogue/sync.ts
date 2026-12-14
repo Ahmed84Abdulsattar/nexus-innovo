@@ -358,16 +358,28 @@ interface ErrorFields {
   kind?: unknown;
   authScope?: unknown;
   status?: unknown;
+  endpoint?: unknown;
 }
 
 function fieldsOf(error: unknown): ErrorFields {
   return error instanceof Error ? (error as ErrorFields) : {};
 }
 
-/** A refusal that only this endpoint gets (the key lacks the site list permission: DATOMS 403 on List Sites). */
+/** The connector's name of the site list endpoint, when an error names one (DATOMS: `sites.list`). */
+export const SITES_ENDPOINT = 'sites.list';
+
+/**
+ * A refusal that only the site list gets (the key lacks the site list permission: DATOMS 403 on List Sites). An
+ * endpoint-scoped refusal of ANOTHER endpoint (for example the asset walk a non-prod scoped connector runs inside
+ * `listSites`) is not one: it is a failed step (D21-06e security review I1).
+ */
 export function isEndpointForbidden(error: unknown): boolean {
   const e = fieldsOf(error);
-  return e.kind === 'auth' && e.authScope === 'endpoint';
+  return (
+    e.kind === 'auth' &&
+    e.authScope === 'endpoint' &&
+    (e.endpoint === undefined || e.endpoint === SITES_ENDPOINT)
+  );
 }
 
 /** Any other auth failure (a 401): the shared pause of every DATOMS job, so the run ends and the job trips the gate. */
@@ -397,8 +409,8 @@ export function siteStepErrorCode(error: unknown): string {
  *
  * - `catalogue.sites_enabled = false`: `disabled`, no call.
  * - A 403 that only this endpoint gets: `forbidden` plus the `sites_forbidden` warning; nothing written or retired.
- * - Any other error (a budget skip, a 429, a 5xx, a network or database error): `failed` with the error's code;
- *   nothing is retired.
+ * - Any other error (a budget skip, a 429, a 5xx, a network or database error): `failed` with the error's code and
+ *   the `sites_failed` warning (the run is `partial`); nothing is retired.
  * - A walk: the records are written on change only (`repo.upsertSites`); then, ONLY for a complete walk, the safe
  *   retire rule (`retireSites`). An incomplete walk adds `sites_incomplete`.
  */
@@ -453,14 +465,12 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
       deps.warn({ code: 'sites_forbidden' });
       return emptySitesDetails('forbidden');
     }
-    // Counts of batches that committed stay true; nothing was retired, and the walk counts as incomplete.
-    return {
-      ...out,
-      state: 'failed',
-      complete: false,
-      retired: 0,
-      errorCode: siteStepErrorCode(error),
-    };
+    // The counts are those known when the step failed: the walk's `listed` and `total`, and the write counts only if
+    // `upsertSites` returned (a database error part-way leaves them at 0, although batches before it may have
+    // committed; they are counted as unchanged by the next run). Nothing was retired; the walk counts as incomplete.
+    const errorCode = siteStepErrorCode(error);
+    deps.warn({ code: 'sites_failed', errorCode });
+    return { ...out, state: 'failed', complete: false, retired: 0, errorCode };
   }
 }
 
@@ -471,7 +481,9 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
  * - a walk that lists 0 sites while active records exist retires nothing (`site_retire_blocked`, `empty_walk`;
  *   security review M1), whether or not any site is due yet;
  * - more due than `catalogue.retire_max_sites_per_run`: none (`over_cap`);
- * - never the last active site of the source (`last_site`, M1);
+ * - a walk that lists none of the active sites known before the miss window (first seen before the baseline)
+ *   retires nothing (`no_overlap`, review L1);
+ * - never the last known active site of the source (`last_site`, M1);
  * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects are D21-06f.
  */
 async function retireSites(
@@ -499,7 +511,8 @@ async function retireSites(
   const needed = Math.max(1, deps.retireAfterMisses);
   const baseline =
     needed === 1 ? deps.startedAt : await repo.loadSiteRetireBaseline(sys, needed - 1);
-  const due = baseline ? missing.filter((s) => s.lastSeenAt < baseline) : [];
+  if (!baseline) return 0; // fewer earlier complete site walks on record: nothing is due yet
+  const due = missing.filter((s) => s.lastSeenAt < baseline);
   if (due.length === 0) return 0;
   if (due.length > maxPerRun) {
     deps.warn({
@@ -510,10 +523,25 @@ async function retireSites(
     });
     return 0;
   }
-  // Active after this run: every listed site (inserted, kept or reappeared) plus the active ones that are not due.
-  // Belt and braces: with at least one listed site this is never 0 today, but the rule must not depend on that.
-  const dueIds = new Set(due.map((s) => s.externalId));
-  const activeAfter = listed.size + missing.filter((s) => !dueIds.has(s.externalId)).length;
+  // Only sites that were active and known BEFORE the miss window (first seen before the baseline) count as "still
+  // there" (security review L1): walks that list only ids that appeared during the misses say nothing trustworthy
+  // about which known site is gone, so they retire nothing (`no_overlap`). Counting a site first seen in an earlier
+  // missing walk would let two walks of a new id retire the last known site.
+  const knownListed = active.filter(
+    (s) => listed.has(s.externalId) && s.firstSeenAt < baseline,
+  ).length;
+  if (knownListed === 0) {
+    deps.warn({
+      code: 'site_retire_blocked',
+      wouldRetire: due.length,
+      maxPerRun,
+      reason: 'no_overlap',
+    });
+    return 0;
+  }
+  // Known active sites left after this run: the listed ones plus the missing ones that are not due yet. Belt and
+  // braces: after the `no_overlap` stop this is at least 1, but the last-site rule must not depend on that.
+  const activeAfter = knownListed + (missing.length - due.length);
   if (activeAfter === 0) {
     deps.warn({
       code: 'site_retire_blocked',
@@ -524,7 +552,13 @@ async function retireSites(
     return 0;
   }
   deps.signal?.throwIfAborted();
-  return repo.retireSites(sys, [...dueIds], at);
+  // The store re-checks the miss rule on each row (`last_seen_at` before the baseline, L2).
+  return repo.retireSites(
+    sys,
+    due.map((s) => s.externalId),
+    at,
+    baseline,
+  );
 }
 
 // -----------------------------------------------------------------------------------------------

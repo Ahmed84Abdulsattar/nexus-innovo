@@ -375,6 +375,41 @@ describe('site step: safe retire', () => {
     await r.run();
     expect((await r.run()).details.sites?.retired).toBe(1);
   });
+
+  it('L1: walks that list only NEW ids never retire the last known site (no_overlap)', async () => {
+    // One known site 1270; two complete walks list a different id and leave 1270 out. A new id is not a known
+    // active site, so 1270 is never retired (it was due and within the cap of 1).
+    const r = rig([complete([site('1270')]), complete([site('N1')]), complete([site('N1')])]);
+    await r.run();
+    await r.run();
+    const { details } = await r.run();
+    expect(details.sites).toMatchObject({ complete: true, retired: 0 });
+    expect(r.repo.siteRecords.get('1270')!.retiredAt).toBeNull();
+    expect(r.warnings).toContainEqual({
+      code: 'site_retire_blocked',
+      wouldRetire: 1,
+      maxPerRun: 1,
+      reason: 'no_overlap',
+    });
+    // With an overlap (1270 kept, a known one gone) the rule still retires.
+    const ok = rig([complete([site('K1'), site('K2')]), complete([site('K1'), site('N1')])], {
+      ...base,
+      retireAfterMisses: 1,
+    });
+    await ok.run();
+    expect((await ok.run()).details.sites?.retired).toBe(1);
+  });
+
+  it('L2: the store re-checks the miss rule per row (a site seen since the baseline is never retired)', async () => {
+    const r = rig([complete([site('A')])]);
+    await r.run();
+    const seen = r.repo.siteRecords.get('A')!.lastSeenAt;
+    expect(await r.repo.retireSites('datoms', ['A'], new Date(), seen)).toBe(0);
+    expect(r.repo.siteRecords.get('A')!.retiredAt).toBeNull();
+    expect(
+      await r.repo.retireSites('datoms', ['A'], new Date(), new Date(seen.getTime() + 1)),
+    ).toBe(1);
+  });
 });
 
 describe('site step: errors never stop the asset walk', () => {
@@ -427,6 +462,10 @@ describe('site step: errors never stop the asset walk', () => {
     expect(JSON.stringify(details)).not.toContain('must never be stored');
     expect(details).toMatchObject({ complete: true, seen: 1 });
     expect(r.repo.siteRecords.get('A')!.retiredAt).toBeNull();
+    // L3: a warning, so the run is partial and the alert rules see it.
+    expect(details.warnings).toEqual([{ code: 'sites_failed', errorCode: code }]);
+    expect(r.repo.runs.at(-1)?.status).toBe('partial');
+    expect(catalogueSyncDetailsSchema.parse(details)).toEqual(details);
   });
 
   it('a database error in the site step is a failed step, not a failed run', async () => {
@@ -435,7 +474,27 @@ describe('site step: errors never stop the asset walk', () => {
       Promise.reject(shaped('error', { code: '57014', message: 'password=secret host=db' }));
     const { details } = await r.run();
     expect(details.sites).toMatchObject({ state: 'failed', errorCode: 'error' });
+    expect(details.warnings).toEqual([{ code: 'sites_failed', errorCode: 'error' }]);
+    expect(JSON.stringify(details)).not.toMatch(/secret|57014/);
     expect(details.inserted).toBe(1);
+  });
+
+  it('I1: an endpoint-scoped refusal of ANOTHER endpoint inside listSites is a failed step, not sites_forbidden', async () => {
+    const assets403 = shaped('DatomsApiError', {
+      status: 403,
+      kind: 'auth',
+      authScope: 'endpoint',
+      endpoint: 'assets.list',
+    });
+    const r = rig([assets403]);
+    const { details } = await r.run();
+    expect(details.sites).toMatchObject({ state: 'failed', errorCode: 'DatomsApiError:403' });
+    expect(codes(r.warnings)).toEqual(['sites_failed']);
+    // The site list's own 403, with or without an endpoint name, is forbidden.
+    for (const e of [forbidden(), shaped('X', { kind: 'auth', authScope: 'endpoint' })]) {
+      const f = rig([e]);
+      expect((await f.run()).details.sites?.state).toBe('forbidden');
+    }
   });
 
   it('abort between pages: the run stops (nothing else is written)', async () => {

@@ -13,7 +13,7 @@ import { DB } from '../db/database.module.js';
 import { Metrics } from '../observability/metrics.js';
 import { WorkerConnector } from './worker-connector.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
-import { subsetForWrites } from '../poll/poll-settings.js';
+import { assertLiveScope, loadSubset } from '../poll/poll-settings.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { isSharedAuthFailure } from '../poll/live-poller.js';
 import { scopeConnector } from './scoped-connector.js';
@@ -100,11 +100,28 @@ export class CatalogueSyncJob implements OnModuleInit {
           JSON.stringify({ event: 'nexus.catalogue.sites_settings_invalid', keys }),
         ),
     );
-    // Outside prod a live run only sees the subset (L7).
-    const subset = this.config
-      ? await subsetForWrites(this.db, this.config.appEnv, this.mode)
-      : null;
-    const connector = subset ? scopeConnector(this.connector, subset) : this.connector;
+    // Outside prod a live run only sees the subset (L7, ADR 0005). A live run without a config is treated as non-prod
+    // (fail closed). Without a subset list it refuses to run, like the live poll (assertLiveScope): an unscoped walk
+    // would be complete and could retire assets and sites of the real organisation (D21-06e security review M1).
+    const nonProdLive = this.mode === 'live' && this.config?.appEnv !== 'prod';
+    const subset = nonProdLive ? await loadSubset(this.db) : null;
+    if (nonProdLive && subset === null) {
+      // Recorded like any failed run (integration health shows it), then refused: nothing is read or written.
+      const at = new Date();
+      await this.repo.writeSyncRun(this.connector.sourceSystem, {
+        job: 'catalogue_sync',
+        startedAt: at,
+        finishedAt: at,
+        status: 'failed',
+        itemsRead: 0,
+        itemsWritten: 0,
+        error: { message: 'live run outside prod without poll.subset_external_ids: refused' },
+      });
+      assertLiveScope(this.config?.appEnv ?? 'dev', this.mode, subset, 'catalogue sync');
+    }
+    // Belt and braces: in a non-prod live run the connector is ALWAYS scoped (an empty list keeps nothing and is
+    // forced incomplete), never the unscoped one.
+    const connector = nonProdLive ? scopeConnector(this.connector, subset ?? []) : this.connector;
     let details: CatalogueSyncDetails;
     try {
       ({ details } = await runCatalogueSync({

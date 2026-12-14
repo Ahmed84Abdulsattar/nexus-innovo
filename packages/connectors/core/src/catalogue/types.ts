@@ -23,6 +23,11 @@ export interface StoredSiteRecord {
   retiredAt: Date | null;
   /** When a site walk last listed it. The site retire rule compares this with run start times. */
   lastSeenAt: Date;
+  /**
+   * When a site walk first listed it. Only sites known before the miss window (first seen before the retire baseline)
+   * show that a walk still lists the known sites (`no_overlap`, D21-06e security review L1).
+   */
+  firstSeenAt: Date;
 }
 
 /** What `upsertSites` did with one walk (counts only). `inserted + updated + unchanged` = the sites given. */
@@ -195,8 +200,16 @@ export interface CatalogueRepository {
    * Sets `retired_at` on these site records and on the ACTIVE `core.project_source` link of each (not unlinked, not
    * retired), in one transaction. Never deletes; never touches a project (project retirement is D21-06f). Returns
    * how many records it retired.
+   *
+   * The miss rule is checked again on each row (D21-06e security review L2): only records whose `last_seen_at` is
+   * before `lastSeenBefore` (the retire baseline) and that are not retired are retired, and only their links.
    */
-  retireSites(sourceSystem: string, externalIds: readonly string[], at: Date): Promise<number>;
+  retireSites(
+    sourceSystem: string,
+    externalIds: readonly string[],
+    at: Date,
+    lastSeenBefore: Date,
+  ): Promise<number>;
 
   /** Insert-if-absent on (source_system, entity_type, external_id); never reopens a resolved row. */
   addLinkTodos(sourceSystem: string, rows: LinkTodoRow[]): Promise<void>;

@@ -585,7 +585,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(gate.paused).toBe(true);
     });
 
-    it('a budget skip or a 429 on the site list: failed with a code, the asset walk and the run go on', async () => {
+    it('a budget skip or a 429 on the site list: failed with a code and sites_failed (partial), the asset walk goes on', async () => {
       const skip = Object.assign(new Error('skipped'), { waitMs: 60_000 });
       Object.defineProperty(skip, 'name', { value: 'BudgetSkippedError' });
       const limited = Object.assign(new Error('HTTP 429 body'), {
@@ -597,11 +597,145 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         [skip, 'BudgetSkippedError'],
         [limited, 'DatomsApiError:429'],
       ] as const) {
-        const { details } = await sync(error, [asset(`d21-06e-${code}`)]);
+        const { details, warnings } = await sync(error, [asset(`d21-06e-${code}`)]);
         expect(details.sites).toMatchObject({ state: 'failed', errorCode: code, retired: 0 });
         expect(details.inserted).toBe(1);
         expect(syncRunDetailsSchema.parse(details)).toEqual(details);
+        // Security review L3: a warning, so the run is partial (never a quiet ok).
+        expect(warnings).toEqual([{ code: 'sites_failed', errorCode: code }]);
+        const [run] = await q<{ status: string; body: string }>(
+          `SELECT status, details::text AS body FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+        );
+        expect(run!.status).toBe('partial');
+        expect(run!.body).not.toContain('body');
       }
+    });
+
+    // ---- Security review fixes (M1, L1, L2) ----
+
+    it('M1: a non-prod live run with poll.subset_external_ids = null refuses: no call, nothing retired (sites or assets)', async () => {
+      // Known sites R1, R2 and an asset; then one complete miss of R2 (a second one would retire it).
+      await sync(complete([site('R1'), site('R2')]), [asset('m1-a1'), asset('m1-a2')]);
+      await sync(complete([site('R1')]), [asset('m1-a1'), asset('m1-a2')]);
+      const [original] = await q<{ value: unknown }>(
+        `SELECT value FROM core.setting WHERE key = 'poll.subset_external_ids'`,
+      );
+      await admin.query(
+        `UPDATE core.setting SET value = 'null'::jsonb WHERE key = 'poll.subset_external_ids'`,
+      );
+      try {
+        let siteCalls = 0;
+        let assetCalls = 0;
+        const fake: SourceConnector = {
+          sourceSystem: 'datoms',
+          listAssets: () => {
+            assetCalls++;
+            return Promise.resolve({ assets: [asset('m1-a1')], total: 1, complete: true });
+          },
+          listSites: () => {
+            siteCalls++;
+            return Promise.resolve(complete([site('R1')]));
+          },
+          readLatest: () => (async function* () {})(),
+        };
+        // `live` only selects the scope rules: the connector is in memory, no DATOMS call is made.
+        for (const config of [{ appEnv: 'dev' } as WorkerConfig, undefined]) {
+          const job = new CatalogueSyncJob(
+            db,
+            asWorker(fake),
+            capturingMetrics().metrics,
+            scheduler,
+            'live',
+            config,
+          );
+          await expect(job.run()).rejects.toThrow(
+            /outside prod needs poll.subset_external_ids.*catalogue sync refuses to run/,
+          );
+        }
+        expect({ siteCalls, assetCalls }).toEqual({ siteCalls: 0, assetCalls: 0 });
+        const [run] = await q<{ status: string }>(
+          `SELECT status FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+        );
+        expect(run).toEqual({ status: 'failed' });
+
+        // Belt and braces: an EMPTY list is scoped too (keeps nothing, forced incomplete), never the unscoped walk.
+        await admin.query(
+          `UPDATE core.setting SET value = '[]'::jsonb WHERE key = 'poll.subset_external_ids'`,
+        );
+        const job = new CatalogueSyncJob(
+          db,
+          asWorker(fake),
+          capturingMetrics().metrics,
+          scheduler,
+          'live',
+          { appEnv: 'dev' } as WorkerConfig,
+        );
+        for (let i = 0; i < 3; i++) {
+          const details = await job.run();
+          expect(details).toMatchObject({ complete: false, retired: 0 });
+          expect(details.sites).toMatchObject({ complete: false, listed: 0, retired: 0 });
+        }
+        expect(
+          (await q(`SELECT 1 FROM core.source_site WHERE retired_at IS NOT NULL`)).length,
+        ).toBe(0);
+        expect((await q(`SELECT 1 FROM core.asset WHERE retired_at IS NOT NULL`)).length).toBe(0);
+      } finally {
+        await admin.query(
+          `UPDATE core.setting SET value = $1::jsonb WHERE key = 'poll.subset_external_ids'`,
+          [JSON.stringify(original?.value ?? null)],
+        );
+      }
+    });
+
+    it('L1: complete walks that list only a NEW id never retire the last known site (no_overlap)', async () => {
+      await sync(complete([site('1270')]));
+      await sync(complete([site('9001')]));
+      const { details, warnings } = await sync(complete([site('9001')]));
+      expect(details.sites).toMatchObject({ complete: true, retired: 0 });
+      expect(warnings).toContainEqual({
+        code: 'site_retire_blocked',
+        wouldRetire: 1,
+        maxPerRun: 1,
+        reason: 'no_overlap',
+      });
+      expect(syncRunDetailsSchema.parse(details)).toEqual(details);
+      expect((await record('1270'))!.retired).toBe(false);
+    });
+
+    it('L2: the retire UPDATE re-checks last_seen_at against the baseline; links follow the returned rows only', async () => {
+      const projectId = (
+        await q<{ id: string }>(
+          `INSERT INTO core.project (name) VALUES ('D21-06e L2 project') RETURNING id`,
+        )
+      )[0]!.id;
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+         VALUES ($1, 'datoms', 'L2a', 'auto_name', false), ($1, 'datoms', 'L2b', 'auto_name', false)`,
+        [projectId],
+      );
+      const seen = new Date('2026-12-08T09:00:00Z');
+      await repo.upsertSites('datoms', [site('L2a')], new Date('2026-12-08T07:00:00Z'));
+      await repo.upsertSites('datoms', [site('L2b')], seen); // seen since the baseline (a concurrent walk)
+      const retired = await repo.retireSites(
+        'datoms',
+        ['L2a', 'L2b'],
+        new Date('2026-12-08T10:00:00Z'),
+        new Date('2026-12-08T08:00:00Z'),
+      );
+      expect(retired).toBe(1);
+      expect((await record('L2a'))!.retired).toBe(true);
+      expect((await record('L2b'))!.retired).toBe(false);
+      const links = await q<{ external_id: string; retired: boolean }>(
+        `SELECT external_id, retired_at IS NOT NULL AS retired FROM core.project_source
+          WHERE project_id = $1 ORDER BY external_id`,
+        [projectId],
+      );
+      expect(links).toEqual([
+        { external_id: 'L2a', retired: true },
+        { external_id: 'L2b', retired: false },
+      ]);
+      // last_seen_at equal to the baseline is "seen", not a miss.
+      expect(await repo.retireSites('datoms', ['L2b'], new Date(), seen)).toBe(0);
     });
 
     it('non-prod live subset: only the subset assets’ sites are written, the walk is incomplete, nothing retired', async () => {
