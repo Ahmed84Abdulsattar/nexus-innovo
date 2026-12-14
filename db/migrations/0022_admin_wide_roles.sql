@@ -22,7 +22,7 @@
 --     holds a listed key, naming Q115, the first such role and key (by code, "C" order) and how many grants break the
 --     rule. Called at the end of this up (the seed passes: only admin holds the keys) and by the guard.
 --   * access.admin_wide_role_guard(): the trigger function (not SECURITY DEFINER, pinned search_path).
---       - It first refuses (25001) any write at an isolation level other than READ COMMITTED (review L1): under
+--       - It first refuses (55000) any write at an isolation level other than READ COMMITTED (review L1): under
 --         REPEATABLE READ or SERIALIZABLE the check reads the transaction's old snapshot, and FOR SHARE on a row
 --         that another transaction updated does not raise 40001 here, so a grant and a concurrent
 --         "all_projects = false" could both commit (write skew). Change access reference data at READ COMMITTED.
@@ -104,7 +104,7 @@ BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'Q115: change access reference data at READ COMMITTED (this transaction is %)',
       upper(current_setting('transaction_isolation'))
-      USING ERRCODE = 'active_sql_transaction',
+      USING ERRCODE = 'object_not_in_prerequisite_state',
             DETAIL = 'At a stricter level the admin-wide check reads an old snapshot, so two concurrent changes of '
                      'access.role and access.role_permission could both pass (migration 0022).';
   END IF;

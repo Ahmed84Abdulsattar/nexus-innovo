@@ -964,7 +964,7 @@ CREATE TRIGGER app_user_truncate_notify        AFTER TRUNCATE ON access.app_user
 -- project, and admin.users.manage can grant any project. So only a role with all_projects = true may hold them.
 -- The same list is ADMIN_WIDE_PERMISSION_KEYS in packages/shared; the API also drops these keys at runtime from a
 -- user without all projects. Constraint triggers (ENABLE ALWAYS, so replica mode too) check the whole rule at the
--- end of each statement, and refuse a write at any isolation level but READ COMMITTED (25001: a stricter level
+-- end of each statement, and refuse a write at any isolation level but READ COMMITTED (55000: a stricter level
 -- would check an old snapshot). DEFERRABLE INITIALLY IMMEDIATE: INITIALLY DEFERRED would leave pending trigger
 -- events, and a later ALTER TABLE in the one-transaction db:migrate run would fail with 55006. The natural order
 -- passes (set all_projects = true, then grant; revoke, then set it to false); for the other order run
@@ -1017,7 +1017,7 @@ BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'Q115: change access reference data at READ COMMITTED (this transaction is %)',
       upper(current_setting('transaction_isolation'))
-      USING ERRCODE = 'active_sql_transaction',
+      USING ERRCODE = 'object_not_in_prerequisite_state',
             DETAIL = 'At a stricter level the admin-wide check reads an old snapshot, so two concurrent changes of '
                      'access.role and access.role_permission could both pass (migration 0022).';
   END IF;

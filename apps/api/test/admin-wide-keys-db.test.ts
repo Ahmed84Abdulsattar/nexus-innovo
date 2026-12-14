@@ -61,5 +61,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       }
     });
+
+    it('with the trigger disabled, a scoped role holding admin.users.manage never counts as "an admin remains"', async () => {
+      // The dev seed maps one group to admin (Demo: Nexus-Admins) and one to project_manager.
+      const adminGroup = '00000000-0000-4000-8000-00000000a001';
+      await admin.query(
+        `ALTER TABLE access.role_permission DISABLE TRIGGER role_permission_admin_wide_chk`,
+      );
+      let api: DbApp | undefined;
+      try {
+        await admin.query(
+          `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.users.manage')`,
+        );
+        api = await createDbApp(testDb.adminUrl);
+        // Both users sign in, so their token groups are recorded (the "recent member of an admin group" rule).
+        expect((await api.get('/v1/me', 'project_manager')).statusCode).toBe(200);
+        expect((await api.get('/v1/me', 'admin')).statusCode).toBe(200);
+        // The backstop already gives project_manager no admin rights.
+        expect((await api.get('/v1/admin/users', 'project_manager')).statusCode).toBe(403);
+        // So the last mapping of the real admin role must not go: project_manager's mapping is no admin mapping.
+        const res = await api.app.inject({
+          method: 'DELETE',
+          url: `/v1/admin/group-roles/${adminGroup}/admin`,
+          headers: { authorization: `Bearer ${api.tokens['admin']}` },
+        });
+        expect(res.statusCode, res.body).toBe(409);
+        expect(res.json()).toMatchObject({ code: 'last_admin_group_mapping' });
+        const kept = await admin.query(
+          `SELECT 1 FROM access.group_role WHERE entra_group_id = $1 AND role_code = 'admin'`,
+          [adminGroup],
+        );
+        expect(kept.rowCount).toBe(1);
+      } finally {
+        await api?.app.close();
+        await admin.query(
+          `DELETE FROM access.role_permission WHERE role_code = 'project_manager' AND permission_key = 'admin.users.manage'`,
+        );
+        await admin.query(
+          `ALTER TABLE access.role_permission ENABLE ALWAYS TRIGGER role_permission_admin_wide_chk`,
+        );
+      }
+    });
   },
 );

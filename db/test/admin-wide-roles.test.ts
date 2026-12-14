@@ -418,7 +418,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
   });
 
   describe('isolation level (review L1: no check on an old snapshot)', () => {
-    it.each(['REPEATABLE READ', 'SERIALIZABLE'])('%s: every checked write is refused with 25001', async (level) => {
+    it.each(['REPEATABLE READ', 'SERIALIZABLE'])('%s: every checked write is refused with 55000', async (level) => {
       const c = await connect('nexus_migrator');
       try {
         for (const sql of [
@@ -429,7 +429,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
         ]) {
           await c.query(`BEGIN ISOLATION LEVEL ${level}`);
           const e = await failure(c.query(sql));
-          expect(e?.code, sql).toBe('25001');
+          expect(e?.code, sql).toBe('55000');
           expect(e?.message).toBe(`Q115: change access reference data at READ COMMITTED (this transaction is ${level})`);
           await c.query('ROLLBACK');
         }
@@ -446,7 +446,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
         await a.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
         await a.query('SELECT 1 FROM access.role'); // the snapshot: leadership has all projects
         await b.query(`UPDATE access.role SET all_projects = false WHERE code = 'leadership'`); // commits
-        expect((await failure(a.query(grantLeadership)))?.code).toBe('25001');
+        expect((await failure(a.query(grantLeadership)))?.code).toBe('55000');
       } finally {
         await a.query('ROLLBACK').catch(() => undefined);
         await a.end();

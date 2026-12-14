@@ -38,13 +38,20 @@ export async function lockAdminGuard(trx: Database): Promise<void> {
  */
 export const LOCKED_CHECK_ISOLATION = 'read committed' as const;
 
-/** True when `roleCode` is a role that holds the admin permission (data, from access.role_permission). */
+/**
+ * True when `roleCode` is a role that holds the admin permission AND sees all projects (data, from
+ * access.role_permission and access.role). A role without all projects is never an admin (Q115): the database
+ * refuses it the key, and if a trigger was disabled the access backstop drops the key, so counting it here would
+ * let the last real admin be removed.
+ */
 export async function isAdminRole(trx: Database, roleCode: string): Promise<boolean> {
   const row = await trx
-    .selectFrom('access.role_permission')
-    .select('role_code')
-    .where('role_code', '=', roleCode)
-    .where('permission_key', '=', ADMIN_PERMISSION)
+    .selectFrom('access.role_permission as rp')
+    .innerJoin('access.role as r', 'r.code', 'rp.role_code')
+    .select('rp.role_code')
+    .where('rp.role_code', '=', roleCode)
+    .where('rp.permission_key', '=', ADMIN_PERMISSION)
+    .where('r.all_projects', '=', true)
     .executeTakeFirst();
   return row !== undefined;
 }
@@ -84,7 +91,10 @@ export async function assertAdminRemains(
   const actorId = actor?.userId ?? null;
   const { rows } = await sql<{ group_mappings: number; effective: boolean }>`
     WITH admin_roles AS (
-      SELECT role_code FROM access.role_permission WHERE permission_key = ${ADMIN_PERMISSION}
+      -- Only roles with all projects are admins (Q115; see isAdminRole).
+      SELECT rp.role_code FROM access.role_permission rp
+        JOIN access.role r ON r.code = rp.role_code AND r.all_projects
+       WHERE rp.permission_key = ${ADMIN_PERMISSION}
     ), recent AS (
       SELECT greatest(1, ceil(coalesce(
         (SELECT (value #>> '{}')::numeric FROM core.setting
