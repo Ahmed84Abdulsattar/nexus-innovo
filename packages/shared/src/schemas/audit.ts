@@ -17,6 +17,16 @@ export const AUDIT_ACTIONS = [
   'access.user_active_changed',
   'admin.project_changed',
   'admin.catalogue_changed',
+  /**
+   * A data issue report was stored (ADR 0016). Target `data_issue` id; details `projectId`, `assetId`, `parameterKey`,
+   * `context`. Never the description: user free text lives only in events.data_issue.
+   */
+  'data_issue.reported',
+  /**
+   * A report was resolved or opened again (ADR 0016). Target `data_issue` id; details `projectId`, `before`, `after`,
+   * `noteLength`. Never the note itself.
+   */
+  'data_issue.status_changed',
   /** Written only in local development (AUTH_MODE=dev) when the dev sign-in route issues a token. */
   'dev.token_issued',
 ] as const;

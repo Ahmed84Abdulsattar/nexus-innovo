@@ -5072,6 +5072,9 @@
                 "admin.integrations",
                 "admin.settings",
                 "audit.read",
+                "data_issue.report",
+                "data_issue.read",
+                "data_issue.resolve",
                 "cctv.view",
                 "media.read",
                 "bim.view"

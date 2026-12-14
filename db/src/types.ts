@@ -323,6 +323,30 @@ export interface CoreZone {
   source_system: string | null;
 }
 
+export interface EventsDataIssue {
+  asset_id: string | null;
+  context: string;
+  data_from: Timestamp | null;
+  data_to: Timestamp | null;
+  description: string;
+  id: Generated<string>;
+  parameter_key: string | null;
+  project_id: string;
+  reported_at: Generated<Timestamp>;
+  reported_by: string;
+  resolution_note: string | null;
+  resolved_at: Timestamp | null;
+  resolved_by: string | null;
+  status: Generated<string>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface EventsDataIssueRead {
+  data_issue_id: string;
+  read_at: Generated<Timestamp>;
+  user_id: string;
+}
+
 export interface EventsEvent {
   asset_id: string | null;
   building_id: string | null;
@@ -529,6 +553,8 @@ export interface DB {
   "core.v_project_asset_counts": CoreVProjectAssetCounts;
   "core.v_site_metric_live": CoreVSiteMetricLive;
   "core.zone": CoreZone;
+  "events.data_issue": EventsDataIssue;
+  "events.data_issue_read": EventsDataIssueRead;
   "events.event": EventsEvent;
   "events.event_read": EventsEventRead;
   "events.read_marker": EventsReadMarker;

@@ -31,7 +31,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- ---------------------------------------------------------------------
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
--- core.project_field_owner, core.project_source_worker_insert) need no grant.
+-- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard) need no grant.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
 -- API: who has which roles and projects (docs/06 section 5).
@@ -224,3 +224,24 @@ BEGIN
     EXECUTE format('REVOKE ALL ON %s FROM nexus_worker', child);
   END LOOP;
 END $$;
+
+-- ---------------------------------------------------------------------
+-- Data issue reports (ADR 0016, migration 0021): user notes about data, never DATOMS events.
+-- ---------------------------------------------------------------------
+-- The API inserts a report (never id, reported_at, status or the resolution: no backdating, no pre-resolved report)
+-- and may later update only status, resolved_by and resolution_note: resolved_at is stamped now() by the trigger
+-- data_issue_resolution_guard (which also clears the three on reopen and refuses any other change of them), and
+-- updated_at by the touch trigger. It can never rewrite who reported what, when, or
+-- about which project, asset, parameter or time (description, reported_by, reported_at, project_id, asset_id,
+-- parameter_key, data_from, data_to, context). Read rows are inserted with read_at = now() only and never updated.
+-- Nobody has DELETE or TRUNCATE: reports and read rows are kept (no purge, ADR 0016 section 6). The REVOKE ALL also
+-- removes what the schema-wide grants above gave, before the narrow grants are given back.
+REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_api;
+GRANT SELECT ON events.data_issue, events.data_issue_read TO nexus_api;
+GRANT INSERT (project_id, asset_id, parameter_key, data_from, data_to, context, description, reported_by)
+  ON events.data_issue TO nexus_api;
+GRANT UPDATE (status, resolved_by, resolution_note) ON events.data_issue TO nexus_api;
+GRANT INSERT (user_id, data_issue_id) ON events.data_issue_read TO nexus_api;
+-- The worker has NO privilege on either table, not even SELECT (the schema-wide events grant above would give it
+-- one): it never reads or writes user text. db/test/data-issues.test.ts checks 42501 for every statement.
+REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_worker;

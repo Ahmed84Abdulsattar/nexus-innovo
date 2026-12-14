@@ -68,6 +68,7 @@ describe('GET /v1/me', () => {
       roles: ['site_user'],
       permissions: [
         'asset.read',
+        'data_issue.report', // migration 0021 (ADR 0016): every role may report
         'events.read',
         'portfolio.read',
         'project.read',

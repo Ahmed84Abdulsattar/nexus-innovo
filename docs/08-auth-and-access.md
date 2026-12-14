@@ -67,12 +67,17 @@ Endpoints are in `10` (all need `admin.users.manage`); the code is `apps/api/src
 | admin.integrations | ✔ | | | | |
 | admin.settings | ✔ | | | | |
 | audit.read | ✔ | | | | |
+| data_issue.report | ✔ | ✔ | ✔ | ✔ | ✔ |
+| data_issue.read | ✔ | ✔ | ✔ | | |
+| data_issue.resolve | ✔ | ✔ | ✔ | | |
 | All projects without assignment | ✔ | ✔ | | | |
 | *Reserved:* cctv.view, media.read, bim.view | ✔ | (later) | (later) | (later) | |
 
 Permission keys live in `packages/shared/src/permissions.ts`, the single source of truth used by the API decorators and the frontend `<Can>` component. A migration adds any new key to `access.permission`.
 
 **`admin.projects.manage` (S3-09)** covers `/admin/projects` (with `/sources` and `/assets`), `/admin/assets` and `/admin/districts`. Every change is one `audit.log` row `admin.project_changed` with `details.change` (created, updated, retired, unretired, source_linked, source_updated, source_unlinked, assets_assigned, assets_unassigned), written in the same transaction, so a failed audit write rolls the change back. Retiring or restoring a project also signals `AccessChangedBus` so its live connections close. Linking a source id never changes access: scope is by project id (ADR 0012).
+
+**Data issue reports (ADR 0016, migration 0021; Q64, Q95).** `data_issue.report` (every role, viewers included) lets a user report a data issue about a project, asset or value they can see; `data_issue.read` makes them a **recipient**: they receive the reports of every project in their scope (admin and leadership: all projects; a project manager: their assigned projects); `data_issue.resolve` lets them mark a report resolved or open it again. Recipients are "holders of `data_issue.read` whose scope includes the report's project", never a role name, so a change of who receives reports is a migration of `access.role_permission`, not code. With this seed the role counts are admin 18, leadership 10, project_manager 10, site_user 6, viewer 4. The endpoints and their scope rules come with DI-03 and DI-04 (§4, `10`). A report is never a DATOMS event and never counts on the bell's events number (Q88).
 
 **`events.read` (ADR 0015, D21-04)** covers `GET /v1/events`, `GET /v1/events/unread-count`, `POST /v1/events/read` and `GET /v1/assets/{assetId}/events`. The viewer role has none, so the Notifications nav item, the bell and the recent-events sections are hidden and never requested.
 

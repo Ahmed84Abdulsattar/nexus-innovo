@@ -22,7 +22,7 @@ function seededPermissions(): Record<RoleCode, PermissionKey[]> {
   >;
   out.admin = [...PERMISSION_KEYS]; // INSERT ... SELECT 'admin', key FROM access.permission
   for (const [, role, key] of sql.matchAll(
-    /\('(leadership|project_manager|site_user|viewer)','([a-z.]+)'\)/g,
+    /\('(leadership|project_manager|site_user|viewer)','([a-z_.]+)'\)/g,
   )) {
     out[role as RoleCode].push(key as PermissionKey);
   }
@@ -31,13 +31,15 @@ function seededPermissions(): Record<RoleCode, PermissionKey[]> {
 
 const SEEDED = seededPermissions();
 
-it('uses the seed counts from the task: admin 15, leadership 7, project_manager 7, site_user 5, viewer 3', () => {
+// Migration 0021 (DI-02, ADR 0016) added data_issue.report (every role), data_issue.read and data_issue.resolve
+// (admin, leadership, project_manager): 15/7/7/5/3 became 18/10/10/6/4.
+it('uses the seed counts from the task: admin 18, leadership 10, project_manager 10, site_user 6, viewer 4', () => {
   expect(Object.fromEntries(ROLE_CODES.map((r) => [r, SEEDED[r].length]))).toEqual({
-    admin: 15,
-    leadership: 7,
-    project_manager: 7,
-    site_user: 5,
-    viewer: 3,
+    admin: 18,
+    leadership: 10,
+    project_manager: 10,
+    site_user: 6,
+    viewer: 4,
   });
 });
 

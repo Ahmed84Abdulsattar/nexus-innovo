@@ -243,7 +243,7 @@ Checks, in one transaction, in this order. Every 404 is the same "Not found." bo
    - Over a limit → 429 problem+json with `Retry-After` (seconds until the oldest counted report leaves the window, at least 1) and `code: "data_issue_rate_limited"` (a new `PROBLEM_CODES` entry, `10` Conventions).
    - Nothing is stored.
 5. **Duplicate guard:** the same user, project, asset, parameter and cleaned description within 60 s returns **200** with the existing report instead of a new row (a double click or a retry), and writes no second audit row.
-6. **Insert and audit:** insert the row, then `audit.record('data_issue.reported', ctx, trx)`. A failed audit write rolls the report back (`08` §2 step 6).
+6. **Insert and audit:** insert the row (typed `DataIssueApiInsert` from `@nexus/db`), parse the details with `dataIssueReportedAuditDetailsSchema` (strict, `@nexus/shared`; DI-02 review L4), then `audit.record('data_issue.reported', ctx, trx)`. A failed audit write rolls the report back (`08` §2 step 6).
 
 Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
@@ -296,7 +296,8 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
    - Same status → 200 no-op, no audit.
    - `resolved` sets `resolved_at = now()`, `resolved_by` from the token, and the cleaned note.
    - `open` clears all three.
-   - Audited `data_issue.status_changed` in the same transaction.
+   - Audited `data_issue.status_changed` in the same transaction, details parsed with `dataIssueStatusChangedAuditDetailsSchema` (strict; DI-02 review L4).
+   - The update sets `status`, `resolved_by` and `resolution_note` only (`DataIssueApiUpdate`): the trigger `data_issue_resolution_guard` stamps `resolved_at` on resolve and clears all three on reopen (DI-02 review L1), so a reopen is `SET status = 'open'`.
    - Runs in `adminWrite()`-style busy handling (409 `data_busy`).
    - Resolving changes nothing else in Nexus or DATOMS.
 
@@ -330,6 +331,7 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
      - 422: the field errors.
      - Other errors: retry, plus the reference.
    - All user text is rendered as text.
+   - **Rendering of the description and the note** (DI-02 security review L3; applies to DI-05 "My reports" and DI-06 the reports tab): inside `<bdi>` (or `dir="auto"` with `unicode-bidi: isolate`), with `overflow-wrap: anywhere`, `white-space: pre-line` and the row clipped, so user text can never reorder or overflow what is around it. The API cleans the text (`cleanDataIssueText`: control, bidi, invisible, tag and other format characters removed, runs of combining marks cut to 3) and the database refuses the dangerous ones (0021 CHECKs).
 2. **Entry points.** Each is shown only with `data_issue.report` (`<Can>`); a 44 px target with the label "Report a data issue" (icon plus text, or an accessible name):
    - device card: a header button, plus a row action in "Latest values";
    - asset side panel;

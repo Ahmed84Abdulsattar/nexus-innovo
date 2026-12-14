@@ -90,6 +90,12 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   // Which event categories the header bell counts (Q88, Ahmed 2026-12-04; migration 0016; read by the API with
   // bellCategoriesSettingSchema in schemas/events.ts). Deploy-only: a product decision, refused to the API role by 0011.
   'events.bell_categories',
+  // Data issue reports (ADR 0016, migration 0021; parsed by parseDataIssueSettings below). Deploy-only: the per-user
+  // abuse limits and the unread window must not be liftable by an admin request. The guard refuses the prefix
+  // data_issue. to the API role by name (0021), on top of the 0011 allowlist.
+  'data_issue.max_per_user_per_hour',
+  'data_issue.max_per_user_per_day',
+  'data_issue.unread_window_days',
 ] as const;
 
 /**
@@ -214,4 +220,83 @@ export function parseSiteCatalogueSettings(
     }
   }
   return { settings: { sitesEnabled, retireMaxSitesPerRun }, invalid };
+}
+
+/**
+ * The data issue settings (ADR 0016, migration 0021), read by the API: the per-user limits of
+ * `POST /v1/data-issues` and the window of the unread count. All deploy-only.
+ *
+ * - `data_issue.max_per_user_per_hour`: whole number 1 to 100, default 10. Reports one user may send in a rolling hour.
+ * - `data_issue.max_per_user_per_day`: whole number 1 to 1,000, default 30. The same per rolling 24 hours.
+ * - `data_issue.unread_window_days`: whole number 1 to 365, default 30. Unread counts include only open reports this
+ *   recent.
+ *
+ * A value that is present but not a whole number in its range falls back to its default and is listed in `invalid`
+ * (the caller logs the key name only, never the value). A missing key takes its default silently.
+ *
+ * Cross-field rule: the daily limit must be at least the hourly one. When it is not, the hourly limit is lowered to
+ * the daily one (the stricter reading: the fallback never raises a stored limit), and both keys are listed in
+ * `invalid`. Open question Q109 asks whether both should fall back to their defaults instead.
+ */
+export const DATA_ISSUE_SETTING_KEYS = [
+  'data_issue.max_per_user_per_hour',
+  'data_issue.max_per_user_per_day',
+  'data_issue.unread_window_days',
+] as const;
+export type DataIssueSettingKey = (typeof DATA_ISSUE_SETTING_KEYS)[number];
+
+export interface DataIssueSettings {
+  maxPerUserPerHour: number;
+  maxPerUserPerDay: number;
+  unreadWindowDays: number;
+}
+
+/** The production values of migration 0021, used when nothing valid is stored. */
+export const DEFAULT_DATA_ISSUE_SETTINGS: Readonly<DataIssueSettings> = Object.freeze({
+  maxPerUserPerHour: 10,
+  maxPerUserPerDay: 30,
+  unreadWindowDays: 30,
+});
+
+/** The inclusive whole-number range of each key. */
+export const DATA_ISSUE_SETTING_RANGES: Readonly<
+  Record<DataIssueSettingKey, { field: keyof DataIssueSettings; min: number; max: number }>
+> = Object.freeze({
+  'data_issue.max_per_user_per_hour': { field: 'maxPerUserPerHour', min: 1, max: 100 },
+  'data_issue.max_per_user_per_day': { field: 'maxPerUserPerDay', min: 1, max: 1_000 },
+  'data_issue.unread_window_days': { field: 'unreadWindowDays', min: 1, max: 365 },
+});
+
+export interface ParsedDataIssueSettings {
+  settings: DataIssueSettings;
+  /** Keys that were present but invalid, or broke the cross-field rule (log the key name only). */
+  invalid: DataIssueSettingKey[];
+}
+
+/** `values`: the stored `core.setting` values by key (jsonb as parsed JSON). Other keys are ignored. */
+export function parseDataIssueSettings(
+  values: Readonly<Record<string, unknown>>,
+): ParsedDataIssueSettings {
+  const settings: DataIssueSettings = { ...DEFAULT_DATA_ISSUE_SETTINGS };
+  const invalid: DataIssueSettingKey[] = [];
+  for (const key of DATA_ISSUE_SETTING_KEYS) {
+    const raw = Object.hasOwn(values, key) ? values[key] : undefined;
+    if (raw === undefined) continue;
+    const range = DATA_ISSUE_SETTING_RANGES[key];
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= range.min && raw <= range.max) {
+      settings[range.field] = raw;
+    } else {
+      invalid.push(key);
+    }
+  }
+  if (settings.maxPerUserPerDay < settings.maxPerUserPerHour) {
+    settings.maxPerUserPerHour = settings.maxPerUserPerDay;
+    for (const key of [
+      'data_issue.max_per_user_per_hour',
+      'data_issue.max_per_user_per_day',
+    ] as const) {
+      if (!invalid.includes(key)) invalid.push(key);
+    }
+  }
+  return { settings, invalid };
 }
