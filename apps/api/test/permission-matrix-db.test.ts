@@ -10,6 +10,8 @@ import {
   type RoleUsersApp,
 } from './helpers/role-users.js';
 import {
+  DATA_ISSUE_KEY,
+  DATA_ISSUE_NEVER,
   explorerBody,
   expectedOutcome,
   routeKey,
@@ -87,6 +89,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
   let b1: string;
   let eA: { id: string; occurredAt: string };
   let eB: { id: string; occurredAt: string };
+  /** Per caller key: a data issue report it sent about A, and one about B (DI-03 `mine` must never list B's). */
+  const reportA = new Map<string, string>();
+  const reportB = new Map<string, string>();
   let counter = 0;
 
   const q = async <T = Record<string, unknown>>(text: string, ...args: unknown[]): Promise<T[]> =>
@@ -110,7 +115,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
 
   /**
    * Ids and names (lower case) the caller may not see, read from the database now (L3): projects not granted
-   * or retired, assets outside the visible projects (unassigned ones included), events of those. Null for an
+   * or retired, assets outside the visible projects (unassigned ones included), events of those, and the data
+   * issue reports (DI-03) of projects outside the visible ones, the caller's own included. Null for an
    * all-projects admin, who sees everything.
    */
   async function foreignFor(c: Caller): Promise<string[] | null> {
@@ -135,7 +141,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
        UNION SELECT lower(e.id::text) FROM events.event e
         WHERE e.occurred_at > now() - interval '60 days'
           AND (e.asset_id IN (SELECT id FROM fa)
-               OR (e.asset_id IS NULL AND (e.project_id IS NULL OR e.project_id NOT IN (SELECT id FROM vis))))`,
+               OR (e.asset_id IS NULL AND (e.project_id IS NULL OR e.project_id NOT IN (SELECT id FROM vis))))
+       UNION SELECT lower(d.id::text) FROM events.data_issue d WHERE d.project_id NOT IN (SELECT id FROM vis)`,
       all,
       groups,
       userId,
@@ -175,6 +182,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
     );
     const r = row as { id: string; at: string };
     return { id: r.id, occurredAt: r.at };
+  }
+  /** A data issue report stored directly (as DI-03 would store it), by `user`. */
+  async function addReport(user: string, project: string, asset: string): Promise<string> {
+    const [row] = await q<{ id: string }>(
+      `INSERT INTO events.data_issue (project_id, asset_id, parameter_key, context, description, reported_by)
+       VALUES ($1, $2, $3, 'device_card', $4, $5) RETURNING id`,
+      project,
+      asset,
+      DATA_ISSUE_KEY,
+      `S7-04 seeded report ${++counter}`,
+      user,
+    );
+    return (row as { id: string }).id;
   }
 
   beforeAll(async () => {
@@ -221,6 +241,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
     b1 = await addAsset(B, 'S7-04 asset B');
     eA = await addEvent(a1);
     eB = await addEvent(b1);
+    // DI-03: the key the matrix's reports name, reported by the assets of A and B (telemetry.asset_parameter).
+    const [param] = await q<{ id: number }>(
+      `INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name)
+         VALUES ('datoms', 'DG Set', $1, 'S7-04 report key') RETURNING id`,
+      DATA_ISSUE_KEY,
+    );
+    for (const asset of [a1, b1]) {
+      await q(
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id) VALUES ($1, $2)`,
+        asset,
+        (param as { id: number }).id,
+      );
+    }
+    // Every caller has a report about A and one about B (as if sent while it still saw B): `mine` must list the
+    // first and, for a caller that does not see B, never the second (docs/10 GET /data-issues/mine, R-03).
+    for (const u of ra.all()) {
+      const user = await ra.userId(u);
+      reportA.set(u.key, await addReport(user, A, a1));
+      reportB.set(u.key, await addReport(user, B, b1));
+    }
     const [scratch] = await q<{ id: string }>(
       `INSERT INTO core.project (name) VALUES ('S7-04 scratch project') RETURNING id`,
     );
@@ -292,9 +332,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
     it("the leak check is not empty: a scoped caller's foreign set holds B's ids and none of A's", async () => {
       for (const u of scopedCallers()) {
         const foreign = (await foreignFor(u)) ?? [];
-        expect(foreign, u.key).toEqual(expect.arrayContaining([B, b1, eB.id, 's7-04 asset b']));
+        expect(foreign, u.key).toEqual(
+          expect.arrayContaining([B, b1, eB.id, 's7-04 asset b', reportB.get(u.key)]),
+        );
         expect(
-          foreign.filter((v) => [A, a1, eA.id].includes(v)),
+          foreign.filter((v) => [A, a1, eA.id, reportA.get(u.key)].includes(v)),
           u.key,
         ).toEqual([]);
       }
@@ -487,6 +529,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       expect(
         await q(`SELECT 1 FROM core.project WHERE address = 'S7-04 never written'`),
       ).toHaveLength(0);
+      // DI-03: no refused report was stored, and B holds only the reports seeded above.
+      expect(
+        await q(`SELECT 1 FROM events.data_issue WHERE description = $1`, DATA_ISSUE_NEVER),
+      ).toHaveLength(0);
+      expect(
+        await q(
+          `SELECT id FROM events.data_issue
+            WHERE (project_id = $1 OR asset_id = $2) AND description NOT LIKE 'S7-04 seeded report %'`,
+          B,
+          b1,
+        ),
+      ).toEqual([]);
+    });
+
+    it('GET /data-issues/mine lists the own report about A and never the own report about B', async () => {
+      const wrong: string[] = [];
+      for (const u of scopedCallers().filter((x) => allowedTo('GET /data-issues/mine', x))) {
+        const res = await call({ method: 'GET', url: '/v1/data-issues/mine?limit=100' }, u);
+        if (res.statusCode !== 200) {
+          wrong.push(`${u.key}: ${res.statusCode} ${res.body.slice(0, 160)}`);
+          continue;
+        }
+        const ids = res.json<{ items: { id: string }[] }>().items.map((i) => i.id);
+        if (!ids.includes(reportA.get(u.key)!)) wrong.push(`${u.key}: own A report missing`);
+        if (ids.includes(reportB.get(u.key)!)) wrong.push(`${u.key}: own B report listed`);
+      }
+      // The probe works: a caller that sees B lists its B report.
+      for (const u of ra.all().filter((x) => x.active && x.access?.allProjects)) {
+        if (!allowedTo('GET /data-issues/mine', u)) continue;
+        const res = await call({ method: 'GET', url: '/v1/data-issues/mine?limit=100' }, u);
+        const ids = res.json<{ items: { id: string }[] }>().items.map((i) => i.id);
+        if (!ids.includes(reportB.get(u.key)!))
+          wrong.push(`${u.key}: sees B but its B report is missing`);
+      }
+      expect(wrong).toEqual([]);
     });
 
     it('a refused CSV export writes no audit row and no file', async () => {
@@ -555,6 +632,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       ['GET /projects/:projectId/equipment', `/v1/projects/${A}/equipment?project=B_ID`],
       ['GET /admin/assets', '/v1/admin/assets?project=B_ID'],
       ['GET /admin/projects', '/v1/admin/projects?status=all&project=B_ID'],
+      ['GET /data-issues/mine', '/v1/data-issues/mine?projectId=B_ID&assetId=B_ASSET'],
     ])('%s with unknown parameters (%s) never widens the scope', async (key, template) => {
       const url = template.replace('B_ID', B).replace('B_ASSET', b1);
       for (const u of scopedCallers()) {

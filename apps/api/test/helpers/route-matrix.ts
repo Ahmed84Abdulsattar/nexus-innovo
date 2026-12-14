@@ -93,6 +93,25 @@ export const explorerBody = (assets: string[]): object => ({
   from: iso(6 * 3_600_000),
   to: iso(0),
 });
+/**
+ * The parameter key the matrix's data issue reports name (DI-03). The matrix test gives the assets of A and B a
+ * `telemetry.asset_parameter` row of this key, so the in-scope report passes the parameter check (step 3) and a B
+ * report is refused by scope, not by a missing key.
+ */
+export const DATA_ISSUE_KEY = 's7_04_report_hz';
+/** The description of every report the matrix expects to be refused (none may ever be stored). */
+export const DATA_ISSUE_NEVER = 'S7-04 never stored';
+/**
+ * A valid POST /v1/data-issues body (createDataIssueBodySchema). A unique description per call, so the DI-03
+ * duplicate guard (the same report by the same user within 60 s answers 200) never turns a 201 into a 200.
+ */
+export const dataIssueBody = (project: string, asset: string, n: number): object => ({
+  projectId: project,
+  assetId: asset,
+  parameterKey: DATA_ISSUE_KEY,
+  context: 'device_card',
+  description: `S7-04 report ${n}: the reading looks wrong.`,
+});
 const emptyItems = (body: string): string | null => {
   const items = (JSON.parse(body) as { items?: unknown[] }).items;
   return Array.isArray(items) && items.length === 0
@@ -240,6 +259,19 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     scoped: true,
     request: (d) => get(`/v1/assets/${d.asset}/events`),
   },
+
+  // ---- Data issue reports, the reporter's side (DI-03, ADR 0016) ----
+  // Each caller stores at most one report here (the out-of-scope calls are 404 and store nothing), far below the
+  // DI-03 limits (10 per hour, 30 per day); the description is unique per call (duplicate guard, see dataIssueBody).
+  'POST /data-issues': {
+    ok: 201,
+    scoped: true,
+    request: (d, c) => post('/v1/data-issues', dataIssueBody(d.project, d.asset, c.next())),
+  },
+  // Not `scoped`: the request names no project or asset, so there is no out-of-scope call. Its scope rule (only
+  // reports of projects the caller still sees, own ones included) is checked by the leak check: the matrix test
+  // stores a report of every caller in project B, and the foreign set holds the ids of B's reports.
+  'GET /data-issues/mine': { ok: 200, request: () => get('/v1/data-issues/mine') },
 
   // ---- Admin: audit ----
   'GET /admin/audit': {
@@ -525,6 +557,9 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'POST /events/read': p('events.read', HISTORY_ROLES),
   'GET /assets/:assetId/events': p('events.read', HISTORY_ROLES),
 
+  'POST /data-issues': p('data_issue.report', EVERY_ROLE),
+  'GET /data-issues/mine': p('data_issue.report', EVERY_ROLE),
+
   'GET /admin/audit': p('audit.read', ADMIN_ONLY),
 
   'GET /admin/users': p('admin.users.manage', ADMIN_ONLY),
@@ -572,6 +607,9 @@ const ALL_KEYS: PermissionKey[] = [
   'admin.integrations',
   'admin.settings',
   'audit.read',
+  'data_issue.report',
+  'data_issue.read',
+  'data_issue.resolve',
   'cctv.view',
   'media.read',
   'bim.view',
@@ -579,20 +617,24 @@ const ALL_KEYS: PermissionKey[] = [
 const READ: PermissionKey[] = ['portfolio.read', 'project.read', 'asset.read'];
 const HISTORY: PermissionKey[] = [...READ, 'telemetry.history', 'events.read'];
 const EXPLORER: PermissionKey[] = [...HISTORY, 'explorer.use', 'explorer.export'];
+/** Data issue reports (DI-02, migration 0021; Q95): every role reports; recipients also read and resolve. */
+const REPORT: PermissionKey[] = ['data_issue.report'];
+const RECIPIENT: PermissionKey[] = [...REPORT, 'data_issue.read', 'data_issue.resolve'];
 
 /**
  * The role seed, written out from docs/08 section 3 (the reserved cctv.view, media.read and bim.view are held by
- * admin only today: "(later)" for the others). Compared with `access.role` and `access.role_permission`.
+ * admin only today: "(later)" for the others). Compared with `access.role` and `access.role_permission`. docs/08
+ * gives the counts admin 18, leadership 10, project_manager 10, site_user 6, viewer 4.
  */
 export const SEEDED_ROLES: Record<
   RoleCode,
   { allProjects: boolean; permissions: PermissionKey[] }
 > = {
   admin: { allProjects: true, permissions: ALL_KEYS },
-  leadership: { allProjects: true, permissions: EXPLORER },
-  project_manager: { allProjects: false, permissions: EXPLORER },
-  site_user: { allProjects: false, permissions: HISTORY },
-  viewer: { allProjects: false, permissions: READ },
+  leadership: { allProjects: true, permissions: [...EXPLORER, ...RECIPIENT] },
+  project_manager: { allProjects: false, permissions: [...EXPLORER, ...RECIPIENT] },
+  site_user: { allProjects: false, permissions: [...HISTORY, ...REPORT] },
+  viewer: { allProjects: false, permissions: [...READ, ...REPORT] },
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -800,6 +842,63 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['body:assetId'],
     status: 404,
     request: (t) => post('/v1/explorer/export', explorerBody([t.ownAsset, t.asset])),
+  },
+  // DI-03: every refusal of the project or the asset is one "Not found." body (docs/10 POST /data-issues).
+  {
+    name: 'data issue, project in the body',
+    route: 'POST /data-issues',
+    probes: ['body:projectId'],
+    status: 404,
+    request: (t) =>
+      post('/v1/data-issues', {
+        projectId: t.project,
+        context: 'project',
+        description: DATA_ISSUE_NEVER,
+      }),
+  },
+  {
+    name: 'data issue, an own asset under a foreign project',
+    route: 'POST /data-issues',
+    probes: ['body:projectId'],
+    status: 404,
+    request: (t) =>
+      post('/v1/data-issues', {
+        projectId: t.project,
+        assetId: t.ownAsset,
+        parameterKey: DATA_ISSUE_KEY,
+        context: 'device_card',
+        description: DATA_ISSUE_NEVER,
+      }),
+  },
+  {
+    name: 'data issue, a foreign asset under an own project',
+    route: 'POST /data-issues',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) =>
+      post('/v1/data-issues', {
+        projectId: t.ownProject,
+        assetId: t.asset,
+        parameterKey: DATA_ISSUE_KEY,
+        context: 'device_card',
+        description: DATA_ISSUE_NEVER,
+      }),
+  },
+  {
+    name: 'data issue, a foreign asset under an own project at a time (the period rule)',
+    route: 'POST /data-issues',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) =>
+      post('/v1/data-issues', {
+        projectId: t.ownProject,
+        assetId: t.asset,
+        parameterKey: DATA_ISSUE_KEY,
+        dataFrom: iso(3_600_000),
+        dataTo: iso(60_000),
+        context: 'device_card',
+        description: DATA_ISSUE_NEVER,
+      }),
   },
   {
     name: 'admin asset list ?projectId=',
