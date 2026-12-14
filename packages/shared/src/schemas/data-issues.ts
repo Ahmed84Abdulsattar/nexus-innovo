@@ -52,7 +52,7 @@ export const DATA_ISSUE_MARK_ALL_MAX = 1_000;
  *   U+13430-U+1343F, as surrogate pairs.
  */
 const USER_TEXT_UNSAFE_CLASS =
-  '[\u0000-\u0009\u000B-\u001F\u007F-\u009F­͏؜ᅟᅠ឴឵᠋-᠏​-‏  ‪-‮⁠-⁯ㅤ︀-️﻿ﾠ￰-￻]|[\uDB40-\uDB43][\uDC00-\uDFFF]|\uD834[\uDD73-\uDD7A]|\uD82F[\uDCA0-\uDCA3]|\uD80D[\uDC30-\uDC3F]';
+  '[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB]|[\uDB40-\uDB43][\uDC00-\uDFFF]|\uD834[\uDD73-\uDD7A]|\uD82F[\uDCA0-\uDCA3]|\uD80D[\uDC30-\uDC3F]';
 const LONE_SURROGATE = '[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]';
 // The class lists combining marks (U+034F, the variation selectors) on purpose, one code unit at a time: they are what
 // it removes, so the "misleading character class" warning does not apply.
@@ -66,17 +66,27 @@ const KEY_UNSAFE = new RegExp(`${USER_TEXT_UNSAFE_CLASS}|${LONE_SURROGATE}|\n`);
  * Cleans a description or resolution note (plan DI-02 "Shared" item 4):
  *   1. a lone UTF-16 surrogate becomes U+FFFD (first, so stripping can never join two halves into a new character);
  *   2. CR LF and a lone CR become LF; a tab becomes one space (so "12.5<TAB>13.0" does not read "12.513.0");
- *   3. the unsafe characters above are removed (line feeds are kept);
- *   4. NFC normalisation (after stripping, so a removed joiner cannot leave a decomposed pair behind);
- *   5. trimmed.
- * The result may be empty; the schema refuses that (422).
+ *   3. the unsafe characters above are removed (line feeds are kept), then every other format character
+ *      (Unicode category Cf, for example U+0600 Arabic number sign or U+110BD Kaithi number sign; DI-02 security
+ *      review L3);
+ *   4. a run of combining marks is cut to its first three ("Zalgo" text cannot pile marks over other lines; L3);
+ *   5. NFC normalisation (after stripping, so a removed joiner cannot leave a decomposed pair behind);
+ *   6. trimmed.
+ * The result may be empty; the schema refuses that (422). The database CHECKs (migration 0021) refuse a subset of
+ * what is removed here, so any cleaned text is accepted there.
+ *
+ * Rendering (DI-05, DI-06): show the description and the note as text inside `<bdi>` (or `dir="auto"` with
+ * `unicode-bidi: isolate`), with `overflow-wrap: anywhere`, `white-space: pre-line` and the row clipped, so user text
+ * can never reorder or overflow the text around it.
  */
 export function cleanDataIssueText(raw: string): string {
   return raw
-    .replace(LONE_SURROGATE_G, '�')
+    .replace(LONE_SURROGATE_G, '\uFFFD')
     .replace(/\r\n?/g, '\n')
     .replace(/\t/g, ' ')
     .replace(USER_TEXT_UNSAFE_G, '')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/(\p{M}{3})\p{M}+/gu, '$1')
     .normalize('NFC')
     .trim();
 }
@@ -368,3 +378,34 @@ export type UpdateDataIssueBody = z.infer<typeof updateDataIssueBodySchema>;
 /** The report after the change (or unchanged, for a same-status no-op). */
 export const updateDataIssueResponseSchema = dataIssueItemSchema;
 export type UpdateDataIssueResponse = z.infer<typeof updateDataIssueResponseSchema>;
+
+// ---- Audit details (DI-02 security review L4) ----
+// The description and the note are user free text and never go into audit.log (ADR 0016 section 5). These schemas are
+// strict: DI-03 and DI-04 parse the details with them before audit.record, so an extra key (a description, a note,
+// anything else) throws instead of being written.
+
+/** `details` of the audit action `data_issue.reported` (target: the data_issue id). */
+export const dataIssueReportedAuditDetailsSchema = z.strictObject({
+  projectId: z.uuid(),
+  assetId: z.uuid().nullable(),
+  parameterKey: z
+    .string()
+    .min(1)
+    .refine((v) => dataIssueTextLength(v) <= DATA_ISSUE_PARAMETER_KEY_MAX_CHARS, {
+      message: `Must be at most ${DATA_ISSUE_PARAMETER_KEY_MAX_CHARS} characters.`,
+    })
+    .nullable(),
+  context: z.string().regex(/^[a-z_]{1,32}$/),
+});
+export type DataIssueReportedAuditDetails = z.infer<typeof dataIssueReportedAuditDetailsSchema>;
+
+/** `details` of the audit action `data_issue.status_changed`: the statuses and the note's length, never the note. */
+export const dataIssueStatusChangedAuditDetailsSchema = z.strictObject({
+  projectId: z.uuid(),
+  before: dataIssueStatusSchema,
+  after: dataIssueStatusSchema,
+  noteLength: z.number().int().min(0).max(DATA_ISSUE_TEXT_MAX_CHARS),
+});
+export type DataIssueStatusChangedAuditDetails = z.infer<
+  typeof dataIssueStatusChangedAuditDetailsSchema
+>;

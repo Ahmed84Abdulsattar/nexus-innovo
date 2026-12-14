@@ -88,7 +88,7 @@ describe('data issue settings', () => {
     expect(invalid).toEqual([key]);
   });
 
-  it('cross-field rule: a daily limit below the hourly one lowers the hourly limit to it (never raises one; Q103)', () => {
+  it('cross-field rule: a daily limit below the hourly one lowers the hourly limit to it (never raises one; Q109)', () => {
     expect(parseDataIssueSettings({ [HOUR]: 20, [DAY]: 5 })).toEqual({
       settings: { maxPerUserPerHour: 5, maxPerUserPerDay: 5, unreadWindowDays: 30 },
       invalid: [HOUR, DAY],

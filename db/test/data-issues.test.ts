@@ -28,6 +28,9 @@ const SETTINGS: Record<string, number> = {
   'data_issue.unread_window_days': 30,
 };
 
+/** A resolution time after any reported_at of these tests (CHECK data_issue_resolved_after_report_chk). */
+const RESOLVED_AT = '2099-01-01T00:00:00Z';
+
 const sqlState = (p: Promise<unknown>): Promise<string | undefined> =>
   p.then(
     () => undefined,
@@ -178,18 +181,40 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
       ['empty description', { description: '' }],
       ['description over 1,000', { description: 'x'.repeat(1001) }],
       ['unknown status', { status: 'closed' }],
-      ['open with resolved_at', { resolved_at: '2026-01-01T00:00:00Z' }],
+      ['open with resolved_at', { resolved_at: RESOLVED_AT }],
       ['open with resolved_by', { resolved_by: 'RESOLVER' }],
       ['open with a note', { resolution_note: 'done' }],
-      ['resolved without resolved_by', { status: 'resolved', resolved_at: '2026-01-01T00:00:00Z' }],
+      ['resolved without resolved_by', { status: 'resolved', resolved_at: RESOLVED_AT }],
       ['resolved without resolved_at', { status: 'resolved', resolved_by: 'RESOLVER' }],
       [
         'resolved with an empty note',
-        { status: 'resolved', resolved_at: '2026-01-01T00:00:00Z', resolved_by: 'RESOLVER', resolution_note: '' },
+        { status: 'resolved', resolved_at: RESOLVED_AT, resolved_by: 'RESOLVER', resolution_note: '' },
+      ],
+      ['resolved before it was reported (L1)', { status: 'resolved', resolved_at: '2001-01-01T00:00:00Z', resolved_by: 'RESOLVER' }],
+      // Free text content (security review L2): a subset of what cleanDataIssueText removes.
+      ['a description that is only spaces and line feeds', { description: ' \n \n ' }],
+      ['a description with a tab', { description: 'a\tb' }],
+      ['a description with a C0 control', { description: 'a\u{0007}b' }],
+      ['a description with CR', { description: 'a\rb' }],
+      ['a description with a C1 control (NEL)', { description: 'a\u{0085}b' }],
+      ['a description with a zero-width space', { description: 'a\u{200B}b' }],
+      ['a description with an LRM', { description: 'a\u{200E}b' }],
+      ['a description with a line separator', { description: 'a\u{2028}b' }],
+      ['a description with a bidi override', { description: 'a\u{202E}b' }],
+      ['a description with a bidi isolate', { description: 'a\u{2066}b' }],
+      ['a description with a word joiner', { description: 'a\u{2060}b' }],
+      ['a description with a BOM', { description: '\u{FEFF}ab' }],
+      [
+        'a resolved note that is blank',
+        { status: 'resolved', resolved_at: RESOLVED_AT, resolved_by: 'RESOLVER', resolution_note: '\n  ' },
+      ],
+      [
+        'a resolved note with a bidi override',
+        { status: 'resolved', resolved_at: RESOLVED_AT, resolved_by: 'RESOLVER', resolution_note: 'ok\u{202E}' },
       ],
       [
         'resolved with a note over 1,000',
-        { status: 'resolved', resolved_at: '2026-01-01T00:00:00Z', resolved_by: 'RESOLVER', resolution_note: 'x'.repeat(1001) },
+        { status: 'resolved', resolved_at: RESOLVED_AT, resolved_by: 'RESOLVER', resolution_note: 'x'.repeat(1001) },
       ],
     ])('CHECK refuses %s (23514)', async (_name, patch) => {
       const resolved = Object.fromEntries(
@@ -204,10 +229,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
       ['a reading time only', { data_from: '2026-01-01T00:00:00Z' }],
       ['a range', { data_from: '2026-01-01T00:00:00Z', data_to: '2026-01-01T00:00:01Z' }],
       ['32-character context', { context: 'a_'.repeat(16) }],
-      ['resolved without a note', { status: 'resolved', resolved_at: '2026-01-01T00:00:00Z', resolved_by: 'RESOLVER' }],
+      ['a description with line feeds, Arabic, emoji and a no-break space', { description: 'line 1\n\u{0645}\u{1F525}\u{00A0}x' }],
+      ['a description with a soft hyphen (cleaned by the API, not refused by the CHECK)', { description: 'a\u{00AD}b' }],
+      ['resolved without a note', { status: 'resolved', resolved_at: RESOLVED_AT, resolved_by: 'RESOLVER' }],
       [
         'resolved with a note',
-        { status: 'resolved', resolved_at: '2026-01-01T00:00:00Z', resolved_by: 'RESOLVER', resolution_note: 'x'.repeat(1000) },
+        { status: 'resolved', resolved_at: RESOLVED_AT, resolved_by: 'RESOLVER', resolution_note: 'x'.repeat(1000) },
       ],
     ])('CHECK accepts %s', async (_name, patch) => {
       const resolved = Object.fromEntries(
@@ -225,6 +252,71 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
           admin.query(`INSERT INTO events.data_issue_read (user_id, data_issue_id) VALUES ($1, $2)`, [reporter, randomUUID()]),
         ),
       ).toBe('23503');
+    });
+  });
+
+  describe('resolution guard (trigger data_issue_resolution_guard, security review L1)', () => {
+    const resolve = async (id: string): Promise<void> => {
+      await admin.query(
+        `UPDATE events.data_issue SET status = 'resolved', resolved_at = '2001-01-01', resolved_by = $2, resolution_note = 'n' WHERE id = $1`,
+        [id, resolver],
+      );
+    };
+
+    it('stamps resolved_at = now() on resolve, whatever was sent (even by the administrator)', async () => {
+      const id = await insertIssue();
+      await resolve(id);
+      const r = await admin.query(
+        `SELECT resolved_at > now() - interval '1 minute' AS stamped, resolved_at >= reported_at AS ordered FROM events.data_issue WHERE id = $1`,
+        [id],
+      );
+      expect(r.rows[0]).toEqual({ stamped: true, ordered: true });
+    });
+
+    it('refuses any change of resolved_at, resolved_by or the note while the status stays (42501)', async () => {
+      const id = await insertIssue();
+      await resolve(id);
+      for (const set of [`resolved_at = now() - interval '1 day'`, `resolved_by = '${reporter}'`, `resolution_note = 'rewritten'`, `resolution_note = NULL`]) {
+        expect(await sqlState(admin.query(`UPDATE events.data_issue SET ${set} WHERE id = $1`, [id])), set).toBe('42501');
+        expect(
+          await sqlState(admin.query(`UPDATE events.data_issue SET status = 'resolved', ${set} WHERE id = $1`, [id])),
+          set,
+        ).toBe('42501');
+      }
+      await expect(admin.query(`UPDATE events.data_issue SET resolved_by = $2 WHERE id = $1`, [id, reporter])).rejects.toThrow(
+        /the resolution changes only with the status/,
+      );
+      // An open report cannot gain a resolution without the status either.
+      const open = await insertIssue();
+      expect(await sqlState(admin.query(`UPDATE events.data_issue SET resolved_by = $2 WHERE id = $1`, [open, resolver]))).toBe('42501');
+      // Writing the same values is a no-op, not a change.
+      await admin.query(`UPDATE events.data_issue SET resolution_note = resolution_note, resolved_at = resolved_at WHERE id = $1`, [id]);
+    });
+
+    it('clears all three on reopen, and stamps a new resolved_at on a second resolve', async () => {
+      const id = await insertIssue();
+      await resolve(id);
+      await admin.query(`UPDATE events.data_issue SET status = 'open', resolution_note = 'kept?' WHERE id = $1`, [id]);
+      const open = await admin.query(`SELECT resolved_at, resolved_by, resolution_note FROM events.data_issue WHERE id = $1`, [id]);
+      expect(open.rows[0]).toEqual({ resolved_at: null, resolved_by: null, resolution_note: null });
+      await admin.query(`UPDATE events.data_issue SET status = 'resolved', resolved_by = $2 WHERE id = $1`, [id, reporter]);
+      const again = await admin.query(
+        `SELECT resolved_by, resolution_note, resolved_at > now() - interval '1 minute' AS stamped FROM events.data_issue WHERE id = $1`,
+        [id],
+      );
+      expect(again.rows[0]).toEqual({ resolved_by: reporter, resolution_note: null, stamped: true });
+    });
+
+    it('resolving without resolved_by still fails the CHECK (23514)', async () => {
+      const id = await insertIssue();
+      expect(await sqlState(admin.query(`UPDATE events.data_issue SET status = 'resolved' WHERE id = $1`, [id]))).toBe('23514');
+    });
+
+    it('is a plain trigger function with a pinned search_path (not SECURITY DEFINER)', async () => {
+      const r = await admin.query(
+        `SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'events.data_issue_resolution_guard'::regproc`,
+      );
+      expect(r.rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
     });
   });
 
@@ -285,23 +377,57 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
       });
     });
 
-    it.each(['nexus_api', 'entra api member'])('%s resolves and reopens (status and resolution columns only)', async (who) => {
+    it.each(['nexus_api', 'entra api member'])(
+      '%s resolves (resolved_at stamped by the trigger) and reopens (all three cleared by the trigger)',
+      async (who) => {
+        const role = who === 'nexus_api' ? 'nexus_api' : entraApi;
+        const id = await insertIssue();
+        await as(role, async (c) => {
+          await c.query(
+            `UPDATE events.data_issue SET status = 'resolved', resolved_by = $2, resolution_note = 'Checked' WHERE id = $1`,
+            [id, resolver],
+          );
+          const r = await c.query(
+            `SELECT status, resolved_by, resolution_note, resolved_at > now() - interval '1 minute' AS stamped
+               FROM events.data_issue WHERE id = $1`,
+            [id],
+          );
+          expect(r.rows[0]).toEqual({ status: 'resolved', resolved_by: resolver, resolution_note: 'Checked', stamped: true });
+          await c.query(`UPDATE events.data_issue SET status = 'open' WHERE id = $1`, [id]);
+        });
+        const r = await admin.query(`SELECT status, resolved_at, resolved_by, resolution_note FROM events.data_issue WHERE id = $1`, [id]);
+        expect(r.rows[0]).toEqual({ status: 'open', resolved_at: null, resolved_by: null, resolution_note: null });
+      },
+    );
+
+    it.each(['nexus_api', 'entra api member'])('%s cannot store unsafe text (23514, L2)', async (who) => {
       const role = who === 'nexus_api' ? 'nexus_api' : entraApi;
       const id = await insertIssue();
       await as(role, async (c) => {
-        await c.query(
-          `UPDATE events.data_issue SET status = 'resolved', resolved_at = now(), resolved_by = $2, resolution_note = 'Checked'
-            WHERE id = $1`,
-          [id, resolver],
-        );
-        await c.query(
-          `UPDATE events.data_issue SET status = 'open', resolved_at = NULL, resolved_by = NULL, resolution_note = NULL, updated_at = now()
-            WHERE id = $1`,
-          [id],
-        );
+        for (const description of ['a\u{202E}b', 'a\u{001B}b', ' \n ', 'a\tb', '\u{FEFF}']) {
+          expect(
+            await sqlState(
+              c.query(
+                `INSERT INTO events.data_issue (project_id, context, description, reported_by) VALUES ($1, 'project', $2, $3)`,
+                [projectA, description, reporter],
+              ),
+            ),
+            JSON.stringify(description),
+          ).toBe('23514');
+        }
+        for (const note of ['ok\u{2066}', '\n', 'a\u{0085}b']) {
+          expect(
+            await sqlState(
+              c.query(`UPDATE events.data_issue SET status = 'resolved', resolved_by = $2, resolution_note = $3 WHERE id = $1`, [
+                id,
+                resolver,
+                note,
+              ]),
+            ),
+            JSON.stringify(note),
+          ).toBe('23514');
+        }
       });
-      const r = await admin.query(`SELECT status, resolved_by FROM events.data_issue WHERE id = $1`, [id]);
-      expect(r.rows[0]).toEqual({ status: 'open', resolved_by: null });
     });
 
     it.each(['nexus_api', 'entra api member'])(
@@ -323,6 +449,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
           `UPDATE events.data_issue SET data_to = now() WHERE id = '${issueId}'`,
           `UPDATE events.data_issue SET context = 'project' WHERE id = '${issueId}'`,
           `UPDATE events.data_issue SET id = gen_random_uuid() WHERE id = '${issueId}'`,
+          `UPDATE events.data_issue SET resolved_at = now() WHERE id = '${issueId}'`,
+          `UPDATE events.data_issue SET updated_at = now() WHERE id = '${issueId}'`,
           `UPDATE events.data_issue_read SET read_at = now()`,
         ];
         await as(role, async (c) => {
@@ -376,7 +504,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
           privilege_type: 'INSERT',
           cols: 'asset_id,context,data_from,data_to,description,parameter_key,project_id,reported_by',
         },
-        { table_name: 'data_issue', privilege_type: 'UPDATE', cols: 'resolution_note,resolved_at,resolved_by,status,updated_at' },
+        { table_name: 'data_issue', privilege_type: 'UPDATE', cols: 'resolution_note,resolved_by,status' },
         { table_name: 'data_issue_read', privilege_type: 'INSERT', cols: 'data_issue_id,user_id' },
       ]);
     });
@@ -409,13 +537,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
             );
           }
         }
-        for (const key of ['data_issue.new_limit', ' DATA_ISSUE.max_per_user_per_hour ', 'Data_Issue.x']) {
+        for (const key of ['data_issue.new_limit', ' DATA_ISSUE.max_per_user_per_hour ', 'Data_Issue.x', 'data_issue .x', 'data_\tissue.x']) {
           expect(await sqlState(c.query(`INSERT INTO core.setting (key, value) VALUES ($1, '5')`, [key])), key).toBe('42501');
         }
         // The named branch (not only the allowlist's ELSE) refuses it.
         await expect(
           c.query(`UPDATE core.setting SET value = '1000' WHERE key = 'data_issue.max_per_user_per_hour'`),
         ).rejects.toThrow(/"data_issue.max_per_user_per_hour" is deploy-only: the API role may not write it \(data issue limits, ADR 0016\)/);
+        // White space is removed before the prefix test (I1), so a padded key also hits the named branch.
+        await expect(
+          c.query(`INSERT INTO core.setting (key, value) VALUES ('data_issue .x', '5')`),
+        ).rejects.toThrow(/\(data issue limits, ADR 0016\)/);
       });
       const r = await admin.query(`SELECT value FROM core.setting WHERE key = 'data_issue.max_per_user_per_hour'`);
       expect(r.rows[0].value).toBe(10);
@@ -466,6 +598,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
       expect(all.rows[0].n).toBe(18);
     });
 
+    it('describes leadership and project managers as receiving and resolving reports (I4)', async () => {
+      const r = await admin.query<{ code: string; description: string }>(
+        `SELECT code, description FROM access.role WHERE code IN ('leadership', 'project_manager') ORDER BY code`,
+      );
+      expect(r.rows).toEqual([
+        { code: 'leadership', description: 'All projects, read; receives and resolves data issue reports' },
+        {
+          code: 'project_manager',
+          description: 'Assigned projects, read + explorer; receives and resolves data issue reports',
+        },
+      ]);
+    });
+
     it('the API cannot grant itself one (reference data, 42501)', async () => {
       await as(entraApi, async (c) => {
         expect(
@@ -489,20 +634,74 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
                  (SELECT count(*)::int FROM access.permission WHERE key LIKE 'data\\_issue.%') AS permissions,
                  (SELECT count(*)::int FROM access.role_permission WHERE permission_key LIKE 'data\\_issue.%') AS grants,
                  (SELECT count(*)::int FROM core.setting WHERE key LIKE 'data\\_issue.%') AS settings,
-                 (SELECT prosrc LIKE '%data_issue.%' FROM pg_proc WHERE oid = 'core.guard_setting_write'::regproc) AS guard`)
+                 (SELECT prosrc LIKE '%(data issue limits, ADR 0016)%' FROM pg_proc WHERE oid = 'core.guard_setting_write'::regproc) AS guard,
+                 to_regproc('events.data_issue_resolution_guard') IS NOT NULL AS trigger,
+                 (SELECT description FROM access.role WHERE code = 'leadership') AS leadership`)
       ).rows[0];
     try {
       await c.connect();
-      const up = { issue: true, read: true, permissions: 3, grants: 11, settings: 3, guard: true };
+      const up = {
+        issue: true,
+        read: true,
+        permissions: 3,
+        grants: 11,
+        settings: 3,
+        guard: true,
+        trigger: true,
+        leadership: 'All projects, read; receives and resolves data issue reports',
+      };
       expect(await state()).toEqual(up);
       const down = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0021.length, confirmDatabase: fresh.name });
       expect([...down.applied].sort()).toEqual(FROM_0021);
-      expect(await state()).toEqual({ issue: false, read: false, permissions: 0, grants: 0, settings: 0, guard: false });
+      expect(await state()).toEqual({
+        issue: false,
+        read: false,
+        permissions: 0,
+        grants: 0,
+        settings: 0,
+        guard: false,
+        trigger: false,
+        leadership: 'All projects, read',
+      });
       const again = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(again.applied).toEqual(FROM_0021);
       expect(await state()).toEqual(up);
       const worker = await c.query(`SELECT has_table_privilege('nexus_worker', 'events.data_issue', 'SELECT') AS has`);
       expect(worker.rows[0].has).toBe(false);
+    } finally {
+      await c.end();
+      await fresh.drop();
+    }
+  });
+
+  it('the down refuses to drop reports unless nexus.allow_lossy_down = 0021 (L5)', async () => {
+    const fresh = await createTestDatabase();
+    const c = new pg.Client({ connectionString: fresh.adminUrl });
+    const tableExists = async (): Promise<boolean> =>
+      (await c.query(`SELECT to_regclass('events.data_issue') IS NOT NULL AS x`)).rows[0].x;
+    const down = (): Promise<unknown> =>
+      migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0021.length, confirmDatabase: fresh.name });
+    try {
+      await c.connect();
+      const p = randomUUID();
+      const u = randomUUID();
+      await c.query(`INSERT INTO core.project (id, name) VALUES ($1, 'Lossy down')`, [p]);
+      await c.query(`INSERT INTO access.app_user (id, entra_oid, tenant_id) VALUES ($1, $2, $3)`, [u, randomUUID(), randomUUID()]);
+      await c.query(
+        `INSERT INTO events.data_issue (project_id, context, description, reported_by) VALUES ($1, 'project', 'Keep me', $2)`,
+        [p, u],
+      );
+      await expect(down()).rejects.toThrow(/would drop every data issue report/);
+      expect(await tableExists()).toBe(true);
+      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0021-not'`);
+      await expect(down()).rejects.toThrow(/would drop every data issue report/);
+      expect(await tableExists()).toBe(true);
+      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0021'`);
+      await down();
+      expect(await tableExists()).toBe(false);
+      await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
+      await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
+      expect(await tableExists()).toBe(true);
     } finally {
       await c.end();
       await fresh.drop();

@@ -22,3 +22,4 @@ export { createDatabase, type CreateDatabaseOptions, type Database } from './kys
 // The lock key shared by test-template builds and the real-API e2e set-up (apps/web/e2e-api).
 export { SERVER_ROLE_LOCK } from './locks.js';
 export type * from './types.js';
+export type { DataIssueApiInsert, DataIssueApiUpdate } from './data-issues.js';

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUDIT_ACTIONS,
+  dataIssueReportedAuditDetailsSchema,
+  dataIssueStatusChangedAuditDetailsSchema,
   cleanDataIssueText,
   createDataIssueBodySchema,
   DATA_ISSUE_CONTEXTS,
@@ -46,22 +48,45 @@ describe('cleanDataIssueText / dataIssueTextSchema (hostile text)', () => {
       'abcdef',
     ],
     ['DEL and C1 removed (incl. NEL U+0085)', 'a\u007fb\u0085c\u009fd', 'abcd'],
-    ['bidi overrides and embeddings removed', 'a‮b‪c‭d', 'abcd'],
-    ['bidi isolates removed', 'a⁦b⁧c⁨d⁩e', 'abcde'],
-    ['zero-width and marks removed', 'a​b‌c‍d‎e‏f؜g﻿h', 'abcdefgh'],
-    ['line and paragraph separators removed', 'a b c', 'abc'],
-    ['soft hyphen, CGJ, word joiner removed', 'a­b͏c⁠d', 'abcd'],
-    ['Hangul fillers and Khmer vowels removed', 'aᅟbㅤcﾠd឴e', 'abcde'],
-    ['variation selectors removed', 'a️b󠄀c', 'abc'],
-    ['tag characters removed', 'ok󠁁󠁿', 'ok'],
-    ['musical format and shorthand controls removed', 'a𝅳b𛲠c𓐰d', 'abcd'],
-    ['interlinear annotation removed', 'a￹b￻c', 'abc'],
-    ['a lone surrogate becomes U+FFFD', 'a\uD800b', 'a�b'],
-    ['a removed char between two halves never joins them', '\uDB40​\uDC41', '��'],
-    ['NFC', 'café', 'café'],
-    ['emoji and Arabic kept', 'Pump 3 \u{1F525} مضخة', 'Pump 3 \u{1F525} مضخة'],
-    ['no-break space kept', 'a b', 'a b'],
+    ['bidi overrides and embeddings removed', 'a\u202Eb\u202Ac\u202Dd', 'abcd'],
+    ['bidi isolates removed', 'a\u2066b\u2067c\u2068d\u2069e', 'abcde'],
+    [
+      'zero-width and marks removed',
+      'a\u200Bb\u200Cc\u200Dd\u200Ee\u200Ff\u061Cg\uFEFFh',
+      'abcdefgh',
+    ],
+    ['line and paragraph separators removed', 'a\u2028b\u2029c', 'abc'],
+    ['soft hyphen, CGJ, word joiner removed', 'a\u00ADb\u034Fc\u2060d', 'abcd'],
+    ['Hangul fillers and Khmer vowels removed', 'a\u115Fb\u3164c\uFFA0d\u17B4e', 'abcde'],
+    ['variation selectors removed', 'a\uFE0Fb\uDB40\uDD00c', 'abc'],
+    ['tag characters removed', 'ok\uDB40\uDC41\uDB40\uDC7F', 'ok'],
+    [
+      'musical format and shorthand controls removed',
+      'a\uD834\uDD73b\uD82F\uDCA0c\uD80D\uDC30d',
+      'abcd',
+    ],
+    ['interlinear annotation removed', 'a\uFFF9b\uFFFBc', 'abc'],
+    ['a lone surrogate becomes U+FFFD', 'a\uD800b', 'a\uFFFDb'],
+    ['a removed char between two halves never joins them', '\uDB40\u200B\uDC41', '\uFFFD\uFFFD'],
+    ['NFC', 'cafe\u0301', 'caf\u00E9'],
+    [
+      'emoji and Arabic kept',
+      'Pump 3 \u{1F525} \u0645\u0636\u062E\u0629',
+      'Pump 3 \u{1F525} \u0645\u0636\u062E\u0629',
+    ],
+    ['no-break space kept', 'a\u00A0b', 'a\u00A0b'],
     ['newlines kept', 'line 1\nline 2', 'line 1\nline 2'],
+    // Security review L3: every other format character (Cf) goes too, and a run of combining marks is cut to 3.
+    ['Arabic number sign (Cf) removed', 'a\u{0600}1\u{06DD}2', 'a12'],
+    ['Kaithi number sign (Cf, astral) removed', 'a\u{110BD}b', 'ab'],
+    ['Mongolian vowel separator and interlinear anchor removed', 'a\u{180E}b\u{FFF9}c', 'abc'],
+    ['Zalgo: 10 combining marks keep 3', `x${'\u{0336}'.repeat(10)}y`, `x${'\u{0336}'.repeat(3)}y`],
+    ['Zalgo on each letter', `a${'\u{0300}\u{0336}'.repeat(4)}`, `\u{00E0}\u{0336}\u{0300}`], // 3 marks kept, then NFC reorders and composes
+    [
+      'Arabic with two diacritics kept (in canonical order)',
+      '\u{0645}\u{064E}\u{0651}',
+      '\u{0645}\u{064E}\u{0651}',
+    ],
   ])('%s', (_name, input, expected) => {
     expect(cleanDataIssueText(input)).toBe(expected);
     const parsed = text.safeParse(input);
@@ -72,9 +97,9 @@ describe('cleanDataIssueText / dataIssueTextSchema (hostile text)', () => {
   it.each([
     ['empty', ''],
     ['spaces only', '   '],
-    ['controls only', '\u0000\u0007‮'],
+    ['controls only', '\u0000\u0007\u202E'],
     ['newlines only', '\n\n\r\n'],
-    ['invisible only', '​﻿󠁁'],
+    ['invisible only', '\u200B\uFEFF\uDB40\uDC41'],
   ])('refuses text that is empty after cleaning: %s', (_name, input) => {
     expect(text.safeParse(input).success).toBe(false);
   });
@@ -87,12 +112,12 @@ describe('cleanDataIssueText / dataIssueTextSchema (hostile text)', () => {
     expect(dataIssueTextLength(emoji)).toBe(1000);
     expect(text.safeParse(emoji).success).toBe(true);
     // Invisible padding does not count once removed.
-    expect(text.safeParse(`${'x'.repeat(1000)}${'​'.repeat(500)}`).success).toBe(true);
+    expect(text.safeParse(`${'x'.repeat(1000)}${'\u200B'.repeat(500)}`).success).toBe(true);
   });
 
   it('refuses raw input over 4 code units per allowed character before cleaning', () => {
-    expect(text.safeParse(`x${'​'.repeat(4000)}`).success).toBe(false);
-    expect(text.safeParse(`x${'​'.repeat(3999)}`).success).toBe(true);
+    expect(text.safeParse(`x${'\u200B'.repeat(4000)}`).success).toBe(false);
+    expect(text.safeParse(`x${'\u200B'.repeat(3999)}`).success).toBe(true);
   });
 
   it('keeps at most 20 lines', () => {
@@ -137,7 +162,7 @@ describe('dataIssueParameterKeySchema', () => {
     expect(dataIssueParameterKeySchema.safeParse('').success).toBe(false);
   });
 
-  it.each(['a\u0000b', 'a\nb', 'a\tb', 'a‮b', 'a​b', 'a󠁁', 'a\uD800'])(
+  it.each(['a\u0000b', 'a\nb', 'a\tb', 'a\u202Eb', 'a\u200Bb', 'a\uDB40\uDC41', 'a\uD800'])(
     'refuses an unsafe key %j',
     (key) => {
       expect(dataIssueParameterKeySchema.safeParse(key).success).toBe(false);
@@ -151,7 +176,10 @@ describe('createDataIssueBodySchema', () => {
   const iso = (ms: number): string => new Date(ms).toISOString();
 
   it('accepts a project-only report and cleans the description', () => {
-    const r = createDataIssueBodySchema.parse({ ...base, description: ' ‮Wrong​ value ' });
+    const r = createDataIssueBodySchema.parse({
+      ...base,
+      description: ' \u202EWrong\u200B value ',
+    });
     expect(r).toEqual({ ...base, description: 'Wrong value' });
   });
 
@@ -180,7 +208,7 @@ describe('createDataIssueBodySchema', () => {
     ['dataFrom in the future', { dataFrom: new Date(Date.now() + 3_600_000).toISOString() }],
     ['unknown context', { context: 'portfolio' }],
     ['bad project id', { projectId: 'not-a-uuid' }],
-    ['empty description', { description: '​' }],
+    ['empty description', { description: '\u200B' }],
     ['description over 1,000', { description: 'x'.repeat(1001) }],
   ])('refuses %s', (_name, patch) => {
     expect(createDataIssueBodySchema.safeParse({ ...base, ...patch }).success).toBe(false);
@@ -209,7 +237,7 @@ describe('read and resolve bodies', () => {
   it('resolve with an optional cleaned note, or open with nothing else', () => {
     expect(updateDataIssueBodySchema.parse({ status: 'resolved' })).toEqual({ status: 'resolved' });
     expect(
-      updateDataIssueBodySchema.parse({ status: 'resolved', note: ' Checked‮ on site ' }),
+      updateDataIssueBodySchema.parse({ status: 'resolved', note: ' Checked\u202E on site ' }),
     ).toEqual({
       status: 'resolved',
       note: 'Checked on site',
@@ -254,5 +282,54 @@ describe('response items', () => {
       read: false,
     };
     expect(dataIssueItemSchema.parse(item)).toEqual(item);
+  });
+});
+
+describe('audit details (security review L4: never the description or the note)', () => {
+  const reported = { projectId: P, assetId: A, parameterKey: 'fuel_level', context: 'device_card' };
+  const changed = { projectId: P, before: 'open', after: 'resolved', noteLength: 12 };
+
+  it('accept the planned keys', () => {
+    expect(dataIssueReportedAuditDetailsSchema.parse(reported)).toEqual(reported);
+    expect(
+      dataIssueReportedAuditDetailsSchema.parse({ ...reported, assetId: null, parameterKey: null }),
+    ).toMatchObject({ assetId: null, parameterKey: null });
+    expect(dataIssueStatusChangedAuditDetailsSchema.parse(changed)).toEqual(changed);
+    expect(
+      dataIssueStatusChangedAuditDetailsSchema.parse({ ...changed, noteLength: 0 }),
+    ).toBeTruthy();
+  });
+
+  it.each(['description', 'note', 'resolutionNote', 'text'])('throw on an extra key: %s', (key) => {
+    expect(() =>
+      dataIssueReportedAuditDetailsSchema.parse({ ...reported, [key]: 'free text' }),
+    ).toThrow();
+    expect(() =>
+      dataIssueStatusChangedAuditDetailsSchema.parse({ ...changed, [key]: 'free text' }),
+    ).toThrow();
+  });
+
+  it('refuse out-of-range values', () => {
+    expect(() =>
+      dataIssueReportedAuditDetailsSchema.parse({ ...reported, parameterKey: 'k'.repeat(129) }),
+    ).toThrow();
+    expect(() =>
+      dataIssueReportedAuditDetailsSchema.parse({ ...reported, context: 'x'.repeat(33) }),
+    ).toThrow();
+    expect(() =>
+      dataIssueReportedAuditDetailsSchema.parse({ ...reported, context: 'Device card' }),
+    ).toThrow();
+    expect(() =>
+      dataIssueReportedAuditDetailsSchema.parse({ projectId: P, context: 'project' }),
+    ).toThrow();
+    expect(() =>
+      dataIssueStatusChangedAuditDetailsSchema.parse({ ...changed, noteLength: 1001 }),
+    ).toThrow();
+    expect(() =>
+      dataIssueStatusChangedAuditDetailsSchema.parse({ ...changed, noteLength: -1 }),
+    ).toThrow();
+    expect(() =>
+      dataIssueStatusChangedAuditDetailsSchema.parse({ ...changed, after: 'closed' }),
+    ).toThrow();
   });
 });

@@ -227,7 +227,7 @@ export function parseSiteCatalogueSettings(
  *
  * Cross-field rule: the daily limit must be at least the hourly one. When it is not, the hourly limit is lowered to
  * the daily one (the stricter reading: the fallback never raises a stored limit), and both keys are listed in
- * `invalid`. Open question Q103 asks whether both should fall back to their defaults instead.
+ * `invalid`. Open question Q109 asks whether both should fall back to their defaults instead.
  */
 export const DATA_ISSUE_SETTING_KEYS = [
   'data_issue.max_per_user_per_hour',

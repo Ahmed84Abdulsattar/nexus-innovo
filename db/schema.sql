@@ -48,7 +48,7 @@ END $$;
 -- principal that is a member of it) may write only the four admin-editable keys, each as a number inside the
 -- bounds of ADMIN_EDITABLE_SETTINGS (packages/shared/src/settings.ts); everything else is refused by default.
 -- Checked for current_user and session_user; a session that is also a member of nexus_migrator passes.
--- The prefix data_issue. (trimmed, any case) is also refused by name, before the allowlist (migration 0021, ADR 0016).
+-- The prefix data_issue. (white space removed, any case) is also refused by name, before the allowlist (migration 0021, ADR 0016).
 CREATE OR REPLACE FUNCTION core.guard_setting_write() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog
@@ -73,7 +73,8 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   -- Data issue limits are deploy-only by name (migration 0021, ADR 0016), whatever the allowlist below says.
-  IF starts_with(lower(btrim(NEW.key)), 'data_issue.') THEN
+  -- Every white-space character is removed first, so a padded or split key is caught too (security review I1).
+  IF lower(regexp_replace(NEW.key, '[[:space:]]', '', 'g')) LIKE 'data\_issue.%' THEN
     RAISE EXCEPTION 'core.setting key "%" is deploy-only: the API role may not write it (data issue limits, ADR 0016)', NEW.key
       USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -1384,8 +1385,9 @@ CREATE TABLE events.event_read (
 -- shown in-app to the holders of data_issue.read whose scope includes project_id. NOT a DATOMS event: never in
 -- events.event, never counted by the events unread count, and it changes no data. Owned by the API module
 -- data-issues. Never deleted (nobody has DELETE; no purge, as for Q74). Not partitioned (a few rows a day).
--- The API may insert the report columns (never id, reported_at, status or the resolution) and update only the
--- status and resolution columns; the worker has no privilege on either table (db/roles.sql).
+-- The API may insert the report columns (never id, reported_at, status or the resolution) and update only status,
+-- resolved_by and resolution_note (resolved_at is stamped by the resolution guard below); the worker has no
+-- privilege on either table (db/roles.sql).
 CREATE TABLE events.data_issue (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id      uuid NOT NULL REFERENCES core.project(id),     -- checked in the reporter's scope at creation; never updated
@@ -1413,13 +1415,50 @@ CREATE TABLE events.data_issue (
     (status = 'open' AND resolved_at IS NULL AND resolved_by IS NULL AND resolution_note IS NULL)
     OR (status = 'resolved' AND resolved_at IS NOT NULL AND resolved_by IS NOT NULL)
   ),
-  CONSTRAINT data_issue_resolution_note_len_chk CHECK (char_length(resolution_note) BETWEEN 1 AND 1000)
+  CONSTRAINT data_issue_resolution_note_len_chk CHECK (char_length(resolution_note) BETWEEN 1 AND 1000),
+  CONSTRAINT data_issue_resolved_after_report_chk CHECK (resolved_at IS NULL OR resolved_at >= reported_at),
+  -- Free text content (security review L2): no C0 or C1 control but the line feed, no zero-width, line or paragraph
+  -- separator, bidi embedding, override or isolate, word joiner or BOM, and not blank (only spaces and line feeds).
+  -- A subset of what cleanDataIssueText (@nexus/shared) removes, so any cleaned text passes. A NULL note passes.
+  CONSTRAINT data_issue_description_text_chk CHECK (
+    description !~ '[\u0001-\u0009\u000B-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]' AND description ~ '[^ \n]'
+  ),
+  CONSTRAINT data_issue_resolution_note_text_chk CHECK (
+    resolution_note !~ '[\u0001-\u0009\u000B-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]' AND resolution_note ~ '[^ \n]'
+  )
 );
 CREATE INDEX data_issue_project_time_idx  ON events.data_issue (project_id, reported_at DESC);     -- recipients' list
 CREATE INDEX data_issue_reporter_time_idx ON events.data_issue (reported_by, reported_at DESC);    -- "mine", per-user limits
 CREATE INDEX data_issue_open_project_time_idx ON events.data_issue (project_id, reported_at DESC) WHERE status = 'open';  -- unread count
 CREATE TRIGGER data_issue_touch BEFORE UPDATE ON events.data_issue
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- Resolution guard (security review L1; every session, the administrator too: a repair disables it in a migration).
+-- Resolving (status to 'resolved') stamps resolved_at = now(), whatever was sent; resolved_by comes from the API
+-- (the token). Reopening (status to 'open') clears resolved_at, resolved_by and resolution_note, which the CHECK
+-- data_issue_resolution_chk requires anyway. With the status unchanged, any change of the resolution is refused
+-- (42501), so who resolved, when and the note cannot be rewritten afterwards. Not SECURITY DEFINER.
+CREATE FUNCTION events.data_issue_resolution_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.status = 'resolved' AND OLD.status IS DISTINCT FROM 'resolved' THEN
+    NEW.resolved_at := now();
+  ELSIF NEW.status = 'open' AND OLD.status IS DISTINCT FROM 'open' THEN
+    NEW.resolved_at := NULL;
+    NEW.resolved_by := NULL;
+    NEW.resolution_note := NULL;
+  ELSIF NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
+     OR NEW.resolved_by IS DISTINCT FROM OLD.resolved_by
+     OR NEW.resolution_note IS DISTINCT FROM OLD.resolution_note THEN
+    RAISE EXCEPTION 'events.data_issue %: the resolution changes only with the status (resolve or reopen)', OLD.id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER data_issue_resolution_guard BEFORE UPDATE ON events.data_issue
+  FOR EACH ROW EXECUTE FUNCTION events.data_issue_resolution_guard();
 
 -- Per-user read state of data issue reports. Rows are never deleted. read_at is always now() (column grant).
 CREATE TABLE events.data_issue_read (
@@ -1727,11 +1766,11 @@ INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('generic',          'Equipment',        'other',     'generic');
 
 INSERT INTO access.role (code, name, description, all_projects) VALUES
-  ('admin',           'Administrator',   'Innovo Labs: full access incl. admin', true),
-  ('leadership',      'Leadership',      'All projects, read',                    true),
-  ('project_manager', 'Project manager', 'Assigned projects, read + explorer',    false),
-  ('site_user',       'Site user',       'Assigned projects, read',               false),
-  ('viewer',          'Viewer',          'Assigned projects, limited read',       false);
+  ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true),
+  ('leadership',      'Leadership',      'All projects, read; receives and resolves data issue reports',                 true),
+  ('project_manager', 'Project manager', 'Assigned projects, read + explorer; receives and resolves data issue reports', false),
+  ('site_user',       'Site user',       'Assigned projects, read',                                                     false),
+  ('viewer',          'Viewer',          'Assigned projects, limited read',                                             false);
 
 INSERT INTO access.permission (key, description) VALUES
   ('portfolio.read',        'See the portfolio map and project list'),
