@@ -281,8 +281,15 @@ CREATE TABLE core.project (
   updated_at      timestamptz NOT NULL DEFAULT now(),
   -- When the name last changed (trigger below; the creation time for a new project). The worker links by exact
   -- name on its own only a project not renamed after the site was first seen (ADR 0012 section 4.1). Added by
-  -- the linking_hardening migration, so it is the last column.
-  name_changed_at timestamptz NOT NULL DEFAULT now()
+  -- the linking_hardening migration.
+  name_changed_at timestamptz NOT NULL DEFAULT now(),
+  -- Who owns the position (latitude and longitude together) and the project type (migration 0020, ADR 0012 as
+  -- amended by D21-06, R-63; like state_origin). 'source': the link with feeds_fields may set it (never to NULL);
+  -- 'admin': only an admin changes it. Set by the trigger project_field_owner, never by the apps directly.
+  location_origin text NOT NULL DEFAULT 'admin'
+                  CONSTRAINT project_location_origin_chk CHECK (location_origin IN ('source', 'admin')),
+  type_origin     text NOT NULL DEFAULT 'admin'
+                  CONSTRAINT project_type_origin_chk CHECK (type_origin IN ('source', 'admin'))
 );
 CREATE INDEX project_state_idx    ON core.project (state) WHERE retired_at IS NULL;
 CREATE INDEX project_district_idx ON core.project (district_id);
@@ -305,6 +312,135 @@ BEGIN
 END $$;
 CREATE TRIGGER project_name_changed BEFORE INSERT OR UPDATE ON core.project
   FOR EACH ROW EXECUTE FUNCTION core.project_track_name_change();
+-- Field owners (migration 0020, ADR 0012 as amended by D21-06). "The API" / "the worker" = role MEMBERSHIP of
+-- current_user or session_user in nexus_api / nexus_worker (the 0011 pattern); a session that is also a member of
+-- nexus_migrator passes untouched, and a member of both app roles gets the worker rules. API: an insert gets 'admin'
+-- for both owners, a change of the position or the type makes that field 'admin'. Worker (SQLSTATE 42501 otherwise):
+-- an insert gets 'source' for both and created_at = now() (a position only as a pair; no retired_at, default state
+-- and state_origin; the API's insert also gets created_at = now()); an
+-- update may change the position or the type only while it is source-owned and an active link feeds fields, never to
+-- NULL, never changes an owner, never clears or moves a set retired_at, retires (stamped now()) only a project whose
+-- own created link (linked_at = created_at) is retired and still linked while no other link is active, and changes
+-- no other column.
+CREATE FUNCTION core.project_field_owner() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_worker boolean := false;
+  is_api boolean := false;
+  frozen constant text[] := ARRAY['latitude', 'longitude', 'project_type', 'retired_at', 'updated_at', 'name_changed_at'];
+BEGIN
+  IF to_regrole('nexus_worker') IS NOT NULL THEN
+    is_worker :=
+      (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+       AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+      OR
+      (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+       AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')));
+  END IF;
+  IF to_regrole('nexus_api') IS NOT NULL THEN
+    is_api :=
+      (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+       AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+      OR
+      (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+       AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')));
+  END IF;
+
+  IF is_worker THEN
+    IF TG_OP = 'INSERT' THEN
+      IF (NEW.latitude IS NULL) <> (NEW.longitude IS NULL) THEN
+        RAISE EXCEPTION 'core.project: the worker sets a position only as a pair (ADR 0012 section 4.4)'
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      IF NEW.retired_at IS NOT NULL OR NEW.state IS DISTINCT FROM 'unknown' OR NEW.state_origin IS DISTINCT FROM 'source' THEN
+        RAISE EXCEPTION 'core.project: a project the worker creates starts active, with state unknown from the source (ADR 0012 section 4.1)'
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      NEW.location_origin := 'source';
+      NEW.type_origin := 'source';
+      NEW.created_at := now();
+      RETURN NEW;
+    END IF;
+    IF NEW.location_origin IS DISTINCT FROM OLD.location_origin OR NEW.type_origin IS DISTINCT FROM OLD.type_origin THEN
+      RAISE EXCEPTION 'core.project %: the worker may not change who owns a field (ADR 0012 section 4.4)', OLD.id
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.latitude IS DISTINCT FROM OLD.latitude OR NEW.longitude IS DISTINCT FROM OLD.longitude THEN
+      IF OLD.location_origin IS DISTINCT FROM 'source' THEN
+        RAISE EXCEPTION 'core.project %: the position is admin-owned; a source never changes it (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      IF NEW.latitude IS NULL OR NEW.longitude IS NULL THEN
+        RAISE EXCEPTION 'core.project %: a missing value never clears a stored position (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.feeds_fields
+                        AND s.unlinked_at IS NULL AND s.retired_at IS NULL) THEN
+        RAISE EXCEPTION 'core.project %: only an active link that feeds fields may change the position (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+    END IF;
+    IF NEW.project_type IS DISTINCT FROM OLD.project_type THEN
+      IF OLD.type_origin IS DISTINCT FROM 'source' THEN
+        RAISE EXCEPTION 'core.project %: the project type is admin-owned; a source never changes it (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      IF NEW.project_type IS NULL THEN
+        RAISE EXCEPTION 'core.project %: a missing value never clears a stored project type (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.feeds_fields
+                        AND s.unlinked_at IS NULL AND s.retired_at IS NULL) THEN
+        RAISE EXCEPTION 'core.project %: only an active link that feeds fields may change the project type (ADR 0012 section 4.4)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+    END IF;
+    IF NEW.retired_at IS DISTINCT FROM OLD.retired_at THEN
+      IF OLD.retired_at IS NOT NULL THEN
+        RAISE EXCEPTION 'core.project %: the worker never un-retires a project (ADR 0012 section 4.1.1)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      -- ADR 0012 section 5: the project's own created link (made with the project in one transaction: linked_at =
+      -- created_at; an app session cannot choose either, see the INSERT branches and core.project_source_worker_insert)
+      -- is retired and still linked, and no other link is active and not retired.
+      IF NOT EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id AND s.link_method = 'created'
+                        AND s.linked_at = OLD.created_at AND s.unlinked_at IS NULL AND s.retired_at IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = OLD.id
+                       AND s.unlinked_at IS NULL AND s.retired_at IS NULL) THEN
+        RAISE EXCEPTION 'core.project %: the worker retires only a project a source created, once its created link is retired and no other link is active (ADR 0012 section 5)', OLD.id
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      NEW.retired_at := now();
+    END IF;
+    IF (to_jsonb(NEW) - frozen) IS DISTINCT FROM (to_jsonb(OLD) - frozen) THEN
+      RAISE EXCEPTION 'core.project %: the worker may change only the position, the project type and retired_at', OLD.id
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF is_api THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.location_origin := 'admin';
+      NEW.type_origin := 'admin';
+      NEW.created_at := now();
+    ELSE
+      NEW.location_origin := CASE
+        WHEN NEW.latitude IS DISTINCT FROM OLD.latitude OR NEW.longitude IS DISTINCT FROM OLD.longitude THEN 'admin'
+        ELSE OLD.location_origin END;
+      NEW.type_origin := CASE
+        WHEN NEW.project_type IS DISTINCT FROM OLD.project_type THEN 'admin'
+        ELSE OLD.type_origin END;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER project_field_owner BEFORE INSERT OR UPDATE ON core.project
+  FOR EACH ROW EXECUTE FUNCTION core.project_field_owner();
 
 -- ---- Spatial hierarchy (BIM-ready). Nullable links on assets/events. ----
 -- source_system + external_id: set when a source (BIM, another platform) feeds the row; NULL when
@@ -608,6 +744,72 @@ CREATE UNIQUE INDEX project_source_created_uq ON core.project_source (project_id
 CREATE TRIGGER project_source_touch BEFORE UPDATE ON core.project_source
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 CREATE INDEX project_source_project_idx ON core.project_source (project_id) WHERE unlinked_at IS NULL;
+
+-- Worker link inserts (migration 0020): the worker's column grant includes link_method and feeds_fields, so a worker
+-- session (role membership, the 0011 pattern) may set feeds_fields only on a 'created' link, and make a 'created' link
+-- only for a project created in the same transaction (created_at = now()). SQLSTATE 42501 otherwise.
+CREATE FUNCTION core.project_source_worker_insert() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_worker') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.feeds_fields AND NEW.link_method IS DISTINCT FROM 'created' THEN
+    RAISE EXCEPTION 'core.project_source: only a link the worker creates with its project may feed fields (ADR 0012 section 4.4)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.link_method = 'created'
+     AND (SELECT p.created_at FROM core.project p WHERE p.id = NEW.project_id) IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'core.project_source: the worker makes a created link only for a project it created in the same transaction (ADR 0012 section 4.1)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source
+  FOR EACH ROW EXECUTE FUNCTION core.project_source_worker_insert();
+
+-- Site records (migration 0020, D21-06; ADR 0012 as amended): one row per source site (DATOMS List Sites), exactly as
+-- last reported, including sites with no link and no assets. The record behind the links, not a replacement for them:
+-- identity and links stay in core.project_source, and this table holds no project link. Never deleted: retired_at is
+-- set by the safe-retire rule of the catalogue sync and cleared when the site comes back. A position is both
+-- coordinates or neither. No index beyond the unique one (design target 500 sites, docs/06 section 7).
+CREATE TABLE core.source_site (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_system  text NOT NULL REFERENCES core.source_system(code),
+  external_id    text NOT NULL,
+  name           text,
+  site_type_id   text,
+  site_type_name text,
+  latitude       numeric(9,6),
+  longitude      numeric(9,6),
+  first_seen_at  timestamptz NOT NULL,
+  last_seen_at   timestamptz NOT NULL,     -- moves once per catalogue run that lists the site
+  retired_at     timestamptz,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT source_site_source_external_uq UNIQUE (source_system, external_id),
+  CONSTRAINT source_site_external_id_chk CHECK (external_id = btrim(external_id) AND char_length(external_id) BETWEEN 1 AND 128),
+  CONSTRAINT source_site_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 512),
+  CONSTRAINT source_site_type_id_len_chk CHECK (char_length(site_type_id) BETWEEN 1 AND 64),
+  CONSTRAINT source_site_type_name_len_chk CHECK (char_length(site_type_name) BETWEEN 1 AND 512),
+  CONSTRAINT source_site_latitude_chk CHECK (latitude BETWEEN -90 AND 90),
+  CONSTRAINT source_site_longitude_chk CHECK (longitude BETWEEN -180 AND 180),
+  CONSTRAINT source_site_position_pair_chk CHECK ((latitude IS NULL) = (longitude IS NULL))
+);
+CREATE TRIGGER source_site_touch BEFORE UPDATE ON core.source_site
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
@@ -1344,6 +1546,8 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('catalogue.interval_minutes',  '60',  'Catalogue sync interval'),
   ('catalogue.retire_after_misses','2',  'Retire an asset only after this many consecutive COMPLETE catalogue walks without it'),
   ('catalogue.retire_max_fraction','0.05','If one sync would retire more than this share of active assets, retire nothing and alert'),
+  ('catalogue.sites_enabled', 'true', 'Read the source''s site list (DATOMS List Sites) with each catalogue sync (D21-06). false = sites come only from the asset list, as before. A 403 switches it off for that run by itself (sites_forbidden).'),
+  ('catalogue.retire_max_sites_per_run', '1', 'The most sites one catalogue sync may retire. If more are due, none is retired and the run records site_retire_blocked. Deploy-only (prefix catalogue.retire_, the 0011 guard).'),
   ('retention.packet_days',       '90',  'Raw packets kept (days). Stays 90 until open question Q15 (archive) is answered.'),
   ('retention.rollup_5m_days',    '60',  '5-minute rollups kept (days). Decided 2026-10-08 (architecture review 1); older ranges use hourly rollups.'),
   ('retention.rollup_1h_days',    '1830','Hourly rollups kept (days)'),

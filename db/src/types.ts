@@ -204,6 +204,7 @@ export interface CoreProject {
   district_id: string | null;
   id: Generated<string>;
   latitude: Numeric | null;
+  location_origin: Generated<string>;
   longitude: Numeric | null;
   manager_name: string | null;
   name: string;
@@ -213,6 +214,7 @@ export interface CoreProject {
   state: Generated<string>;
   state_origin: Generated<string>;
   timezone: Generated<string>;
+  type_origin: Generated<string>;
   updated_at: Generated<Timestamp>;
 }
 
@@ -241,6 +243,22 @@ export interface CoreSetting {
   key: string;
   updated_at: Generated<Timestamp>;
   value: Json;
+}
+
+export interface CoreSourceSite {
+  created_at: Generated<Timestamp>;
+  external_id: string;
+  first_seen_at: Timestamp;
+  id: Generated<string>;
+  last_seen_at: Timestamp;
+  latitude: Numeric | null;
+  longitude: Numeric | null;
+  name: string | null;
+  retired_at: Timestamp | null;
+  site_type_id: string | null;
+  site_type_name: string | null;
+  source_system: string;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface CoreSourceSystem {
@@ -505,6 +523,7 @@ export interface DB {
   "core.project": CoreProject;
   "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;
+  "core.source_site": CoreSourceSite;
   "core.source_system": CoreSourceSystem;
   "core.v_asset_live": CoreVAssetLive;
   "core.v_project_asset_counts": CoreVProjectAssetCounts;
