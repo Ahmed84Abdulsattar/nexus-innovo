@@ -7,12 +7,15 @@ import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Freshness } from '../../../components/data/Freshness';
 import { Missing } from '../../../components/data/Missing';
 import { formatDubai } from '../../../lib/format-dubai';
+import { formatByHint, type DisplayFormat } from '../../../lib/format-reported';
 
 /** One parameter of the device: its metadata and, when the latest packet holds it, its value. */
 export interface Tile {
   key: string;
   displayName: string | null;
   unit: string | null;
+  /** The API's display hint (Q84): a Unix time or a duration in seconds; null = as reported. */
+  displayFormat: DisplayFormat | null;
   category: string | null;
   /** Only numbers are charted (the API does not chart text). */
   chartable: boolean;
@@ -40,6 +43,7 @@ export function buildTiles(
     key: p.key,
     displayName: p.displayName ?? byKey.get(p.key)?.displayName ?? null,
     unit: p.unit ?? byKey.get(p.key)?.unit ?? null,
+    displayFormat: p.displayFormat ?? byKey.get(p.key)?.displayFormat ?? null,
     category: p.category ?? byKey.get(p.key)?.category ?? null,
     chartable: p.dataType === 'number',
     lastSeenAt: p.lastSeenAt,
@@ -52,6 +56,7 @@ export function buildTiles(
       key: v.key,
       displayName: v.displayName,
       unit: v.unit,
+      displayFormat: v.displayFormat ?? null,
       category: v.category,
       chartable: typeof v.value === 'number',
       lastSeenAt: null,
@@ -93,8 +98,19 @@ function TileValue({ tile, state, stale }: { tile: Tile; state: ValueState; stal
         )}
         data-stale={stale || undefined}
       >
-        <ReportedValue value={tile.value.value} />
-        {tile.unit ? <span className="ml-1 text-sm font-normal">{tile.unit}</span> : null}
+        {formatByHint(tile.value.value, tile.displayFormat) !== null ? (
+          // A readable time or duration carries its own unit; the reported value is in the title.
+          <ReportedValue
+            value={tile.value.value}
+            unit={tile.unit}
+            displayFormat={tile.displayFormat}
+          />
+        ) : (
+          <>
+            <ReportedValue value={tile.value.value} />
+            {tile.unit ? <span className="ml-1 text-sm font-normal">{tile.unit}</span> : null}
+          </>
+        )}
       </span>
       <span className="text-xs text-fg-muted">
         updated <time dateTime={tile.value.ts}>{formatDubai(tile.value.ts)}</time>

@@ -107,36 +107,42 @@ export const watt = (value: number): LiveValue => ({
   key: 'watt',
   displayName: 'Generator Total Active Power',
   unit: 'kW',
+  energyRole: 'load',
   value,
 });
 export const enrg = (value: number): LiveValue => ({
   key: 'enrg',
   displayName: 'Generator Active Energy',
   unit: 'kWh',
+  energyRole: null,
   value,
 });
 export const mtPower = (value: number): LiveValue => ({
   key: 'mt_power',
   displayName: 'Total Active Power',
   unit: 'kW',
+  energyRole: 'load',
   value,
 });
 export const invPower = (value: number): LiveValue => ({
   key: 'inv_power',
   displayName: 'Inverter Total Power',
   unit: 'kW',
+  energyRole: 'generation',
   value,
 });
 export const solEnrg = (value: number): LiveValue => ({
   key: 'sol_enrg',
   displayName: 'Solar Generation',
   unit: 'kWh',
+  energyRole: 'generation',
   value,
 });
 export const fuelLitre = (value: number): LiveValue => ({
   key: 'fuel_litre',
   displayName: 'Fuel (Litre)',
   unit: 'L',
+  energyRole: null,
   value,
 });
 

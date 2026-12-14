@@ -118,7 +118,7 @@ Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merge
 | S8-01 | Load test | n/a | `12` | Build |
 | S8-02 | Backups, monitoring alerts | n/a | `03` | Build. These are Nexus operational alerts to the team, not DATOMS alerts shown to users. |
 | S8-03 | Accessibility and performance | n/a | `11` | Build |
-| S8-04 | "Report a data issue" to the site or technical team contact | Unknown | DATOMS holds no contacts (section 2) | **Ask** Innovo (Q64). Nothing is built until answered; per-site routing needs contact data DATOMS does not have. |
+| S8-04 | "Report a data issue" to the site or technical team contact | n/a (Nexus's own workflow, ADR 0014 item 7) | DATOMS holds no contacts (section 2) | **Build** in-app (Q64; `docs/sprints/Q64-data-issue.md`, ADR 0016). |
 | S8-05 | Penetration test | n/a | `08` | Build |
 | S8-06 | User guide | n/a | — | Build. It describes only the screens that are built. |
 | S9-01 | Runbook | n/a | — | Build |

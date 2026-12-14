@@ -1,6 +1,12 @@
 import type { HistoryPoint, TrendRange, TrendResponse } from '@nexus/shared';
 import type { EChartsOption, SeriesOption } from 'echarts';
-import { formatReportedNumber } from '../../../lib/format-reported';
+import {
+  formatHintedNumber,
+  formatReportedNumber,
+  hintAxisLabel,
+  hintAxisScale,
+  type DisplayFormat,
+} from '../../../lib/format-reported';
 import { DUBAI } from '../format';
 
 /**
@@ -56,7 +62,10 @@ export interface ChartSeries {
   name: string;
   /** The asset's own display name of the parameter (ADR 0011). */
   parameterName: string;
+  /** The unit to print: none when a display hint gives the values their own (Q84). */
   unit: string | null;
+  /** The API's display hint (Q84): values read as a Dubai date-time or hours and minutes. */
+  displayFormat?: DisplayFormat | null;
   trend: TrendResponse;
 }
 
@@ -101,10 +110,10 @@ export function axisTickFormatter(span: number): (value: number) => string {
   };
 }
 
-/** Smallest min and largest max over every bucket drawn (for the tick decimals). */
-function valueSpan(
+/** Smallest min and largest max over every bucket drawn. */
+function valueRange(
   series: readonly { trend: { points: readonly { min: number; max: number }[] } }[],
-) {
+): [number, number] {
   let low = Infinity;
   let high = -Infinity;
   for (const entry of series) {
@@ -113,6 +122,14 @@ function valueSpan(
       high = Math.max(high, point.max);
     }
   }
+  return [low, high];
+}
+
+/** The span of what is drawn (for the tick decimals). */
+function valueSpan(
+  series: readonly { trend: { points: readonly { min: number; max: number }[] } }[],
+) {
+  const [low, high] = valueRange(series);
   return high >= low ? high - low : 0;
 }
 const formats = {
@@ -176,13 +193,14 @@ function tooltip(series: readonly ChartSeries[], t: number, bucketSeconds: numbe
     const point = entry.trend.points.find((p) => Date.parse(p.t) === t);
     const unit = entry.unit ? ` ${entry.unit}` : '';
     if (!point) return `<b>${escapeHtml(entry.name)}</b>: no data in this bucket`;
+    const n = (value: number) => formatHintedNumber(value, entry.displayFormat);
     const samples =
       point.expectedPackets === null
         ? `${point.packets} samples`
         : `${point.packets} of ${formatReportedNumber(point.expectedPackets)} samples`;
     return [
       `<b>${escapeHtml(entry.name)}</b>`,
-      `avg ${formatReportedNumber(point.avg)}${escapeHtml(unit)} · min ${formatReportedNumber(point.min)} · max ${formatReportedNumber(point.max)}`,
+      `avg ${n(point.avg)}${escapeHtml(unit)} · min ${n(point.min)} · max ${n(point.max)}`,
       `${point.count} readings · ${samples}`,
     ].join('<br>');
   });
@@ -270,6 +288,13 @@ export function buildTrendOption({
     ];
   });
   const unit = series.find((entry) => entry.unit)?.unit ?? '';
+  // A chart shows one parameter, so its series share one display hint (Q84). The axis stays numeric
+  // (seconds); its labels read as a Dubai date-time or a duration, on whole minutes, hours or days.
+  const hint = series.find((entry) => entry.displayFormat)?.displayFormat ?? null;
+  const [low, high] = valueRange(series);
+  const hintScale = hintAxisScale(low, high, hint);
+  // A date-time tick is wider than a number: the plot starts further right so it is not cut.
+  const left = hint === 'unix_seconds' ? 132 : hint === 'duration_seconds' ? 96 : 56;
   const axisCommon = {
     type: 'time' as const,
     min: from,
@@ -283,8 +308,8 @@ export function buildTrendOption({
     backgroundColor: 'transparent',
     textStyle: { fontFamily: 'Poppins, Calibri, sans-serif', color: colours.muted },
     grid: [
-      { left: 56, right: 16, top: 28, bottom: 72 },
-      { left: 56, right: 16, height: 22, bottom: 30 },
+      { left, right: 16, top: 28, bottom: 72 },
+      { left, right: 16, height: 22, bottom: 30 },
     ],
     xAxis: [
       {
@@ -307,11 +332,14 @@ export function buildTrendOption({
         type: 'value',
         gridIndex: 0,
         scale: true,
+        ...(hintScale ?? {}),
         name: unit,
         nameTextStyle: { color: colours.muted, align: 'right' },
         axisLabel: {
           color: colours.muted,
-          formatter: axisTickFormatter(valueSpan(series)),
+          formatter: hint
+            ? (value: number) => hintAxisLabel(value, hint)
+            : axisTickFormatter(valueSpan(series)),
         },
         splitLine: { lineStyle: { color: colours.grid, type: 'dashed' } },
       },
