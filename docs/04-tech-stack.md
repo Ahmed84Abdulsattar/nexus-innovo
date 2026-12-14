@@ -117,6 +117,8 @@ DATABASE_ADMIN_URL=postgres://nexus@localhost:5432/nexus
 DATABASE_URL=postgres://nexus_api_local@localhost:5432/nexus
 WORKER_DATABASE_URL=postgres://nexus_worker_local@localhost:5432/nexus
 ```
+**In Azure (S0-02)** the three URLs are Key Vault secrets (`database-url-api`, `database-url-worker`, `database-admin-url`) that Container Apps passes to each process with its own managed identity; every secret, and which identity may read it, is listed in `docs/runbooks/azure-environment.md` section 5. Until `@nexus/db` can use Entra tokens, the app URLs name password logins that are members of one role each (Q103).
+
 Order on a new machine: `pnpm db:migrate`, then `pnpm db:seed` (it creates the two local login users), then `pnpm dev`.
 
 Local development: Postgres from docker-compose (or `scripts/pg-local.ps1` on Windows without Docker), `DATOMS_LIVE=false`, `LIVE_MODE=poll`, and either `AUTH_MODE=dev` or a real dev Entra app registration.

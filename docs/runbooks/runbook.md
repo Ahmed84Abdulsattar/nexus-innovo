@@ -1,11 +1,11 @@
 # Nexus runbook
 
 - **For:** the people who run Nexus: backend, DevOps, on-call (backlog S9-01).
-- **State:** written 2026-12-04 against local `main` at `aa8878b`. **Nexus is not deployed yet.** There is no Azure environment, no Entra app and no `infra/` folder. Sections that depend on them are marked **[waiting for Azure]** or **[waiting for Entra]**. Everything else can be done on a developer machine today.
+- **State:** written 2026-12-04 against local `main` at `aa8878b`. **Nexus is not deployed yet.** There is no Azure environment and no Entra app; the Bicep templates in `infra/` (S0-02, 2026-12-14) have not been deployed yet. Sections that depend on them are marked **[waiting for Azure]** or **[waiting for Entra]**. Everything else can be done on a developer machine today.
 - **Rules that win over this file:** `CLAUDE.md` and `docs/`. If this runbook disagrees with them, they are right; fix this file.
 - **Secrets:** this file holds no secret. Never paste a key, token or database URL into a chat, a log, a ticket or this file. Never open `.env` with an agent.
 
-Related runbooks: `docs/runbooks/arcgis-key.md` (ArcGIS key: create, restrict, rotate, leak). New team members start with `docs/runbooks/handover.md`.
+Related runbooks: `docs/runbooks/arcgis-key.md` (ArcGIS key: create, restrict, rotate, leak), `docs/runbooks/azure-environment.md` (build or change a dev or prod environment from the Bicep templates; Key Vault secret names). New team members start with `docs/runbooks/handover.md`.
 
 ---
 
@@ -370,7 +370,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 
 ## 8. Deploy (high level) [waiting for Azure and Entra]
 
-**Today** there is no `infra/` folder, no Dockerfile and no deploy workflow. `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
+**Today** the Bicep templates exist (`infra/`, S0-02; how to deploy them: `docs/runbooks/azure-environment.md`) but have never been deployed, and there is no Dockerfile and no deploy workflow. `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
 
 **Planned** (`docs/03` §6, `docs/04`, `docs/12` §6, backlog S0-02, S0-03, S0-07, S7-05):
 
@@ -477,7 +477,7 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 
 1. Ask DATOMS for the new key with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read, `events_read` (Q77). Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
 2. **Before** you install it, check it once from an approved machine with the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
-3. **[waiting for Azure]** Add it as a new version of the DATOMS token secret in the environment's Key Vault. The secret name is set by the S0-02 Bicep and is not defined yet. Then restart the **worker** (a new revision). The API does not read it.
+3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (`docs/runbooks/azure-environment.md` section 5; prod only for now). Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
 4. Check the health page:
    - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
    - `api_call` shows 200s;

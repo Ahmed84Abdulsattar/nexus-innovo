@@ -228,10 +228,14 @@ nexus/
 │   ├── config/                       # shared eslint/tsconfig/vitest presets
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
-├── infra/                            # Bicep
-│   ├── main.bicep
-│   ├── modules/                      # containerApps, postgres, keyVault, webPubSub, staticWebApp,
-│   │                                 # appInsights, acr, network, storage, frontDoor
+├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)
+│   ├── main.bicep                    # one environment in one resource group; same file for dev and prod
+│   ├── bicepconfig.json              # linter levels (CI job `bicep` builds and lints, never deploys)
+│   ├── modules/                      # appInsights (+ Log Analytics), identities, keyVault,
+│   │                                 # keyVaultGeneratedSecrets, keyVaultSecretReaders, acr, postgres,
+│   │                                 # webPubSub, storage, staticWebApp, containerAppsEnvironment,
+│   │                                 # containerApps (api, worker, migrate job); later: network (S7-02),
+│   │                                 # frontDoor (only after Q20)
 │   └── env/                          # dev.bicepparam, prod.bicepparam (two cloud environments, ADR 0008)
 │
 └── tests/
