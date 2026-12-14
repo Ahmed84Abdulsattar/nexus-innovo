@@ -116,17 +116,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
   const link = async (
     projectId: string,
     externalId: string,
-    o: { retired?: boolean; unlinked?: boolean; sourceSystem?: string } = {},
+    o: { retired?: boolean; unlinked?: boolean; sourceSystem?: string; sourceName?: string } = {},
   ): Promise<string> =>
     (
       await q<{ id: string }>(
-        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, retired_at, unlinked_at)
-         VALUES ($1, $2, $3, 'auto_name', $4, $5) RETURNING id`,
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, retired_at, unlinked_at,
+                                          source_name)
+         VALUES ($1, $2, $3, 'auto_name', $4, $5, $6) RETURNING id`,
         projectId,
         o.sourceSystem ?? 'datoms',
         externalId,
         o.retired ? new Date() : null,
         o.unlinked ? new Date() : null,
+        o.sourceName ?? null,
       )
     )[0]!.id;
   const asset = async (
@@ -617,11 +619,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       return res;
     };
 
-    it('lists only the project own active, non-retired links with a site record, by name; name and type only', async () => {
+    it('lists only the project own active, non-retired links, by name; name and type only', async () => {
       const res = await detail(SAMPLE(3));
       const body = projectDetailSchema.parse(res.json());
+      // The seeded `sample` link has no record: its reported name, type null (Q120 b). `ps-none` has no name at all.
       expect(body.sourceSites).toEqual([
         { name: 'Alpha tower', siteTypeName: null },
+        { name: 'Sample project 03', siteTypeName: null },
         { name: 'Zulu yard', siteTypeName: 'Yard' },
       ]);
       // Never a source id, a position or a link method (ADR 0012 section 6): the key list is fixed.
@@ -633,16 +637,71 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       }
     });
 
-    it('is empty when the project has no link with a site record (the seeded link has none)', async () => {
+    it('falls back to the name the asset list reported when the link has no site record (type null; Q120 b)', async () => {
+      // Sample 8's seeded link (source `sample`) has no site record; its source_name is the project name.
       const body = projectDetailSchema.parse((await detail(SAMPLE(8))).json());
-      expect(body.sourceSites).toEqual([]);
+      expect(body.sourceSites).toEqual([{ name: 'Sample project 08', siteTypeName: null }]);
+    });
+
+    it('the record wins when present; a nameless record takes the reported name; no name at all = no entry', async () => {
+      const p = (
+        await q<{ id: string }>(
+          `INSERT INTO core.project (name) VALUES ('D21-06g fallback project') RETURNING id`,
+        )
+      )[0]!.id;
+      // A record with a name: its name and type, never the asset-reported one.
+      await site({ externalId: 'fb-rec', name: 'Record name', typeName: 'Tower' });
+      await link(p, 'fb-rec', { sourceName: 'Asset list name' });
+      // A record without a name: the reported name, with the record's type.
+      await site({ externalId: 'fb-noname', typeName: 'Depot' });
+      await link(p, 'fb-noname', { sourceName: 'Reported only' });
+      // No record: the reported name, type null.
+      await link(p, 'fb-norec', { sourceName: 'Before records' });
+      // Neither a record name nor a reported name (with and without a record): skipped, never invented.
+      await site({ externalId: 'fb-empty', typeName: 'Yard' });
+      await link(p, 'fb-empty');
+      await link(p, 'fb-nothing');
+      // A retired record is left out even when the link has a reported name.
+      await site({ externalId: 'fb-retired', name: 'Retired record', retired: true });
+      await link(p, 'fb-retired', { sourceName: 'Reported for retired' });
+      const res = await detail(p);
+      expect(projectDetailSchema.parse(res.json()).sourceSites).toEqual([
+        { name: 'Before records', siteTypeName: null },
+        { name: 'Record name', siteTypeName: 'Tower' },
+        { name: 'Reported only', siteTypeName: 'Depot' },
+      ]);
+      for (const leak of [
+        'Asset list name',
+        'Yard',
+        'Retired record',
+        'Reported for retired',
+        'fb-',
+      ]) {
+        expect(res.body).not.toContain(leak);
+      }
+      const raw = res.json() as { sourceSites: Record<string, unknown>[] };
+      for (const s of raw.sourceSites)
+        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName']);
+    });
+
+    it('is empty when the project has no link', async () => {
+      const p = (
+        await q<{ id: string }>(
+          `INSERT INTO core.project (name) VALUES ('D21-06g no link') RETURNING id`,
+        )
+      )[0]!.id;
+      expect(projectDetailSchema.parse((await detail(p)).json()).sourceSites).toEqual([]);
     });
 
     it('every role in scope sees the same list; out of scope is 404 with nothing of it', async () => {
       // project_manager: samples 1 to 4; site_user: 2 and 5; viewer: none; leadership: all.
       for (const user of ['admin', 'leadership', 'project_manager']) {
         const body = projectDetailSchema.parse((await detail(SAMPLE(3), user)).json());
-        expect(body.sourceSites!.map((s) => s.name)).toEqual(['Alpha tower', 'Zulu yard']);
+        expect(body.sourceSites!.map((s) => s.name)).toEqual([
+          'Alpha tower',
+          'Sample project 03',
+          'Zulu yard',
+        ]);
       }
       for (const user of ['site_user', 'viewer']) {
         const res = await call('GET', `/projects/${SAMPLE(3)}`, user);

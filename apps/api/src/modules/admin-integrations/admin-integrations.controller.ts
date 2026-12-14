@@ -79,6 +79,9 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
  * The site counts of a catalogue run (`details.sites`, D21-06) describe every DATOMS site, across all projects, so
  * they are for a role with all projects only (D21-06g, like `/admin/source-sites`): for any other caller the run is
  * returned without them. Never mutates the shared (cached) answer. Counts and codes only either way.
+ *
+ * Defence in depth only: the primary guard is Q115, which makes `admin.integrations` all-projects only (a database
+ * trigger plus an API backstop), so no caller of these routes lacks all projects (Q120 (a), 2026-12-14).
  */
 export function withoutSiteCounts(run: IntegrationRun): IntegrationRun {
   if (run.job !== 'catalogue_sync' || run.details === null || !('sites' in run.details)) {
