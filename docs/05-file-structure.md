@@ -230,7 +230,9 @@ nexus/
 │
 ├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)
 │   ├── main.bicep                    # one environment in one resource group; same file for dev and prod
+│   ├── roles.bicep                   # custom role Nexus Secret Writer (subscription scope, once per tenant)
 │   ├── bicepconfig.json              # linter levels (CI job `bicep` builds and lints, never deploys)
+│   ├── scripts/                      # deploy-with-placeholders.sh (Cloud Shell), app-logins.sh (ops container)
 │   ├── modules/                      # network (VNet, NSGs, NAT gateway, private DNS), privateEndpoint,
 │   │                                 # appInsights (+ Log Analytics), identities (api, worker, migrate,
 │   │                                 # ops), keyVault, keyVaultGeneratedSecrets, keyVaultPlaceholders,

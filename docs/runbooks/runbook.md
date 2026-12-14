@@ -342,10 +342,13 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
 
 **Plan** (`docs/06` §9): prod uses point-in-time restore (PITR) with 35 days of backups, and a restore test every quarter. S8-02 sets this up and does the first restore test. Until then, these steps are a plan, not a tested procedure.
 
-1. Restore the Flexible Server to a **new server** at the chosen time (Azure portal or CLI).
+1. Restore the Flexible Server to a **new server** at the chosen time (Azure portal or CLI). **Private network** (`docs/runbooks/azure-environment.md`; to be proven by S8-02):
+   - Keep public network access **Disabled** on the new server and add no firewall rule, not even for the restore. Never enable public access to get in.
+   - Give the new server a private endpoint in `snet-pe` (group id `postgresqlServer`) with a DNS zone group to `privatelink.postgres.database.azure.com`, as `infra/modules/privateEndpoint.bicep` does for the original.
+   - The templates derive the server name (`psql-nexus-<env>`). S8-02 decides how they adopt the restored server: a template parameter for the server name, or a redeploy that moves the name back. Until then a redeploy still points the migrate job's `DATABASE_ADMIN_URL` at the old server.
 2. Check the marker: `SELECT environment FROM public.nexus_environment;` must say `prod` for a prod restore. A restore carries the marker, so a copy of prod stays prod, and the dev seeds refuse it.
 3. Check the roles and the logins of the API and worker principals (members of `nexus_api` and `nexus_worker` only). Both apps refuse to boot otherwise.
-4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server. Restart the worker first, then the API.
+4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server: from the ops container, `PGFQDN=<new server fqdn> bash /mnt/ops/app-logins.sh <env> rotate worker`, then the same for `api` (new passwords, and `database-url-*` rewritten with the new host; `azure-environment.md` section 6). Restart the worker first, then the API.
 5. Check:
    - the worker takes the leader lock;
    - `maintenance` creates any missing partitions;

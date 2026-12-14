@@ -46,7 +46,7 @@ Every resource that supports it sends its logs and metrics to the Log Analytics 
 
 1. **An Azure subscription and an empty resource group in UAE North**, `rg-nexus-dev` (Q25 a). Ask Innovo IT which Azure Policies apply (allowed SKUs, required tags; Q25 c). Required tags go into `extraTags`. Ask whether `10.60.0.0/16` (dev) and `10.61.0.0/16` (prod) clash with any Innovo network that may be peered later (Q104).
 2. **The deployer's rights on that resource group** (Q25 b, Q107 d): Contributor plus **Role Based Access Control Administrator with a condition** ("Allow user to only assign selected roles to selected principals"): only Key Vault Secrets User `4633458b-17de-408a-b874-0445c86b69e6`, AcrPull `7f951dda-4ed3-4680-a7ca-43fe172d538d`, Web PubSub Service Owner `12cf5a90-567b-43ae-8102-96cf46c7d9b4` and Monitoring Metrics Publisher `3913510d-42f4-4e42-8a64-420c390055eb`, and only to service principals.
-   - **Key Vault Secrets Officer is not in that list** (security review N5): a deployer who may assign it can give themselves every secret. The template assigns it once, at secret scope, to the `ops` identity; for that run an **Owner** of the resource group deploys, or activates the RBAC Administrator role through PIM with a condition pinned to the principal id of `id-nexus-<env>-ops` (output `opsIdentityPrincipalId`).
+   - **Nexus Secret Writer (item 8) and Key Vault Secrets Officer are not in that list** (security review N5): a deployer who may assign them can give themselves the secrets. The template assigns Nexus Secret Writer, at secret scope, to the `ops` identity **only on placeholder runs** (`infra/scripts/deploy-with-placeholders.sh`: the first run, and when a hand-made secret is added). An **Owner** of the resource group runs those, or activates the RBAC Administrator role through PIM with a condition pinned to the principal id of `id-nexus-<env>-ops` (output `opsIdentityPrincipalId`). Routine deploys do not send that grant again (it stays) and need no Owner.
    - **Contributor on the resource group effectively means every secret an app can read**: a Contributor can change an app's command or image, or start a container with an app's or the ops identity, and read what that identity reads. Give Contributor only to the people who would be trusted with the secrets anyway (Q107), through PIM where Innovo has it.
 3. **Resource providers registered** in the subscription (once, needs subscription rights): `Microsoft.App`, `Microsoft.ContainerInstance`, `Microsoft.DBforPostgreSQL`, `Microsoft.KeyVault`, `Microsoft.ContainerRegistry`, `Microsoft.Network`, `Microsoft.SignalRService`, `Microsoft.Web`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, `Microsoft.ManagedIdentity`, `Microsoft.Storage`.
    ```
@@ -55,8 +55,13 @@ Every resource that supports it sends its logs and metrics to the Log Analytics 
    (repeat for each; `az provider show -n <namespace> --query registrationState` must say `Registered`).
 4. **Azure CLI** 2.60 or newer, signed in to the right tenant and subscription. **Azure Cloud Shell (bash) is the simplest place** to run everything in this runbook: nothing is installed on a laptop and no secret touches a laptop disk.
 5. **The Entra app registrations from S0-04** (`nexus-api`, `nexus-web`; Q16, Q24). Put their public ids in the parameter file (`entraApiClientId`, `entraApiAudience`, `entraWebClientId`). You can deploy before S0-04: everything is created, but the API refuses to start until the ids are set.
-6. **Who operates the environment (Q107, answer before the first deploy):** who holds Contributor (and so runs the ops container of section 4.1), who may be Owner for the runs that assign Key Vault Secrets Officer, and, optionally, the **Entra administrator group of the database** (`postgresEntraAdmin`). No person or group gets a standing Key Vault grant: the hand-made secrets are written by the `ops` identity from the ops container.
+6. **Who operates the environment (Q107, answer before the first deploy):** who holds Contributor (and so runs the ops container of section 4.1), who may be Owner for the placeholder runs, who is in the **break-glass group** (section 6), and, optionally, the **Entra administrator group of the database** (`postgresEntraAdmin`). No person or group gets a standing Key Vault grant: the hand-made secrets are written by the `ops` identity from the ops container.
 7. **The migrate image from S0-03.** A new database can only be migrated from inside the VNet, which is what the migrate job does. Until S0-03 pushes the image, the first deploy stops after section 4.1 step 1.
+8. **The custom role "Nexus Secret Writer"** (security re-check P3), once per tenant, before the first environment. An Owner of the subscription runs:
+   ```
+   az deployment sub create --location uaenorth --template-file infra/roles.bicep
+   ```
+   It may set a secret, change its attributes (expiry, disable a version) and list its versions; it can **not read a value and not delete** (Key Vault Secrets Officer could do both). The `ops` identity gets it on the hand-made secrets only. Its id is derived from the tenant id, so `main.bicep` finds it without a parameter. If prod gets its own subscription, add that subscription to `assignableSubscriptionIds` and run it again.
 
 ## 3. Variables used by every command
 
@@ -74,8 +79,8 @@ The parameter files hold sizes and public settings. Three kinds of input come fr
 | Variable | When | What |
 |---|---|---|
 | `NEXUS_PG_ADMIN_PASSWORD` | **only** the first run, and to rotate the password | A new random administrator password. The template sets it on the server and stores it in Key Vault (`postgres-admin-password`). Unset (the normal case), the password is left as it is. **`unset` it straight after the deploy.** |
-| `NEXUS_VAULT_PLACEHOLDERS` | first run only, or when a new hand-made secret is added (e.g. `datoms-token` when prod goes live) | Comma-separated names of hand-made secrets to **create** with a random placeholder, so the `ops` identity can be given write access to exactly them (a role cannot be scoped to a missing secret). **A listed secret that exists is overwritten:** never list one that holds a real value. **`unset` it straight after the deploy.** |
-| `NEXUS_DEPLOY_APPS` | first run only | `false` builds the platform and the migrate job without the api and worker (section 4.1, step 1). Default `true`. |
+| `NEXUS_VAULT_PLACEHOLDERS` | **never set by hand** | Set only inside `infra/scripts/deploy-with-placeholders.sh` (first run; adding a hand-made secret later). Comma-separated names of hand-made secrets to **create** with a random placeholder, so the `ops` identity can be given write access to exactly them (a role cannot be scoped to a missing secret). Azure Resource Manager would **overwrite** a listed secret that exists, so the script first checks that every name is not found and aborts otherwise; `main.bicep` ignores the list on any run that deploys the apps. |
+| `NEXUS_DEPLOY_APPS` | set by the placeholder script | `false` builds the platform and the migrate job without the api and worker (section 4.1, step 1). Default `true`. |
 | `NEXUS_API_IMAGE`, `NEXUS_WORKER_IMAGE`, `NEXUS_MIGRATE_IMAGE` | after S0-03 | Full image names, e.g. `crnexusdev.azurecr.io/nexus-api:<git sha>`. Empty = the pinned public placeholder image (dev only; prod fails without real images). **Always pass the currently deployed images** when you redeploy the infra, or the apps go back to the placeholder. |
 
 Settings the templates fix (`docs/12` section 6): `APP_ENV` = `dev`; `AUTH_MODE` unset; `TRUST_PROXY=1`; `CORS_ALLOWED_ORIGINS` = the Static Web App origin (plus `extraCorsOrigins`); `DATOMS_MAX_SHARE_CEILING` explicit, and never above `0.1` in dev (the template clamps it); `DATOMS_LIVE=false` in dev.
@@ -91,18 +96,16 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
 
 ### 4.1 The very first run of a new environment
 
-1. **Platform and migrate job.** Generate the administrator password straight into the shell (never shown, never saved), deploy without the apps, then forget the password:
+1. **Platform and migrate job.** Generate the administrator password straight into the shell (never shown, never saved), deploy without the apps through the placeholder script, then forget the password:
    ```
    export NEXUS_PG_ADMIN_PASSWORD="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)Aa9-"
-   export NEXUS_DEPLOY_APPS=false
-   export NEXUS_VAULT_PLACEHOLDERS=database-url-api,database-url-worker,arcgis-api-key
    export NEXUS_MIGRATE_IMAGE=<the S0-03 migrate image>
-   az deployment group create --name nexus-$ENV-$(date +%Y%m%d%H%M) \
-     --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
-   unset NEXUS_PG_ADMIN_PASSWORD NEXUS_VAULT_PLACEHOLDERS
+   infra/scripts/deploy-with-placeholders.sh $ENV database-url-api,database-url-worker,arcgis-api-key
+   unset NEXUS_PG_ADMIN_PASSWORD
    ```
+   The script checks through the control plane that none of the three secrets exists (it aborts otherwise), then deploys with `NEXUS_DEPLOY_APPS=false` and shows a what-if to confirm. With a `uniqueSuffix`, set `RG` and `KV` to the real names first.
    This creates every resource in section 1 except the api and worker, writes `postgres-admin-password` into Key Vault, creates the three hand-made secrets with a random placeholder (not a credential; replaced in steps 4 and 5) and gives the `ops` identity write access to exactly those three.
-   **This run assigns Key Vault Secrets Officer, so an Owner runs it** (section 2, item 2). Read the outputs (`az deployment group show -g $RG -n <name> --query properties.outputs`): they are names and URLs only.
+   **This run assigns Nexus Secret Writer, so an Owner runs it** (section 2, items 2 and 8). Read the outputs (`az deployment group show -g $RG -n <name> --query properties.outputs`): they are names and URLs only.
 2. **Migrate the empty database with the migrate job** (it runs inside the VNet; S0-03 sets its command to `pnpm db:migrate`, then `pnpm db:seed` for dev):
    ```
    az containerapp job start -g $RG -n caj-nexus-$ENV-migrate
@@ -115,51 +118,28 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    az container create -g $RG -n aci-nexus-$ENV-ops \
      --image mcr.microsoft.com/azure-cli@sha256:32a819682322c5479caff119b47bf5d74ee2c745f779220b719046560c37903a \
      --vnet vnet-nexus-$ENV --subnet snet-ops --os-type Linux --cpu 1 --memory 1.5 \
-     --assign-identity $OPS_ID --restart-policy Never --command-line "sleep 1800"
+     --assign-identity $OPS_ID --restart-policy Never --command-line "sleep 1800" \
+     --secrets app-logins.sh="$(cat infra/scripts/app-logins.sh)" --secrets-mount-path /mnt/ops
    az identity show -g $RG -n id-nexus-$ENV-ops --query clientId -o tsv    # note it for the next block
    az container exec -g $RG -n aci-nexus-$ENV-ops --exec-command /bin/bash
    ```
    **Hard rule: delete the container in the same Cloud Shell session** (step 6), even if a step fails. It stops by itself after 30 minutes (`sleep 1800`), but a stopped container group still exists until it is deleted; check 7.1 looks for a leftover one.
-   Inside the container (it has no volume; everything is gone when it is deleted):
+   The `--secrets` volume only carries the script of step 4 (not a secret; read-only at `/mnt/ops`). If the CLI refuses the file content there, leave both options out and, in the container, run `cat > /tmp/app-logins.sh`, paste the file from the Cloud Shell editor, press Ctrl-D, and use `/tmp/app-logins.sh` below.
+   Inside the container (no other volume; everything is gone when it is deleted):
    ```
    az login --identity --client-id <ops clientId> --allow-no-subscriptions
    tdnf install -y postgresql          # psql; check `psql --version` says 16 (package name: verify on first use)
-   python3 --version                   # used in step 4 (the azure-cli image runs on Python)
+   python3 --version                   # used by the script of step 4 (the azure-cli image runs on Python)
    ENV=dev; KV=kv-nexus-$ENV; PGFQDN=psql-nexus-$ENV.postgres.database.azure.com
    export PGPASSWORD="$(az keyvault secret show --vault-name $KV -n postgres-admin-password --query value -o tsv)"
    ADMIN="host=$PGFQDN dbname=nexus user=nexusadmin sslmode=verify-full sslrootcert=system"
    ```
    If Container Instances in a VNet is not offered in UAE North, `--assign-identity` is refused for a VNet container, or `az container exec` does not work, stop and record it here; the fallback is a small VM in `snet-ops` with the same `ops` identity, reached through Azure Bastion (more cost, more setup). **Never enable public network access on Key Vault or PostgreSQL to work around this.**
-4. **Create the app logins** (interim, Q103). Each is a member of its role **only**; the apps refuse to boot as a superuser or a member of `nexus_migrator`. Passwords are generated, never typed. PostgreSQL never receives the password itself: the container computes a **SCRAM-SHA-256 verifier** (the form PostgreSQL stores; RFC 7677 keys, 4096 iterations, random 16-byte salt) and sends that, so the plain password cannot end up in a server log or `pg_stat_statements` (security review N3). The values reach psql through environment variables (`\getenv`), never the command line:
+4. **Create the app logins** (interim, Q103) with `infra/scripts/app-logins.sh`. Each login is a member of its role **only**; the apps refuse to boot as a superuser or a member of `nexus_migrator`. Passwords are generated in the container, never typed or shown. PostgreSQL never receives the password itself: the script computes a **SCRAM-SHA-256 verifier** (the form PostgreSQL stores; RFC 7677 keys, 4096 iterations, random 16-byte salt) and sends that, so the plain password cannot end up in a server log or `pg_stat_statements` (security review N3). Values reach psql through environment variables (`\getenv`), never the command line. The script then writes `database-url-api` and `database-url-worker`:
    ```
-   psql "$ADMIN" -v ON_ERROR_STOP=1 <<'SQL'
-   CREATE ROLE nexus_api_login    LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-   CREATE ROLE nexus_worker_login LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-   GRANT nexus_api    TO nexus_api_login;
-   GRANT nexus_worker TO nexus_worker_login;
-   SQL
-   for who in api worker; do
-     export NEXUS_LOGIN_PW="$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(40)))')"
-     export NEXUS_LOGIN_VERIFIER="$(python3 - <<'PY'
-   import base64, hashlib, hmac, os
-   pw = os.environ["NEXUS_LOGIN_PW"].encode()
-   salt, it = os.urandom(16), 4096
-   salted = hashlib.pbkdf2_hmac("sha256", pw, salt, it)
-   client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
-   server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
-   b64 = lambda b: base64.b64encode(b).decode()
-   print(f"SCRAM-SHA-256${it}:{b64(salt)}${b64(hashlib.sha256(client_key).digest())}:{b64(server_key)}")
-   PY
-   )"
-     psql "$ADMIN" -v ON_ERROR_STOP=1 -v login="nexus_${who}_login" <<'SQL'
-   \getenv verifier NEXUS_LOGIN_VERIFIER
-   ALTER ROLE :"login" PASSWORD :'verifier';
-   SQL
-     printf 'postgresql://nexus_%s_login:%s@%s:5432/nexus?sslmode=verify-full' "$who" "$NEXUS_LOGIN_PW" "$PGFQDN" \
-       | az keyvault secret set --vault-name $KV -n database-url-$who --file /dev/stdin --query name -o tsv
-     unset NEXUS_LOGIN_PW NEXUS_LOGIN_VERIFIER
-   done
+   bash /mnt/ops/app-logins.sh $ENV create
    ```
+   It is safe to run again (existing logins are kept and get a new password). With a `uniqueSuffix`, set `KV` and `PGFQDN` first.
    Check: `psql "$ADMIN" -c "SELECT rolname, left(rolpassword, 14) FROM pg_authid WHERE rolname LIKE 'nexus_%_login'"` shows `SCRAM-SHA-256$` for both (only the prefix; never select the whole column). If `pg_authid` is not readable on Flexible Server, skip this check: the api and worker reaching `/health/ready` proves it.
 5. **Other hand-made secrets** (section 5; dev has none until Q23 gives an ArcGIS key, so `arcgis-api-key` keeps its placeholder and `arcgisKeyConfigured` stays `false`). Type or paste the value into a silent prompt, never into a file or a command line:
    ```
@@ -187,7 +167,9 @@ export NEXUS_API_IMAGE=... NEXUS_WORKER_IMAGE=... NEXUS_MIGRATE_IMAGE=...   # th
 az deployment group what-if --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
 az deployment group create  --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
 ```
-No password and no `NEXUS_VAULT_PLACEHOLDERS` are needed; `what-if` should show no change.
+No password and no placeholders are needed; `what-if` should show no change.
+
+**For the S0-03 pipeline:** its deploy job fails at once if `NEXUS_VAULT_PLACEHOLDERS` is set (`test -z "${NEXUS_VAULT_PLACEHOLDERS:-}"` as the first step) and never runs `deploy-with-placeholders.sh`. Placeholder runs are manual, by an Owner.
 
 If a run fails with "unable to fetch secret" or "forbidden" on a Container App, the new role assignment had not reached Key Vault yet. Wait five minutes and run it again.
 
@@ -198,7 +180,7 @@ Not possible yet: `main.bicep` allows only `dev` (security review M2). **S7-05**
 1. **When `rg-nexus-prod` is created, before anything is deployed,** assign the built-in policies with effect **Deny** on it: "Azure PostgreSQL flexible server should have public network access disabled" (or the current built-in with that meaning) and "Azure Key Vault should disable public network access". Find their ids with `az policy definition list --query "[?contains(displayName, 'public network access')].{name:name, displayName:displayName}" -o table`.
 2. The same steps as 4.1, with `ENV=prod` and `infra/env/prod.bicepparam`. Prod has no placeholder: the three images must be set.
 3. Separate prod Entra app registrations and a separate prod ArcGIS key (S7-05 step 2, `arcgis-key.md`).
-4. The prod DATOMS contract key as `datoms-token` (prod runs `DATOMS_LIVE=true`; the worker refuses fixtures in prod). Only that key, never the provisional test key. In prod the first run lists four names in `NEXUS_VAULT_PLACEHOLDERS` (the three of 4.1 plus `datoms-token`).
+4. The prod DATOMS contract key as `datoms-token` (prod runs `DATOMS_LIVE=true`; the worker refuses fixtures in prod). Only that key, never the provisional test key. In prod the first run passes four names to `deploy-with-placeholders.sh` (the three of 4.1 plus `datoms-token`).
 5. Deploys to prod need a manual approval in the pipeline (S0-03, S7-05).
 
 ## 5. Secrets in Key Vault
@@ -215,13 +197,30 @@ The apps never see Key Vault directly: Container Apps resolves each secret throu
 
 Not a secret any more: the Application Insights connection string. Local authentication is off, so it cannot be used to send telemetry without an Entra token; it is a plain setting.
 
-Every hand-made secret is created by the template with a random placeholder (`NEXUS_VAULT_PLACEHOLDERS`, first run only) and then written **only from the ops container** with the `ops` identity, which may write exactly those secrets (Key Vault Secrets Officer at secret scope) and read only `postgres-admin-password`. No person or group has a standing grant on the vault. A secret that was never created makes the deployment fail at its role assignment, before an app would fail to start. Rotation: `runbook.md` section 7.6 (new version from the ops container, then a new revision); the administrator password: section 6.
+Every hand-made secret is created by the template with a random placeholder (`infra/scripts/deploy-with-placeholders.sh`, which refuses a name that exists) and then written **only from the ops container** with the `ops` identity. It may write exactly those secrets (custom role Nexus Secret Writer at secret scope: set, update, list versions; **no value read, no delete**) and read only `postgres-admin-password`. No person or group has an active grant on the vault; the break-glass group is only eligible (section 6). A secret that was never created makes the deployment fail at its role assignment, before an app would fail to start. Rotation: `runbook.md` section 7.6 (new version from the ops container, then a new revision); the administrator password: section 6.
 
 ## 6. Changes and maintenance
 
 - **Rotate the administrator password:** set a new value in `NEXUS_PG_ADMIN_PASSWORD` (as in 4.1 step 1, with `NEXUS_DEPLOY_APPS` unset and the current images exported), run the deployment, `unset` it. The template sets it on the server and writes the Key Vault secret. The apps do not use it; the migrate job reads the new value on its next run.
-- **Rotate an app login password:** open the ops container (4.1 step 3), run the loop of 4.1 step 4 for that login (without the `CREATE ROLE` part), delete the container (4.1 step 6), then restart the app's active revision (`az containerapp revision restart`) or redeploy.
-- **Add a hand-made secret later** (e.g. `datoms-token`): deploy once with `NEXUS_VAULT_PLACEHOLDERS=<that one name>` (an Owner runs it, section 2), `unset` it, then write the value from the ops container.
+- **Rotate an app login password:** open the ops container (4.1 step 3), run `bash /mnt/ops/app-logins.sh $ENV rotate api` (or `worker`), delete the container (4.1 step 6), then restart the app's active revision (`az containerapp revision restart`) or redeploy.
+- **Add a hand-made secret later** (e.g. `datoms-token` in prod): an Owner runs `infra/scripts/deploy-with-placeholders.sh $ENV datoms-token` (with the current images exported; it refuses a name that exists), then writes the value from the ops container (4.1 steps 3, 5 and 6), then runs a normal deploy (4.2) so the app gets its read grant.
+- **A placeholder overwrote a real value anyway** (e.g. a hand-run deploy with the list set): from the ops container, `az keyvault secret list-versions --vault-name $KV -n <name> --query "[].{id:id, created:attributes.created, enabled:attributes.enabled}" -o table` shows the versions (metadata only). Then:
+  - `database-url-api` or `database-url-worker`: do not restore it; run `app-logins.sh $ENV rotate <api|worker>` (new password, new URL) and restart the app.
+  - `arcgis-api-key` or `datoms-token`: the `ops` identity cannot read values, so either issue a new key at the issuer and write it (preferred), or use break-glass (next item) to copy the previous version into a new one without showing it: `az keyvault secret show --id <previous version id> --query value -o tsv | tr -d '\n' | az keyvault secret set --vault-name $KV -n <name> --file /dev/stdin --query name -o tsv`.
+  - Then disable the placeholder version (`az keyvault secret set-attributes --id <placeholder version id> --enabled false`) and restart the app that reads it.
+- **Break-glass** (security re-check P4; who is in the group is Q107): a named group, e.g. `Nexus-BreakGlass-<env>`, is **eligible, never active**, for Key Vault Administrator (`00482a5a-887f-4fb3-b363-3b7fe8e74483`) on that environment's vault through PIM, with approval and a short activation (one hour). An Owner sets this up in PIM by hand; it is not in Bicep, which could only make it active.
+  1. Activate the role in PIM with a ticket reference; wait for the approval.
+  2. Open the ops container as in 4.1 step 3, **without** `--assign-identity`, and sign in as yourself: `az login --use-device-code`. This puts a personal token in the container, the risk N1 removed for normal work; it is accepted here because break-glass is rare and short. Do only the task, then delete the container in the same Cloud Shell session (4.1 step 6) and end the PIM activation.
+  3. Afterwards, check the Key Vault audit log in Log Analytics (`AzureDiagnostics | where ResourceProvider == "MICROSOFT.KEYVAULT" and Category == "AuditEvent" | project TimeGenerated, OperationName, id_s, identity_claim_upn_s, ResultSignature`) and write what was done (never a value) in the team log.
+  - **Control-plane write path:** anyone with `Microsoft.KeyVault/vaults/secrets/write` on the vault's control plane (Contributor, Key Vault Contributor) can **write** (not read) a secret through Azure Resource Manager without any network access, from Cloud Shell:
+    ```
+    VAULT_ID=$(az keyvault show -n $KV --query id -o tsv)
+    read -rs VALUE && export VALUE
+    jq -n '{properties: {value: env.VALUE}}' | az rest --method put --url "$VAULT_ID/secrets/<name>?api-version=2023-07-01" --body @/dev/stdin --query name -o tsv
+    unset VALUE
+    ```
+    Use it only for break-glass writes. It shows in the Activity log of the resource group, not in the Key Vault audit log; check both.
+  - **Never enable public network access on Key Vault or PostgreSQL to get in.**
 - **Turn password logins off** once Q103 (a) is built (apps and migrations sign in with Entra tokens): `postgresLocalLogins = false` in the parameter file and deploy. The migrate job then gets no `PGPASSWORD`, and neither the job nor the `ops` identity is granted `postgres-admin-password` any more. Remove the old grants by hand (check 7.4), then delete `database-url-*` and `postgres-admin-password`.
 - **Scale:** change the parameter file (`apiMaxReplicas`, `postgresSkuName`, `webPubSubUnits`, ...) in a PR, then deploy. `docs/12` section 2 says when.
 - **Delete an environment:** delete the resource group. Key Vault stays soft-deleted for 90 days and keeps its name; in prod purge protection stops anyone from purging it early. Postgres backups go with the server.
@@ -237,7 +236,7 @@ Every hand-made secret is created by the template with a random placeholder (`NE
    - From a laptop, `nslookup $PG.postgres.database.azure.com` gives no reachable public address, and a connection attempt fails.
    - `az network vnet subnet list -g $RG --vnet-name vnet-nexus-$ENV --query "[].{name:name, nsg:networkSecurityGroup.id, nat:natGateway.id}" -o table`: every subnet has an NSG; `snet-aca` and `snet-ops` have the NAT gateway.
 3. **Postgres:** `az postgres flexible-server show -g $RG -n $PG --query "{version:version, ha:highAvailability.mode, backup:backup.backupRetentionDays}"` says version 16; `az postgres flexible-server parameter show -g $RG -s $PG -n azure.extensions --query value` says `PG_TRGM` (no TimescaleDB); `ssl_min_protocol_version` is `TLSv1.2`, `require_secure_transport` is `on`, and `connection_throttle.enable` is `on`. **First deploy:** confirm `connection_throttle.enable` exists for version 16 (`az postgres flexible-server parameter list -g $RG -s $PG --query "[?name=='connection_throttle.enable']"`); this could not be checked without Azure. If it does not, delete the `connectionThrottle` resource from `postgres.bicep` and record it here.
-4. **Role assignments and stale grants:** `az role assignment list -g $RG --include-inherited --all -o table` (and `az role assignment list --scope <secret id> -o table` per secret). Each identity has only the grants of section 5 plus AcrPull (and, for api and worker, Web PubSub Service Owner and Monitoring Metrics Publisher); `ops` has Secrets Officer on the hand-made secrets and Secrets User on `postgres-admin-password`, nothing else. **No person or group has a role on the Key Vault** (N5). Bicep only adds grants: **remove by hand** any assignment, firewall rule or private endpoint the templates no longer define (Azure deployment stacks could do this later).
+4. **Role assignments and stale grants:** `az role assignment list -g $RG --include-inherited --all -o table` (and `az role assignment list --scope <secret id> -o table` per secret). Each identity has only the grants of section 5 plus AcrPull (and, for api and worker, Web PubSub Service Owner and Monitoring Metrics Publisher); `ops` has Nexus Secret Writer on the hand-made secrets and Secrets User on `postgres-admin-password`, nothing else. **No person or group has an active role on the Key Vault** (N5); the break-glass group appears only as PIM-eligible. Bicep only adds grants: **remove by hand** any assignment, firewall rule or private endpoint the templates no longer define (Azure deployment stacks could do this later).
 5. **Key Vault references resolve through the private endpoint:** the api and worker revisions are `Running`, with no "unable to fetch secret" in their system logs. Key Vault has **no trusted-services bypass** (`bypass: 'None'` in `keyVault.bicep`, security review N4); keep it that way if this check passes on dev. If the references fail although the role assignments exist, record it here and ask before setting `AzureServices`. **Never enable public network access on Key Vault or PostgreSQL to work around a failure.**
 6. The worker: `az containerapp show -g $RG -n ca-nexus-$ENV-worker --query "properties.template.containers[0].env[?name=='DATOMS_LIVE' || name=='DATOMS_MAX_SHARE_CEILING']"` says `false` and at most `0.1` in dev; min and max replicas are 1.
 7. **Egress through the NAT gateway** (N7): `az network public-ip show -g $RG -n pip-nexus-$ENV-nat --query ipAddress -o tsv` matches the deployment output `egressIp`. Then two outbound calls must work:
@@ -273,7 +272,8 @@ Set Azure cost alerts per resource group (S10-02).
 | Apps sign in to Postgres with password logins kept in Key Vault; Entra auth is on but not used by the apps; `postgresLocalLogins` turns passwords off later | `@nexus/db` connects with a URL and has no Entra token support yet; `docs/06` section 9 prefers Entra managed identities | Q103 |
 | **Private network in dev and prod**: VNet-integrated Container Apps, PostgreSQL and Key Vault only through private endpoints, Storage with no endpoint at all; the registry, Web PubSub, Log Analytics and the api ingress stay public (Entra only, or a public API) | Ahmed 2026-12-14 (Q104 (a)); prod reuses the tested module | Q104 (remaining: IP ranges, private registry) |
 | Admin work inside the VNet through a temporary ops container (Container Instances) started from Cloud Shell, signed in as the `ops` managed identity (per-secret write, admin password read), deleted in the same session | The simplest path with no permanent jump host and no public endpoint; no personal token enters the container (N1) | — (record here if it does not work) |
-| Hand-made secrets created as random placeholders by the template (`NEXUS_VAULT_PLACEHOLDERS`) | A role can only be scoped to an existing secret; this keeps the `ops` grant per secret instead of vault-wide | — |
+| Hand-made secrets created as random placeholders by the template, only through `deploy-with-placeholders.sh` (refuses existing names) and never on app runs | A role can only be scoped to an existing secret; this keeps the `ops` grant per secret instead of vault-wide | — |
+| Custom role Nexus Secret Writer for the `ops` identity (set, update, list versions; no read, no delete); PIM-eligible break-glass Key Vault Administrator | The ops container cannot read or delete the hand-made secrets, prod DATOMS token included | Q107 (break-glass group) |
 | NSG on every subnet; NAT gateway (one fixed egress IP) on `snet-aca` and `snet-ops` | Least network access; Azure's default outbound access is being retired; a fixed IP is what a DATOMS allowlist needs | — |
 | Subnets defined inside the VNet resource, not as child resources | A redeploy of the VNet never tries to remove a subnet that is in use | — |
 | App Insights with local auth off and Monitoring Metrics Publisher for the api and worker | The connection string stops being a secret. **Follow-up for the telemetry task (S8-02):** pass `credential: new ManagedIdentityCredential(AZURE_CLIENT_ID)` to `@azure/monitor-opentelemetry` (`azureMonitorExporterOptions.credential`), or no telemetry arrives | — |
