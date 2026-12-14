@@ -101,11 +101,10 @@ for (const [width, height] of [
   });
 }
 
-// FINDING R3 (medium, WCAG 2.4.3), re-check of 7319cfe: while a read keeps failing, each automatic
-// refresh disables the note's button ("Retrying…"), and Chromium drops focus from a disabled
-// button to <body>. A keyboard user resting on "Try again" loses focus every minute. Keep the
-// button enabled (ignore clicks while fetching, or use aria-disabled) so focus stays.
-test.fail('focus on "Try again" survives the next automatic refresh (1440px)', async ({ page }) => {
+// FINDING R3 (medium, WCAG 2.4.3), re-check of 7319cfe, fixed: the note's button is never
+// disabled (Chromium drops focus from a disabled button to <body>); while an automatic refresh
+// runs it is aria-disabled and ignores clicks, so a keyboard user resting on it keeps focus.
+test('focus on "Try again" survives the next automatic refresh (1440px)', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.install();
   await mockProjectApi(page, '', PROJECT);
@@ -125,4 +124,6 @@ test.fail('focus on "Try again" survives the next automatic refresh (1440px)', a
   await page.clock.runFor(60_000);
   const inBox = await box.evaluate((el) => el.contains(document.activeElement));
   expect(inBox).toBe(true);
+  await expect(retry).toBeFocused();
+  await expect(retry).toHaveAccessibleName('Try again: Equipment');
 });

@@ -11,7 +11,9 @@ import {
 import { useLayoutMode } from '../../app/layout';
 import {
   ErrorState,
+  FOCUS_RING,
   isRefreshFailure,
+  REFRESH_FOCUS_TARGET,
   LoadingState,
   NotFound,
   RefreshFailedNote,
@@ -153,29 +155,32 @@ function ProjectView({
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
-      <PageHeading
-        eyebrow="Innovo Nexus"
-        title={project.name}
-        description={
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <ProjectStateTag state={project.state} />
-            <span>
-              <span className="sr-only">Code </span>
-              {project.code ?? '—'}
+      {/* The header and its "could not refresh" note; focus lands here after a good retry. */}
+      <div {...REFRESH_FOCUS_TARGET} className={`rounded-lg ${FOCUS_RING}`}>
+        <PageHeading
+          eyebrow="Innovo Nexus"
+          title={project.name}
+          description={
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <ProjectStateTag state={project.state} />
+              <span>
+                <span className="sr-only">Code </span>
+                {project.code ?? '—'}
+              </span>
+              <span>
+                <span className="sr-only">District </span>
+                {place === '' ? '—' : place}
+              </span>
             </span>
-            <span>
-              <span className="sr-only">District </span>
-              {place === '' ? '—' : place}
-            </span>
-          </span>
-        }
-        actions={
-          <Button asChild variant="secondary">
-            <Link to="/">Back to portfolio</Link>
-          </Button>
-        }
-      />
-      {headerNote}
+          }
+          actions={
+            <Button asChild variant="secondary">
+              <Link to="/">Back to portfolio</Link>
+            </Button>
+          }
+        />
+        {headerNote}
+      </div>
       <ProjectViewTabs view={view} onChange={setView} />
       <div className="mt-4 grid gap-4 md:gap-6 lg:grid-cols-[minmax(0,13fr)_minmax(0,7fr)]">
         <div
@@ -243,7 +248,8 @@ function ProjectView({
             id={panelId('list')}
             role="tabpanel"
             aria-labelledby={tabId('list')}
-            className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${view === 'list' ? '' : 'max-md:hidden'}`}
+            {...REFRESH_FOCUS_TARGET}
+            className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${FOCUS_RING} ${view === 'list' ? '' : 'max-md:hidden'}`}
           >
             <h2 className="mb-3 text-lg font-semibold tracking-tight">Assets</h2>
             {!access.allowed ? (
@@ -260,7 +266,7 @@ function ProjectView({
               <>
                 {/* A failed refresh keeps the rows, the pins and the search (they stay in step). */}
                 {isRefreshFailure(assets) && !assets.isFetchNextPageError ? (
-                  <RefreshFailedNote query={assets} className="mb-3" />
+                  <RefreshFailedNote query={assets} label="Assets" className="mb-3" />
                 ) : null}
                 <AssetList assets={items} selectedId={selectedId} onSelect={select} />
                 {assets.isFetchNextPageError ? (
@@ -354,7 +360,9 @@ export function ProjectPage() {
       project={project.data}
       onGone={onGone}
       headerNote={
-        isRefreshFailure(project) ? <RefreshFailedNote query={project} className="mt-3" /> : null
+        isRefreshFailure(project) ? (
+          <RefreshFailedNote query={project} label="Project details" className="mt-3" />
+        ) : null
       }
     />
   );

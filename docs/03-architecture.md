@@ -135,7 +135,7 @@ The token and subscription steps of the deferred push design are in `docs/propos
 | Worker crash | Container Apps restarts it. The leader lock is released when the session ends. On the next poll, time-based dedupe stops duplicates. Rollups have no in-memory state; any missed closed buckets are refreshed on start. |
 | Access removed by an admin | The next 60 s refresh goes through the scope check and answers 403/404; the page stops drawing the cached data (at most 60 s plus the 5-minute access cache, ADR 0017). |
 | Database failover | Zone-redundant HA (prod). Apps reconnect through the pool with retry. |
-| API down or a refresh fails | Phase 1 has no Web PubSub. A screen keeps the data it has, with its "as of" times and a "Could not refresh at hh:mm" note, and tries again at the next 60 s refresh. |
+| API down or a refresh fails | Phase 1 has no Web PubSub. A screen keeps the data it has, with its "as of" times and a "Could not refresh; showing data as of hh:mm" note, and tries again at the next 60 s refresh. |
 | Entra down | Already signed-in users keep working until their tokens expire. Nothing else can be done about it. |
 
 ### 4.5 Events sync (every 60 s by default; ADR 0015, details in `07` §5)

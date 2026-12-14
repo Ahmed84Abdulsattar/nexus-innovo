@@ -66,7 +66,7 @@ export function ProjectList({
   }
   const note =
     isRefreshFailure(query) && !query.isFetchNextPageError ? (
-      <RefreshFailedNote query={query} className="mb-2" />
+      <RefreshFailedNote query={query} label="Projects" className="mb-2" />
     ) : null;
   if (items.length === 0) {
     const empty = filtered ? (

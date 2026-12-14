@@ -380,11 +380,12 @@ describe('QA S4-06 failed background refresh (transient 500 / network)', () => {
     await tick(LIVE_REFRESH_MS);
     await waitFor(() =>
       expect(
-        within(box()).getByText(/^Could not refresh at .+ \(Dubai\); showing data as of /),
+        within(box()).getByText(/^Could not refresh; showing data as of .+ \(Dubai\)\.$/),
       ).toBeInTheDocument(),
     );
+    expect(within(box()).getByText(/^Last try /)).toBeInTheDocument();
     expect(within(box()).getByText(/^Newest data /)).toBeInTheDocument();
-    expect(within(box()).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(within(box()).getByRole('button', { name: 'Try again: Equipment' })).toBeInTheDocument();
     expect(screen.queryAllByRole('alert')).toHaveLength(0);
   });
 
@@ -469,12 +470,10 @@ describe('QA S4-06 RefreshFailedNote accessibility (re-check of 7319cfe)', () =>
     server.use(http.get('*/v1/projects/:projectId/equipment/summary', problem(500)));
   const box = () => screen.getByRole('region', { name: 'Equipment' });
 
-  // FINDING R1 (low-medium): the failure time sits inside the role="status" text, so every further
-  // failed minute changes the text and a screen reader announces the note again, once per failing
-  // read (up to 4 on the project page) for as long as the outage lasts. Keep the live text stable
-  // (for example "Could not refresh; showing data as of 14:00.") and show the failure time outside
-  // the live region.
-  it.fails('the status text does not change while the same outage goes on', async () => {
+  // FINDING R1 (low-medium), fixed: the status text is "Could not refresh; showing data as of
+  // 14:00 (Dubai)." and stays the same through an outage; the time of the last try ("Last try
+  // 14:02") is outside the live region.
+  it('the status text does not change while the same outage goes on', async () => {
     await openProject();
     failEquipment();
     await tick(LIVE_REFRESH_MS);
@@ -483,16 +482,16 @@ describe('QA S4-06 RefreshFailedNote accessibility (re-check of 7319cfe)', () =>
     await tick(LIVE_REFRESH_MS);
     await waitFor(() => expect(within(box()).getByRole('status')).toBeInTheDocument());
     expect(within(box()).getByRole('status').textContent).toBe(first);
+    expect(first).not.toMatch(/Last try/);
   });
 
-  // FINDING R2 (medium, WCAG 2.4.3): "Try again" works, but on success the note (and the focused
-  // button) unmounts and focus drops to <body>. A keyboard or screen-reader user loses their place.
-  // Move focus to the box (a focusable section or its heading) before the note goes.
-  it.fails('focus stays in the box after a successful "Try again"', async () => {
+  // FINDING R2 (medium, WCAG 2.4.3), fixed: before retrying, focus moves to the box (the section,
+  // tabIndex -1), so it stays there when the note and its button go away.
+  it('focus stays in the box after a successful "Try again"', async () => {
     await openProject();
     failEquipment();
     await tick(LIVE_REFRESH_MS);
-    const retry = await within(box()).findByRole('button', { name: 'Try again' });
+    const retry = await within(box()).findByRole('button', { name: 'Try again: Equipment' });
     server.resetHandlers();
     server.use(configHandler(() => 'test-key'));
     retry.focus();
@@ -501,7 +500,51 @@ describe('QA S4-06 RefreshFailedNote accessibility (re-check of 7319cfe)', () =>
     expect(box().contains(document.activeElement)).toBe(true);
   });
 
-  it('the retry button name is "Try again" in every note (evidence: not unique per box)', async () => {
+  it('focus goes back to "Try again" when the retry fails again', async () => {
+    await openProject();
+    failEquipment();
+    await tick(LIVE_REFRESH_MS);
+    const retry = await within(box()).findByRole('button', { name: 'Try again: Equipment' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(box()).getByRole('button', { name: 'Try again: Equipment' }),
+      ),
+    );
+  });
+
+  // R3 (WCAG 2.4.3), fixed: the button is never disabled (that drops focus); while a request runs it
+  // is aria-disabled and a click does nothing. The e2e spec checks focus in Chromium.
+  it('the button is aria-disabled, never disabled, while a refresh runs, and ignores clicks', async () => {
+    await openProject();
+    failEquipment();
+    await tick(LIVE_REFRESH_MS);
+    const retry = await within(box()).findByRole('button', { name: 'Try again: Equipment' });
+    let calls = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('*/v1/projects/:projectId/equipment/summary', async () => {
+        calls += 1;
+        await gate;
+        return problem(500)();
+      }),
+    );
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'));
+    expect(retry).not.toBeDisabled();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    release();
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled'));
+    expect(calls).toBe(1);
+  });
+
+  // Low, fixed: every note's button says which data it retries.
+  it('each retry button has its own name ("Try again: Equipment", "Try again: Energy")', async () => {
     await openProject();
     server.use(
       http.get('*/v1/projects/:projectId/equipment/summary', problem(500)),
@@ -509,8 +552,12 @@ describe('QA S4-06 RefreshFailedNote accessibility (re-check of 7319cfe)', () =>
     );
     await tick(LIVE_REFRESH_MS);
     await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(2),
+      expect(screen.getAllByRole('button', { name: /^Try again: / })).toHaveLength(2),
     );
+    const names = screen
+      .getAllByRole('button', { name: /^Try again: / })
+      .map((b) => b.getAttribute('aria-label'));
+    expect(names.sort()).toEqual(['Try again: Energy', 'Try again: Equipment']);
   });
 });
 

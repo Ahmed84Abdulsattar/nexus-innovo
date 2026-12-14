@@ -153,7 +153,7 @@ export function EnergyBox({ projectId }: { projectId: string }) {
     <Box
       summary={query.data}
       projectId={projectId}
-      notice={isRefreshFailure(query) ? <RefreshFailedNote query={query} /> : null}
+      notice={isRefreshFailure(query) ? <RefreshFailedNote query={query} label="Energy" /> : null}
     />
   );
 }

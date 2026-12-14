@@ -91,7 +91,9 @@ export function EquipmentBox({ projectId }: { projectId: string }) {
   return (
     <Box
       summary={query.data}
-      notice={isRefreshFailure(query) ? <RefreshFailedNote query={query} /> : null}
+      notice={
+        isRefreshFailure(query) ? <RefreshFailedNote query={query} label="Equipment" /> : null
+      }
     />
   );
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConfig, useProjectList, useProjectsSummary } from '../../api/queries';
-import { isAccessError } from '../../components/feedback';
+import { FOCUS_RING, isAccessError, REFRESH_FOCUS_TARGET } from '../../components/feedback';
 import { MapView, ModeSwitch } from '../../components/map';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { PageHeading } from '../../components/ui';
@@ -235,7 +235,9 @@ export function PortfolioPage() {
           id={panelId('list')}
           role="tabpanel"
           aria-labelledby={tabId('list')}
-          className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${view === 'list' ? '' : 'max-md:hidden'}`}
+          // Focus lands here when "Try again" of a failed list refresh succeeds.
+          {...REFRESH_FOCUS_TARGET}
+          className={`min-w-0 rounded-lg border border-border bg-surface p-4 ${FOCUS_RING} ${view === 'list' ? '' : 'max-md:hidden'}`}
         >
           <h2 className="mb-3 text-lg font-semibold tracking-tight">Projects</h2>
           <div className="flex flex-col gap-3">
