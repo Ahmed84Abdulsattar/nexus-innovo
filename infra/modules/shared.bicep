@@ -4,12 +4,12 @@
 @export()
 var placeholderImage = 'mcr.microsoft.com/k8se/quickstart@sha256:3a4d93c34c6753f24765ab17a36f1754aee9b02082b7d9553d17697b9e8252c4'
 
-@description('A Container Apps secret that is a Key Vault reference, resolved with the given identity. A new revision (or a restart) picks up a rotated value (runbook.md section 7.6).')
 // Seed of the id of the custom role "Nexus Secret Writer" (infra/roles.bicep): the role id is
 // guid(tenant().tenantId, secretWriterRoleSeed), so main.bicep finds it without a parameter.
 @export()
 var secretWriterRoleSeed = 'nexus-secret-writer'
 
+@description('A Container Apps secret that is a Key Vault reference, resolved with the given identity. A new revision (or a restart) picks up a rotated value (runbook.md section 7.6).')
 @export()
 func kvReference(itemName string, vaultUri string, identityResourceId string) object => {
   name: itemName

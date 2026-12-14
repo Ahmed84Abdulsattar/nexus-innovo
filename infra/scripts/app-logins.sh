@@ -21,6 +21,7 @@ usage() {
 [[ $# -ge 2 ]] || usage
 
 ENV_NAME=$1
+[[ $ENV_NAME =~ ^(dev|prod)$ ]] || usage
 case $2 in
   create) WHO=(api worker) ;;
   rotate)
@@ -32,11 +33,16 @@ esac
 
 KV=${KV:-kv-nexus-$ENV_NAME}
 PGFQDN=${PGFQDN:-psql-nexus-$ENV_NAME.postgres.database.azure.com}
-ADMIN="host=$PGFQDN dbname=nexus user=${PGADMINUSER:-nexusadmin} sslmode=verify-full sslrootcert=system"
+if [[ ! $PGFQDN =~ ^[a-z0-9-]+\.postgres\.database\.azure\.com$ ]]; then
+  echo "PGFQDN must be <server>.postgres.database.azure.com" >&2
+  exit 2
+fi
+# require_auth: libpq refuses to send the admin password unless the server asks for SCRAM-SHA-256.
+ADMIN="host=$PGFQDN dbname=nexus user=${PGADMINUSER:-nexusadmin} sslmode=verify-full sslrootcert=system require_auth=scram-sha-256"
 
 PSQL_MAJOR=$(psql --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
-if ((PSQL_MAJOR < 15)); then
-  echo "psql 15 or newer is needed (\\getenv); install the postgresql package (runbook 4.1 step 3)" >&2
+if ((PSQL_MAJOR < 16)); then
+  echo "psql 16 or newer is needed (require_auth, \\getenv); install the postgresql package (runbook 4.1 step 3)" >&2
   exit 1
 fi
 command -v python3 >/dev/null || {

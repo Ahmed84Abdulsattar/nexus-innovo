@@ -43,6 +43,11 @@ for name in "${ITEMS[@]}"; do
     echo "refused: '$name' is not a hand-made secret of main.bicep" >&2
     exit 1
   fi
+  # main.bicep drops datoms-token unless datomsLive is true, which is prod only (ADR 0005).
+  if [[ $name == datoms-token && $ENV_NAME != prod ]]; then
+    echo "refused: datoms-token exists only in prod" >&2
+    exit 1
+  fi
   # Control plane only: works although Key Vault has no public endpoint, and never reads a value.
   if result=$(az resource show --ids "$VAULT_ID/secrets/$name" --query name -o tsv 2>&1); then
     echo "refused: $name already exists in $KV; a placeholder would overwrite it (runbook 4.1)" >&2

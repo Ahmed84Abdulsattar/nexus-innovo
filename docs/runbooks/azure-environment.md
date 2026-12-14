@@ -61,7 +61,7 @@ Every resource that supports it sends its logs and metrics to the Log Analytics 
    ```
    az deployment sub create --location uaenorth --template-file infra/roles.bicep
    ```
-   It may set a secret, change its attributes (expiry, disable a version) and list its versions; it can **not read a value and not delete** (Key Vault Secrets Officer could do both). The `ops` identity gets it on the hand-made secrets only. Its id is derived from the tenant id, so `main.bicep` finds it without a parameter. If prod gets its own subscription, add that subscription to `assignableSubscriptionIds` and run it again.
+   It may set a secret, change its attributes (expiry, disable a version) and list its versions; it can **not read a value and not delete** (Key Vault Secrets Officer could do both). The `ops` identity gets it on the hand-made secrets only. Its id is derived from the tenant id, so `main.bicep` finds it without a parameter. It is assignable only in the Nexus resource groups (`assignableResourceGroupIds`, default `rg-nexus-dev`), so create the resource group (item 1) first.
 
 ## 3. Variables used by every command
 
@@ -143,7 +143,7 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    Check: `psql "$ADMIN" -c "SELECT rolname, left(rolpassword, 14) FROM pg_authid WHERE rolname LIKE 'nexus_%_login'"` shows `SCRAM-SHA-256$` for both (only the prefix; never select the whole column). If `pg_authid` is not readable on Flexible Server, skip this check: the api and worker reaching `/health/ready` proves it.
 5. **Other hand-made secrets** (section 5; dev has none until Q23 gives an ArcGIS key, so `arcgis-api-key` keeps its placeholder and `arcgisKeyConfigured` stays `false`). Type or paste the value into a silent prompt, never into a file or a command line:
    ```
-   read -rs VALUE && printf '%s' "$VALUE" | az keyvault secret set --vault-name $KV -n arcgis-api-key --file /dev/stdin --query name -o tsv; unset VALUE
+   read -rs VALUE && [ -n "$VALUE" ] && printf '%s' "$VALUE" | az keyvault secret set --vault-name $KV -n arcgis-api-key --file /dev/stdin --query name -o tsv; unset VALUE
    ```
    The `ops` identity can write only the secrets created in step 1; any other name is refused.
 6. **Close the ops container, in the same Cloud Shell session:** `unset PGPASSWORD`, `exit`, then from Cloud Shell
@@ -178,7 +178,7 @@ If a run fails with "unable to fetch secret" or "forbidden" on a Container App, 
 Not possible yet: `main.bicep` allows only `dev` (security review M2). **S7-05** adds `'prod'` back to `environmentName` and `infra/env/prod.bicepparam` back to the CI `bicep` job, once S7-02's checks have passed on dev. Then:
 
 1. **When `rg-nexus-prod` is created, before anything is deployed,** assign the built-in policies with effect **Deny** on it: "Azure PostgreSQL flexible server should have public network access disabled" (or the current built-in with that meaning) and "Azure Key Vault should disable public network access". Find their ids with `az policy definition list --query "[?contains(displayName, 'public network access')].{name:name, displayName:displayName}" -o table`.
-2. The same steps as 4.1, with `ENV=prod` and `infra/env/prod.bicepparam`. Prod has no placeholder: the three images must be set.
+2. The same steps as 4.1, with `ENV=prod` and `infra/env/prod.bicepparam`. Prod has no placeholder: the three images must be set. Before 4.1 step 1, an Owner adds the id of `rg-nexus-prod` to `assignableResourceGroupIds` in `infra/roles.bicep` (PR) and runs it again (section 2 item 8).
 3. Separate prod Entra app registrations and a separate prod ArcGIS key (S7-05 step 2, `arcgis-key.md`).
 4. The prod DATOMS contract key as `datoms-token` (prod runs `DATOMS_LIVE=true`; the worker refuses fixtures in prod). Only that key, never the provisional test key. In prod the first run passes four names to `deploy-with-placeholders.sh` (the three of 4.1 plus `datoms-token`).
 5. Deploys to prod need a manual approval in the pipeline (S0-03, S7-05).
@@ -206,17 +206,17 @@ Every hand-made secret is created by the template with a random placeholder (`in
 - **Add a hand-made secret later** (e.g. `datoms-token` in prod): an Owner runs `infra/scripts/deploy-with-placeholders.sh $ENV datoms-token` (with the current images exported; it refuses a name that exists), then writes the value from the ops container (4.1 steps 3, 5 and 6), then runs a normal deploy (4.2) so the app gets its read grant.
 - **A placeholder overwrote a real value anyway** (e.g. a hand-run deploy with the list set): from the ops container, `az keyvault secret list-versions --vault-name $KV -n <name> --query "[].{id:id, created:attributes.created, enabled:attributes.enabled}" -o table` shows the versions (metadata only). Then:
   - `database-url-api` or `database-url-worker`: do not restore it; run `app-logins.sh $ENV rotate <api|worker>` (new password, new URL) and restart the app.
-  - `arcgis-api-key` or `datoms-token`: the `ops` identity cannot read values, so either issue a new key at the issuer and write it (preferred), or use break-glass (next item) to copy the previous version into a new one without showing it: `az keyvault secret show --id <previous version id> --query value -o tsv | tr -d '\n' | az keyvault secret set --vault-name $KV -n <name> --file /dev/stdin --query name -o tsv`.
+  - `arcgis-api-key` or `datoms-token`: the `ops` identity cannot read values, so either issue a new key at the issuer and write it (preferred), or use break-glass (next item) to copy the previous version into a new one without showing it: `V=$(az keyvault secret show --id <previous version id> --query value -o tsv) && [ -n "$V" ] && printf %s "$V" | az keyvault secret set --vault-name $KV -n <name> --file /dev/stdin --query name -o tsv; unset V` (the `[ -n ]` guard stops an empty value from becoming the newest version).
   - Then disable the placeholder version (`az keyvault secret set-attributes --id <placeholder version id> --enabled false`) and restart the app that reads it.
 - **Break-glass** (security re-check P4; who is in the group is Q107): a named group, e.g. `Nexus-BreakGlass-<env>`, is **eligible, never active**, for Key Vault Administrator (`00482a5a-887f-4fb3-b363-3b7fe8e74483`) on that environment's vault through PIM, with approval and a short activation (one hour). An Owner sets this up in PIM by hand; it is not in Bicep, which could only make it active.
   1. Activate the role in PIM with a ticket reference; wait for the approval.
   2. Open the ops container as in 4.1 step 3, **without** `--assign-identity`, and sign in as yourself: `az login --use-device-code`. This puts a personal token in the container, the risk N1 removed for normal work; it is accepted here because break-glass is rare and short. Do only the task, then delete the container in the same Cloud Shell session (4.1 step 6) and end the PIM activation.
-  3. Afterwards, check the Key Vault audit log in Log Analytics (`AzureDiagnostics | where ResourceProvider == "MICROSOFT.KEYVAULT" and Category == "AuditEvent" | project TimeGenerated, OperationName, id_s, identity_claim_upn_s, ResultSignature`) and write what was done (never a value) in the team log.
+  3. Afterwards, check the Key Vault audit log in Log Analytics (`AzureDiagnostics | where ResourceProvider == "MICROSOFT.KEYVAULT" and Category == "AuditEvent" | project TimeGenerated, OperationName, id_s, identity_claim_upn_s, identity_claim_oid_g, ResultSignature`; managed identities have no upn, only the object id) and write what was done (never a value) in the team log.
   - **Control-plane write path:** anyone with `Microsoft.KeyVault/vaults/secrets/write` on the vault's control plane (Contributor, Key Vault Contributor) can **write** (not read) a secret through Azure Resource Manager without any network access, from Cloud Shell:
     ```
     VAULT_ID=$(az keyvault show -n $KV --query id -o tsv)
-    read -rs VALUE && export VALUE
-    jq -n '{properties: {value: env.VALUE}}' | az rest --method put --url "$VAULT_ID/secrets/<name>?api-version=2023-07-01" --body @/dev/stdin --query name -o tsv
+    read -rs VALUE && [ -n "$VALUE" ] && export VALUE && \
+      jq -n '{properties: {value: env.VALUE}}' | az rest --method put --url "$VAULT_ID/secrets/<name>?api-version=2023-07-01" --body @/dev/stdin --query name -o tsv
     unset VALUE
     ```
     Use it only for break-glass writes. It shows in the Activity log of the resource group, not in the Key Vault audit log; check both.
