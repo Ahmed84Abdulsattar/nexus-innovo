@@ -202,6 +202,36 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
                                   AND r.event_id = e.id AND r.occurred_at = e.occurred_at))) u
             LIMIT 100) x`,
     },
+    // Data issue reports (DI-04; ADR 0016). The shapes of the API's statements (apps/api/src/modules/data-issues/
+    // data-issue-recipients.repository.ts), parallel query off as the API runs them. The report's stored project is
+    // the scope; `read` is one primary-key probe per returned row. apps/api/test/data-issues-perf.test.ts measures
+    // the API itself on 100,000 reports and prints EXPLAIN ANALYZE of the compiled statements.
+    {
+      name: 'Data issues: open for a PM with 20 projects (30 days, 50 a page)',
+      targetMs: LIVE,
+      noParallel: true,
+      sql: `SELECT d.id, d.reported_at, d.project_id, pr.name, d.description, d.status, ru.display_name,
+                   (d.reported_by = ${q(c.userId)}::uuid OR COALESCE((SELECT true FROM events.data_issue_read r
+                      WHERE r.user_id = ${q(c.userId)}::uuid AND r.data_issue_id = d.id), false)) AS read
+              FROM events.data_issue d
+              JOIN core.project pr ON pr.id = d.project_id AND pr.retired_at IS NULL
+              JOIN access.app_user ru ON ru.id = d.reported_by
+             WHERE d.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
+               AND d.reported_at >= now() - interval '30 days' AND d.reported_at < now() AND d.status = 'open'
+             ORDER BY d.reported_at DESC, d.id DESC LIMIT 51`,
+    },
+    {
+      name: 'Data issues: unread count for leadership (all projects, 30 days, capped at 100)',
+      targetMs: LIVE,
+      noParallel: true,
+      sql: `SELECT count(*) FROM (SELECT 1 FROM events.data_issue d
+              JOIN core.project pr ON pr.id = d.project_id AND pr.retired_at IS NULL
+             WHERE d.status = 'open' AND d.reported_at >= now() - interval '30 days'
+               AND d.reported_by <> ${q(c.userId)}::uuid
+               AND NOT EXISTS (SELECT 1 FROM events.data_issue_read r
+                                WHERE r.user_id = ${q(c.userId)}::uuid AND r.data_issue_id = d.id)
+             LIMIT 100) x`,
+    },
   ];
 }
 
