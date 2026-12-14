@@ -124,9 +124,9 @@ describe('QA CLI: sites', () => {
   it('prints counts, field names and pagination only: no id, name, type name, position or token', async () => {
     await runCli(['sites']);
     const text = out.join('\n');
-    // Page 1: 5 fixture rows + 1 secret row, 1 invalid; 2 with a position (4133, 4127) + the secret one.
-    expect(text).toContain('rows=6 mapped=5 invalid=1 withType=4 withPosition=3');
-    expect(text).toContain('"total":6');
+    // Page 1: 4 fixture rows + 1 secret row, none invalid; 2 with a position (4133, 4127) + the secret one.
+    expect(text).toContain('rows=5 mapped=5 invalid=0 withType=4 withPosition=3');
+    expect(text).toContain('"total":5');
     expect(text).toContain('site fields');
     for (const k of [
       '"id"',

@@ -14,9 +14,31 @@ import type {
   CatalogueRepository,
   LinkTodoRow,
   NewAssetRow,
+  SiteUpsertResult,
   StoredAsset,
+  StoredSiteRecord,
   SyncRunRecord,
 } from './types.js';
+import type { SourceSite } from '../types.js';
+
+/** A `core.source_site` row in memory (positions rounded like `numeric(9,6)`). */
+export interface MemorySiteRecord {
+  externalId: string;
+  name: string | null;
+  siteTypeId: string | null;
+  siteTypeName: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  firstSeenAt: Date;
+  lastSeenAt: Date;
+  retiredAt: Date | null;
+  /** Bumped on every write of a reported field (like the touch trigger on `updated_at`). */
+  writes: number;
+}
+
+/** `numeric(9,6)`: six decimals. */
+const round6 = (v: number | undefined): number | null =>
+  v === undefined ? null : Math.round(v * 1e6) / 1e6;
 
 /** An in-memory `CatalogueRepository` for tests and local runs. Same semantics as the SQL one. */
 export class InMemoryCatalogueRepository implements CatalogueRepository {
@@ -213,6 +235,100 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       placed++;
     }
     return Promise.resolve(placed);
+  }
+
+  // ---- Site records (D21-06e; same rules as the SQL implementation) ----
+
+  /** `core.source_site` by external id. */
+  readonly siteRecords = new Map<string, MemorySiteRecord>();
+
+  loadSiteRecords(): Promise<StoredSiteRecord[]> {
+    return Promise.resolve(
+      [...this.siteRecords.values()].map((r) => ({
+        externalId: r.externalId,
+        retiredAt: r.retiredAt,
+        lastSeenAt: r.lastSeenAt,
+        firstSeenAt: r.firstSeenAt,
+      })),
+    );
+  }
+
+  upsertSites(_sys: string, sites: readonly SourceSite[], at: Date): Promise<SiteUpsertResult> {
+    const result: SiteUpsertResult = { inserted: 0, updated: 0, unchanged: 0, reappeared: 0 };
+    for (const site of sites) {
+      // The type and the position are written as reported pairs (null clears); an absent name keeps the stored one.
+      const reported = {
+        siteTypeId: site.siteTypeId ?? null,
+        siteTypeName: site.siteTypeName ?? null,
+        latitude: round6(site.latitude),
+        longitude: round6(site.longitude),
+      };
+      const row = this.siteRecords.get(site.externalId);
+      if (!row) {
+        this.siteRecords.set(site.externalId, {
+          externalId: site.externalId,
+          name: site.name ?? null,
+          ...reported,
+          firstSeenAt: at,
+          lastSeenAt: at,
+          retiredAt: null,
+          writes: 1,
+        });
+        result.inserted++;
+        continue;
+      }
+      const name = site.name ?? row.name;
+      const differs =
+        name !== row.name ||
+        reported.siteTypeId !== row.siteTypeId ||
+        reported.siteTypeName !== row.siteTypeName ||
+        reported.latitude !== row.latitude ||
+        reported.longitude !== row.longitude;
+      if (differs) {
+        Object.assign(row, { name, ...reported });
+        row.writes++;
+        result.updated++;
+      } else {
+        result.unchanged++;
+      }
+      if (row.retiredAt) {
+        row.retiredAt = null;
+        result.reappeared++;
+      }
+      row.lastSeenAt = at;
+    }
+    return Promise.resolve(result);
+  }
+
+  loadSiteRetireBaseline(_sys: string, count: number): Promise<Date | undefined> {
+    const complete = this.runs
+      .filter((r) => r.status !== 'failed' && r.details?.sites?.complete === true)
+      .map((r) => r.startedAt.getTime())
+      .sort((a, b) => b - a)
+      .slice(0, count);
+    return Promise.resolve(
+      count < 1 || complete.length < count ? undefined : new Date(complete[count - 1]!),
+    );
+  }
+
+  retireSites(
+    _sys: string,
+    externalIds: readonly string[],
+    at: Date,
+    lastSeenBefore: Date,
+  ): Promise<number> {
+    let retired = 0;
+    for (const id of externalIds) {
+      const row = this.siteRecords.get(id);
+      // The miss rule again, per row: a site seen since the baseline is never retired.
+      if (!row || row.retiredAt || !(row.lastSeenAt < lastSeenBefore)) continue;
+      row.retiredAt = at;
+      retired++;
+      // The site's active link is retired with it (never a project here: D21-06f).
+      const link = this.links.get(id);
+      if (link) link.retired = true;
+    }
+    return Promise.resolve(retired);
   }
 
   addLinkTodos(_sys: string, rows: LinkTodoRow[]): Promise<void> {

@@ -422,6 +422,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       } as unknown as SchedulerService);
       const first = await job.run();
       expect(first).toMatchObject({ seen: 22, inserted: 22, complete: true });
+      // The site list (D21-06e) is read too; its default synthetic fixture walk is complete: no warning.
       expect(incrementCalls).toEqual([]);
 
       // A second job instance over a shortened, incomplete walk raises the warning metric.

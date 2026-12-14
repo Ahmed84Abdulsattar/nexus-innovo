@@ -27,7 +27,7 @@
       }
     ],
     "pagination": {
-      "total": 6,
+      "total": 5,
       "page": 2,
       "limit": 1000,
       "total_pages": 2

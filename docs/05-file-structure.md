@@ -174,7 +174,8 @@ nexus/
 │           ├── worker.module.ts
 │           ├── leader/               # pg advisory-lock leader election (dedicated connection, re-checked before each job)
 │           ├── scheduler/            # in-process scheduler: no overlap, leader check per run, early-run rule
-│           ├── catalogue/            # Kysely CatalogueRepository (batched), catalogue settings from core.setting
+│           ├── catalogue/            # catalogue: assets and sites. Kysely CatalogueRepository (batched; site records in
+│           │                         #   core.source_site, D21-06e), catalogue settings from core.setting
 │           ├── linking/              # SiteLinker (S3-02): site identity / exact-name / create under the shared admin advisory lock, asset placement + periods
 │           ├── poll/                 # live poll (S3-03): live-poller (tick: scope, due groups, page loop), poll-rules (pure rules),
 │           │                         #   poll-settings (core.setting + guards), poll-store (writes, parameter dictionary caches)
@@ -187,7 +188,8 @@ nexus/
 │           │                         #   events-windows (pure planner), events-runner (one tick: windows, sweep, sync_run)
 │           ├── budget/               # api-call-store: integration.api_call as the budget's memory, learned page size in integration.cursor
 │           ├── jobs/
-│           │   ├── catalogue-sync.job.ts   # hourly (+ early on unknown ids): assets, nameplate; safe retire
+│           │   ├── catalogue-sync.job.ts   # hourly (+ early on unknown ids): site list first, then assets, nameplate; safe retire
+│           │   ├── scoped-connector.ts     # non-prod live runs: the asset and site walks limited to poll.subset_external_ids
 │           │   ├── live-poll.job.ts        # 60 s default, per asset type: BULK endpoint only (ADR 0010) →
 │           │   │                           #   packets, latest values, parameters (events: events-sync)
 │           │   ├── asset-state.job.ts      # 300 s + after each catalogue sync: status and location from the Asset List

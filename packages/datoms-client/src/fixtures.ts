@@ -93,7 +93,8 @@ export interface FixtureNames {
 /**
  * The default List Sites pages: SYNTHETIC (`meta.synthetic`), made from the sample of the 21 Oct 2026 reference
  * (section 4), until a key with the sites read permission exists (Q77). Site 1270 (`GHAFWOODS`, the site of the
- * recorded asset lists) has its type and position null: nothing is invented about Innovo's site. Other files:
+ * recorded asset lists) has its type and position null: nothing is invented about Innovo's site. The default walk is
+ * complete (5 of 5). Other files: `sites-list-invalid-row.json` (one valid row and one invalid id: an incomplete walk),
  * `sites-list-empty.json`, `sites-403.json` (no sites read permission).
  */
 export const DEFAULT_SITE_PAGES: readonly string[] = [

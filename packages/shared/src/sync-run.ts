@@ -64,13 +64,46 @@ export const sitesIncompleteWarningSchema = z.object({
   total: z.number().int().min(0).nullable(),
 });
 
-/** More sites were due to retire than `catalogue.retire_max_sites_per_run`: none was retired. Counts only. */
+/**
+ * Why a catalogue run retired no site although the site retire rule was reached (D21-06e):
+ * - `over_cap`: more sites were due than `catalogue.retire_max_sites_per_run`;
+ * - `empty_walk`: a complete site walk listed 0 sites while active site records of the source exist (security review
+ *   M1: an empty answer never retires anything);
+ * - `last_site`: retiring the due sites would leave the source with no active site seen together with them (M1);
+ * - `no_overlap`: the walk lists none of the active sites seen together with the due sites before they went missing
+ *   (first seen no later than the earliest last sighting of a due site; only ids that appeared after), so it cannot
+ *   be trusted to say which known site is gone. It repeats on every run while that holds (D21-06e security review
+ *   L1).
+ */
+export const SITE_RETIRE_BLOCKED_REASONS = [
+  'over_cap',
+  'empty_walk',
+  'last_site',
+  'no_overlap',
+] as const;
+
+/** The site retire rule was stopped (see `SITE_RETIRE_BLOCKED_REASONS`): none was retired. Counts and a code only. */
 export const siteRetireBlockedWarningSchema = z.object({
   code: z.literal('site_retire_blocked'),
-  /** Sites that met the miss rule in this run. */
+  /**
+   * Sites that met the miss rule in this run; for `empty_walk`, the active site records the walk did not list (all of
+   * them, so at least 1).
+   */
   wouldRetire: z.number().int().min(1),
   /** `catalogue.retire_max_sites_per_run` in force. */
   maxPerRun: z.number().int().min(0),
+  /** Absent only on runs written before D21-06e. */
+  reason: z.enum(SITE_RETIRE_BLOCKED_REASONS).optional(),
+});
+
+/**
+ * The site step failed (a budget skip, a 429, a 5xx, a network or database error): nothing was retired and the asset
+ * walk went on (D21-06e security review L3). `errorCode` is the error's name and HTTP status only, never a message or
+ * a response body (the same value as `details.sites.errorCode`).
+ */
+export const sitesFailedWarningSchema = z.object({
+  code: z.literal('sites_failed'),
+  errorCode: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
 });
 
 export const catalogueWarningSchema = z.discriminatedUnion('code', [
@@ -83,6 +116,7 @@ export const catalogueWarningSchema = z.discriminatedUnion('code', [
   sitesForbiddenWarningSchema,
   sitesIncompleteWarningSchema,
   siteRetireBlockedWarningSchema,
+  sitesFailedWarningSchema,
 ]);
 export type CatalogueWarning = z.infer<typeof catalogueWarningSchema>;
 export type CatalogueWarningCode = CatalogueWarning['code'];

@@ -147,7 +147,8 @@ export function parseAdminSettingValue(key: string, value: unknown): SettingValu
  *   `events.enabled` (events-settings.ts).
  * - `catalogue.retire_max_sites_per_run`: whole number 0 to 100, seeded and default 1. The most sites one sync may
  *   retire; if more are due, none is retired and the run records `site_retire_blocked`. A count, not a fraction: with a
- *   handful of sites any single retirement is above `catalogue.retire_max_fraction`.
+ *   handful of sites any single retirement is above `catalogue.retire_max_fraction`. Missing → the default 1; present but
+ *   invalid → **0** (fail closed: nothing is retired, since the stored value may have meant 0; D21-06e review L4).
  *
  * A bad value never throws and never loosens anything. Every key that was present but invalid is listed in `invalid`,
  * so the caller logs the key name only (never the stored value). A missing key is not "invalid": the default applies.
@@ -167,6 +168,9 @@ export const DEFAULT_SITE_CATALOGUE_SETTINGS: Readonly<SiteCatalogueSettings> = 
   sitesEnabled: false,
   retireMaxSitesPerRun: 1,
 });
+
+/** What an invalid stored `catalogue.retire_max_sites_per_run` reads as: 0, no site is retired (fail closed). */
+export const INVALID_RETIRE_MAX_SITES_PER_RUN = 0;
 
 /** Bounds of `catalogue.retire_max_sites_per_run` (inclusive). */
 export const RETIRE_MAX_SITES_PER_RUN_RANGE = Object.freeze({ min: 0, max: 100 });
@@ -202,7 +206,12 @@ export function parseSiteCatalogueSettings(
   if (rawMax !== undefined) {
     const parsed = retireMaxSitesSchema.safeParse(rawMax);
     if (parsed.success) retireMaxSitesPerRun = parsed.data;
-    else invalid.push('catalogue.retire_max_sites_per_run');
+    else {
+      // Fail closed (D21-06e security review L4): a stored but unreadable value may have meant 0 ("never retire"), so
+      // it retires nothing rather than the default 1.
+      retireMaxSitesPerRun = INVALID_RETIRE_MAX_SITES_PER_RUN;
+      invalid.push('catalogue.retire_max_sites_per_run');
+    }
   }
   return { settings: { sitesEnabled, retireMaxSitesPerRun }, invalid };
 }

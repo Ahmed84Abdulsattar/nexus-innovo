@@ -32,12 +32,12 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
     });
   });
 
-  it('a jsonb string "true" or "5" (hand-written by an operator) is invalid: sites off, cap 1, keys named', () => {
+  it('a jsonb string "true" or "5" (hand-written by an operator) is invalid: sites off, cap 0 (fail closed), keys named', () => {
     const fromDb = JSON.parse(
       '{"catalogue.sites_enabled": "true", "catalogue.retire_max_sites_per_run": "5"}',
     ) as Record<string, unknown>;
     const r = parseSiteCatalogueSettings(fromDb);
-    expect(r.settings).toEqual({ sitesEnabled: false, retireMaxSitesPerRun: 1 });
+    expect(r.settings).toEqual({ sitesEnabled: false, retireMaxSitesPerRun: 0 });
     expect(r.invalid.sort()).toEqual([
       'catalogue.retire_max_sites_per_run',
       'catalogue.sites_enabled',
@@ -90,7 +90,7 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
     });
     for (const bad of [1e3, 2 ** 53, -100, 100.5]) {
       const r = parseSiteCatalogueSettings({ 'catalogue.retire_max_sites_per_run': bad });
-      expect(r.settings.retireMaxSitesPerRun, String(bad)).toBe(1);
+      expect(r.settings.retireMaxSitesPerRun, String(bad)).toBe(0);
       expect(r.invalid).toEqual(['catalogue.retire_max_sites_per_run']);
     }
   });

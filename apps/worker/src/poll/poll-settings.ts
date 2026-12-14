@@ -166,16 +166,18 @@ export async function loadAssetListSeconds(
 /**
  * The guard of ADR 0005 (L5): outside prod a LIVE poll needs a subset list. Checked against the
  * database at the start of every tick, so a settings change takes effect at once and a missing list
- * fails closed.
+ * fails closed. The catalogue sync runs the same guard at the start of every run (D21-06e security review M1);
+ * `job` only names the caller in the message.
  */
 export function assertLiveScope(
   appEnv: 'local' | 'dev' | 'prod',
   mode: 'live' | 'fixtures',
   subset: string[] | null,
+  job: 'poll' | 'catalogue sync' = 'poll',
 ): void {
   if (mode === 'live' && appEnv !== 'prod' && subset === null) {
     throw new PollSettingsError(
-      'DATOMS_LIVE=true outside prod needs poll.subset_external_ids to be a list of ids (ADR 0005): the poll refuses to run',
+      `DATOMS_LIVE=true outside prod needs poll.subset_external_ids to be a list of ids (ADR 0005): the ${job} refuses to run`,
     );
   }
 }

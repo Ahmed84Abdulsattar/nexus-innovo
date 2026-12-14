@@ -1,5 +1,5 @@
-import type { CatalogueSyncDetails, LinkingSettings } from '@nexus/shared';
-import type { AssetKind, NameplateColumns, ReportedSiteFields } from '../types.js';
+import type { CatalogueSyncDetails, LinkingSettings, SiteCatalogueSettings } from '@nexus/shared';
+import type { AssetKind, NameplateColumns, ReportedSiteFields, SourceSite } from '../types.js';
 import type { AssetPlacement, ReportedSite, SiteResolution } from './linking.js';
 
 /** Settings (from `core.setting`), passed in as config, never constants. */
@@ -10,6 +10,35 @@ export interface CatalogueSettings {
   retireMaxFraction: number;
   /** `linking.*` (ADR 0012). Absent means the safe defaults: `name_match = suggest`, no project creation. */
   linking?: LinkingSettings;
+  /**
+   * `catalogue.sites_enabled` and `catalogue.retire_max_sites_per_run` (D21-06, `parseSiteCatalogueSettings`). Absent
+   * means the fail-closed defaults: no site list call (`DEFAULT_SITE_CATALOGUE_SETTINGS`).
+   */
+  sites?: SiteCatalogueSettings;
+}
+
+/** A `core.source_site` row, reduced to what the site retire rule needs (D21-06e). */
+export interface StoredSiteRecord {
+  externalId: string;
+  retiredAt: Date | null;
+  /** When a site walk last listed it. The site retire rule compares this with run start times. */
+  lastSeenAt: Date;
+  /**
+   * When a site walk first listed it. Only sites seen together with the due sites before they went missing (first
+   * seen no later than the earliest last sighting of a due site) show that a walk still lists the known sites
+   * (`no_overlap`, D21-06e security review L1).
+   */
+  firstSeenAt: Date;
+}
+
+/** What `upsertSites` did with one walk (counts only). `inserted + updated + unchanged` = the sites given. */
+export interface SiteUpsertResult {
+  inserted: number;
+  /** Stored records whose reported fields differed (written); the rest are `unchanged`. */
+  updated: number;
+  unchanged: number;
+  /** Retired records the walk listed again (`retired_at` cleared). */
+  reappeared: number;
 }
 
 /** A `core.asset_type` row, reduced to what the sync needs. */
@@ -95,7 +124,10 @@ export interface SyncRunRecord {
   status: 'ok' | 'partial' | 'failed';
   itemsRead: number;
   itemsWritten: number;
-  /** Absent only when the run failed. */
+  /**
+   * Absent only when the run failed. A run that failed after the site step keeps the site step's counts here (asset
+   * counts 0, `complete` false).
+   */
   details?: CatalogueSyncDetails;
   error?: { message: string };
 }
@@ -144,6 +176,46 @@ export interface CatalogueRepository {
     placements: readonly AssetPlacement[],
     at: Date,
   ): Promise<number>;
+  // ---- Site records (D21-06e: the source's site list, `core.source_site`) ----
+
+  /** Every site record of the source system, retired ones included. */
+  loadSiteRecords(sourceSystem: string): Promise<StoredSiteRecord[]>;
+  /**
+   * Stores one site walk, in batches (at most 1,000 sites per statement):
+   * - a new site is inserted with `first_seen_at = last_seen_at = at`;
+   * - a stored record's FIELDS are written only when a reported field differs (`IS DISTINCT FROM`, so a re-run with
+   *   the same answer changes no field). `last_seen_at` still moves every run (below), and with it `updated_at` (the
+   *   touch trigger); a re-run at the same `at` writes nothing. An absent name never overwrites a stored one. The type (id and name) and the position
+   *   (latitude and longitude) are each written as a pair exactly as reported: a null pair clears the record, because
+   *   it is the record of what the source says now ("null when not recorded"). A project is never cleared by this;
+   * - `last_seen_at = at` on every listed site (one batched UPDATE);
+   * - `retired_at` is cleared on a listed retired record (counted `reappeared`).
+   */
+  upsertSites(
+    sourceSystem: string,
+    sites: readonly SourceSite[],
+    at: Date,
+  ): Promise<SiteUpsertResult>;
+  /**
+   * The start time of the OLDEST of the last `count` runs of this job whose SITE walk was complete
+   * (`details.sites.complete = true`), or undefined when fewer than `count` exist. Same rule as `loadRetireBaseline`.
+   */
+  loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined>;
+  /**
+   * Sets `retired_at` on these site records and on the ACTIVE `core.project_source` link of each (not unlinked, not
+   * retired), in one transaction. Never deletes; never touches a project (project retirement is D21-06f). Returns
+   * how many records it retired.
+   *
+   * The miss rule is checked again on each row (D21-06e security review L2): only records whose `last_seen_at` is
+   * before `lastSeenBefore` (the retire baseline) and that are not retired are retired, and only their links.
+   */
+  retireSites(
+    sourceSystem: string,
+    externalIds: readonly string[],
+    at: Date,
+    lastSeenBefore: Date,
+  ): Promise<number>;
+
   /** Insert-if-absent on (source_system, entity_type, external_id); never reopens a resolved row. */
   addLinkTodos(sourceSystem: string, rows: LinkTodoRow[]): Promise<void>;
   writeSyncRun(sourceSystem: string, run: SyncRunRecord): Promise<void>;

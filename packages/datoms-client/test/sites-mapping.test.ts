@@ -244,13 +244,17 @@ describe('mapSite: every field of the reference', () => {
 });
 
 describe('mapSitesPage', () => {
-  it('maps the synthetic fixture page: the invalid id is dropped and counted', () => {
+  it('maps the synthetic fixture pages: the default page is all valid; the invalid id is dropped and counted', () => {
+    const invalid = mapSitesPage(fixture<RawSitesList>('sites-list-invalid-row.json').body);
+    expect(invalid.rows).toBe(2);
+    expect(invalid.invalidRows).toBe(1);
+    expect(invalid.sites.map((s) => s.externalId)).toEqual(['4127']);
     const body = fixture<RawSitesList>('sites-list-page1.json').body;
     const page = mapSitesPage(body);
-    expect(page.rows).toBe(5);
-    expect(page.invalidRows).toBe(1);
+    expect(page.rows).toBe(4);
+    expect(page.invalidRows).toBe(0);
     expect(page.sites.map((s) => s.externalId)).toEqual(['4133', '4130', '4127', '1270']);
-    expect(page.pagination).toEqual({ total: 6, page: 1, limit: 1000, totalPages: 2 });
+    expect(page.pagination).toEqual({ total: 5, page: 1, limit: 1000, totalPages: 2 });
     // GHAFWOODS: nothing is known beyond its id and name.
     expect(page.sites.find((s) => s.externalId === '1270')).toEqual({
       externalId: '1270',
