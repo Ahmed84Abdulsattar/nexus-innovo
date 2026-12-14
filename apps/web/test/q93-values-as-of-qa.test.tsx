@@ -3,6 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ValuesAsOf } from '../src/components/data/ValuesAsOf';
 import { energyAsset, renderEnergy, serveEnergyData, setWidth, watt } from './energy-helpers';
+import { FRESHNESS_LABELS } from '../src/components/data/labels';
 
 /**
  * QA round 2 of Q93 (545d71d): `ValuesAsOf` and the energy page at the widths of docs/11 (1440 desktop, 390 phone).
@@ -88,7 +89,7 @@ describe('energy page at 1440 and 390 px (Q93)', () => {
       expect(within(current).queryByText(/^Values as of/)).toBeNull();
 
       const offline = entry(region, 'DG-offline');
-      expect(within(offline).getByText('Offline')).toBeInTheDocument();
+      expect(within(offline).getByText(FRESHNESS_LABELS.offline)).toBeInTheDocument();
       expect(within(offline).getByText(/^Values as of/)).toBeInTheDocument();
       expect(within(offline).getByText('0 kW')).toBeInTheDocument();
     });

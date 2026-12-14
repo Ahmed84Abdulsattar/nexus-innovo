@@ -18,6 +18,7 @@ import { mockAssets, mockEnergySummary } from '../src/test/projectLive';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
 import { energyAsset, renderEnergy, serveEnergyData, setWidth, watt } from './energy-helpers';
+import { FRESHNESS_LABELS } from '../src/components/data/labels';
 
 /**
  * QA of Q93 (Ahmed 2026-12-07) in the browser: when newer readings carried no values, the values shown are the last
@@ -94,7 +95,7 @@ describe('device card (Q93)', () => {
     expect(within(region).getByText(/^Values as of/)).toBeInTheDocument();
     expect(region.querySelector(`time[datetime="${valuesTs}"]`)).not.toBeNull();
     expect(within(region).queryByText('Stale')).toBeNull();
-    expect(within(region).queryByText('Offline')).toBeNull();
+    expect(within(region).queryByText(FRESHNESS_LABELS.offline)).toBeNull();
     expect(region.closest('[data-stale]') ?? region.querySelector('[data-stale]')).toBeNull();
   });
 
@@ -111,7 +112,7 @@ describe('device card (Q93)', () => {
       values: c.latest.values.map((v) => ({ ...v, ts: valuesTs })),
     }));
     const region = await values();
-    expect(within(region).getByText('Offline')).toBeInTheDocument();
+    expect(within(region).getByText(FRESHNESS_LABELS.offline)).toBeInTheDocument();
     expect(within(region).getByText(/^Values as of/)).toBeInTheDocument();
   });
 
