@@ -18,34 +18,34 @@ const longestMarkRun = (s: string): number =>
   Math.max(0, ...(s.match(/\p{M}+/gu) ?? []).map((run) => Array.from(run).length));
 
 describe('QA DI-02: combining-mark cap and NFC', () => {
-  // cleanDataIssueText cuts a mark run to 3 BEFORE NFC. NFC can lengthen a run again: U+0344 (composition
+  // cleanDataIssueText used to cut a mark run to 3 BEFORE NFC (fixed: NFC, cap, NFC). NFC can lengthen a run: U+0344 (composition
   // exclusion) becomes U+0308 U+0301, and U+0F73 becomes U+0F71 U+0F72 (then canonical reordering). So the result can
-  // carry 5 or 6 marks on one base, and cleaning a cleaned text changes it again. Low: the run is still bounded (at
-  // most 2x), and the database has no mark rule. Fix: cap after normalize('NFC') (or normalise, cap, normalise).
-  it.fails('caps a run at 3 marks even when NFC expands a mark (U+0344, U+0F73)', () => {
-    expect(longestMarkRun(cleanDataIssueText(`x${'̈́'.repeat(3)}`))).toBeLessThanOrEqual(3);
-    expect(longestMarkRun(cleanDataIssueText(`x${'ཱི'.repeat(5)}`))).toBeLessThanOrEqual(3);
+  // carry 5 or 6 marks on one base, and cleaning a cleaned text changes it again. Low: the run was still bounded (at
+  // most 2x), and the database has no mark rule.
+  it('caps a run at 3 marks even when NFC expands a mark (U+0344, U+0F73)', () => {
+    expect(longestMarkRun(cleanDataIssueText(`x${'\u0344'.repeat(3)}`))).toBeLessThanOrEqual(3);
+    expect(longestMarkRun(cleanDataIssueText(`x${'\u0F73'.repeat(5)}`))).toBeLessThanOrEqual(3);
   });
 
-  it.fails('is idempotent when NFC expands a mark: clean(clean(x)) === clean(x)', () => {
-    const once = cleanDataIssueText(`x${'̈́'.repeat(3)}`);
+  it('is idempotent when NFC expands a mark: clean(clean(x)) === clean(x)', () => {
+    const once = cleanDataIssueText(`x${'\u0344'.repeat(3)}`);
     expect(cleanDataIssueText(once)).toBe(once);
   });
 
-  it('shows the current output (evidence for the two failures above)', () => {
+  it('shows the output after the fix (before: 1e8d 301 308 301 308 301 and 78 f71 f71 f71 f72 f72 f72)', () => {
     const hex = (s: string) => Array.from(s, (c) => c.codePointAt(0)!.toString(16)).join(' ');
-    expect(hex(cleanDataIssueText(`x${'̈́'.repeat(3)}`))).toBe('1e8d 301 308 301 308 301');
-    expect(hex(cleanDataIssueText(`x${'ཱི'.repeat(5)}`))).toBe('78 f71 f71 f71 f72 f72 f72');
+    expect(hex(cleanDataIssueText(`x${'\u0344'.repeat(3)}`))).toBe('1e8d 301 308 301');
+    expect(hex(cleanDataIssueText(`x${'\u0F73'.repeat(5)}`))).toBe('78 f71 f71 f71');
   });
 
   it('is idempotent on ordinary hostile text (bidi, zero-width, tags, CRLF, ordinary Zalgo)', () => {
     for (const raw of [
-      'a‮b​c⁦d\u{E0041}e',
+      'a\u202Eb\u200Bc\u2066d\u{E0041}e',
       'one\r\ntwo\rthree\n\n',
-      `z${'̶'.repeat(30)}`,
-      `a${'̶̀'.repeat(10)}`,
-      '﻿  padded  ',
-      'é́́́',
+      `z${'\u0336'.repeat(30)}`,
+      `a${'\u0300\u0336'.repeat(10)}`,
+      '\uFEFF  padded\u00A0 ',
+      'e\u0301\u0301\u0301\u0301',
     ]) {
       const once = cleanDataIssueText(raw);
       expect(cleanDataIssueText(once), JSON.stringify(raw)).toBe(once);
@@ -60,14 +60,14 @@ describe('QA DI-02: length and line boundaries', () => {
   });
 
   it('counts after cleaning: 1,000 characters padded with 500 removed ones pass', () => {
-    expect(text.safeParse(`${'​'.repeat(250)}${'a'.repeat(1_000)}${'‮'.repeat(250)}`).success).toBe(
-      true,
-    );
+    expect(
+      text.safeParse(`${'\u200B'.repeat(250)}${'a'.repeat(1_000)}${'\u202E'.repeat(250)}`).success,
+    ).toBe(true);
   });
 
   it('refuses raw input over 4,000 UTF-16 units before cleaning, even if it would clean down to one character', () => {
-    expect(text.safeParse(`a${'​'.repeat(3_999)}`).success).toBe(true);
-    expect(text.safeParse(`a${'​'.repeat(4_000)}`).success).toBe(false);
+    expect(text.safeParse(`a${'\u200B'.repeat(3_999)}`).success).toBe(true);
+    expect(text.safeParse(`a${'\u200B'.repeat(4_000)}`).success).toBe(false);
   });
 
   it('NFC can lengthen a text past the limit: 400 U+FB2C (one each) become 1,200 code points and are refused', () => {
@@ -100,26 +100,26 @@ describe('QA DI-02: length and line boundaries', () => {
       Array(21).fill('a').join('\n').replace('a\na\n', 'a\n\n'),
       false,
     ],
-    ['U+2028 is not a line (removed)', Array(30).fill('a').join(' '), true],
+    ['U+2028 is not a line (removed)', Array(30).fill('a').join('\u2028'), true],
     ['VT / FF / NEL are not lines (removed)', Array(30).fill('a').join('\u000B\u000C\u0085'), true],
   ])('%s', (_, raw, ok) => {
     expect(text.safeParse(raw).success).toBe(ok);
   });
 
   it('lone surrogates become U+FFFD and never join into a new character after stripping', () => {
-    expect(cleanDataIssueText('a\uD83D​\uDE00b')).toBe('a��b');
+    expect(cleanDataIssueText('a\uD83D\u200B\uDE00b')).toBe('a��b');
     expect(cleanDataIssueText('\uDFFF\uD800')).toBe('��');
   });
 
   it('removes joiners and tags from emoji sequences (by design: they are in the docs/07 list) (Info)', () => {
-    expect(cleanDataIssueText('\u{1F468}‍\u{1F469}')).toBe('\u{1F468}\u{1F469}');
+    expect(cleanDataIssueText('\u{1F468}\u200D\u{1F469}')).toBe('\u{1F468}\u{1F469}');
     expect(
       cleanDataIssueText('\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}'),
     ).toBe('\u{1F3F4}');
   });
 
   it('a text of only Unicode spaces (U+3000, U+00A0, U+2007) is empty after cleaning and refused', () => {
-    expect(text.safeParse('　  ').success).toBe(false);
+    expect(text.safeParse('\u3000\u00A0\u2007').success).toBe(false);
   });
 });
 

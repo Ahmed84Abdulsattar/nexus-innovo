@@ -75,16 +75,16 @@ function category(re: RegExp): string[] {
 
 const CC = category(/^\p{Cc}$/u);
 const CF = category(/^\p{Cf}$/u);
-const ZLZP = [' ', ' '];
+const ZLZP = ['\u2028', '\u2029'];
 const ZS = category(/^\p{Zs}$/u);
 const MARKS = [
   ...range(0x300, 0x36f),
-  '̈́', // decomposes to two marks under NFC (composition exclusion)
-  'ཱི',
-  'ཱུ',
-  'ཱྀ',
-  'ั',
-  '⃝',
+  '\u0344', // decomposes to two marks under NFC (composition exclusion)
+  '\u0F73',
+  '\u0F75',
+  '\u0F81',
+  '\u0E31',
+  '\u20DD',
   '\u{1d165}',
   '\u{1d16d}',
 ];
@@ -106,7 +106,7 @@ const ASTRAL = [
   '\u{20000}',
 ];
 const LONE = ['\ud800', '\udbff', '\udc00', '\udfff', '\ud83d'];
-const SPECIAL = ['שּׁ', '⫝̸', 'क़', 'གྷ', '￾', '￿', '﷐', '�', '­', '͏'];
+const SPECIAL = ['שּׁ', '⫝̸', 'क़', 'གྷ', '\uFFFE', '\uFFFF', '\uFDD0', '�', '\u00AD', '\u034F'];
 const PLAIN = [
   ...'abcdefghijklmnopqrstuvwxyz0123456789 .,-',
   '\n',
@@ -117,7 +117,7 @@ const PLAIN = [
   'ة',
   '漢',
   'é',
-  'é',
+  'e\u0301',
 ];
 const DB_RANGES = [
   ...range(0x1, 0x9),
@@ -126,7 +126,7 @@ const DB_RANGES = [
   ...range(0x200b, 0x200f),
   ...range(0x2028, 0x202e),
   ...range(0x2060, 0x206f),
-  '﻿',
+  '\uFEFF',
 ];
 
 const POOLS: [number, string[]][] = [
@@ -390,7 +390,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-02: migration 0021 (P
       const astral1001 = '\u{1f600}'.repeat(1_001);
       const crlf20 = Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\r\n');
       const crlf21 = Array.from({ length: 21 }, (_, i) => `line ${i}`).join('\r\n');
-      const marks1000 = 'x́̂̃'.repeat(250); // 1,000 code points, 1,000 UTF-16 units
+      const marks1000 = 'x\u0301\u0302\u0303'.repeat(250); // 1,000 code points, 1,000 UTF-16 units
       expect(schema.safeParse(astral1000).success).toBe(true);
       expect(schema.safeParse(astral1001).success).toBe(false);
       expect(schema.safeParse(crlf20).success).toBe(true);
@@ -780,12 +780,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-02: migration 0021 (P
     const KEYS = [
       'DATA_ISSUE.MAX_PER_USER_PER_HOUR',
       'Data_Issue.max_per_user_per_day',
-      'data_issue.max_per_user_per_hour ',
-      '　data_issue.max_per_user_per_hour',
+      'data_issue.max_per_user_per_hour\u00A0',
+      '\u3000data_issue.max_per_user_per_hour',
       'data_issue.max_per_user_per_hour\n',
-      'data_issue​.max_per_user_per_hour',
-      'data‍_issue.max_per_user_per_hour',
-      '﻿data_issue.unread_window_days',
+      'data_issue\u200B.max_per_user_per_hour',
+      'data\u200D_issue.max_per_user_per_hour',
+      '\uFEFFdata_issue.unread_window_days',
       'ｄａｔａ_issue.max_per_user_per_hour',
       'data_İssue.max_per_user_per_hour',
       'data_ıssue.max_per_user_per_hour',
@@ -794,7 +794,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-02: migration 0021 (P
       'data%issue.x',
       'data_issue.',
       'data_issue',
-      'data_issue.max_per_user_per_houŕ',
+      'data_issue.max_per_user_per_hour\u0301',
       'data_issue.max_per_user_per_hour'.normalize('NFD'),
     ];
 
@@ -852,11 +852,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-02: migration 0021 (P
       await as(entraApi, async (c) => {
         await expect(
           c.query(`INSERT INTO core.setting (key, value) VALUES ($1, '5')`, [
-            'data_issue​.max_per_user_per_hour',
+            'data_issue\u200B.max_per_user_per_hour',
           ]),
         ).rejects.toThrow(/deploy-only: the API role may not write it \(docs\/06 section 8, Q53\)/);
         await expect(
-          c.query(`INSERT INTO core.setting (key, value) VALUES ($1, '5')`, ['　DATA_issue.x']),
+          c.query(`INSERT INTO core.setting (key, value) VALUES ($1, '5')`, ['\u3000DATA_issue.x']),
         ).rejects.toThrow(/deploy-only/);
       });
     });

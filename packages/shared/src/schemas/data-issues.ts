@@ -80,15 +80,20 @@ const KEY_UNSAFE = new RegExp(`${USER_TEXT_UNSAFE_CLASS}|${LONE_SURROGATE}|\n`);
  * can never reorder or overflow the text around it.
  */
 export function cleanDataIssueText(raw: string): string {
-  return raw
-    .replace(LONE_SURROGATE_G, '\uFFFD')
-    .replace(/\r\n?/g, '\n')
-    .replace(/\t/g, ' ')
-    .replace(USER_TEXT_UNSAFE_G, '')
-    .replace(/\p{Cf}/gu, '')
-    .replace(/(\p{M}{3})\p{M}+/gu, '$1')
-    .normalize('NFC')
-    .trim();
+  return (
+    raw
+      .replace(LONE_SURROGATE_G, '\uFFFD')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\t/g, ' ')
+      .replace(USER_TEXT_UNSAFE_G, '')
+      .replace(/\p{Cf}/gu, '')
+      // NFC first: composing can lengthen a mark run (U+0344 → U+0308 U+0301), so cap after it, then compose
+      // again (that only shortens runs), so cleaning twice gives the same text.
+      .normalize('NFC')
+      .replace(/(\p{M}{3})\p{M}+/gu, '$1')
+      .normalize('NFC')
+      .trim()
+  );
 }
 
 /** Length in Unicode code points: what PostgreSQL's char_length counts and what the dialog's live count shows. */

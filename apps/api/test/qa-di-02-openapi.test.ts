@@ -22,14 +22,11 @@ const openapi = committed('apps/api/openapi.json');
 const webSchema = committed('apps/web/src/api/schema.d.ts');
 
 describe('QA DI-02: generated API contract lists every permission key', () => {
-  it.fails(
-    'apps/api/openapi.json names data_issue.report, data_issue.read and data_issue.resolve',
-    () => {
-      for (const key of PERMISSION_KEYS) expect(openapi, key).toContain(`"${key}"`);
-    },
-  );
+  it('apps/api/openapi.json names data_issue.report, data_issue.read and data_issue.resolve', () => {
+    for (const key of PERMISSION_KEYS) expect(openapi, key).toContain(`"${key}"`);
+  });
 
-  it.fails('apps/web/src/api/schema.d.ts names them too', () => {
+  it('apps/web/src/api/schema.d.ts names them too', () => {
     for (const key of PERMISSION_KEYS) expect(webSchema, key).toContain(`"${key}"`);
   });
 

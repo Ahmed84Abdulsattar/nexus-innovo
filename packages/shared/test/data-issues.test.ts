@@ -81,7 +81,7 @@ describe('cleanDataIssueText / dataIssueTextSchema (hostile text)', () => {
     ['Kaithi number sign (Cf, astral) removed', 'a\u{110BD}b', 'ab'],
     ['Mongolian vowel separator and interlinear anchor removed', 'a\u{180E}b\u{FFF9}c', 'abc'],
     ['Zalgo: 10 combining marks keep 3', `x${'\u{0336}'.repeat(10)}y`, `x${'\u{0336}'.repeat(3)}y`],
-    ['Zalgo on each letter', `a${'\u{0300}\u{0336}'.repeat(4)}`, `\u{00E0}\u{0336}\u{0300}`], // 3 marks kept, then NFC reorders and composes
+    ['Zalgo on each letter', `a${'\u{0300}\u{0336}'.repeat(4)}`, `\u{00E0}${'\u{0336}'.repeat(3)}`], // NFC reorders and composes \u{00E0} first, then 3 marks kept
     [
       'Arabic with two diacritics kept (in canonical order)',
       '\u{0645}\u{064E}\u{0651}',

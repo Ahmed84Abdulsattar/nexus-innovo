@@ -710,7 +710,7 @@ export interface components {
             name: string | null;
             email: string | null;
             roles: ("admin" | "leadership" | "project_manager" | "site_user" | "viewer")[];
-            permissions: ("portfolio.read" | "project.read" | "asset.read" | "telemetry.history" | "events.read" | "explorer.use" | "explorer.export" | "admin.users.manage" | "admin.projects.manage" | "admin.integrations" | "admin.settings" | "audit.read" | "cctv.view" | "media.read" | "bim.view")[];
+            permissions: ("portfolio.read" | "project.read" | "asset.read" | "telemetry.history" | "events.read" | "explorer.use" | "explorer.export" | "admin.users.manage" | "admin.projects.manage" | "admin.integrations" | "admin.settings" | "audit.read" | "data_issue.report" | "data_issue.read" | "data_issue.resolve" | "cctv.view" | "media.read" | "bim.view")[];
             projectScope: {
                 all: boolean;
                 projectIds: string[];
