@@ -464,6 +464,56 @@ describe('QA S4-06 failed background refresh (transient 500 / network)', () => {
   });
 });
 
+describe('QA S4-06 RefreshFailedNote accessibility (re-check of 7319cfe)', () => {
+  const failEquipment = () =>
+    server.use(http.get('*/v1/projects/:projectId/equipment/summary', problem(500)));
+  const box = () => screen.getByRole('region', { name: 'Equipment' });
+
+  // FINDING R1 (low-medium): the failure time sits inside the role="status" text, so every further
+  // failed minute changes the text and a screen reader announces the note again, once per failing
+  // read (up to 4 on the project page) for as long as the outage lasts. Keep the live text stable
+  // (for example "Could not refresh; showing data as of 14:00.") and show the failure time outside
+  // the live region.
+  it.fails('the status text does not change while the same outage goes on', async () => {
+    await openProject();
+    failEquipment();
+    await tick(LIVE_REFRESH_MS);
+    const status = await within(box()).findByRole('status');
+    const first = status.textContent;
+    await tick(LIVE_REFRESH_MS);
+    await waitFor(() => expect(within(box()).getByRole('status')).toBeInTheDocument());
+    expect(within(box()).getByRole('status').textContent).toBe(first);
+  });
+
+  // FINDING R2 (medium, WCAG 2.4.3): "Try again" works, but on success the note (and the focused
+  // button) unmounts and focus drops to <body>. A keyboard or screen-reader user loses their place.
+  // Move focus to the box (a focusable section or its heading) before the note goes.
+  it.fails('focus stays in the box after a successful "Try again"', async () => {
+    await openProject();
+    failEquipment();
+    await tick(LIVE_REFRESH_MS);
+    const retry = await within(box()).findByRole('button', { name: 'Try again' });
+    server.resetHandlers();
+    server.use(configHandler(() => 'test-key'));
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(within(box()).queryByRole('status')).toBeNull());
+    expect(box().contains(document.activeElement)).toBe(true);
+  });
+
+  it('the retry button name is "Try again" in every note (evidence: not unique per box)', async () => {
+    await openProject();
+    server.use(
+      http.get('*/v1/projects/:projectId/equipment/summary', problem(500)),
+      http.get('*/v1/projects/:projectId/energy/summary', problem(500)),
+    );
+    await tick(LIVE_REFRESH_MS);
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(2),
+    );
+  });
+});
+
 describe('QA S4-06 screen readers', () => {
   it('a refresh with unchanged data changes no live-region text and adds no alert or status', async () => {
     await openProject();

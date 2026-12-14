@@ -100,3 +100,29 @@ for (const [width, height] of [
     await page.screenshot({ path: `e2e/results/qa-s4-06-portfolio-${width}.png`, fullPage: true });
   });
 }
+
+// FINDING R3 (medium, WCAG 2.4.3), re-check of 7319cfe: while a read keeps failing, each automatic
+// refresh disables the note's button ("Retrying…"), and Chromium drops focus from a disabled
+// button to <body>. A keyboard user resting on "Try again" loses focus every minute. Keep the
+// button enabled (ignore clicks while fetching, or use aria-disabled) so focus stays.
+test.fail('focus on "Try again" survives the next automatic refresh (1440px)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.install();
+  await mockProjectApi(page, '', PROJECT);
+  await page.goto(`/projects/${PROJECT}`);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 60_000 });
+  const box = page.getByRole('region', { name: 'Equipment' });
+  await expect(box).toContainText('Newest data');
+  const url = `**/v1/projects/${PROJECT}/equipment/summary`;
+  await page.unroute(url);
+  await page.route(url, (route) =>
+    route.fulfill({ status: 500, json: { title: 'Server error', status: 500 } }),
+  );
+  await page.clock.runFor(60_000 + 15_000);
+  const retry = box.getByRole('button', { name: 'Try again' });
+  await retry.focus();
+  await expect(retry).toBeFocused();
+  await page.clock.runFor(60_000);
+  const inBox = await box.evaluate((el) => el.contains(document.activeElement));
+  expect(inBox).toBe(true);
+});
