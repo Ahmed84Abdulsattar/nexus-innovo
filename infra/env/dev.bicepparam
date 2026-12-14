@@ -3,9 +3,9 @@
 // ever be added: secrets come from the environment variables below or from Key Vault.
 //
 // Environment variables read at deploy time (never written to a file):
-//   NEXUS_PG_ADMIN_PASSWORD  required. First run: a new random value. Later runs: the Key Vault secret
-//                            postgres-admin-password (runbook section 4).
-//   NEXUS_DEPLOY_APPS        'false' only on the very first run (platform only); default 'true'.
+//   NEXUS_PG_ADMIN_PASSWORD  only on the first run (a new random value) and to rotate it. Unset on
+//                            every other run: the password is then left unchanged (runbook section 4).
+//   NEXUS_DEPLOY_APPS        'false' only on the very first run (platform and migrate job); default 'true'.
 //   NEXUS_API_IMAGE, NEXUS_WORKER_IMAGE, NEXUS_MIGRATE_IMAGE
 //                            image names from S0-03; empty = the public placeholder image.
 //
@@ -14,6 +14,10 @@ using '../main.bicep'
 
 param environmentName = 'dev'
 param deployApps = readEnvironmentVariable('NEXUS_DEPLOY_APPS', 'true') == 'true'
+
+// Private network (Q104, Ahmed 2026-12-14). One /16 per environment; prod uses 10.61.0.0/16.
+param vnetAddressPrefix = '10.60.0.0/16'
+param containerAppsZoneRedundant = false
 
 // Monitoring: 30 days of logs, at most 1 GB a day (dev only; prod has no cap).
 param logRetentionDays = 30
@@ -26,11 +30,12 @@ param postgresStorageGb = 32
 param postgresBackupRetentionDays = 7
 param postgresHighAvailability = false
 param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
-param postgresAllowAzureServices = true
+// Password logins until @nexus/db can use Entra tokens (Q103 (a)); then false.
+param postgresLocalLogins = true
 
-// Who administers the database through Entra and who may write Key Vault secrets: Q107.
+// Who administers the database through Entra and which group may write Key Vault secrets: Q107.
 // param postgresEntraAdmin = { objectId: '<group object id>', principalName: '<group name>', principalType: 'Group' }
-param keyVaultSecretOfficerIds = []
+param keyVaultOfficerGroupIds = []
 
 // Platform SKUs (cost: runbook section 8).
 param containerRegistrySku = 'Basic'

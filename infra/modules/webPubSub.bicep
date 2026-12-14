@@ -1,5 +1,7 @@
 // Azure Web PubSub for live push (ADR 0008: hub `nexus`, one group per project, joins done on the
-// server). Access keys are off (disableLocalAuth): the api and worker use their managed identities
+// server). Live push is deferred in phase 1 (ADR 0017, on another branch), so nothing uses this resource
+// yet; it is kept so the push work needs no infra change. Browsers reach it directly, so it keeps a
+// public endpoint (Entra only). Access keys are off (disableLocalAuth): the api and worker use their managed identities
 // (Web PubSub Service Owner), so there is no connection string to keep. The hub needs no resource of its
 // own: Nexus uses no upstream event handler.
 param location string
@@ -53,9 +55,14 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   name: 'to-log-analytics'
   properties: {
     workspaceId: logAnalyticsWorkspaceId
+    // Not HttpRequestLogs (or allLogs): request URIs can carry client access tokens.
     logs: [
       {
-        categoryGroup: 'allLogs'
+        category: 'ConnectivityLogs'
+        enabled: true
+      }
+      {
+        category: 'MessagingLogs'
         enabled: true
       }
     ]

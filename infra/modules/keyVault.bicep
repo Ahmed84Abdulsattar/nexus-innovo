@@ -1,13 +1,14 @@
 // Key Vault with Azure RBAC (no access policies). Holds every Nexus secret (docs/08 section 6).
 // The apps get read access per secret in keyVaultSecretReaders.bicep, never on the whole vault.
-// Public endpoint for now; S7-02 adds the private endpoint (docs/03 section 6, Q104).
+// No public endpoint: reachable only through its private endpoint (main.bicep, Q104). Secrets the
+// template writes go through Azure Resource Manager, which the network rules do not block.
 param location string
 param tags object
 param name string
 param purgeProtection bool
 
-@description('Object ids of people or groups who may add and rotate the hand-made secrets.')
-param secretOfficerIds array
+@description('Object ids of Entra groups whose members may add and rotate the hand-made secrets (Key Vault Secrets Officer; use PIM where available, Q107).')
+param officerGroupIds array
 
 param logAnalyticsWorkspaceId string
 
@@ -31,20 +32,23 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enabledForDeployment: false
     enabledForDiskEncryption: false
     enabledForTemplateDeployment: false
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: 'Disabled'
+    // Deny everything public. The trusted-services bypass stays on in case Container Apps resolves Key
+    // Vault references through it; verify on the first deploy (runbook section 7).
     networkAcls: {
-      defaultAction: 'Allow'
+      defaultAction: 'Deny'
       bypass: 'AzureServices'
     }
   }
 }
 
 resource officers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
-  for principalId in secretOfficerIds: {
+  for groupId in officerGroupIds: {
     scope: vault
-    name: guid(vault.id, principalId, keyVaultSecretsOfficerRoleId)
+    name: guid(vault.id, groupId, keyVaultSecretsOfficerRoleId)
     properties: {
-      principalId: principalId
+      principalId: groupId
+      principalType: 'Group'
       roleDefinitionId: subscriptionResourceId(
         'Microsoft.Authorization/roleDefinitions',
         keyVaultSecretsOfficerRoleId
@@ -73,5 +77,6 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   }
 }
 
+output id string = vault.id
 output name string = vault.name
 output uri string = vault.properties.vaultUri

@@ -1,15 +1,20 @@
 // Nexus prod environment (S7-05): the same templates as dev, with prod sizes and settings.
 // Deploy: docs/runbooks/azure-environment.md. Nothing in this file is a secret.
 //
-// DO NOT DEPLOY BEFORE S7-02. docs/03 section 6 requires private networking in prod (VNet-integrated
-// Container Apps environment, private endpoints for PostgreSQL and Key Vault). The templates do not have
-// it yet (Q104), and a Container Apps environment cannot be moved into a VNet after it is created.
+// NOT DEPLOYABLE YET (security review M2): main.bicep allows only environmentName 'dev', and CI builds
+// only dev.bicepparam. S7-05 adds 'prod' back to both, after S7-02 (private network, already in the
+// templates since Q104 was answered) has passed its checks on dev. When rg-nexus-prod is created, assign
+// the Deny policies first (runbook azure-environment.md section 4.3).
 //
 // Environment variables read at deploy time: the same as dev.bicepparam.
 using '../main.bicep'
 
 param environmentName = 'prod'
 param deployApps = readEnvironmentVariable('NEXUS_DEPLOY_APPS', 'true') == 'true'
+
+// Private network: its own /16, no overlap with dev; zone-redundant Container Apps environment.
+param vnetAddressPrefix = '10.61.0.0/16'
+param containerAppsZoneRedundant = true
 
 // Monitoring: 90 days of logs, no daily cap (an incident must never stop the logs).
 param logRetentionDays = 90
@@ -23,11 +28,10 @@ param postgresStorageGb = 256
 param postgresBackupRetentionDays = 35
 param postgresHighAvailability = true
 param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
-// S7-02 sets this to false when the private endpoint exists.
-param postgresAllowAzureServices = true
+param postgresLocalLogins = true
 
-// Q107.
-param keyVaultSecretOfficerIds = []
+// Q107: a group, activated through PIM where available; no standing personal grant in prod.
+param keyVaultOfficerGroupIds = []
 
 // Platform SKUs (cost: runbook section 8). Premium registry only if S7-02 needs its private endpoint.
 param containerRegistrySku = 'Standard'
@@ -38,6 +42,7 @@ param staticWebAppSku = 'Standard'
 param keyVaultPurgeProtection = true
 
 // Apps (docs/12 section 5: api 0.5 vCPU / 1 GiB, 1 to 10 replicas; worker 1 vCPU / 2 GiB).
+// Prod has no placeholder: the three images must be set, or the deployment fails.
 param apiImage = readEnvironmentVariable('NEXUS_API_IMAGE', '')
 param workerImage = readEnvironmentVariable('NEXUS_WORKER_IMAGE', '')
 param migrateImage = readEnvironmentVariable('NEXUS_MIGRATE_IMAGE', '')

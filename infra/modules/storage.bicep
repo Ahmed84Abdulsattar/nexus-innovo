@@ -1,6 +1,7 @@
 // Blob Storage: only the hook for later phases (docs/13; files are phase 2, docs/03 section 2).
-// No containers, no archive job (ADR 0008, Q15) and no app access yet. Private: no public blobs, no
-// shared keys (Entra only), TLS 1.2. Short-lived SAS links come with the first feature that needs files.
+// No containers, no archive job (ADR 0008, Q15) and no app access yet. Private: no public endpoint at
+// all (and no private endpoint either, since nothing uses it yet; the first feature that needs files
+// adds one), no public blobs, no shared keys (Entra only), TLS 1.2.
 param location string
 param tags object
 param name string
@@ -26,10 +27,10 @@ resource account 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     allowSharedKeyAccess: false
     defaultToOAuthAuthentication: true
     allowCrossTenantReplication: false
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: 'Disabled'
     networkAcls: {
-      defaultAction: 'Allow'
-      bypass: 'AzureServices'
+      defaultAction: 'Deny'
+      bypass: 'None'
     }
   }
 }

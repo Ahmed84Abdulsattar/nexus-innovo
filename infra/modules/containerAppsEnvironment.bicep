@@ -2,12 +2,18 @@
 // environment with the Consumption profile only. Logs go to Azure Monitor and from there to Log
 // Analytics through a diagnostic setting (no workspace shared key in the template). App metrics stay on
 // the Container Apps themselves (Azure Monitor metrics).
-// No VNet yet (Q104). A VNet can only be given to an environment when it is created, so S7-02 must
-// land before the first prod deploy (otherwise the prod environment has to be recreated).
+// VNet-integrated (Q104): the infrastructure subnet can only be set when the environment is created.
+// External: the api keeps a public HTTPS ingress (browsers, Q20); everything else stays private.
 param location string
 param tags object
 param name string
 param logAnalyticsWorkspaceId string
+
+@description('snet-aca of network.bicep (delegated to Microsoft.App/environments).')
+param infrastructureSubnetId string
+
+@description('Spread replicas over availability zones (prod).')
+param zoneRedundant bool
 
 resource managedEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: name
@@ -23,7 +29,11 @@ resource managedEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
         workloadProfileType: 'Consumption'
       }
     ]
-    zoneRedundant: false
+    vnetConfiguration: {
+      infrastructureSubnetId: infrastructureSubnetId
+      internal: false
+    }
+    zoneRedundant: zoneRedundant
   }
 }
 

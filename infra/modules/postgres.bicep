@@ -2,11 +2,11 @@
 // One server per environment: roles are server-wide, so dev and prod never share a server (docs/06
 // section 9). The schema, roles and grants come from `pnpm db:migrate`, never from this template.
 //
-// Authentication: Entra and password both on. Password logins exist because @nexus/db connects with a
-// URL today and has no Entra token support yet (Q103). The administrator password comes in as a secure
-// parameter and is stored in Key Vault by keyVaultGeneratedSecrets.bicep.
-// Network: public endpoint, TLS required, no open IP range. Only the "Azure services" rule while
-// Container Apps has no VNet (Q104). S7-02 adds the private endpoint and turns public access off.
+// Network (Q104, Ahmed 2026-12-14): no public endpoint and no firewall rule at all. The server is
+// reached only through its private endpoint (main.bicep) from inside the VNet.
+// Authentication: Entra on. Password logins stay on until @nexus/db can use Entra tokens (Q103 (a));
+// then set localLogins to false. The administrator password is optional after creation: an empty value
+// leaves it unchanged, so routine deploys never touch it.
 param location string
 param tags object
 param name string
@@ -18,15 +18,20 @@ param backupRetentionDays int
 param highAvailability bool
 param adminLogin string
 
+@description('New administrator password, or empty to keep the current one (required when the server is created).')
 @secure()
 param adminPassword string
 
-param allowAzureServices bool
+@description('Password logins (the administrator and the interim app logins, Q103). False once Entra token sign-in exists.')
+param localLogins bool
 
 @description('{ objectId, principalName, principalType } of the Entra administrator; empty objectId = none.')
 param entraAdmin object
 
 param logAnalyticsWorkspaceId string
+
+// The password is sent only when a new one is given (union keeps it out of the request otherwise).
+var passwordProperty = empty(adminPassword) ? {} : { administratorLoginPassword: adminPassword }
 
 resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   name: name
@@ -36,31 +41,33 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
     name: skuName
     tier: skuTier
   }
-  properties: {
-    version: '16'
-    administratorLogin: adminLogin
-    administratorLoginPassword: adminPassword
-    authConfig: {
-      activeDirectoryAuth: 'Enabled'
-      passwordAuth: 'Enabled'
-      tenantId: tenant().tenantId
-    }
-    storage: {
-      storageSizeGB: storageGb
-      autoGrow: 'Enabled'
-    }
-    backup: {
-      backupRetentionDays: backupRetentionDays
-      // Geo-redundant backup would copy data to the paired region (Q106); off until decided.
-      geoRedundantBackup: 'Disabled'
-    }
-    highAvailability: {
-      mode: highAvailability ? 'ZoneRedundant' : 'Disabled'
-    }
-    network: {
-      publicNetworkAccess: 'Enabled'
-    }
-  }
+  properties: union(
+    {
+      version: '16'
+      administratorLogin: adminLogin
+      authConfig: {
+        activeDirectoryAuth: 'Enabled'
+        passwordAuth: localLogins ? 'Enabled' : 'Disabled'
+        tenantId: tenant().tenantId
+      }
+      storage: {
+        storageSizeGB: storageGb
+        autoGrow: 'Enabled'
+      }
+      backup: {
+        backupRetentionDays: backupRetentionDays
+        // Geo-redundant backup would copy data to the paired region; decide before prod (Q106 (b)).
+        geoRedundantBackup: 'Disabled'
+      }
+      highAvailability: {
+        mode: highAvailability ? 'ZoneRedundant' : 'Disabled'
+      }
+      network: {
+        publicNetworkAccess: 'Disabled'
+      }
+    },
+    passwordProperty
+  )
 }
 
 // UTF8 is required: migration 0013 refuses any other encoding.
@@ -73,8 +80,8 @@ resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-0
   }
 }
 
+// Server settings. Flexible Server refuses parallel changes, so each waits for the one before.
 // db/schema.sql needs pg_trgm, and Azure allows only listed extensions. Nothing else (no TimescaleDB).
-// The server settings are changed one after another: Flexible Server refuses parallel changes.
 resource extensions 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
   parent: server
   name: 'azure.extensions'
@@ -96,22 +103,31 @@ resource requireTls 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@20
   }
 }
 
-// 0.0.0.0 - 0.0.0.0 is Azure's special rule "allow public access from Azure services" (any tenant's
-// Azure resources may try to connect; they still need a login). No internet range is ever opened here.
-resource allowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = if (allowAzureServices) {
+resource minTls 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
   parent: server
-  name: 'AllowAllAzureServicesAndResourcesWithinAzureIps'
+  name: 'ssl_min_protocol_version'
   dependsOn: [requireTls]
   properties: {
-    startIpAddress: '0.0.0.0'
-    endIpAddress: '0.0.0.0'
+    value: 'TLSv1.2'
+    source: 'user-defined'
+  }
+}
+
+// Slows down repeated failed password sign-ins.
+resource connectionThrottle 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
+  parent: server
+  name: 'connection_throttle.enable'
+  dependsOn: [minTls]
+  properties: {
+    value: 'ON'
+    source: 'user-defined'
   }
 }
 
 resource admin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2024-08-01' = if (!empty(entraAdmin.objectId)) {
   parent: server
   name: empty(entraAdmin.objectId) ? 'none' : entraAdmin.objectId
-  dependsOn: [requireTls, allowAzure]
+  dependsOn: [connectionThrottle]
   properties: {
     principalName: entraAdmin.principalName
     principalType: entraAdmin.principalType
@@ -139,5 +155,6 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   }
 }
 
+output id string = server.id
 output name string = server.name
 output fqdn string = server.properties.fullyQualifiedDomainName

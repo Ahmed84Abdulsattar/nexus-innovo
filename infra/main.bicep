@@ -11,16 +11,18 @@
 //   * APP_ENV is dev or prod, AUTH_MODE is never set, TRUST_PROXY=1, CORS is the web origin,
 //     DATOMS_MAX_SHARE_CEILING is explicit (docs/12 section 6).
 //   * No Front Door, no WAF, no archive job (ADR 0008; Q20, Q15). No Microsoft Graph secret.
-//   * Private networking (VNet, private endpoints) is S7-02 work and must land before the first prod
-//     deploy (docs/03 section 6, Q104).
+//   * Private network in every environment (Q104, Ahmed 2026-12-14): VNet-integrated Container Apps,
+//     PostgreSQL and Key Vault only through private endpoints, no public endpoint and no firewall rule.
+//   * Dev only for now (security review M2): 'prod' is added back to environmentName by S7-05, after
+//     S7-02 has passed its checks on dev.
 // =====================================================================
 targetScope = 'resourceGroup'
 
 // ---------------------------------------------------------------------
 // Environment
 // ---------------------------------------------------------------------
-@description('Cloud environment. Becomes APP_ENV of every app and the database marker (no test env, ADR 0008).')
-@allowed(['dev', 'prod'])
+@description('Cloud environment. Becomes APP_ENV of every app and the database marker (no test env, ADR 0008). Only dev until S7-05 adds prod back (with the CI build of prod.bicepparam).')
+@allowed(['dev'])
 param environmentName string
 
 @description('Region of every resource that holds data. Nexus data stays in UAE North (docs/08 section 6).')
@@ -34,8 +36,14 @@ param uniqueSuffix string = ''
 @description('Extra tags (for example ones an Azure Policy requires, Q25).')
 param extraTags object = {}
 
-@description('False on the very first run of a new environment: builds the platform only, so the hand-made Key Vault secrets can be added before the apps reference them (runbook section 4).')
+@description('False on the very first run of a new environment: builds the platform and the migrate job only, so the database can be migrated and the hand-made Key Vault secrets added before the apps reference them (runbook section 4).')
 param deployApps bool = true
+
+@description('Address space of the environment VNet, a /16 that overlaps no other Nexus or Innovo network (Q104).')
+param vnetAddressPrefix string
+
+@description('Zone-redundant Container Apps environment (prod). Can only be set when the environment is created.')
+param containerAppsZoneRedundant bool = false
 
 // ---------------------------------------------------------------------
 // Monitoring
@@ -71,13 +79,12 @@ param postgresHighAvailability bool
 @description('Server administrator login name (not a secret). Used only by the migration step.')
 param postgresAdminLogin string = 'nexusadmin'
 
-@description('Server administrator password. Never in a file: the parameter file reads it from the environment variable NEXUS_PG_ADMIN_PASSWORD, and this template stores it in Key Vault.')
+@description('New server administrator password, or empty to leave it unchanged (needed only when the server is created, and to rotate it). Never in a file: the parameter file reads NEXUS_PG_ADMIN_PASSWORD, and this template stores a new value in Key Vault.')
 @secure()
-@minLength(16)
-param postgresAdminPassword string
+param postgresAdminPassword string = ''
 
-@description('Firewall rule "allow Azure services" while the server has a public endpoint. Off once S7-02 adds the private endpoint (Q104).')
-param postgresAllowAzureServices bool = true
+@description('Password logins on the server (administrator and the interim app logins). Set false once Q103 (a) gives the apps and the migration Entra token sign-in.')
+param postgresLocalLogins bool = true
 
 @description('Optional Entra administrator of the server (a group is best). Empty objectId = none yet (Q107).')
 param postgresEntraAdmin object = {
@@ -112,13 +119,13 @@ param staticWebAppLocation string = 'westeurope'
 @description('Key Vault purge protection. Cannot be turned off again once on (Q106).')
 param keyVaultPurgeProtection bool
 
-@description('Object ids of people or groups who may write the hand-made Key Vault secrets (Key Vault Secrets Officer, Q107).')
-param keyVaultSecretOfficerIds array = []
+@description('Object ids of Entra groups whose members may write the hand-made Key Vault secrets (Key Vault Secrets Officer; groups only, PIM where available, no standing personal grant in prod; Q107).')
+param keyVaultOfficerGroupIds array = []
 
 // ---------------------------------------------------------------------
 // Apps
 // ---------------------------------------------------------------------
-@description('Full image names, for example crnexusdev.azurecr.io/nexus-api:<sha>. Empty = the public placeholder image (until S0-03 builds images).')
+@description('Full image names, for example crnexusdev.azurecr.io/nexus-api:<sha>. Empty = the pinned public placeholder image in dev (until S0-03 builds images); prod requires real images.')
 param apiImage string = ''
 param workerImage string = ''
 param migrateImage string = ''
@@ -156,7 +163,7 @@ param extraCorsOrigins array = []
 @description('DATOMS_LIVE. False in dev (fixtures, ADR 0005); prod must be true (the worker refuses fixtures in prod).')
 param datomsLive bool
 
-@description('DATOMS_MAX_SHARE_CEILING: 0.1 in dev, 1 in prod, always explicit (docs/12 section 6).')
+@description('DATOMS_MAX_SHARE_CEILING: 0.1 in dev, 1 in prod, always explicit (docs/12 section 6). Dev is clamped to at most 0.1.')
 @allowed(['0.001', '0.01', '0.05', '0.1', '0.2', '0.5', '1'])
 param datomsMaxShareCeiling string
 
@@ -205,21 +212,25 @@ var tags = union(
   },
   extraTags
 )
+var vnetName = 'vnet-${baseName}'
 var databaseName = 'nexus'
 var webPubSubHub = 'nexus'
 
-// Secret names in Key Vault (docs/runbooks/azure-environment.md section 5).
-var secretNames = {
-  // Written by this template.
+// Key Vault item names (docs/runbooks/azure-environment.md section 5).
+var vaultItems = {
+  // Written by this template when a new administrator password is given.
   postgresAdminPassword: 'postgres-admin-password'
-  databaseAdminUrl: 'database-admin-url'
-  appInsightsConnectionString: 'appinsights-connection-string'
-  // Added by hand (never by a template, a pipeline or an agent).
+  // Added by hand, from inside the VNet (never by a template, a pipeline or an agent).
   databaseUrlApi: 'database-url-api'
   databaseUrlWorker: 'database-url-worker'
   arcgisApiKey: 'arcgis-api-key'
   datomsToken: 'datoms-token'
 }
+
+// ADR 0005 / security review L3: a dev worker never gets more than a tenth of the shared DATOMS quota,
+// whatever the parameter file says.
+var devCeilings = ['0.001', '0.01', '0.05', '0.1']
+var effectiveMaxShareCeiling = environmentName == 'dev' && !contains(devCeilings, datomsMaxShareCeiling) ? '0.1' : datomsMaxShareCeiling
 
 // ---------------------------------------------------------------------
 // Platform
@@ -233,6 +244,20 @@ module monitoring 'modules/appInsights.bicep' = {
     appInsightsName: names.appInsights
     retentionDays: logRetentionDays
     dailyCapGb: logDailyCapGb
+    publisherPrincipalIds: [
+      identities.outputs.apiPrincipalId
+      identities.outputs.workerPrincipalId
+    ]
+  }
+}
+
+module network 'modules/network.bicep' = {
+  name: 'network'
+  params: {
+    location: location
+    tags: tags
+    vnetName: vnetName
+    addressPrefix: vnetAddressPrefix
   }
 }
 
@@ -254,7 +279,7 @@ module keyVault 'modules/keyVault.bicep' = {
     tags: tags
     name: names.keyVault
     purgeProtection: keyVaultPurgeProtection
-    secretOfficerIds: keyVaultSecretOfficerIds
+    officerGroupIds: keyVaultOfficerGroupIds
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
   }
 }
@@ -289,9 +314,35 @@ module postgres 'modules/postgres.bicep' = {
     highAvailability: postgresHighAvailability
     adminLogin: postgresAdminLogin
     adminPassword: postgresAdminPassword
-    allowAzureServices: postgresAllowAzureServices
+    localLogins: postgresLocalLogins
     entraAdmin: postgresEntraAdmin
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+  }
+}
+
+module postgresEndpoint 'modules/privateEndpoint.bicep' = {
+  name: 'postgresEndpoint'
+  params: {
+    location: location
+    tags: tags
+    name: 'pe-${names.postgres}'
+    subnetId: network.outputs.privateEndpointSubnetId
+    targetId: postgres.outputs.id
+    groupId: 'postgresqlServer'
+    dnsZoneId: network.outputs.postgresZoneId
+  }
+}
+
+module keyVaultEndpoint 'modules/privateEndpoint.bicep' = {
+  name: 'keyVaultEndpoint'
+  params: {
+    location: location
+    tags: tags
+    name: 'pe-${names.keyVault}'
+    subnetId: network.outputs.privateEndpointSubnetId
+    targetId: keyVault.outputs.id
+    groupId: 'vault'
+    dnsZoneId: network.outputs.keyVaultZoneId
   }
 }
 
@@ -339,74 +390,37 @@ module containerAppsEnvironment 'modules/containerAppsEnvironment.bicep' = {
     tags: tags
     name: names.containerAppsEnvironment
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+    infrastructureSubnetId: network.outputs.acaSubnetId
+    zoneRedundant: containerAppsZoneRedundant
   }
 }
 
-// Secrets this template can write itself. Everything else is added by hand (runbook section 5).
-module generatedSecrets 'modules/keyVaultGeneratedSecrets.bicep' = {
+// The administrator password goes to Key Vault only when a new one is given (routine deploys leave it).
+module generatedSecrets 'modules/keyVaultGeneratedSecrets.bicep' = if (!empty(postgresAdminPassword)) {
   name: 'generatedSecrets'
   params: {
     keyVaultName: keyVault.outputs.name
-    appInsightsName: monitoring.outputs.appInsightsName
-    postgresFqdn: postgres.outputs.fqdn
-    postgresAdminLogin: postgresAdminLogin
+    adminLoginItemName: vaultItems.postgresAdminPassword
     postgresAdminPassword: postgresAdminPassword
-    databaseName: databaseName
-    adminPasswordSecretName: secretNames.postgresAdminPassword
-    adminUrlSecretName: secretNames.databaseAdminUrl
-    appInsightsSecretName: secretNames.appInsightsConnectionString
   }
 }
 
 // ---------------------------------------------------------------------
-// Apps (api, worker, migration job)
+// Migrate job: always deployed, because it is how a new database is migrated from inside the VNet
 // ---------------------------------------------------------------------
-var apiSecrets = concat(
-  [secretNames.databaseUrlApi, secretNames.appInsightsConnectionString],
-  arcgisKeyConfigured ? [secretNames.arcgisApiKey] : []
-)
-var workerSecrets = concat(
-  [secretNames.databaseUrlWorker, secretNames.appInsightsConnectionString],
-  datomsLive ? [secretNames.datomsToken] : []
-)
-var migrateSecrets = [secretNames.databaseAdminUrl]
-
-// Each identity may read only its own secrets. A missing hand-made secret fails the deployment here.
-module apiSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (deployApps) {
-  name: 'apiSecretAccess'
-  dependsOn: [generatedSecrets]
-  params: {
-    keyVaultName: keyVault.outputs.name
-    principalId: identities.outputs.apiPrincipalId
-    secretNames: apiSecrets
-  }
-}
-
-module workerSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (deployApps) {
-  name: 'workerSecretAccess'
-  dependsOn: [generatedSecrets]
-  params: {
-    keyVaultName: keyVault.outputs.name
-    principalId: identities.outputs.workerPrincipalId
-    secretNames: workerSecrets
-  }
-}
-
-module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (deployApps) {
+module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = {
   name: 'migrateSecretAccess'
   dependsOn: [generatedSecrets]
   params: {
     keyVaultName: keyVault.outputs.name
     principalId: identities.outputs.migratePrincipalId
-    secretNames: migrateSecrets
+    itemNames: [vaultItems.postgresAdminPassword]
   }
 }
 
-var webOrigin = 'https://${staticWebApp.outputs.defaultHostname}'
-
-module containerApps 'modules/containerApps.bicep' = if (deployApps) {
-  name: 'containerApps'
-  dependsOn: [apiSecretAccess, workerSecretAccess, migrateSecretAccess, containerRegistry]
+module migrateJob 'modules/migrateJob.bicep' = {
+  name: 'migrateJob'
+  dependsOn: [migrateSecretAccess, containerRegistry, keyVaultEndpoint, postgresEndpoint]
   params: {
     location: location
     tags: tags
@@ -414,19 +428,64 @@ module containerApps 'modules/containerApps.bicep' = if (deployApps) {
     appEnv: environmentName
     keyVaultUri: keyVault.outputs.uri
     registryServer: containerRegistry.outputs.loginServer
-    secretNames: secretNames
+    name: names.migrateJob
+    identityId: identities.outputs.migrateId
+    image: migrateImage
+    command: migrateCommand
+    postgresFqdn: postgres.outputs.fqdn
+    postgresAdminLogin: postgresAdminLogin
+    databaseName: databaseName
+    adminLoginItemName: vaultItems.postgresAdminPassword
+  }
+}
+
+// ---------------------------------------------------------------------
+// Apps (api, worker)
+// ---------------------------------------------------------------------
+var apiItems = concat([vaultItems.databaseUrlApi], arcgisKeyConfigured ? [vaultItems.arcgisApiKey] : [])
+var workerItems = concat([vaultItems.databaseUrlWorker], datomsLive ? [vaultItems.datomsToken] : [])
+
+// Each identity may read only its own secrets. A missing hand-made secret fails the deployment here.
+module apiSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (deployApps) {
+  name: 'apiSecretAccess'
+  params: {
+    keyVaultName: keyVault.outputs.name
+    principalId: identities.outputs.apiPrincipalId
+    itemNames: apiItems
+  }
+}
+
+module workerSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (deployApps) {
+  name: 'workerSecretAccess'
+  params: {
+    keyVaultName: keyVault.outputs.name
+    principalId: identities.outputs.workerPrincipalId
+    itemNames: workerItems
+  }
+}
+
+var webOrigin = 'https://${staticWebApp.outputs.defaultHostname}'
+
+module containerApps 'modules/containerApps.bicep' = if (deployApps) {
+  name: 'containerApps'
+  dependsOn: [apiSecretAccess, workerSecretAccess, containerRegistry, keyVaultEndpoint, postgresEndpoint]
+  params: {
+    location: location
+    tags: tags
+    environmentId: containerAppsEnvironment.outputs.id
+    appEnv: environmentName
+    keyVaultUri: keyVault.outputs.uri
+    registryServer: containerRegistry.outputs.loginServer
+    vaultItems: vaultItems
+    appInsightsName: monitoring.outputs.appInsightsName
     apiName: names.apiApp
     workerName: names.workerApp
-    migrateJobName: names.migrateJob
     apiIdentityId: identities.outputs.apiId
     apiIdentityClientId: identities.outputs.apiClientId
     workerIdentityId: identities.outputs.workerId
     workerIdentityClientId: identities.outputs.workerClientId
-    migrateIdentityId: identities.outputs.migrateId
     apiImage: apiImage
     workerImage: workerImage
-    migrateImage: migrateImage
-    migrateCommand: migrateCommand
     apiCpu: apiCpu
     apiMemory: apiMemory
     apiMinReplicas: apiMinReplicas
@@ -443,7 +502,7 @@ module containerApps 'modules/containerApps.bicep' = if (deployApps) {
     liveMode: liveMode
     logLevel: logLevel
     datomsLive: datomsLive
-    datomsMaxShareCeiling: datomsMaxShareCeiling
+    datomsMaxShareCeiling: effectiveMaxShareCeiling
     datomsOrgId: datomsOrgId
     datomsMonthlyCreditAllowance: datomsMonthlyCreditAllowance
     arcgisKeyConfigured: arcgisKeyConfigured
@@ -469,7 +528,9 @@ output webOrigin string = webOrigin
 output containerAppsEnvironmentName string = containerAppsEnvironment.outputs.name
 output apiAppName string = names.apiApp
 output workerAppName string = names.workerApp
-output migrateJobName string = names.migrateJob
+output migrateJobName string = migrateJob.outputs.name
+output vnetName string = network.outputs.vnetName
+output opsSubnetName string = network.outputs.opsSubnetName
 // The Container Apps FQDN is <app name>.<environment default domain>; known even before the apps exist.
 output apiUrl string = 'https://${names.apiApp}.${containerAppsEnvironment.outputs.defaultDomain}'
 output apiIdentityName string = names.apiIdentity
