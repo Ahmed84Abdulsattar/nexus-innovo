@@ -375,11 +375,26 @@ export type MarkDataIssuesReadResponse = z.infer<typeof markDataIssuesReadRespon
 
 // ---- DI-04: PATCH /v1/data-issues/{id} ----
 
-/** Body of PATCH /v1/data-issues/{id} (`data_issue.resolve`): resolve with an optional note, or open again. */
-export const updateDataIssueBodySchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('resolved'), note: dataIssueTextSchema().optional() }),
-  z.strictObject({ status: z.literal('open') }),
-]);
+/**
+ * Body of PATCH /v1/data-issues/{id} (`data_issue.resolve`): `{ status: 'resolved', note? }` (resolve, with an
+ * optional note, cleaned like a description) or `{ status: 'open' }` (open again). Strict: any other key, such as
+ * `resolvedBy` or `reportedBy`, is 422 (the resolver is the caller from the token), and so is a note with `open`.
+ * One object, not a union, so the API's DTO class can extend it (DI-04).
+ */
+export const updateDataIssueBodySchema = z
+  .strictObject({
+    status: dataIssueStatusSchema,
+    note: dataIssueTextSchema()
+      .optional()
+      .describe(
+        'Only with `status: "resolved"`. ' +
+          'Plain text, 1 to 1,000 characters and at most 20 lines after cleaning. Do not include personal information.',
+      ),
+  })
+  .refine((v) => v.status === 'resolved' || v.note === undefined, {
+    message: '`note` goes with `status: "resolved"` only.',
+    path: ['note'],
+  });
 export type UpdateDataIssueBody = z.infer<typeof updateDataIssueBodySchema>;
 
 /** The report after the change (or unchanged, for a same-status no-op). */

@@ -703,7 +703,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["DataIssuesController_list"];
         put?: never;
         post: operations["DataIssuesController_create"];
         delete?: never;
@@ -726,6 +726,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/data-issues/unread-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["DataIssuesController_unreadCount"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/data-issues/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["DataIssuesController_markRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/data-issues/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["DataIssuesController_update"];
         trace?: never;
     };
 }
@@ -2037,6 +2085,116 @@ export interface components {
                 /** Format: date-time */
                 to: string;
             };
+        };
+        DataIssuePageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                /** Format: date-time */
+                reportedAt: string;
+                project: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                };
+                asset: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                    externalId: string;
+                } | null;
+                parameter: {
+                    key: string;
+                    displayName: string | null;
+                } | null;
+                dataFrom: string | null;
+                dataTo: string | null;
+                context: string;
+                description: string;
+                /** @enum {string} */
+                status: "open" | "resolved";
+                resolvedAt: string | null;
+                resolutionNote: string | null;
+                reporter: {
+                    /** Format: uuid */
+                    id: string;
+                    displayName: string | null;
+                };
+                resolvedBy: {
+                    /** Format: uuid */
+                    id: string;
+                    displayName: string | null;
+                } | null;
+                read: boolean;
+            }[];
+            nextCursor: string | null;
+            window: {
+                /** Format: date-time */
+                from: string;
+                /** Format: date-time */
+                to: string;
+            };
+        };
+        DataIssueUnreadCountDto_Output: {
+            count: number;
+            capped: boolean;
+        };
+        MarkDataIssuesReadBodyDto: {
+            ids?: string[];
+            /** @constant */
+            all?: true;
+            /** Format: uuid */
+            projectId?: string;
+        };
+        MarkDataIssuesReadResponseDto_Output: {
+            marked: number;
+            more: boolean;
+        };
+        UpdateDataIssueBodyDto: {
+            /** @enum {string} */
+            status: "open" | "resolved";
+            /** @description Only with `status: "resolved"`. Plain text, 1 to 1,000 characters and at most 20 lines after cleaning. Do not include personal information. */
+            note?: string;
+        };
+        UpdateDataIssueResponseDto_Output: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            reportedAt: string;
+            project: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            };
+            asset: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                externalId: string;
+            } | null;
+            parameter: {
+                key: string;
+                displayName: string | null;
+            } | null;
+            dataFrom: string | null;
+            dataTo: string | null;
+            context: string;
+            description: string;
+            /** @enum {string} */
+            status: "open" | "resolved";
+            resolvedAt: string | null;
+            resolutionNote: string | null;
+            reporter: {
+                /** Format: uuid */
+                id: string;
+                displayName: string | null;
+            };
+            resolvedBy: {
+                /** Format: uuid */
+                id: string;
+                displayName: string | null;
+            } | null;
+            read: boolean;
         };
         ProblemFieldError: {
             path: string;
@@ -5013,6 +5171,75 @@ export interface operations {
             };
         };
     };
+    DataIssuesController_list: {
+        parameters: {
+            query?: {
+                projectId?: string;
+                assetId?: string;
+                status?: "open" | "resolved" | "all";
+                /** @description `true`: only reports the caller has not read. */
+                unread?: "true" | "false";
+                /** @description Start of the window on `reportedAt` (inclusive). Default: 30 days before `to`; at most 400 days. */
+                from?: string;
+                /** @description End of the window (exclusive). Default: now. */
+                to?: string;
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. It only marks a position, it is not a security boundary: the caller's scope (and, for `mine`, the reporter) is checked again on every request. A cursor made for other filters or another window is 422. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reports, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataIssuePageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or report is unknown, retired or out of the caller's scope (the same body as every 404 of this module). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     DataIssuesController_create: {
         parameters: {
             query?: never;
@@ -5156,6 +5383,217 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DataIssuesController_unreadCount: {
+        parameters: {
+            query?: {
+                /** @description Count one project only (404 when it is not in scope). */
+                projectId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unread count. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataIssueUnreadCountDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or report is unknown, retired or out of the caller's scope (the same body as every 404 of this module). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DataIssuesController_markRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkDataIssuesReadBodyDto"];
+            };
+        };
+        responses: {
+            /** @description Read state updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarkDataIssuesReadResponseDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or report is unknown, retired or out of the caller's scope (the same body as every 404 of this module). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The data was busy; nothing was marked. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "data_busy";
+                    };
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    DataIssuesController_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDataIssueBodyDto"];
+            };
+        };
+        responses: {
+            /** @description The report after the change (unchanged when it already had that status). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateDataIssueResponseDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The project or report is unknown, retired or out of the caller's scope (the same body as every 404 of this module). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The data was busy; nothing was changed. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "data_busy";
+                    };
                 };
             };
             /** @description Validation failed; see `errors`. */
