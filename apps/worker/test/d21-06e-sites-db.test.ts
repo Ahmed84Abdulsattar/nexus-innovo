@@ -687,19 +687,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('L1: complete walks that list only a NEW id never retire the last known site (no_overlap)', async () => {
-      await sync(complete([site('1270')]));
-      await sync(complete([site('9001')]));
-      const { details, warnings } = await sync(complete([site('9001')]));
-      expect(details.sites).toMatchObject({ complete: true, retired: 0 });
-      expect(warnings).toContainEqual({
-        code: 'site_retire_blocked',
-        wouldRetire: 1,
-        maxPerRun: 1,
-        reason: 'no_overlap',
-      });
-      expect(syncRunDetailsSchema.parse(details)).toEqual(details);
-      expect((await record('1270'))!.retired).toBe(false);
+    it('L1: complete walks that list only a NEW id never retire the last known site, on any run (no_overlap)', async () => {
+      const projectId = (
+        await q<{ id: string }>(
+          `INSERT INTO core.project (name) VALUES ('D21-06e L1 project') RETURNING id`,
+        )
+      )[0]!.id;
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, feeds_fields)
+         VALUES ($1, 'datoms', '1270', 'auto_name', false)`,
+        [projectId],
+      );
+      await sync(complete([site('1270')])); // run 0
+      await sync(complete([site('9001')])); // run 1: miss 1
+      // Runs 2 to 5: due each time; the baseline moves on, but 9001 was never seen together with 1270.
+      for (let run = 2; run <= 5; run++) {
+        const { details, warnings } = await sync(complete([site('9001')]));
+        expect(details.sites, `run ${run}`).toMatchObject({ complete: true, retired: 0 });
+        expect(warnings, `run ${run}`).toEqual([
+          { code: 'site_retire_blocked', wouldRetire: 1, maxPerRun: 1, reason: 'no_overlap' },
+        ]);
+        expect(syncRunDetailsSchema.parse(details)).toEqual(details);
+        expect((await record('1270'))!.retired, `run ${run}`).toBe(false);
+      }
+      const [link] = await q<{ retired: boolean }>(
+        `SELECT retired_at IS NOT NULL AS retired FROM core.project_source WHERE external_id = '1270'`,
+      );
+      expect(link).toEqual({ retired: false });
     });
 
     it('L2: the retire UPDATE re-checks last_seen_at against the baseline; links follow the returned rows only', async () => {

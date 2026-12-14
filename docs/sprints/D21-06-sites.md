@@ -324,6 +324,8 @@
 - `docs/07` §6: "Retire safely" now covers sites, with the count cap.
 - `docs/06` §4: the catalogue write row (`core.source_site`).
 
+**Follow-ups (backlog, found in the D21-06e security re-check, 2026-12-14; not built here):** `AssetStateJob` (`apps/worker/src/jobs/asset-state.job.ts`) still calls `subsetForWrites`, so outside prod a live run with `poll.subset_external_ids = null` is not refused there (the gap D21-06e closed for the catalogue sync with `assertLiveScope`); and in the catalogue sync an invalid, non-null subset value throws from `loadSubset` before any `failed` `integration.sync_run` row is written, so the refusal shows in the log only.
+
 ### D21-06f · Worker linking: sites, created projects, field feeding (datoms-integration, M)
 
 **Steps**

@@ -69,10 +69,11 @@ export const sitesIncompleteWarningSchema = z.object({
  * - `over_cap`: more sites were due than `catalogue.retire_max_sites_per_run`;
  * - `empty_walk`: a complete site walk listed 0 sites while active site records of the source exist (security review
  *   M1: an empty answer never retires anything);
- * - `last_site`: retiring the due sites would leave the source with no active site known before the miss window (M1);
- * - `no_overlap`: the walk lists none of the active sites known before the miss window (first seen before the retire
- *   baseline; only ids that appeared since), so it cannot be trusted to say which known site is gone (D21-06e
- *   security review L1).
+ * - `last_site`: retiring the due sites would leave the source with no active site seen together with them (M1);
+ * - `no_overlap`: the walk lists none of the active sites seen together with the due sites before they went missing
+ *   (first seen no later than the earliest last sighting of a due site; only ids that appeared after), so it cannot
+ *   be trusted to say which known site is gone. It repeats on every run while that holds (D21-06e security review
+ *   L1).
  */
 export const SITE_RETIRE_BLOCKED_REASONS = [
   'over_cap',

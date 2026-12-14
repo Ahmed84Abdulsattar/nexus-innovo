@@ -24,8 +24,9 @@ export interface StoredSiteRecord {
   /** When a site walk last listed it. The site retire rule compares this with run start times. */
   lastSeenAt: Date;
   /**
-   * When a site walk first listed it. Only sites known before the miss window (first seen before the retire baseline)
-   * show that a walk still lists the known sites (`no_overlap`, D21-06e security review L1).
+   * When a site walk first listed it. Only sites seen together with the due sites before they went missing (first
+   * seen no later than the earliest last sighting of a due site) show that a walk still lists the known sites
+   * (`no_overlap`, D21-06e security review L1).
    */
   firstSeenAt: Date;
 }

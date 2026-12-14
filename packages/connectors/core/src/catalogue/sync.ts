@@ -481,8 +481,8 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
  * - a walk that lists 0 sites while active records exist retires nothing (`site_retire_blocked`, `empty_walk`;
  *   security review M1), whether or not any site is due yet;
  * - more due than `catalogue.retire_max_sites_per_run`: none (`over_cap`);
- * - a walk that lists none of the active sites known before the miss window (first seen before the baseline)
- *   retires nothing (`no_overlap`, review L1);
+ * - a walk that lists none of the active sites seen together with the due sites before they went missing (first seen
+ *   no later than the earliest last sighting of a due site) retires nothing (`no_overlap`, review L1);
  * - never the last known active site of the source (`last_site`, M1);
  * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects are D21-06f.
  */
@@ -523,12 +523,15 @@ async function retireSites(
     });
     return 0;
   }
-  // Only sites that were active and known BEFORE the miss window (first seen before the baseline) count as "still
-  // there" (security review L1): walks that list only ids that appeared during the misses say nothing trustworthy
-  // about which known site is gone, so they retire nothing (`no_overlap`). Counting a site first seen in an earlier
-  // missing walk would let two walks of a new id retire the last known site.
+  // A listed site counts as "still there" only if it was seen together with the due sites before they went missing
+  // (first seen no later than the earliest last sighting of a due site; `<=` because sites inserted in one run share
+  // `at`). Security review L1: walks that list only ids that appeared after the due sites went missing say nothing
+  // trustworthy about which known site is gone, so they retire nothing (`no_overlap`) on every run. The anchor is the
+  // due sites, never the moving baseline: with the baseline, a new id would count as known one run later.
+  let missSince = Number.POSITIVE_INFINITY;
+  for (const s of due) missSince = Math.min(missSince, s.lastSeenAt.getTime());
   const knownListed = active.filter(
-    (s) => listed.has(s.externalId) && s.firstSeenAt < baseline,
+    (s) => listed.has(s.externalId) && s.firstSeenAt.getTime() <= missSince,
   ).length;
   if (knownListed === 0) {
     deps.warn({

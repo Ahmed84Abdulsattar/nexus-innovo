@@ -377,27 +377,31 @@ describe('site step: safe retire', () => {
   });
 
   it('L1: walks that list only NEW ids never retire the last known site (no_overlap)', async () => {
-    // One known site 1270; two complete walks list a different id and leave 1270 out. A new id is not a known
-    // active site, so 1270 is never retired (it was due and within the cap of 1).
-    const r = rig([complete([site('1270')]), complete([site('N1')]), complete([site('N1')])]);
-    await r.run();
-    await r.run();
-    const { details } = await r.run();
-    expect(details.sites).toMatchObject({ complete: true, retired: 0 });
-    expect(r.repo.siteRecords.get('1270')!.retiredAt).toBeNull();
-    expect(r.warnings).toContainEqual({
-      code: 'site_retire_blocked',
-      wouldRetire: 1,
-      maxPerRun: 1,
-      reason: 'no_overlap',
-    });
-    // With an overlap (1270 kept, a known one gone) the rule still retires.
-    const ok = rig([complete([site('K1'), site('K2')]), complete([site('K1'), site('N1')])], {
-      ...base,
-      retireAfterMisses: 1,
-    });
+    // One known site 1270; every later complete walk lists only N1. The baseline moves forward each run, but N1 was
+    // never seen together with 1270, so it never counts as known: 1270 is never retired and no_overlap repeats on
+    // every due run (runs 2 to 5; the re-check of L1 found run 3 retired it when "known" followed the baseline).
+    const r = rig([complete([site('1270')]), complete([site('N1')])]); // the last answer repeats
+    await r.run(); // run 0
+    await r.run(); // run 1: miss 1, not due yet
+    for (let run = 2; run <= 5; run++) {
+      r.warnings.length = 0;
+      const { details } = await r.run();
+      expect(details.sites, `run ${run}`).toMatchObject({ complete: true, retired: 0 });
+      expect(r.repo.siteRecords.get('1270')!.retiredAt, `run ${run}`).toBeNull();
+      expect(r.warnings, `run ${run}`).toEqual([
+        { code: 'site_retire_blocked', wouldRetire: 1, maxPerRun: 1, reason: 'no_overlap' },
+      ]);
+    }
+    // A and B seen together, then B gone (with or without a new id listed): B is still retired after 2 misses.
+    const ok = rig([
+      complete([site('A'), site('B')]),
+      complete([site('A'), site('N1')]),
+      complete([site('A'), site('N1')]),
+    ]);
     await ok.run();
+    expect((await ok.run()).details.sites?.retired).toBe(0);
     expect((await ok.run()).details.sites?.retired).toBe(1);
+    expect(ok.repo.siteRecords.get('B')!.retiredAt).not.toBeNull();
   });
 
   it('L2: the store re-checks the miss rule per row (a site seen since the baseline is never retired)', async () => {
