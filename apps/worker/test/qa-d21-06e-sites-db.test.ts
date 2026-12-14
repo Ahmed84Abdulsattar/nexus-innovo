@@ -374,18 +374,49 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     // ---- Retire then asset failure (observability) ----
 
-    it('a site retired in a run whose asset walk then fails: retired_at is set but the failed sync_run has no details', async () => {
+    it('a site retired in a run whose asset walk then fails: the failed sync_run keeps details.sites (a7c64e2)', async () => {
       await sync(complete(['K', 'R']));
       await sync(complete(['K']));
       const boom = new Error('asset walk 5xx');
       await expect(sync(complete(['K']), { assets: boom })).rejects.toThrow('asset walk 5xx');
       expect(await retiredIds()).toEqual(['R']);
-      const [run] = await q<{ status: string; details: unknown }>(
-        `SELECT status, details FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+      const [run] = await q<{ status: string; items_written: number; details: unknown }>(
+        `SELECT status, items_written, details FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
       );
-      // The retirement is not recorded in any sync_run (details.sites.retired is lost with the failed run).
       expect(run!.status).toBe('failed');
-      expect(run!.details).toBeNull();
+      expect(run!.items_written).toBe(1);
+      const details = syncRunDetailsSchema.parse(run!.details);
+      expect(details).toMatchObject({
+        job: 'catalogue_sync',
+        complete: false,
+        seen: 0,
+        retired: 0,
+        sites: { state: 'read', complete: true, retired: 1 },
+      });
+      expect(JSON.stringify(details)).not.toContain('5xx');
+    });
+
+    it('retire baselines ignore a FAILED run even when its details say the site walk was complete', async () => {
+      // Run 2's site walk is complete (R missing) but its asset walk fails: details.sites.complete = true on a failed
+      // run. It must not count as an earlier complete walk: run 3 is R's first counted miss, run 4 its second.
+      await sync(complete(['K', 'R']));
+      await expect(
+        sync(complete(['K']), { assets: new Error('asset walk 5xx') }),
+      ).rejects.toThrow();
+      const [failed] = await q<{ status: string; complete: string }>(
+        `SELECT status, details->'sites'->>'complete' AS complete FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+      );
+      expect(failed).toEqual({ status: 'failed', complete: 'true' });
+      const [first] = await q<{ started_at: Date }>(
+        `SELECT started_at FROM integration.sync_run ORDER BY id LIMIT 1`,
+      );
+      expect(await repo.loadSiteRetireBaseline('datoms', 1)).toEqual(first!.started_at);
+      expect(await repo.loadRetireBaseline('datoms', 1)).toEqual(first!.started_at);
+      expect(await repo.loadSiteRetireBaseline('datoms', 2)).toBeUndefined();
+      expect((await sync(complete(['K']))).details.sites?.retired).toBe(0);
+      expect(await retiredIds()).toEqual([]);
+      expect((await sync(complete(['K']))).details.sites?.retired).toBe(1);
+      expect(await retiredIds()).toEqual(['R']);
     });
 
     // ---- Non-prod scoping with existing records ----
