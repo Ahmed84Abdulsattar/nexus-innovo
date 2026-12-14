@@ -31,7 +31,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- ---------------------------------------------------------------------
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
--- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard) need no grant.
+-- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
+-- access.admin_wide_role_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
 -- API: who has which roles and projects (docs/06 section 5).

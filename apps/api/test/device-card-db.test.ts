@@ -740,15 +740,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       },
     );
 
-    it('is 404 for an admin whose role is project-limited', async () => {
+    it('is 404 for a project-limited role that holds admin.projects.manage', async () => {
       // admin.projects.manage without all projects: the scope filter alone applies, unlinked rows never match.
-      await admin.query(`UPDATE access.role SET all_projects = false WHERE code = 'admin'`);
+      // Not the admin role with all_projects = false: since migration 0022 (Q115) a role that holds the
+      // admin-wide keys (admin.users.manage, audit.read) must see all projects, so the database refuses that.
+      await admin.query(
+        `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.projects.manage')`,
+      );
       const fresh = await createDbApp(testDb.adminUrl);
       try {
-        expect((await fresh.get(`/v1/assets/${unassigned}`, 'admin')).statusCode).toBe(404);
+        expect((await fresh.get(`/v1/assets/${unassigned}`, 'project_manager')).statusCode).toBe(
+          404,
+        );
       } finally {
         await fresh.app.close();
-        await admin.query(`UPDATE access.role SET all_projects = true WHERE code = 'admin'`);
+        await admin.query(
+          `DELETE FROM access.role_permission WHERE role_code = 'project_manager' AND permission_key = 'admin.projects.manage'`,
+        );
       }
     });
   });
