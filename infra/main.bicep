@@ -119,7 +119,7 @@ param staticWebAppLocation string = 'westeurope'
 @description('Key Vault purge protection. Cannot be turned off again once on (Q106).')
 param keyVaultPurgeProtection bool
 
-@description('Hand-made Key Vault secrets to CREATE with a random placeholder on this run, so the ops identity can be granted write access to exactly them (a role cannot be scoped to a missing secret). Only names that do not exist yet: a listed secret that exists is OVERWRITTEN (runbook section 4.1). Empty on routine runs.')
+@description('Hand-made Key Vault secrets to CREATE with a random placeholder on this run, so the ops identity can be granted write access to exactly them (a role cannot be scoped to a missing secret). Set only by infra/scripts/deploy-with-placeholders.sh, which refuses a name that exists; ignored when deployApps is true. Empty on routine runs.')
 param vaultPlaceholderItems array = []
 
 // ---------------------------------------------------------------------
@@ -408,15 +408,20 @@ module generatedSecrets 'modules/keyVaultGeneratedSecrets.bicep' = if (!empty(po
 // ---------------------------------------------------------------------
 // Ops identity (security review N1): the temporary ops container signs in with it, so no personal
 // Azure sign-in enters the container. It may read the administrator password and write exactly the
-// hand-made secrets, nothing else.
+// hand-made secrets (custom role "Nexus Secret Writer": set, update, read metadata; no value read, no
+// delete), nothing else.
 // ---------------------------------------------------------------------
 var opsWritableItems = concat(
   [vaultItems.databaseUrlApi, vaultItems.databaseUrlWorker, vaultItems.arcgisApiKey],
   datomsLive ? [vaultItems.datomsToken] : []
 )
 
-// Only names on the ops list are accepted, so a typo cannot create a stray secret.
-var newPlaceholderItems = filter(vaultPlaceholderItems, item => contains(opsWritableItems, item))
+// Only names on the ops list are accepted, so a typo cannot create a stray secret. Never on a run that
+// deploys the apps (security re-check P1): placeholders belong to the platform-only runs of
+// infra/scripts/deploy-with-placeholders.sh, which first checks that each secret does not exist.
+var newPlaceholderItems = deployApps
+  ? []
+  : filter(vaultPlaceholderItems, item => contains(opsWritableItems, item))
 
 module vaultPlaceholders 'modules/keyVaultPlaceholders.bicep' = if (!empty(newPlaceholderItems)) {
   name: 'vaultPlaceholders'
@@ -426,13 +431,15 @@ module vaultPlaceholders 'modules/keyVaultPlaceholders.bicep' = if (!empty(newPl
   }
 }
 
-module opsWriteAccess 'modules/keyVaultSecretReaders.bicep' = {
+// Only on placeholder runs (P2): routine deploys do not re-send this grant, so they need no Owner.
+// Existing grants stay (incremental deployments never remove them).
+module opsWriteAccess 'modules/keyVaultSecretReaders.bicep' = if (!empty(newPlaceholderItems)) {
   name: 'opsWriteAccess'
   dependsOn: [vaultPlaceholders]
   params: {
     keyVaultName: keyVault.outputs.name
     principalId: identities.outputs.opsPrincipalId
-    itemNames: opsWritableItems
+    itemNames: newPlaceholderItems
     access: 'write'
   }
 }

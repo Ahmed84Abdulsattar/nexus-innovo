@@ -2,9 +2,12 @@
 // the whole vault), so the api cannot read the DATOMS token and the worker cannot read the ArcGIS key
 // or the administrator password.
 //   read   Key Vault Secrets User     (the apps, the migrate job, the ops identity for the admin password)
-//   write  Key Vault Secrets Officer  (the ops identity only, for the hand-made secrets)
+//   write  Nexus Secret Writer        (custom role, infra/roles.bicep; the ops identity only, for the
+//                                      hand-made secrets: set, update, read metadata; no value read)
 // Every item must exist already (a role cannot be scoped to a missing secret): a missing hand-made
 // secret fails the deployment here, before an app would fail to start (runbook section 5).
+import { secretWriterRoleSeed } from 'shared.bicep'
+
 param keyVaultName string
 param principalId string
 
@@ -16,7 +19,7 @@ param access string = 'read'
 
 var roleIds = {
   read: '4633458b-17de-408a-b874-0445c86b69e6'
-  write: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
+  write: guid(tenant().tenantId, secretWriterRoleSeed)
 }
 var roleId = roleIds[access]
 
