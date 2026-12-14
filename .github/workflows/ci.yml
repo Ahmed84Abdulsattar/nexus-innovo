@@ -61,3 +61,24 @@ jobs:
         run: |
           pnpm openapi:generate
           git diff --exit-code -- apps/api/openapi.json apps/web/src/api/schema.d.ts
+
+  # S0-02: compile and lint the Bicep templates and both parameter files. No Azure login, nothing is
+  # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json.
+  bicep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The parameter files read the administrator password from the environment at compile time.
+      # This placeholder exists only so build-params can compile; it is not a password of anything.
+      NEXUS_PG_ADMIN_PASSWORD: ci-compile-only-placeholder
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bicep build, lint and build-params
+        run: |
+          az bicep install
+          az bicep version
+          az bicep lint --file infra/main.bicep
+          az bicep build --file infra/main.bicep --outdir "$RUNNER_TEMP/bicep"
+          for f in infra/env/*.bicepparam; do
+            az bicep build-params --file "$f" --outfile "$RUNNER_TEMP/bicep/$(basename "$f" .bicepparam).json"
+          done

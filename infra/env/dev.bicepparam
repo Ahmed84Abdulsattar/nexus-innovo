@@ -1,0 +1,64 @@
+// Nexus dev environment (S0-02). Shared integration; runs on DATOMS fixtures (ADR 0005).
+// Deploy: docs/runbooks/azure-environment.md. Nothing in this file is a secret, and nothing secret may
+// ever be added: secrets come from the environment variables below or from Key Vault.
+//
+// Environment variables read at deploy time (never written to a file):
+//   NEXUS_PG_ADMIN_PASSWORD  required. First run: a new random value. Later runs: the Key Vault secret
+//                            postgres-admin-password (runbook section 4).
+//   NEXUS_DEPLOY_APPS        'false' only on the very first run (platform only); default 'true'.
+//   NEXUS_API_IMAGE, NEXUS_WORKER_IMAGE, NEXUS_MIGRATE_IMAGE
+//                            image names from S0-03; empty = the public placeholder image.
+//
+// Dev sizes are smaller than docs/12 section 5 (allowed by the S0 plan; Q106 asks to confirm them).
+using '../main.bicep'
+
+param environmentName = 'dev'
+param deployApps = readEnvironmentVariable('NEXUS_DEPLOY_APPS', 'true') == 'true'
+
+// Monitoring: 30 days of logs, at most 1 GB a day (dev only; prod has no cap).
+param logRetentionDays = 30
+param logDailyCapGb = 1
+
+// PostgreSQL 16: Burstable 2 vCores / 4 GiB, 32 GB with autogrow, 7 days of PITR, no HA.
+param postgresSkuName = 'Standard_B2s'
+param postgresSkuTier = 'Burstable'
+param postgresStorageGb = 32
+param postgresBackupRetentionDays = 7
+param postgresHighAvailability = false
+param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
+param postgresAllowAzureServices = true
+
+// Who administers the database through Entra and who may write Key Vault secrets: Q107.
+// param postgresEntraAdmin = { objectId: '<group object id>', principalName: '<group name>', principalType: 'Group' }
+param keyVaultSecretOfficerIds = []
+
+// Platform SKUs (cost: runbook section 8).
+param containerRegistrySku = 'Basic'
+param webPubSubSku = 'Free_F1'
+param storageSku = 'Standard_LRS'
+param staticWebAppSku = 'Free'
+param keyVaultPurgeProtection = false
+
+// Apps.
+param apiImage = readEnvironmentVariable('NEXUS_API_IMAGE', '')
+param workerImage = readEnvironmentVariable('NEXUS_WORKER_IMAGE', '')
+param migrateImage = readEnvironmentVariable('NEXUS_MIGRATE_IMAGE', '')
+param apiCpu = '0.5'
+param apiMemory = '1Gi'
+param apiMinReplicas = 1
+param apiMaxReplicas = 2
+param workerCpu = '0.5'
+param workerMemory = '1Gi'
+
+// Entra (S0-04 fills these; public identifiers, not secrets). The API refuses to start while empty.
+param entraApiClientId = ''
+param entraApiAudience = ''
+param entraWebClientId = ''
+
+// DATOMS: fixtures only, and at most a tenth of the shared quota if dev ever goes live (ADR 0005).
+// No DATOMS token in dev Key Vault (S0 plan; Q7, Q77).
+param datomsLive = false
+param datomsMaxShareCeiling = '0.1'
+
+// The dev ArcGIS key (Q23) is not in Key Vault yet; set true once the secret arcgis-api-key exists.
+param arcgisKeyConfigured = false
