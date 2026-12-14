@@ -245,7 +245,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('projectId unknown, out of scope or retired (non-admin) is 404 with one body on list, count and read', async () => {
+        // The body without its correlationId, plus the headers a client could tell apart (security review L2).
         const bodies: string[] = [];
+        const shape = (res: Awaited<ReturnType<Fixture['req']>>): string =>
+          JSON.stringify([
+            res.statusCode,
+            problemBody(res),
+            res.headers['content-type'],
+            res.headers['cache-control'] ?? null,
+          ]);
         const cases: [string, UserKey][] = [
           [NO_SUCH, 'project_manager'],
           [B, 'project_manager'],
@@ -261,17 +269,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           ]) {
             expect(res.statusCode, `${user} ${project}`).toBe(404);
             expect(res.headers['content-type']).toContain('application/problem+json');
-            bodies.push(problemBody(res));
+            bodies.push(shape(res));
           }
         }
-        // ... the same body as a PATCH of an invisible report.
-        bodies.push(
-          problemBody(
-            await f.req('PATCH', `/v1/data-issues/${r['B']}`, 'project_manager', {
-              status: 'resolved',
-            }),
-          ),
-        );
+        // ... the same body and headers as a PATCH of an invisible report, an unknown id and a path that is no UUID.
+        for (const id of [r['B'], NO_SUCH, 'not-a-uuid']) {
+          bodies.push(
+            shape(
+              await f.req('PATCH', `/v1/data-issues/${id}`, 'project_manager', {
+                status: 'resolved',
+              }),
+            ),
+          );
+        }
         expect(new Set(bodies).size).toBe(1);
         // The all-projects admin reads the retired project's reports.
         const res = await f.req('GET', `/v1/data-issues?projectId=${R}&status=all`, 'admin');

@@ -34,11 +34,17 @@ export const INVALID_CURSOR = 'Invalid cursor.';
 export function decodeCursor(cursor: string): Cursor {
   try {
     const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
-    // `a` goes into a typed SQL comparison: it must be a real instant that reads back the same.
+    // `a` goes into a typed SQL comparison: it must be a real instant that reads back the same, and it must lie in
+    // the cursor's window, `f` <= a <= `t` (security review L1: "0000-01-01..." passes the regex and the JS Date
+    // check, but PostgreSQL refuses it with 22008, which was a 500). The window itself is checked to 2000..2100 by
+    // resolveWindow, and the filter hash binds it to the request, so `a` is always a time PostgreSQL accepts.
     const instant = new Date(parsed.a);
+    const at = instant.getTime();
     if (
-      Number.isFinite(instant.getTime()) &&
-      instant.toISOString().slice(0, 19) === parsed.a.slice(0, 19)
+      Number.isFinite(at) &&
+      instant.toISOString().slice(0, 19) === parsed.a.slice(0, 19) &&
+      Date.parse(parsed.f) <= at &&
+      at <= Date.parse(parsed.t)
     ) {
       return parsed;
     }

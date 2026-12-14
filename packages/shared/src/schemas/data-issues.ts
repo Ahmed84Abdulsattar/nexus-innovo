@@ -235,8 +235,11 @@ const limitSchema = z.coerce
   .max(DATA_ISSUE_MAX_LIMIT)
   .default(DATA_ISSUE_DEFAULT_LIMIT);
 
-/** Query of GET /v1/data-issues/mine: the caller's own reports, newest first. */
-export const myDataIssuesQuerySchema = z.object({
+/**
+ * Query of GET /v1/data-issues/mine: the caller's own reports, newest first. Strict: an unknown key is 422 (DI-04
+ * security review I1, like the recipients' list).
+ */
+export const myDataIssuesQuerySchema = z.strictObject({
   from: historyTimeSchema
     .optional()
     .describe(
@@ -288,7 +291,7 @@ export type MyDataIssuePage = z.infer<typeof myDataIssuePageSchema>;
 // ---- DI-04: GET /v1/data-issues (recipients) ----
 
 /** Query of GET /v1/data-issues (`data_issue.read`). An out-of-scope `projectId` is 404. Newest first. */
-export const dataIssueListQuerySchema = z.object({
+export const dataIssueListQuerySchema = z.strictObject({
   projectId: z.uuid().optional(),
   assetId: z.uuid().optional(),
   status: z.enum(['open', 'resolved', 'all']).default('open'),
@@ -331,7 +334,7 @@ export type DataIssuePage = z.infer<typeof dataIssuePageSchema>;
 
 // ---- DI-04: GET /v1/data-issues/unread-count ----
 
-export const dataIssueUnreadCountQuerySchema = z.object({
+export const dataIssueUnreadCountQuerySchema = z.strictObject({
   projectId: z.uuid().optional().describe('Count one project only (404 when it is not in scope).'),
 });
 export type DataIssueUnreadCountQuery = z.infer<typeof dataIssueUnreadCountQuerySchema>;

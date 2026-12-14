@@ -177,14 +177,14 @@ export class DataIssueRecipientsService {
   ): Promise<MarkDataIssuesReadResponse> {
     if (body.ids !== undefined) {
       const ids = [...new Set(body.ids.map((i) => i.toLowerCase()))].sort();
-      const marked = await adminWrite(this.repo.markIds(this.db, auth.access, auth.userId, ids));
+      const marked = await adminWrite(this.repo.markIds(auth.access, auth.userId, ids));
       return { marked, more: false };
     }
     const project =
       body.projectId !== undefined ? await this.requireProject(auth, body.projectId) : undefined;
     const settings = await loadDataIssueSettings(this.db);
     return adminWrite(
-      this.repo.markAll(this.db, auth.access, auth.userId, {
+      this.repo.markAll(auth.access, auth.userId, {
         projectId: project,
         windowDays: settings.unreadWindowDays,
       }),
@@ -211,7 +211,7 @@ export class DataIssueRecipientsService {
       return await adminWrite(
         this.db.transaction().execute(async (trx) => {
           const db = trx as Database;
-          await this.repo.shortLockTimeout(db);
+          await this.repo.writeSettings(db);
           const changed = await this.repo.setStatus(
             db,
             auth.access,

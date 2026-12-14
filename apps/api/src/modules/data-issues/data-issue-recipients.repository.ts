@@ -197,13 +197,17 @@ export class DataIssueRecipientsRepository {
    * order (no deadlock between two overlapping calls), `ON CONFLICT DO NOTHING`. Invisible or unknown ids are ignored
    * silently. Returns how many rows this call inserted.
    */
-  async markIds(
+  async markIds(access: AccessContext, userId: string, ids: readonly string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    return shortWrite(this.db, (trx) => this.insertIds(trx, access, userId, ids));
+  }
+
+  private async insertIds(
     db: Database,
     access: AccessContext,
     userId: string,
     ids: readonly string[],
   ): Promise<number> {
-    if (ids.length === 0) return 0;
     const visible = visibleDataIssues(db, access)
       .select('d.id')
       .where('d.id', 'in', [...ids])
@@ -222,7 +226,11 @@ export class DataIssueRecipientsRepository {
    * `POST /data-issues/read` with `all`: the visible, open, unread reports of the unread window (one project or all),
    * at most DATA_ISSUE_MARK_ALL_MAX per call, inserted in id order. `more`: some were left for the next call.
    */
-  async markAll(
+  async markAll(access: AccessContext, userId: string, scope: UnreadScope): Promise<MarkAllResult> {
+    return shortWrite(this.db, (trx) => this.insertAll(trx, access, userId, scope));
+  }
+
+  private async insertAll(
     db: Database,
     access: AccessContext,
     userId: string,
@@ -246,8 +254,8 @@ export class DataIssueRecipientsRepository {
   }
 
   /**
-   * `PATCH /data-issues/{id}`: one short UPDATE, the first data statement of its transaction (only `SET LOCAL
-   * lock_timeout` runs before it), because the CHECK data_issue_resolved_after_report_chk compares the trigger's
+   * `PATCH /data-issues/{id}`: one short UPDATE, the first data statement of its transaction (only `writeSettings`
+   * runs before it), because the CHECK data_issue_resolved_after_report_chk compares the trigger's
    * `resolved_at = now()`, the transaction start, with `reported_at`. Compare-and-set: only a
    * visible report whose status differs from the new one matches, so a second resolver racing the first waits for
    * its row lock, re-checks `status <> 'resolved'`, matches nothing and gets the no-op. The trigger
@@ -272,10 +280,28 @@ export class DataIssueRecipientsRepository {
     return row ?? null;
   }
 
-  /** `SET LOCAL lock_timeout`: a PATCH waits at most 1 s for a row another resolver holds (then 409 data_busy). */
-  async shortLockTimeout(trx: Database): Promise<void> {
-    await sql`SET LOCAL lock_timeout = '1s'`.execute(trx);
+  /**
+   * The settings of every data issue write transaction (one statement, nothing slow): `lock_timeout` 1 s, so a write
+   * waits at most 1 s for a row or key another transaction holds (then 55P03, which adminWrite answers 409
+   * data_busy), and parallel query off for the reads inside it (the PATCH's re-read, the mark-read selects).
+   */
+  async writeSettings(trx: Database): Promise<void> {
+    await writeSettings(trx);
   }
+}
+
+async function writeSettings(trx: Database): Promise<void> {
+  await sql`SELECT set_config('lock_timeout', '1s', true), set_config('max_parallel_workers_per_gather', '0', true)`.execute(
+    trx,
+  );
+}
+
+/** A short write transaction with `writeSettings` (security review I3). */
+async function shortWrite<T>(db: Database, fn: (trx: Database) => Promise<T>): Promise<T> {
+  return db.transaction().execute(async (trx) => {
+    await writeSettings(trx as Database);
+    return fn(trx as Database);
+  });
 }
 
 /**

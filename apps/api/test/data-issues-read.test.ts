@@ -287,17 +287,141 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(
           (await page(`?status=all&limit=100&cursor=${leadForged}`, 'leadership')).items[0]?.id,
         ).toBe(hidden);
-        // A cursor with an injected key or a non-time position: 422.
+        // A cursor with an injected key, a non-time position, or a position outside its own window (year 0000 passes
+        // the regex and the JS Date check but not PostgreSQL: it was a 500 before; security review L1): 422.
+        const outside = [
+          '0000-01-01T00:00:00.000000Z',
+          '1999-12-31T23:59:59.999999Z',
+          '2101-01-01T00:00:00.000000Z',
+        ];
         for (const bad of [
-          { ...decoded, x: 1 },
+          { ...decoded, x: 1 } as Record<string, unknown>,
           { ...decoded, a: "2026-01-01T00:00:00.000000Z'; --" },
           { ...decoded, i: 'not-a-uuid' },
+          ...outside.map((a) => ({ ...decoded, a })),
+          {
+            ...decoded,
+            a: new Date(Date.parse(decoded['f'] as string) - 1).toISOString().replace('Z', '000Z'),
+          },
+          {
+            ...decoded,
+            a: new Date(Date.parse(decoded['t'] as string) + 1).toISOString().replace('Z', '000Z'),
+          },
         ]) {
           const c = Buffer.from(JSON.stringify(bad)).toString('base64url');
-          expect(
-            (await f.req('GET', `/v1/data-issues?status=all&cursor=${c}`, 'project_manager'))
-              .statusCode,
-          ).toBe(422);
+          const res = await f.req(
+            'GET',
+            `/v1/data-issues?status=all&cursor=${c}`,
+            'project_manager',
+          );
+          expect(res.statusCode, JSON.stringify(bad['a'])).toBe(422);
+        }
+        // The same rule for /mine (one decoder).
+        await f.addReport({ project: A, by: 'project_manager' });
+        await f.addReport({ project: A, by: 'project_manager' });
+        const mine = await f.req('GET', '/v1/data-issues/mine?limit=1', 'project_manager');
+        const mineCursor = mine.json<{ nextCursor: string }>().nextCursor;
+        const mineDecoded = JSON.parse(Buffer.from(mineCursor, 'base64url').toString()) as Record<
+          string,
+          string
+        >;
+        for (const a of outside) {
+          const c = Buffer.from(JSON.stringify({ ...mineDecoded, a })).toString('base64url');
+          const res = await f.req(
+            'GET',
+            `/v1/data-issues/mine?limit=1&cursor=${c}`,
+            'project_manager',
+          );
+          expect(res.statusCode, a).toBe(422);
+        }
+      });
+    });
+
+    describe('response shapes (security review L2: the zod parse is not strict, so the keys are checked here)', () => {
+      it('answers exactly the documented keys (docs/10), and never an email or an Entra oid', async () => {
+        await f.admin.query(
+          `UPDATE access.app_user SET email = $2 WHERE id = $1 AND email IS NULL`,
+          [f.userIds['site_user'], 'di04-site-user@example.invalid'],
+        );
+        const asset = await f.addAsset(C, 'DG C');
+        const id = await f.addReport({
+          project: C,
+          asset,
+          parameterKey: 'di04_hz',
+          by: 'site_user',
+          resolvedBy: 'leadership',
+          note: 'Done',
+        });
+        const res = await f.req(
+          'GET',
+          `/v1/data-issues?projectId=${C}&status=all&limit=100`,
+          'project_manager',
+        );
+        expect(res.statusCode).toBe(200);
+        const body = res.json<{ items: Record<string, Record<string, unknown>>[] }>();
+        expect(Object.keys(body).sort()).toEqual(['items', 'nextCursor', 'window']);
+        const itemKeys = [
+          'asset',
+          'context',
+          'dataFrom',
+          'dataTo',
+          'description',
+          'id',
+          'parameter',
+          'project',
+          'read',
+          'reportedAt',
+          'reporter',
+          'resolutionNote',
+          'resolvedAt',
+          'resolvedBy',
+          'status',
+        ];
+        const check = (item: Record<string, Record<string, unknown>> | undefined): void => {
+          expect(item).toBeDefined();
+          expect(Object.keys(item ?? {}).sort()).toEqual(itemKeys);
+          expect(Object.keys(item?.['project'] ?? {}).sort()).toEqual(['id', 'name']);
+          expect(Object.keys(item?.['asset'] ?? {}).sort()).toEqual(['externalId', 'id', 'name']);
+          expect(Object.keys(item?.['parameter'] ?? {}).sort()).toEqual(['displayName', 'key']);
+          expect(Object.keys(item?.['reporter'] ?? {}).sort()).toEqual(['displayName', 'id']);
+          expect(Object.keys(item?.['resolvedBy'] ?? {}).sort()).toEqual(['displayName', 'id']);
+        };
+        check(body.items.find((i) => (i['id'] as unknown) === id));
+        // The PATCH answers the same item (here a same-status no-op).
+        const patched = await f.req('PATCH', `/v1/data-issues/${id}`, 'project_manager', {
+          status: 'resolved',
+        });
+        expect(patched.statusCode).toBe(200);
+        check(patched.json());
+        const count = await f.req('GET', '/v1/data-issues/unread-count', 'project_manager');
+        expect(Object.keys(count.json<object>()).sort()).toEqual(['capped', 'count']);
+        const marked = await f.req('POST', '/v1/data-issues/read', 'project_manager', {
+          ids: [id],
+        });
+        expect(Object.keys(marked.json<object>()).sort()).toEqual(['marked', 'more']);
+        // No email and no Entra object id of anyone involved, anywhere in the raw bodies.
+        const { rows } = await f.admin.query<{ email: string | null; oid: string }>(
+          `SELECT email, entra_oid::text AS oid FROM access.app_user WHERE id = ANY($1::uuid[])`,
+          [[f.userIds['site_user'], f.userIds['leadership'], f.userIds['project_manager']]],
+        );
+        expect(rows.some((r) => r.email !== null)).toBe(true);
+        for (const raw of [res.body, patched.body]) {
+          for (const r of rows) {
+            if (r.email !== null) expect(raw.toLowerCase()).not.toContain(r.email.toLowerCase());
+            expect(raw.toLowerCase()).not.toContain(r.oid.toLowerCase());
+          }
+          expect(raw).not.toMatch(/"(email|oid|entraOid|tenantId)"/);
+        }
+      });
+
+      it('a query key that is not documented is 422, never ignored (security review I1)', async () => {
+        for (const url of [
+          `/v1/data-issues?projectid=${A}`,
+          `/v1/data-issues?project=${A}`,
+          `/v1/data-issues/unread-count?projectid=${A}`,
+          '/v1/data-issues/mine?status=all',
+        ]) {
+          expect((await f.req('GET', url, 'project_manager')).statusCode, url).toBe(422);
         }
       });
     });
