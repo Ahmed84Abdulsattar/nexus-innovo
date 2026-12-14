@@ -47,6 +47,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0014 | API-only scope: show everything the DATOMS API supplies; build nothing it cannot (no placeholders, no derived values) |
 | 0015 | DATOMS Customer Events are the source of Notifications (worker-only, 60 s poll + hourly 24 h sweep, stored as reported, scoped by period; supersedes ADR 0014 for Notifications) |
 | 0016 | Report a data issue: in-app reports by users, stored apart from DATOMS events, recipients by permission and scope (Q64) |
+| 0017 | Phase 1 live updates: a 60 s refresh from Nexus's database; Web PubSub push deferred (amends ADR 0008 item 5) |
 
 ## Which docs each agent must read
 | Agent | Must read |

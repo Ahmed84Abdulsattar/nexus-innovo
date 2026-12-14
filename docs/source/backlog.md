@@ -574,15 +574,16 @@
 - **Sprint:** S4
 - **Week:** W1
 - **Work package:** Project page
+- **Status:** Deferred (Ahmed 2026-12-14, ADR 0017). Phase 1 uses the 60 s refresh of S4-06. Plan kept in `docs/proposals/live-push-plan.md`.
 - **Steps (how to do it):** 1. When the worker sees a status or location change, publish a slim message to Azure Web PubSub (per project group): no parameter values; values.updated hint; summary.updated; chunked well under 1 MB (docs/10, ADR 0008).
   2. API gives the browser a Web PubSub token with no group-join rights. POST /v1/live/subscriptions checks permission and scope, then joins the connection to project groups on the server.
   3. On any Nexus access change, close the affected live connections so clients re-subscribe through the scope check. Settle with the security-reviewer how the API confirms a connectionId belongs to the caller.
-  4. Scope (ADR 0014, Ahmed 2026-11-27): `asset.updated` comes from the asset-state job (status and position from the Asset List every 300 s, Q54), `values.updated` from the bulk poll. `event.created` is not sent: no alert data in the DATOMS API, not built in phase 1 (docs/scope/api-availability.md). `event.created` comes back with D21-04f (ADR 0015) once this task exists.
+  4. Scope (ADR 0014, Ahmed 2026-11-27): `asset.updated` comes from the asset-state job (status and position from the Asset List every 60 s, Q54), `values.updated` from the bulk poll. `event.created` is not sent: no alert data in the DATOMS API, not built in phase 1 (docs/scope/api-availability.md). `event.created` comes back with D21-04f (ADR 0015) once this task exists.
 - **Output when done:** Changes pushed to browsers live
 - **Now done by:** You (backend)
 - **Requirement:** Brief: real-time visibility
 - **Depends on:** S3-03
-- **Estimate (days):** 2
+- **Estimate (days):** about 21 when built (plan); 0 in phase 1
 - **Acceptance check:** Pin colour changes without refresh; a user whose project access is removed stops receiving that project's messages at once; nothing project-specific is sent to the portfolio group
 
 ### S4-03 · Project summary APIs for the equipment and energy info boxes
@@ -631,18 +632,19 @@
 - **Estimate (days):** 2
 - **Acceptance check:** Running green, Idle amber, Maintenance red, Off grey as reported
 
-### S4-06 · Live updates on pins and boxes (WebSocket)
+### S4-06 · Live refresh of pins and boxes (60 s, ADR 0017)
 - **Sprint:** S4
 - **Week:** W2
 - **Work package:** Project page
-- **Steps (how to do it):** 1. Connect to Web PubSub with the token from the API.
-  2. When a message arrives, update that pin's colour and the info box numbers without reloading.
-- **Output when done:** Map and boxes update live
+- **Steps (how to do it):** 1. While a project page or the portfolio map is open and visible, refetch its status, position and box reads every 60 s from the API (TanStack Query `refetchInterval`, paused when the tab is hidden; Ahmed 2026-12-14, ADR 0017).
+  2. Update pin colours and info box numbers in place, without a reload, keeping the map's view and selection.
+  3. Reads come from Nexus's database only; no DATOMS call is added (hard rule 4).
+- **Output when done:** Map and boxes update without a reload
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Brief: real-time visibility
-- **Depends on:** S4-02
+- **Depends on:** none (S4-02 deferred)
 - **Estimate (days):** 1
-- **Acceptance check:** Update visible within a minute
+- **Acceptance check:** A status change in the database shows on the pin and in the boxes within about two minutes without a reload; refreshing stops while the tab is hidden; the map keeps its view and selection
 
 ### S4-07 · Asset side panel: live readings, faults, last run
 - **Sprint:** S4
