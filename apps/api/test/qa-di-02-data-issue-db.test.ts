@@ -312,7 +312,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-02: migration 0021 (P
         const v = parsed.data;
         expect(v, JSON.stringify(raw)).toBe(cleanDataIssueText(raw));
         expect(DB_FORBIDDEN.test(v), JSON.stringify(v)).toBe(false);
-        expect(v.isWellFormed(), 'no lone surrogate').toBe(true);
+        // No lone surrogate: every UTF-16 unit is part of a whole code point.
+        expect(
+          Array.from(v).every((ch) => {
+            const u = ch.charCodeAt(0);
+            return ch.length === 2 || u < 0xd800 || u > 0xdfff;
+          }),
+          'lone surrogate',
+        ).toBe(true);
         expect(dataIssueTextLength(v)).toBeGreaterThanOrEqual(1);
         expect(dataIssueTextLength(v)).toBeLessThanOrEqual(1_000);
         expect(v.split('\n').length).toBeLessThanOrEqual(20);
