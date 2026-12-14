@@ -234,6 +234,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(next.details.sites?.retired).toBe(0);
       expect((await rec('X'))!.retired).toBe(true);
       expect(await linkState('X')).toEqual({ retired: false });
+      // Later the asset stops naming X too. The record is already retired (not active), so the site rule never
+      // considers X again: the reopened link stays active for good (nothing else retires a link).
+      for (let i = 0; i < 3; i++) {
+        const later = await sync(complete(['K']), { assets: [asset('q102-a1')] });
+        expect(later.details.sites?.retired).toBe(0);
+      }
+      expect(await linkState('X')).toEqual({ retired: false });
     });
 
     // ---- Several sources ----
