@@ -85,7 +85,7 @@ describe('listSites: the paging walker', () => {
     expect(r.calls).toHaveLength(1);
   });
 
-  it('serves the synthetic fixtures: two pages, the invalid row makes the walk incomplete', async () => {
+  it('serves the synthetic fixtures: two pages, a complete walk (5 of 5)', async () => {
     const api = new DatomsApi({
       client: new DatomsClient(createFixtureConfig(), createFixtureFetch()),
       budget: new BudgetTracker({ fleetSize: 22, maxShare: 1 }),
@@ -99,7 +99,7 @@ describe('listSites: the paging walker', () => {
       '1270',
       '3f6c1a2e-8b4d-4c1e-9a7f-2d5e6b7c8d90',
     ]);
-    expect(out).toMatchObject({ total: 6, invalidRows: 1, complete: false, capped: false });
+    expect(out).toMatchObject({ total: 5, invalidRows: 0, complete: true, capped: false });
     expect(out.sites.find((s) => s.externalId === '4127')).toEqual({
       externalId: '4127',
       name: 'Pune WTP',
@@ -110,7 +110,7 @@ describe('listSites: the paging walker', () => {
     });
   });
 
-  it('the empty and 403 fixtures', async () => {
+  it('the invalid-row, empty and 403 fixtures', async () => {
     const make = (sitePages: string[]) =>
       new DatomsApi({
         client: new DatomsClient(
@@ -120,6 +120,10 @@ describe('listSites: the paging walker', () => {
         budget: new BudgetTracker({ fleetSize: 22, maxShare: 1 }),
         pageSizes: new InMemoryPageSizeStore(),
       });
+    // The invalid id is dropped and counted: the walk lists 1 of 2 and is incomplete.
+    const invalid = await make(['sites-list-invalid-row.json']).listSites();
+    expect(invalid.sites.map((s) => s.externalId)).toEqual(['4127']);
+    expect(invalid).toMatchObject({ total: 2, invalidRows: 1, complete: false, capped: false });
     expect(await make(['sites-list-empty.json']).listSites()).toMatchObject({
       sites: [],
       total: 0,

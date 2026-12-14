@@ -80,7 +80,7 @@ describe('DatomsConnector.listSites', () => {
     });
     expect(mode).toBe('fixtures');
     const out = await connector.listSites!();
-    expect(out).toMatchObject({ total: 6, invalidRows: 1, complete: false, capped: false });
+    expect(out).toMatchObject({ total: 5, invalidRows: 0, complete: true, capped: false });
     expect(out.sites).toHaveLength(5);
     // Nexus names only, values as reported; GHAFWOODS has nothing but its id and name.
     expect(out.sites.find((s) => s.externalId === '4127')).toEqual({

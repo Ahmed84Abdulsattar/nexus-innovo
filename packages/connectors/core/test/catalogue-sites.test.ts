@@ -404,6 +404,37 @@ describe('site step: safe retire', () => {
     expect(ok.repo.siteRecords.get('B')!.retiredAt).not.toBeNull();
   });
 
+  it('a retirement in a run whose asset walk then fails stays on record in the failed run details', async () => {
+    const r = rig([complete([site('A'), site('B')]), complete([site('A')])]);
+    await r.run();
+    await r.run(); // miss 1
+    r.repo.markSeen = () => Promise.reject(new Error('asset write failed'));
+    await expect(r.run()).rejects.toThrow('asset write failed');
+    const failed = r.repo.runs.at(-1)!;
+    expect(failed.status).toBe('failed');
+    expect(r.repo.siteRecords.get('B')!.retiredAt).not.toBeNull();
+    expect(failed.details).toMatchObject({
+      complete: false,
+      seen: 0,
+      retired: 0,
+      sites: { state: 'read', complete: true, retired: 1 },
+    });
+    expect(failed.itemsWritten).toBe(1);
+    expect(catalogueSyncDetailsSchema.parse(failed.details)).toEqual(failed.details);
+    // A failed run never counts as a complete site walk: the next run starts its own count.
+    expect(await r.repo.loadSiteRetireBaseline('datoms', 2)).toBeDefined();
+    expect(await r.repo.loadSiteRetireBaseline('datoms', 3)).toBeUndefined();
+  });
+
+  it('a failed site step followed by a failed asset walk: the failed run records the failed step', async () => {
+    const r = rig([complete([site('A')])]);
+    r.repo.loadSiteRecords = () => Promise.reject(new Error('db down'));
+    r.repo.loadAssets = () => Promise.reject(new Error('db down'));
+    await expect(r.run()).rejects.toThrow('db down');
+    // The site step turns its own database error into a failed step, so the run fails in the asset walk.
+    expect(r.repo.runs.at(-1)!.details?.sites).toMatchObject({ state: 'failed' });
+  });
+
   it('L2: the store re-checks the miss rule per row (a site seen since the baseline is never retired)', async () => {
     const r = rig([complete([site('A')])]);
     await r.run();

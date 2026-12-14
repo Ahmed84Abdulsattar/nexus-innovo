@@ -101,12 +101,22 @@ describe('QA D21-06c: WorkerConnector.listSites', () => {
     expect(fake.siteCalls).toBe(2);
   });
 
-  it('fixtures mode end to end: the synthetic walk is not complete (the invalid row), errors keep their name', async () => {
+  it('fixtures mode end to end: the default synthetic walk is complete, the invalid-row one is not, errors keep their name', async () => {
     const w = worker((maxShare) =>
       createDatomsConnector({ env: {}, maxShare, maxShareCeiling: 0.1 }),
     );
     await w.refreshBudgetShare('catalogue_sync');
-    expect(await w.listSites()).toMatchObject({ total: 6, invalidRows: 1, complete: false });
+    expect(await w.listSites()).toMatchObject({ total: 5, invalidRows: 0, complete: true });
+    const invalid = worker((maxShare) =>
+      createDatomsConnector({
+        env: {},
+        maxShare,
+        maxShareCeiling: 0.1,
+        fixtures: { sitePages: ['sites-list-invalid-row.json'] },
+      }),
+    );
+    await invalid.refreshBudgetShare('catalogue_sync');
+    expect(await invalid.listSites()).toMatchObject({ total: 2, invalidRows: 1, complete: false });
 
     const refused = worker((maxShare) =>
       createDatomsConnector({

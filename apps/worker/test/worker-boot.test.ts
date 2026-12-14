@@ -51,14 +51,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           await new Promise((r) => setTimeout(r, 100));
           run = await admin.query(runQuery);
         }
-        // D21-06e: the site list is read first; its synthetic fixture walk holds one invalid row, so the run is
-        // `partial` with `sites_incomplete` only (the asset walk itself is complete).
+        // D21-06e: the site list is read first; its default synthetic fixture walk is complete, so the run is `ok`.
         expect(run.rows).toEqual([
           {
-            status: 'partial',
+            status: 'ok',
             inserted: '22',
             sites: 'read',
-            warnings: [{ code: 'sites_incomplete', listed: 5, total: 6 }],
+            warnings: [],
           },
         ]);
         const assets = Number(

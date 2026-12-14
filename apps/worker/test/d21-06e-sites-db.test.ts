@@ -405,16 +405,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     it('fixtures: one site walk per run (one sites.list row per page); a re-run writes nothing', async () => {
       const job = new CatalogueSyncJob(db, fixtureWorker(), capturingMetrics().metrics, scheduler);
       const first = await job.run();
-      // The synthetic walk has one invalid row (an id DATOMS cannot have): not complete, nothing retired.
+      // The default synthetic walk is complete (5 of 5): a quiet run, nothing to retire.
       expect(first.sites).toMatchObject({
         state: 'read',
         listed: 5,
-        total: 6,
-        complete: false,
+        total: 5,
+        complete: true,
         inserted: 5,
-        invalid: 1,
+        invalid: 0,
+        retired: 0,
       });
-      expect(first.warnings).toContainEqual({ code: 'sites_incomplete', listed: 5, total: 6 });
+      expect(first.warnings).toEqual([]);
       // GHAFWOODS (1270): nothing invented; 4127: type and position as the sample gives them.
       expect(await record('1270')).toMatchObject({
         name: 'GHAFWOODS',
@@ -714,6 +715,36 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         `SELECT retired_at IS NOT NULL AS retired FROM core.project_source WHERE external_id = '1270'`,
       );
       expect(link).toEqual({ retired: false });
+    });
+
+    it('a site retired in a run whose asset walk then fails stays on record: the failed sync_run keeps details.sites', async () => {
+      await sync(complete([site('F1'), site('F2')]));
+      await sync(complete([site('F1')])); // miss 1
+      clock += 60 * 60_000;
+      await expect(
+        runCatalogueSync({
+          connector: {
+            sourceSystem: 'datoms',
+            listAssets: () => Promise.reject(new Error('asset walk 5xx')),
+            listSites: () => Promise.resolve(complete([site('F1')])),
+          },
+          repo,
+          settings: (await loadCatalogueSettings(db)).retire,
+          now: () => new Date(clock),
+        }),
+      ).rejects.toThrow('asset walk 5xx');
+      expect((await record('F2'))!.retired).toBe(true);
+      const [run] = await q<{ status: string; details: unknown; items_written: number }>(
+        `SELECT status, details, items_written FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+      );
+      expect(run!.status).toBe('failed');
+      expect(run!.items_written).toBe(1);
+      expect(run!.details).toMatchObject({
+        complete: false,
+        seen: 0,
+        sites: { state: 'read', complete: true, retired: 1 },
+      });
+      expect(syncRunDetailsSchema.parse(run!.details)).toEqual(run!.details);
     });
 
     it('L2: the retire UPDATE re-checks last_seen_at against the baseline; links follow the returned rows only', async () => {

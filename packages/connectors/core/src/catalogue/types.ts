@@ -124,7 +124,10 @@ export interface SyncRunRecord {
   status: 'ok' | 'partial' | 'failed';
   itemsRead: number;
   itemsWritten: number;
-  /** Absent only when the run failed. */
+  /**
+   * Absent only when the run failed. A run that failed after the site step keeps the site step's counts here (asset
+   * counts 0, `complete` false).
+   */
   details?: CatalogueSyncDetails;
   error?: { message: string };
 }
@@ -180,8 +183,9 @@ export interface CatalogueRepository {
   /**
    * Stores one site walk, in batches (at most 1,000 sites per statement):
    * - a new site is inserted with `first_seen_at = last_seen_at = at`;
-   * - a stored record is written only when a reported field differs (`IS DISTINCT FROM`, so a re-run writes nothing and
-   *   `updated_at` stays). An absent name never overwrites a stored one. The type (id and name) and the position
+   * - a stored record's FIELDS are written only when a reported field differs (`IS DISTINCT FROM`, so a re-run with
+   *   the same answer changes no field). `last_seen_at` still moves every run (below), and with it `updated_at` (the
+   *   touch trigger); a re-run at the same `at` writes nothing. An absent name never overwrites a stored one. The type (id and name) and the position
    *   (latitude and longitude) are each written as a pair exactly as reported: a null pair clears the record, because
    *   it is the record of what the source says now ("null when not recorded"). A project is never cleared by this;
    * - `last_seen_at = at` on every listed site (one batched UPDATE);

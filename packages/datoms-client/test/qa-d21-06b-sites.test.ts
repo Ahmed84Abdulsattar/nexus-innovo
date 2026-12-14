@@ -591,10 +591,11 @@ describe('QA D21-06b: ids, types and positions', () => {
 describe('QA D21-06b: the committed site fixtures', () => {
   const files = readdirSync(FIXTURES).filter((n) => n.startsWith('sites-'));
 
-  it('are exactly the four synthetic files', () => {
+  it('are exactly the five synthetic files', () => {
     expect(files.sort()).toEqual([
       'sites-403.json',
       'sites-list-empty.json',
+      'sites-list-invalid-row.json',
       'sites-list-page1.json',
       'sites-list-page2.json',
     ]);

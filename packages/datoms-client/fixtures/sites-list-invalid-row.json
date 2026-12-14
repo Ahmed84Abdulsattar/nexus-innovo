@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "endpoint": "/sites",
+    "method": "GET",
+    "date": "2026-12-07T00:00:00.000Z",
+    "status": 200,
+    "rateLimit": {
+      "limit": "60",
+      "remaining": "59",
+      "reset": "60"
+    },
+    "synthetic": true,
+    "source": "docs/source/datoms-api-v4.md §4 sample",
+    "note": "NOT recorded. One page with one valid site (4127, as in sites-list-page1.json) and one row whose id \"41 27/x\" is invalid on purpose: the walk lists 1 of 2 and is incomplete (sites_incomplete). Kept apart from the default pages so a default fixture run is complete (QA of D21-06e). The rate-limit headers are made up. Replace or drop once a recorded, redacted response exists (D21-06i)."
+  },
+  "body": {
+    "success": true,
+    "status": "success",
+    "data": [
+      {
+        "id": "4127",
+        "name": "Pune WTP",
+        "category_id": 12,
+        "category_name": "Water Treatment Plant",
+        "latitude": 18.52,
+        "longitude": 73.857
+      },
+      {
+        "id": "41 27/x",
+        "name": "Invalid Id Site",
+        "category_id": 12,
+        "category_name": "Water Treatment Plant",
+        "latitude": null,
+        "longitude": null
+      }
+    ],
+    "pagination": {
+      "total": 2,
+      "page": 1,
+      "limit": 1000,
+      "total_pages": 1
+    }
+  }
+}

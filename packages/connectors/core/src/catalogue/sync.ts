@@ -103,10 +103,13 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     deps.onWarning?.(w);
   };
 
+  // Kept outside the try: if the asset walk fails after the site step wrote (or retired) site records, the failed
+  // run still records what the site step did (QA of D21-06e).
+  let siteStep: CatalogueSitesDetails | undefined;
   try {
     const signal = deps.signal;
     // ---- The source's site list (D21-06e): its own step, before the asset walk ----
-    const siteStep = await runSitesStep({
+    siteStep = await runSitesStep({
       connector,
       repo,
       settings: settings.sites ?? DEFAULT_SITE_CATALOGUE_SETTINGS,
@@ -304,6 +307,26 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     return { details };
   } catch (err) {
     const message = sanitizeErrorText(err);
+    // A failure after the site step: its counts (a retirement included) stay on record. The asset counts are 0 and
+    // `complete` is false, and failed runs never count towards a retire baseline (both read ok/partial runs only).
+    const failedDetails: CatalogueSyncDetails | undefined = siteStep
+      ? {
+          job: 'catalogue_sync',
+          seen: 0,
+          total: null,
+          complete: false,
+          inserted: 0,
+          updated: 0,
+          unchanged: 0,
+          reappeared: 0,
+          missed: 0,
+          retired: 0,
+          linkTodos: 0,
+          warnings,
+          sites: siteStep,
+          ...(deps.mode ? { mode: deps.mode } : {}),
+        }
+      : undefined;
     try {
       await repo.writeSyncRun(sys, {
         job: 'catalogue_sync',
@@ -311,7 +334,8 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         finishedAt: now(),
         status: 'failed',
         itemsRead: 0,
-        itemsWritten: 0,
+        itemsWritten: siteStep ? siteStep.inserted + siteStep.updated + siteStep.retired : 0,
+        ...(failedDetails ? { details: failedDetails } : {}),
         error: { message },
       });
     } catch {
