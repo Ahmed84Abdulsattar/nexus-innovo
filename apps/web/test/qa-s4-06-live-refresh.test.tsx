@@ -176,10 +176,10 @@ describe('QA S4-06 timers', () => {
     expect(after.energy - before.energy).toBe(5);
     // Every request of those 5 minutes, per minute (the evidence for the report).
     const perMinute = (requests.all.length - start) / 5;
-    // assets + equipment + energy + project events (+ at most the panel's asset events).
-    expect(perMinute).toBeLessThanOrEqual(5);
-    // The project itself and the config are never part of the refresh.
-    expect(requests.all.slice(start).filter((p) => p === base(projectA.id))).toHaveLength(0);
+    // project + assets + equipment + energy + project events (+ at most the panel's asset events).
+    expect(perMinute).toBeLessThanOrEqual(6);
+    // The project itself (the header) refreshes once a minute too (QA finding 5); the config never.
+    expect(requests.all.slice(start).filter((p) => p === base(projectA.id))).toHaveLength(5);
     expect(requests.all.slice(start).filter((p) => p === '/v1/config')).toHaveLength(0);
     // Nothing reaches DATOMS or anything outside /v1 of Nexus's API.
     expect(requests.all.every((p) => p.startsWith('/v1/'))).toBe(true);
@@ -351,11 +351,9 @@ describe('QA S4-06 access removed mid-session', () => {
     expect(within(rows).queryByText(projectA.name)).toBeNull();
   });
 
-  // FINDING (medium): the portfolio has no access-loss handling. When the list refresh answers 403
-  // (role removed), the list shows the error but the map still draws every cached pin and the card
-  // stays open. docs/11 asks the project page to stop drawing cached pins on 403/404; the portfolio
-  // should do the same.
-  it.fails('portfolio: a 403 on the list refresh stops drawing the cached pins', async () => {
+  // FINDING 1 (medium), fixed: on a 403/404 of the list or summary refresh the portfolio stops
+  // drawing the cached pins and closes the card, as the project page does.
+  it('portfolio: a 403 on the list refresh stops drawing the cached pins', async () => {
     renderApp(`/?project=${projectA.id}`);
     await screen.findByRole('region', { name: 'Selected project' });
     await waitFor(() => expect(pins()).toHaveLength(10));
@@ -368,23 +366,29 @@ describe('QA S4-06 access removed mid-session', () => {
 });
 
 describe('QA S4-06 failed background refresh (transient 500 / network)', () => {
-  // FINDING (medium, rule 1 / docs/11 "stale"): one failed background refresh replaces the last good
-  // data in Box 2 with an error and a retry. The data and its "as of" time were still true; a blip
-  // should keep them, with a small "could not refresh" note, until the next refresh.
-  it.fails(
-    'Box 2 keeps its last data and "as of" time when one refresh fails with 500',
-    async () => {
-      await openProject();
-      const box = () => screen.getByRole('region', { name: 'Equipment' });
-      await waitFor(() => expect(within(box()).getByText(/^Newest data /)).toBeInTheDocument());
-      server.use(http.get('*/v1/projects/:projectId/equipment/summary', problem(500)));
-      await tick(LIVE_REFRESH_MS);
-      await waitFor(() => expect(screen.queryAllByRole('alert').length).toBeGreaterThan(0));
-      expect(within(box()).getByText(/^Newest data /)).toBeInTheDocument();
-    },
-  );
+  // After the fix a failed refresh keeps the data and adds a polite note (`RefreshFailedNote`,
+  // role="status"), never an alert, so the tests wait for the note instead of an alert.
+  const notes = () => screen.queryAllByText(/^Could not refresh/);
 
-  it('evidence: a 500 on every refresh puts three role="alert" errors on the page', async () => {
+  // FINDING 2 (medium, rule 1 / docs/11 "stale"), fixed: one failed background refresh keeps the
+  // last data in Box 2 and its "as of" time, with a small "could not refresh" note.
+  it('Box 2 keeps its last data and "as of" time when one refresh fails with 500', async () => {
+    await openProject();
+    const box = () => screen.getByRole('region', { name: 'Equipment' });
+    await waitFor(() => expect(within(box()).getByText(/^Newest data /)).toBeInTheDocument());
+    server.use(http.get('*/v1/projects/:projectId/equipment/summary', problem(500)));
+    await tick(LIVE_REFRESH_MS);
+    await waitFor(() =>
+      expect(
+        within(box()).getByText(/^Could not refresh at .+ \(Dubai\); showing data as of /),
+      ).toBeInTheDocument(),
+    );
+    expect(within(box()).getByText(/^Newest data /)).toBeInTheDocument();
+    expect(within(box()).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
+  });
+
+  it('a 500 on every refresh keeps all three views with a polite note each, and no alert', async () => {
     await openProject();
     expect(screen.queryAllByRole('alert')).toHaveLength(0);
     server.use(
@@ -393,52 +397,70 @@ describe('QA S4-06 failed background refresh (transient 500 / network)', () => {
       http.get('*/v1/projects/:projectId/energy/summary', problem(500)),
     );
     await tick(LIVE_REFRESH_MS);
-    await waitFor(() => expect(screen.queryAllByRole('alert')).toHaveLength(3));
-    expect(screen.queryByRole('region', { name: 'Equipment' })).toBeNull();
+    await waitFor(() => expect(notes()).toHaveLength(3));
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
+    for (const note of notes()) expect(note).toHaveAttribute('role', 'status');
+    expect(screen.getByRole('region', { name: 'Equipment' })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Assets' })).toBeInTheDocument();
   });
 
-  // FINDING (medium): on a failed asset refresh the list becomes an error, but the map keeps every
-  // cached pin and the panel stays open, so the two views of the same data disagree.
-  it.fails(
-    'asset list and pins agree after a failed refresh (both keep the last data)',
-    async () => {
-      await openProject();
-      const count = pins().length;
-      server.use(http.get('*/v1/projects/:projectId/assets', problem(500)));
-      await tick(LIVE_REFRESH_MS);
-      await waitFor(() => expect(screen.queryAllByRole('alert').length).toBeGreaterThan(0));
-      expect(pins()).toHaveLength(count);
-      expect(screen.getByRole('list', { name: 'Assets' })).toBeInTheDocument();
-    },
-  );
+  // FINDING 3 (medium), fixed by 2: after a failed asset refresh the list and the pins both keep
+  // the last data, so they agree.
+  it('asset list and pins agree after a failed refresh (both keep the last data)', async () => {
+    await openProject();
+    const count = pins().length;
+    server.use(http.get('*/v1/projects/:projectId/assets', problem(500)));
+    await tick(LIVE_REFRESH_MS);
+    await waitFor(() => expect(notes().length).toBeGreaterThan(0));
+    expect(pins()).toHaveLength(count);
+    expect(screen.getByRole('list', { name: 'Assets' })).toBeInTheDocument();
+  });
 
-  // FINDING (low): the error state unmounts the asset list, so its search text is lost after a blip.
-  it.fails(
-    'the asset list search text survives a failed refresh followed by a good one',
-    async () => {
-      await openProject();
-      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'crane' } });
-      server.use(http.get('*/v1/projects/:projectId/assets', problem(500)));
-      await tick(LIVE_REFRESH_MS);
-      await waitFor(() => expect(screen.queryAllByRole('alert').length).toBeGreaterThan(0));
-      server.resetHandlers();
-      server.use(configHandler(() => 'test-key'));
-      await tick(LIVE_REFRESH_MS);
-      await screen.findByRole('list', { name: 'Assets' });
-      expect(screen.getByRole('searchbox')).toHaveValue('crane');
-    },
-  );
+  // FINDING 4 (low), fixed by 2: the list stays mounted, so its search text survives a blip.
+  it('the asset list search text survives a failed refresh followed by a good one', async () => {
+    await openProject();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'crane' } });
+    server.use(http.get('*/v1/projects/:projectId/assets', problem(500)));
+    await tick(LIVE_REFRESH_MS);
+    await waitFor(() => expect(notes().length).toBeGreaterThan(0));
+    server.resetHandlers();
+    server.use(configHandler(() => 'test-key'));
+    await tick(LIVE_REFRESH_MS);
+    await screen.findByRole('list', { name: 'Assets' });
+    expect(screen.getByRole('searchbox')).toHaveValue('crane');
+  });
 
   it('recovers by itself at the next good refresh (no user action)', async () => {
     await openProject();
     server.use(http.get('*/v1/projects/:projectId/equipment/summary', problem(500)));
     await tick(LIVE_REFRESH_MS);
-    await waitFor(() => expect(screen.queryAllByRole('alert').length).toBeGreaterThan(0));
+    await waitFor(() => expect(notes().length).toBeGreaterThan(0));
     server.resetHandlers();
     server.use(configHandler(() => 'test-key'));
     await tick(LIVE_REFRESH_MS);
-    await waitFor(() => expect(screen.queryAllByRole('alert')).toHaveLength(0));
+    await waitFor(() => expect(notes()).toHaveLength(0));
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
     expect(screen.getByRole('region', { name: 'Equipment' })).toBeInTheDocument();
+  });
+
+  it('a failed first load still shows the error with a retry (not the note)', async () => {
+    server.use(http.get('*/v1/projects/:projectId/equipment/summary', problem(500)));
+    renderApp(`/projects/${projectA.id}`);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Try again/);
+    expect(notes()).toHaveLength(0);
+  });
+
+  it('portfolio: a failed list refresh keeps the pins and rows with a note', async () => {
+    renderApp('/');
+    await waitFor(() => expect(pins()).toHaveLength(10));
+    server.use(http.get('*/v1/projects', problem(500)));
+    await tick(LIVE_REFRESH_MS);
+    await waitFor(() => expect(notes().length).toBeGreaterThan(0));
+    expect(pins()).toHaveLength(10);
+    expect(
+      within(screen.getByRole('list', { name: 'Projects' })).getAllByRole('listitem'),
+    ).toHaveLength(10);
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
   });
 });
 

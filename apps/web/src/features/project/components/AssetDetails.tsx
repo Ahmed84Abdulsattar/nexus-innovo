@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
-import { ErrorState, LoadingState } from '../../../components/feedback';
+import { ErrorState, LoadingState, showsErrorState } from '../../../components/feedback';
 import { AssetRecentEvents } from '../../notifications';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
@@ -35,7 +35,8 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId: string }) {
   const energy = useEnergySummary(projectId);
   if (energy.isPending) return <LoadingState label="Loading latest values" />;
-  if (energy.isError) {
+  // A failed refresh keeps the last values (the Energy box shows the "could not refresh" note).
+  if (energy.data === undefined || showsErrorState(energy)) {
     return (
       <ErrorState
         error={energy.error}

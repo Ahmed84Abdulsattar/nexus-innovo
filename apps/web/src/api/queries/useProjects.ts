@@ -97,9 +97,11 @@ export async function fetchProject(projectId: string) {
   return projectDetailSchema.parse(data);
 }
 
-export function useProject(projectId: string) {
+/** `refresh: true` (the project page header) asks again every 60 s while the tab is visible. */
+export function useProject(projectId: string, options: { refresh?: boolean } = {}) {
   return useQuery({
     queryKey: [...projectsQueryKey, 'detail', projectId],
     queryFn: () => fetchProject(projectId),
+    ...liveRefresh(options.refresh),
   });
 }

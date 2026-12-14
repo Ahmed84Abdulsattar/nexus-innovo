@@ -1,6 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import { useProjectsSummary } from '../../../api/queries';
-import { ErrorState } from '../../../components/feedback';
+import {
+  ErrorState,
+  isRefreshFailure,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
 import { StateTag } from './StateTag';
 
 function Tile({
@@ -58,7 +63,8 @@ export function SummaryTiles({
   const [expanded, setExpanded] = useState(false);
   const dash = (value: number | undefined) => (value === undefined ? '—' : String(value));
 
-  if (summary.isError) {
+  // A failed first load or a 403/404 shows the error; a failed refresh keeps the tiles with a note.
+  if (showsErrorState(summary)) {
     return (
       <ErrorState
         error={summary.error}
@@ -127,6 +133,7 @@ export function SummaryTiles({
           )}
         </Tile>
       </div>
+      {isRefreshFailure(summary) ? <RefreshFailedNote query={summary} className="mt-2" /> : null}
     </>
   );
 }

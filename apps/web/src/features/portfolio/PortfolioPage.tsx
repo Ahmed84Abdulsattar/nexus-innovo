@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConfig, useProjectList, useProjectsSummary } from '../../api/queries';
+import { isAccessError } from '../../components/feedback';
 import { MapView, ModeSwitch } from '../../components/map';
 import type { MapFocus, MapMarker, MapMode } from '../../components/map';
 import { PageHeading } from '../../components/ui';
@@ -49,7 +50,13 @@ export function PortfolioPage() {
   const [view, setView] = useState<PortfolioView>('map');
   const [focus, setFocus] = useState<MapFocus | undefined>(undefined);
 
-  const items = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  // Access ended (a refresh of the list or the summary answered 403 or 404): cached projects are not
+  // drawn any more, so no pins, no rows and no card (the project page rule, ADR 0017 item 4).
+  const lost = isAccessError(list.error) || isAccessError(summary.error);
+  const items = useMemo(
+    () => (lost ? [] : (list.data?.pages.flatMap((page) => page.items) ?? [])),
+    [lost, list.data],
+  );
   const stateLabels = useMemo(
     () =>
       new Map((config.data?.enums.projectStates ?? []).map((entry) => [entry.key, entry.label])),
@@ -235,7 +242,7 @@ export function PortfolioPage() {
             <SearchBox value={filters.q} onSearch={(q) => update({ q })} />
             <FilterBar
               filters={filters}
-              summary={summary.data}
+              summary={lost ? undefined : summary.data}
               states={config.data?.enums.projectStates ?? []}
               onChange={update}
               onClear={clear}

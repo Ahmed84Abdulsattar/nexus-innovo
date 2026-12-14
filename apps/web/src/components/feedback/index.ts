@@ -5,5 +5,12 @@ export { LoadingState } from './LoadingState';
 export { NotFound } from './NotFound';
 export { PageLoading } from './PageLoading';
 export { QueryState } from './QueryState';
+export {
+  RefreshFailedNote,
+  isAccessError,
+  isRefreshFailure,
+  showsErrorState,
+  type RefreshableQuery,
+} from './RefreshFailed';
 export { RouteError } from './RouteError';
 export { Value } from './Value';

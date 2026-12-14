@@ -10,12 +10,15 @@ export function LiveBox({
   title,
   headline,
   footer,
+  notice,
   children,
   className,
 }: {
   title: string;
   headline: ReactNode;
   footer: ReactNode;
+  /** Shown under the footer on every size, e.g. the `RefreshFailedNote` of a failed refresh. */
+  notice?: ReactNode;
   children?: ReactNode;
   className?: string;
 }) {
@@ -50,6 +53,7 @@ export function LiveBox({
         </div>
       ) : null}
       <p className="mt-3 text-xs text-fg-muted">{footer}</p>
+      {notice ? <div className="mt-2">{notice}</div> : null}
     </section>
   );
 }

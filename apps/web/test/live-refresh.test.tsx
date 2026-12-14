@@ -9,7 +9,7 @@ import type { MapMarker } from '../src/components/map/types';
 import { PortfolioPage } from '../src/features/portfolio/PortfolioPage';
 import { ProjectPage } from '../src/features/project/ProjectPage';
 import { configHandler, projectsHandler } from '../src/test/handlers';
-import { mockAssets } from '../src/test/projectLive';
+import { mockAssets, mockEnergySummary } from '../src/test/projectLive';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
 
@@ -100,7 +100,7 @@ describe('project page: 60 s refresh (S4-06)', () => {
   const renderProject = (query = '') =>
     renderAt(`/projects/${project.id}${query}`, <ProjectPage />, 'projects/:projectId');
 
-  it('refreshes the pins and both boxes every 60 s, and nothing else', async () => {
+  it('refreshes the header, the pins and both boxes every 60 s', async () => {
     const requests = countRequests();
     renderProject();
     await screen.findByRole('list', { name: 'Assets' });
@@ -114,8 +114,8 @@ describe('project page: 60 s refresh (S4-06)', () => {
     await waitFor(() => expect(requests.count(`${base}/assets`)).toBe(2));
     await waitFor(() => expect(requests.count(`${base}/equipment/summary`)).toBe(2));
     await waitFor(() => expect(requests.count(`${base}/energy/summary`)).toBe(2));
-    // The project itself is read once; it is not part of the refresh.
-    expect(requests.count(base)).toBe(1);
+    // The project itself (name, state, district in the header) refreshes too.
+    await waitFor(() => expect(requests.count(base)).toBe(2));
 
     await tick(LIVE_REFRESH_MS);
     await waitFor(() => expect(requests.count(`${base}/assets`)).toBe(3));
@@ -187,6 +187,54 @@ describe('project page: 60 s refresh (S4-06)', () => {
     expect(screen.getByTestId('adapter')).toHaveAttribute('data-mode', 'satellite');
     expect(adapter.props?.focus).toBe(focus);
     expect(screen.getByRole('region', { name: 'Selected asset' })).toBe(panel);
+  });
+
+  it('updates the header (name and state) with the refresh', async () => {
+    let name = project.name;
+    server.use(
+      http.get('*/v1/projects/:projectId', () =>
+        HttpResponse.json({
+          ...project,
+          name,
+          address: null,
+          timezone: 'Asia/Dubai',
+          boundary: null,
+          clientName: null,
+          consultantName: null,
+          managerName: null,
+          updatedAt: new Date().toISOString(),
+        }),
+      ),
+    );
+    renderProject();
+    expect(await screen.findByRole('heading', { name: project.name, level: 1 })).toBeVisible();
+    name = `${project.name} (renamed)`;
+    await tick(LIVE_REFRESH_MS);
+    expect(await screen.findByRole('heading', { name, level: 1 })).toBeVisible();
+    expect(adapter.mounts).toBe(1);
+  });
+
+  it('phone: "Details" tapped while a box loads stays open when the data arrives', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('*/v1/projects/:projectId/energy/summary', async ({ params }) => {
+        await gate;
+        return HttpResponse.json(mockEnergySummary(String(params['projectId'])));
+      }),
+    );
+    renderProject();
+    const box = () => screen.getByRole('region', { name: 'Energy' });
+    await waitFor(() => expect(within(box()).getByText('Loading')).toBeInTheDocument());
+    fireEvent.click(within(box()).getByRole('button', { name: 'Details' }));
+    release();
+    await within(box()).findByRole('list', { name: 'Energy assets' });
+    expect(within(box()).getByRole('button', { name: 'Hide details' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
   });
 
   it('updates the box numbers and the last data time with the refresh', async () => {

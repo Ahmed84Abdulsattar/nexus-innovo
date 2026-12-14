@@ -1,5 +1,5 @@
 import type { ProjectAssetItem, ProjectDetail } from '@nexus/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import {
@@ -9,7 +9,14 @@ import {
   useProjectAssets,
 } from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
-import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
+import {
+  ErrorState,
+  isRefreshFailure,
+  LoadingState,
+  NotFound,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../components/feedback';
 import { MapView, ModeSwitch, iconForAssetType } from '../../components/map';
 import { hasPermission, useAccess } from '../../auth';
 import { useAccessLoss } from '../energy/useAccessLoss';
@@ -51,7 +58,16 @@ function toMarkers(assets: readonly ProjectAssetItem[], selectedId: string | und
   );
 }
 
-function ProjectView({ project, onGone }: { project: ProjectDetail; onGone: () => void }) {
+function ProjectView({
+  project,
+  onGone,
+  headerNote,
+}: {
+  project: ProjectDetail;
+  onGone: () => void;
+  /** The "could not refresh" note of the header's own read, if its last refresh failed. */
+  headerNote: ReactNode;
+}) {
   const layout = useLayoutMode();
   const access = useAssetAccess();
   const canReadEvents = hasPermission(useAccess(), 'events.read');
@@ -159,6 +175,7 @@ function ProjectView({ project, onGone }: { project: ProjectDetail; onGone: () =
           </Button>
         }
       />
+      {headerNote}
       <ProjectViewTabs view={view} onChange={setView} />
       <div className="mt-4 grid gap-4 md:gap-6 lg:grid-cols-[minmax(0,13fr)_minmax(0,7fr)]">
         <div
@@ -233,7 +250,7 @@ function ProjectView({ project, onGone }: { project: ProjectDetail; onGone: () =
               <p className="text-sm text-fg-muted">The asset list is not available to your role.</p>
             ) : assets.isPending ? (
               <LoadingState label="Loading assets" />
-            ) : assets.isError && !assets.isFetchNextPageError ? (
+            ) : assets.isError && !assets.isFetchNextPageError && showsErrorState(assets) ? (
               <ErrorState
                 error={assets.error}
                 retrying={assets.isFetching}
@@ -241,6 +258,10 @@ function ProjectView({ project, onGone }: { project: ProjectDetail; onGone: () =
               />
             ) : (
               <>
+                {/* A failed refresh keeps the rows, the pins and the search (they stay in step). */}
+                {isRefreshFailure(assets) && !assets.isFetchNextPageError ? (
+                  <RefreshFailedNote query={assets} className="mb-3" />
+                ) : null}
                 <AssetList assets={items} selectedId={selectedId} onSelect={select} />
                 {assets.isFetchNextPageError ? (
                   <div className="mt-3">
@@ -280,7 +301,8 @@ function ProjectView({ project, onGone }: { project: ProjectDetail; onGone: () =
  */
 export function ProjectPage() {
   const { projectId = '' } = useParams();
-  const project = useProject(projectId);
+  // The header (name, state, district) refreshes with the rest of the page (ADR 0017).
+  const project = useProject(projectId, { refresh: true });
   // Set when a refresh answers 404 (access removed while the page is open).
   const [goneId, setGoneId] = useState<string | null>(null);
   const onGone = useCallback(() => setGoneId(projectId), [projectId]);
@@ -303,7 +325,8 @@ export function ProjectPage() {
       </main>
     );
   }
-  if (project.isError) {
+  // A failed first load, or access ended (403/404). A failed refresh keeps the header (below).
+  if (project.data === undefined || showsErrorState(project)) {
     if (describeError(project.error).kind === 'not-found') {
       return (
         <NotFound
@@ -325,5 +348,14 @@ export function ProjectPage() {
       </main>
     );
   }
-  return <ProjectView key={project.data.id} project={project.data} onGone={onGone} />;
+  return (
+    <ProjectView
+      key={project.data.id}
+      project={project.data}
+      onGone={onGone}
+      headerNote={
+        isRefreshFailure(project) ? <RefreshFailedNote query={project} className="mt-3" /> : null
+      }
+    />
+  );
 }

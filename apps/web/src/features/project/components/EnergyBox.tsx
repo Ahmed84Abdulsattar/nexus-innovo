@@ -1,7 +1,14 @@
 import type { EnergySummary, EnergyValues } from '@nexus/shared';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
-import { ErrorState, LoadingState } from '../../../components/feedback';
+import type { ReactNode } from 'react';
+import {
+  ErrorState,
+  isRefreshFailure,
+  LoadingState,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
 import { FreshnessSummary } from './EquipmentBox';
@@ -28,11 +35,31 @@ function EnergyRow({ item }: { item: EnergyValues }) {
   );
 }
 
-function Loaded({ summary, projectId }: { summary: EnergySummary; projectId: string }) {
+/**
+ * The box while loading (`summary` undefined) and once loaded. One component for both, so the
+ * phone's "Details" state survives the first answer (a tap while loading is kept).
+ */
+function Box({
+  summary,
+  projectId,
+  notice,
+}: {
+  summary: EnergySummary | undefined;
+  projectId: string;
+  notice: ReactNode;
+}) {
   const access = useAssetAccess();
+  if (!summary) {
+    return (
+      <LiveBox title="Energy" headline="—" footer="Loading">
+        <LoadingState label="Loading energy" />
+      </LiveBox>
+    );
+  }
   return (
     <LiveBox
       title="Energy"
+      notice={notice}
       headline={
         <>
           {summary.equipment.total}
@@ -111,14 +138,9 @@ function Loaded({ summary, projectId }: { summary: EnergySummary; projectId: str
  */
 export function EnergyBox({ projectId }: { projectId: string }) {
   const query = useEnergySummary(projectId, { refresh: true });
-  if (query.isPending) {
-    return (
-      <LiveBox title="Energy" headline="—" footer="Loading">
-        <LoadingState label="Loading energy" />
-      </LiveBox>
-    );
-  }
-  if (query.isError) {
+  if (query.isPending) return <Box summary={undefined} projectId={projectId} notice={null} />;
+  // A failed first load, or access ended (403/404). A failed refresh keeps the last data instead.
+  if (query.data === undefined || showsErrorState(query)) {
     return (
       <ErrorState
         error={query.error}
@@ -127,5 +149,11 @@ export function EnergyBox({ projectId }: { projectId: string }) {
       />
     );
   }
-  return <Loaded summary={query.data} projectId={projectId} />;
+  return (
+    <Box
+      summary={query.data}
+      projectId={projectId}
+      notice={isRefreshFailure(query) ? <RefreshFailedNote query={query} /> : null}
+    />
+  );
 }

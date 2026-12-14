@@ -59,7 +59,8 @@ for (const [width, height] of [
     await expect.poll(() => gets.count(`${base}/assets`)).toBe(2);
     await expect.poll(() => gets.count(`${base}/equipment/summary`)).toBe(2);
     await expect.poll(() => gets.count(`${base}/energy/summary`)).toBe(2);
-    expect(gets.count(base)).toBe(1);
+    // The header's project read refreshes with the rest (QA finding 5).
+    await expect.poll(() => gets.count(base)).toBe(2);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `e2e/results/qa-s4-06-project-${width}.png`, fullPage: true });
 
