@@ -181,11 +181,21 @@ export function useAssetEvents(assetId: string, limit: number, enabled: boolean)
   });
 }
 
-/** GET /v1/events/unread-count: the bell. The API decides which categories count. */
-export async function fetchUnreadCount(): Promise<UnreadCount> {
+/**
+ * The bell's answer as the web reads it. The API always sends `windowDays`, the unread window it counted (Q113); a
+ * missing or invalid value is dropped rather than failing the count, and the web then uses the shared default
+ * (`unreadWindowDaysOf` in features/notifications/filters.ts).
+ */
+const bellCountSchema = unreadCountSchema.extend({
+  windowDays: unreadCountSchema.shape.windowDays.optional().catch(undefined),
+});
+export type BellCount = Omit<UnreadCount, 'windowDays'> & { windowDays?: number | undefined };
+
+/** GET /v1/events/unread-count: the bell. The API decides which categories count and over how many days. */
+export async function fetchUnreadCount(): Promise<BellCount> {
   const { data } = await api.GET('/v1/events/unread-count');
   if (!data) throw new Error('GET /v1/events/unread-count returned no body.');
-  return unreadCountSchema.parse(data);
+  return bellCountSchema.parse(data);
 }
 
 /** Polled every 60 s while the tab is visible, and again when the window gets focus. */

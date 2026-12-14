@@ -43,17 +43,20 @@ function BellIcon() {
  * is the API's setting (`events.bell_categories`); the bell shows the number it gets and nothing else.
  * The count is asked again every 60 s while the tab is visible. A failed request leaves the bell with
  * no badge (a count is never guessed). A link, because it opens the Notifications page: with a count, on the unread
- * events of the whole unread window ("Last 30 days", unread only; Q101, Ahmed 2026-12-08), so every event the badge
- * counts is listed and "Mark all read" is offered; with no count (none, or not known), on the default view.
+ * events of the whole unread window ("Last 30 days" for the default 30, unread only; Q101, Ahmed 2026-12-08), so every
+ * event the badge counts is listed and "Mark all read" is offered; with no count (none, or not known), on the default
+ * view. The window is the `windowDays` the count came with (Q113); a window over 91 days opens the widest list, 92 days.
  */
 function Bell() {
   const unread = useUnreadEventCount(true);
   const count = unread.isSuccess ? unread.data.count : undefined;
   const capped = unread.isSuccess && unread.data.capped;
   const badge = count === undefined ? null : badgeText(count, capped);
+  // The window the badge counted (Q113): the link lists the same days.
+  const windowDays = unread.isSuccess ? unread.data.windowDays : undefined;
   return (
     <Link
-      to={badge ? unreadNotificationsLink() : NOTIFICATIONS.to}
+      to={badge ? unreadNotificationsLink(Date.now(), windowDays) : NOTIFICATIONS.to}
       aria-label={bellLabel(count, capped)}
       className="relative inline-flex size-11 shrink-0 items-center justify-center rounded-md text-fg hover:bg-surface"
     >

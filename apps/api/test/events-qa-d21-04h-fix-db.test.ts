@@ -115,14 +115,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const { readBefore, oneByOne } = await markSeen('project_manager', page);
       expect(readBefore).toBe(page.asOf);
       expect(oneByOne.sort()).toEqual([margin1.id, margin2.id].sort());
-      expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
       expect((await list('project_manager', '&unread=true')).items).toEqual([]);
       // Stored after the list was read (and after the marker): unread, as Q89 wants.
       const later = await f.addEvent({ at: new Date(now - 3 * HOUR), asset: XA });
       expect((await list('project_manager', '&unread=true')).items.map((i) => i.id)).toEqual([
         later.id,
       ]);
-      expect(await count('project_manager')).toEqual({ count: 1, capped: false });
+      expect(await count('project_manager')).toEqual({ count: 1, capped: false, windowDays: 30 });
     });
 
     it('L1 with a project list: only that project is covered; its margin events are marked one by one', async () => {
@@ -141,7 +141,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(page.items.map((i) => i.id)).toContain(inC.id);
       const { oneByOne } = await markSeen('site_user', page, C);
       expect(oneByOne).toContain(inC.id);
-      expect(await count('site_user', `?projectId=${C}`)).toEqual({ count: 0, capped: false });
+      expect(await count('site_user', `?projectId=${C}`)).toEqual({
+        count: 0,
+        capped: false,
+        windowDays: 30,
+      });
       // The project manager's own state is untouched by the site user, and A was never part of the site user's list.
       const pmUnread = (await list('project_manager', '&unread=true')).items.map((i) => i.id);
       expect(pmUnread).toContain(inA.id);

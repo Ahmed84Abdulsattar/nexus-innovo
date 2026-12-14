@@ -8,6 +8,7 @@ import {
   useMarkSeen,
   useProjectAssets,
   useProjectNames,
+  useUnreadEventCount,
   type EventItem as EventData,
 } from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
@@ -45,6 +46,7 @@ import {
   RANGES,
   toListFilters,
   toSearchParams,
+  unreadWindowDaysOf,
   unreadWindowNote,
   type NotificationFilters,
   type RangeKey,
@@ -421,9 +423,16 @@ export function NotificationsPage() {
   // (global, or the project's for a project-only list) would also cover events the list does not show. Q100 (Ahmed,
   // 2026-12-08): the same for a period that does not cover the bell's whole unread window (the default 7 days, or 24
   // hours), so unseen events of 8 to 30 days ago stay unread.
-  const narrowed = Boolean(filters.asset || filters.category) || !coversUnreadWindow(filters);
+  // The unread window is the one the bell's count used (`windowDays`, Q113); the same query as the header bell, so no
+  // extra request in the app. Without an answer (a failed request) the shared default applies.
+  const bellCount = useUnreadEventCount(true);
+  const windowDays = unreadWindowDaysOf(
+    bellCount.isSuccess ? bellCount.data.windowDays : undefined,
+  );
+  const narrowed =
+    Boolean(filters.asset || filters.category) || !coversUnreadWindow(filters, windowDays);
   // An unread window longer than the list can show opens a clamped view; the page says so, never silently.
-  const windowNote = unreadWindowNote(filters);
+  const windowNote = unreadWindowNote(filters, windowDays);
 
   // Category options: every category seen on this page so far plus the one in the URL; never a list in code.
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
@@ -489,8 +498,13 @@ export function NotificationsPage() {
     ? `This marks the ${unreadLoaded} unread ${unreadLoaded === 1 ? 'event' : 'events'} loaded in this list as read, for you only. Events outside this list's period and filters, events not loaded yet, and events that arrive later stay unread.`
     : `This marks ${scopeText} that Nexus had received when this list was loaded as read, for you only. Events that arrive later stay unread.`;
   // Security review L4: nothing to mark until the list (and its asOf) is on screen; Nit-2: nor after a failed request.
+  // Q113: "Mark all read" also waits for the window, so it never moves a marker over days the list may not cover.
   const markDisabled =
-    seenAsOf === undefined || list.isError || markAll.isPending || (narrowed && unreadLoaded === 0);
+    seenAsOf === undefined ||
+    list.isError ||
+    markAll.isPending ||
+    (narrowed && unreadLoaded === 0) ||
+    (!narrowed && bellCount.isPending);
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">

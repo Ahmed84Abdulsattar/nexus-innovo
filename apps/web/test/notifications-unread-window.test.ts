@@ -7,6 +7,7 @@ import {
   toListFilters,
   toSearchParams,
   unreadNotificationsLink,
+  unreadWindowDaysOf,
   unreadWindowFilters,
   unreadWindowNote,
 } from '../src/features/notifications/filters';
@@ -73,6 +74,19 @@ describe('the bell link and the URL parser agree for every window the setting al
 
   it('the default link is unchanged (30 days)', () => {
     expect(unreadNotificationsLink(NOW)).toBe('/notifications?range=30d&unread=1');
+    expect(unreadNotificationsLink(NOW, undefined)).toBe('/notifications?range=30d&unread=1');
+    expect(unreadWindowDaysOf(undefined)).toBe(30);
+  });
+
+  it("the link follows the count's windowDays (Q113)", () => {
+    expect(unreadWindowDaysOf(60)).toBe(60);
+    expect(unreadNotificationsLink(NOW, 7)).toBe('/notifications?unread=1');
+    expect(unreadNotificationsLink(NOW, 60)).toBe(
+      '/notifications?range=custom&from=2026-10-09&to=2026-12-08&unread=1',
+    );
+    expect(unreadNotificationsLink(NOW, 365)).toBe(
+      '/notifications?range=custom&from=2026-09-08&to=2026-12-08&unread=1',
+    );
   });
 });
 

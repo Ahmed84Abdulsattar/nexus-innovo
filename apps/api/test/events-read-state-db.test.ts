@@ -77,12 +77,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   });
 
   it('counts the visible unread events of the bell categories within 30 days, per user and per project', async () => {
-    expect(await count('project_manager')).toEqual({ count: 4, capped: false }); // a1 a2 a4 c1 (not a3: activity)
-    expect(await count('site_user')).toEqual({ count: 2, capped: false }); // c1 b1
-    expect(await count('admin')).toEqual({ count: 5, capped: false });
-    expect(await count('leadership')).toEqual({ count: 5, capped: false });
-    expect(await count('project_manager', `?projectId=${A}`)).toEqual({ count: 3, capped: false });
-    expect(await count('project_manager', `?projectId=${C}`)).toEqual({ count: 1, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 4, capped: false, windowDays: 30 }); // a1 a2 a4 c1 (not a3: activity)
+    expect(await count('site_user')).toEqual({ count: 2, capped: false, windowDays: 30 }); // c1 b1
+    expect(await count('admin')).toEqual({ count: 5, capped: false, windowDays: 30 });
+    expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
+    expect(await count('project_manager', `?projectId=${A}`)).toEqual({
+      count: 3,
+      capped: false,
+      windowDays: 30,
+    });
+    expect(await count('project_manager', `?projectId=${C}`)).toEqual({
+      count: 1,
+      capped: false,
+      windowDays: 30,
+    });
   });
 
   it('the list shows every category: unread=true includes activity events, and each item says it is unread', async () => {
@@ -105,7 +113,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   it('respects events.unread_window_days', async () => {
     await f.setSetting('events.unread_window_days', 1);
     try {
-      expect(await count('leadership')).toEqual({ count: 3, capped: false }); // a1 c1 b1
+      expect(await count('leadership')).toEqual({ count: 3, capped: false, windowDays: 1 }); // a1 c1 b1
+    } finally {
+      await f.setSetting('events.unread_window_days', 30);
+    }
+  });
+
+  it('returns the stored window it counted (windowDays, Q113): 60 and 120 days, and 30 when the value is invalid', async () => {
+    try {
+      await f.setSetting('events.unread_window_days', 60);
+      // `old` (40 days ago) is inside a 60-day window; `ancient` (100 days) is not.
+      expect(await count('leadership')).toEqual({ count: 6, capped: false, windowDays: 60 });
+      await f.setSetting('events.unread_window_days', 120);
+      // `ancient` is inside 120 days but before the asset's first period (it joined project A 60 days ago).
+      expect(await count('leadership')).toEqual({ count: 6, capped: false, windowDays: 120 });
+      expect(await count('project_manager', `?projectId=${A}`)).toEqual({
+        count: 4, // a1 a2 a4 old
+        capped: false,
+        windowDays: 120,
+      });
+      // An invalid stored value counts with the default and says so.
+      await f.setSetting('events.unread_window_days', 0);
+      expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
     } finally {
       await f.setSetting('events.unread_window_days', 30);
     }
@@ -114,11 +143,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   it('counts the categories of events.bell_categories; an invalid value falls back to fault, violation, maintenance', async () => {
     await f.setSetting('events.bell_categories', ['activity']);
     try {
-      expect(await count('leadership')).toEqual({ count: 1, capped: false }); // a3
+      expect(await count('leadership')).toEqual({ count: 1, capped: false, windowDays: 30 }); // a3
       await f.setSetting('events.bell_categories', 'everything');
-      expect(await count('leadership')).toEqual({ count: 5, capped: false });
+      expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
       await f.setSetting('events.bell_categories', []);
-      expect(await count('leadership')).toEqual({ count: 5, capped: false });
+      expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
     } finally {
       await f.setSetting('events.bell_categories', ['fault', 'violation', 'maintenance']);
     }
@@ -126,8 +155,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
 
   it('mark one: the count drops by one, only for that user; the list says read; marking again changes nothing', async () => {
     expect(await mark('project_manager', { items: [pair(ev['a1'])] })).toEqual({ marked: 1 });
-    expect(await count('project_manager')).toEqual({ count: 3, capped: false });
-    expect(await count('admin')).toEqual({ count: 5, capped: false }); // two users are independent
+    expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
+    expect(await count('admin')).toEqual({ count: 5, capped: false, windowDays: 30 }); // two users are independent
     const page = await list('project_manager');
     expect(page.items.find((i) => i.id === ev['a1']?.id)?.read).toBe(true);
     expect(page.items.find((i) => i.id === ev['a2']?.id)?.read).toBe(false);
@@ -137,7 +166,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     expect(await mark('project_manager', { items: [pair(ev['a1']), pair(ev['a1'])] })).toEqual({
       marked: 1,
     });
-    expect(await count('project_manager')).toEqual({ count: 3, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
     const rows = await f.admin.query(
       `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
       [ev['a1']?.id],
@@ -166,8 +195,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     expect(
       (await f.admin.query(`SELECT count(*)::int AS n FROM events.event_read`)).rows[0].n,
     ).toBe(before);
-    expect(await count('project_manager')).toEqual({ count: 3, capped: false });
-    expect(await count('site_user')).toEqual({ count: 2, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
+    expect(await count('site_user')).toEqual({ count: 2, capped: false, windowDays: 30 });
   });
 
   it('accepts the time with any offset, as long as it is the same instant', async () => {
@@ -178,16 +207,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     ).toEqual({
       marked: 1,
     });
-    expect(await count('site_user')).toEqual({ count: 1, capped: false });
-    expect(await count('project_manager')).toEqual({ count: 3, capped: false });
+    expect(await count('site_user')).toEqual({ count: 1, capped: false, windowDays: 30 });
+    expect(await count('project_manager')).toEqual({ count: 3, capped: false, windowDays: 30 });
   });
 
   it('mark all for one project moves that marker only', async () => {
     const res = await mark('project_manager', { all: true, projectId: A });
     expect(Math.abs(Date.parse(res.readBefore as string) - Date.now())).toBeLessThan(60_000);
-    expect(await count('project_manager')).toEqual({ count: 1, capped: false }); // c1
-    expect(await count('project_manager', `?projectId=${A}`)).toEqual({ count: 0, capped: false });
-    expect(await count('site_user')).toEqual({ count: 1, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 1, capped: false, windowDays: 30 }); // c1
+    expect(await count('project_manager', `?projectId=${A}`)).toEqual({
+      count: 0,
+      capped: false,
+      windowDays: 30,
+    });
+    expect(await count('site_user')).toEqual({ count: 1, capped: false, windowDays: 30 });
     const page = await list('project_manager');
     expect(page.items.filter((i) => i.project?.id === A).every((i) => i.read)).toBe(true);
     expect(page.items.find((i) => i.id === ev['c1']?.id)?.read).toBe(false);
@@ -209,8 +242,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     expect(back.readBefore).toBe(first.readBefore);
     const future = await mark('project_manager', { all: true, before: '2100-01-01T00:00:00Z' });
     expect(Date.parse(future.readBefore as string)).toBeLessThanOrEqual(Date.now() + 1_000);
-    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
-    expect(await count('leadership')).toEqual({ count: 5, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
+    expect(await count('leadership')).toEqual({ count: 5, capped: false, windowDays: 30 });
   });
 
   it('an event later than the marker is unread again until it is marked', async () => {
@@ -222,9 +255,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
       asset: XA,
       category: 'fault',
     });
-    expect(await count('project_manager')).toEqual({ count: 1, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 1, capped: false, windowDays: 30 });
     expect(await mark('project_manager', { items: [pair(ev['late'])] })).toEqual({ marked: 1 });
-    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
     // An event a marker already covers counts as marked, and gets no row.
     expect(await mark('project_manager', { items: [pair(ev['a2'])] })).toEqual({ marked: 1 });
     const rows = await f.admin.query(
@@ -245,15 +278,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
         [await f.userId('project_manager')],
       )
     ).rows[0]?.t as Date;
-    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
     // Happened 5 hours before the marker; Nexus stores it now (the default received_at).
     ev['recordedLate'] = await f.addEvent({
       at: new Date(marker.getTime() - 5 * HOUR),
       asset: XA,
       category: 'fault',
     });
-    expect(await count('project_manager')).toEqual({ count: 1, capped: false });
-    expect(await count('project_manager', `?projectId=${A}`)).toEqual({ count: 1, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 1, capped: false, windowDays: 30 });
+    expect(await count('project_manager', `?projectId=${A}`)).toEqual({
+      count: 1,
+      capped: false,
+      windowDays: 30,
+    });
     const unread = await list('project_manager', '&unread=true');
     expect(unread.items.map((i) => name(i.id))).toEqual(['recordedLate']);
     const item = (await list('project_manager')).items.find((i) => i.id === ev['recordedLate']?.id);
@@ -263,7 +300,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     expect(await mark('project_manager', { items: [pair(ev['recordedLate'])] })).toEqual({
       marked: 1,
     });
-    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
     const rows = await f.admin.query(
       `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
       [ev['recordedLate']?.id],
@@ -309,7 +346,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     });
     const res = await mark('leadership', { all: true, before: seen.asOf });
     expect(res.readBefore).toBe(seen.asOf);
-    expect(await count('leadership')).toEqual({ count: 2, capped: false });
+    expect(await count('leadership')).toEqual({ count: 2, capped: false, windowDays: 30 });
     expect((await list('leadership', '&unread=true')).items.map((i) => name(i.id))).toEqual([
       'insideMargin',
       'afterView',
@@ -326,7 +363,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
       await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
     ).rows[0]?.id;
     const before = await count('site_user'); // b1, insideMargin and afterView (c1 was read one by one)
-    expect(before).toEqual({ count: 3, capped: false });
+    expect(before).toEqual({ count: 3, capped: false, windowDays: 30 });
     await f.admin.query(
       `INSERT INTO events.read_marker (user_id, project_id, read_before) VALUES ($1, NULL, now() - interval '1 hour')`,
       [site],
@@ -345,7 +382,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
       category: 'fault',
     });
     // b1, insideMargin and afterView were stored after the old marker too, so they stay unread.
-    expect(await count('site_user')).toEqual({ count: 4, capped: false });
+    expect(await count('site_user')).toEqual({ count: 4, capped: false, windowDays: 30 });
     const unread = (await list('site_user', '&unread=true')).items.map((i) => name(i.id)).sort();
     expect(unread).toEqual(['afterView', 'b1', 'insideMargin', 'storedAfter']);
     // Marking `storedBefore` one by one: a marker covers it, so it is read and gets no row.
@@ -365,9 +402,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
          FROM generate_series(1, 120) g`,
       [at, B],
     );
-    expect(await count('admin')).toEqual({ count: 100, capped: true });
-    expect(await count('site_user')).toEqual({ count: 100, capped: true });
-    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    expect(await count('admin')).toEqual({ count: 100, capped: true, windowDays: 30 });
+    expect(await count('site_user')).toEqual({ count: 100, capped: true, windowDays: 30 });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false, windowDays: 30 });
   });
 
   describe('errors', () => {

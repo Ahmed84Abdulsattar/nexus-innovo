@@ -1926,6 +1926,8 @@ export interface components {
         UnreadCountDto_Output: {
             count: number;
             capped: boolean;
+            /** @description The unread window the count covers, in days (`events.unread_window_days`, 1 to 365, default 30). */
+            windowDays: number;
         };
         MarkEventsReadBodyDto: {
             items?: {

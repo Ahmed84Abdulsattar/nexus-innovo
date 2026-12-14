@@ -120,9 +120,8 @@ export function toListFilters(filters: NotificationFilters): EventListFilters {
  * `unreadWindowDays` and up to now. Only then may "Mark all read" move a marker; a narrower period ("Last 7 days", the
  * default, or "Last 24 hours", or custom dates that start later or end before today) is "Mark these read" and marks
  * only the loaded events, so unseen unread events outside it stay unread. Derived from the window, never from a list
- * of ranges. The API's `events.unread_window_days` is a setting the web cannot read (neither `/v1/me`, `/v1/config`
- * nor `/v1/events/unread-count` returns it); the web uses the shared default (30 days, `DEFAULT_EVENTS_SETTINGS`), so
- * a different setting needs this default changed too (Q100, Q110).
+ * of ranges. `unreadWindowDays` is the API's `events.unread_window_days` as `GET /v1/events/unread-count` returns it
+ * (`windowDays`, Q113), through `unreadWindowDaysOf`; the shared default only when the answer has none.
  */
 export function coversUnreadWindow(
   filters: NotificationFilters,
@@ -194,9 +193,25 @@ export function unreadWindowNote(
   return `Showing the last ${MAX_RANGE_DAYS} days, the longest period one list can show. Unread events reach back ${unreadWindowDays} days; those from before ${first} are not listed here and stay unread.`;
 }
 
-/** `/notifications?range=30d&unread=1` (for the default window): where the bell goes when it shows a count. */
-export function unreadNotificationsLink(now: number = Date.now()): string {
-  return `/notifications?${toSearchParams(unreadWindowFilters(undefined, now)).toString()}`;
+/**
+ * The unread window to use: the `windowDays` of the bell's `GET /v1/events/unread-count` answer (Q113, answered
+ * 2026-12-14: the window the badge counted, so the link and "Mark all read" match it), else the shared default
+ * (`DEFAULT_EVENTS_SETTINGS.unreadWindowDays`) when the answer is not there yet or has none.
+ */
+export function unreadWindowDaysOf(windowDays: number | undefined): number {
+  return windowDays ?? DEFAULT_EVENTS_SETTINGS.unreadWindowDays;
+}
+
+/**
+ * Where the bell goes when it shows a count: `/notifications?range=30d&unread=1` for a 30-day window, custom dates for
+ * a longer one (clamped to 92 days, `unreadWindowFilters`). `unreadWindowDays` is the count's `windowDays`.
+ */
+export function unreadNotificationsLink(
+  now: number = Date.now(),
+  unreadWindowDays?: number | undefined,
+): string {
+  const days = unreadWindowDaysOf(unreadWindowDays);
+  return `/notifications?${toSearchParams(unreadWindowFilters(days, now)).toString()}`;
 }
 
 /** `/notifications?asset=...&project=...`: the "See all" link of a recent-events box. */
