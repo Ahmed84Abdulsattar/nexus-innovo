@@ -36,16 +36,20 @@ export function scanHandlers(app: INestApplication): RegisteredHandler[] {
         Reflect.getMetadata(PATH_METADATA, fn) !== undefined &&
         Reflect.getMetadata(METHOD_METADATA, fn) !== undefined;
       if (!isRoute) continue;
-      out.push({
-        controller: metatype.name,
-        handler: name,
-        path: joinPaths(
-          Reflect.getMetadata(PATH_METADATA, metatype),
-          Reflect.getMetadata(PATH_METADATA, fn),
-        ),
-        httpMethod: Reflect.getMetadata(METHOD_METADATA, fn) as number,
-        policy: resolveAccessPolicy(reflector, fn, metatype),
-      });
+      const policy = resolveAccessPolicy(reflector, fn, metatype);
+      const httpMethod = Reflect.getMetadata(METHOD_METADATA, fn) as number;
+      // A path may be an array at the controller and at the method level: one route per combination.
+      for (const base of pathList(Reflect.getMetadata(PATH_METADATA, metatype))) {
+        for (const sub of pathList(Reflect.getMetadata(PATH_METADATA, fn))) {
+          out.push({
+            controller: metatype.name,
+            handler: name,
+            path: joinPaths(base, sub),
+            httpMethod,
+            policy,
+          });
+        }
+      }
     }
   }
   return out;
@@ -56,11 +60,16 @@ export function unprotected(handlers: RegisteredHandler[]): RegisteredHandler[] 
   return handlers.filter((h) => h.policy.kind === 'none' || h.policy.kind === 'conflict');
 }
 
-function joinPaths(...parts: unknown[]): string {
-  const flat = parts.map((p) => (Array.isArray(p) ? String(p[0] ?? '') : String(p ?? '')));
+/** Every path of a PATH_METADATA value (a string, an array of strings, or nothing). */
+export function pathList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.length > 0 ? value.map((p) => String(p ?? '')) : [''];
+  return [String(value ?? '')];
+}
+
+function joinPaths(...parts: string[]): string {
   return (
     '/' +
-    flat
+    parts
       .map((p) => p.replace(/^\/+|\/+$/g, ''))
       .filter(Boolean)
       .join('/')

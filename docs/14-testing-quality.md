@@ -30,6 +30,44 @@
 - **In CI:** `.github/workflows/ci.yml` starts a `postgres:16` service and sets the variable. When `CI` is set and the variable is missing, `@nexus/db/testing` throws, so these tests can never skip silently in CI. `turbo.json` passes both variables through to `pnpm test`. CI also runs `pnpm db:check` (needs `pg_dump`).
 - Role behaviour is tested by connecting as the administrator and running `SET ROLE nexus_api` (or `nexus_worker`), so a missing grant fails exactly as it would in Azure.
 
+## Permission matrix (S7-04)
+Every role's allowed and denied paths, for every API route. Files in `apps/api/test/`:
+- `helpers/route-matrix.ts`, the tables:
+  - `ROUTE_SPECS`: how to call each route with valid input, keyed `METHOD path` as Nest registers it (without `/v1`). `scoped: true` when it takes a project or asset id. `outOfScope` for a list filter that answers an empty 200. `adminWide` for the routes `10` calls admin-wide. `allProjectsOnly` when the handler also needs all projects.
+  - `ROUTE_ACCESS`: every route by hand, with its decorator and permission keys as `10` lists them, and the roles `08` §3 gives it.
+  - `SEEDED_ROLES`: the role seed of `08` §3.
+  - `SCOPE_CASES`: every way to name project B's data (path, query, body).
+  - `expectedOutcome`: what a caller should get, derived from the decorator and the caller's roles.
+- `helpers/role-users.ts`: the app is built as `main.ts` builds it (`createAppModule`, `mountDocs`) with `AUTH_MODE=entra`. Callers sign in through the **real Entra path**, with a local test key pair instead of the Entra JWKS and the fake tenant ids of `helpers/auth.ts`. The callers are:
+  - one user per role read from `access.role`, each with a made-up group in `access.group_role`;
+  - a deactivated user per role;
+  - a token whose group maps to no role, and a token with no `groups` claim;
+  - a user holding a role directly (`access.user_role`, with per-user project grants);
+  - a user holding two roles (their union);
+  - no token.
+  Callers limited to their projects are granted project A only.
+- `permission-matrix-db.test.ts` (needs `TEST_DATABASE_ADMIN_URL`):
+  - **Route list.** The routes are read from the running app (`scanHandlers`, array paths expanded) and compared with Fastify's own route table; only `/docs`, `/openapi.json` and the CORS `OPTIONS *` are extra. The role seed must equal `SEEDED_ROLES`, the derived roles of each route must equal `ROUTE_ACCESS`, and every route `10` calls admin-wide must be reachable only by roles that see all projects.
+  - **Every route × every caller.** Allowed is the route's 2xx, and the body holds nothing the caller may not see. That set is read from the database right before the request: projects not granted or retired, their assets and events, unassigned assets. A missing permission is 403, a deactivated user 403, no token 401 (except `@Public`).
+  - **Out of scope.** For scoped routes, out of scope gets exactly the answer an unknown id gets (status, body without `correlationId`, headers), so nothing tells a project exists. A caller without the permission gets 403 for any id, because the permission guard runs before the scope guard.
+  - **Project B cases.** Each `SCOPE_CASES` entry runs for every scoped caller, plus retired projects, unassigned assets (only an all-projects admin, Q66; `/trend` and `/parameters` stricter, Q112) and aggregates: the project list, the summary total and the bell count equal the caller's own projects.
+  - **Scoped admin.** A test-only role `s7_04_scoped_admin` (admin's permissions, not all projects) is created in the test database only, to cover the scoped branches of the admin routes.
+- `permission-matrix.test.ts` (no database):
+  - both tables cover exactly the registered routes, and every decorator matches `ROUTE_ACCESS`;
+  - path ids are only `:projectId` / `:assetId`;
+  - every path, query or body parameter that can carry a project, asset, event or site id (read from the OpenAPI document) is on a scoped route with a project-B case;
+  - every scoped route has a case;
+  - the coverage check reports an untested or undecorated route.
+
+**A new endpoint** fails both files until it is covered:
+1. Add its `ROUTE_SPECS` entry (a valid request).
+2. Add its `ROUTE_ACCESS` row (decorator and roles from `08` §3 and `10`).
+3. If it takes a project, asset, event or site id anywhere, mark it `scoped` and add a `SCOPE_CASES` entry for each such parameter.
+
+A route without exactly one access decorator fails here and in `default-deny.test.ts`. A role added by a migration gets test users automatically, and fails the seed and role-set checks until `SEEDED_ROLES` and `ROUTE_ACCESS` say what it may do.
+
+Run it alone: `TEST_DATABASE_ADMIN_URL=postgres://nexus@localhost:5432/postgres pnpm --filter @nexus/api exec vitest run test/permission-matrix --maxWorkers=1`.
+
 ## Real-API browser tests (`test:e2e:api`)
 The specs in `apps/web/e2e-api/` drive the web app against the **real** local API (`AUTH_MODE=dev`, `APP_ENV=local`, MSW mocks off) and a local PostgreSQL (`docker compose up -d` or `scripts/pg-local.ps1 start`). They are not part of `pnpm test` or CI. Config: `apps/web/playwright.api.config.ts`.
 

@@ -1,0 +1,957 @@
+import { RequestMethod } from '@nestjs/common';
+import type { PermissionKey, RoleCode } from '@nexus/shared';
+import type { AccessPolicy } from '../../src/common/auth/access-policy.js';
+import type { Principal } from './role-users.js';
+import type { RegisteredHandler } from './routes.js';
+
+/**
+ * The permission matrix of S7-04 (docs/14 "Permission matrix").
+ *
+ * The routes are not listed by hand for the matrix: `scanHandlers` reads them from the running Nest app (and the
+ * matrix test compares them with Fastify's own route table). This file says how to call each route with valid
+ * input (`ROUTE_SPECS`) and, written out by hand from docs/08 section 3 and docs/10, which decorator each route
+ * must carry and which seeded roles may call it (`ROUTE_ACCESS`), plus the seeded roles themselves
+ * (`SEEDED_ROLES`). A registered route missing from either table fails, and so does an entry whose route is gone.
+ *
+ * What each caller should get is derived from the route's decorator and the caller's roles as the database
+ * holds them (`expectedOutcome`). The hand tables stop that from being circular: a weakened decorator, a changed
+ * role seed or a new role that reaches an admin route all fail against them.
+ */
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export interface MatrixRequest {
+  method: HttpMethod;
+  url: string;
+  payload?: object;
+}
+
+/** The ids a request is built with. */
+export interface MatrixIds {
+  /** A project the caller may read (allowed call) or one outside its scope (out-of-scope call). */
+  project: string;
+  /** A physical asset of `project`. */
+  asset: string;
+  /** An asset event of `asset`, with its exact `occurredAt`. */
+  event: { id: string; occurredAt: string };
+  /** The project the admin writes go to: a scratch project, or one outside the caller's scope. */
+  adminProject: string;
+  /** An asset the admin may (re)assign: a scratch asset, or one outside the caller's scope. */
+  adminAsset: string;
+}
+
+/** Shared helpers and scratch rows for the routes that change data (admin writes). */
+export interface MatrixContext {
+  q: <T = Record<string, unknown>>(text: string, ...args: unknown[]) => Promise<T[]>;
+  /** A new number on every call (unique names). */
+  next: () => number;
+  /** A user that only the admin routes change; never one of the callers. */
+  scratchUserId: string;
+  /** A made-up Entra group that only the admin routes map and grant. */
+  scratchGroupId: string;
+  /** A project that only the admin routes change (granted to the scoped admin). */
+  scratchProjectId: string;
+  /** An asset of the scratch project. */
+  scratchAssetId: string;
+  /** A seeded role without `admin.users.manage`, granted and revoked by the admin routes. */
+  grantableRole: string;
+}
+
+export interface RouteSpec {
+  /** The 2xx status of an allowed call. */
+  ok: 200 | 201 | 204;
+  /** Builds a valid request (it may first prepare rows, e.g. the grant a DELETE removes). */
+  request: (ids: MatrixIds, ctx: MatrixContext) => MatrixRequest | Promise<MatrixRequest>;
+  /**
+   * The route reads or changes one project's (or asset's) data, named in the path, the query or the body: the
+   * same call with ids outside the caller's scope must look exactly like one with unknown ids (404 unless
+   * `outOfScope` says otherwise), never 403 or data.
+   */
+  scoped?: boolean;
+  /** For a scoped list filter: out of scope is an empty 200, not 404. Returns a problem or null. */
+  outOfScope?: { status: 200; check: (body: string) => string | null };
+  /**
+   * docs/10 says the route is admin-wide, not project-scoped ("the only role that can call it sees every
+   * project"). Its body is not leak-checked; the matrix test checks instead that every seeded role that may call
+   * it sees all projects. The database does not enforce that rule yet (open question Q115).
+   */
+  adminWide?: string;
+  /** A rule of the handler on top of the permission: only a role with all projects (docs/10), else this status. */
+  allProjectsOnly?: 403 | 404;
+}
+
+const get = (url: string): MatrixRequest => ({ method: 'GET', url });
+const post = (url: string, payload?: object): MatrixRequest => ({
+  method: 'POST',
+  url,
+  ...(payload ? { payload } : {}),
+});
+const iso = (msAgo: number): string => new Date(Date.now() - msAgo).toISOString();
+export const explorerBody = (assets: string[]): object => ({
+  series: assets.map((assetId) => ({ assetId, parameter: 'kw' })),
+  from: iso(6 * 3_600_000),
+  to: iso(0),
+});
+const emptyItems = (body: string): string | null => {
+  const items = (JSON.parse(body) as { items?: unknown[] }).items;
+  return Array.isArray(items) && items.length === 0
+    ? null
+    : `items not empty: ${body.slice(0, 120)}`;
+};
+
+/** A fresh admin source link of the scratch project (for the link PATCH and unlink routes). */
+export async function scratchLink(ctx: MatrixContext): Promise<string> {
+  const [row] = await ctx.q<{ id: string }>(
+    `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, linked_by)
+       VALUES ($1, 'datoms', $2, 'admin', $3) RETURNING id`,
+    ctx.scratchProjectId,
+    `s7-04-link-${ctx.next()}`,
+    ctx.scratchUserId,
+  );
+  return (row as { id: string }).id;
+}
+
+/**
+ * Puts the scratch asset back into the scratch project: a remove by an earlier caller leaves it unassigned, and
+ * an unassigned asset is visible only to an all-projects admin (Q66), so the next caller would get 404.
+ */
+async function resetScratchAsset(ctx: MatrixContext): Promise<void> {
+  await ctx.q(
+    `UPDATE core.asset SET project_id = $1 WHERE id = $2 AND project_id IS DISTINCT FROM $1`,
+    ctx.scratchProjectId,
+    ctx.scratchAssetId,
+  );
+}
+
+/** A fresh open `site` link-todo item; `suggested` names a project whose name matches exactly. */
+async function linkTodo(ctx: MatrixContext, suggested: boolean): Promise<string> {
+  const n = ctx.next();
+  let projectId: string | null = null;
+  const name = `S7-04 confirm ${n}`;
+  if (suggested) {
+    const [p] = await ctx.q<{ id: string }>(
+      `INSERT INTO core.project (name) VALUES ($1) RETURNING id`,
+      name,
+    );
+    projectId = (p as { id: string }).id;
+  }
+  const [row] = await ctx.q<{ id: string }>(
+    `INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload, suggested_project_id)
+       VALUES ('datoms', 'site', $1, $2::jsonb, $3) RETURNING id`,
+    `s7-04-site-todo-${n}`,
+    JSON.stringify({ reason: 'name_match', siteExternalId: `s7-04-site-todo-${n}`, name }),
+    projectId,
+  );
+  return (row as { id: string }).id;
+}
+
+const ADMIN_WIDE_ACCESS =
+  'docs/10 "Admin changes": admin-wide and not project-scoped (access.* data has no project scope)';
+const ADMIN_WIDE_AUDIT = 'docs/10 GET /admin/audit: admin-wide, audit.log has no project column';
+
+/**
+ * How to call every route of the API. Keys are `METHOD path` as Nest registers them (without `/v1`).
+ * Add the entry in the same PR as the route: the matrix test fails until it is here.
+ */
+export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  // ---- Public and any signed-in user ----
+  'GET /health/live': { ok: 200, request: () => get('/health/live') },
+  'GET /me': { ok: 200, request: () => get('/v1/me') },
+  'GET /config': { ok: 200, request: () => get('/v1/config') },
+
+  // ---- Portfolio and project pages ----
+  'GET /projects': { ok: 200, request: () => get('/v1/projects?limit=500') },
+  'GET /projects/summary': { ok: 200, request: () => get('/v1/projects/summary') },
+  'GET /projects/:projectId': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}`),
+  },
+  'GET /projects/:projectId/equipment': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/equipment`),
+  },
+  'GET /projects/:projectId/equipment/summary': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/equipment/summary`),
+  },
+  'GET /projects/:projectId/energy/summary': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/energy/summary`),
+  },
+  'GET /projects/:projectId/energy/assets': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/energy/assets`),
+  },
+  'GET /projects/:projectId/assets': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/assets`),
+  },
+
+  // ---- Device card, history, explorer ----
+  'GET /assets/:assetId': { ok: 200, scoped: true, request: (d) => get(`/v1/assets/${d.asset}`) },
+  'GET /assets/:assetId/trend': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/assets/${d.asset}/trend?parameter=kw&range=day`),
+  },
+  'GET /assets/:assetId/parameters': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/assets/${d.asset}/parameters`),
+  },
+  'POST /explorer/query': {
+    ok: 200,
+    scoped: true,
+    request: (d) => post('/v1/explorer/query', explorerBody([d.asset])),
+  },
+  'POST /explorer/export': {
+    ok: 200,
+    scoped: true,
+    request: (d) => post('/v1/explorer/export', explorerBody([d.asset])),
+  },
+
+  // ---- Events (ADR 0015) ----
+  'GET /events': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/events?projectId=${d.project}&assetId=${d.asset}`),
+  },
+  'GET /events/unread-count': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/events/unread-count?projectId=${d.project}`),
+  },
+  'POST /events/read': {
+    ok: 200,
+    scoped: true,
+    request: (d) => post('/v1/events/read', { all: true, projectId: d.project }),
+  },
+  'GET /assets/:assetId/events': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/assets/${d.asset}/events`),
+  },
+
+  // ---- Admin: audit ----
+  'GET /admin/audit': {
+    ok: 200,
+    adminWide: ADMIN_WIDE_AUDIT,
+    request: () => get('/v1/admin/audit'),
+  },
+
+  // ---- Admin: users, group mappings, project access (S2-06) ----
+  'GET /admin/users': {
+    ok: 200,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: () => get('/v1/admin/users'),
+  },
+  'GET /admin/users/:userId': {
+    ok: 200,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: (_d, c) => get(`/v1/admin/users/${c.scratchUserId}`),
+  },
+  'PATCH /admin/users/:userId': {
+    ok: 200,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: (_d, c) => ({
+      method: 'PATCH',
+      url: `/v1/admin/users/${c.scratchUserId}`,
+      payload: { isActive: true },
+    }),
+  },
+  'POST /admin/users/:userId/roles': {
+    ok: 201,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: async (_d, c) => {
+      await c.q(
+        `DELETE FROM access.user_role WHERE user_id = $1 AND role_code = $2`,
+        c.scratchUserId,
+        c.grantableRole,
+      );
+      return post(`/v1/admin/users/${c.scratchUserId}/roles`, { roleCode: c.grantableRole });
+    },
+  },
+  'DELETE /admin/users/:userId/roles/:roleCode': {
+    ok: 204,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: async (_d, c) => {
+      await c.q(
+        `INSERT INTO access.user_role (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        c.scratchUserId,
+        c.grantableRole,
+      );
+      return {
+        method: 'DELETE',
+        url: `/v1/admin/users/${c.scratchUserId}/roles/${c.grantableRole}`,
+      };
+    },
+  },
+  'GET /admin/group-roles': {
+    ok: 200,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: () => get('/v1/admin/group-roles'),
+  },
+  'POST /admin/group-roles': {
+    ok: 201,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: async (_d, c) => {
+      await c.q(`DELETE FROM access.group_role WHERE entra_group_id = $1`, c.scratchGroupId);
+      return post('/v1/admin/group-roles', {
+        groupId: c.scratchGroupId,
+        roleCode: c.grantableRole,
+        groupName: 'S7-04 scratch group',
+      });
+    },
+  },
+  'DELETE /admin/group-roles/:groupId/:roleCode': {
+    ok: 204,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: async (_d, c) => {
+      await c.q(
+        `INSERT INTO access.group_role (entra_group_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        c.scratchGroupId,
+        c.grantableRole,
+      );
+      return {
+        method: 'DELETE',
+        url: `/v1/admin/group-roles/${c.scratchGroupId}/${c.grantableRole}`,
+      };
+    },
+  },
+  'GET /admin/project-access': {
+    ok: 200,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: (d) => get(`/v1/admin/project-access?projectId=${d.adminProject}`),
+  },
+  'POST /admin/project-access': {
+    ok: 201,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: async (d, c) => {
+      await c.q(
+        `DELETE FROM access.project_access WHERE entra_group_id = $1 AND project_id = $2`,
+        c.scratchGroupId,
+        d.adminProject,
+      );
+      return post('/v1/admin/project-access', {
+        projectId: d.adminProject,
+        groupId: c.scratchGroupId,
+      });
+    },
+  },
+  'DELETE /admin/project-access/:id': {
+    ok: 204,
+    adminWide: ADMIN_WIDE_ACCESS,
+    request: async (_d, c) => {
+      await c.q(
+        `INSERT INTO access.project_access (project_id, entra_group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        c.scratchProjectId,
+        c.scratchGroupId,
+      );
+      const [row] = await c.q<{ id: string }>(
+        `SELECT id FROM access.project_access WHERE project_id = $1 AND entra_group_id = $2`,
+        c.scratchProjectId,
+        c.scratchGroupId,
+      );
+      return { method: 'DELETE', url: `/v1/admin/project-access/${(row as { id: string }).id}` };
+    },
+  },
+
+  // ---- Admin: integrations and data quality (S3-06, ADR 0012) ----
+  'GET /admin/integrations/health': {
+    ok: 200,
+    request: () => get('/v1/admin/integrations/health'),
+  },
+  'GET /admin/integrations/runs': {
+    ok: 200,
+    request: () => get('/v1/admin/integrations/runs?job=live_poll'),
+  },
+  'GET /admin/link-todo': {
+    ok: 200,
+    allProjectsOnly: 403,
+    request: () => get('/v1/admin/link-todo'),
+  },
+  'POST /admin/link-todo/:id/confirm': {
+    ok: 201,
+    allProjectsOnly: 403,
+    request: async (_d, c) => post(`/v1/admin/link-todo/${await linkTodo(c, true)}/confirm`),
+  },
+  'POST /admin/link-todo/:id/dismiss': {
+    ok: 200,
+    allProjectsOnly: 403,
+    request: async (_d, c) => post(`/v1/admin/link-todo/${await linkTodo(c, false)}/dismiss`, {}),
+  },
+
+  // ---- Admin: projects, sources, assets (S3-09) ----
+  'GET /admin/assets': {
+    ok: 200,
+    scoped: true,
+    outOfScope: { status: 200, check: emptyItems },
+    request: (d) => get(`/v1/admin/assets?projectId=${d.adminProject}`),
+  },
+  'GET /admin/districts': { ok: 200, request: () => get('/v1/admin/districts') },
+  'GET /admin/projects': { ok: 200, request: () => get('/v1/admin/projects?status=all') },
+  'POST /admin/projects': {
+    ok: 201,
+    allProjectsOnly: 403,
+    request: (_d, c) => post('/v1/admin/projects', { name: `S7-04 created ${c.next()}` }),
+  },
+  'GET /admin/projects/:projectId': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/admin/projects/${d.adminProject}`),
+  },
+  'PATCH /admin/projects/:projectId': {
+    ok: 200,
+    scoped: true,
+    request: (d, c) => ({
+      method: 'PATCH',
+      url: `/v1/admin/projects/${d.adminProject}`,
+      payload: { address: `S7-04 address ${c.next()}` },
+    }),
+  },
+  'GET /admin/projects/:projectId/sources': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/admin/projects/${d.adminProject}/sources`),
+  },
+  'POST /admin/projects/:projectId/sources': {
+    ok: 201,
+    scoped: true,
+    allProjectsOnly: 404,
+    request: (d, c) =>
+      post(`/v1/admin/projects/${d.adminProject}/sources`, {
+        sourceSystem: 'datoms',
+        externalId: `s7-04-site-${c.next()}`,
+      }),
+  },
+  'PATCH /admin/projects/:projectId/sources/:linkId': {
+    ok: 200,
+    scoped: true,
+    request: async (d, c) => ({
+      method: 'PATCH',
+      url: `/v1/admin/projects/${d.adminProject}/sources/${await scratchLink(c)}`,
+      payload: { feedsFields: false },
+    }),
+  },
+  'POST /admin/projects/:projectId/sources/:linkId/unlink': {
+    ok: 200,
+    scoped: true,
+    request: async (d, c) =>
+      post(`/v1/admin/projects/${d.adminProject}/sources/${await scratchLink(c)}/unlink`, {}),
+  },
+  'POST /admin/projects/:projectId/assets': {
+    ok: 200,
+    scoped: true,
+    request: async (d, c) => {
+      await resetScratchAsset(c);
+      return post(`/v1/admin/projects/${d.adminProject}/assets`, { assetIds: [d.adminAsset] });
+    },
+  },
+  'POST /admin/projects/:projectId/assets/remove': {
+    ok: 200,
+    scoped: true,
+    request: async (d, c) => {
+      await resetScratchAsset(c);
+      return post(`/v1/admin/projects/${d.adminProject}/assets/remove`, {
+        assetIds: [d.adminAsset],
+      });
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// The hand-written half (not derived from the decorators): docs/08 section 3 and docs/10.
+// ---------------------------------------------------------------------------------------------
+
+/** Access decorator of a route: `@Public`, `@AnySignedIn` or the keys of `@RequirePermission`. */
+export type RouteAccessKind = 'public' | 'any-signed-in' | PermissionKey[];
+
+export interface RouteAccess {
+  access: RouteAccessKind;
+  /** The seeded roles that may call it (docs/08 section 3). */
+  roles: readonly RoleCode[];
+}
+
+const EVERY_ROLE = ['admin', 'leadership', 'project_manager', 'site_user', 'viewer'] as const;
+const ADMIN_ONLY = ['admin'] as const;
+const EXPLORER_ROLES = ['admin', 'leadership', 'project_manager'] as const;
+const HISTORY_ROLES = ['admin', 'leadership', 'project_manager', 'site_user'] as const;
+const p = (key: PermissionKey, roles: readonly RoleCode[]): RouteAccess => ({
+  access: [key],
+  roles,
+});
+
+/**
+ * Every route, by hand: its decorator as docs/10 lists it and the roles docs/08 section 3 gives that permission.
+ * A route added to the app without a row here fails; so does a decorator with other keys than these, and a role
+ * seed that gives a route to other roles.
+ */
+export const ROUTE_ACCESS: Record<string, RouteAccess> = {
+  'GET /health/live': { access: 'public', roles: EVERY_ROLE },
+  'GET /me': { access: 'any-signed-in', roles: EVERY_ROLE },
+  'GET /config': { access: 'any-signed-in', roles: EVERY_ROLE },
+
+  'GET /projects': p('portfolio.read', EVERY_ROLE),
+  'GET /projects/summary': p('portfolio.read', EVERY_ROLE),
+  'GET /projects/:projectId': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/equipment': p('asset.read', EVERY_ROLE),
+  'GET /projects/:projectId/equipment/summary': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/energy/summary': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/energy/assets': p('asset.read', EVERY_ROLE),
+  'GET /projects/:projectId/assets': p('asset.read', EVERY_ROLE),
+
+  'GET /assets/:assetId': p('asset.read', EVERY_ROLE),
+  'GET /assets/:assetId/trend': p('telemetry.history', HISTORY_ROLES),
+  'GET /assets/:assetId/parameters': p('explorer.use', EXPLORER_ROLES),
+  'POST /explorer/query': p('explorer.use', EXPLORER_ROLES),
+  'POST /explorer/export': p('explorer.export', EXPLORER_ROLES),
+
+  'GET /events': p('events.read', HISTORY_ROLES),
+  'GET /events/unread-count': p('events.read', HISTORY_ROLES),
+  'POST /events/read': p('events.read', HISTORY_ROLES),
+  'GET /assets/:assetId/events': p('events.read', HISTORY_ROLES),
+
+  'GET /admin/audit': p('audit.read', ADMIN_ONLY),
+
+  'GET /admin/users': p('admin.users.manage', ADMIN_ONLY),
+  'GET /admin/users/:userId': p('admin.users.manage', ADMIN_ONLY),
+  'PATCH /admin/users/:userId': p('admin.users.manage', ADMIN_ONLY),
+  'POST /admin/users/:userId/roles': p('admin.users.manage', ADMIN_ONLY),
+  'DELETE /admin/users/:userId/roles/:roleCode': p('admin.users.manage', ADMIN_ONLY),
+  'GET /admin/group-roles': p('admin.users.manage', ADMIN_ONLY),
+  'POST /admin/group-roles': p('admin.users.manage', ADMIN_ONLY),
+  'DELETE /admin/group-roles/:groupId/:roleCode': p('admin.users.manage', ADMIN_ONLY),
+  'GET /admin/project-access': p('admin.users.manage', ADMIN_ONLY),
+  'POST /admin/project-access': p('admin.users.manage', ADMIN_ONLY),
+  'DELETE /admin/project-access/:id': p('admin.users.manage', ADMIN_ONLY),
+
+  'GET /admin/integrations/health': p('admin.integrations', ADMIN_ONLY),
+  'GET /admin/integrations/runs': p('admin.integrations', ADMIN_ONLY),
+  'GET /admin/link-todo': p('admin.integrations', ADMIN_ONLY),
+  'POST /admin/link-todo/:id/confirm': p('admin.integrations', ADMIN_ONLY),
+  'POST /admin/link-todo/:id/dismiss': p('admin.integrations', ADMIN_ONLY),
+
+  'GET /admin/assets': p('admin.projects.manage', ADMIN_ONLY),
+  'GET /admin/districts': p('admin.projects.manage', ADMIN_ONLY),
+  'GET /admin/projects': p('admin.projects.manage', ADMIN_ONLY),
+  'POST /admin/projects': p('admin.projects.manage', ADMIN_ONLY),
+  'GET /admin/projects/:projectId': p('admin.projects.manage', ADMIN_ONLY),
+  'PATCH /admin/projects/:projectId': p('admin.projects.manage', ADMIN_ONLY),
+  'GET /admin/projects/:projectId/sources': p('admin.projects.manage', ADMIN_ONLY),
+  'POST /admin/projects/:projectId/sources': p('admin.projects.manage', ADMIN_ONLY),
+  'PATCH /admin/projects/:projectId/sources/:linkId': p('admin.projects.manage', ADMIN_ONLY),
+  'POST /admin/projects/:projectId/sources/:linkId/unlink': p('admin.projects.manage', ADMIN_ONLY),
+  'POST /admin/projects/:projectId/assets': p('admin.projects.manage', ADMIN_ONLY),
+  'POST /admin/projects/:projectId/assets/remove': p('admin.projects.manage', ADMIN_ONLY),
+};
+
+const ALL_KEYS: PermissionKey[] = [
+  'portfolio.read',
+  'project.read',
+  'asset.read',
+  'telemetry.history',
+  'events.read',
+  'explorer.use',
+  'explorer.export',
+  'admin.users.manage',
+  'admin.projects.manage',
+  'admin.integrations',
+  'admin.settings',
+  'audit.read',
+  'cctv.view',
+  'media.read',
+  'bim.view',
+];
+const READ: PermissionKey[] = ['portfolio.read', 'project.read', 'asset.read'];
+const HISTORY: PermissionKey[] = [...READ, 'telemetry.history', 'events.read'];
+const EXPLORER: PermissionKey[] = [...HISTORY, 'explorer.use', 'explorer.export'];
+
+/**
+ * The role seed, written out from docs/08 section 3 (the reserved cctv.view, media.read and bim.view are held by
+ * admin only today: "(later)" for the others). Compared with `access.role` and `access.role_permission`.
+ */
+export const SEEDED_ROLES: Record<
+  RoleCode,
+  { allProjects: boolean; permissions: PermissionKey[] }
+> = {
+  admin: { allProjects: true, permissions: ALL_KEYS },
+  leadership: { allProjects: true, permissions: EXPLORER },
+  project_manager: { allProjects: false, permissions: EXPLORER },
+  site_user: { allProjects: false, permissions: HISTORY },
+  viewer: { allProjects: false, permissions: READ },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Project-B cases: every way a scoped caller can name another project's data.
+// ---------------------------------------------------------------------------------------------
+
+/** Ids of a project-B case: the foreign (or unknown) ids, plus the caller's own project and asset. */
+export interface ScopeTarget {
+  project: string;
+  asset: string;
+  event: { id: string; occurredAt: string };
+  ownProject: string;
+  ownAsset: string;
+}
+
+export interface ScopeCase {
+  name: string;
+  /** The `ROUTE_SPECS` key. */
+  route: string;
+  /** The parameters it names a foreign id in: `path:projectId`, `query:assetId`, `body:assetIds` ... */
+  probes: string[];
+  request: (t: ScopeTarget, ctx: MatrixContext) => MatrixRequest | Promise<MatrixRequest>;
+  /** Status for a caller allowed to call the route. */
+  status: number;
+  /** For a 200: checks the body (a problem or null). */
+  check?: (body: string) => string | null;
+  /** A permission the handler checks on top of the decorator (Q68), else 403. */
+  extra?: PermissionKey;
+}
+
+const g = (url: string): MatrixRequest => get(url);
+
+/**
+ * Each case runs for every caller limited to its projects, with project B's ids and with unknown ids; the two
+ * answers must be the same (status, body without `correlationId`, headers), so nothing tells B exists.
+ */
+export const SCOPE_CASES: ScopeCase[] = [
+  {
+    name: 'project',
+    route: 'GET /projects/:projectId',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}`),
+  },
+  {
+    name: 'project, upper-case id',
+    route: 'GET /projects/:projectId',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project.toUpperCase()}`),
+  },
+  {
+    name: 'equipment',
+    route: 'GET /projects/:projectId/equipment',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/equipment`),
+  },
+  {
+    name: 'equipment summary',
+    route: 'GET /projects/:projectId/equipment/summary',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/equipment/summary`),
+  },
+  {
+    name: 'energy summary',
+    route: 'GET /projects/:projectId/energy/summary',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/energy/summary`),
+  },
+  {
+    name: 'energy assets',
+    route: 'GET /projects/:projectId/energy/assets',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/energy/assets`),
+  },
+  {
+    name: 'assets',
+    route: 'GET /projects/:projectId/assets',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/assets`),
+  },
+  {
+    name: 'device card',
+    route: 'GET /assets/:assetId',
+    probes: ['path:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/assets/${t.asset}`),
+  },
+  {
+    name: 'device card, upper-case id',
+    route: 'GET /assets/:assetId',
+    probes: ['path:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/assets/${t.asset.toUpperCase()}`),
+  },
+  {
+    name: 'device card, another day (Q68)',
+    route: 'GET /assets/:assetId',
+    probes: ['path:assetId'],
+    status: 404,
+    extra: 'telemetry.history',
+    request: (t) => g(`/v1/assets/${t.asset}?date=2026-01-01`),
+  },
+  {
+    name: 'history (trend)',
+    route: 'GET /assets/:assetId/trend',
+    probes: ['path:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/assets/${t.asset}/trend?parameter=kw&range=week`),
+  },
+  {
+    name: 'explorer parameters',
+    route: 'GET /assets/:assetId/parameters',
+    probes: ['path:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/assets/${t.asset}/parameters`),
+  },
+  {
+    name: 'asset events',
+    route: 'GET /assets/:assetId/events',
+    probes: ['path:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/assets/${t.asset}/events`),
+  },
+  {
+    name: 'asset events, ?projectId= on an own asset (strict query)',
+    route: 'GET /assets/:assetId/events',
+    probes: [],
+    status: 422,
+    request: (t) => g(`/v1/assets/${t.ownAsset}/events?projectId=${t.project}`),
+  },
+  {
+    name: 'events ?projectId=',
+    route: 'GET /events',
+    probes: ['query:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/events?projectId=${t.project}`),
+  },
+  {
+    name: 'events ?assetId=',
+    route: 'GET /events',
+    probes: ['query:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/events?assetId=${t.asset}`),
+  },
+  {
+    name: 'events, own project with a foreign asset',
+    route: 'GET /events',
+    probes: ['query:assetId'],
+    status: 404,
+    request: (t) => g(`/v1/events?projectId=${t.ownProject}&assetId=${t.asset}`),
+  },
+  {
+    name: 'unread count ?projectId=',
+    route: 'GET /events/unread-count',
+    probes: ['query:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/events/unread-count?projectId=${t.project}`),
+  },
+  {
+    name: 'mark all read, projectId in the body',
+    route: 'POST /events/read',
+    probes: ['body:projectId'],
+    status: 404,
+    request: (t) => post('/v1/events/read', { all: true, projectId: t.project }),
+  },
+  {
+    name: 'mark read, a foreign event id in the body',
+    route: 'POST /events/read',
+    probes: ['body:eventId'],
+    status: 200,
+    check: (body) => (body === '{"marked":0}' ? null : `marked something: ${body}`),
+    request: (t) =>
+      post('/v1/events/read', { items: [{ eventId: t.event.id, occurredAt: t.event.occurredAt }] }),
+  },
+  {
+    name: 'explorer query, asset in the body',
+    route: 'POST /explorer/query',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) => post('/v1/explorer/query', explorerBody([t.asset])),
+  },
+  {
+    name: 'explorer query, own and foreign asset',
+    route: 'POST /explorer/query',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) => post('/v1/explorer/query', explorerBody([t.ownAsset, t.asset])),
+  },
+  {
+    name: 'CSV export, asset in the body',
+    route: 'POST /explorer/export',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) => post('/v1/explorer/export', explorerBody([t.asset])),
+  },
+  {
+    name: 'CSV export, own and foreign asset',
+    route: 'POST /explorer/export',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) => post('/v1/explorer/export', explorerBody([t.ownAsset, t.asset])),
+  },
+  {
+    name: 'admin asset list ?projectId=',
+    route: 'GET /admin/assets',
+    probes: ['query:projectId'],
+    status: 200,
+    check: emptyItems,
+    request: (t) => g(`/v1/admin/assets?projectId=${t.project}`),
+  },
+  {
+    name: 'admin project',
+    route: 'GET /admin/projects/:projectId',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/admin/projects/${t.project}`),
+  },
+  {
+    name: 'admin project change',
+    route: 'PATCH /admin/projects/:projectId',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => ({
+      method: 'PATCH',
+      url: `/v1/admin/projects/${t.project}`,
+      payload: { address: 'S7-04 never written' },
+    }),
+  },
+  {
+    name: 'admin project sources',
+    route: 'GET /admin/projects/:projectId/sources',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/admin/projects/${t.project}/sources`),
+  },
+  {
+    name: 'admin link a source',
+    route: 'POST /admin/projects/:projectId/sources',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t, c) =>
+      post(`/v1/admin/projects/${t.project}/sources`, {
+        sourceSystem: 'datoms',
+        externalId: `s7-04-never-${c.next()}`,
+      }),
+  },
+  {
+    name: 'admin change an own link through a foreign project',
+    route: 'PATCH /admin/projects/:projectId/sources/:linkId',
+    probes: ['path:projectId'],
+    status: 404,
+    request: async (t, c) => ({
+      method: 'PATCH',
+      url: `/v1/admin/projects/${t.project}/sources/${await scratchLink(c)}`,
+      payload: { feedsFields: false },
+    }),
+  },
+  {
+    name: 'admin unlink an own link through a foreign project',
+    route: 'POST /admin/projects/:projectId/sources/:linkId/unlink',
+    probes: ['path:projectId'],
+    status: 404,
+    request: async (t, c) =>
+      post(`/v1/admin/projects/${t.project}/sources/${await scratchLink(c)}/unlink`, {}),
+  },
+  {
+    name: 'admin assign into a foreign project',
+    route: 'POST /admin/projects/:projectId/assets',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => post(`/v1/admin/projects/${t.project}/assets`, { assetIds: [t.ownAsset] }),
+  },
+  {
+    name: 'admin assign a foreign asset into an own project',
+    route: 'POST /admin/projects/:projectId/assets',
+    probes: ['body:assetIds'],
+    status: 404,
+    request: (t) => post(`/v1/admin/projects/${t.ownProject}/assets`, { assetIds: [t.asset] }),
+  },
+  {
+    name: 'admin remove from a foreign project',
+    route: 'POST /admin/projects/:projectId/assets/remove',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) =>
+      post(`/v1/admin/projects/${t.project}/assets/remove`, { assetIds: [t.ownAsset] }),
+  },
+  {
+    name: 'admin remove a foreign asset from an own project',
+    route: 'POST /admin/projects/:projectId/assets/remove',
+    probes: ['body:assetIds'],
+    status: 404,
+    request: (t) =>
+      post(`/v1/admin/projects/${t.ownProject}/assets/remove`, { assetIds: [t.asset] }),
+  },
+];
+
+/** Parameter names that can carry a project, asset, event or site id (H1). */
+export const SCOPE_PARAM = /(project|asset|event|site)(_?ids?)?$/i;
+
+// ---------------------------------------------------------------------------------------------
+// Expectations derived from the decorators and the seeded role permissions.
+// ---------------------------------------------------------------------------------------------
+
+/** `METHOD path` of a registered handler, e.g. `GET /projects/:projectId`. */
+export function routeKey(h: Pick<RegisteredHandler, 'httpMethod' | 'path'>): string {
+  return `${RequestMethod[h.httpMethod]} ${h.path}`;
+}
+
+/** The access of a scanned policy in the shape of `ROUTE_ACCESS` (sorted keys), or null without one decorator. */
+export function accessOf(policy: AccessPolicy): RouteAccessKind | null {
+  if (policy.kind === 'public' || policy.kind === 'any-signed-in') return policy.kind;
+  if (policy.kind === 'permission') return [...policy.keys].sort();
+  return null;
+}
+
+/** Registered routes with no entry in a table, and entries with no registered route. */
+export function specCoverage(
+  handlers: RegisteredHandler[],
+  specs: Record<string, unknown> = ROUTE_SPECS,
+): { untested: string[]; stale: string[] } {
+  const registered = new Set(handlers.map(routeKey));
+  return {
+    untested: [...registered].filter((k) => !(k in specs)).sort(),
+    stale: Object.keys(specs)
+      .filter((k) => !registered.has(k))
+      .sort(),
+  };
+}
+
+export type Outcome =
+  | { kind: 'allowed' }
+  | { kind: 'unauthenticated'; status: 401 }
+  | { kind: 'forbidden'; status: 403 }
+  /** Only for `allProjectsOnly: 404` routes. */
+  | { kind: 'hidden'; status: 404 };
+
+/**
+ * What `caller` (null = no token) gets from a route, before project scope is considered. Throws for a route
+ * without exactly one access decorator: that is a bug the matrix must report, not an expectation.
+ */
+export function expectedOutcome(
+  policy: AccessPolicy,
+  caller: Pick<Principal, 'access' | 'active'> | null,
+  spec: Pick<RouteSpec, 'allProjectsOnly'> = {},
+): Outcome {
+  if (policy.kind === 'none' || policy.kind === 'conflict') {
+    throw new Error(`route has ${policy.kind === 'none' ? 'no' : 'conflicting'} access decorator`);
+  }
+  if (policy.kind === 'public') return { kind: 'allowed' };
+  if (caller === null) return { kind: 'unauthenticated', status: 401 };
+  if (!caller.active) return { kind: 'forbidden', status: 403 };
+  if (policy.kind === 'any-signed-in') return { kind: 'allowed' };
+  const access = caller.access;
+  if (!access || !policy.keys.every((k) => access.permissions.has(k))) {
+    return { kind: 'forbidden', status: 403 };
+  }
+  if (spec.allProjectsOnly !== undefined && !access.allProjects) {
+    return spec.allProjectsOnly === 403
+      ? { kind: 'forbidden', status: 403 }
+      : { kind: 'hidden', status: 404 };
+  }
+  return { kind: 'allowed' };
+}
