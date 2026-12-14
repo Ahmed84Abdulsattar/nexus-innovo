@@ -45,6 +45,7 @@ import {
   RANGES,
   toListFilters,
   toSearchParams,
+  unreadWindowNote,
   type NotificationFilters,
   type RangeKey,
 } from './filters';
@@ -421,6 +422,8 @@ export function NotificationsPage() {
   // 2026-12-08): the same for a period that does not cover the bell's whole unread window (the default 7 days, or 24
   // hours), so unseen events of 8 to 30 days ago stay unread.
   const narrowed = Boolean(filters.asset || filters.category) || !coversUnreadWindow(filters);
+  // An unread window longer than the list can show opens a clamped view; the page says so, never silently.
+  const windowNote = unreadWindowNote(filters);
 
   // Category options: every category seen on this page so far plus the one in the URL; never a list in code.
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
@@ -503,6 +506,11 @@ export function NotificationsPage() {
       />
       <TriggerHelp />
       <Filters filters={filters} categories={categories} onChange={update} onClear={clear} />
+      {windowNote ? (
+        <p role="note" className="mt-3 max-w-prose text-sm text-fg">
+          {windowNote}
+        </p>
+      ) : null}
       {mark.isError || markAll.isError ? (
         <div className="mt-3">
           <ErrorState error={mark.error ?? markAll.error} />

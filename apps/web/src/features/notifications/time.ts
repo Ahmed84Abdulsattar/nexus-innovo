@@ -87,6 +87,22 @@ export function dubaiDayStart(day: string): number | null {
   return utc - DUBAI_OFFSET_MS;
 }
 
+const dayLabel = new Intl.DateTimeFormat('en-GB', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  timeZone: DUBAI,
+});
+
+/**
+ * "09 Sep 2026" for the Dubai day "2026-09-09", in the style of the event times; null for a malformed or impossible
+ * date. (Newer ICU versions write September as "Sept".)
+ */
+export function formatDubaiDay(day: string): string | null {
+  const start = dubaiDayStart(day);
+  return start === null ? null : dayLabel.format(start);
+}
+
 /** Today's date in Dubai, "2026-12-04". */
 export function dubaiToday(now: number = Date.now()): string {
   return dayKey.format(now);
