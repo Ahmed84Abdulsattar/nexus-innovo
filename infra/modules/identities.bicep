@@ -3,12 +3,15 @@
 // before the Container App exists and its first revision can start.
 //   api     -> Key Vault (its own secrets), registry pull, Web PubSub
 //   worker  -> Key Vault (its own secrets), registry pull, Web PubSub
-//   migrate -> Key Vault (the admin database URL only), registry pull
+//   migrate -> Key Vault (the administrator password only), registry pull
+//   ops     -> Key Vault: reads the administrator password, writes the hand-made secrets. Used only by
+//              the temporary ops container, so no personal Azure sign-in ever enters it (runbook 4.1)
 param location string
 param tags object
 param apiIdentityName string
 param workerIdentityName string
 param migrateIdentityName string
+param opsIdentityName string
 
 resource api 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: apiIdentityName
@@ -34,5 +37,13 @@ output apiClientId string = api.properties.clientId
 output workerId string = worker.id
 output workerPrincipalId string = worker.properties.principalId
 output workerClientId string = worker.properties.clientId
+resource ops 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: opsIdentityName
+  location: location
+  tags: tags
+}
+
 output migrateId string = migrate.id
 output migratePrincipalId string = migrate.properties.principalId
+output opsPrincipalId string = ops.properties.principalId
+output opsClientId string = ops.properties.clientId

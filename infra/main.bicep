@@ -119,8 +119,8 @@ param staticWebAppLocation string = 'westeurope'
 @description('Key Vault purge protection. Cannot be turned off again once on (Q106).')
 param keyVaultPurgeProtection bool
 
-@description('Object ids of Entra groups whose members may write the hand-made Key Vault secrets (Key Vault Secrets Officer; groups only, PIM where available, no standing personal grant in prod; Q107).')
-param keyVaultOfficerGroupIds array = []
+@description('Hand-made Key Vault secrets to CREATE with a random placeholder on this run, so the ops identity can be granted write access to exactly them (a role cannot be scoped to a missing secret). Only names that do not exist yet: a listed secret that exists is OVERWRITTEN (runbook section 4.1). Empty on routine runs.')
+param vaultPlaceholderItems array = []
 
 // ---------------------------------------------------------------------
 // Apps
@@ -203,6 +203,7 @@ var names = {
   apiIdentity: 'id-${baseName}-api'
   workerIdentity: 'id-${baseName}-worker'
   migrateIdentity: 'id-${baseName}-migrate'
+  opsIdentity: 'id-${baseName}-ops'
 }
 var tags = union(
   {
@@ -212,7 +213,6 @@ var tags = union(
   },
   extraTags
 )
-var vnetName = 'vnet-${baseName}'
 var databaseName = 'nexus'
 var webPubSubHub = 'nexus'
 
@@ -256,7 +256,7 @@ module network 'modules/network.bicep' = {
   params: {
     location: location
     tags: tags
-    vnetName: vnetName
+    baseName: baseName
     addressPrefix: vnetAddressPrefix
   }
 }
@@ -269,6 +269,7 @@ module identities 'modules/identities.bicep' = {
     apiIdentityName: names.apiIdentity
     workerIdentityName: names.workerIdentity
     migrateIdentityName: names.migrateIdentity
+    opsIdentityName: names.opsIdentity
   }
 }
 
@@ -279,7 +280,6 @@ module keyVault 'modules/keyVault.bicep' = {
     tags: tags
     name: names.keyVault
     purgeProtection: keyVaultPurgeProtection
-    officerGroupIds: keyVaultOfficerGroupIds
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
   }
 }
@@ -406,9 +406,52 @@ module generatedSecrets 'modules/keyVaultGeneratedSecrets.bicep' = if (!empty(po
 }
 
 // ---------------------------------------------------------------------
-// Migrate job: always deployed, because it is how a new database is migrated from inside the VNet
+// Ops identity (security review N1): the temporary ops container signs in with it, so no personal
+// Azure sign-in enters the container. It may read the administrator password and write exactly the
+// hand-made secrets, nothing else.
 // ---------------------------------------------------------------------
-module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = {
+var opsWritableItems = concat(
+  [vaultItems.databaseUrlApi, vaultItems.databaseUrlWorker, vaultItems.arcgisApiKey],
+  datomsLive ? [vaultItems.datomsToken] : []
+)
+
+// Only names on the ops list are accepted, so a typo cannot create a stray secret.
+var newPlaceholderItems = filter(vaultPlaceholderItems, item => contains(opsWritableItems, item))
+
+module vaultPlaceholders 'modules/keyVaultPlaceholders.bicep' = if (!empty(newPlaceholderItems)) {
+  name: 'vaultPlaceholders'
+  params: {
+    keyVaultName: keyVault.outputs.name
+    itemNames: newPlaceholderItems
+  }
+}
+
+module opsWriteAccess 'modules/keyVaultSecretReaders.bicep' = {
+  name: 'opsWriteAccess'
+  dependsOn: [vaultPlaceholders]
+  params: {
+    keyVaultName: keyVault.outputs.name
+    principalId: identities.outputs.opsPrincipalId
+    itemNames: opsWritableItems
+    access: 'write'
+  }
+}
+
+module opsReadAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLogins) {
+  name: 'opsReadAccess'
+  dependsOn: [generatedSecrets]
+  params: {
+    keyVaultName: keyVault.outputs.name
+    principalId: identities.outputs.opsPrincipalId
+    itemNames: [vaultItems.postgresAdminPassword]
+  }
+}
+
+// ---------------------------------------------------------------------
+// Migrate job: always deployed, because it is how a new database is migrated from inside the VNet.
+// It reads the administrator password only while password logins are on (N9).
+// ---------------------------------------------------------------------
+module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLogins) {
   name: 'migrateSecretAccess'
   dependsOn: [generatedSecrets]
   params: {
@@ -436,6 +479,7 @@ module migrateJob 'modules/migrateJob.bicep' = {
     postgresAdminLogin: postgresAdminLogin
     databaseName: databaseName
     adminLoginItemName: vaultItems.postgresAdminPassword
+    localLogins: postgresLocalLogins
   }
 }
 
@@ -539,5 +583,10 @@ output workerIdentityName string = names.workerIdentity
 output workerIdentityPrincipalId string = identities.outputs.workerPrincipalId
 output migrateIdentityName string = names.migrateIdentity
 output migrateIdentityPrincipalId string = identities.outputs.migratePrincipalId
+output opsIdentityName string = names.opsIdentity
+output opsIdentityClientId string = identities.outputs.opsClientId
+output opsIdentityPrincipalId string = identities.outputs.opsPrincipalId
+@description('Fixed outbound address of the apps (NAT gateway), e.g. for a DATOMS allowlist.')
+output egressIp string = network.outputs.egressIp
 output appInsightsName string = monitoring.outputs.appInsightsName
 output logAnalyticsWorkspaceName string = names.logAnalytics

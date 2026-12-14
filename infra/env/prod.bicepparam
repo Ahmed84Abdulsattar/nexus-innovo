@@ -30,8 +30,9 @@ param postgresHighAvailability = true
 param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
 param postgresLocalLogins = true
 
-// Q107: a group, activated through PIM where available; no standing personal grant in prod.
-param keyVaultOfficerGroupIds = []
+// No standing Key Vault grant for people (N5): the ops identity writes the hand-made secrets.
+var placeholderList = readEnvironmentVariable('NEXUS_VAULT_PLACEHOLDERS', '')
+param vaultPlaceholderItems = empty(placeholderList) ? [] : split(placeholderList, ',')
 
 // Platform SKUs (cost: runbook section 8). Premium registry only if S7-02 needs its private endpoint.
 param containerRegistrySku = 'Standard'

@@ -98,7 +98,7 @@ resource requireTls 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@20
   name: 'require_secure_transport'
   dependsOn: [extensions]
   properties: {
-    value: 'ON'
+    value: 'on'
     source: 'user-defined'
   }
 }
@@ -113,13 +113,14 @@ resource minTls 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-0
   }
 }
 
-// Slows down repeated failed password sign-ins.
+// Slows down repeated failed password sign-ins (a Flexible Server parameter; confirm it is listed for
+// version 16 on the first deploy, runbook section 7).
 resource connectionThrottle 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
   parent: server
   name: 'connection_throttle.enable'
   dependsOn: [minTls]
   properties: {
-    value: 'ON'
+    value: 'on'
     source: 'user-defined'
   }
 }

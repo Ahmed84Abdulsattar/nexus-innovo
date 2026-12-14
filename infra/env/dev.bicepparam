@@ -6,6 +6,8 @@
 //   NEXUS_PG_ADMIN_PASSWORD  only on the first run (a new random value) and to rotate it. Unset on
 //                            every other run: the password is then left unchanged (runbook section 4).
 //   NEXUS_DEPLOY_APPS        'false' only on the very first run (platform and migrate job); default 'true'.
+//   NEXUS_VAULT_PLACEHOLDERS  only on the first run: database-url-api,database-url-worker,arcgis-api-key
+//                            (runbook section 4.1). Never on a later run: it would overwrite them.
 //   NEXUS_API_IMAGE, NEXUS_WORKER_IMAGE, NEXUS_MIGRATE_IMAGE
 //                            image names from S0-03; empty = the public placeholder image.
 //
@@ -33,9 +35,13 @@ param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD',
 // Password logins until @nexus/db can use Entra tokens (Q103 (a)); then false.
 param postgresLocalLogins = true
 
-// Who administers the database through Entra and which group may write Key Vault secrets: Q107.
+// Who administers the database through Entra: Q107.
 // param postgresEntraAdmin = { objectId: '<group object id>', principalName: '<group name>', principalType: 'Group' }
-param keyVaultOfficerGroupIds = []
+
+// Hand-made secrets to create with a random placeholder on this run (comma-separated names; empty on
+// routine runs). A listed secret that exists is OVERWRITTEN: runbook section 4.1.
+var placeholderList = readEnvironmentVariable('NEXUS_VAULT_PLACEHOLDERS', '')
+param vaultPlaceholderItems = empty(placeholderList) ? [] : split(placeholderList, ',')
 
 // Platform SKUs (cost: runbook section 8).
 param containerRegistrySku = 'Basic'
