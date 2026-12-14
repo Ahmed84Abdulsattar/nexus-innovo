@@ -13,6 +13,8 @@ import {
   integrationHealthSchema,
   integrationRunPageSchema,
   integrationRunsQuerySchema,
+  type IntegrationHealth,
+  type IntegrationRun,
 } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
@@ -74,6 +76,30 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
 }
 
 /**
+ * The site counts of a catalogue run (`details.sites`, D21-06) describe every DATOMS site, across all projects, so
+ * they are for a role with all projects only (D21-06g, like `/admin/source-sites`): for any other caller the run is
+ * returned without them. Never mutates the shared (cached) answer. Counts and codes only either way.
+ */
+export function withoutSiteCounts(run: IntegrationRun): IntegrationRun {
+  if (run.job !== 'catalogue_sync' || run.details === null || !('sites' in run.details)) {
+    return run;
+  }
+  const { sites: _sites, ...details } = run.details;
+  void _sites;
+  return { ...run, details };
+}
+
+export function healthFor(health: IntegrationHealth, allProjects: boolean): IntegrationHealth {
+  if (allProjects) return health;
+  return {
+    ...health,
+    jobs: health.jobs.map((j) =>
+      j.lastRun === null ? j : { ...j, lastRun: withoutSiteCounts(j.lastRun) },
+    ),
+  };
+}
+
+/**
  * Per-route limit (M1): the existing per-user limiter has one budget for the whole API, so these two routes keep
  * their own, per user. In memory and per instance, like the global one (docs/08 section 6). The page itself asks
  * once a minute, so 30 leaves room for the refresh button and several open tabs.
@@ -99,7 +125,7 @@ export class AdminIntegrationsController {
   @ZodResponse({ status: 200, description: 'Integration health.', type: IntegrationHealthDto })
   async health(@CurrentAuth() auth: CurrentAuthValue): Promise<IntegrationHealthDto> {
     this.limit(this.healthLimit, auth.userId);
-    return this.repository.health();
+    return healthFor(await this.repository.health(), auth.access.allProjects);
   }
 
   /** `sync_run` history of one job, newest first, with the typed details. Always time-bounded. */
@@ -128,7 +154,10 @@ export class AdminIntegrationsController {
       query.limit,
       decoded?.keyset ?? null,
     );
-    return { items, nextCursor: next ? encodeRunCursor(next, from, to) : null };
+    return {
+      items: auth.access.allProjects ? items : items.map(withoutSiteCounts),
+      nextCursor: next ? encodeRunCursor(next, from, to) : null,
+    };
   }
 
   private limit(limiter: FixedWindowLimiter, userId: string): void {

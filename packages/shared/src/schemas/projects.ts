@@ -88,6 +88,17 @@ export const projectDetailSchema = projectItemSchema.extend({
   consultantName: z.string().nullable(),
   managerName: z.string().nullable(),
   updatedAt: z.iso.datetime(),
+  /**
+   * The source sites of this project (D21-06g): its own links in force and not retired, of any source, with the site
+   * as the source last listed it (`core.source_site`), sorted by name. Only the name and the site type, each null when
+   * the source gave none; never a source id, a position or a link method (ADR 0012 section 6). Empty when the
+   * project has no such link or Nexus holds no site record for it. Always sent; optional only for older clients
+   * (additive).
+   */
+  sourceSites: z
+    .array(z.object({ name: orNull(boundedText), siteTypeName: orNull(boundedText) }))
+    .max(100)
+    .optional(),
 });
 export type ProjectDetail = z.infer<typeof projectDetailSchema>;
 

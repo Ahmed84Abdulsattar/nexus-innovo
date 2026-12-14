@@ -24,7 +24,8 @@ export interface ProjectPageResult {
 
 /**
  * Reads of core.project for the portfolio. Every query goes through withProjectScope (CLAUDE.md
- * rule 6, docs/08 step 5). Retired projects are never returned. No source column is read (ADR 0012).
+ * rule 6, docs/08 step 5). Retired projects are never returned. No source id is returned (ADR 0012
+ * section 6); the detail carries only the name and type of the project's own source sites (D21-06g).
  */
 export interface ProjectsRepository {
   list(
@@ -200,7 +201,42 @@ export class PostgresProjectsRepository implements ProjectsRepository {
       consultantName: r.consultant_name,
       managerName: r.manager_name,
       updatedAt: r.updated_at_iso,
+      sourceSites: await this.sourceSites(access, r.id),
     };
+  }
+
+  /**
+   * The project's own source sites (D21-06g): links in force and not retired, of any source, joined to the site as
+   * the source last listed it (`core.source_site`, retired records left out). Name and site type only, never an id,
+   * a position or a link method (ADR 0012 section 6). The link names this project, so the Q67 condition (an active
+   * link to the project) holds by construction; the read is scoped all the same (CLAUDE.md rule 6).
+   */
+  private async sourceSites(
+    access: AccessContext,
+    projectId: string,
+  ): Promise<ProjectDetail['sourceSites']> {
+    const rows = await withProjectScope(
+      this.db
+        .selectFrom('core.project_source as l')
+        .innerJoin('core.source_site as ss', (join) =>
+          join
+            .onRef('ss.source_system', '=', 'l.source_system')
+            .onRef('ss.external_id', '=', 'l.external_id'),
+        )
+        .select(['ss.name', 'ss.site_type_name'])
+        .where('l.project_id', '=', projectId)
+        .where('l.unlinked_at', 'is', null)
+        .where('l.retired_at', 'is', null)
+        .where('ss.retired_at', 'is', null),
+      access,
+      'l.project_id',
+    )
+      .orderBy(sql`ss.name ASC NULLS LAST`)
+      .orderBy(sql`ss.site_type_name ASC NULLS LAST`)
+      .orderBy('ss.id')
+      .limit(100)
+      .execute();
+    return rows.map((s) => ({ name: clip(s.name), siteTypeName: clip(s.site_type_name) }));
   }
 
   async summary(access: AccessContext): Promise<ProjectSummary> {
