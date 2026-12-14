@@ -183,8 +183,8 @@ Not offered:
    - `nexus_api`:
      - `SELECT` on both tables;
      - `INSERT (project_id, asset_id, parameter_key, data_from, data_to, context, description, reported_by)` on `events.data_issue`;
-     - `UPDATE (status, resolved_at, resolved_by, resolution_note, updated_at)` on `events.data_issue`;
-     - `INSERT` on `events.data_issue_read`;
+     - `UPDATE (status, resolved_by, resolution_note)` on `events.data_issue`: `resolved_at` is stamped (and cleared on reopen) by the trigger `data_issue_resolution_guard`, and `updated_at` by the touch trigger, so the API is not granted either column (migration 0021 narrows this on purpose; DI-02 review L1, I3);
+     - `INSERT (user_id, data_issue_id)` on `events.data_issue_read`: `read_at` is always the database's `now()` (migration 0021 narrows this on purpose);
      - no DELETE, no TRUNCATE.
    - `nexus_worker`: **nothing** on either table (state it in a comment, and add a test).
 8. **Down:**
@@ -316,6 +316,11 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
 **Docs:** `docs/10` (four rows).
 
+**Notes from DI-02 QA (build them in DI-04):**
+- `PATCH` uses compare-and-set (`UPDATE … WHERE id = $1 AND status <> $new`), so a racing second resolver gets the same-status 200 no-op, not a 42501 from the resolution guard turned into a 500.
+- Mark-read inserts go in a fixed order (`ORDER BY data_issue_id`), for `ids` and for `all`, so two overlapping calls cannot deadlock (40P01).
+- Keep the `PATCH` transaction short: `data_issue_resolved_after_report_chk` compares with `now()`, the transaction start, so nothing slow may run before the update.
+
 ### DI-05 · Web: report dialog, entry points, "My reports" (frontend, M)
 
 **Steps**
@@ -356,6 +361,9 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 **Docs:**
 - `docs/11`: a new section "Report a data issue (S8-04)", plus the entry points in the device card, equipment, energy, project and explorer sections.
 - `docs/05`: the route row and the web tree `features/data-issues/`.
+
+**Notes from DI-02 QA (build them in DI-05):**
+- The dialog's live count must count the text as the API stores it: `cleanDataIssueText` (NFC included), then code points (`dataIssueTextLength`). NFC can lengthen a text: 400 × U+FB2C becomes 1,200 code points, so a raw count would show 400 for a description the API refuses with 422.
 
 ### DI-06 · Web: the reports tab and the nav rule (frontend, M)
 

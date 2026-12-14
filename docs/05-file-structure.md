@@ -154,6 +154,8 @@ nexus/
 │   │   │       ├── equipment/        # equipment list + counts (views over assets/telemetry)
 │   │   │       ├── energy/           # energy summary, table, trends
 │   │   │       ├── events/           # alerts/notifications + read state: NOT BUILT in phase 1 (ADR 0014)
+│   │   │       ├── data-issues/      # "Report a data issue" (ADR 0016): POST /v1/data-issues, GET /v1/data-issues/mine (DI-03);
+│   │   │       │                     #   data-issue-scope.ts is the one scope rule; never touches the DATOMS events tables
 │   │   │       ├── explorer/         # any asset/parameter/range + CSV export
 │   │   │       ├── trends/           # S5-03: GET /assets/{id}/trend and HistoryReader (period-scoped rollup reads, shared with explorer/)
 │   │   │       ├── integrations/     # health, sync runs, linking to-do
