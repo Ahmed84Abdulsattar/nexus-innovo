@@ -235,10 +235,18 @@ nexus/
 │   ├── config/                       # shared eslint/tsconfig/vitest presets
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
-├── infra/                            # Bicep
-│   ├── main.bicep
-│   ├── modules/                      # containerApps, postgres, keyVault, webPubSub, staticWebApp,
-│   │                                 # appInsights, acr, network, storage, frontDoor
+├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)
+│   ├── main.bicep                    # one environment in one resource group; same file for dev and prod
+│   ├── roles.bicep                   # custom role Nexus Secret Writer (subscription scope, once per tenant)
+│   ├── bicepconfig.json              # linter levels (CI job `bicep` builds and lints, never deploys)
+│   ├── scripts/                      # deploy-with-placeholders.sh (Cloud Shell), app-logins.sh (ops container)
+│   ├── modules/                      # network (VNet, NSGs, NAT gateway, private DNS), privateEndpoint,
+│   │                                 # appInsights (+ Log Analytics), identities (api, worker, migrate,
+│   │                                 # ops), keyVault, keyVaultGeneratedSecrets, keyVaultPlaceholders,
+│   │                                 # keyVaultSecretReaders (per-secret read/write), acr, postgres,
+│   │                                 # webPubSub, storage, staticWebApp, containerAppsEnvironment,
+│   │                                 # containerApps (api, worker), migrateJob, shared (helpers);
+│   │                                 # later: frontDoor (only after Q20)
 │   └── env/                          # dev.bicepparam, prod.bicepparam (two cloud environments, ADR 0008)
 │
 └── tests/

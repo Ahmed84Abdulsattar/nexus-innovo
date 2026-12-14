@@ -67,6 +67,11 @@ how to write a migration, the 100-site benchmark) in [`db/README.md`](db/README.
 Integration tests that need PostgreSQL run when `TEST_DATABASE_ADMIN_URL` is set (CI does) and are
 skipped with a warning otherwise.
 
+## Azure
+
+The dev and prod environments are Bicep in [`infra/`](infra/) (one template, one parameter file per environment).
+How to deploy, the Key Vault secrets and the checks: [`docs/runbooks/azure-environment.md`](docs/runbooks/azure-environment.md).
+
 ## Checks (definition of done)
 
 ```

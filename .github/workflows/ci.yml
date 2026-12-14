@@ -36,9 +36,9 @@ jobs:
       # Tests create and drop their own databases here (docs/14). Without it they are skipped.
       TEST_DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -61,3 +61,25 @@ jobs:
         run: |
           pnpm openapi:generate
           git diff --exit-code -- apps/api/openapi.json apps/web/src/api/schema.d.ts
+
+  # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
+  # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to
+  # the runner's temp folder, never into the repository (.gitignore: infra/**/*.json).
+  # Only dev.bicepparam is built: main.bicep allows only 'dev' until S7-05 adds 'prod' back (security
+  # review M2). S7-05 adds infra/env/prod.bicepparam to the build-params step.
+  bicep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Bicep build, lint and build-params
+        run: |
+          az bicep install --version v0.49.2
+          az bicep version
+          az bicep lint --file infra/main.bicep
+          az bicep build --file infra/main.bicep --outdir "$RUNNER_TEMP/bicep"
+          az bicep build-params --file infra/env/dev.bicepparam --outfile "$RUNNER_TEMP/bicep/dev.json"
+          az bicep lint --file infra/roles.bicep
+          az bicep build --file infra/roles.bicep --outdir "$RUNNER_TEMP/bicep"
+      - name: Ops scripts parse (bash -n)
+        run: for f in infra/scripts/*.sh; do bash -n "$f"; done

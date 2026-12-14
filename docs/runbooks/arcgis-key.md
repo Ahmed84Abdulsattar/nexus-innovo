@@ -1,6 +1,6 @@
 # Runbook: the ArcGIS API key
 
-Who: a person with rights on Innovo's ArcGIS account (ArcGIS Location Platform or ArcGIS Online) and on the Azure Key Vault. Related: `docs/09-map-arcgis.md` section 1, `docs/08-auth-and-access.md` section 6, `docs/04-tech-stack.md` (environment variables), open questions Q4 and Q23.
+Who: a person with rights on Innovo's ArcGIS account (ArcGIS Location Platform or ArcGIS Online) and the right to run the ops container of the Azure environment (`docs/runbooks/azure-environment.md` sections 2 and 4.1; nobody has direct rights on the Key Vault). Related: `docs/09-map-arcgis.md` section 1, `docs/08-auth-and-access.md` section 6, `docs/04-tech-stack.md` (environment variables), open questions Q4 and Q23.
 
 Rules that apply to every step:
 
@@ -34,9 +34,11 @@ Rules that apply to every step:
 
 ## 3. Store it in Key Vault
 
-1. Open the environment's Key Vault (`docs/sprints/S0.md` S0-02) and add the secret `arcgis-api-key`.
-2. Paste the key as the value. Set the expiry date to the same 90 days.
-3. Confirm that only the API's managed identity can read it (`Key Vault Secrets User`). The worker and the web app do not need it.
+Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.**
+
+1. Open the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session. The secret `arcgis-api-key` already exists with a placeholder (created on the environment's first deploy).
+2. Paste the key into the silent prompt of `azure-environment.md` 4.1 step 5, never into a file or a command line. Add `--expires <date 90 days ahead, e.g. 2027-03-14T00:00:00Z>` to the `az keyvault secret set` command. Delete the container.
+3. Set `arcgisKeyConfigured = true` in the environment's parameter file (PR) and deploy, so the API gets `ARCGIS_API_KEY`. Confirm that only the API's managed identity can read it (`Key Vault Secrets User`; `azure-environment.md` check 7.4). The worker and the web app do not need it.
 4. The API reads it as `ARCGIS_API_KEY` and serves it in `GET /v1/config`. Nothing else uses it.
 5. Clear your clipboard.
 
@@ -51,10 +53,10 @@ Rules that apply to every step:
 
 1. Calendar a reminder 14 days before the expiry on the Key Vault secret.
 2. Create a **new** key (steps 1 and 2). Do not edit the old one.
-3. Add the new key as a **new version** of `arcgis-api-key` in Key Vault.
+3. Add the new key as a **new version** of `arcgis-api-key` from the ops container (section 3, steps 1 and 2).
 4. Restart the API (new revision) so it reads the new version. Ask a signed-in user to reload the site; the browser gets the new key from `/v1/config`.
 5. Check the map on the environment (2D, satellite, 3D) and the ArcGIS usage dashboard for errors on the new key.
-6. Delete the old credential in ArcGIS. Disable the old Key Vault version.
+6. Delete the old credential in ArcGIS. Disable the old Key Vault version (from the ops container, `docs/runbooks/runbook.md` section 7.6 step 4).
 7. Record the rotation date (not the key) in the team's log.
 
 ## 6. If a key leaks
@@ -71,5 +73,5 @@ The deploy job must build the web app with `pnpm --filter @nexus/web build`. Tha
 
 - `GET /v1/config` as a signed-in user returns a non-empty `arcgis.apiKey` (do not paste the value anywhere).
 - The Portfolio and project maps draw basemap tiles. In 3D, the elevation and buildings load.
-- With the key removed from Key Vault, the map shows "Map key not configured" and the project list still works.
+- With `arcgisKeyConfigured = false` (no `ARCGIS_API_KEY`), the map shows "Map key not configured" and the project list still works. Do not delete the secret itself: the deployment needs it for the role assignment.
 - A request from a site that is not in the referrer list is refused by ArcGIS.

@@ -1,11 +1,11 @@
 # Nexus runbook
 
 - **For:** the people who run Nexus: backend, DevOps, on-call (backlog S9-01).
-- **State:** written 2026-12-04 against local `main` at `aa8878b`. **Nexus is not deployed yet.** There is no Azure environment, no Entra app and no `infra/` folder. Sections that depend on them are marked **[waiting for Azure]** or **[waiting for Entra]**. Everything else can be done on a developer machine today.
+- **State:** written 2026-12-04 against local `main` at `aa8878b`. **Nexus is not deployed yet.** There is no Azure environment and no Entra app; the Bicep templates in `infra/` (S0-02, 2026-12-14) have not been deployed yet. Sections that depend on them are marked **[waiting for Azure]** or **[waiting for Entra]**. Everything else can be done on a developer machine today.
 - **Rules that win over this file:** `CLAUDE.md` and `docs/`. If this runbook disagrees with them, they are right; fix this file.
 - **Secrets:** this file holds no secret. Never paste a key, token or database URL into a chat, a log, a ticket or this file. Never open `.env` with an agent.
 
-Related runbooks: `docs/runbooks/arcgis-key.md` (ArcGIS key: create, restrict, rotate, leak). New team members start with `docs/runbooks/handover.md`.
+Related runbooks: `docs/runbooks/arcgis-key.md` (ArcGIS key: create, restrict, rotate, leak), `docs/runbooks/azure-environment.md` (build or change a dev or prod environment from the Bicep templates; Key Vault secret names). New team members start with `docs/runbooks/handover.md`.
 
 ---
 
@@ -316,9 +316,11 @@ Users keep seeing the last values with their times while this is going on.
 
 ### 7.6 Rotating secrets in Key Vault [waiting for Azure]
 
-These secrets are in Key Vault: the DATOMS token, the ArcGIS key and any database credentials. Managed identities are preferred: the apps reach Key Vault and PostgreSQL with Entra, so there is no password. **Rotate every 90 days** (`docs/08` §6).
+These secrets are in Key Vault: the DATOMS token (prod), the ArcGIS key and the database URLs of the api and worker. The apps reach Key Vault with their managed identities, but they sign in to PostgreSQL with **interim password logins** kept in Key Vault (`database-url-api`, `database-url-worker`; Q103) until `@nexus/db` supports Entra tokens. **Rotate every 90 days** (`docs/08` §6).
 
-1. Add the new value as a **new version** of the secret. Never edit or reuse an old value.
+Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Every write happens from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session.
+
+1. Add the new value as a **new version** of the secret, from the ops container. Never edit or reuse an old value. For a database login, rotate it with the loop of `azure-environment.md` 4.1 step 4 (it changes the password in PostgreSQL and writes the new URL); see its section 6.
 2. Restart the app that reads it. A new Container App revision reads the new version.
 
    | Secret | Read by |
@@ -331,7 +333,7 @@ These secrets are in Key Vault: the DATOMS token, the ArcGIS key and any databas
    - DATOMS: `ok` runs on the health page.
    - ArcGIS: the maps load in 2D, Satellite and 3D.
    - Database: `/health/ready`.
-4. Disable the old version, and revoke it at the issuer.
+4. Disable the old version (from the ops container: `az keyvault secret set-attributes --vault-name $KV -n <name> --version <old version> --enabled false`), and revoke it at the issuer.
 5. Write the date (never the value) in the team log.
 
 ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOMS see section 12.
@@ -340,10 +342,13 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
 
 **Plan** (`docs/06` §9): prod uses point-in-time restore (PITR) with 35 days of backups, and a restore test every quarter. S8-02 sets this up and does the first restore test. Until then, these steps are a plan, not a tested procedure.
 
-1. Restore the Flexible Server to a **new server** at the chosen time (Azure portal or CLI).
+1. Restore the Flexible Server to a **new server** at the chosen time (Azure portal or CLI). **Private network** (`docs/runbooks/azure-environment.md`; to be proven by S8-02):
+   - Keep public network access **Disabled** on the new server and add no firewall rule, not even for the restore. Never enable public access to get in.
+   - Give the new server a private endpoint in `snet-pe` (group id `postgresqlServer`) with a DNS zone group to `privatelink.postgres.database.azure.com`, as `infra/modules/privateEndpoint.bicep` does for the original.
+   - The templates derive the server name (`psql-nexus-<env>`). S8-02 decides how they adopt the restored server: a template parameter for the server name, or a redeploy that moves the name back. Until then a redeploy still points the migrate job's `DATABASE_ADMIN_URL` at the old server.
 2. Check the marker: `SELECT environment FROM public.nexus_environment;` must say `prod` for a prod restore. A restore carries the marker, so a copy of prod stays prod, and the dev seeds refuse it.
 3. Check the roles and the logins of the API and worker principals (members of `nexus_api` and `nexus_worker` only). Both apps refuse to boot otherwise.
-4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server. Restart the worker first, then the API.
+4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server: from the ops container, `PGFQDN=<new server fqdn> bash /mnt/ops/app-logins.sh <env> rotate worker`, then the same for `api` (new passwords, and `database-url-*` rewritten with the new host; `azure-environment.md` section 6). Restart the worker first, then the API.
 5. Check:
    - the worker takes the leader lock;
    - `maintenance` creates any missing partitions;
@@ -370,14 +375,14 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 
 ## 8. Deploy (high level) [waiting for Azure and Entra]
 
-**Today** there is no `infra/` folder, no Dockerfile and no deploy workflow. `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
+**Today** the Bicep templates exist (`infra/`, S0-02; how to deploy them: `docs/runbooks/azure-environment.md`) but have never been deployed, and there is no Dockerfile and no deploy workflow. `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
 
 **Planned** (`docs/03` §6, `docs/04`, `docs/12` §6, backlog S0-02, S0-03, S0-07, S7-05):
 
 1. **Infra (S0-02, S7-05).** One set of Bicep templates in `infra/`, with one parameter file per environment (`dev`, `prod`), in UAE North. It creates:
    - Container Apps for the API (1 to 10 replicas) and the worker (exactly 1);
    - Static Web Apps;
-   - a PostgreSQL 16 Flexible Server (zone-redundant HA in prod; private endpoints in prod);
+   - a PostgreSQL 16 Flexible Server (zone-redundant HA in prod) and Key Vault, both only through private endpoints in a VNet, in dev and prod (Q104);
    - Web PubSub (hub `nexus`), Key Vault, Container Registry, Application Insights and Log Analytics;
    - managed identities.
 
@@ -478,7 +483,7 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 
 1. Ask DATOMS for the new key with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read, `events_read` (Q77). Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
 2. **Before** you install it, check it once from an approved machine with the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
-3. **[waiting for Azure]** Add it as a new version of the DATOMS token secret in the environment's Key Vault. The secret name is set by the S0-02 Bicep and is not defined yet. Then restart the **worker** (a new revision). The API does not read it.
+3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (prod only for now; secret list in `azure-environment.md` section 5) from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session. Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
 4. Check the health page:
    - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
    - `api_call` shows 200s;
@@ -525,7 +530,7 @@ Phase 1 reads only DATOMS (`docs/13`). A new source is a new package `packages/c
 
 **Infrastructure and security**
 
-- [ ] Bicep for dev and prod. Private endpoints for PostgreSQL and Key Vault in prod. Firewall: only the Container Apps reach the database (S7-02).
+- [ ] Bicep for dev and prod (S0-02 dev, S7-05 prod). Private endpoints for PostgreSQL and Key Vault in dev and prod, NSGs on every subnet, no firewall rule; checked by S7-02.
 - [ ] `APP_ENV`, `CORS_ALLOWED_ORIGINS`, `TRUST_PROXY=1` and TLS database URLs are set. The database marker says `prod`. The real Flexible Server check is done (`docs/12` §6).
 - [ ] The `X-Forwarded-For` audit check passes (Q46).
 - [ ] The web CSP and security headers pass a header scan, and sign-in and the map still work (S7-02).

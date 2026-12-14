@@ -37,3 +37,7 @@ apps/web/e2e-nav/results/
 
 # stray test-run logs in the repo root
 /*.log
+
+# Bicep build output (ARM JSON may hold parameter values); build into a temp folder instead (S0-02 L1)
+infra/**/*.json
+!infra/bicepconfig.json

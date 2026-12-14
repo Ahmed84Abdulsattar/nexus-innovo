@@ -7,7 +7,8 @@
 > Changed on 2026-10-14 (decisions by Ahmed on the S1/S2 sprint plans): new tasks S1-10, S3-08 and S3-09 added below. `Nexus_Phase1_Sprint_Plan.xlsx` needs the same three rows added by hand.
 > Changed on 2026-10-12 (DATOMS provisional test key, docs/07 section 3): the S2 sprint dependency and S2-02 (Steps, External blocker, Acceptance check) now show S2-02 as unblocked.
 > Changed on 2026-10-22 (decisions by Ahmed, branch `S3-03-decisions-docs`): new task S1-11; new steps in S3-03 (DATOMS key file), S4-01 (rollups and retention, I6; replaces a hand-written note) and S7-02 (ArcGIS asset self-hosting, L6). Made in the spreadsheet, then regenerated with `scripts/gen-backlog.py`.
-> Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Same day, security re-check: S7-02 step 3 also checks the NSGs, the NAT gateway and the Key Vault grants. Final pass: S0-03 step 5 (deploy fails if `NEXUS_VAULT_PLACEHOLDERS` is set). Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-12-14 (S0-02 security review M2/M3, Q104 answered by Ahmed; branch `S0-02-azure-dev-bicep`): S7-02 rewritten (private network built in S0-02 and checked on dev, merged before S7-05, new acceptance check); S7-05 step 3 and dependency on S7-02. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 
 ## Sprints
 
@@ -64,6 +65,7 @@
   2. On merge to main: build Docker images for api and worker, push to Azure Container Registry, deploy to Container Apps (dev).
   3. Test by merging a small change and seeing it live.
   4. Add `pnpm audit --prod` to the PR pipeline. Check whether `@vaadin/vaadin-usage-statistics` (pulled in by `@arcgis/core`) sends usage data at run time, and disable it if it does (security review of S0-09, item I6, 2026-10-14). This step needs no Azure access and is done ahead of the rest of S0-03.
+  5. The deploy job fails at once if `NEXUS_VAULT_PLACEHOLDERS` is set (first step: `test -z "${NEXUS_VAULT_PLACEHOLDERS:-}"`) and never runs `infra/scripts/deploy-with-placeholders.sh`: placeholder runs overwrite secrets if misused and are manual, by an Owner (`docs/runbooks/azure-environment.md` 4.2; S0-02 security final pass P1).
 - **Output when done:** Merge to main = deployed to dev
 - **Now done by:** You (backend)
 - **Requirement:** Foundation
@@ -902,21 +904,22 @@
 - **Estimate (days):** 2
 - **Acceptance check:** New parameter types appear with no code change
 
-### S7-02 · Security hardening: private endpoints, key rotation, firewall rules, web security headers
+### S7-02 · Security hardening: private network checks, key rotation, firewall rules, web security headers
 - **Sprint:** S7
 - **Week:** W2
 - **Work package:** Security
-- **Steps (how to do it):** 1. Put PostgreSQL and Blob behind private endpoints.
+- **Steps (how to do it):** 1. Private network (built in S0-02, `infra/modules/network.bicep`, Q104 answered by Ahmed 2026-12-14; this task checks it on dev and closes the gaps): the Container Apps environment is VNet-integrated; PostgreSQL and Key Vault are reachable only through private endpoints with private DNS zones; `publicNetworkAccess` is Disabled on PostgreSQL, Key Vault and Storage; there is no 0.0.0.0 ("Azure services") or any other firewall rule. Decide Q104 (c) and (d).
   2. Rotate keys in Key Vault.
-  3. Firewall: only Container Apps can reach the database.
+  3. Firewall: only the Container Apps environment (and the temporary ops container) can reach the database, through the private endpoint. Check the NSGs of S0-02 (`snet-pe` in only from `snet-aca` and `snet-ops`; `snet-ops` no inbound) and the NAT gateway egress (runbook `azure-environment.md` checks 7.2 and 7.7). No person or group has a role on Key Vault; the hand-made secrets are written only by the `ops` identity (security re-check N1, N5).
   4. Web app security headers and CSP (docs/08 §6) in staticwebapp.config.json: a CSP that allows only the MSAL (Entra) and ArcGIS domains plus the API and Web PubSub hosts; HSTS, X-Content-Type-Options, Referrer-Policy, frame-ancestors none. (Added by the S0 plan, 2026-10-09.)
   5. ArcGIS (security review of S0-09, PR #19, accepted by Ahmed 2026-10-14): the ArcGIS SDK puts the key in tile, style and elevation URLs (`token=`). Exclude `*.arcgis.com` and `*.arcgisonline.com` from App Insights automatic dependency tracking and strip `token=` in a telemetry initializer. CSP for the map (assets self-hosted, decision L6): `script-src 'self' 'wasm-unsafe-eval'`; `worker-src 'self' blob:`; `img-src 'self' data: blob: https://*.arcgis.com`; `connect-src` with `https://*.arcgis.com` (basemapstyles-api, ibasemaps-api, elevation3d, basemaps3d, static); `font-src 'self'`; check Calcite styles under `style-src`; no `unsafe-eval` (verify with a report-only CSP first). `Referrer-Policy: strict-origin-when-cross-origin`, never `no-referrer` (the ArcGIS key is referrer-restricted). Details in docs/09.
   6. ArcGIS asset self-hosting (decision L6, Ahmed 2026-10-22) is a separate PR merged before this task: copy the needed `@arcgis/core` assets and set `esriConfig.assetsPath`, so the CSP in step 5 needs no Esri CDN (docs/09 section 1).
+  7. Merged, and its acceptance checks passed on dev, **before S7-05**: S7-05 then adds `prod` back to `environmentName` in `infra/main.bicep` and `prod.bicepparam` back to the CI `bicep` job (security review M2 of S0-02).
 - **Output when done:** Data not reachable from the internet; the web app sends a CSP and security headers
 - **Now done by:** You (backend)
 - **Requirement:** Innovo: security
 - **Estimate (days):** 2
-- **Acceptance check:** Databases unreachable from internet; a header scan of the prod web URL shows the CSP and security headers, and sign-in and the map still work with the CSP on
+- **Acceptance check:** On dev: `az postgres flexible-server firewall-rule list` is empty; `az postgres flexible-server show --query network.publicNetworkAccess` and `az keyvault show --query properties.publicNetworkAccess` both say `Disabled`; the database does not answer from the internet; the apps reach the database and Key Vault through the private endpoints. A header scan of the web URL shows the CSP and security headers, and sign-in and the map still work with the CSP on
 
 ### S7-03 · Explorer screens: site and device picker, parameter tiles, chart with ranges and compare
 - **Sprint:** S7
@@ -952,10 +955,11 @@
 - **Work package:** Hardening
 - **Steps (how to do it):** 1. Deploy 'nexus-prod' from the same Bicep files.
   2. Separate keys and Entra settings for production.
+  3. After S7-02: add `prod` back to `environmentName` in `infra/main.bicep` and `infra/env/prod.bicepparam` back to the CI `bicep` job; assign the Deny policies for public network access on `rg-nexus-prod` before the first deploy (`docs/runbooks/azure-environment.md` section 4.3).
 - **Output when done:** Production environment ready
 - **Now done by:** You (backend)
 - **Requirement:** Foundation
-- **Depends on:** S0-02
+- **Depends on:** S0-02, S7-02
 - **Estimate (days):** 1
 - **Acceptance check:** Prod built from the same Bicep files
 

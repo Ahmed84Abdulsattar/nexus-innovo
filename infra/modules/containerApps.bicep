@@ -1,0 +1,266 @@
+// The two long-running Container Apps:
+//   api      NestJS API, external HTTPS ingress, 1..10 replicas on HTTP load (docs/03 section 2)
+//   worker   the only DATOMS caller, no ingress, exactly 1 replica (leader lock; docs/03 section 2)
+// The migrate job is in migrateJob.bicep (it must exist before the app secrets do).
+// Settings follow docs/04 "Environment variables" and the deploy assertions of docs/12 section 6.
+// Secrets are Key Vault references read with each app's own identity; no value is in this file.
+// Dev only: an empty image name runs the pinned public placeholder (before S0-03 builds images).
+// Prod never falls back: an empty image there fails the deployment.
+import { placeholderImage, kvReference, envValue, envFromVault } from 'shared.bicep'
+
+param location string
+param tags object
+param environmentId string
+
+@allowed(['dev', 'prod'])
+param appEnv string
+
+param keyVaultUri string
+param registryServer string
+
+@description('Key Vault item names, see main.bicep.')
+param vaultItems object
+
+param appInsightsName string
+param apiName string
+param workerName string
+param apiIdentityId string
+param apiIdentityClientId string
+param workerIdentityId string
+param workerIdentityClientId string
+param apiImage string
+param workerImage string
+param apiCpu string
+param apiMemory string
+param apiMinReplicas int
+param apiMaxReplicas int
+param workerCpu string
+param workerMemory string
+param entraTenantId string
+param entraApiClientId string
+param entraApiAudience string
+param entraWebClientId string
+param corsAllowedOrigins string
+param webPubSubEndpoint string
+param webPubSubHub string
+param liveMode string
+param logLevel string
+param datomsLive bool
+param datomsMaxShareCeiling string
+param datomsOrgId string
+param datomsMonthlyCreditAllowance string
+param arcgisKeyConfigured bool
+
+var placeholderAllowed = appEnv == 'dev'
+var apiIsPlaceholder = placeholderAllowed && empty(apiImage)
+var apiPort = apiIsPlaceholder ? 80 : 3000
+
+// Not a secret: Application Insights accepts telemetry only with an Entra token (DisableLocalAuth).
+resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: appInsightsName
+}
+
+var telemetryEnv = envValue('APPLICATIONINSIGHTS_CONNECTION_STRING', appInsights.properties.ConnectionString)
+
+// ---------------------------------------------------------------------
+// api
+// ---------------------------------------------------------------------
+var apiVaultRefs = concat(
+  [kvReference(vaultItems.databaseUrlApi, keyVaultUri, apiIdentityId)],
+  arcgisKeyConfigured ? [kvReference(vaultItems.arcgisApiKey, keyVaultUri, apiIdentityId)] : []
+)
+
+// AUTH_MODE is deliberately absent (never `dev` outside local, docs/08 section 7). PORT keeps its default 3000.
+var apiEnv = concat(
+  [
+    envValue('NODE_ENV', 'production')
+    envValue('APP_ENV', appEnv)
+    envValue('ENTRA_TENANT_ID', entraTenantId)
+    envValue('ENTRA_API_CLIENT_ID', entraApiClientId)
+    envValue('ENTRA_API_AUDIENCE', entraApiAudience)
+    envValue('ENTRA_WEB_CLIENT_ID', entraWebClientId)
+    envFromVault('DATABASE_URL', vaultItems.databaseUrlApi)
+    envValue('CORS_ALLOWED_ORIGINS', corsAllowedOrigins)
+    // Container Apps ingress with nothing in front of it (Q46). Change only with docs/08 section 6.
+    envValue('TRUST_PROXY', '1')
+    envValue('KEY_VAULT_URI', keyVaultUri)
+    envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
+    envValue('WEB_PUBSUB_HUB', webPubSubHub)
+    envValue('LIVE_MODE', liveMode)
+    telemetryEnv
+    envValue('LOG_LEVEL', logLevel)
+    // Picks the user-assigned identity for @azure/identity (Web PubSub, Key Vault, Azure Monitor).
+    envValue('AZURE_CLIENT_ID', apiIdentityClientId)
+  ],
+  arcgisKeyConfigured ? [envFromVault('ARCGIS_API_KEY', vaultItems.arcgisApiKey)] : []
+)
+
+// /health/live is the one @Public route (docs/10). The placeholder image has no such route.
+var apiHealthProbes = [
+  {
+    type: 'Startup'
+    httpGet: {
+      path: '/health/live'
+      port: apiPort
+    }
+    periodSeconds: 5
+    failureThreshold: 24
+  }
+  {
+    type: 'Liveness'
+    httpGet: {
+      path: '/health/live'
+      port: apiPort
+    }
+    periodSeconds: 30
+    failureThreshold: 3
+  }
+]
+var apiProbes = apiIsPlaceholder ? [] : apiHealthProbes
+
+resource api 'Microsoft.App/containerApps@2024-03-01' = {
+  name: apiName
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${apiIdentityId}': {}
+    }
+  }
+  properties: {
+    environmentId: environmentId
+    workloadProfileName: 'Consumption'
+    configuration: {
+      activeRevisionsMode: 'Single'
+      ingress: {
+        external: true
+        targetPort: apiPort
+        transport: 'http'
+        allowInsecure: false
+        traffic: [
+          {
+            latestRevision: true
+            weight: 100
+          }
+        ]
+      }
+      registries: [
+        {
+          server: registryServer
+          identity: apiIdentityId
+        }
+      ]
+      secrets: apiVaultRefs
+    }
+    template: {
+      containers: [
+        {
+          name: 'api'
+          image: apiIsPlaceholder ? placeholderImage : apiImage
+          resources: {
+            cpu: json(apiCpu)
+            memory: apiMemory
+          }
+          env: apiEnv
+          probes: apiProbes
+        }
+      ]
+      scale: {
+        minReplicas: apiMinReplicas
+        maxReplicas: apiMaxReplicas
+        rules: [
+          {
+            name: 'http-load'
+            http: {
+              metadata: {
+                concurrentRequests: '50'
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------
+// worker
+// ---------------------------------------------------------------------
+var workerVaultRefs = concat(
+  [kvReference(vaultItems.databaseUrlWorker, keyVaultUri, workerIdentityId)],
+  datomsLive ? [kvReference(vaultItems.datomsToken, keyVaultUri, workerIdentityId)] : []
+)
+
+// Unset (no monthly bound) when the contract figure is not known yet (Q5).
+var monthlyAllowanceEnv = empty(datomsMonthlyCreditAllowance) ? [] : [envValue('DATOMS_MONTHLY_CREDIT_ALLOWANCE', datomsMonthlyCreditAllowance)]
+
+var workerEnv = concat(
+  [
+    envValue('NODE_ENV', 'production')
+    envValue('APP_ENV', appEnv)
+    envFromVault('WORKER_DATABASE_URL', vaultItems.databaseUrlWorker)
+    // Fixtures unless true. Outside prod a live worker also needs poll.subset_external_ids (ADR 0005).
+    envValue('DATOMS_LIVE', datomsLive ? 'true' : 'false')
+    envValue('DATOMS_ORG_ID', datomsOrgId)
+    // Required in every environment: at most 0.1 in dev, 1 in prod (docs/12 section 6; main.bicep clamps dev).
+    envValue('DATOMS_MAX_SHARE_CEILING', datomsMaxShareCeiling)
+    envValue('KEY_VAULT_URI', keyVaultUri)
+    envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
+    envValue('WEB_PUBSUB_HUB', webPubSubHub)
+    envValue('LIVE_MODE', liveMode)
+    telemetryEnv
+    envValue('LOG_LEVEL', logLevel)
+    envValue('AZURE_CLIENT_ID', workerIdentityClientId)
+  ],
+  datomsLive ? [envFromVault('DATOMS_TOKEN', vaultItems.datomsToken)] : [],
+  monthlyAllowanceEnv
+)
+
+resource worker 'Microsoft.App/containerApps@2024-03-01' = {
+  name: workerName
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${workerIdentityId}': {}
+    }
+  }
+  properties: {
+    environmentId: environmentId
+    workloadProfileName: 'Consumption'
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: [
+        {
+          server: registryServer
+          identity: workerIdentityId
+        }
+      ]
+      secrets: workerVaultRefs
+    }
+    template: {
+      containers: [
+        {
+          name: 'worker'
+          image: placeholderAllowed && empty(workerImage) ? placeholderImage : workerImage
+          resources: {
+            cpu: json(workerCpu)
+            memory: workerMemory
+          }
+          env: workerEnv
+        }
+      ]
+      // Exactly one replica. During a revision change two may overlap briefly; the leader lock makes
+      // that safe (runbook.md section 7.4).
+      scale: {
+        minReplicas: 1
+        maxReplicas: 1
+      }
+    }
+  }
+}
+
+output apiFqdn string = api.properties.configuration.ingress.fqdn
+output workerName string = worker.name
