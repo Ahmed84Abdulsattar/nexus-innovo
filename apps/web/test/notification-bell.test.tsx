@@ -94,6 +94,29 @@ describe('the bell in the header', () => {
     expect(bell).toHaveTextContent('3');
   });
 
+  it('Q101: with a count it opens the unread events of the whole unread window; without one the default view', async () => {
+    unread({ count: 3, capped: false });
+    renderHeader(signedIn(WITH_EVENTS));
+    const bell = await within(banner()).findByRole('link', { name: 'Notifications, 3 unread' });
+    expect(bell).toHaveAttribute('href', '/notifications?range=30d&unread=1');
+  });
+
+  it('Q101: a capped count opens the unread view too; a failed count the default view', async () => {
+    unread({ count: 100, capped: true });
+    const { unmount } = renderHeader(signedIn(WITH_EVENTS));
+    expect(
+      await within(banner()).findByRole('link', { name: 'Notifications, more than 99 unread' }),
+    ).toHaveAttribute('href', '/notifications?range=30d&unread=1');
+    unmount();
+    unread({ title: 'Internal Server Error', status: 500, detail: 'x', type: 'about:blank' }, 500);
+    renderHeader(signedIn(WITH_EVENTS));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(banner()).getByRole('link', { name: 'Notifications' })).toHaveAttribute(
+      'href',
+      '/notifications',
+    );
+  });
+
   it('shows "99+" when the API caps the count', async () => {
     unread({ count: 100, capped: true });
     renderHeader(signedIn(WITH_EVENTS));

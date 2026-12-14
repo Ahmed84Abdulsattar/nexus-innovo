@@ -216,10 +216,20 @@ for (const viewport of [
       await page.goto('/');
       await signInAs(page, 'Admin');
       const bell = page.getByRole('banner').getByRole('link', { name: /^Notifications/ });
-      await expect(bell).toBeVisible();
+      // Wait for the count: only a bell with a count opens the unread view.
+      await expect(bell).toHaveAttribute('aria-label', /unread$/);
       const before = (await bell.getAttribute('aria-label')) ?? '';
       await bell.click();
+      // Q101: with a count the bell opens the unread events of the whole unread window.
+      await expect(page).toHaveURL(/\/notifications\?range=30d&unread=1$/);
       await expect(page.getByRole('heading', { level: 1, name: 'Notifications' })).toBeVisible();
+      await expect(page.getByRole('checkbox', { name: 'Unread only' })).toBeChecked();
+      // Back to the default view (7 days, every event) for the rest of the flow.
+      // A click, then the URL: the box is controlled by the URL, so it changes only after the navigation.
+      await page.getByRole('checkbox', { name: 'Unread only' }).click();
+      await expect(page).toHaveURL(/\/notifications\?range=30d$/);
+      await page.getByRole('combobox', { name: 'Time' }).selectOption('7d');
+      await expect(page).toHaveURL(/\/notifications$/);
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
       // A table row at 1440 px, a card at 390 px (the Category filter also lists the value, hidden in its menu).
       const item = (text: string) =>
@@ -241,17 +251,61 @@ for (const viewport of [
       await expect(page.getByText('E2E crane activity 100')).toBeVisible();
 
       await page.getByRole('combobox', { name: 'Category' }).selectOption('violation');
+      await expect(page).toHaveURL(/category=violation/);
       await expect(page.getByText('E2E fuel below 20 %')).toBeVisible();
       await expect(page.getByText('E2E fuel back above 20 %')).toBeVisible();
       await page.getByRole('button', { name: 'Mark read' }).first().click();
       await expect(bell).not.toHaveAttribute('aria-label', before);
 
+      // A category filter: "Mark these read" marks the loaded events one by one, never a marker (security review L3).
+      await page.getByRole('button', { name: 'Mark these read' }).click();
+      await page
+        .getByRole('alertdialog', { name: 'Mark these read?' })
+        .getByRole('button', { name: 'Mark these read' })
+        .click();
+      await expect(page.getByText('Unread', { exact: true })).toHaveCount(0);
+      expect(
+        await withDb(
+          async (q) =>
+            (
+              (await q('SELECT count(*)::int AS n FROM events.read_marker')) as {
+                rows: { n: number }[];
+              }
+            ).rows[0]!.n,
+        ),
+      ).toBe(0);
+
+      // The project filter only, over the bell's 30-day window (Q100: a narrower period is "Mark these read"):
+      // "Mark all read" moves that project's marker.
+      await page.getByRole('combobox', { name: 'Category' }).selectOption('');
+      await expect(page).not.toHaveURL(/category=/);
+      await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
+      await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
+      await expect(page).toHaveURL(new RegExp(`\\?project=${PROJECT_01}&range=30d$`));
+      await expect(item('E2E crane activity 120')).toBeVisible();
+      // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
+      // "Mark all read" covers only what the list was read with, so the late event stays unread.
+      await withDb(async (q) => {
+        await q("DELETE FROM events.event WHERE source_system = 'sample' AND external_id = $1", [
+          `${TAG}-late`,
+        ]);
+        await q(
+          `INSERT INTO events.event (occurred_at, source_system, external_id, asset_id, category, title, message,
+                                     source_state, payload)
+           SELECT now() - interval '1 hour', 'sample', $1, id, 'violation', 'E2E recorded late', 'E2E recorded late',
+                  'violation', '{"entityType":"asset","ruleName":"E2E recorded late","ruleParams":[]}'::jsonb
+             FROM core.asset WHERE external_id = $2`,
+          [`${TAG}-late`, `${TAG}-2`],
+        );
+      });
       await page.getByRole('button', { name: 'Mark all read' }).click();
       await page
         .getByRole('alertdialog', { name: 'Mark all read?' })
         .getByRole('button', { name: 'Mark all read' })
         .click();
-      await expect(page.getByText('Unread', { exact: true })).toHaveCount(0);
+      await expect(item('E2E recorded late').first()).toBeVisible();
+      await expect(page.getByText('Unread', { exact: true })).toHaveCount(1);
+      await expect(item('E2E recorded late').first()).toContainText('Unread');
     });
 
     test('site user: only project 02, and none of the moved asset from before the move', async ({
@@ -270,14 +324,32 @@ for (const viewport of [
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
     });
 
-    test('the device card shows recent events', async ({ page }) => {
+    test('the device card shows recent events; "See all" lists the same events of the asset', async ({
+      page,
+    }) => {
       await page.goto('/');
       await signInAs(page, 'Admin');
       await page.goto(`/assets/${movedId}`);
       const panel = page.getByRole('region', { name: 'Recent DATOMS events' });
       await expect(panel.getByText('E2E low oil pressure')).toBeVisible();
+      // The moved asset's events from both projects: before the move (01) and after it (02).
+      await expect(panel.getByText('E2E fuel below 20 %')).toBeVisible();
       await checkPage(page);
       await shot(page, `device-card-events-${viewport.name}`);
+
+      // Q90: "See all" filters by the asset only, so the list shows the same three events.
+      const seeAll = panel.getByRole('link', { name: 'See all in Notifications' });
+      await expect(seeAll).toHaveAttribute('href', `/notifications?asset=${movedId}`);
+      await seeAll.click();
+      await expect(page).toHaveURL(new RegExp(`/notifications\\?asset=${movedId}$`));
+      const rows = page.locator('main tr:visible, main article:visible');
+      for (const text of [
+        'E2E low oil pressure',
+        'E2E fuel below 20 %',
+        'E2E fuel back above 20 %',
+      ]) {
+        await expect(rows.filter({ hasText: text })).toHaveCount(1);
+      }
     });
 
     test('a viewer has no bell, no item, a not-found page and the API answers 403', async ({

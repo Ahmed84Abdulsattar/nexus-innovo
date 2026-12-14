@@ -29,6 +29,8 @@ type Injected = Awaited<ReturnType<NestFastifyApplication['inject']>>;
 
 export interface NewEvent {
   at: Date;
+  /** When Nexus stored it (`received_at`); default the database's now(). */
+  receivedAt?: Date;
   asset?: string | null;
   project?: string | null;
   category?: string | null;
@@ -150,9 +152,9 @@ export async function createEventsFixture(): Promise<EventsFixture> {
       ...e.payload,
     };
     const { rows } = await admin.query<{ id: string; at: string }>(
-      `INSERT INTO events.event (occurred_at, source_system, external_id, asset_id, project_id, category,
+      `INSERT INTO events.event (occurred_at, received_at, source_system, external_id, asset_id, project_id, category,
                                  source_state, title, message, payload)
-       VALUES ($1, 'datoms', $2, $3, $4, $5, $6, '', $7, $8::jsonb)
+       VALUES ($1, COALESCE($9::timestamptz, now()), 'datoms', $2, $3, $4, $5, $6, '', $7, $8::jsonb)
        RETURNING id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
       [
         e.at.toISOString(),
@@ -163,6 +165,7 @@ export async function createEventsFixture(): Promise<EventsFixture> {
         e.trigger === undefined ? 'violation' : e.trigger,
         e.message === undefined ? 'Message' : e.message,
         JSON.stringify(payload),
+        e.receivedAt?.toISOString() ?? null,
       ],
     );
     const row = rows[0] as { id: string; at: string };

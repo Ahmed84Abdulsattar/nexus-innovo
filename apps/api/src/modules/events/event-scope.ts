@@ -42,8 +42,9 @@ export interface EventScopeFilters {
   /** Only these events: (id, occurred_at as text with microseconds). */
   pairs?: readonly { id: string; occurredAt: string }[] | undefined;
   /**
-   * Only events this user has not read: later than the global marker (`globalReadBefore`, folded in here) and than
-   * the marker of the event's project, and with no `event_read` row (docs/06 section 3, item 11).
+   * Only events this user has not read: STORED by Nexus (`received_at`) after the global marker (`globalReadBefore`,
+   * folded in here) and after the marker of the event's project, and with no `event_read` row (docs/06 section 3,
+   * item 11; Q89: a marker covers what Nexus had received, so an event DATOMS records late stays unread).
    */
   unreadFor?:
     | {
@@ -51,7 +52,8 @@ export interface EventScopeFilters {
         globalReadBefore: string | null;
         /**
          * The oldest project marker when EVERY in-scope project has one (else null): every unread event of branches
-         * (a) and (b) is later than it, so it is added as a plain bound the planner can use (no change of result).
+         * (a) and (b) was received after it, so it is added as a plain `received_at` bound the planner can use with
+         * `event_received_idx` (no change of result).
          */
         projectFloor?: string | null;
       }
@@ -96,15 +98,15 @@ function conditions(f: EventScopeFilters, projectMarker: boolean): RawBuilder<Sq
   }
   if (f.unreadFor !== undefined) {
     const { userId, globalReadBefore } = f.unreadFor;
+    // Markers are compared with `received_at` (when Nexus stored the event), never `occurred_at` (Q89).
     if (globalReadBefore !== null) {
-      out.push(sql<SqlBool>`e.occurred_at > ${globalReadBefore}::timestamptz`);
+      out.push(sql<SqlBool>`e.received_at > ${globalReadBefore}::timestamptz`);
     }
     if (projectMarker) {
-      // A lower bound per project (not a NOT EXISTS), so a period-driven plan reads only the unread part of the index.
-      out.push(sql<SqlBool>`e.occurred_at > COALESCE(rm.read_before, '-infinity'::timestamptz)`);
+      out.push(sql<SqlBool>`e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)`);
       const floor = f.unreadFor.projectFloor;
       if (floor !== undefined && floor !== null) {
-        out.push(sql<SqlBool>`e.occurred_at > ${floor}::timestamptz`);
+        out.push(sql<SqlBool>`e.received_at > ${floor}::timestamptz`);
       }
     }
     out.push(sql<SqlBool>`NOT EXISTS (SELECT 1 FROM events.event_read r

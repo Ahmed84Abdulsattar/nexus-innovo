@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
   keepPreviousData,
+  type QueryClient,
 } from '@tanstack/react-query';
 import {
   eventPageSchema,
@@ -14,7 +15,7 @@ import {
   type MarkEventsReadBody,
   type UnreadCount,
 } from '@nexus/shared';
-import { api } from '../client';
+import { ApiError, api } from '../client';
 
 /**
  * DATOMS Customer Events as Nexus stores them (ADR 0015; D21-04a/04b). Every call reads Nexus's own
@@ -44,6 +45,44 @@ export interface EventListFilters {
 }
 
 type PageParam = { cursor: string; from: string; to: string } | undefined;
+
+/** The longest wait a 429's `Retry-After` may ask of an event read before its one retry. */
+const MAX_EVENT_RETRY_AFTER_MS = 30_000;
+
+function isTooMany(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 429;
+}
+
+/**
+ * The retry policy of the event reads. The API runs at most 4 event reads of one user at a time per
+ * replica and answers a fifth with 429 + `Retry-After` (docs/10 "Events"). The app's own reads stay
+ * under that, but several tabs can meet it, so a 429 is retried once, after `Retry-After` (the app
+ * default never retries a 4xx, api/errors.ts). Every other error keeps the query client's default.
+ */
+export function eventReadRetry(defaults: ReturnType<QueryClient['getDefaultOptions']>['queries']) {
+  const retry = defaults?.retry;
+  const retryDelay = defaults?.retryDelay;
+  return {
+    retry: (failureCount: number, error: Error): boolean => {
+      if (isTooMany(error)) return failureCount < 1;
+      if (typeof retry === 'function') return retry(failureCount, error);
+      if (typeof retry === 'number') return failureCount < retry;
+      return retry ?? failureCount < 3;
+    },
+    retryDelay: (failureCount: number, error: Error): number => {
+      if (isTooMany(error)) {
+        return Math.min((error.retryAfterSeconds ?? 1) * 1000, MAX_EVENT_RETRY_AFTER_MS);
+      }
+      if (typeof retryDelay === 'function') return retryDelay(failureCount, error);
+      if (typeof retryDelay === 'number') return retryDelay;
+      return Math.min(1000 * 2 ** failureCount, 30_000);
+    },
+  };
+}
+
+function useEventReadRetry() {
+  return eventReadRetry(useQueryClient().getDefaultOptions().queries);
+}
 
 function resolveWindow(window: EventWindow, now = Date.now()): { from: string; to: string } {
   if ('from' in window) return window;
@@ -85,7 +124,9 @@ export async function fetchEvents(
  * stay on screen.
  */
 export function useEventList(filters: EventListFilters, enabled: boolean) {
+  const retry = useEventReadRetry();
   return useInfiniteQuery({
+    ...retry,
     queryKey: [...eventsKey, 'list', filters],
     enabled,
     initialPageParam: undefined as PageParam,
@@ -104,7 +145,9 @@ export function useEventList(filters: EventListFilters, enabled: boolean) {
 
 /** The newest events of one project (the project page's "Recent events" box). */
 export function useProjectEvents(projectId: string, limit: number, enabled: boolean) {
+  const retry = useEventReadRetry();
   return useQuery({
+    ...retry,
     queryKey: [...eventsKey, 'project', projectId, limit],
     enabled,
     queryFn: () => fetchEvents({ projectId, window: { hours: 7 * 24 } }, undefined, limit),
@@ -127,7 +170,9 @@ export async function fetchAssetEvents(assetId: string, limit: number): Promise<
 }
 
 export function useAssetEvents(assetId: string, limit: number, enabled: boolean) {
+  const retry = useEventReadRetry();
   return useQuery({
+    ...retry,
     queryKey: [...eventsKey, 'asset', assetId, limit],
     enabled,
     queryFn: () => fetchAssetEvents(assetId, limit),
@@ -145,7 +190,9 @@ export async function fetchUnreadCount(): Promise<UnreadCount> {
 
 /** Polled every 60 s while the tab is visible, and again when the window gets focus. */
 export function useUnreadEventCount(enabled: boolean) {
+  const retry = useEventReadRetry();
   return useQuery({
+    ...retry,
     queryKey: [...eventsKey, 'unread-count'],
     enabled,
     queryFn: fetchUnreadCount,
@@ -170,6 +217,57 @@ export function useMarkEventsRead() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: markEventsRead,
+    onSettled: () => client.invalidateQueries({ queryKey: eventsKey }),
+  });
+}
+
+/** At most this many events per `POST /v1/events/read` with `items` (the API's limit). */
+export const MARK_READ_BATCH = 200;
+
+/** What "Mark all read" / "Mark these read" on the Notifications list sends. */
+export interface MarkSeenInput {
+  /**
+   * Move the caller's marker first (an unfiltered list: global; a project-only list: that project), to `before` =
+   * the list's `asOf`. Omitted for a list filtered by asset or category: a marker would cover far more than the
+   * list shows (security review L3), so only the loaded events are marked.
+   */
+  marker?: { projectId?: string | undefined; before: string } | undefined;
+  /** The loaded events. The unread ones a marker does not cover are marked one by one, 200 per request. */
+  events: readonly EventItem[];
+}
+
+/**
+ * "Mark all read" and "Mark these read" (D21-04h). With a marker, the API moves it to the list's `asOf`, which is
+ * already 120 s before the list was read (Q89, security review L1), so events shown on screen but stored in those
+ * last 120 s are not covered: they were seen, so they are marked one by one, like every loaded event without a marker.
+ */
+export async function markSeen(input: MarkSeenInput): Promise<void> {
+  let readBefore: string | null = null;
+  const marker = input.marker;
+  if (marker) {
+    const moved = await markEventsRead({
+      all: true,
+      ...(marker.projectId ? { projectId: marker.projectId } : {}),
+      before: marker.before,
+    });
+    readBefore = moved.readBefore ?? null;
+  }
+  // Both times are UTC text with microseconds from the API, so they compare as text.
+  const covered = (event: EventItem) =>
+    readBefore !== null &&
+    event.receivedAt <= readBefore &&
+    (!marker?.projectId || event.project?.id === marker.projectId);
+  const todo = input.events.filter((event) => !event.read && !covered(event));
+  for (let start = 0; start < todo.length; start += MARK_READ_BATCH) {
+    await markEventsRead({ items: todo.slice(start, start + MARK_READ_BATCH).map(readItem) });
+  }
+}
+
+/** `markSeen`, then every events query is asked again (only the API knows the read state). */
+export function useMarkSeen() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: markSeen,
     onSettled: () => client.invalidateQueries({ queryKey: eventsKey }),
   });
 }

@@ -471,7 +471,7 @@ Each user sees exactly the expected set, and `project` is always one of the call
 1. **`GET /v1/events/unread-count?projectId=` (`events.read`, scoped)** → `{ count, capped }`.
    - `count` is at most 100 (`capped: true` when 100 or more).
    - Counts the visible events with `occurred_at >= now − events.unread_window_days` that are unread.
-   - **Unread** means `occurred_at` later than the newer of the user's global marker and the marker of the event's in-scope project, and no `event_read` row.
+   - **Unread** means `received_at` (when Nexus stored the event) later than the newer of the user's global marker and the marker of the event's in-scope project, and no `event_read` row (Q89, D21-04h: an event DATOMS records late stays unread after "Mark all read"). The window above stays on `occurred_at`.
    - Implemented as `SELECT count(*) FROM (… LIMIT 100)`, so many unread events stop early.
 2. **`POST /v1/events/read` (`events.read`, scoped).** Body:
    - `{ items: [{ eventId, occurredAt }] }` (1 to 200), **or**
@@ -532,7 +532,8 @@ Each user sees exactly the expected set, and `project` is always one of the call
    - unread rows marked with text and a dot (never colour alone).
 3. **Read state:**
    - Opening a row's details or pressing "Mark read" posts `items`.
-   - "Mark all read" posts `{ all: true, projectId? }` with the project filter, after a confirm.
+   - The header bell with a count opens `/notifications?range=30d&unread=1` (the unread events of the whole unread window), with no count the default view (Q101, Ahmed 2026-12-08).
+   - "Mark all read" posts `{ all: true, projectId?, before }` with the project filter and `before` = the list's `asOf` (Q89), after a confirm. Only when no asset or category filter is set and the period covers the bell's whole unread window (30 days up to now). Otherwise the button is "Mark these read" and posts only the loaded unread events as `items`, 200 per request, never a marker (D21-04h security review L3; Q100, Ahmed 2026-12-08: the default 7-day view must not mark unseen events of 8 to 30 days ago).
    - The list and the bell count are invalidated afterwards.
 4. **Copy (fixed):** "Events as DATOMS records them, read every minute. An event DATOMS records more than a day late may be missing." (ADR 0015 §6).
 5. **States:**
@@ -552,7 +553,7 @@ Each user sees exactly the expected set, and `project` is always one of the call
 **Steps**
 1. **Device card (`DeviceCardPage.tsx`):** a "Recent DATOMS events" panel with `GET /v1/assets/{id}/events?limit=10`, shown only with `events.read` (no request otherwise).
    - Each row uses `EventItem` (compact).
-   - "See all" → `/notifications?asset=<id>&project=<projectId>`.
+   - "See all" → `/notifications?asset=<id>` (the asset only; changed in D21-04h by Q90, Ahmed 2026-12-07: it first also had `&project=<projectId>`, which hid a moved asset's events from its other projects).
    - "No events recorded for this asset in the last 7 days" when empty.
    - Refetch every 60 s while open (there is no `LiveProvider` yet).
    - Replace the "No recent alerts: DATOMS sends none (ADR 0014)" text.
@@ -756,7 +757,7 @@ D21-03a: as soon as Ahmed merges ADR 0015 (docs only, first)
   - Requirement: "A bell in the header with the unread count, and a list filtered by site (project), asset, category and time, with an unread-only option."
   - Source: "Nexus DB".
   - Sprint: "D21-04b, D21-04c, D21-04d".
-  - Acceptance: "Read / unread state is per user. 'Mark all read' moves one marker. The count covers `events.unread_window_days` (30) and shows '99+' above 99."
+  - Acceptance: "Read / unread state is per user. 'Mark all read' moves one marker (only on a view covering the whole unread window with no asset or category filter; otherwise 'Mark these read' marks the loaded events, Q100). The count covers `events.unread_window_days` (30) and shows '99+' above 99."
 
 **`docs/08-auth-and-access.md` [D21-04a]**
 - §3, after the `admin.projects.manage` paragraph, add: "**`events.read` (ADR 0015, D21-04)** covers `GET /v1/events`, `GET /v1/events/unread-count`, `POST /v1/events/read` and `GET /v1/assets/{assetId}/events`. The viewer role has none, so the Notifications nav item, the bell and the recent-events sections are hidden and never requested."

@@ -26,6 +26,14 @@ export const EVENT_CATEGORY_MAX_CHARS = 64;
 export const UNREAD_COUNT_CAP = 100;
 /** `POST /v1/events/read` marks at most this many events one by one. */
 export const MARK_READ_MAX_ITEMS = 200;
+/**
+ * `asOf` of the event lists is this many seconds BEFORE the database read the page (D21-04h security review L1).
+ * `received_at` is the start of the worker transaction that stored an event, and that transaction may commit after
+ * the list was read; so "Mark all read" with `before: asOf` covers only events committed before asOf minus this
+ * margin. It must be at least the longest worker events transaction (the D21-03e writer keeps them shorter). Events
+ * stored inside the margin stay unread (the safe side); the web marks the ones it showed one by one.
+ */
+export const EVENTS_AS_OF_MARGIN_SECONDS = 120;
 
 /**
  * `events.bell_categories` (core.setting, deploy-only, migration 0016; Q88 answered by Ahmed 2026-12-04): the
@@ -173,6 +181,12 @@ export const eventPageSchema = z.object({
   items: z.array(eventItemSchema),
   nextCursor: z.string().nullable(),
   window: z.object({ from: z.iso.datetime(), to: z.iso.datetime() }),
+  /**
+   * When Nexus read this page minus EVENTS_AS_OF_MARGIN_SECONDS (database time, UTC, microseconds). "Mark all read"
+   * sends the first page's `asOf` as `before`, so an event Nexus stores after the list was loaded stays unread (Q89),
+   * and so does one whose storing transaction was still open (security review L1).
+   */
+  asOf: z.iso.datetime(),
 });
 export type EventPage = z.infer<typeof eventPageSchema>;
 
@@ -195,6 +209,8 @@ export type UnreadCount = z.infer<typeof unreadCountSchema>;
  * Body of POST /v1/events/read: either `{ items: [{ eventId, occurredAt }] }` (1 to 200; `occurredAt` must equal the
  * stored time, because events and read state are partitioned by it) or `{ all: true, projectId?, before? }` (moves
  * the caller's marker, global or for one project, to `before`, default now, never later than now, never backwards).
+ * A marker covers the events Nexus had STORED by then (`receivedAt`), whenever they occurred (Q89): `before` is the
+ * `asOf` of the list the user was looking at, so an event stored after the list loaded stays unread.
  */
 export const markEventsReadBodySchema = z
   .strictObject({
@@ -205,7 +221,11 @@ export const markEventsReadBodySchema = z
       .optional(),
     all: z.literal(true).optional(),
     projectId: z.uuid().optional(),
-    before: historyTimeSchema.optional(),
+    before: historyTimeSchema
+      .optional()
+      .describe(
+        'The `asOf` of the list the user saw: events Nexus stored after it stay unread (Q89). Default now; a later time counts as now.',
+      ),
   })
   .refine((v) => (v.items === undefined) !== (v.all === undefined), {
     message: 'Send either `items` or `all: true`.',

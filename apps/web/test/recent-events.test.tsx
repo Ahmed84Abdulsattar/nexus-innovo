@@ -84,9 +84,10 @@ describe('device card', () => {
     expect(items[2]).toHaveTextContent('DG turned on');
     // The asset is the card's own: not repeated in each row.
     expect(within(list).queryByText(generator.name)).toBeNull();
+    // "See all" filters by the asset only (Q90): the list shows the same events as this panel.
     expect(within(panel).getByRole('link', { name: 'See all in Notifications' })).toHaveAttribute(
       'href',
-      `/notifications?project=${EVENT_PROJECT_A.id}&asset=${generator.id}`,
+      `/notifications?asset=${generator.id}`,
     );
     const request = eventRequests().find((r) => r.path === `/v1/assets/${generator.id}/events`)!;
     expect(request.query['limit']).toBe('10');
@@ -170,6 +171,11 @@ describe('asset side panel', () => {
     expect(within(list).getAllByRole('article')).toHaveLength(3);
     const request = eventRequests().find((r) => r.path === `/v1/assets/${generator.id}/events`)!;
     expect(request.query['limit']).toBe('5');
+    // "See all" filters by the asset only, never by the open project (Q90).
+    expect(within(panel).getByRole('link', { name: 'See all in Notifications' })).toHaveAttribute(
+      'href',
+      `/notifications?asset=${generator.id}`,
+    );
   });
 
   it('has no events section and asks nothing without events.read', async () => {

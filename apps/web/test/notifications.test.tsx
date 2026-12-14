@@ -1,21 +1,36 @@
 import type { PermissionKey } from '@nexus/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EventItem } from '../src/api/queries';
+import { ApiError } from '../src/api/client';
+import { markSeen, type EventItem } from '../src/api/queries';
+import { eventReadRetry } from '../src/api/queries/useEvents';
 import { AccessProvider, type Access } from '../src/auth';
 import { NotificationsPage } from '../src/features/notifications/NotificationsPage';
-import { customWindow, dubaiDayStart, recordedNote } from '../src/features/notifications/time';
-import { parseFilters, toSearchParams } from '../src/features/notifications/filters';
+import {
+  customWindow,
+  dubaiDayStart,
+  dubaiToday,
+  recordedNote,
+} from '../src/features/notifications/time';
+import {
+  coversUnreadWindow,
+  NO_FILTERS,
+  parseFilters,
+  toSearchParams,
+  unreadNotificationsLink,
+  unreadWindowFilters,
+} from '../src/features/notifications/filters';
 import {
   EVENT_ASSETS,
   EVENT_PROJECT_A,
   createEventsFake,
   eventsHandlers,
+  makeEvent,
   sampleEvents,
   type EventsFake,
 } from '../src/test/events';
@@ -62,8 +77,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+let client: QueryClient;
 function renderPage(search = '', as: Access = access) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <AccessProvider access={as}>
       <QueryClientProvider client={client}>
@@ -305,6 +321,28 @@ describe('filters in the URL', () => {
     expect(within(select).getAllByRole('option')).toHaveLength(6);
   });
 
+  it('QA M1: two filter changes before a re-render both stay in the URL', async () => {
+    renderPage('?category=violation');
+    await loaded();
+    const category = screen.getByRole('combobox', { name: 'Category' });
+    const time = screen.getByRole('combobox', { name: 'Time' });
+    // One act(): React renders once at the end, so the second handler still sees the first render's filters.
+    act(() => {
+      fireEvent.change(category, { target: { value: '' } });
+      fireEvent.change(time, { target: { value: '30d' } });
+    });
+    await waitFor(() => expect(currentSearch).toBe('?range=30d'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled(),
+    );
+    // And the other way round, with the project and the period.
+    act(() => {
+      fireEvent.change(time, { target: { value: '24h' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Unread only' }));
+    });
+    await waitFor(() => expect(currentSearch).toBe('?range=24h&unread=1'));
+  });
+
   it('filters by project and then by one of its assets', async () => {
     const user = userEvent.setup();
     renderPage();
@@ -446,22 +484,60 @@ describe('read state', () => {
 
   it('"Mark all read" asks first, then moves the marker for the chosen project', async () => {
     const user = userEvent.setup();
-    renderPage(`?project=${EVENT_PROJECT_A.id}`);
+    renderPage(`?project=${EVENT_PROJECT_A.id}&range=30d`);
     await loaded();
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
     expect(dialog).toHaveTextContent(EVENT_PROJECT_A.name);
     expect(posts()).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    // `before` is the asOf of the list on screen (Q89).
     await waitFor(() =>
-      expect(posts()[0]!.body).toEqual({ all: true, projectId: EVENT_PROJECT_A.id }),
+      expect(posts()[0]!.body).toEqual({
+        all: true,
+        projectId: EVENT_PROJECT_A.id,
+        before: expect.stringMatching(/Z$/),
+      }),
     );
     await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
   });
 
+  it('"Mark all read" leaves an event Nexus stored after the list was loaded unread (Q89)', async () => {
+    let clock = Date.now();
+    fake = createEventsFake({ events: sampleEvents(clock), now: () => clock });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage('?range=30d');
+    await loaded();
+    // asOf: the fake's clock when the list was read, minus the API's 120 s margin (security review L1).
+    const seenAt = new Date(clock - 120_000).toISOString();
+    // A minute later Nexus stores an event DATOMS recorded late: it happened two hours ago.
+    clock += 60_000;
+    fake.addEvent(
+      makeEvent(
+        120,
+        {
+          category: 'fault',
+          ruleTemplateName: 'Recorded late',
+          message: 'Recorded late',
+          receivedAt: new Date(clock - 1_000).toISOString(),
+        },
+        clock,
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
+    expect(dialog).toHaveTextContent('received when this list was loaded');
+    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    await waitFor(() => expect(posts()[0]!.body).toEqual({ all: true, before: seenAt }));
+    // The list is asked again: the late event is listed, and it is the only unread one.
+    await waitFor(() => expect(screen.getAllByText('Unread')).toHaveLength(1));
+    expect(rowWith('Recorded late')).toHaveTextContent('Unread');
+  });
+
   it('"Mark all read" without a project marks everything; Cancel sends nothing', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPage('?range=30d');
     await loaded();
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     await user.click(await screen.findByRole('button', { name: 'Cancel' }));
@@ -469,7 +545,191 @@ describe('read state', () => {
     await user.click(screen.getByRole('button', { name: 'Mark all read' }));
     const dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
-    await waitFor(() => expect(posts()[0]!.body).toEqual({ all: true }));
+    await waitFor(() =>
+      expect(posts()[0]!.body).toEqual({ all: true, before: expect.stringMatching(/Z$/) }),
+    );
+  });
+
+  it('L4: the button stays disabled until the list (and its asOf) is loaded', async () => {
+    renderPage('?range=30d');
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeDisabled();
+    await loaded();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled(),
+    );
+  });
+
+  it('Nit-2: a failed refetch disables the button again; the stale asOf is never sent', async () => {
+    const user = userEvent.setup();
+    renderPage('?range=30d');
+    await loaded();
+    const button = () => screen.getByRole('button', { name: 'Mark all read' });
+    await waitFor(() => expect(button()).toBeEnabled());
+    server.use(
+      http.get('*/v1/events', () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Error', status: 500, detail: 'Down.' },
+          { status: 500 },
+        ),
+      ),
+    );
+    await client.refetchQueries({ queryKey: ['events'] });
+    await waitFor(() => expect(button()).toBeDisabled());
+    await user.click(button());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(posts()).toHaveLength(0);
+    // The next good answer brings a fresh asOf and enables it again.
+    server.resetHandlers();
+    server.use(...eventsHandlers(fake));
+    await client.refetchQueries({ queryKey: ['events'] });
+    await waitFor(() => expect(button()).toBeEnabled());
+  });
+
+  it('L1: events shown on screen but stored inside the 120 s margin are marked one by one', async () => {
+    const clock = Date.now();
+    const base = sampleEvents(clock); // first: it restarts the fake's ids
+    const recent = makeEvent(
+      3,
+      {
+        category: 'fault',
+        ruleTemplateName: 'Stored a minute ago',
+        message: 'Stored a minute ago',
+        receivedAt: new Date(clock - 60_000).toISOString(),
+      },
+      clock,
+    );
+    fake = createEventsFake({ events: [...base, recent], now: () => clock });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage('?range=30d');
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark all read?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[0]!.body).toMatchObject({ all: true });
+    // Only the event the marker does not cover (stored after asOf), as the API names it.
+    expect(posts()[1]!.body).toEqual({
+      items: [{ eventId: recent.id, occurredAt: recent.occurredAt }],
+    });
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+  });
+
+  it('Q100: the default 7-day view is "Mark these read"; an unseen event 8 to 30 days old stays unread', async () => {
+    const clock = Date.now();
+    const base = sampleEvents(clock); // first: it restarts the fake's ids
+    const old = makeEvent(
+      10 * 24 * 60,
+      { category: 'fault', ruleTemplateName: 'Ten days ago', message: 'Ten days ago' },
+      clock,
+    );
+    fake = createEventsFake({ events: [...base, old], now: () => clock });
+    server.use(...eventsHandlers(fake));
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    expect(screen.queryByText('Ten days ago')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    const shown = screen.getAllByText('Unread').length;
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    expect(dialog).toHaveTextContent(`${shown} unread events loaded in this list`);
+    expect(dialog).toHaveTextContent("Events outside this list's period and filters");
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const body = posts()[0]!.body as { items: { eventId: string }[] };
+    expect(body).not.toHaveProperty('all');
+    expect(body.items).toHaveLength(shown);
+    expect(body.items.map((i) => i.eventId)).not.toContain(old.id);
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+    // No marker moved: the 30-day view (the bell's window) still shows the old event as unread.
+    expect(fake.readIds.has(old.id)).toBe(false);
+    await user.selectOptions(screen.getByLabelText('Time'), '30d');
+    await waitFor(() => expect(rowWith('Ten days ago')).toHaveTextContent('Unread'));
+    expect(screen.getAllByText('Unread')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled();
+  });
+
+  it('Q100: the last 24 hours are "Mark these read" and post only the loaded events of that day', async () => {
+    const user = userEvent.setup();
+    renderPage('?range=24h');
+    await loaded();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    const shown = screen.getAllByText('Unread').length;
+    expect(shown).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const body = posts()[0]!.body as { items: { eventId: string; occurredAt: string }[] };
+    expect(body).not.toHaveProperty('all');
+    expect(body.items).toHaveLength(shown);
+    const dayAgo = Date.now() - 24 * 3_600_000 - 60_000;
+    for (const item of body.items) expect(Date.parse(item.occurredAt)).toBeGreaterThan(dayAgo);
+  });
+
+  it('Q100: 30 days, or custom dates covering the last 30 days up to today, keep "Mark all read"', async () => {
+    const day = 86_400_000;
+    const wide = `?range=custom&from=${dubaiToday(Date.now() - 40 * day)}&to=${dubaiToday()}`;
+    for (const search of ['?range=30d', wide]) {
+      const { unmount } = renderPage(search);
+      await loaded();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled(),
+      );
+      unmount();
+    }
+    // Wide, but ending yesterday: today's events are not in it.
+    const past = `?range=custom&from=${dubaiToday(Date.now() - 40 * day)}&to=${dubaiToday(Date.now() - day)}`;
+    renderPage(past);
+    await screen.findByRole('button', { name: 'Mark these read' });
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+  });
+
+  it('L3: a list filtered by asset says "Mark these read" and marks only its loaded events, never a marker', async () => {
+    const user = userEvent.setup();
+    renderPage(`?asset=${EVENT_ASSETS.generator.id}`);
+    await loaded();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    expect(dialog).toHaveTextContent('3 unread events loaded in this list');
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const body = posts()[0]!.body as { items: { eventId: string }[]; all?: unknown };
+    expect(body.all).toBeUndefined();
+    const generatorIds = sampleEvents()
+      .filter((e) => e.asset?.id === EVENT_ASSETS.generator.id)
+      .map((e) => e.id);
+    expect(body.items.map((i) => i.eventId).sort()).toEqual([...generatorIds].sort());
+    await waitFor(() => expect(screen.queryByText('Unread')).toBeNull());
+    // Nothing left to mark: the button is disabled.
+    expect(screen.getByRole('button', { name: 'Mark these read' })).toBeDisabled();
+  });
+
+  it('L3: a category filter is "Mark these read" too and moves no marker', async () => {
+    const user = userEvent.setup();
+    renderPage('?category=fault');
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'Mark these read' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Mark these read?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Mark these read' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).not.toHaveProperty('all');
+  });
+
+  it('marks loaded events in requests of at most 200', async () => {
+    const clock = Date.now();
+    const many = Array.from({ length: 450 }, (_, n) =>
+      makeEvent(n + 1, { category: 'fault', message: `Event ${n}` }, clock),
+    );
+    fake = createEventsFake({ events: many, now: () => clock });
+    server.use(...eventsHandlers(fake));
+    await markSeen({ events: many });
+    expect(posts().map((p) => (p.body as { items: unknown[] }).items.length)).toEqual([
+      200, 200, 50,
+    ]);
+    expect(fake.readIds.size).toBe(450);
   });
 });
 
@@ -500,6 +760,50 @@ describe('states', () => {
     expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 
+  it('Low-2: a 429 is asked again once, after its Retry-After; a second 429 is shown', async () => {
+    let refused = 0;
+    const tooMany = () => {
+      refused += 1;
+      return HttpResponse.json(
+        { type: 'about:blank', title: 'Too Many Requests', status: 429, detail: 'Busy.' },
+        { status: 429, headers: { 'Retry-After': '1' } },
+      );
+    };
+    server.use(http.get('*/v1/events', tooMany, { once: true }));
+    const started = Date.now();
+    renderPage();
+    await loaded();
+    expect(refused).toBe(1);
+    expect(lists()).toHaveLength(1);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+
+    server.use(http.get('*/v1/events', tooMany));
+    await client.refetchQueries({ queryKey: ['events'] }).catch(() => undefined);
+    await waitFor(() => expect(refused).toBe(3));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests');
+    expect(lists()).toHaveLength(1);
+  });
+
+  it('Low-2: the event retry policy keeps the client default for every other error', () => {
+    const tooMany = new ApiError(429, undefined, 2);
+    const failed = new ApiError(500, undefined);
+    const off = eventReadRetry({ retry: false });
+    expect(off.retry(0, tooMany)).toBe(true);
+    expect(off.retry(1, tooMany)).toBe(false);
+    expect(off.retryDelay(0, tooMany)).toBe(2000);
+    expect(off.retry(0, failed)).toBe(false);
+    expect(eventReadRetry({ retryDelay: 5 }).retryDelay(0, new ApiError(429, undefined, 600))).toBe(
+      30_000,
+    );
+    expect(eventReadRetry({ retryDelay: 5 }).retryDelay(0, new ApiError(429, undefined))).toBe(
+      1000,
+    );
+    const policy = eventReadRetry({ retry: (count) => count < 2, retryDelay: () => 7 });
+    expect(policy.retry(1, failed)).toBe(true);
+    expect(policy.retry(2, failed)).toBe(false);
+    expect(policy.retryDelay(1, failed)).toBe(7);
+  });
+
   it('phones get cards, not a table', async () => {
     setWidth(390);
     renderPage();
@@ -521,6 +825,49 @@ describe('states', () => {
 });
 
 describe('helpers', () => {
+  it('Q101: the bell opens unread only over the narrowest period covering the unread window', () => {
+    const now = Date.parse('2026-12-08T08:00:00Z'); // 12:00 in Dubai
+    expect(unreadWindowFilters(30, now)).toEqual({ ...NO_FILTERS, range: '30d', unread: true });
+    expect(unreadWindowFilters(7, now)).toMatchObject({ range: '7d', unread: true });
+    expect(unreadWindowFilters(1, now)).toMatchObject({ range: '24h', unread: true });
+    const wide = unreadWindowFilters(45, now);
+    expect(wide).toMatchObject({
+      range: 'custom',
+      from: '2026-10-24',
+      to: '2026-12-08',
+      unread: true,
+    });
+    expect(coversUnreadWindow(wide, 45, now)).toBe(true);
+    expect(unreadNotificationsLink(now)).toBe('/notifications?range=30d&unread=1');
+    // The link opens exactly that view.
+    expect(parseFilters(new URLSearchParams('range=30d&unread=1'))).toEqual(
+      unreadWindowFilters(30, now),
+    );
+  });
+
+  it('Q100: only a period reaching back the whole unread window and up to now covers it', () => {
+    const now = Date.parse('2026-12-08T08:00:00Z'); // 12:00 in Dubai
+    const day = 86_400_000;
+    const view = (range: '24h' | '7d' | '30d') => ({ ...NO_FILTERS, range });
+    const custom = (from: string, to: string) => ({
+      ...NO_FILTERS,
+      range: 'custom' as const,
+      from,
+      to,
+    });
+    expect(coversUnreadWindow(view('24h'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(view('7d'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(view('30d'), 30, now)).toBe(true);
+    // Derived from the window, not from a list of ranges.
+    expect(coversUnreadWindow(view('7d'), 7, now)).toBe(true);
+    expect(coversUnreadWindow(view('30d'), 31, now)).toBe(false);
+    expect(coversUnreadWindow(custom('2026-11-01', '2026-12-08'), 30, now)).toBe(true);
+    expect(coversUnreadWindow(custom('2026-11-08', '2026-12-08'), 30, now)).toBe(true);
+    expect(coversUnreadWindow(custom('2026-11-20', '2026-12-08'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(custom('2026-10-01', '2026-12-07'), 30, now)).toBe(false);
+    expect(coversUnreadWindow(custom('2026-10-01', '2026-12-07'), 30, now - day)).toBe(true);
+  });
+
   it('Dubai days start at 20:00 UTC the day before; bad dates are rejected', () => {
     expect(dubaiDayStart('2026-12-04')).toBe(Date.parse('2026-12-03T20:00:00Z'));
     expect(dubaiDayStart('2026-02-30')).toBeNull();

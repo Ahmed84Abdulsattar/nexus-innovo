@@ -9,6 +9,11 @@ import {
 } from '@nexus/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  EventReadLimiter,
+  MAX_EVENT_READS_PER_USER,
+  MAX_EVENT_WRITES_PER_USER,
+} from '../src/modules/events/event-read-limiter.js';
+import {
   A,
   B,
   C,
@@ -24,7 +29,9 @@ import {
 /**
  * D21-04b: GET /v1/events/unread-count, POST /v1/events/read and the unread filter (R-41; docs/06 section 3 item 11).
  * Q88 (Ahmed 2026-12-04): the bell counts `fault`, `violation` and `maintenance` only (`events.bell_categories`);
- * the list always shows every category. The tests run in order: each builds on the read state of the one before.
+ * the list always shows every category. Q89 (Ahmed 2026-12-07): a marker covers the events Nexus had stored
+ * (`received_at`), so an event DATOMS records late stays unread. The tests run in order: each builds on the read state
+ * of the one before.
  */
 describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (PostgreSQL)', () => {
   let f: EventsFixture;
@@ -227,6 +234,129 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     expect(rows.rows[0].n).toBe(0);
   });
 
+  // Q89 (Ahmed 2026-12-07): a marker covers what Nexus had STORED (received_at), not what had happened (occurred_at).
+  it('an event DATOMS records late (happened before the marker, stored after it) is unread (Q89)', async () => {
+    const XA = (
+      await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG A'`)
+    ).rows[0]?.id;
+    const marker = (
+      await f.admin.query<{ t: Date }>(
+        `SELECT read_before AS t FROM events.read_marker WHERE user_id = $1 AND project_id IS NULL`,
+        [await f.userId('project_manager')],
+      )
+    ).rows[0]?.t as Date;
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    // Happened 5 hours before the marker; Nexus stores it now (the default received_at).
+    ev['recordedLate'] = await f.addEvent({
+      at: new Date(marker.getTime() - 5 * HOUR),
+      asset: XA,
+      category: 'fault',
+    });
+    expect(await count('project_manager')).toEqual({ count: 1, capped: false });
+    expect(await count('project_manager', `?projectId=${A}`)).toEqual({ count: 1, capped: false });
+    const unread = await list('project_manager', '&unread=true');
+    expect(unread.items.map((i) => name(i.id))).toEqual(['recordedLate']);
+    const item = (await list('project_manager')).items.find((i) => i.id === ev['recordedLate']?.id);
+    expect(item?.read).toBe(false);
+    expect(Date.parse(item?.receivedAt as string)).toBeGreaterThan(marker.getTime());
+    // Read one by one like any other event: it gets its own row (no marker covers it).
+    expect(await mark('project_manager', { items: [pair(ev['recordedLate'])] })).toEqual({
+      marked: 1,
+    });
+    expect(await count('project_manager')).toEqual({ count: 0, capped: false });
+    const rows = await f.admin.query(
+      `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
+      [ev['recordedLate']?.id],
+    );
+    expect(rows.rows[0].n).toBe(1);
+  });
+
+  it('"mark all read" with `before` = the list\'s asOf (120 s before the read) leaves events stored after it unread (Q89, L1)', async () => {
+    const XB = (
+      await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
+    ).rows[0]?.id;
+    // Everything stored so far was stored more than the margin ago.
+    await f.admin.query(
+      `UPDATE events.event SET received_at = received_at - interval '10 minutes'`,
+    );
+    // Stored a minute before the list is read: listed, but inside the 120 s margin (its storing transaction could
+    // have committed after the read), so "mark all read" does not cover it.
+    ev['insideMargin'] = await f.addEvent({
+      at: new Date(Date.now() - 2 * HOUR),
+      receivedAt: new Date(Date.now() - 60_000),
+      asset: XB,
+      category: 'fault',
+    });
+    const readAt = Date.now();
+    const seen = await list('leadership');
+    expect(seen.items.map((i) => name(i.id))).toContain('insideMargin');
+    expect(seen.asOf).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
+    // asOf = the database's now() minus EVENTS_AS_OF_MARGIN_SECONDS (120 s).
+    expect(Math.abs(readAt - 120_000 - Date.parse(seen.asOf))).toBeLessThan(30_000);
+    // A window older than the unread window reads no rows, and still answers asOf.
+    const empty = await list(
+      'leadership',
+      `&unread=true&from=${new Date(f.now.getTime() - 60 * DAY).toISOString()}&to=${new Date(f.now.getTime() - 40 * DAY).toISOString()}`,
+    );
+    expect(empty.items).toEqual([]);
+    expect(Date.parse(empty.asOf)).toBeGreaterThanOrEqual(Date.parse(seen.asOf));
+    // Stored after the list was read; it happened 3 hours ago, so it sorts among the events the user saw.
+    ev['afterView'] = await f.addEvent({
+      at: new Date(Date.now() - 3 * HOUR),
+      receivedAt: new Date(Date.parse(seen.asOf) + 1_000),
+      asset: XB,
+      category: 'violation',
+    });
+    const res = await mark('leadership', { all: true, before: seen.asOf });
+    expect(res.readBefore).toBe(seen.asOf);
+    expect(await count('leadership')).toEqual({ count: 2, capped: false });
+    expect((await list('leadership', '&unread=true')).items.map((i) => name(i.id))).toEqual([
+      'insideMargin',
+      'afterView',
+    ]);
+  });
+
+  it('a marker written before Q89 keeps a sensible meaning: what Nexus had stored by then is read', async () => {
+    // A marker an hour old, as an older client left it; the user has none so far.
+    const site = await f.userId('site_user');
+    expect(
+      (await f.admin.query(`SELECT 1 FROM events.read_marker WHERE user_id = $1`, [site])).rowCount,
+    ).toBe(0);
+    const XB = (
+      await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG B'`)
+    ).rows[0]?.id;
+    const before = await count('site_user'); // b1, insideMargin and afterView (c1 was read one by one)
+    expect(before).toEqual({ count: 3, capped: false });
+    await f.admin.query(
+      `INSERT INTO events.read_marker (user_id, project_id, read_before) VALUES ($1, NULL, now() - interval '1 hour')`,
+      [site],
+    );
+    const hourAgo = Date.now() - HOUR;
+    ev['storedBefore'] = await f.addEvent({
+      at: new Date(hourAgo - 2 * DAY),
+      receivedAt: new Date(hourAgo - 10 * 60_000),
+      asset: XB,
+      category: 'fault',
+    });
+    ev['storedAfter'] = await f.addEvent({
+      at: new Date(hourAgo - 2 * DAY),
+      receivedAt: new Date(hourAgo + 10 * 60_000),
+      asset: XB,
+      category: 'fault',
+    });
+    // b1, insideMargin and afterView were stored after the old marker too, so they stay unread.
+    expect(await count('site_user')).toEqual({ count: 4, capped: false });
+    const unread = (await list('site_user', '&unread=true')).items.map((i) => name(i.id)).sort();
+    expect(unread).toEqual(['afterView', 'b1', 'insideMargin', 'storedAfter']);
+    // Marking `storedBefore` one by one: a marker covers it, so it is read and gets no row.
+    expect(await mark('site_user', { items: [pair(ev['storedBefore'])] })).toEqual({ marked: 1 });
+    const rows = await f.admin.query(
+      `SELECT count(*)::int AS n FROM events.event_read WHERE event_id = $1`,
+      [ev['storedBefore']?.id],
+    );
+    expect(rows.rows[0].n).toBe(0);
+  });
+
   it('caps the count at 100 (capped: true)', async () => {
     const at = new Date(f.now.getTime() - HOUR).toISOString();
     await f.admin.query(
@@ -241,6 +371,120 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   });
 
   describe('errors', () => {
+    /** The user's markers and per-event rows, to show a refused write changed nothing. */
+    const readState = async (userId: string) => ({
+      markers: (
+        await f.admin.query(
+          `SELECT project_id, read_before::text FROM events.read_marker WHERE user_id = $1 ORDER BY project_id NULLS FIRST`,
+          [userId],
+        )
+      ).rows,
+      reads: (
+        await f.admin.query(`SELECT count(*)::int AS n FROM events.event_read WHERE user_id = $1`, [
+          userId,
+        ])
+      ).rows[0].n,
+    });
+
+    it('L5: a fifth concurrent event read of one user is 429 with Retry-After; other users are not affected', async () => {
+      const limiter = f.app.get(EventReadLimiter);
+      const pm = await f.userId('project_manager');
+      // Re-check Low-2: the web alone makes 3 at once (bell + project and asset recent events), so 4 must pass.
+      expect(MAX_EVENT_READS_PER_USER).toBe(4);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const running = Array.from({ length: 3 }, () => limiter.run(pm, () => held));
+      try {
+        // The fourth read still runs.
+        expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
+        running.push(limiter.run(pm, () => held));
+        // A write has its own counter, so the reads never block it.
+        await expect(limiter.write(pm, () => Promise.resolve('written'))).resolves.toBe('written');
+        for (const url of [
+          '/v1/events',
+          '/v1/events/unread-count',
+          `/v1/assets/${(await f.admin.query<{ id: string }>(`SELECT id FROM core.asset WHERE name = 'DG A'`)).rows[0]?.id}/events`,
+        ]) {
+          const res = await f.get(url, 'project_manager');
+          expect(res.statusCode, url).toBe(429);
+          expect(res.headers['retry-after']).toBe('2');
+          expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+        }
+        expect((await f.get('/v1/events/unread-count', 'admin')).statusCode).toBe(200);
+      } finally {
+        release();
+        await Promise.all(running);
+      }
+      expect(limiter.running(pm)).toBe(0);
+      expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
+    });
+
+    it('Nit-1: a third concurrent POST /events/read of one user is 429 with Retry-After and changes nothing', async () => {
+      const limiter = f.app.get(EventReadLimiter);
+      const pm = await f.userId('project_manager');
+      expect(MAX_EVENT_WRITES_PER_USER).toBe(2);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const running = [limiter.write(pm, () => held), limiter.write(pm, () => held)];
+      const before = await readState(pm);
+      try {
+        for (const body of [{ all: true }, { items: [pair(ev['a1'])] }]) {
+          const res = await f.post('/v1/events/read', body, 'project_manager');
+          expect(res.statusCode, res.body).toBe(429);
+          expect(res.headers['retry-after']).toBe('2');
+          expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+        }
+        // Reads have their own counter; other users are not affected.
+        expect((await f.get('/v1/events/unread-count', 'project_manager')).statusCode).toBe(200);
+        expect((await f.post('/v1/events/read', { all: true }, 'admin')).statusCode).toBe(200);
+        expect(await readState(pm)).toEqual(before);
+      } finally {
+        release();
+        await Promise.all(running);
+      }
+      expect(limiter.writing(pm)).toBe(0);
+    });
+
+    it('L5: a read the database cancels at the statement timeout (57014) is 503 with Retry-After, never 500', async () => {
+      // The API's settings read waits for this lock until the pool's 5 s statement_timeout cancels it.
+      await f.admin.query('BEGIN');
+      try {
+        await f.admin.query('LOCK TABLE core.setting IN ACCESS EXCLUSIVE MODE');
+        const res = await f.get('/v1/events/unread-count', 'project_manager');
+        expect(res.statusCode, res.body).toBe(503);
+        expect(res.headers['retry-after']).toBe('10');
+        expect(JSON.parse(res.body)).toMatchObject({
+          status: 503,
+          detail: 'The data is busy. Try again shortly.',
+        });
+      } finally {
+        await f.admin.query('ROLLBACK');
+      }
+      expect(f.app.get(EventReadLimiter).running(await f.userId('project_manager'))).toBe(0);
+    }, 30_000);
+
+    it('Nit-1: a POST /events/read the database cancels at the statement timeout (57014) is the same 503, never 500', async () => {
+      const pm = await f.userId('project_manager');
+      const before = await readState(pm);
+      // "Mark all read" writes events.read_marker; it waits for this lock until the 5 s statement_timeout.
+      await f.admin.query('BEGIN');
+      try {
+        await f.admin.query('LOCK TABLE events.read_marker IN ACCESS EXCLUSIVE MODE');
+        const res = await f.post('/v1/events/read', { all: true }, 'project_manager');
+        expect(res.statusCode, res.body).toBe(503);
+        expect(res.headers['retry-after']).toBe('10');
+        expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+        expect(JSON.parse(res.body)).toMatchObject({
+          status: 503,
+          detail: 'The data is busy. Try again shortly.',
+        });
+      } finally {
+        await f.admin.query('ROLLBACK');
+      }
+      expect(f.app.get(EventReadLimiter).writing(pm)).toBe(0);
+      expect(await readState(pm)).toEqual(before);
+    }, 30_000);
+
     it('401 without a token and 403 for the viewer', async () => {
       expect((await f.get('/v1/events/unread-count', null)).statusCode).toBe(401);
       expect((await f.post('/v1/events/read', { all: true }, null)).statusCode).toBe(401);

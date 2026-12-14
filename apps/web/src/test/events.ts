@@ -1,5 +1,11 @@
 import { http, HttpResponse } from 'msw';
-import type { EventItem, EventPage, MarkEventsReadBody, UnreadCount } from '@nexus/shared';
+import {
+  EVENTS_AS_OF_MARGIN_SECONDS,
+  type EventItem,
+  type EventPage,
+  type MarkEventsReadBody,
+  type UnreadCount,
+} from '@nexus/shared';
 import { mockAssets } from './projectLive';
 import { SAMPLE_PROJECTS } from './sampleProjects';
 
@@ -7,7 +13,8 @@ import { SAMPLE_PROJECTS } from './sampleProjects';
  * TEST DATA ONLY. A fake of the events API (D21-04a/04b, docs/10), using the shared types of
  * `packages/shared/src/schemas/events.ts`; the real-API check is e2e-api/notifications.spec.ts.
  * - `GET /v1/events` `?projectId=&assetId=&category=&from=&to=&unread=true|false&limit=&cursor=`,
- *   newest first by `occurredAt` then `id`; `{ items, nextCursor, window: { from, to } }`.
+ *   newest first by `occurredAt` then `id`; `{ items, nextCursor, window: { from, to }, asOf }`
+ *   (`asOf`: the fake's clock when the page was read, minus the API's 120 s margin).
  *   An out-of-scope or unknown `projectId`, and an invisible `assetId`, answer 404 with one body.
  *   `category` is a comma list (at most 10, each 1 to 64 characters, exact match). The window
  *   defaults to the last 7 days; `from >= to`, more than 92 days, or outside 2000 to 2100 is 422.
@@ -20,7 +27,8 @@ import { SAMPLE_PROJECTS } from './sampleProjects';
  * - `POST /v1/events/read` (200) `{ items: [{ eventId, occurredAt }] }` (1 to 200) → `{ marked }`, how
  *   many of them are now read; pairs that are invisible or whose `occurredAt` differs are ignored
  *   silently. Or `{ all: true, projectId?, before? }` → `{ readBefore }`, the marker moves to
- *   `min(before ?? now, now)` and never back; an out-of-scope `projectId` is 404.
+ *   `min(before ?? now, now)` and never back; an out-of-scope `projectId` is 404. A marker covers
+ *   the events with `receivedAt` at or before it (Q89: an event recorded late stays unread).
  * - Without `events.read` every events call is 403 (`forbidden: true`).
  * Imported only by src/test/, e2e specs and the dev-only mock worker; never by the production build.
  */
@@ -55,7 +63,7 @@ const projectRef = (project: (typeof SAMPLE_PROJECTS)[number]) => ({
 });
 
 let serial = 0;
-function makeEvent(
+export function makeEvent(
   minutesAgo: number,
   fields: Partial<EventItem>,
   now: number = Date.now(),
@@ -272,8 +280,9 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
       ...visible().flatMap((e) => (e.asset ? [e.asset.id] : [])),
       ...[...scope].flatMap((id) => mockAssets(id).map((a) => a.id)),
     ]);
+  // Q89: a marker covers what Nexus had stored (`receivedAt`), whenever the event happened.
   const isRead = (e: EventItem) => {
-    const at = Date.parse(e.occurredAt);
+    const at = Date.parse(e.receivedAt);
     const marker = Math.max(
       markers.get(null) ?? -Infinity,
       markers.get(e.project!.id) ?? -Infinity,
@@ -344,6 +353,7 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
       items: page,
       nextCursor: offset + limit < rows.length ? encodeCursor(offset + limit, key) : null,
       window: { from: new Date(from).toISOString(), to: new Date(to).toISOString() },
+      asOf: new Date(now() - EVENTS_AS_OF_MARGIN_SECONDS * 1000).toISOString(),
     };
     return { status: 200, body };
   }
@@ -419,7 +429,12 @@ export function createEventsFake(options: EventsFakeOptions = {}) {
     return NOT_FOUND;
   }
 
-  return { events, requests, handle, readIds };
+  /** Nexus stores a new event (for example one DATOMS recorded late) while the page is open. */
+  const addEvent = (event: EventItem) => {
+    events.push(event);
+  };
+
+  return { events, requests, handle, readIds, addEvent };
 }
 
 export type EventsFake = ReturnType<typeof createEventsFake>;

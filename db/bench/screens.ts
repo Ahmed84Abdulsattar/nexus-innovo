@@ -186,7 +186,7 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
                 WHERE pp.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
                   AND e.occurred_at >= now() - interval '30 days'
                   AND e.category = ANY(ARRAY['fault','violation','maintenance'])
-                  AND e.occurred_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
+                  AND e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
                   AND NOT EXISTS (SELECT 1 FROM events.event_read r WHERE r.user_id = ${q(c.userId)}::uuid
                                   AND r.event_id = e.id AND r.occurred_at = e.occurred_at))
               UNION ALL
@@ -197,7 +197,7 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
                   AND e.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
                   AND e.occurred_at >= now() - interval '30 days'
                   AND e.category = ANY(ARRAY['fault','violation','maintenance'])
-                  AND e.occurred_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
+                  AND e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
                   AND NOT EXISTS (SELECT 1 FROM events.event_read r WHERE r.user_id = ${q(c.userId)}::uuid
                                   AND r.event_id = e.id AND r.occurred_at = e.occurred_at))) u
             LIMIT 100) x`,
