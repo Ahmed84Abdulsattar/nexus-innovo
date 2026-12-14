@@ -470,7 +470,7 @@ module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresL
 
 module migrateJob 'modules/migrateJob.bicep' = {
   name: 'migrateJob'
-  dependsOn: [migrateSecretAccess, containerRegistry, keyVaultEndpoint, postgresEndpoint]
+  dependsOn: [migrateSecretAccess, keyVaultEndpoint, postgresEndpoint]
   params: {
     location: location
     tags: tags
@@ -519,7 +519,7 @@ var webOrigin = 'https://${staticWebApp.outputs.defaultHostname}'
 
 module containerApps 'modules/containerApps.bicep' = if (deployApps) {
   name: 'containerApps'
-  dependsOn: [apiSecretAccess, workerSecretAccess, containerRegistry, keyVaultEndpoint, postgresEndpoint]
+  dependsOn: [apiSecretAccess, workerSecretAccess, keyVaultEndpoint, postgresEndpoint]
   params: {
     location: location
     tags: tags

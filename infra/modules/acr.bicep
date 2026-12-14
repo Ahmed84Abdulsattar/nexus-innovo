@@ -21,7 +21,8 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   }
   properties: {
     adminUserEnabled: false
-    anonymousPullEnabled: false
+    // Anonymous pull stays off: it is off by default, and the 2023-07-01 API has no property for it.
+    // After the first deploy: az acr show -n <name> --query anonymousPullEnabled must print false.
     publicNetworkAccess: 'Enabled'
   }
 }
