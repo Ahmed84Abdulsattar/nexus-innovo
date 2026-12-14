@@ -89,35 +89,32 @@ function rig(answers: Answer[], settings: CatalogueSettings = settingsWith()) {
 }
 
 describe('QA D21-06e: no_overlap with replaced ids (security re-check, coordinator 2026-12-14)', () => {
-  // Expected to FAIL on 4c9b15c: the "known" test (firstSeenAt < baseline) moves with the baseline, so the new id
-  // becomes "known" one run after it first appeared and the old site is retired on the 4th run. Flip to `it` once the
-  // anchor fix (firstSeenAt <= min(due.lastSeenAt)) lands on D21-06e-sites-walk.
-  it.fails(
-    'one site replaced by a new id over 6 complete walks (misses 2, cap 1): the old site is never retired',
-    async () => {
-      const r = rig([complete(['1270']), complete(['9001'])]);
-      for (let run = 1; run <= 6; run++) {
-        const details = await r.run();
-        expect(details.sites).toMatchObject({ complete: true, retired: 0 });
-        expect(r.retired()).toEqual([]);
-      }
-      expect(r.warnings.filter((w) => w.code === 'site_retire_blocked')).not.toHaveLength(0);
-    },
-  );
+  // Failed on 4c9b15c (it.fails in 971af0a): the "known" test (firstSeenAt < baseline) moved with the baseline, so the
+  // new id became "known" one run after it first appeared and the old site was retired on the 4th run. Fixed by 72a6bce
+  // (firstSeenAt <= min(due.lastSeenAt)).
+  it('one site replaced by a new id over 6 complete walks (misses 2, cap 1): the old site is never retired', async () => {
+    const r = rig([complete(['1270']), complete(['9001'])]);
+    for (let run = 1; run <= 6; run++) {
+      const details = await r.run();
+      expect(details.sites).toMatchObject({ complete: true, retired: 0 });
+      expect(r.retired()).toEqual([]);
+    }
+    // no_overlap on every run once 1270 is due (runs 3 to 6), never a quiet stop.
+    expect(
+      r.warnings.filter((w) => w.code === 'site_retire_blocked' && w.reason === 'no_overlap'),
+    ).toHaveLength(4);
+  });
 
   // Same root cause: every site id changes format at once (for example "12" -> "S-12"). With a cap that allows them
-  // all, the old sites are retired one run after the no_overlap stop, and D21-06f would then retire their projects.
-  it.fails(
-    'every id changes format at once (cap 100): no old site is ever retired over 6 complete walks',
-    async () => {
-      const r = rig(
-        [complete(['12', '34', '56']), complete(['S-12', 'S-34', 'S-56'])],
-        settingsWith({}, 100),
-      );
-      for (let run = 1; run <= 6; run++) await r.run();
-      expect(r.retired()).toEqual([]);
-    },
-  );
+  // all, the old sites were retired one run after the no_overlap stop, and D21-06f would then retire their projects.
+  it('every id changes format at once (cap 100): no old site is ever retired over 6 complete walks', async () => {
+    const r = rig(
+      [complete(['12', '34', '56']), complete(['S-12', 'S-34', 'S-56'])],
+      settingsWith({}, 100),
+    );
+    for (let run = 1; run <= 6; run++) await r.run();
+    expect(r.retired()).toEqual([]);
+  });
 
   it('a real removal with a stable neighbour still retires (the fix must not stop this)', async () => {
     // Known A and K; A disappears and a new N appears in the same walk. K is the overlap: A goes after 2 misses.
@@ -127,6 +124,112 @@ describe('QA D21-06e: no_overlap with replaced ids (security re-check, coordinat
     const details = await r.run(); // miss 2
     expect(details.sites?.retired).toBe(1);
     expect(r.retired()).toEqual(['A']);
+  });
+});
+
+describe('QA D21-06e: the anchored overlap rule (72a6bce)', () => {
+  it('several due sites with different last sightings: anchored on the EARLIEST one', async () => {
+    // D1 last listed in run 1, D2 last listed in run 2; N first listed in run 2 (together with D2, after D1 went).
+    // Due together in run 4: N was never seen with D1, so nothing is retired (no_overlap), not even D2.
+    const r = rig(
+      [complete(['D1', 'D2']), complete(['D2', 'N']), complete(['N']), complete(['N'])],
+      settingsWith({}, 2),
+    );
+    for (let i = 0; i < 3; i++) await r.run();
+    // Run 3: D1 due alone (D2 missed once). N is not known for D1.
+    expect(r.retired()).toEqual([]);
+    await r.run();
+    expect(r.retired()).toEqual([]);
+    expect(r.warnings.at(-1)).toMatchObject({
+      code: 'site_retire_blocked',
+      reason: 'no_overlap',
+      wouldRetire: 2,
+    });
+  });
+
+  it('several due sites, one stable neighbour known since the start: all due sites go together (within the cap)', async () => {
+    const r = rig(
+      [complete(['K', 'D1', 'D2']), complete(['K', 'D2']), complete(['K']), complete(['K'])],
+      settingsWith({}, 2),
+    );
+    for (let i = 0; i < 3; i++) await r.run();
+    expect(r.retired()).toEqual(['D1']); // run 3: D1 due (2 misses), D2 missed once
+    await r.run();
+    expect(r.retired()).toEqual(['D1', 'D2']);
+  });
+
+  it('a known site that went missing and came back still counts as known (first_seen_at is kept)', async () => {
+    // A and K known in run 1. Run 2 lists only N (both missing). Run 3: K is back with N. A is due (missed 2 and 3)
+    // and K, first seen with A, is the overlap: A is retired. K is never retired (it came back).
+    const r = rig([complete(['A', 'K']), complete(['N']), complete(['K', 'N'])]);
+    await r.run();
+    await r.run();
+    expect(r.retired()).toEqual([]);
+    await r.run();
+    expect(r.retired()).toEqual(['A']);
+    expect(r.repo.siteRecords.get('K')!.firstSeenAt.getTime()).toBeLessThan(
+      r.repo.siteRecords.get('N')!.firstSeenAt.getTime(),
+    );
+  });
+
+  it('a site retired and listed again does NOT count as known in the run it reappears (conservative)', async () => {
+    // K is retired in run 3 (A and S are the overlap). Run 4 lists only N (A and S miss 1). Run 5 lists K and N: A and
+    // S are due, K reappears but was retired when the run started, so it is not an active known site: no_overlap.
+    // Run 6: K is active again and was first seen in run 1 (before A's and S's last sighting): A and S are retired.
+    const r = rig(
+      [
+        complete(['A', 'K', 'S']),
+        complete(['A', 'S']),
+        complete(['A', 'S']),
+        complete(['N']),
+        complete(['K', 'N']),
+      ],
+      settingsWith({}, 2),
+    );
+    for (let i = 0; i < 3; i++) await r.run();
+    expect(r.retired()).toEqual(['K']);
+    await r.run();
+    const run5 = await r.run();
+    expect(run5.sites).toMatchObject({ reappeared: 1, retired: 0 });
+    expect(r.warnings.at(-1)).toMatchObject({ code: 'site_retire_blocked', reason: 'no_overlap' });
+    await r.run();
+    expect(r.retired()).toEqual(['A', 'S']);
+  });
+
+  it('equal timestamps: a new id inserted in the SAME run as the due site was last listed counts as known (<=)', async () => {
+    // D and N are listed together in run 2 (same `at`), then D is gone for 2 complete walks: D is retired.
+    const r = rig([complete(['D']), complete(['D', 'N']), complete(['N'])]);
+    for (let i = 0; i < 3; i++) await r.run();
+    expect(r.retired()).toEqual([]);
+    const d = r.repo.siteRecords.get('D')!;
+    const n = r.repo.siteRecords.get('N')!;
+    expect(n.firstSeenAt.getTime()).toBe(d.lastSeenAt.getTime());
+    await r.run();
+    expect(r.retired()).toEqual(['D']);
+  });
+
+  it('one millisecond after: a new id first seen after the due site’s last sighting is not known', async () => {
+    // D listed in run 1 alone; N first listed in run 2 (D already gone): never an overlap.
+    const r = rig([complete(['D']), complete(['N'])]);
+    for (let i = 0; i < 8; i++) await r.run();
+    expect(r.retired()).toEqual([]);
+  });
+
+  it('impact: once an old site is stuck due (replaced id), with cap 1 no other site of the source ever retires', async () => {
+    // 1270 replaced by 9001 (stuck: no_overlap). Later 9002 appears and 9001 disappears: due = {1270, 9001} = 2 > cap 1
+    // (over_cap) on every run; 9001 is never retired and the run is partial forever. Fail-safe, but permanent until an
+    // admin acts (there is no admin retire for a site record).
+    const r = rig([
+      complete(['1270']),
+      complete(['9001']),
+      complete(['9001']),
+      complete(['9001', '9002']),
+      complete(['9002']),
+    ]);
+    for (let i = 0; i < 10; i++) await r.run();
+    expect(r.retired()).toEqual([]);
+    const last = r.warnings.at(-1);
+    expect(last).toMatchObject({ code: 'site_retire_blocked', reason: 'over_cap', wouldRetire: 2 });
   });
 });
 
