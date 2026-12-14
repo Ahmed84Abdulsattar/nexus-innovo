@@ -21,8 +21,14 @@ const FROM_0022 = readdirSync(fileURLToPath(new URL('../migrations/', import.met
   .filter((name) => name >= '0022_admin_wide_roles')
   .sort();
 
-const ADMIN_WIDE = ['admin.users.manage', 'audit.read'];
-const DEFER = 'SET CONSTRAINTS access.role_permission_admin_wide_chk, access.role_admin_wide_chk DEFERRED';
+const ADMIN_WIDE = ['admin.integrations', 'admin.settings', 'admin.users.manage', 'audit.read'];
+/** What today's seed holds: admin has every admin-wide key, with all projects. */
+const SEED_HOLDERS = ADMIN_WIDE.map((k) => `admin:${k}:true`);
+/** leadership has all projects, so this grant passes at READ COMMITTED. */
+const grantLeadership = `INSERT INTO access.role_permission VALUES ('leadership', 'audit.read')`;
+/** viewer does not, so this grant is always refused. */
+const grantViewer = `INSERT INTO access.role_permission VALUES ('viewer', 'audit.read')`;
+const DEFER ='SET CONSTRAINTS access.role_permission_admin_wide_chk, access.role_admin_wide_chk DEFERRED';
 
 interface PgError {
   code?: string;
@@ -103,29 +109,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
   });
 
   describe('the list and the seed', () => {
-    it('lists exactly admin.users.manage and audit.read, both seeded permissions', async () => {
+    it('lists exactly admin.integrations, admin.settings, admin.users.manage and audit.read, all seeded', async () => {
       const r = await admin.query<{ keys: string[]; known: number }>(
         `SELECT access.admin_wide_permission_keys() AS keys,
                 (SELECT count(*)::int FROM access.permission WHERE key = ANY (access.admin_wide_permission_keys())) AS known`,
       );
-      expect(r.rows[0]).toEqual({ keys: ADMIN_WIDE, known: 2 });
+      expect(r.rows[0]).toEqual({ keys: ADMIN_WIDE, known: 4 });
     });
 
     it("today's seed passes: only admin holds the keys, and admin has all projects", async () => {
-      expect(await holders()).toEqual(['admin:admin.users.manage:true', 'admin:audit.read:true']);
+      expect(await holders()).toEqual(SEED_HOLDERS);
       await admin.query('SELECT access.assert_admin_wide_roles()');
     });
 
-    it('has the three constraint triggers, deferrable and initially immediate', async () => {
+    it('has the three constraint triggers: deferrable, initially immediate, enabled ALWAYS (replica mode too)', async () => {
       const r = await admin.query<{ t: string }>(
-        `SELECT c.conrelid::regclass || '.' || c.conname || ':' || c.condeferrable || ':' || c.condeferred AS t
-           FROM pg_constraint c
+        `SELECT c.conrelid::regclass || '.' || c.conname || ':' || c.condeferrable || ':' || c.condeferred
+                || ':' || t.tgenabled::text AS t
+           FROM pg_constraint c JOIN pg_trigger t ON t.tgconstraint = c.oid
           WHERE c.contype = 't' AND c.conname LIKE '%admin_wide_chk' ORDER BY 1`,
       );
       expect(r.rows.map((x) => x.t)).toEqual([
-        'access.permission.permission_admin_wide_chk:true:false',
-        'access.role.role_admin_wide_chk:true:false',
-        'access.role_permission.role_permission_admin_wide_chk:true:false',
+        'access.permission.permission_admin_wide_chk:true:false:A',
+        'access.role.role_admin_wide_chk:true:false:A',
+        'access.role_permission.role_permission_admin_wide_chk:true:false:A',
       ]);
     });
   });
@@ -135,6 +142,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
       ['project_manager', 'admin.users.manage'],
       ['site_user', 'admin.users.manage'],
       ['viewer', 'audit.read'],
+      ['project_manager', 'admin.integrations'],
+      ['viewer', 'admin.settings'],
     ])('INSERT of %s + %s (a role without all projects)', async (role, key) => {
       await rolledBack(async (c) => {
         await refused(
@@ -157,8 +166,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
                SELECT 'q115_scoped_admin', permission_key FROM access.role_permission WHERE role_code = 'admin'`,
           ),
           'role "q115_scoped_admin"',
-          '"admin.users.manage"',
-          '(2 such grant(s))',
+          '"admin.integrations"',
+          '(4 such grant(s))',
         );
       });
     });
@@ -194,8 +203,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
         await refused(
           c.query(`UPDATE access.role SET all_projects = false WHERE code = 'admin'`),
           'role "admin"',
-          '"admin.users.manage"',
-          '(2 such grant(s))',
+          '"admin.integrations"',
+          '(4 such grant(s))',
         );
       });
       await rolledBack(async (c) => {
@@ -276,7 +285,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
         await c.query('ROLLBACK').catch(() => undefined);
         await c.end();
       }
-      expect(await holders()).toEqual(['admin:admin.users.manage:true', 'admin:audit.read:true']);
+      expect(await holders()).toEqual(SEED_HOLDERS);
     });
 
     it('SET CONSTRAINTS ALL DEFERRED changes nothing at COMMIT', async () => {
@@ -290,7 +299,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
         await c.query('ROLLBACK').catch(() => undefined);
         await c.end();
       }
-      expect(await holders()).toEqual(['admin:admin.users.manage:true', 'admin:audit.read:true']);
+      expect(await holders()).toEqual(SEED_HOLDERS);
     });
   });
 
@@ -348,7 +357,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
           await c.query('ROLLBACK').catch(() => undefined);
           await c.end();
         }
-        expect(await holders()).toEqual(['admin:admin.users.manage:true', 'admin:audit.read:true']);
+        expect(await holders()).toEqual(SEED_HOLDERS);
         expect((await admin.query(`SELECT all_projects FROM access.role WHERE code = 'project_manager'`)).rows[0]).toEqual({
           all_projects: false,
         });
@@ -405,6 +414,91 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
 
     it('all_projects = false first: a grant of another transaction waits, then is refused', async () => {
       await race(narrow, grant);
+    });
+  });
+
+  describe('isolation level (review L1: no check on an old snapshot)', () => {
+    it.each(['REPEATABLE READ', 'SERIALIZABLE'])('%s: every checked write is refused with 25001', async (level) => {
+      const c = await connect('nexus_migrator');
+      try {
+        for (const sql of [
+          grantLeadership,
+          `UPDATE access.role SET description = description WHERE code = 'viewer'`,
+          `INSERT INTO access.role (code, name, all_projects) VALUES ('q115_rr', 'RR', false)`,
+          `UPDATE access.permission SET description = description WHERE key = 'audit.read'`,
+        ]) {
+          await c.query(`BEGIN ISOLATION LEVEL ${level}`);
+          const e = await failure(c.query(sql));
+          expect(e?.code, sql).toBe('25001');
+          expect(e?.message).toBe(`Q115: change access reference data at READ COMMITTED (this transaction is ${level})`);
+          await c.query('ROLLBACK');
+        }
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        await c.end();
+      }
+    });
+
+    it('REPEATABLE READ: the write skew the guard prevents (a grant on a snapshot where the role still sees all)', async () => {
+      const a = await connect('nexus_migrator');
+      const b = await connect('nexus_migrator');
+      try {
+        await a.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await a.query('SELECT 1 FROM access.role'); // the snapshot: leadership has all projects
+        await b.query(`UPDATE access.role SET all_projects = false WHERE code = 'leadership'`); // commits
+        expect((await failure(a.query(grantLeadership)))?.code).toBe('25001');
+      } finally {
+        await a.query('ROLLBACK').catch(() => undefined);
+        await a.end();
+        await b.end();
+        await admin.query(`UPDATE access.role SET all_projects = true WHERE code = 'leadership'`);
+      }
+      expect(await holders()).toEqual(SEED_HOLDERS);
+    });
+
+    it('READ COMMITTED is the default and passes (DELETE is never checked at any level)', async () => {
+      await rolledBack(async (c) => {
+        await c.query(`UPDATE access.role SET description = description WHERE code = 'viewer'`);
+      });
+      const c = await connect('nexus_migrator');
+      try {
+        await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await c.query(`DELETE FROM access.role_permission WHERE role_code = 'viewer' AND permission_key = 'asset.read'`);
+      } finally {
+        await c.query('ROLLBACK');
+        await c.end();
+      }
+    });
+  });
+
+  describe('replica mode (review L2: the triggers are ENABLE ALWAYS, the foreign keys are not)', () => {
+    const replica = async (fn: (c: pg.Client) => Promise<void>): Promise<void> =>
+      rolledBack(async (c) => {
+        await c.query(`SET LOCAL session_replication_role = replica`);
+        await fn(c);
+      }, ''); // a superuser session: only a superuser may set session_replication_role
+
+    it('a grant to a scoped role is still refused', async () => {
+      await replica(async (c) => {
+        await refused(c.query(grantViewer), 'role "viewer"', '"audit.read"');
+      });
+    });
+
+    it('a grant to a role that does not exist yet, then the role inserted without all projects: refused', async () => {
+      await replica(async (c) => {
+        await c.query(`INSERT INTO access.role_permission VALUES ('q115_ghost', 'audit.read')`); // no foreign key
+        await refused(
+          c.query(`INSERT INTO access.role (code, name, all_projects) VALUES ('q115_ghost', 'Ghost', false)`),
+          'role "q115_ghost"',
+        );
+      });
+    });
+
+    it('the same role inserted with all projects passes', async () => {
+      await replica(async (c) => {
+        await c.query(`INSERT INTO access.role_permission VALUES ('q115_ghost', 'audit.read')`);
+        await c.query(`INSERT INTO access.role (code, name, all_projects) VALUES ('q115_ghost', 'Ghost', true)`);
+      });
     });
   });
 

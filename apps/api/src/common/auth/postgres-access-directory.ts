@@ -1,7 +1,13 @@
 import { isIP } from 'node:net';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import { isPermissionKey, ROLE_CODES, type PermissionKey, type RoleCode } from '@nexus/shared';
+import {
+  isAdminWidePermissionKey,
+  isPermissionKey,
+  ROLE_CODES,
+  type PermissionKey,
+  type RoleCode,
+} from '@nexus/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { AuditWriter } from '../audit/audit-writer.js';
@@ -125,10 +131,20 @@ export class PostgresAccessDirectory implements AccessDirectory {
     const row = rows[0];
     if (!row) throw new Error('access query returned no row');
 
+    let permissions = row.permissions.filter(isPermissionKey);
+    if (!row.all_projects && permissions.some(isAdminWidePermissionKey)) {
+      // Q115 runtime backstop: the database refuses an admin-wide key for a role without all projects (migration
+      // 0022), but a disabled trigger must still not open admin-wide routes to a scoped user. Role codes only.
+      permissions = permissions.filter((p) => !isAdminWidePermissionKey(p));
+      this.logger.warn(
+        `Q115: admin-wide permissions dropped for a user without all projects; roles: ${row.roles.join(', ')}`,
+      );
+    }
+
     return {
       userId,
       roles: row.roles.filter((r): r is RoleCode => (ROLE_CODES as readonly string[]).includes(r)),
-      permissions: new Set<PermissionKey>(row.permissions.filter(isPermissionKey)),
+      permissions: new Set<PermissionKey>(permissions),
       allProjects: row.all_projects,
       projectIds: new Set(row.project_ids.map((id) => id.toLowerCase())),
     };

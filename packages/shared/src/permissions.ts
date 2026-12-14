@@ -32,6 +32,22 @@ export function isPermissionKey(value: string): value is PermissionKey {
   return (PERMISSION_KEYS as readonly string[]).includes(value);
 }
 
+/**
+ * Admin-wide keys (Q115, docs/08 section 3): their routes are not project-scoped, so only a role with all projects
+ * may hold them. The database refuses anything else (migration 0022, access.admin_wide_permission_keys(), which a
+ * test keeps equal to this list), and the API drops these keys from a user without all projects as a backstop.
+ */
+export const ADMIN_WIDE_PERMISSION_KEYS = [
+  'admin.integrations',
+  'admin.settings',
+  'admin.users.manage',
+  'audit.read',
+] as const satisfies readonly PermissionKey[];
+
+export function isAdminWidePermissionKey(value: string): boolean {
+  return (ADMIN_WIDE_PERMISSION_KEYS as readonly string[]).includes(value);
+}
+
 /** Role codes seeded in db/schema.sql (open question Q17 may change the list). */
 export const ROLE_CODES = [
   'admin',
