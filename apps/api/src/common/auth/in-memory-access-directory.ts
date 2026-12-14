@@ -14,6 +14,9 @@ const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionKey[]> = {
     'events.read',
     'explorer.use',
     'explorer.export',
+    'data_issue.report',
+    'data_issue.read',
+    'data_issue.resolve',
   ],
   project_manager: [
     'portfolio.read',
@@ -23,9 +26,19 @@ const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionKey[]> = {
     'events.read',
     'explorer.use',
     'explorer.export',
+    'data_issue.report',
+    'data_issue.read',
+    'data_issue.resolve',
   ],
-  site_user: ['portfolio.read', 'project.read', 'asset.read', 'telemetry.history', 'events.read'],
-  viewer: ['portfolio.read', 'project.read', 'asset.read'],
+  site_user: [
+    'portfolio.read',
+    'project.read',
+    'asset.read',
+    'telemetry.history',
+    'events.read',
+    'data_issue.report',
+  ],
+  viewer: ['portfolio.read', 'project.read', 'asset.read', 'data_issue.report'],
 };
 
 const ALL_PROJECT_ROLES: ReadonlySet<RoleCode> = new Set<RoleCode>(['admin', 'leadership']);

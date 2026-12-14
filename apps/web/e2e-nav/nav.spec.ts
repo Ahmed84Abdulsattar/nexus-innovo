@@ -16,11 +16,14 @@ const ADMIN = [
   'admin.integrations',
   'admin.settings',
   'audit.read',
+  'data_issue.report',
+  'data_issue.read',
+  'data_issue.resolve',
   'cctv.view',
   'media.read',
   'bim.view',
 ];
-const VIEWER = ['portfolio.read', 'project.read', 'asset.read'];
+const VIEWER = ['portfolio.read', 'project.read', 'asset.read', 'data_issue.report'];
 const SETS: Record<string, { name: string; permissions: string[] }> = {
   admin: { name: 'Demo Admin', permissions: ADMIN },
   viewer: { name: 'Demo Viewer', permissions: VIEWER },

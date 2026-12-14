@@ -15,6 +15,11 @@ export const PERMISSION_KEYS = [
   'admin.integrations',
   'admin.settings',
   'audit.read',
+  // Data issue reports (ADR 0016, migration 0021; Q64, Q95). Recipients are the holders of data_issue.read whose
+  // project scope includes the report's project; no role is named in code.
+  'data_issue.report',
+  'data_issue.read',
+  'data_issue.resolve',
   // Reserved for later phases (seeded, no endpoints yet).
   'cctv.view',
   'media.read',
