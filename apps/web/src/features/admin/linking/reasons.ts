@@ -35,6 +35,10 @@ const REASONS: Record<string, { label: string; text: string }> = {
     label: 'No site name',
     text: 'The source gave this site no name, so it cannot be matched or created automatically.',
   },
+  site_retired: {
+    label: 'Site no longer listed',
+    text: 'The source no longer lists this site, but an asset still names it. A link it has stays retired, and nothing is linked or created for it automatically. Check the asset in the source, or dismiss this item.',
+  },
   project_retired: {
     label: 'Linked project retired',
     text: 'The site is linked to a project that has been retired. Restore the project or link the site to another one.',

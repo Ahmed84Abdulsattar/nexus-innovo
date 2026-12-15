@@ -8,6 +8,7 @@ import type {
   CatalogueRepository,
   LinkTodoRow,
   NewAssetRow,
+  ProjectWriteResult,
   SiteUpsertResult,
   SourceSite,
   StoredAsset,
@@ -189,6 +190,18 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     return new SiteLinker(this.db, this.signal).placeAssets(sourceSystem, placements, at);
   }
 
+  retireLinksOfRetiredSites(sourceSystem: string, at: Date): Promise<number> {
+    return new SiteLinker(this.db, this.signal).retireLinksOfRetiredSites(sourceSystem, at);
+  }
+
+  feedProjectFields(sourceSystem: string): Promise<ProjectWriteResult> {
+    return new SiteLinker(this.db, this.signal).feedProjectFields(sourceSystem);
+  }
+
+  retireProjects(sourceSystem: string, at: Date, max: number): Promise<ProjectWriteResult> {
+    return new SiteLinker(this.db, this.signal).retireProjects(sourceSystem, at, max);
+  }
+
   async updateAssets(patches: AssetPatch[]): Promise<void> {
     for (const batch of this.batches(patches)) {
       // One UPDATE per batch. A key that is absent in a patch leaves the column alone; a key that is
@@ -297,11 +310,12 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
   async loadSiteRecords(sourceSystem: string): Promise<StoredSiteRecord[]> {
     const rows = await this.db
       .selectFrom('core.source_site')
-      .select(['external_id', 'retired_at', 'last_seen_at', 'first_seen_at'])
+      .select(['external_id', 'name', 'retired_at', 'last_seen_at', 'first_seen_at'])
       .where('source_system', '=', sourceSystem)
       .execute();
     return rows.map((r) => ({
       externalId: r.external_id,
+      name: r.name,
       retiredAt: r.retired_at,
       lastSeenAt: r.last_seen_at,
       firstSeenAt: r.first_seen_at,
@@ -421,7 +435,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
 
   /**
    * Retires the records and the ACTIVE link of each (`unlinked_at` and `retired_at` NULL) in one transaction. The
-   * worker grant allows `UPDATE (retired_at)` on both; never a DELETE, never a project (D21-06f). The miss rule is
+   * worker grant allows `UPDATE (retired_at)` on both; never a DELETE, never a project (`retireProjects`). The miss rule is
    * checked again in the UPDATE itself (`last_seen_at < lastSeenBefore`, security review L2), so a site that a
    * concurrent writer saw since the baseline is never retired, and only the links of the rows it returns are retired.
    */

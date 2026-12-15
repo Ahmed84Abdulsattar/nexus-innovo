@@ -9,7 +9,12 @@ import {
 import type { SourceConnector } from '../connector.js';
 import { sanitizeErrorText } from '../safe-error.js';
 import type { NameplateColumns, ReportedSiteFields, SourceAsset, SourceSite } from '../types.js';
-import { emptySiteLinkCounts, type AssetPlacement, type ReportedSite } from './linking.js';
+import {
+  emptySiteLinkCounts,
+  type AssetPlacement,
+  type ListedSiteFields,
+  type ReportedSite,
+} from './linking.js';
 import type {
   AssetPatch,
   AssetTypeRef,
@@ -91,6 +96,9 @@ export interface CatalogueSyncResult {
  *   the site list is read once, stored in the site records and retired safely BEFORE the asset walk. It is a step of
  *   its own: a 403 from it (the key lacks the permission), a budget skip or any other error is recorded in
  *   `details.sites` and the asset walk goes on. Only a shared auth failure (a 401) and an abort end the run.
+ * - Site linking (D21-06f): every site this run listed and every site an asset names goes through
+ *   `repo.resolveSites` (`sitesToResolve`). Then the source-owned project fields are fed (`repo.feedProjectFields`),
+ *   and, only after a trusted complete site walk, projects are retired (`repo.retireProjects`, ADR 0012 section 5).
  */
 export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<CatalogueSyncResult> {
   const { connector, repo, settings } = deps;
@@ -106,13 +114,17 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
   // Kept outside the try: if the asset walk fails after the site step wrote (or retired) site records, the failed
   // run still records what the site step did (QA of D21-06e).
   let siteStep: CatalogueSitesDetails | undefined;
+  let linksRetired = 0;
   try {
     const signal = deps.signal;
     // ---- The source's site list (D21-06e): its own step, before the asset walk ----
+    const siteSettings = settings.sites ?? DEFAULT_SITE_CATALOGUE_SETTINGS;
+    const listedSites = new Map<string, SourceSite>();
     siteStep = await runSitesStep({
       connector,
       repo,
-      settings: settings.sites ?? DEFAULT_SITE_CATALOGUE_SETTINGS,
+      settings: siteSettings,
+      listed: listedSites,
       retireAfterMisses: settings.retireAfterMisses,
       startedAt,
       now,
@@ -147,14 +159,13 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     const at = now();
 
     // ---- Sites first: an asset's project is the project its site resolves to (ADR 0012 section 4.1) ----
-    const sites = new Map<string, ReportedSite>();
-    for (const a of incoming.values()) {
-      const site = siteOf(a);
-      if (!site) continue;
-      const known = sites.get(site.externalId);
-      if (!known) sites.set(site.externalId, site);
-      else if (known.name === null && site.name !== null) known.name = site.name;
-    }
+    // Only a complete walk that listed sites may retire anything: the same trust as the site retire rule (an empty
+    // answer never does, M1).
+    const mayRetire = siteStep?.complete === true && siteStep.listed > 0;
+    // A link of an already retired record (Q102). Before the sites are resolved, so this run sees it as retired.
+    if (mayRetire) linksRetired = await repo.retireLinksOfRetiredSites(sys, at);
+    const records = connector.listSites ? await repo.loadSiteRecords(sys) : [];
+    const sites = sitesToResolve(incoming.values(), listedSites, records, siteStep?.state);
     signal?.throwIfAborted();
     const resolution = sites.size
       ? await repo.resolveSites(
@@ -166,6 +177,14 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       : { projectIdBySite: new Map<string, string>(), counts: emptySiteLinkCounts() };
     if (resolution.creationsCapped)
       warn({ code: 'creation_capped', count: resolution.creationsCapped });
+    signal?.throwIfAborted();
+    const fed = await repo.feedProjectFields(sys);
+    signal?.throwIfAborted();
+    const projects = mayRetire
+      ? await repo.retireProjects(sys, at, siteSettings.retireMaxSitesPerRun)
+      : { written: 0, refused: 0 };
+    const refused = fed.refused + projects.refused;
+    if (refused > 0) warn({ code: 'project_write_refused', count: refused });
     const placements: AssetPlacement[] = [];
     let assetsKept = 0;
 
@@ -285,6 +304,9 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         ...resolution.counts,
         assetsPlaced,
         assetsKept,
+        fieldsFed: fed.written,
+        linksRetired,
+        projectsRetired: projects.written,
         links: (resolution.links ?? []).slice(0, 100),
       },
       ...(siteStep ? { sites: siteStep } : {}),
@@ -301,6 +323,9 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         patches.length +
         retired +
         assetsPlaced +
+        fed.written +
+        linksRetired +
+        projects.written +
         (siteStep ? siteStep.inserted + siteStep.updated + siteStep.retired : 0),
       details,
     });
@@ -354,6 +379,8 @@ interface SitesStepDeps {
   repo: CatalogueRepository;
   settings: SiteCatalogueSettings;
   retireAfterMisses: number;
+  /** Filled with the sites of the walk once their records are stored (empty when nothing was read or stored). */
+  listed: Map<string, SourceSite>;
   /** The run's start: the baseline of a one-miss retire rule, like the asset rule. */
   startedAt: Date;
   now: () => Date;
@@ -473,6 +500,7 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
     out.updated = written.updated;
     out.unchanged = written.unchanged;
     out.reappeared = written.reappeared;
+    for (const [id, site] of listed) deps.listed.set(id, site);
     signal?.throwIfAborted();
 
     if (!complete) {
@@ -508,7 +536,8 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
  * - a walk that lists none of the active sites seen together with the due sites before they went missing (first seen
  *   no later than the earliest last sighting of a due site) retires nothing (`no_overlap`, review L1);
  * - never the last known active site of the source (`last_site`, M1);
- * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects are D21-06f.
+ * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects follow after the
+ *   links are resolved (`repo.retireProjects`).
  */
 async function retireSites(
   deps: SitesStepDeps,
@@ -634,6 +663,59 @@ function typeTodo(a: SourceAsset, known: boolean, add: (t: LinkTodoRow) => void)
       exampleAssetExternalId: a.externalId,
     },
   });
+}
+
+/**
+ * The sites of one run to resolve (ADR 0012 amendment D21-06): every site the site list gave, then every site an
+ * asset names. One name per id: the site list's, then the one it gave last while its record is active (a walk that
+ * failed or was incomplete must not make a name go back and forth), then the asset's. When the site list is refused or
+ * switched off the asset list alone names the sites, as before D21-06. A retired record only marks the site (Q102).
+ */
+function sitesToResolve(
+  assets: Iterable<SourceAsset>,
+  listed: ReadonlyMap<string, SourceSite>,
+  records: readonly StoredSiteRecord[],
+  state: CatalogueSitesDetails['state'] | undefined,
+): Map<string, ReportedSite> {
+  const recordBy = new Map(records.map((r) => [r.externalId, r]));
+  const useRecordNames = state === 'read' || state === 'failed';
+  const sites = new Map<string, ReportedSite>();
+  const start = (externalId: string, name: string | null): ReportedSite => {
+    const record = recordBy.get(externalId);
+    const stored = useRecordNames && record && !record.retiredAt ? record.name : null;
+    return {
+      externalId,
+      name: name ?? stored,
+      ...(record?.retiredAt ? { recordRetired: true } : {}),
+    };
+  };
+  for (const s of listed.values()) {
+    sites.set(s.externalId, {
+      ...start(s.externalId, s.name ?? null),
+      listed: listedFieldsOf(s),
+    });
+  }
+  for (const a of assets) {
+    const site = siteOf(a);
+    if (!site) continue;
+    let known = sites.get(site.externalId);
+    if (!known) {
+      known = start(site.externalId, null);
+      sites.set(site.externalId, known);
+    }
+    known.name ??= site.name;
+  }
+  return sites;
+}
+
+function listedFieldsOf(s: SourceSite): ListedSiteFields {
+  const position = s.latitude !== undefined && s.longitude !== undefined;
+  return {
+    siteTypeId: s.siteTypeId ?? null,
+    siteTypeName: s.siteTypeName ?? null,
+    latitude: position ? s.latitude! : null,
+    longitude: position ? s.longitude! : null,
+  };
 }
 
 /** The asset's site as the source gives it; the name may be absent (only the id is known). */

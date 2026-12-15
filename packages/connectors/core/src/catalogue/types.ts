@@ -1,6 +1,11 @@
 import type { CatalogueSyncDetails, LinkingSettings, SiteCatalogueSettings } from '@nexus/shared';
 import type { AssetKind, NameplateColumns, ReportedSiteFields, SourceSite } from '../types.js';
-import type { AssetPlacement, ReportedSite, SiteResolution } from './linking.js';
+import type {
+  AssetPlacement,
+  ProjectWriteResult,
+  ReportedSite,
+  SiteResolution,
+} from './linking.js';
 
 /** Settings (from `core.setting`), passed in as config, never constants. */
 export interface CatalogueSettings {
@@ -17,9 +22,11 @@ export interface CatalogueSettings {
   sites?: SiteCatalogueSettings;
 }
 
-/** A `core.source_site` row, reduced to what the site retire rule needs (D21-06e). */
+/** A `core.source_site` row, reduced to what the site retire rule and the linking need (D21-06e, D21-06f). */
 export interface StoredSiteRecord {
   externalId: string;
+  /** The name the site list last gave. */
+  name: string | null;
   retiredAt: Date | null;
   /** When a site walk last listed it. The site retire rule compares this with run start times. */
   lastSeenAt: Date;
@@ -203,7 +210,7 @@ export interface CatalogueRepository {
   loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined>;
   /**
    * Sets `retired_at` on these site records and on the ACTIVE `core.project_source` link of each (not unlinked, not
-   * retired), in one transaction. Never deletes; never touches a project (project retirement is D21-06f). Returns
+   * retired), in one transaction. Never deletes; never touches a project (`retireProjects` does). Returns
    * how many records it retired.
    *
    * The miss rule is checked again on each row (D21-06e security review L2): only records whose `last_seen_at` is
@@ -215,6 +222,28 @@ export interface CatalogueRepository {
     at: Date,
     lastSeenBefore: Date,
   ): Promise<number>;
+
+  /**
+   * Sets `retired_at` on every active, non-retired link whose site record is ALREADY retired and that was made before
+   * the record was retired (Q102: a link an earlier version reopened must not stay active for good). A link an admin
+   * made after that is an explicit decision and stays. Called only in a run with a trusted complete site walk.
+   * Returns how many links it retired.
+   */
+  retireLinksOfRetiredSites(sourceSystem: string, at: Date): Promise<number>;
+  /**
+   * Feeds the position and the type of each active site record to the project its active, non-retired
+   * `feeds_fields` link names (ADR 0012 section 4.4): only a field the source owns (`location_origin` /
+   * `type_origin` = `source`), only when the record has a value and it differs. A null never clears. Retired projects
+   * are left alone.
+   */
+  feedProjectFields(sourceSystem: string): Promise<ProjectWriteResult>;
+  /**
+   * Project retirement (ADR 0012 section 5), under the shared advisory lock: a project whose `created` link (made with
+   * it, not unlinked) is retired behind a retired site record, and that has no other active, non-retired link of any
+   * source, gets `retired_at`. At most `max` per call, the longest retired link first; the rest follow in later runs.
+   * Never un-retires. Called only in a run with a trusted complete site walk.
+   */
+  retireProjects(sourceSystem: string, at: Date, max: number): Promise<ProjectWriteResult>;
 
   /** Insert-if-absent on (source_system, entity_type, external_id); never reopens a resolved row. */
   addLinkTodos(sourceSystem: string, rows: LinkTodoRow[]): Promise<void>;

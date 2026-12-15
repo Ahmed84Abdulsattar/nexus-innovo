@@ -106,6 +106,16 @@ export const sitesFailedWarningSchema = z.object({
   errorCode: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
 });
 
+/**
+ * The database's owner trigger refused a change of a project (its position, type or retirement) that the worker thought
+ * was allowed, for example because an admin changed the project or its links at that moment (D21-06f). The project was
+ * left as it is and the run went on. Count only.
+ */
+export const projectWriteRefusedWarningSchema = z.object({
+  code: z.literal('project_write_refused'),
+  count: z.number().int().min(1),
+});
+
 export const catalogueWarningSchema = z.discriminatedUnion('code', [
   retireBlockedWarningSchema,
   incompleteWalkWarningSchema,
@@ -117,6 +127,7 @@ export const catalogueWarningSchema = z.discriminatedUnion('code', [
   sitesIncompleteWarningSchema,
   siteRetireBlockedWarningSchema,
   sitesFailedWarningSchema,
+  projectWriteRefusedWarningSchema,
 ]);
 export type CatalogueWarning = z.infer<typeof catalogueWarningSchema>;
 export type CatalogueWarningCode = CatalogueWarning['code'];
@@ -129,7 +140,7 @@ export const SYNC_WARNING_METRIC = 'nexus.sync.warning';
  * Absent on runs written before S3-02.
  */
 export const catalogueLinkingDetailsSchema = z.object({
-  /** Distinct sites the walk named. */
+  /** Distinct sites resolved: those the site list gave (D21-06f) and those the assets name. */
   sites: z.number().int().min(0),
   /** Sites that already had an active link (the identity rule). */
   byIdentity: z.number().int().min(0),
@@ -152,6 +163,11 @@ export const catalogueLinkingDetailsSchema = z.object({
    * as amended). Absent on runs written before D21-06.
    */
   fieldsFed: z.number().int().min(0).optional(),
+  /**
+   * Links retired because their site record was already retired (Q102: reopened before D21-06f). Links retired together
+   * with their record are counted in `sites.retired`.
+   */
+  linksRetired: z.number().int().min(0).optional(),
   /** Projects retired because their `created` link was retired and no other active link exists (ADR 0012 section 5). */
   projectsRetired: z.number().int().min(0).optional(),
   /** The links made in this run (at most 100): site id and project id, never names. */
