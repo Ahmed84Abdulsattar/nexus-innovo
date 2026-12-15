@@ -228,25 +228,34 @@ export class HistoryReader {
   }
 
   /**
-   * The asset of `GET /assets/{id}/trend` and `/parameters`, or null (404). As `visibleAssets`, and (Q112, Ahmed
-   * 2026-12-15) an all-projects admin also gets an asset with no project now, by the device card's own rule
-   * (`openableAssets`: physical and not retired). Everyone else keeps the 404. The explorer's query and export use
-   * `visibleAssets` only.
+   * The assets (of `assetIds`) whose history the caller may open; an id that is not in the map is a 404. As
+   * `visibleAssets`, and an all-projects admin also gets an asset with no project now, with its whole history
+   * (`unassigned`), by the device card's own rule (`openableAssets`: physical and not retired). Everyone else keeps
+   * the 404. Used by `/trend` and `/parameters` (Q112) and by the explorer's query and export (Q160).
    */
+  async openAssets(
+    access: AccessContext,
+    assetIds: readonly string[],
+  ): Promise<Map<string, VisibleAsset>> {
+    const out = await this.visibleAssets(access, assetIds);
+    if (assetIds.length === 0 || !isAllProjectsAdmin(access)) return out;
+    await this.guard?.();
+    const rows = await openableAssets(this.db, access)
+      .select(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
+      .where('a.id', 'in', [...assetIds])
+      .where('a.project_id', 'is', null)
+      .execute();
+    if (rows.length === 0) return out;
+    await this.guard?.();
+    const settings = await loadLiveSettings(this.db);
+    // Replaces the by-period entry of an asset that was taken out of a project.
+    for (const r of rows) out.set(r.id, { ...toVisible(r, settings), unassigned: true });
+    return out;
+  }
+
+  /** `openAssets` for one asset, or null (404). */
   async openAsset(access: AccessContext, assetId: string): Promise<VisibleAsset | null> {
-    if (isAllProjectsAdmin(access)) {
-      await this.guard?.();
-      const row = await openableAssets(this.db, access)
-        .select(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
-        .where('a.id', '=', assetId)
-        .where('a.project_id', 'is', null)
-        .executeTakeFirst();
-      if (row) {
-        await this.guard?.();
-        return { ...toVisible(row, await loadLiveSettings(this.db)), unassigned: true };
-      }
-    }
-    return (await this.visibleAssets(access, [assetId])).get(assetId) ?? null;
+    return (await this.openAssets(access, [assetId])).get(assetId) ?? null;
   }
 
   /** Metadata of the asset's own source type (ADR 0011), keyed `assetId|key`. No entry = raw key, no unit. */

@@ -180,7 +180,10 @@ export class ExplorerService {
     );
   }
 
-  /** 404 (one body) when any asset is unknown or out of the caller's scope. */
+  /**
+   * 404 (one body, no partial answer) when any asset is unknown or out of the caller's scope. An asset with no
+   * project opens for an all-projects admin only (Q160, `HistoryReader.openAssets`).
+   */
   private async loadSeries(
     reader: HistoryReader,
     access: AccessContext,
@@ -193,7 +196,7 @@ export class ExplorerService {
     concurrency: number = READ_CONCURRENCY,
   ): Promise<LoadedSeries[]> {
     const ids = [...new Set(body.series.map((s) => s.assetId.toLowerCase()))];
-    const visible = await reader.visibleAssets(access, ids);
+    const visible = await reader.openAssets(access, ids);
     if (ids.some((id) => !visible.has(id))) throw new NotFoundException('Asset not found.');
     const meta = await reader.parameterMeta(
       [...visible.values()],
@@ -220,7 +223,11 @@ export class ExplorerService {
     const tasks: (() => Promise<void>)[] = [];
     for (const { series, read } of loaded) {
       if (!read) continue;
-      const q = { assetId: series.asset.id, key: series.key };
+      const q = {
+        assetId: series.asset.id,
+        key: series.key,
+        unassigned: series.asset.unassigned,
+      };
       tasks.push(async () => {
         series.points = await reader.points(
           access,

@@ -746,6 +746,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       },
     );
 
+    /** Q160: the explorer's query and export follow the same rule; one refused series refuses the whole list. */
+    it.each(['POST /explorer/query', 'POST /explorer/export'] as const)(
+      '%s of a retired project or an unassigned asset, alone or in a list: 404 but for an all-projects admin',
+      async (key) => {
+        const wrong: string[] = [];
+        for (const u of ra.all()) {
+          const outcome = expectedOutcome(handlerOf(key).policy, u, ROUTE_SPECS[key]);
+          const want =
+            outcome.kind !== 'allowed' ? outcome.status : allProjectsAdmin(u) ? 200 : 404;
+          for (const [name, assets] of [
+            ['retired', [r1]],
+            ['unassigned', [u1]],
+            ['list', [a1, u1]],
+          ] as const) {
+            const res = await call(
+              { method: 'POST', url: `/v1${key.slice(5)}`, payload: explorerBody([...assets]) },
+              u,
+            );
+            if (res.statusCode !== want) {
+              wrong.push(`${u.key} ${name}: ${res.statusCode}, expected ${want}`);
+            }
+          }
+        }
+        expect(wrong).toEqual([]);
+      },
+    );
+
     it('events of a retired project: ?projectId= is 404 except for an all-projects admin', async () => {
       const wrong: string[] = [];
       for (const u of ra.all()) {

@@ -158,7 +158,7 @@ export class DataIssuesRepository {
    * retired" (404) from "now active in another project" (passes). Accepted too (Q110): a caller without history
    * can find when an asset joined their own project by varying `dataFrom` with a bad parameter key (422 vs 404;
    * nothing stored, no limit used). Since Q143 an asset still in its first project passes for every time, so the same
-   * probe tells such a caller whether the asset was ever taken out of a project (open question Q161).
+   * probe tells such a caller whether the asset was ever taken out of a project (accepted residual, Q161).
    */
   async reportableAsset(
     trx: Database,

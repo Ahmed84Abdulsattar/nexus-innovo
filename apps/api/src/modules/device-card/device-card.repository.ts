@@ -78,7 +78,8 @@ export function isAllProjectsAdmin(access: AccessContext): boolean {
  * `core.asset as a` (with `core.project as pr`, null for an unassigned asset) limited to the assets whose device card
  * the caller may open (Q66, docs/08 section 4): physical, not retired, current project in scope and not retired. An
  * all-projects admin also opens assets of a retired project and assets with no project. The ONE place of the rule: the
- * device card and the `/trend` and `/parameters` of an unassigned asset (Q112, `HistoryReader.openAsset`) start here.
+ * device card and the history of an unassigned asset (`/trend`, `/parameters` and the explorer: Q112, Q160,
+ * `HistoryReader.openAssets`) start here.
  */
 export function openableAssets(db: Database, access: AccessContext) {
   const allAdmin = isAllProjectsAdmin(access);
