@@ -12,6 +12,7 @@ import { cn } from '../../../components/ui/cn';
 import { Freshness } from '../../../components/data/Freshness';
 import { Missing } from '../../../components/data/Missing';
 import { StatusTag } from '../../../components/data/StatusTag';
+import { ReportDataIssueButton, useCanReport } from '../../data-issues';
 import { formatCount, formatDubai, NO_STATUS_LABEL } from '../format';
 import {
   buildRows,
@@ -75,6 +76,33 @@ function AssetLink({ row }: { row: EnergyRow }) {
   );
 }
 
+/** The open project as a data issue report names it. */
+type ReportProject = { id: string; name: string };
+
+function ReportRow({
+  row,
+  project,
+  label,
+}: {
+  row: EnergyRow;
+  project: ReportProject;
+  label: 'icon' | 'text';
+}) {
+  return (
+    <ReportDataIssueButton
+      label={label}
+      variant={label === 'icon' ? 'ghost' : 'secondary'}
+      className={label === 'icon' ? '' : 'mt-3'}
+      about={row.asset.name}
+      target={{
+        context: 'energy',
+        project,
+        asset: { id: row.asset.assetId, name: row.asset.name },
+      }}
+    />
+  );
+}
+
 const BASE_COLUMNS: { sort: SortKey; label: string; hint?: string }[] = [
   { sort: 'status', label: 'DATOMS status' },
   { sort: 'statusSince', label: 'Status since', hint: 'observed by Nexus' },
@@ -128,13 +156,17 @@ function GroupTable({
   columns,
   params,
   onSort,
+  project,
 }: {
   name: string;
   rows: EnergyRow[];
   columns: ParamColumn[];
   params: TableParams;
   onSort: (sort: SortKey) => void;
+  project: ReportProject;
 }) {
+  // No empty column (docs/11 rule 8): the last one exists only for those who may report.
+  const canReport = useCanReport();
   return (
     <Table label={`${name} energy assets`} className="whitespace-nowrap">
       <THead>
@@ -159,6 +191,11 @@ function GroupTable({
               className="text-right"
             />
           ))}
+          {canReport ? (
+            <Th className="px-2">
+              <span className="sr-only">Actions</span>
+            </Th>
+          ) : null}
         </tr>
       </THead>
       <TBody>
@@ -194,6 +231,11 @@ function GroupTable({
                 <ValueCell row={row} column={column} />
               </Td>
             ))}
+            {canReport ? (
+              <Td className="px-2 py-1 text-right">
+                <ReportRow row={row} project={project} label="icon" />
+              </Td>
+            ) : null}
           </Tr>
         ))}
       </TBody>
@@ -201,7 +243,15 @@ function GroupTable({
   );
 }
 
-function GroupCards({ rows, columns }: { rows: EnergyRow[]; columns: ParamColumn[] }) {
+function GroupCards({
+  rows,
+  columns,
+  project,
+}: {
+  rows: EnergyRow[];
+  columns: ParamColumn[];
+  project: ReportProject;
+}) {
   return (
     <ul className="flex flex-col gap-2">
       {rows.map((row) => (
@@ -248,6 +298,7 @@ function GroupCards({ rows, columns }: { rows: EnergyRow[]; columns: ParamColumn
               </div>
             ))}
           </dl>
+          <ReportRow row={row} project={project} label="text" />
         </li>
       ))}
     </ul>
@@ -275,11 +326,13 @@ function Field({ id, label, children }: { id: string; label: string; children: R
  * filters, the sort and the page are kept in the URL. Phones get cards. Rows link to the device card.
  */
 export function EnergyTable({
+  project,
   summary,
   energy,
   listed,
   accessLost = false,
 }: {
+  project: ReportProject;
   summary: EnergySummary | undefined;
   /** The page's `useEnergyAssets` query (one per page, shared with the trends). */
   energy: ReturnType<typeof useEnergyAssets>;
@@ -551,7 +604,7 @@ export function EnergyTable({
                 </span>
               </h3>
               {phone ? (
-                <GroupCards rows={group.rows} columns={groupColumns} />
+                <GroupCards rows={group.rows} columns={groupColumns} project={project} />
               ) : (
                 <GroupTable
                   name={group.typeName}
@@ -559,6 +612,7 @@ export function EnergyTable({
                   columns={groupColumns}
                   params={params}
                   onSort={onSort}
+                  project={project}
                 />
               )}
             </section>

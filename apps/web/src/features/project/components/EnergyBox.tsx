@@ -13,14 +13,15 @@ import {
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
-import { FreshnessSummary } from './EquipmentBox';
+import { ReportDataIssueButton } from '../../data-issues';
+import { FreshnessSummary, type ProjectRef } from './EquipmentBox';
 import { LiveBox } from './LiveBox';
 import { ReportedValues } from './ReportedValues';
 import { StatusTag } from '../../../components/data/StatusTag';
 import { StatusCounts, TypeBreakdown } from './TypeBreakdown';
 
 /** One energy asset (or site-level record) with its status, freshness and the values as reported. */
-function EnergyRow({ item }: { item: EnergyValues }) {
+function EnergyRow({ item, project }: { item: EnergyValues; project: ProjectRef }) {
   return (
     <li className="min-w-0 rounded-md border border-border bg-surface p-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -36,6 +37,24 @@ function EnergyRow({ item }: { item: EnergyValues }) {
             values={item.values}
             ts={item.valuesTs ?? item.ts}
             label={`${item.name} latest values`}
+            action={(entry) => (
+              <ReportDataIssueButton
+                label="icon"
+                about={`${entry.displayName ?? entry.key}, ${item.name}`}
+                target={{
+                  context: 'energy',
+                  project,
+                  asset: { id: item.assetId, name: item.name },
+                  parameter: { key: entry.key, displayName: entry.displayName },
+                  shown: {
+                    value: entry.value,
+                    unit: entry.unit,
+                    displayFormat: entry.displayFormat,
+                    at: item.valuesTs ?? item.ts,
+                  },
+                }}
+              />
+            )}
           />
         </div>
       )}
@@ -49,11 +68,11 @@ function EnergyRow({ item }: { item: EnergyValues }) {
  */
 function Box({
   summary,
-  projectId,
+  project,
   notice,
 }: {
   summary: EnergySummary | undefined;
-  projectId: string;
+  project: ProjectRef;
   notice: ReactNode;
 }) {
   const access = useAssetAccess();
@@ -68,6 +87,13 @@ function Box({
     <LiveBox
       title="Energy"
       notice={notice}
+      action={
+        <ReportDataIssueButton
+          target={{ context: 'project', project }}
+          about="Energy"
+          label="icon-on-phone"
+        />
+      }
       headline={
         <>
           {summary.equipment.total}
@@ -102,7 +128,7 @@ function Box({
                 className="flex max-h-96 flex-col gap-2 overflow-y-auto"
               >
                 {summary.assets.map((item) => (
-                  <EnergyRow key={item.assetId} item={item} />
+                  <EnergyRow key={item.assetId} item={item} project={project} />
                 ))}
               </ul>
             </div>
@@ -112,7 +138,7 @@ function Box({
               This list shows the first {summary.assets.length} energy assets.{' '}
               {access.allowed ? (
                 <Link
-                  to={`/projects/${projectId}/energy`}
+                  to={`/projects/${project.id}/energy`}
                   className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
                 >
                   See all energy assets
@@ -125,7 +151,7 @@ function Box({
               <h3 className="mb-2 text-xs font-medium text-fg-muted">Site-level records</h3>
               <ul aria-label="Site-level records" className="flex flex-col gap-2">
                 {summary.siteMetrics.map((item) => (
-                  <EnergyRow key={item.assetId} item={item} />
+                  <EnergyRow key={item.assetId} item={item} project={project} />
                 ))}
               </ul>
               {summary.siteMetricsTruncated ? (
@@ -144,9 +170,9 @@ function Box({
  * Refreshed every 60 s while the tab is visible (ADR 0017); the asset panel's latest values read the
  * same query, so they update with it.
  */
-export function EnergyBox({ projectId }: { projectId: string }) {
-  const query = useEnergySummary(projectId, { refresh: true });
-  if (query.isPending) return <Box summary={undefined} projectId={projectId} notice={null} />;
+export function EnergyBox({ project }: { project: ProjectRef }) {
+  const query = useEnergySummary(project.id, { refresh: true });
+  if (query.isPending) return <Box summary={undefined} project={project} notice={null} />;
   // A failed first load, or access ended (403/404). A failed refresh keeps the last data instead.
   if (query.data === undefined || showsErrorState(query)) {
     return (
@@ -160,7 +186,7 @@ export function EnergyBox({ projectId }: { projectId: string }) {
   return (
     <Box
       summary={query.data}
-      projectId={projectId}
+      project={project}
       notice={isRefreshFailure(query) ? <RefreshFailedNote query={query} label="Energy" /> : null}
     />
   );

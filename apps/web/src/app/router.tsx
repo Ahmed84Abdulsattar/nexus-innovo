@@ -6,6 +6,7 @@ import {
   adminPageRoute,
   adminUsersRoute,
 } from '../features/admin';
+import { dataIssueRoutes } from '../features/data-issues';
 import { devRoutes } from '../features/dev';
 import { energyRoutes } from '../features/energy';
 import { equipmentRoutes } from '../features/equipment';
@@ -52,6 +53,11 @@ export const routes: RouteObject[] = [
           {
             element: <RequirePermission anyOf={[NOTIFICATIONS.permission]} />,
             children: notificationsRoutes,
+          },
+          {
+            // "My reports": no nav item (plan DI-05 step 3), reached from the report dialog.
+            element: <RequirePermission anyOf={['data_issue.report']} />,
+            children: dataIssueRoutes,
           },
           {
             element: <RequirePermission anyOf={[EXPLORER.permission]} />,

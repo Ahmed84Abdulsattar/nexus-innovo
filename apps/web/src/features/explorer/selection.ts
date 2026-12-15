@@ -13,7 +13,9 @@ import { dubaiLocalToUtcMs } from './time';
 /**
  * What the explorer shows, held in the URL query string so a link reproduces the view:
  * `?project=<id>&asset=<id>&s=<assetId>:<parameter>&s=...&range=7d&res=1h&compare=previous`
- * plus `from` and `to` (Dubai `YYYY-MM-DDTHH:mm`) for a custom range. A malformed value is ignored.
+ * plus `from` and `to` (Dubai `YYYY-MM-DDTHH:mm`) for a custom range. `&p=<assetId>:<projectId>` (one per charted
+ * device) keeps the project each device was picked from, so a data issue report can name it (DI-05). A malformed value
+ * is ignored.
  */
 export const RANGES = ['24h', '7d', '30d', 'custom'] as const;
 export type RangeKey = (typeof RANGES)[number];
@@ -45,6 +47,8 @@ export interface Selection {
   project: string | undefined;
   asset: string | undefined;
   series: ExplorerSeriesRef[];
+  /** The project each charted device was picked from, by asset id. Absent when the link does not say. */
+  projectOf: Readonly<Record<string, string>>;
   range: RangeKey;
   /** Dubai wall-clock times of a custom range, as typed. */
   from: string | undefined;
@@ -86,6 +90,14 @@ export function readSelection(params: URLSearchParams): Selection {
       series.push(ref);
     }
   }
+  const charted = new Set(series.map((s) => s.assetId));
+  const projectOf: Record<string, string> = {};
+  for (const raw of params.getAll('p')) {
+    const [assetId, projectId, ...rest] = raw.toLowerCase().split(':');
+    if (isUuid(assetId) && isUuid(projectId) && rest.length === 0 && charted.has(assetId)) {
+      projectOf[assetId] = projectId;
+    }
+  }
   const range = params.get('range');
   const res = params.get('res');
   const project = params.get('project');
@@ -94,6 +106,7 @@ export function readSelection(params: URLSearchParams): Selection {
     project: isUuid(project) ? project.toLowerCase() : undefined,
     asset: isUuid(asset) ? asset.toLowerCase() : undefined,
     series,
+    projectOf,
     range: (RANGES as readonly string[]).includes(range ?? '') ? (range as RangeKey) : '24h',
     from: params.get('from') ?? undefined,
     to: params.get('to') ?? undefined,
@@ -109,6 +122,10 @@ export function writeSelection(selection: Selection): URLSearchParams {
   if (selection.project) next.set('project', selection.project);
   if (selection.asset) next.set('asset', selection.asset);
   for (const s of selection.series) next.append('s', seriesKey(s));
+  for (const assetId of new Set(selection.series.map((s) => s.assetId))) {
+    const projectId = selection.projectOf[assetId];
+    if (projectId) next.append('p', `${assetId}:${projectId}`);
+  }
   if (selection.range !== '24h') next.set('range', selection.range);
   if (selection.range === 'custom') {
     if (selection.from) next.set('from', selection.from);

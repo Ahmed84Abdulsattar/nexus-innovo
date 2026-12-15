@@ -21,7 +21,8 @@ export function AddSeries({
   initialProject: string | undefined;
   initialAsset: string | undefined;
   canReadAssets: boolean;
-  onAdd: (s: ExplorerSeriesRef) => void;
+  /** The series and the project its device was picked from. */
+  onAdd: (s: ExplorerSeriesRef, projectId: string | undefined) => void;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -138,7 +139,7 @@ export function AddSeries({
           disabled={!choice || duplicate || full}
           onClick={() => {
             if (!choice) return;
-            onAdd(choice);
+            onAdd(choice, project);
             setParameter(undefined);
           }}
         >

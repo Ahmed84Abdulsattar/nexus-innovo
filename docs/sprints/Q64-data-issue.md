@@ -379,6 +379,14 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 **Notes from DI-02 QA (build them in DI-05):**
 - The dialog's live count must count the text as the API stores it: `cleanDataIssueText` (NFC included), then code points (`dataIssueTextLength`). NFC can lengthen a text: 400 × U+FB2C becomes 1,200 code points, so a raw count would show 400 for a description the API refuses with 422.
 
+**Built (DI-05, 2026-12-15; branch `DI-05-report-dialog` on DI-04):**
+- Files: `apps/web/src/features/data-issues/`, `api/queries/useDataIssues.ts`, `api/queries/useAccessCacheGuard.ts` (taken out of the bell and shared). The details are in `docs/11`, "Report a data issue".
+- The dialog lives in the app shell, not in the page that opens it, so a refresh that removes the row cannot lose the text.
+- **Differences from the steps:** the table rows have a direct icon button, not a menu with one entry. "Sent from" is listed under "What will be sent", because `context` is in the body. A value on the page is repeated for reference with the words "the value is not sent". No answer and 5xx are told apart from a refusal: the report may have been stored. The 404 text also names the time when one was sent (Q110 (1)).
+- The explorer keeps the project of each charted device in the URL (`&p=<assetId>:<projectId>`), because a series names only the asset.
+- No API change. Tests: `test/report-data-issue.test.tsx`, `test/report-data-issue-entry-points.test.tsx`, `test/my-reports.test.tsx`, `e2e-api/data-issues-report.spec.ts`.
+- Questions raised: Q140 (chart ranges the API refuses), Q141 (one 404 for a lost project and for a time before the asset joined), Q142 (energy rows and Box 3 values send no time).
+
 ### DI-06 · Web: the reports tab and the nav rule (frontend, M)
 
 **Steps**

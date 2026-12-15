@@ -1,4 +1,5 @@
 import type { DeviceCard, DeviceValue } from '@nexus/shared';
+import type { ReactNode } from 'react';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import { formatDubai } from '../format';
@@ -50,11 +51,14 @@ export function LatestValues({
   latest,
   assetName,
   wide = false,
+  action,
 }: {
   latest: Latest;
   assetName: string;
   /** The panel spans the page: the groups sit in two columns from `lg`. */
   wide?: boolean;
+  /** A button at the end of each row ("Report a data issue"). */
+  action?: (entry: DeviceValue) => ReactNode;
 }) {
   const packet = (
     <Freshness lastPacketAt={latest.ts} stale={latest.stale} offline={latest.offline} />
@@ -98,21 +102,24 @@ export function LatestValues({
               {group.values.map((entry) => (
                 <div
                   key={entry.key}
-                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-baseline gap-x-3 py-1.5 text-sm"
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-center gap-x-3 py-1.5 text-sm"
                 >
                   <dt className="min-w-0 [overflow-wrap:anywhere]">
                     {entry.displayName ?? <code className="font-mono text-xs">{entry.key}</code>}
                   </dt>
-                  <dd className="min-w-0 text-right [overflow-wrap:anywhere]">
-                    <ReportedValue
-                      value={entry.value}
-                      unit={entry.unit}
-                      displayFormat={entry.displayFormat}
-                      className="font-medium"
-                    />
-                    <time dateTime={entry.ts} className="ml-2 text-xs text-fg-muted">
-                      {formatDubai(entry.ts)}
-                    </time>
+                  <dd className="flex min-w-0 items-center justify-end gap-1 text-right">
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      <ReportedValue
+                        value={entry.value}
+                        unit={entry.unit}
+                        displayFormat={entry.displayFormat}
+                        className="font-medium"
+                      />
+                      <time dateTime={entry.ts} className="ml-2 text-xs text-fg-muted">
+                        {formatDubai(entry.ts)}
+                      </time>
+                    </span>
+                    {action?.(entry)}
                   </dd>
                 </div>
               ))}

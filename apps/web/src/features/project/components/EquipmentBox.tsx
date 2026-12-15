@@ -10,8 +10,12 @@ import {
 import { useEquipmentSummary } from '../../../api/queries';
 import { FRESHNESS_LABELS, freshnessCountParts } from '../../../components/data/labels';
 import { formatDubai } from '../format';
+import { ReportDataIssueButton } from '../../data-issues';
 import { LiveBox } from './LiveBox';
 import { StatusCounts, TypeBreakdown } from './TypeBreakdown';
+
+/** The open project, as the boxes name it in a data issue report. */
+export type ProjectRef = { id: string; name: string };
 
 /**
  * "Newest data 14:02 · 2 stale · 1 no data for 24 h · 3 no data yet": only the counts above zero, with the
@@ -32,7 +36,15 @@ export function FreshnessSummary({ freshness }: { freshness: FreshnessCounts }) 
  * The box while loading (`summary` undefined) and once loaded. One component for both, so the
  * phone's "Details" state survives the first answer (a tap while loading is kept).
  */
-function Box({ summary, notice }: { summary: EquipmentSummary | undefined; notice: ReactNode }) {
+function Box({
+  summary,
+  project,
+  notice,
+}: {
+  summary: EquipmentSummary | undefined;
+  project: ProjectRef;
+  notice: ReactNode;
+}) {
   if (!summary) {
     return (
       <LiveBox title="Equipment" headline="—" footer="Loading">
@@ -44,6 +56,13 @@ function Box({ summary, notice }: { summary: EquipmentSummary | undefined; notic
     <LiveBox
       title="Equipment"
       notice={notice}
+      action={
+        <ReportDataIssueButton
+          target={{ context: 'project', project }}
+          about="Equipment"
+          label="icon-on-phone"
+        />
+      }
       headline={
         <>
           {summary.total}
@@ -75,9 +94,9 @@ function Box({ summary, notice }: { summary: EquipmentSummary | undefined; notic
  * Box 2 (R-24): equipment counts per asset type and DATOMS status, from GET .../equipment/summary.
  * Refreshed every 60 s while the tab is visible (ADR 0017); the last data time updates with it.
  */
-export function EquipmentBox({ projectId }: { projectId: string }) {
-  const query = useEquipmentSummary(projectId, { refresh: true });
-  if (query.isPending) return <Box summary={undefined} notice={null} />;
+export function EquipmentBox({ project }: { project: ProjectRef }) {
+  const query = useEquipmentSummary(project.id, { refresh: true });
+  if (query.isPending) return <Box summary={undefined} project={project} notice={null} />;
   // A failed first load, or access ended (403/404). A failed refresh keeps the last data instead.
   if (query.data === undefined || showsErrorState(query)) {
     return (
@@ -91,6 +110,7 @@ export function EquipmentBox({ projectId }: { projectId: string }) {
   return (
     <Box
       summary={query.data}
+      project={project}
       notice={
         isRefreshFailure(query) ? <RefreshFailedNote query={query} label="Equipment" /> : null
       }

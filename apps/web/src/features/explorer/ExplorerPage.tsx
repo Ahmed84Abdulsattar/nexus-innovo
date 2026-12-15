@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { EXPLORER_MAX_SERIES, type ExplorerSeriesRef } from '@nexus/shared';
-import { useExplorerQuery } from '../../api/queries';
+import { useExplorerProjects, useExplorerQuery } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
 import { EmptyState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, Card, CardTitle, PageHeading } from '../../components/ui';
+import type { ReportTarget } from '../data-issues';
 import { AddSeries } from './components/AddSeries';
 import { ExplorerChart } from './components/ExplorerChart';
 import { ExplorerError } from './components/ExplorerError';
@@ -50,6 +51,9 @@ export function ExplorerPage() {
   const canUse = hasPermission(access, 'explorer.use');
   const canExport = hasPermission(access, 'explorer.export');
   const canReadAssets = hasPermission(access, 'asset.read');
+  // The site picker's own list (one cached query): the project names a data issue report shows.
+  const canListProjects = hasPermission(access, 'portfolio.read');
+  const projects = useExplorerProjects(canUse && canListProjects);
 
   const update = useCallback(
     (patch: Partial<Selection>) =>
@@ -71,6 +75,26 @@ export function ExplorerPage() {
 
   if (!canUse) return <NotFound />;
 
+  /** The series' project, device, parameter and the chart's range; nothing when the project or range is not known. */
+  const reportTargetOf = (ref: ExplorerSeriesRef): ReportTarget | undefined => {
+    const projectId =
+      selection.projectOf[ref.assetId] ??
+      (ref.assetId === selection.asset ? selection.project : undefined);
+    if (projectId === undefined || 'error' in timeWindow) return undefined;
+    const series = query.data?.series.find((item) => sameSeries(item, ref));
+    const listed = canListProjects
+      ? projects.data?.pages.flatMap((page) => page.items).find((item) => item.id === projectId)
+      : undefined;
+    return {
+      context: 'explorer',
+      project: { id: projectId, name: listed?.name ?? null },
+      asset: { id: ref.assetId, name: series?.assetName ?? null },
+      parameter: { key: ref.parameter, displayName: series?.displayName ?? null },
+      dataFrom: timeWindow.from,
+      dataTo: timeWindow.to,
+    };
+  };
+
   const chartedKeys = new Set(
     selection.series.filter((s) => s.assetId === selection.asset).map((s) => s.parameter),
   );
@@ -78,12 +102,21 @@ export function ExplorerPage() {
 
   const chartOnly = (parameter: string) => {
     if (!selection.asset) return;
-    update({ series: [{ assetId: selection.asset, parameter }] });
+    update({
+      series: [{ assetId: selection.asset, parameter }],
+      projectOf: selection.project ? { [selection.asset]: selection.project } : {},
+    });
     reveal(chartRef.current);
   };
-  const add = (ref: ExplorerSeriesRef) => {
+  const add = (ref: ExplorerSeriesRef, projectId: string | undefined) => {
     if (full || selection.series.some((s) => sameSeries(s, ref))) return;
-    update({ series: [...selection.series, ref] });
+    update({
+      series: [...selection.series, ref],
+      projectOf: {
+        ...selection.projectOf,
+        ...(projectId ? { [ref.assetId]: projectId } : {}),
+      },
+    });
   };
 
   return (
@@ -127,6 +160,7 @@ export function ExplorerPage() {
             <SeriesBar
               series={selection.series}
               labelOf={labelOf}
+              reportTargetOf={reportTargetOf}
               onRemove={(ref) =>
                 update({ series: selection.series.filter((s) => !sameSeries(s, ref)) })
               }
@@ -201,7 +235,9 @@ export function ExplorerPage() {
               canAdd={!full}
               showAdd={selection.series.length > 0}
               onChart={chartOnly}
-              onAdd={(parameter) => add({ assetId: selection.asset!, parameter })}
+              onAdd={(parameter) =>
+                add({ assetId: selection.asset!, parameter }, selection.project)
+              }
             />
           ) : (
             <EmptyState

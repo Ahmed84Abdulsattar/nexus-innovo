@@ -12,6 +12,7 @@ export function LiveBox({
   headline,
   footer,
   notice,
+  action,
   children,
   className,
 }: {
@@ -20,6 +21,8 @@ export function LiveBox({
   footer: ReactNode;
   /** Shown under the footer on every size, e.g. the `RefreshFailedNote` of a failed refresh. */
   notice?: ReactNode;
+  /** A button in the header, next to "Details". */
+  action?: ReactNode;
   children?: ReactNode;
   className?: string;
 }) {
@@ -38,17 +41,20 @@ export function LiveBox({
     >
       <div className="flex items-start justify-between gap-2">
         <h2 className="text-xs font-medium tracking-wide text-fg-muted uppercase">{title}</h2>
-        {children ? (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={bodyId}
-            onClick={() => setOpen((value) => !value)}
-            className="-mt-2 -mr-2 inline-flex min-h-11 items-center rounded-md px-3 text-xs font-medium text-fg-muted hover:text-fg md:hidden"
-          >
-            {open ? 'Hide details' : 'Details'}
-          </button>
-        ) : null}
+        <div className="-mt-2 -mr-2 flex shrink-0 items-center">
+          {action}
+          {children ? (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={bodyId}
+              onClick={() => setOpen((value) => !value)}
+              className="inline-flex min-h-11 items-center rounded-md px-3 text-xs font-medium text-fg-muted hover:text-fg md:hidden"
+            >
+              {open ? 'Hide details' : 'Details'}
+            </button>
+          ) : null}
+        </div>
       </div>
       <div className="my-1 text-2xl font-semibold tracking-tight">{headline}</div>
       {children ? (

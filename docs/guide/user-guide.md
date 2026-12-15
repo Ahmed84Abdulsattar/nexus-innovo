@@ -37,6 +37,7 @@ Your role comes from your Microsoft group. A Nexus admin connects each group to 
 | Notifications (coming soon) | Yes | Yes | Yes | Yes | No |
 | Data explorer | Yes | Yes | Yes | No | No |
 | Download CSV from the data explorer | Yes | Yes | Yes | No | No |
+| Report a data issue, My reports | Yes | Yes | Yes | Yes | Yes |
 | Admin pages | Yes | No | No | No | No |
 
 - "Your projects" means the projects an admin gave to you or to your group.
@@ -222,11 +223,24 @@ Notifications will show the **events DATOMS records**: faults, threshold violati
 - Recent events will also appear on the device card and in the project page's side panel.
 - You see events only for your projects. Viewers do not get notifications.
 
-## 11. Report a data issue (coming soon)
+## 11. Report a data issue
 
-If a value looks wrong, you will be able to click **Report a data issue** on a data box. You add a short description, and Nexus sends it as an **in-app message** to the Admins, to Leadership and to the Project managers of that project. It is not an email.
+If a value looks wrong, select **Report a data issue** next to it. It is a speech-bubble icon or button, and every role has it. You find it:
 
-Until this arrives, tell your Project manager or a Nexus admin, and include the project, the asset, the time and what you saw.
+- on the device card, at the top and on each row of the latest values;
+- in the asset side panel;
+- on each row of the equipment table and the energy table;
+- on the Equipment and Energy boxes of the project page, and on each energy value;
+- on each charted value in the data explorer.
+
+The window shows **what will be sent**: the project, the asset, the value's name and the time. The value itself is not sent. Describe what looks wrong, in up to 1,000 characters and 20 lines, and select **Send**. Do not include personal information.
+
+- The report goes to the Admins, to Leadership and to the Project managers of that project. It is an in-app message, not an email. The page where they read and resolve reports is coming soon.
+- Nexus does not change DATOMS data. A report is a note from you, not a DATOMS event.
+- If sending fails, your text stays. If Nexus says it **may or may not** have been stored, check **My reports** before you send it again.
+- There is a limit, normally 10 reports in an hour and 30 in a day. After that, Nexus tells you when you can try again.
+
+**My reports** lists the reports you sent in the last 90 days, with their status (Open or Resolved) and the note of whoever resolved them. Open it from the link in the report window. Reports on a project you can no longer see are not listed.
 
 ## 12. Reading the data
 
