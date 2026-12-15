@@ -133,7 +133,7 @@ export class DataIssuesService {
           throw new NotFoundException(NOT_FOUND_TEXT);
         }
         // 2. The asset (Q110): no time, in this project now; a time, inside a period of this project (a past one
-        // only for holders of telemetry.history). Never retired, never without a project.
+        // only for holders of telemetry.history) or before the first one while the asset is still in it (Q143). Never retired, never without a project.
         let assetTypeId: string | null = null;
         let seenSince: string | null = null;
         if (assetId !== null) {

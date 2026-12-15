@@ -424,10 +424,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           // An asset in A now: without a time, and with a time in its current period.
           created(await send(asset['A']));
           created(await send(asset['A'], new Date(now.getTime() - HOUR).toISOString()));
-          // A time before the asset's current period began is not in it.
-          expect(
-            (await send(asset['A'], new Date(now.getTime() - 61 * DAY).toISOString())).statusCode,
-          ).toBe(404);
+          // A is the asset's first project, so it also owns the time before its period began (Q143;
+          // data-issues-first-period.test.ts).
+          created(await send(asset['A'], new Date(now.getTime() - 61 * DAY).toISOString()));
         } finally {
           await admin.query(
             'DELETE FROM access.project_access WHERE project_id = $1 AND entra_group_id = $2',

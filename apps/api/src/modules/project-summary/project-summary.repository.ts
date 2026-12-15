@@ -96,10 +96,22 @@ export function valuesTsSql(currentPeriod: boolean) {
   return sql<Date | null>`CASE WHEN EXISTS (
       SELECT 1 FROM core.asset_project_period cur
        WHERE cur.asset_id = lp.asset_id AND cur.valid_to IS NULL
-         AND (${raw} >= cur.valid_from
-              OR NOT EXISTS (SELECT 1 FROM core.asset_project_period old
-                              WHERE old.asset_id = lp.asset_id AND old.valid_to IS NOT NULL)))
+         AND ${openPeriodOwnsSql('cur', raw)})
     THEN ${raw} END`;
+}
+
+/**
+ * Whether the asset's OPEN period `period` (an alias of `core.asset_project_period`; the caller has checked that its
+ * `valid_to` is null) owns a reading of the time `at`: the reading is from the period's start on, or the period is the
+ * asset's first (no closed period), which also owns what the asset reported before it was assigned. The ONE place of
+ * that rule: the screens (`valuesTsSql`) and the data issue reports (`reportableAsset`, Q143), so that a value a screen
+ * shows can be reported with its own time.
+ */
+export function openPeriodOwnsSql(period: string, at: RawBuilder<unknown>) {
+  const p = (column: string) => sql.ref(`${period}.${column}`);
+  return sql<boolean>`(${at} >= ${p('valid_from')}
+    OR NOT EXISTS (SELECT 1 FROM core.asset_project_period old
+                    WHERE old.asset_id = ${p('asset_id')} AND old.valid_to IS NOT NULL))`;
 }
 
 /** Raw SQL fragments of the ADR 0013 freshness labels. `lp` = latest_packet, `t` = asset_type. */

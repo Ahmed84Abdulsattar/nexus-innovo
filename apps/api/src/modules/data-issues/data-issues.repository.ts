@@ -8,6 +8,7 @@ import {
 import { type SqlBool, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { DB } from '../../common/db/database.module.js';
+import { openPeriodOwnsSql } from '../project-summary/project-summary.repository.js';
 import { reportableProjects, visibleDataIssues } from './data-issue-scope.js';
 
 /** UTC with microseconds (`2026-12-14T08:01:00.123456Z`): exact, so a keyset cursor never skips or repeats a row. */
@@ -146,13 +147,18 @@ export class DataIssuesRepository {
    *   - A time: it must lie inside ONE non-empty `core.asset_project_period` of `projectId` for this asset
    *     (`valid_from <= from`, and `from < valid_to` for a reading or `to <= valid_to` for a range; an open period has
    *     no end). So a moved asset is reportable by the new project's users only from the move on.
+   *   - A time before that period began (Q143): only while the asset is in its first project, because that project also
+   *     owns what the asset reported before it was assigned. It is the rule by which the screens show those values
+   *     (`openPeriodOwnsSql`): the period is open and the asset has no closed one. Once the asset has left a project,
+   *     also when it came back, no project may name such a time, as no screen shows it.
    *   - `pastPeriods` false (the caller lacks `telemetry.history`, QA O1): only the current-project rule, with a time
    *     inside the current (open) period. A past period would tell where the asset was.
    * The project is re-checked in scope (`reportableProjects`), so the query never answers for another project.
    * Accepted one-bit leak (Q110): with a time in an old period, a history holder can tell "now unassigned or
    * retired" (404) from "now active in another project" (passes). Accepted too (Q110): a caller without history
    * can find when an asset joined their own project by varying `dataFrom` with a bad parameter key (422 vs 404;
-   * nothing stored, no limit used).
+   * nothing stored, no limit used). Since Q143 an asset still in its first project passes for every time, so the same
+   * probe tells such a caller whether the asset was ever taken out of a project (open question Q161).
    */
   async reportableAsset(
     trx: Database,
@@ -182,9 +188,10 @@ export class DataIssuesRepository {
         .executeTakeFirst();
       return row ?? null;
     }
+    const from = sql`${range.from}::timestamptz`;
     const end =
       range.to === null
-        ? sql<SqlBool>`${range.from}::timestamptz < pp.valid_to`
+        ? sql<SqlBool>`${from} < pp.valid_to`
         : sql<SqlBool>`${range.to}::timestamptz <= pp.valid_to`;
     const row = await base
       .innerJoin('core.asset_project_period as pp', (j) =>
@@ -202,9 +209,10 @@ export class DataIssuesRepository {
           'period_from',
         ),
       ])
-      .where(sql<SqlBool>`(pp.valid_to IS NULL OR pp.valid_to > pp.valid_from)`)
-      .where(sql<SqlBool>`pp.valid_from <= ${range.from}::timestamptz`)
-      .where(sql<SqlBool>`(pp.valid_to IS NULL OR ${end})`)
+      .where(
+        sql<SqlBool>`CASE WHEN pp.valid_to IS NULL THEN ${openPeriodOwnsSql('pp', from)}
+          ELSE pp.valid_to > pp.valid_from AND pp.valid_from <= ${from} AND ${end} END`,
+      )
       .orderBy('pp.valid_from', 'desc')
       .limit(1)
       .executeTakeFirst();
