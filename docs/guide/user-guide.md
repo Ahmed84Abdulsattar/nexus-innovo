@@ -278,6 +278,7 @@ Open **Admin** in the menu. You see only the sections your role allows.
 
 - **Confirm** accepts the suggestion. The site's assets join the project at the next catalogue check (within about an hour).
 - **Dismiss** stops Nexus from linking that site by itself.
+- **DATOMS sites** (second tab, shown once Nexus has read the DATOMS site list) lists every site as DATOMS gave it: name, type, position, when it was last seen and the project it is linked to.
 
 **Integration health.** Is DATOMS data flowing?
 

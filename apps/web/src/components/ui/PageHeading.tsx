@@ -9,12 +9,15 @@ export function PageHeading({
   title,
   eyebrow,
   description,
+  below,
   actions,
   className,
 }: {
   title: string;
   eyebrow?: string;
   description?: ReactNode;
+  /** Under the description, still beside the actions. May hold block elements (the description is one paragraph). */
+  below?: ReactNode;
   actions?: ReactNode;
   className?: string;
 }) {
@@ -34,6 +37,7 @@ export function PageHeading({
         {description ? (
           <p className="mt-1 max-w-prose text-sm text-fg-muted">{description}</p>
         ) : null}
+        {below}
       </div>
       {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
     </div>

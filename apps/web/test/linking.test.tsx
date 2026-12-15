@@ -149,6 +149,8 @@ function mock(
       item.resolvedAt = '2026-11-30T09:05:00.000Z';
       return HttpResponse.json(item);
     }),
+    // No DATOMS site is stored: the to-do list is the only tab (the sites tab: source-sites.test.tsx).
+    http.get('*/v1/admin/source-sites', () => HttpResponse.json({ items: [], nextCursor: null })),
     projectsHandler(),
   );
   return calls;

@@ -4,7 +4,7 @@ import {
   type EventsSyncWarning,
   type IntegrationRun,
 } from '@nexus/shared';
-import { Dash, Row, When, words } from './format';
+import { Dash, DETAILS_MISSING, plural, Row, When, words } from './format';
 
 /**
  * The events-sync card (D21-03g, ADR 0015): what the last run of the DATOMS Customer Events job
@@ -49,27 +49,6 @@ export function eventsOffCode(details: EventsSyncDetails | null): OffCode | null
   return null;
 }
 
-/** The plain-words note for a switched-off events job, with the time the run recorded it. */
-export function EventsOffNotice({ code, run }: { code: OffCode; run: IntegrationRun }) {
-  const text = EVENTS_OFF_TEXT[code];
-  return (
-    <div
-      role="group"
-      aria-label={text.title}
-      data-code={code}
-      className="mb-3 rounded-md border border-l-4 border-border border-l-status-off bg-surface p-3 text-sm"
-    >
-      <p className="font-semibold">{text.title}</p>
-      <p className="mt-1 [overflow-wrap:anywhere]">{text.body}</p>
-      <p className="mt-1 text-xs text-fg-muted">
-        Recorded as <code>{code}</code> by the run at <When iso={run.startedAt} />.
-      </p>
-    </div>
-  );
-}
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 function windowText(w: EventsSyncDetails['windows'][number]) {
   return (
     <>
@@ -82,13 +61,6 @@ function windowText(w: EventsSyncDetails['windows'][number]) {
 function warningText(w: EventsSyncWarning): string {
   return 'count' in w ? `${words(w.code)} (${w.count})` : words(w.code);
 }
-
-const DETAILS_MISSING: Record<IntegrationRun['detailsState'], string> = {
-  ok: 'details not readable',
-  none: 'no details stored',
-  unreadable: 'details not readable',
-  too_large: 'details too large to show',
-};
 
 /** The events rows of the card: read-through mark, the windows, counts and warnings of the last run. */
 export function EventsSyncRows({ run }: { run: IntegrationRun | null }) {

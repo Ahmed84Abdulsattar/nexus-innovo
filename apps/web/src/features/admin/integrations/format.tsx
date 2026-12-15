@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react';
-import type { SyncRunJob, SyncRunStatus } from '@nexus/shared';
+import type { IntegrationRun, SyncRunJob, SyncRunStatus } from '@nexus/shared';
 import type { TokenName } from '../../../components/ui';
 
 const dubai = new Intl.DateTimeFormat('en-GB', {
@@ -74,6 +74,17 @@ export function words(code: string): string {
     .toLowerCase();
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+/** "1 page", "2 pages". */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Why a run has no typed details to show, by its `detailsState`. */
+export const DETAILS_MISSING: Record<IntegrationRun['detailsState'], string> = {
+  ok: 'details not readable',
+  none: 'no details stored',
+  unreadable: 'details not readable',
+  too_large: 'details too large to show',
+};
 
 export const jobLabel = (job: SyncRunJob): string => words(job);
 

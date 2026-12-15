@@ -1,12 +1,23 @@
 import { ApiError } from '../../../api/client';
 import { describeError } from '../../../api/errors';
 
+export interface ReasonView {
+  label: string;
+  text: string;
+  action?: string;
+}
+
+/** Links, restores and moves by hand belong to the admin Projects screen, which the web app does not have yet (S3-09). */
+const IN_PROJECTS =
+  'in Admin, Projects (that screen is not available yet; until it is, ask the Nexus team)';
+
 /**
  * Plain-language text for the `reason` codes the worker writes on a to-do item (ADR 0012 section 4,
  * docs/10). The code itself is always shown next to the text, and a code not listed here keeps its
- * words and says it is not explained, so a new worker reason never hides behind a guess.
+ * words and says it is not explained, so a new worker reason never hides behind a guess. `action` says what an admin
+ * can do about it, for the reasons where the buttons of the item do not say it all.
  */
-const REASONS: Record<string, { label: string; text: string }> = {
+const REASONS: Record<string, ReasonView> = {
   site_not_linked: {
     label: 'Site not linked',
     text: 'The source reports this site, but no Nexus project is linked to it and nothing matched by name. Link it from the project page, or dismiss it.',
@@ -25,7 +36,8 @@ const REASONS: Record<string, { label: string; text: string }> = {
   },
   previously_unlinked: {
     label: 'Previously unlinked',
-    text: 'An administrator unlinked this site before, so Nexus does not link it again on its own.',
+    text: 'An administrator unlinked this site from a project before, so Nexus does not link it or create a project for it on its own.',
+    action: `To link it again, choose its project ${IN_PROJECTS}. If it should stay unlinked, dismiss this item.`,
   },
   invalid_site_name: {
     label: 'Site name not usable',
@@ -37,15 +49,19 @@ const REASONS: Record<string, { label: string; text: string }> = {
   },
   site_retired: {
     label: 'Site no longer listed',
-    text: 'The source no longer lists this site, but an asset still names it. A link it has stays retired, and nothing is linked or created for it automatically. Check the asset in the source, or dismiss this item.',
+    text: 'DATOMS no longer lists this site, but at least one asset still names it. A link the site had stays retired, and Nexus links or creates nothing for it on its own. The asset keeps its project.',
+    action:
+      'Check the site of that asset in DATOMS. If DATOMS lists the site again, its link comes back on its own at the next catalogue run. If nothing needs to change, dismiss this item.',
   },
   project_has_equipment: {
     label: 'Project kept: it still has equipment',
-    text: 'The source no longer lists this site. Its project was kept because it still has equipment from another site, or equipment whose site is not known. Move that equipment to the project it belongs to, or link this project to another site. If the project should simply stay, dismiss this item.',
+    text: 'DATOMS no longer lists this site, so Nexus would normally retire its project. The project was kept because it still has equipment from another site, or equipment whose site is not known.',
+    action: `Move that equipment to the project it belongs to, or link this project to another site, ${IN_PROJECTS}. If the project should simply stay, dismiss this item.`,
   },
   project_retired: {
     label: 'Linked project retired',
-    text: 'The site is linked to a project that has been retired. Restore the project or link the site to another one.',
+    text: 'This site is linked to a project that has been retired, so the project is not on the map or in the lists. Nexus never brings a retired project back on its own.',
+    action: `To use the project again, restore it ${IN_PROJECTS}; if Nexus created it from this site, the site must be unlinked from it first. To use another project, unlink the site and link it to that one. If the project should stay retired, dismiss this item.`,
   },
   dismissed: {
     label: 'Dismissed',
@@ -65,7 +81,7 @@ const REASONS: Record<string, { label: string; text: string }> = {
   },
 };
 
-export function reasonView(reason: string | null): { label: string; text: string } | null {
+export function reasonView(reason: string | null): ReasonView | null {
   if (reason === null) return null;
   return (
     REASONS[reason] ?? {

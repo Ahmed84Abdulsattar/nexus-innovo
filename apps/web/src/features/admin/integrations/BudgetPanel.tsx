@@ -10,12 +10,17 @@ const WINDOW_LABEL: Record<string, string> = {
 
 const number = new Intl.NumberFormat('en-GB');
 
+/** A count as the API sent it; "—" for one it did not send (an older API), never 0. */
+const Count = ({ value }: { value: number | undefined }) =>
+  value === undefined ? <Dash why="Not reported" /> : <>{number.format(value)}</>;
+
 /**
  * Calls and credits Nexus recorded in `integration.api_call`, per window, as stored. The caps are the
  * worker's (the share and its ceiling), so no percentage is worked out here: the share is shown next
  * to the numbers and the newest rate-limit headers are shown as the source sent them. Calls are split
- * as the API counts them: bulk reads, asset list and DATOMS events calls (D21-03g); events calls have
- * their own request limits, so no share of anything is worked out for them either.
+ * as the API counts them: bulk reads, asset list, DATOMS events calls (D21-03g) and DATOMS sites calls (D21-06h),
+ * which add up to "Calls"; events and sites calls have their own request limits, so no share of anything is worked
+ * out for them either.
  */
 export function BudgetPanel({ budget }: { budget: BudgetUsage }) {
   const rl = budget.latestRateLimit;
@@ -34,6 +39,7 @@ export function BudgetPanel({ budget }: { budget: BudgetUsage }) {
                   ['Bulk reads', w.bulkCalls],
                   ['Asset list', w.listCalls],
                   ['Events calls', w.eventCalls],
+                  ['Sites calls', w.siteCalls],
                   ['Credits', w.credits],
                   ['Errors', w.errors],
                   ['Rate limited (429)', w.rateLimited],
@@ -41,7 +47,9 @@ export function BudgetPanel({ budget }: { budget: BudgetUsage }) {
               ).map(([label, value]) => (
                 <div key={label} className="col-span-2 grid grid-cols-subgrid">
                   <dt className="text-fg-muted">{label}</dt>
-                  <dd className="text-right tabular-nums">{number.format(value)}</dd>
+                  <dd className="text-right tabular-nums">
+                    <Count value={value} />
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -57,6 +65,7 @@ export function BudgetPanel({ budget }: { budget: BudgetUsage }) {
               <Th className="text-right">Bulk reads</Th>
               <Th className="text-right">Asset list</Th>
               <Th className="text-right">Events calls</Th>
+              <Th className="text-right">Sites calls</Th>
               <Th className="text-right">Credits</Th>
               <Th className="text-right">Errors</Th>
               <Th className="text-right">Rate limited (429)</Th>
@@ -70,6 +79,9 @@ export function BudgetPanel({ budget }: { budget: BudgetUsage }) {
                 <Td className="text-right tabular-nums">{number.format(w.bulkCalls)}</Td>
                 <Td className="text-right tabular-nums">{number.format(w.listCalls)}</Td>
                 <Td className="text-right tabular-nums">{number.format(w.eventCalls)}</Td>
+                <Td className="text-right tabular-nums">
+                  <Count value={w.siteCalls} />
+                </Td>
                 <Td className="text-right tabular-nums">{number.format(w.credits)}</Td>
                 <Td className="text-right tabular-nums">{number.format(w.errors)}</Td>
                 <Td className="text-right tabular-nums">{number.format(w.rateLimited)}</Td>
