@@ -6,10 +6,12 @@ import {
   ErrorState,
   FOCUS_RING,
   isRefreshFailure,
+  LOAD_MORE_ITEM,
   LoadingState,
   REFRESH_FOCUS_TARGET,
   RefreshFailedNote,
   showsErrorState,
+  useLoadMoreFocus,
 } from '../../components/feedback';
 import { Button, PageHeading, Tag } from '../../components/ui';
 import { formatDubaiFull } from '../../lib/format-dubai';
@@ -40,7 +42,8 @@ function Report({ item }: { item: MyDataIssueItem }) {
   return (
     <article
       aria-label={`Report of ${formatDubaiFull(item.reportedAt) ?? item.reportedAt}`}
-      className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface-raised p-4 shadow-card"
+      {...LOAD_MORE_ITEM}
+      className={`min-w-0 overflow-hidden rounded-lg border border-border bg-surface-raised p-4 shadow-card ${FOCUS_RING}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium">Reported {when(item.reportedAt)}</p>
@@ -102,6 +105,7 @@ function Report({ item }: { item: MyDataIssueItem }) {
 export function MyReportsPage() {
   const list = useMyDataIssues();
   const items = list.data?.pages.flatMap((page) => page.items) ?? [];
+  const loadMore = useLoadMoreFocus<HTMLUListElement>(items.length, list.hasNextPage);
   const since = formatDubaiFull(list.data?.pages[0]?.window.from);
   const sinceText = since ? `Reports sent since ${since} (Dubai time).` : undefined;
 
@@ -131,7 +135,12 @@ export function MyReportsPage() {
               first
               {list.hasNextPage ? '; more are available' : ''}. {sinceText}
             </p>
-            <ul aria-label="Your reports" className="flex flex-col gap-3">
+            <ul
+              ref={loadMore.list}
+              tabIndex={-1}
+              aria-label="Your reports"
+              className={`flex flex-col gap-3 ${FOCUS_RING}`}
+            >
               {items.map((item) => (
                 <li key={item.id} className="min-w-0">
                   <Report item={item} />
@@ -147,8 +156,14 @@ export function MyReportsPage() {
               <div className="mt-3">
                 <Button
                   variant="secondary"
-                  onClick={() => void list.fetchNextPage()}
-                  disabled={list.isFetchingNextPage}
+                  // aria-disabled, not disabled: a disabled button would drop the keyboard focus.
+                  aria-disabled={list.isFetchingNextPage || undefined}
+                  className="aria-disabled:cursor-wait aria-disabled:opacity-60"
+                  onClick={(event) => {
+                    if (list.isFetchingNextPage) return;
+                    loadMore.pressed(event.currentTarget);
+                    void list.fetchNextPage();
+                  }}
                 >
                   {list.isFetchingNextPage ? 'Loading more reports…' : 'Load more'}
                 </Button>

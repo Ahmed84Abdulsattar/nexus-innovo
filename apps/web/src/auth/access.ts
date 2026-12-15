@@ -18,18 +18,26 @@ export type Access = {
   allProjects: boolean;
   /** `GET /v1/me` `projectScope` as one comparable string (`projectScopeKey`); absent while unknown. */
   scopeKey?: string;
+  /** `GET /v1/me` `id`; absent while unknown. */
+  userId?: string;
+  /** Explicit sign-outs so far (`CurrentSession.signOuts`). */
+  signOuts?: number;
 };
 
 export function accessOf(session: CurrentSession): Access {
-  if (session.loading) return { status: 'loading', permissions: [], allProjects: false };
+  const signOuts = session.signOuts === undefined ? {} : { signOuts: session.signOuts };
+  if (session.loading)
+    return { status: 'loading', permissions: [], allProjects: false, ...signOuts };
   if (session.permissions)
     return {
       status: 'signed-in',
       permissions: session.permissions,
       allProjects: session.allProjects === true,
       ...(session.projectScopeKey === undefined ? {} : { scopeKey: session.projectScopeKey }),
+      ...(session.userId === undefined ? {} : { userId: session.userId }),
+      ...signOuts,
     };
-  return { status: 'signed-out', permissions: [], allProjects: false };
+  return { status: 'signed-out', permissions: [], allProjects: false, ...signOuts };
 }
 
 /** True when signed in and holding the key. Never true while loading or signed out. */

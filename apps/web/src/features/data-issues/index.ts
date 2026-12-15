@@ -14,4 +14,4 @@ export const dataIssueRoutes: RouteObject[] = [
 /** The dialog's host (app shell) and the button the other screens place. */
 export { DataIssueProvider } from './DataIssueProvider';
 export { ReportDataIssueButton } from './components/ReportDataIssueButton';
-export { energyReadingTime, useCanReport, type ReportTarget } from './report';
+export { shownValuesTime, useCanReport, type ReportTarget } from './report';

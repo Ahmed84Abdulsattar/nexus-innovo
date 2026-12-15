@@ -446,6 +446,39 @@ describe('paging', () => {
     expect(second!.query['to']).toBe(first!.query['to']);
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
+
+  it.each([1440, 390])(
+    '"Load more" keeps the keyboard focus, and the last page moves it to its first event, at %i px (DI-05 QA B5)',
+    async (width) => {
+      setWidth(width);
+      const now = Date.now();
+      const [base] = sampleEvents(now);
+      fake = createEventsFake({
+        events: Array.from({ length: 120 }, (_, i) => ({
+          ...base!,
+          id: `e0000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+          externalId: `bulk-${i + 1}`,
+          occurredAt: new Date(now - (i + 1) * 60_000).toISOString(),
+          message: `Message ${i + 1}.`,
+        })),
+      });
+      server.use(...eventsHandlers(fake));
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByText('Message 50.');
+      const more = () => screen.getByRole('button', { name: 'Load more' });
+      more().focus();
+      await user.keyboard('{Enter}');
+      await screen.findByText('Message 100.');
+      expect(more()).toHaveFocus();
+      await user.keyboard('{Enter}');
+      await screen.findByText('Message 101.');
+      expect(screen.queryByRole('button', { name: /^Load/ })).toBeNull();
+      expect(document.activeElement).toHaveTextContent('Message 101.');
+      expect(document.activeElement).not.toHaveTextContent('Message 102.');
+      expect(lists()).toHaveLength(3);
+    },
+  );
 });
 
 describe('read state', () => {

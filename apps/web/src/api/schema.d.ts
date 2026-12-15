@@ -2148,7 +2148,7 @@ export interface components {
              */
             dataTo?: string;
             /** @enum {string} */
-            context: "device_card" | "asset_panel" | "equipment" | "energy" | "project" | "explorer";
+            context: "device_card" | "asset_panel" | "equipment" | "energy" | "project" | "explorer" | "equipment_box" | "energy_box";
             /** @description Plain text, 1 to 1000 characters and at most 20 lines after cleaning (control, bidi, invisible and tag characters are removed; line breaks are kept). Do not include personal information. */
             description: string;
         };

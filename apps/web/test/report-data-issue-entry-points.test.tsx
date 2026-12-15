@@ -86,7 +86,7 @@ async function reportFrom(opener: HTMLElement) {
 describe.each([1440, 390])('at %i px', (width) => {
   beforeEach(() => setWidth(width));
 
-  it('device card: the header sends the newest packet time, a row sends its value’s key and time', async () => {
+  it('device card: the header sends the time of the values, a row sends its value’s key and time', async () => {
     const card = mockDeviceCard(PROJECT.id, dg());
     open(`/assets/${DG.id}`);
     const base = {
@@ -119,13 +119,17 @@ describe.each([1440, 390])('at %i px', (width) => {
     expect(text).toContain(PROJECT.name);
   });
 
-  it('Box 2 and Box 3 headers: send the project only', async () => {
+  it('Box 2 and Box 3 headers: send the project only, and name their box (Q152)', async () => {
     open(`/projects/${PROJECT.id}`);
-    for (const about of ['Equipment', 'Energy']) {
-      const { body } = await reportFrom(await button(about));
+    for (const [about, context, label] of [
+      ['Equipment', 'equipment_box', 'Equipment box on the project page'],
+      ['Energy', 'energy_box', 'Energy box on the project page'],
+    ] as const) {
+      const { body, text } = await reportFrom(await button(about));
+      expect(text).toContain(`Sent from${label}`);
       expect(body).toEqual({
         projectId: PROJECT.id,
-        context: 'project',
+        context,
         description: 'Looks wrong',
       });
     }

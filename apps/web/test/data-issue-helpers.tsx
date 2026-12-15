@@ -18,12 +18,22 @@ export const VIEWER: PermissionKey[] = [
 ];
 export const without = (keys: PermissionKey[], key: PermissionKey) => keys.filter((k) => k !== key);
 
-export const signedIn = (permissions: PermissionKey[], scopeKey = 'all'): Access => ({
+/** `GET /v1/me` ids of two people. */
+export const USER = 'f1000000-0000-4000-8000-000000000001';
+export const OTHER_USER = 'f1000000-0000-4000-8000-000000000002';
+
+export const signedIn = (
+  permissions: PermissionKey[],
+  scopeKey = 'all',
+  userId = USER,
+): Access => ({
   status: 'signed-in',
   permissions,
   allProjects: true,
   scopeKey,
+  userId,
 });
+/** The session ended; an explicit sign-out also raises `signOuts`. */
 export const SIGNED_OUT: Access = { status: 'signed-out', permissions: [], allProjects: false };
 
 function Where() {

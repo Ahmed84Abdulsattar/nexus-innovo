@@ -13,7 +13,7 @@ import {
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
-import { energyReadingTime, ReportDataIssueButton } from '../../data-issues';
+import { shownValuesTime, ReportDataIssueButton } from '../../data-issues';
 import { FreshnessSummary, type ProjectRef } from './EquipmentBox';
 import { LiveBox } from './LiveBox';
 import { ReportedValues } from './ReportedValues';
@@ -46,12 +46,12 @@ function EnergyRow({ item, project }: { item: EnergyValues; project: ProjectRef 
                   project,
                   asset: { id: item.assetId, name: item.name },
                   parameter: { key: entry.key, displayName: entry.displayName },
-                  dataFrom: energyReadingTime(item),
+                  dataFrom: shownValuesTime(item),
                   shown: {
                     value: entry.value,
                     unit: entry.unit,
                     displayFormat: entry.displayFormat,
-                    at: energyReadingTime(item),
+                    at: shownValuesTime(item),
                   },
                 }}
               />
@@ -90,7 +90,7 @@ function Box({
       notice={notice}
       action={
         <ReportDataIssueButton
-          target={{ context: 'project', project }}
+          target={{ context: 'energy_box', project }}
           about="Energy"
           label="icon-on-phone"
         />

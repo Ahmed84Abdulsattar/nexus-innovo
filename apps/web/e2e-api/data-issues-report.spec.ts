@@ -340,6 +340,41 @@ for (const run of [
       ]);
     });
 
+    test('each line of a report keeps its own direction: Arabic first, then English', async ({
+      page,
+    }) => {
+      await page.addInitScript((theme) => localStorage.setItem('nexus.theme', theme), run.theme);
+      await page.goto('/');
+      await signInAsViewer(page);
+      await page.goto(`/projects/${PROJECT_01}/equipment?q=E2E+DI`);
+      await page.getByRole('button', { name: `Report a data issue: ${GENERATOR}` }).click();
+      const dialog = page.getByRole('dialog', { name: 'Report a data issue' });
+      await dialog.getByRole('textbox').fill('الوقود صفر\nTank (left): 12.5 %.');
+      await dialog.getByRole('button', { name: 'Send' }).click();
+      await dialog.getByRole('link', { name: 'My reports' }).click();
+      const text = page.getByRole('article').locator('[data-user-text]');
+      // Where each character is drawn: the Arabic line starts at the right edge; the English one starts at the left
+      // edge and ends with its full stop (right-to-left, the full stop would be drawn first, at the left).
+      const at = await text.evaluate((el) => {
+        const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
+        const words = node.textContent!;
+        const box = el.getBoundingClientRect();
+        const charAt = (index: number) => {
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          return range.getBoundingClientRect();
+        };
+        return {
+          arabic: Math.round(box.right - charAt(0).right),
+          english: Math.round(charAt(words.indexOf('T')).left - box.left),
+          stopIsLast: charAt(words.length - 1).left > charAt(words.indexOf('%')).left,
+        };
+      });
+      expect(at).toEqual({ arabic: 0, english: 0, stopIsLast: true });
+      await shot(page, `di-05-lines-${run.name}`);
+    });
+
     test('an equipment row reports the project and the asset', async ({ page }) => {
       await page.addInitScript((theme) => localStorage.setItem('nexus.theme', theme), run.theme);
       await page.goto('/');

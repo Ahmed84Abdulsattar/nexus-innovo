@@ -4,7 +4,7 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import { useConfig, useDeviceCard, useProject } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
-import { ReportDataIssueButton } from '../data-issues';
+import { ReportDataIssueButton, shownValuesTime } from '../data-issues';
 import { AssetRecentEvents } from '../notifications';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
@@ -309,7 +309,7 @@ function ProjectName({ projectId }: { projectId: string }) {
 }
 
 /**
- * "Report a data issue" for the card (its newest packet time) or for one value (that value's own time). Only for an
+ * "Report a data issue" for the card (the time of the values shown, Q151) or for one value (that value's own time). Only for an
  * asset in a project: a report is always about a project.
  */
 function ReportFromCard({
@@ -332,7 +332,7 @@ function ReportFromCard({
       <ReportDataIssueButton
         variant="secondary"
         about={card.name}
-        target={{ ...target, dataFrom: card.latest.ts }}
+        target={{ ...target, dataFrom: shownValuesTime(card.latest) }}
       />
     );
   }

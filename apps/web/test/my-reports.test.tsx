@@ -114,7 +114,10 @@ it('renders hostile, long and right-to-left text literally, isolated and wrapped
   for (const text of texts) {
     expect(text.tagName).toBe('BDI');
     expect(text).toHaveAttribute('dir', 'auto');
-    expect(text.children).toHaveLength(0);
+    // One wrapper for the direction of each line, with nothing but text inside.
+    expect(text.children).toHaveLength(1);
+    expect(text.firstElementChild!.children).toHaveLength(0);
+    expect(text.firstElementChild!.className).toContain('[unicode-bidi:plaintext]');
     expect(text.className).toContain('whitespace-pre-line');
     expect(text.className).toContain('[overflow-wrap:anywhere]');
     expect(text.className).toContain('overflow-hidden');
@@ -141,6 +144,62 @@ it('"Load more" follows the cursor inside the first page window, and stops at th
   expect(fake.listed).toHaveLength(2);
   expect(fake.listed[0]).toEqual({});
   expect(Object.keys(fake.listed[1]!).sort()).toEqual(['cursor', 'from', 'to']);
+});
+
+it('"Load more" by keyboard keeps the focus, and the last page moves it to its first report (QA B5)', async () => {
+  const { fake } = open({ reports: Array.from({ length: 120 }, (_, i) => makeReport(i + 1)) });
+  await rows();
+  const more = () => screen.getByRole('button', { name: 'Load more' });
+  more().focus();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(async () => expect(await rows()).toHaveLength(100));
+  expect(more()).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(async () => expect(await rows()).toHaveLength(120));
+  expect((await rows())[100]).toHaveFocus();
+  expect(fake.listed).toHaveLength(3);
+});
+
+it('stays a focusable button while it loads, and asks once', async () => {
+  const { fake } = open({ reports: Array.from({ length: 70 }, (_, i) => makeReport(i + 1)) });
+  await rows();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.use(
+    http.get('*/v1/data-issues/mine', async ({ request }) => {
+      await gate;
+      return fake.mine(request);
+    }),
+  );
+  screen.getByRole('button', { name: 'Load more' }).focus();
+  await userEvent.keyboard('{Enter}');
+  const busy = await screen.findByRole('button', { name: 'Loading more reports…' });
+  expect(busy).toHaveAttribute('aria-disabled', 'true');
+  expect(busy).toBeEnabled();
+  expect(busy).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  // Focus the user moves meanwhile is left where it is.
+  const elsewhere = screen.getByRole('region', { name: 'Reports' });
+  elsewhere.focus();
+  release();
+  await waitFor(async () => expect(await rows()).toHaveLength(70));
+  expect(elsewhere).toHaveFocus();
+  expect(fake.listed).toHaveLength(2);
+});
+
+it('a report sent from a box names the box; an older one still reads "Project page" (Q152)', async () => {
+  open({
+    reports: [
+      makeReport(1, { context: 'equipment_box' }),
+      makeReport(2, { context: 'energy_box' }),
+      makeReport(3, { context: 'project' }),
+    ],
+  });
+  expect((await rows()).map((row) => pair(row, 'Sent from').textContent)).toEqual([
+    'Equipment box on the project page',
+    'Energy box on the project page',
+    'Project page',
+  ]);
 });
 
 it('keeps the rows when "Load more" fails, and the button tries again', async () => {

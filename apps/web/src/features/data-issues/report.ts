@@ -46,15 +46,16 @@ export function useCanReport(): boolean {
 }
 
 /**
- * The time a report from the energy screens names (Q142, Ahmed 2026-12-15): the reading the shown values came from,
+ * The time a report from an energy screen (Q142, Ahmed 2026-12-15) or the device card header (Q151) names: the reading
+ * the shown values came from,
  * so the time of the last real values when newer readings carried none (Q93). Null when no value is shown: never the
  * time of the page or of its last refresh.
  */
-export const energyReadingTime = (
+export const shownValuesTime = (
   item: Pick<EnergyValues, 'ts' | 'valuesTs' | 'values'>,
 ): string | null => (item.values.length === 0 ? null : (item.valuesTs ?? item.ts));
 
-type ReportFields = Omit<CreateDataIssueBody, 'description'>;
+export type ReportFields = Omit<CreateDataIssueBody, 'description'>;
 
 /**
  * The fields of the request without the description. The time goes along only when the API accepts it (the shared

@@ -16,6 +16,8 @@ const CONTEXT_LABELS: Record<DataIssueContext, string> = {
   equipment: 'Equipment table',
   energy: 'Energy',
   project: 'Project page',
+  equipment_box: 'Equipment box on the project page',
+  energy_box: 'Energy box on the project page',
   explorer: 'Data explorer',
 };
 

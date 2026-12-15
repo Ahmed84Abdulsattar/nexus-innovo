@@ -245,8 +245,8 @@ for (const run of [
       const base = { project_id: PROJECT_01, asset_id: null, parameter_key: null, data_to: null };
       const read = expect.any(Date) as Date;
       expect(rows.map(({ length: _length, ...row }) => row)).toEqual([
-        { ...base, context: 'project', data_from: null, description: 'Box 2 header' },
-        { ...base, context: 'project', data_from: null, description: 'Box 3 header' },
+        { ...base, context: 'equipment_box', data_from: null, description: 'Box 2 header' },
+        { ...base, context: 'energy_box', data_from: null, description: 'Box 3 header' },
         {
           ...base,
           context: 'energy',

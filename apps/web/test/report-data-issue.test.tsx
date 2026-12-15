@@ -166,6 +166,36 @@ describe('what will be sent', () => {
     ]);
   });
 
+  it('says "Name not known" for an asset that is sent without a name, never that there is none', async () => {
+    const { user } = await openDialog({ ...TARGET, asset: { id: ASSET.id, name: null } });
+    const asset = within(dialog()).getByText('Asset').nextElementSibling;
+    expect(asset).toHaveTextContent(/^— ?Name not known$/);
+    fill('No name');
+    await user.click(send());
+    await within(dialog()).findByText(/^Sent\./);
+    expect(fake.posted[0]).toMatchObject({ assetId: ASSET.id });
+  });
+
+  it('keeps sending a time it said it sends, also when the clock would refuse it later', async () => {
+    const dataFrom = new Date(
+      NOW.getTime() - DATA_ISSUE_DATA_RANGE_MAX_DAYS * 86_400_000,
+    ).toISOString();
+    const { user } = await openDialog({
+      ...TARGET,
+      shown: undefined,
+      dataFrom,
+      dataTo: NOW.toISOString(),
+    });
+    const sent = within(dialog()).getByRole('region', { name: 'What will be sent' });
+    const said = sent.textContent;
+    vi.setSystemTime(NOW.getTime() + 86_400_000);
+    fill('Open since yesterday');
+    expect(sent.textContent).toBe(said);
+    await user.click(send());
+    await within(dialog()).findByText(/^Sent\./);
+    expect(fake.posted[0]).toMatchObject({ dataFrom, dataTo: NOW.toISOString() });
+  });
+
   it('shows the raw key when the parameter has no name', async () => {
     await openDialog({ ...TARGET, parameter: { key: 'raw_key_7', displayName: null } });
     expect(within(dialog()).getByText('raw_key_7')).toBeInTheDocument();
@@ -568,8 +598,8 @@ describe('the typed text is never lost', () => {
   it('is dropped at sign-out, so the next person never sees it', async () => {
     const { user, update } = await openDialog();
     fill('Private');
-    update({ access: SIGNED_OUT });
-    update({ access: signedIn(VIEWER) });
+    update({ access: { ...SIGNED_OUT, signOuts: 1 } });
+    update({ access: { ...signedIn(VIEWER), signOuts: 1 } });
     await user.click(opener());
     expect(box()).toHaveValue('');
   });

@@ -58,7 +58,7 @@ function Box({
       notice={notice}
       action={
         <ReportDataIssueButton
-          target={{ context: 'project', project }}
+          target={{ context: 'equipment_box', project }}
           about="Equipment"
           label="icon-on-phone"
         />

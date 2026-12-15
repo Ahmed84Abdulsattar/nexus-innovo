@@ -14659,7 +14659,9 @@
               "equipment",
               "energy",
               "project",
-              "explorer"
+              "explorer",
+              "equipment_box",
+              "energy_box"
             ]
           },
           "description": {

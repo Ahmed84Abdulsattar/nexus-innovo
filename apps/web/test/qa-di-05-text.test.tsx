@@ -388,6 +388,40 @@ describe('the whole app, with the local sign-in', () => {
     expect(box()).toHaveValue('');
   });
 
+  it('after the session ended, a different person never gets the text, nor does the first one afterwards', async () => {
+    const user = await openApp('viewer');
+    fill('Private words');
+    expired = true;
+    await user.click(send());
+    await within(dialog()).findByRole('alert');
+    await user.keyboard('{Escape}');
+    for (const [item, name] of [
+      ['Project manager', 'Demo Project manager'],
+      ['Viewer', 'Demo Viewer'],
+    ] as const) {
+      await pickInUserMenu(user, `Sign in as ${item}`);
+      await screen.findByText(name);
+      await user.click(await opener(ASSET.name));
+      expect(box()).toHaveValue('');
+      await user.keyboard('{Escape}');
+    }
+  });
+
+  it('after the session ended, an explicit sign-out still drops the text', async () => {
+    const user = await openApp('viewer');
+    fill('Private words');
+    expired = true;
+    await user.click(send());
+    await within(dialog()).findByRole('alert');
+    await user.keyboard('{Escape}');
+    await pickInUserMenu(user, 'Sign out');
+    await screen.findByText('Not signed in');
+    await pickInUserMenu(user, 'Sign in as Viewer');
+    await screen.findByText('Demo Viewer');
+    await user.click(await opener(ASSET.name));
+    expect(box()).toHaveValue('');
+  });
+
   it('BUG B2: after the session ended, the same person signs in again and still has the text', async () => {
     const user = await openApp('viewer');
     fill('Typed before the session ended');

@@ -319,9 +319,9 @@ it('a site-level value names its own record, not an asset of the list', async ()
   });
 });
 
-it('device card with newer empty readings: the header sends the newest packet time, a value its own', async () => {
-  // Q93: the last real values are older than the newest packet. docs/11 says the header sends "the time of the last
-  // values"; the plan and the code say the packet time. Pinned as built (Q151).
+it('device card with newer empty readings: the header sends the time of the values shown, like a value (Q151)', async () => {
+  // Q93: the last real values are older than the newest packet. Q151 (orchestrator, 2026-12-15): the header names the
+  // time of the values on the card, as the energy screens do, not the newest packet's.
   const card = mockDeviceCard(A.id, dg());
   const valuesTs = '2026-12-12T05:15:00.000Z';
   const latest = {
@@ -332,7 +332,8 @@ it('device card with newer empty readings: the header sends the newest packet ti
   server.use(http.get('*/v1/assets/:id', () => HttpResponse.json({ ...card, latest })));
   open(`/assets/${DG_ID}`);
   await press(DG_NAME);
-  expect(await send()).toMatchObject({ dataFrom: card.latest.ts });
+  expect(card.latest.ts).not.toBe(valuesTs);
+  expect(await send()).toMatchObject({ dataFrom: valuesTs });
   await close();
   await press('Active power');
   expect(await send()).toMatchObject({ dataFrom: valuesTs });

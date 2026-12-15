@@ -17,19 +17,16 @@ import { ErrorState } from '../../components/feedback';
 import { Button } from '../../components/ui';
 import { cn } from '../../components/ui/cn';
 import { formatDubaiFull } from '../../lib/format-dubai';
+import type { Draft } from './drafts';
 import { describeReportError, type ReportErrorView } from './errors';
 import { contextLabel, MY_REPORTS_PATH, REPORT_HINT, REPORT_LABEL } from './labels';
-import { reportFields, type ReportTarget } from './report';
+import { reportFields, type ReportFields, type ReportTarget } from './report';
 
 const numbers = new Intl.NumberFormat('en-AE');
 const descriptionSchema = dataIssueTextSchema();
 
 /** The same report with no time (Q141). */
-const omitTime = (target: ReportTarget): ReportTarget => ({
-  ...target,
-  dataFrom: undefined,
-  dataTo: undefined,
-});
+const omitTime = ({ dataFrom: _from, dataTo: _to, ...about }: ReportFields): ReportFields => about;
 
 /** Said when the API would refuse the time on the page (`reportFields`). */
 const TIME_LEFT_OUT = `The time on the page is not sent: a report can only name a time from ${new Date(HISTORY_MIN_TIME).getUTCFullYear()} to now, and a range of at most ${DATA_ISSUE_DATA_RANGE_MAX_DAYS} days. You can write it in the description.`;
@@ -56,8 +53,15 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-const name = (text: string | null | undefined, missing: string) =>
-  text ? <bdi>{text}</bdi> : <Missing srLabel={missing} />;
+/** Something that is sent by its id: when this screen has no name for it, the dialog says so in words. */
+const name = (text: string | null) =>
+  text ? (
+    <bdi>{text}</bdi>
+  ) : (
+    <Missing srLabel="">
+      <span className="ml-1">Name not known</span>
+    </Missing>
+  );
 
 const when = (iso: string) => <time dateTime={iso}>{formatDubaiFull(iso) ?? iso}</time>;
 
@@ -82,8 +86,10 @@ function WhatIsSent({
   const { parameter } = target;
   return (
     <dl className="divide-y divide-border">
-      <Row label="Project">{name(target.project.name, 'Name not known')}</Row>
-      <Row label="Asset">{name(target.asset?.name, 'None named')}</Row>
+      <Row label="Project">{name(target.project.name)}</Row>
+      <Row label="Asset">
+        {target.asset ? name(target.asset.name) : <Missing srLabel="None named" />}
+      </Row>
       <Row label="Parameter">
         {parameter ? (
           <bdi>
@@ -102,11 +108,6 @@ function WhatIsSent({
       <Row label="Sent from">{contextLabel(target.context)}</Row>
     </dl>
   );
-}
-
-export interface Draft {
-  read: () => string;
-  write: (text: string) => void;
 }
 
 /**
@@ -138,7 +139,8 @@ export function ReportDataIssueDialog({
   const sendButton = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
 
-  const { timeLeftOut } = reportFields(target);
+  // Decided once, when the dialog opens: the clock moves on, but what was said is what is sent (QA B4).
+  const [{ fields: aboutPage, timeLeftOut }] = useState(() => reportFields(target));
   // Kept on screen until the next answer, so nothing moves under the pointer of a double press.
   const [failure, setFailure] = useState<ReportErrorView & { attempt: number }>();
   const attempts = useRef(0);
@@ -172,11 +174,11 @@ export function ReportDataIssueDialog({
       // "Send without the time" goes away with the next answer; the keyboard stays in the dialog.
       sendButton.current?.focus();
     }
-    const { fields } = reportFields(leaveOutTime ? omitTime(target) : target);
+    const fields = leaveOutTime ? omitTime(aboutPage) : aboutPage;
     try {
       await send.mutateAsync({ ...fields, description: parsed.data });
-      // Also when the dialog was closed meanwhile: stored text is no longer a draft.
-      draft.write('');
+      // Also when the dialog was closed meanwhile: stored text is no longer a draft. Other text typed since is (QA B1).
+      if (draft.read() === text) draft.write('');
       setSent(true);
     } catch (error) {
       // The text stays in the box and in the draft.
