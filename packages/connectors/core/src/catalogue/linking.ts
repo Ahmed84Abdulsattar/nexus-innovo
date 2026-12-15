@@ -216,11 +216,24 @@ export interface SiteResolution {
   creationsCapped?: number;
 }
 
-/** What a step that writes `core.project` did: rows written, and rows the database's owner trigger refused. */
+/** What a step that writes `core.project` did, one project at a time. */
 export interface ProjectWriteResult {
-  written: number;
+  /** The projects written (committed). */
+  ids: string[];
+  /** Projects the database's owner trigger refused. */
   refused: number;
+  /** Projects another session held (lock timeout or deadlock): the next run tries again. */
+  busy: number;
 }
+
+export const emptyProjectWrites = (): ProjectWriteResult => ({ ids: [], refused: 0, busy: 0 });
+
+export const emptySiteResolution = (): SiteResolution => ({
+  projectIdBySite: new Map(),
+  counts: emptySiteLinkCounts(),
+  links: [],
+  creationsCapped: 0,
+});
 
 /** An asset to put on a project (new, or still without one). */
 export interface AssetPlacement {

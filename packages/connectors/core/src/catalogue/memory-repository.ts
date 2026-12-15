@@ -2,9 +2,9 @@ import type { LinkingSettings } from '@nexus/shared';
 import {
   countDecision,
   decideSite,
-  emptySiteLinkCounts,
+  emptyProjectWrites,
+  emptySiteResolution,
   type AssetPlacement,
-  type MadeLink,
   type ProjectWriteResult,
   type ReportedSite,
   type SiteResolution,
@@ -159,10 +159,10 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
     sites: readonly ReportedSite[],
     settings: LinkingSettings,
     _at: Date,
+    into: SiteResolution = emptySiteResolution(),
   ): Promise<SiteResolution> {
-    const projectIdBySite = new Map<string, string>();
-    const counts = emptySiteLinkCounts();
-    const links: MadeLink[] = [];
+    const { projectIdBySite, counts } = into;
+    const links = (into.links ??= []);
     const pendingNames = new Map<string, number>();
     for (const site of sites) {
       if (!site.name?.trim() || this.links.has(site.externalId)) continue;
@@ -243,7 +243,8 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         });
       }
     }
-    return Promise.resolve({ projectIdBySite, counts, links, creationsCapped: capped });
+    into.creationsCapped = capped;
+    return Promise.resolve(into);
   }
 
   retireLinksOfRetiredSites(): Promise<number> {
@@ -257,8 +258,10 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
   }
 
   /** Only a `created` link feeds fields here (as the worker makes them). */
-  feedProjectFields(): Promise<ProjectWriteResult> {
-    let written = 0;
+  feedProjectFields(
+    _sys: string,
+    into: ProjectWriteResult = emptyProjectWrites(),
+  ): Promise<ProjectWriteResult> {
     for (const [id, link] of this.links) {
       const site = this.siteRecords.get(id);
       const p = this.projects.find((x) => x.id === link.projectId);
@@ -272,23 +275,32 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         p.typeOrigin === 'source' && site.siteTypeName !== null && p.type !== site.siteTypeName;
       if (position) Object.assign(p, { latitude: site.latitude, longitude: site.longitude });
       if (type) p.type = site.siteTypeName;
-      if (position || type) written++;
+      if (position || type) into.ids.push(p.id);
     }
-    return Promise.resolve({ written, refused: 0 });
+    return Promise.resolve(into);
   }
 
-  retireProjects(_sys: string, _at: Date, max: number): Promise<ProjectWriteResult> {
-    let written = 0;
+  retireProjects(
+    _sys: string,
+    at: Date,
+    rule: { max: number; afterHours: number },
+    into: ProjectWriteResult = emptyProjectWrites(),
+  ): Promise<ProjectWriteResult> {
     for (const [id, link] of this.links) {
       const p = this.projects.find((x) => x.id === link.projectId);
-      if (written >= max) break;
+      if (into.ids.length >= rule.max) break;
       if (link.method !== 'created' || !link.retired || !p || p.retired) continue;
-      if (!this.siteRecords.get(id)?.retiredAt) continue;
-      if ([...this.links.values()].some((l) => l.projectId === p.id && !l.retired)) continue;
+      const gone = this.siteRecords.get(id)?.retiredAt;
+      if (!gone || at.getTime() - gone.getTime() < rule.afterHours * 3_600_000) continue;
+      const kept = [...this.links].some(
+        ([site, l]) =>
+          l.projectId === p.id && (!l.retired || this.siteRecords.get(site)?.retiredAt === null),
+      );
+      if (kept) continue;
       p.retired = true;
-      written++;
+      into.ids.push(p.id);
     }
-    return Promise.resolve({ written, refused: 0 });
+    return Promise.resolve(into);
   }
 
   placeAssets(_sys: string, placements: readonly AssetPlacement[]): Promise<number> {

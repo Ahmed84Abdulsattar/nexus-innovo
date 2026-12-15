@@ -30,7 +30,7 @@ const types: AssetTypeRef[] = [
 const base: CatalogueSettings = {
   retireAfterMisses: 2,
   retireMaxFraction: 0.05,
-  sites: { sitesEnabled: true, retireMaxSitesPerRun: 1 },
+  sites: { sitesEnabled: true, retireMaxSitesPerRun: 1, retireProjectAfterHours: 24 },
 };
 
 const asset = (id: string, over: Partial<SourceAsset> = {}): SourceAsset => ({
@@ -145,7 +145,7 @@ describe('site step: when it runs', () => {
   it('catalogue.sites_enabled = false: disabled, no call; absent settings fail closed the same way', async () => {
     const off = rig([complete([site('A')])], {
       ...base,
-      sites: { sitesEnabled: false, retireMaxSitesPerRun: 1 },
+      sites: { sitesEnabled: false, retireMaxSitesPerRun: 1, retireProjectAfterHours: 24 },
     });
     expect((await off.run()).details.sites).toMatchObject({ state: 'disabled', listed: 0 });
     expect(off.calls().sites).toBe(0);
@@ -318,7 +318,7 @@ describe('site step: safe retire', () => {
     // The cap is a setting: 2 lets both go.
     const wide = rig([abc, a, a], {
       ...base,
-      sites: { sitesEnabled: true, retireMaxSitesPerRun: 2 },
+      sites: { sitesEnabled: true, retireMaxSitesPerRun: 2, retireProjectAfterHours: 24 },
     });
     await wide.run();
     await wide.run();
@@ -326,7 +326,10 @@ describe('site step: safe retire', () => {
   });
 
   it('catalogue.retire_max_sites_per_run = 0 retires nothing', async () => {
-    const r = rig([ab, a, a], { ...base, sites: { sitesEnabled: true, retireMaxSitesPerRun: 0 } });
+    const r = rig([ab, a, a], {
+      ...base,
+      sites: { sitesEnabled: true, retireMaxSitesPerRun: 0, retireProjectAfterHours: 24 },
+    });
     await r.run();
     await r.run();
     expect((await r.run()).details.sites?.retired).toBe(0);
@@ -356,7 +359,7 @@ describe('site step: safe retire', () => {
   it('M1: two sites, two empty walks: the last active site of a source is never retired', async () => {
     const r = rig([ab, complete([]), complete([]), complete([]), complete([])], {
       ...base,
-      sites: { sitesEnabled: true, retireMaxSitesPerRun: 100 },
+      sites: { sitesEnabled: true, retireMaxSitesPerRun: 100, retireProjectAfterHours: 24 },
     });
     await r.run();
     for (let i = 0; i < 4; i++) await r.run();

@@ -178,8 +178,9 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     sites: readonly ReportedSite[],
     settings: LinkingSettings,
     at: Date,
+    into?: SiteResolution,
   ): Promise<SiteResolution> {
-    return new SiteLinker(this.db, this.signal).resolve(sourceSystem, sites, settings, at);
+    return new SiteLinker(this.db, this.signal).resolve(sourceSystem, sites, settings, at, into);
   }
 
   placeAssets(
@@ -194,12 +195,17 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     return new SiteLinker(this.db, this.signal).retireLinksOfRetiredSites(sourceSystem, at);
   }
 
-  feedProjectFields(sourceSystem: string): Promise<ProjectWriteResult> {
-    return new SiteLinker(this.db, this.signal).feedProjectFields(sourceSystem);
+  feedProjectFields(sourceSystem: string, into?: ProjectWriteResult): Promise<ProjectWriteResult> {
+    return new SiteLinker(this.db, this.signal).feedProjectFields(sourceSystem, into);
   }
 
-  retireProjects(sourceSystem: string, at: Date, max: number): Promise<ProjectWriteResult> {
-    return new SiteLinker(this.db, this.signal).retireProjects(sourceSystem, at, max);
+  retireProjects(
+    sourceSystem: string,
+    at: Date,
+    rule: { max: number; afterHours: number },
+    into?: ProjectWriteResult,
+  ): Promise<ProjectWriteResult> {
+    return new SiteLinker(this.db, this.signal).retireProjects(sourceSystem, at, rule, into);
   }
 
   async updateAssets(patches: AssetPatch[]): Promise<void> {
@@ -438,11 +444,12 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
    * worker grant allows `UPDATE (retired_at)` on both; never a DELETE, never a project (`retireProjects`). The miss rule is
    * checked again in the UPDATE itself (`last_seen_at < lastSeenBefore`, security review L2), so a site that a
    * concurrent writer saw since the baseline is never retired, and only the links of the rows it returns are retired.
+   * `retired_at` is the database's now(): the wait before a project retires is measured on that clock.
    */
   async retireSites(
     sourceSystem: string,
     externalIds: readonly string[],
-    at: Date,
+    _at: Date,
     lastSeenBefore: Date,
   ): Promise<number> {
     let retired = 0;
@@ -450,7 +457,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
       retired += await this.tx(async (trx) => {
         const rows = await trx
           .updateTable('core.source_site')
-          .set({ retired_at: at })
+          .set({ retired_at: sql<Date>`now()` })
           .where('source_system', '=', sourceSystem)
           .where('external_id', 'in', batch)
           .where('retired_at', 'is', null)
@@ -460,7 +467,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
         if (rows.length === 0) return 0;
         await trx
           .updateTable('core.project_source')
-          .set({ retired_at: at })
+          .set({ retired_at: sql<Date>`now()` })
           .where('source_system', '=', sourceSystem)
           .where(
             'external_id',

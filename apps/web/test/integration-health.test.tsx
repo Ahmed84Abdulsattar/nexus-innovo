@@ -186,6 +186,20 @@ const card = async (name: RegExp | string) =>
   (await screen.findByRole('heading', { name, level: 2 })).closest('section') as HTMLElement;
 
 describe('integration health page', () => {
+  it('shows any warning code in words, also one this version does not know', async () => {
+    const health = healthy();
+    health.jobs[0]!.warnings24h = ['projects_retired', 'some_future_code'].map((code) => ({
+      code,
+      runs: 1,
+      lastSeenAt: ago(60),
+    }));
+    mock(health);
+    setup();
+    const sync = await card('Catalogue sync');
+    expect(within(sync).getByText('Projects retired')).toBeInTheDocument();
+    expect(within(sync).getByText('Some future code')).toBeInTheDocument();
+  });
+
   it('shows one card per job with the stored status, last success, lag and warnings', async () => {
     mock(healthy());
     setup();

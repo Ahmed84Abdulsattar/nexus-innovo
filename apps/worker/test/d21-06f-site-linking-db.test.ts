@@ -70,7 +70,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     /** One sync, an hour after the last. `sites` undefined: a connector without a site list. */
     async function sync(
       sites: SourceSiteCatalogue | Error | undefined,
-      opts: { assets?: SourceAsset[]; linking?: Partial<LinkingSettings> } = {},
+      opts: {
+        assets?: SourceAsset[];
+        linking?: Partial<LinkingSettings>;
+        repo?: KyselyCatalogueRepository;
+      } = {},
     ) {
       const warnings: CatalogueWarning[] = [];
       const assets = opts.assets ?? [asset('f-a1')];
@@ -87,7 +91,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
                   sites instanceof Error ? Promise.reject(sites) : Promise.resolve(sites),
               }),
         },
-        repo,
+        repo: opts.repo ?? repo,
         settings: {
           ...(await loadCatalogueSettings(db)).retire,
           linking: { ...DEFAULT_LINKING_SETTINGS, ...opts.linking },
@@ -236,14 +240,44 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         `UPDATE core.setting SET value = $1::jsonb WHERE key = 'catalogue.retire_max_sites_per_run'`,
         [JSON.stringify(n)],
       );
-    /** Record and link retired, the project not yet: a run that stopped in between. */
+    /** The record was retired this long ago (only a record that is retired). */
+    const age = (pattern: string, interval: string) =>
+      admin.query(
+        `UPDATE core.source_site SET retired_at = now() - $2::interval
+          WHERE external_id LIKE $1 AND retired_at IS NOT NULL`,
+        [pattern, interval],
+      );
+    /** Record and link retired a day ago, the project not yet: it is due. */
     async function retireRecordAndLink(pattern: string) {
       for (const table of ['core.source_site', 'core.project_source']) {
-        await admin.query(`UPDATE ${table} SET retired_at = now() WHERE external_id LIKE $1`, [
-          pattern,
-        ]);
+        await admin.query(
+          `UPDATE ${table} SET retired_at = now() - interval '25 hours' WHERE external_id LIKE $1`,
+          [pattern],
+        );
       }
     }
+    /** A trigger that fails every write of these projects with `errcode`. */
+    async function withFailingProject<T>(id: string, errcode: string, fn: () => Promise<T>) {
+      await admin.query(
+        `CREATE FUNCTION public.d21_06f_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = '${errcode}'; END $$;
+         CREATE TRIGGER d21_06f_fail BEFORE UPDATE ON core.project FOR EACH ROW
+           WHEN (OLD.id = '${id}'::uuid) EXECUTE FUNCTION public.d21_06f_fail()`,
+      );
+      try {
+        return await fn();
+      } finally {
+        await admin.query(
+          `DROP TRIGGER d21_06f_fail ON core.project; DROP FUNCTION public.d21_06f_fail()`,
+        );
+      }
+    }
+    const lastRun = async () =>
+      (
+        await q<{ status: string; items_written: number; details: unknown }>(
+          `SELECT status, items_written::int, details FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+        )
+      )[0]!;
 
     beforeAll(async () => {
       testDb = await createTestDatabase({ seed: true });
@@ -265,8 +299,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await testDb?.drop();
     });
     beforeEach(async () => {
-      // The runs lie in the past, so a record's `retired_at` (the run's clock) is older than a link an admin makes later
-      // in a test (the database's clock), as in production.
+      // The runs lie in the past: whatever is measured on the database's clock must not use the run's clock.
       clock = Date.now() - 48 * 60 * 60_000;
       await admin.query(
         `TRUNCATE core.source_site, core.asset, core.asset_project_period, core.project_source,
@@ -420,44 +453,283 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await projectOf('S1')).toMatchObject({ type: 'Mine', lat: 24, lng: 54, lo: 'admin' });
     });
 
+    it('concurrency: an admin unlink in flight wins over the feed', async () => {
+      const by = await adminUserId();
+      await createFrom(site('S1', PLANT));
+      const { id } = await projectOf('S1');
+      const { running } = await asApi(async (c) => {
+        await lockProject(c, id);
+        const run = sync(complete(site('S1', { ...PLANT, latitude: 26 })));
+        await workerWaits(); // for the project row: the feed has found its candidate
+        await adminUnlink(c, id, 'S1', by);
+        return { running: run };
+      });
+      const { linking, warnings } = await running;
+      expect(linking.fieldsFed).toBe(0);
+      expect(warnings).toEqual([]);
+      expect((await projectOf('S1')).lat).toBe(25.1);
+    });
+
     it('a refusal of the owner trigger is a counted warning; the run and the other projects go on', async () => {
       await createFrom(site('S1', PLANT), site('S2', PLANT));
       const { id } = await projectOf('S1');
-      await admin.query(
-        `CREATE FUNCTION public.d21_06f_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE EXCEPTION 'refused' USING ERRCODE = 'insufficient_privilege'; END $$;
-         CREATE TRIGGER d21_06f_refuse BEFORE UPDATE ON core.project FOR EACH ROW
-           WHEN (OLD.id = '${id}'::uuid) EXECUTE FUNCTION public.d21_06f_refuse()`,
+      const moved = { ...PLANT, latitude: 26 };
+      const { linking, warnings } = await withFailingProject(id, '42501', () =>
+        sync(complete(site('S1', moved), site('S2', moved))),
       );
-      try {
-        const moved = { ...PLANT, latitude: 26 };
-        const { linking, warnings } = await sync(complete(site('S1', moved), site('S2', moved)));
-        expect(linking.fieldsFed).toBe(1);
-        expect(warnings).toEqual([{ code: 'project_write_refused', count: 1 }]);
-        expect((await projectOf('S1')).lat).toBe(25.1);
-        expect((await projectOf('S2')).lat).toBe(26);
-      } finally {
-        await admin.query(
-          `DROP TRIGGER d21_06f_refuse ON core.project; DROP FUNCTION public.d21_06f_refuse()`,
-        );
-      }
+      expect(linking.fieldsFed).toBe(1);
+      expect(warnings).toEqual([{ code: 'project_write_refused', count: 1 }]);
+      expect((await projectOf('S1')).lat).toBe(25.1);
+      expect((await projectOf('S2')).lat).toBe(26);
     });
 
     // ---- Step 5: project retirement (ADR 0012 section 5) ----
 
-    it('a site gone from 2 complete walks: record, link and project retire in that run; nothing is deleted', async () => {
+    it('a site gone from 2 complete walks: record and link retire in that run, the project 24 hours later', async () => {
       await createFrom('S1', 'K');
+      const { id } = await projectOf('S1');
       expect((await sync(complete('K'))).linking.projectsRetired).toBe(0); // miss 1
       expect(await retiredProjects()).toBe(0);
       const { details, linking } = await sync(complete('K')); // miss 2
       expect(details.sites?.retired).toBe(1);
-      expect(linking).toMatchObject({ projectsRetired: 1, linksRetired: 0 });
+      expect(linking).toMatchObject({ projectsRetired: 0, linksRetired: 0 });
+      expect(await recordRetired('S1')).toBe(true);
+      expect(await linksOf('S1')).toMatchObject([{ retired: true, unlinked: false }]);
+      expect(await retiredProjects()).toBe(0);
+      // I3: stamped with the database's clock (the run's clock is two days behind).
+      for (const table of ['core.source_site', 'core.project_source']) {
+        const recent = `retired_at > now() - interval '5 minutes'`;
+        expect((await q(`SELECT 1 FROM ${table} WHERE ${recent}`)).length).toBe(1);
+      }
+      // Ahmed, 2026-12-15: at least 24 hours.
+      await age('S1', '23 hours 59 minutes');
+      const early = await sync(complete('K'));
+      expect(early.linking).toMatchObject({ projectsRetired: 0, retiredProjectIds: [] });
+      expect(early.warnings).toEqual([]);
+      expect(await retiredProjects()).toBe(0);
+      await age('S1', '24 hours');
+      const due = await sync(complete('K'));
+      expect(due.linking).toMatchObject({ projectsRetired: 1, retiredProjectIds: [id] });
+      expect(due.warnings).toEqual([{ code: 'projects_retired', count: 1 }]);
       expect((await projectOf('S1')).retired).toBe(true);
       expect((await projectOf('K')).retired).toBe(false);
-      expect(await linksOf('S1')).toMatchObject([{ retired: true, unlinked: false }]);
       const again = await sync(complete('K'));
       expect(again.linking).toMatchObject({ projectsRetired: 0, linksRetired: 0 });
       expect((await q(`SELECT 1 FROM core.project`)).length).toBe(2);
+    });
+
+    it('a site back within 24 hours: the project was never hidden; gone again, the 24 hours start again', async () => {
+      await createFrom('S1', 'K');
+      await sync(complete('K'));
+      await sync(complete('K'));
+      await age('S1', '23 hours');
+      const { details, linking, warnings } = await sync(complete('S1', 'K'));
+      expect(details.sites?.reappeared).toBe(1);
+      expect(linking).toMatchObject({ reappeared: 1, projectsRetired: 0 });
+      expect(warnings).toEqual([]);
+      expect(await recordRetired('S1')).toBe(false);
+      expect(await linksOf('S1')).toMatchObject([{ retired: false, unlinked: false }]);
+      expect(await retiredProjects()).toBe(0);
+      // The 23 hours of the first absence do not count.
+      await sync(complete('K'));
+      expect((await sync(complete('K'))).details.sites?.retired).toBe(1);
+      await age('S1', '2 hours');
+      expect((await sync(complete('K'))).linking.projectsRetired).toBe(0);
+      expect(await retiredProjects()).toBe(0);
+      await age('S1', '24 hours');
+      expect((await sync(complete('K'))).linking.projectsRetired).toBe(1);
+    });
+
+    it('catalogue.retire_project_after_hours: a longer wait applies, an unreadable value waits longest', async () => {
+      const set = (value: unknown) =>
+        admin.query(
+          `INSERT INTO core.setting (key, value) VALUES ('catalogue.retire_project_after_hours', $1::jsonb)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [JSON.stringify(value)],
+        );
+      await createFrom('S1', 'K');
+      await retireRecordAndLink('S1');
+      try {
+        for (const value of [48, 1, 'soon']) {
+          await set(value);
+          expect((await sync(complete('K'))).linking.projectsRetired).toBe(0);
+        }
+        await set(48);
+        await age('S1', '48 hours');
+        expect((await sync(complete('K'))).linking.projectsRetired).toBe(1);
+      } finally {
+        await admin.query(
+          `DELETE FROM core.setting WHERE key = 'catalogue.retire_project_after_hours'`,
+        );
+      }
+    });
+
+    it.each([
+      ['over_cap', ['K']],
+      ['no_overlap', ['NEW']],
+      ['empty_walk', []],
+    ])(
+      'a run whose site retirement is blocked (%s) retires no link and no project',
+      async (reason, walk) => {
+        await createFrom('S1', 'S2', 'S3', 'S4', 'K');
+        if (reason === 'no_overlap') await setCap(5); // `over_cap` is checked first
+        await sync(complete(...walk)); // miss 1
+        await retireRecordAndLink('S1'); // a due project
+        await admin.query(
+          `UPDATE core.source_site SET retired_at = now() WHERE external_id = 'S4'`,
+        ); // an active link
+        const { linking, warnings } = await sync(complete(...walk));
+        expect(warnings.map((w) => ('reason' in w ? w.reason : w.code))).toEqual([reason]);
+        expect(linking).toMatchObject({ linksRetired: 0, projectsRetired: 0 });
+        expect(await retiredProjects()).toBe(0);
+        expect((await linksOf('S4'))[0]!.retired).toBe(false);
+        // Nothing is blocked any more: both follow.
+        const next = await sync(complete('S2', 'S3', 'K'));
+        expect(next.linking).toMatchObject({ linksRetired: 1, projectsRetired: 1 });
+      },
+    );
+
+    it('a run that fails after retiring a project keeps the trail; the next run goes on', async () => {
+      await createFrom('S1', 'S2', 'K');
+      await retireRecordAndLink('S1');
+      const { id } = await projectOf('S1');
+      const failing = Object.assign(Object.create(repo) as KyselyCatalogueRepository, {
+        markSeen: () => Promise.reject(new Error('connection lost')),
+      });
+      await expect(sync(complete(site('S2', PLANT), 'K'), { repo: failing })).rejects.toThrow(
+        'connection lost',
+      );
+      const run = await lastRun();
+      expect(run.status).toBe('failed');
+      const details = syncRunDetailsSchema.parse(run.details);
+      expect(details).toEqual(run.details);
+      expect(details).toMatchObject({
+        complete: false,
+        warnings: [{ code: 'projects_retired', count: 1 }],
+        linking: { byIdentity: 2, fieldsFed: 1, projectsRetired: 1, retiredProjectIds: [id] },
+      });
+      // One site record changed, one project fed, one retired.
+      expect(run.items_written).toBe(3);
+      expect((await projectOf('S1')).retired).toBe(true);
+      const { linking, warnings } = await sync(complete(site('S2', PLANT), 'K'));
+      expect(linking).toMatchObject({ fieldsFed: 0, projectsRetired: 0 });
+      expect(warnings).toEqual([]);
+      expect((await lastRun()).status).toBe('ok');
+    });
+
+    it('a step that fails half way: the failed run records what was committed, and nothing else', async () => {
+      await createFrom('S1', 'S2', 'K');
+      await setCap(5);
+      await retireRecordAndLink('S%');
+      await age('S2', '30 hours'); // S2 goes first
+      const one = await projectOf('S1');
+      const two = await projectOf('S2');
+      await withFailingProject(one.id, 'XX000', () =>
+        expect(sync(complete('K'))).rejects.toThrow('refused'),
+      );
+      expect((await lastRun()).details).toMatchObject({
+        linking: { projectsRetired: 1, retiredProjectIds: [two.id] },
+      });
+      expect((await sync(complete('K'))).linking.retiredProjectIds).toEqual([one.id]);
+
+      // Creation goes 25 sites per transaction: the second one fails and is rolled back.
+      const many = Array.from({ length: 30 }, (_, i) => `M${i + 10}`);
+      await sync(complete(...many, 'K'));
+      await admin.query(
+        `CREATE FUNCTION public.d21_06f_link() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'no link'; END $$;
+         CREATE TRIGGER d21_06f_link BEFORE INSERT ON core.project_source FOR EACH ROW
+           WHEN (NEW.external_id = 'M39') EXECUTE FUNCTION public.d21_06f_link()`,
+      );
+      try {
+        const linking = { ...CREATE, maxProjectsCreatedPerRun: 50 };
+        await expect(sync(complete(...many, 'K'), { linking })).rejects.toThrow('no link');
+      } finally {
+        await admin.query(
+          `DROP TRIGGER d21_06f_link ON core.project_source; DROP FUNCTION public.d21_06f_link()`,
+        );
+      }
+      const made = await q(`SELECT 1 FROM core.project_source WHERE external_id LIKE 'M%'`);
+      const { details } = await lastRun();
+      const { linking } = details as { linking: { created: number; links: unknown[] } };
+      expect(made.length).toBe(25);
+      expect(linking.created).toBe(made.length);
+      expect(linking.links).toHaveLength(made.length);
+    });
+
+    it('a project another session holds is counted as busy; the others are written, the next run retries', async () => {
+      await createFrom(site('S1', PLANT), site('S2', PLANT), site('S3', PLANT));
+      const held = await projectOf('S1');
+      const deadlocked = await projectOf('S2');
+      const walk = complete(...['S1', 'S2', 'S3'].map((s) => site(s, { ...PLANT, latitude: 26 })));
+      const { linking, warnings } = await withFailingProject(deadlocked.id, '40P01', () =>
+        asApi(async (c) => {
+          await lockProject(c, held.id); // until the lock_timeout of 5 s
+          return sync(walk);
+        }),
+      );
+      expect(linking.fieldsFed).toBe(1);
+      expect(warnings).toEqual([{ code: 'project_write_busy', count: 2 }]);
+      expect((await projectOf('S3')).lat).toBe(26);
+      expect((await sync(walk)).linking.fieldsFed).toBe(2);
+    });
+
+    it('another source system: the same site id is not touched, an active link of it keeps the project', async () => {
+      await admin.query(
+        `INSERT INTO core.source_system (code, name) VALUES ('d21other', 'Other') ON CONFLICT DO NOTHING`,
+      );
+      await createFrom('S1', 'S2', 'K');
+      await setCap(5);
+      // Under the other source, S2 (an active project here) is a site that went a day ago, with its created link.
+      const foreign = await makeProject('Foreign');
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method, linked_at, retired_at)
+         SELECT id, 'd21other', 'S2', 'created', created_at, now() - interval '25 hours' FROM core.project WHERE id = $1`,
+        [foreign],
+      );
+      await admin.query(
+        `INSERT INTO core.source_site (source_system, external_id, name, first_seen_at, last_seen_at, retired_at)
+         SELECT 'd21other', x, 'Site ' || x, now() - interval '9 days', now() - interval '2 days',
+                now() - interval '25 hours' FROM unnest(ARRAY['S2', 'K']) AS x`,
+      );
+      // S1 is due here, but its project has an active link of the other source.
+      const one = await projectOf('S1');
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method) VALUES ($1, 'd21other', 'S1', 'auto_name')`,
+        [one.id],
+      );
+      await retireRecordAndLink('S1');
+      await admin.query(
+        `UPDATE core.project_source SET retired_at = NULL WHERE source_system = 'd21other' AND external_id = 'S1'`,
+      );
+      const { linking, warnings } = await sync(complete('S2', 'K'));
+      expect(linking).toMatchObject({ byIdentity: 2, linksRetired: 0, projectsRetired: 0 });
+      expect(warnings).toEqual([]);
+      expect(await retiredProjects()).toBe(0);
+      const own = `SELECT 1 FROM core.project_source WHERE source_system = 'datoms' AND retired_at IS NULL`;
+      expect((await q(own)).length).toBe(2);
+      await admin.query(
+        `UPDATE core.project_source SET unlinked_at = now() WHERE source_system = 'd21other' AND external_id = 'S1'`,
+      );
+      expect((await sync(complete('S2', 'K'))).linking.retiredProjectIds).toEqual([one.id]);
+    });
+
+    it('a link an admin made retires and comes back with its site; the project stays all along', async () => {
+      const by = await adminUserId();
+      const own = await makeProject('Admin made');
+      await asApi((c) => adminLink(c, own, 'A1', by));
+      await sync(complete('A1', 'K'));
+      await sync(complete('K'));
+      expect((await sync(complete('K'))).details.sites?.retired).toBe(1);
+      expect(await linksOf('A1')).toMatchObject([{ retired: true, link_method: 'admin' }]);
+      await age('A1', '48 hours');
+      expect((await sync(complete('K'))).linking.projectsRetired).toBe(0);
+      const { linking } = await sync(complete('A1', 'K'));
+      expect(linking).toMatchObject({ reappeared: 1, projectsRetired: 0 });
+      expect(await linksOf('A1')).toMatchObject([
+        { project_id: own, retired: false, unlinked: false, link_method: 'admin' },
+      ]);
+      expect(await retiredProjects()).toBe(0);
     });
 
     it('incomplete, refused, failed and empty walks retire no project, even one that is already due', async () => {
@@ -481,11 +753,38 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const { details, linking, warnings } = await sync(complete('K'));
       expect(details.sites?.retired).toBe(1);
       expect(linking.projectsRetired).toBe(0);
-      expect(warnings).toEqual([]); // the worker did not even try
+      expect(warnings).toEqual([]);
+      await age('S1', '25 hours');
+      const due = await sync(complete('K'));
+      expect(due.linking.projectsRetired).toBe(0);
+      expect(due.warnings).toEqual([]); // the worker did not even try
       expect(await retiredProjects()).toBe(0);
       await asApi((c) => adminUnlink(c, id, 'S9', by));
       expect((await sync(complete('K'))).linking.projectsRetired).toBe(1);
       expect((await projectOf('S1')).retired).toBe(true);
+    });
+
+    it('a project stays while another of its sites is alive but its link was not reopened yet (a failed run)', async () => {
+      const by = await adminUserId();
+      await createFrom('S1', 'K');
+      const { id } = await projectOf('S1');
+      await asApi((c) => adminLink(c, id, 'S2', by));
+      await sync(complete('S1', 'S2', 'K'));
+      await retireRecordAndLink('S%');
+      // S2 is listed again, but the run fails before the links are resolved.
+      const failing = Object.assign(Object.create(repo) as KyselyCatalogueRepository, {
+        loadAssets: () => Promise.reject(new Error('connection lost')),
+        loadSiteRecords: () => Promise.reject(new Error('connection lost')),
+        resolveSites: () => Promise.reject(new Error('connection lost')),
+      });
+      await expect(sync(complete('S2', 'K'), { repo: failing })).rejects.toThrow('connection lost');
+      expect(await recordRetired('S2')).toBe(false);
+      expect(await linksOf('S2')).toMatchObject([{ retired: true }]);
+      expect((await sync(complete('K'))).linking.projectsRetired).toBe(0); // S2 is missing once
+      expect((await projectOf('S1')).retired).toBe(false);
+      await sync(complete('S2', 'K'));
+      expect(await linksOf('S2')).toMatchObject([{ retired: false }]);
+      expect((await projectOf('S1')).retired).toBe(false);
     });
 
     it('never a project an admin made, nor one whose created link an admin unlinked', async () => {
@@ -504,8 +803,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const { id } = await projectOf('S1');
       await asApi((c) => adminUnlink(c, id, 'S1', by));
       await sync(complete('K'));
-      const { details, linking, warnings } = await sync(complete('K'));
-      expect(details.sites?.retired).toBe(2);
+      expect((await sync(complete('K'))).details.sites?.retired).toBe(2);
+      await age('%1', '25 hours');
+      const { linking, warnings } = await sync(complete('K'));
       expect(linking.projectsRetired).toBe(0);
       expect(warnings).toEqual([]);
       expect(await retiredProjects()).toBe(0);
@@ -514,7 +814,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     it('a project an admin restored after unlinking its created link is not retired again', async () => {
       const by = await adminUserId();
       await createFrom('S1', 'K');
-      await sync(complete('K'));
+      await retireRecordAndLink('S1');
       await sync(complete('K'));
       const { id, retired } = await projectOf('S1');
       expect(retired).toBe(true);
@@ -541,7 +841,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     it('never un-retires: a listed site of a retired project opens its to-do as project_retired', async () => {
       await createFrom('S1', 'K');
-      await sync(complete('K'));
+      await retireRecordAndLink('S1');
       await sync(complete('K'));
       expect((await projectOf('S1')).retired).toBe(true);
       const { linking } = await sync(complete('S1', 'K'));
@@ -557,7 +857,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const by = await adminUserId();
       await createFrom('S1', 'K');
       const { id } = await projectOf('S1');
-      await sync(complete('K'));
+      await retireRecordAndLink('S1');
       const { running } = await asApi(async (c) => {
         await adminLink(c, id, 'S9', by);
         const run = sync(complete('K'));
@@ -571,39 +871,52 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect((await projectOf('S1')).retired).toBe(false);
     });
 
-    it('concurrency: an admin moving the site to another project in flight keeps both projects', async () => {
-      const by = await adminUserId();
-      await createFrom('S1', 'K');
-      const { id } = await projectOf('S1');
-      const other = await makeProject('Other');
-      await sync(complete('K'));
-      const { running } = await asApi(async (c) => {
-        await lockIdentity(c);
-        await adminUnlink(c, id, 'S1', by);
-        await adminLink(c, other, 'S1', by);
-        const run = sync(complete('K'));
-        await workerWaits();
-        return { running: run };
-      });
-      const { details, linking } = await running;
-      expect(details.sites?.retired).toBe(1);
-      expect(linking.projectsRetired).toBe(0);
-      expect(await retiredProjects()).toBe(0);
-      const links = await linksOf('S1');
-      expect(links.map((l) => [l.project_id, l.unlinked])).toEqual([
-        [id, true],
-        [other, false],
-      ]);
-    });
+    it.each([
+      ['is being retired', 1],
+      ['was retired a day ago', 0],
+    ])(
+      'concurrency: an admin moves a site that %s to another project: both projects stay',
+      async (_, retiring) => {
+        const by = await adminUserId();
+        await createFrom('S1', 'K');
+        const { id } = await projectOf('S1');
+        const other = await makeProject('Other');
+        await sync(complete('K'));
+        if (!retiring) await retireRecordAndLink('S1');
+        const { running } = await asApi(async (c) => {
+          await lockIdentity(c);
+          await adminUnlink(c, id, 'S1', by);
+          await adminLink(c, other, 'S1', by);
+          const run = sync(complete('K'));
+          await workerWaits();
+          return { running: run };
+        });
+        const { details, linking } = await running;
+        expect(details.sites?.retired).toBe(retiring);
+        expect(linking.projectsRetired).toBe(0);
+        await age('S1', '25 hours');
+        expect((await sync(complete('K'))).linking.projectsRetired).toBe(0);
+        expect(await retiredProjects()).toBe(0);
+        const links = await linksOf('S1');
+        expect(links.map((l) => [l.project_id, l.unlinked])).toEqual([
+          [id, true],
+          [other, false],
+        ]);
+      },
+    );
 
     // ---- Q102 (answered 2026-12-15, option b) ----
 
     const naming = [asset('f-a1', 'S1')];
-    /** S1 created as a project, then retired while asset f-a1 still names it. The retiring run's result. */
+    /** S1 created as a project, its site then retired while asset f-a1 still names it. The run 25 hours after that. */
     async function retireNamedSite() {
       await sync(complete('S1', 'K'), { assets: naming, linking: CREATE });
       await sync(complete('S1', 'K'), { assets: naming, linking: CREATE });
       await sync(complete('K'), { assets: naming });
+      const { details, linking } = await sync(complete('K'), { assets: naming });
+      expect(details.sites?.retired).toBe(1);
+      expect(linking).toMatchObject({ reappeared: 0, projectsRetired: 0 });
+      await age('S1', '25 hours');
       return sync(complete('K'), { assets: naming });
     }
 
@@ -614,7 +927,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await linksOf('S1')).toMatchObject([{ retired: true, unlinked: false }]);
       // The to-do of the linked site is open again, once.
       expect(await todosOf('S1')).toMatchObject([
-        { status: 'open', resolved_at: null, payload: { reason: 'site_retired', name: 'Site S1' } },
+        {
+          status: 'open',
+          resolved_at: null,
+          payload: { reason: 'site_retired', name: 'Site S1', recordRetired: true },
+        },
       ]);
       const version = `SELECT xmin::text FROM integration.link_todo WHERE external_id = 'S1'`;
       const before = await q(version);
@@ -673,8 +990,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect((await linksOf('S1'))[0]!.retired).toBe(false);
       }
       const { linking } = await sync(complete('K'));
-      expect(linking).toMatchObject({ linksRetired: 1, projectsRetired: 1 });
+      expect(linking).toMatchObject({ linksRetired: 1, projectsRetired: 0 });
       expect(await linksOf('S1')).toMatchObject([{ retired: true }]);
+      await age('S1', '24 hours');
+      expect((await sync(complete('K'))).linking.projectsRetired).toBe(1);
       expect((await projectOf('S1')).retired).toBe(true);
     });
 
@@ -714,8 +1033,94 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await sync(complete('K'), { assets: naming, linking: { nameMatch: 'auto' } });
       expect(await linksOf('S1')).toEqual([]);
       expect(await todosOf('S1')).toMatchObject([
-        { status: 'open', payload: { reason: 'name_match' } },
+        { status: 'open', payload: { reason: 'name_match', recordRetired: true } },
       ]);
+      // Back on the list: the marker goes.
+      await sync(complete('S1', 'K'), { assets: naming });
+      const [back] = await todosOf('S1');
+      expect(back).toMatchObject({ status: 'open', payload: { reason: 'name_match' } });
+      expect(back!.payload).not.toHaveProperty('recordRetired');
+    });
+
+    // ---- To-do writes against admin links (D21-06f security review L1) ----
+
+    it('concurrency: an unlink in flight while the site comes back leaves its to-do open', async () => {
+      const by = await adminUserId();
+      await sync(complete('S1', 'K'), { assets: naming, linking: CREATE });
+      await sync(complete('S1', 'K'), { assets: naming, linking: CREATE });
+      await sync(complete('K'), { assets: naming });
+      await sync(complete('K'), { assets: naming });
+      const { id } = await projectOf('S1');
+      const { running } = await asApi(async (c) => {
+        await adminUnlink(c, id, 'S1', by);
+        const run = sync(complete('S1', 'K'), { assets: naming });
+        await workerWaits();
+        return { running: run };
+      });
+      const { linking } = await running;
+      expect(linking).toMatchObject({ byIdentity: 1, suggested: 1 });
+      expect(await linksOf('S1')).toMatchObject([{ unlinked: true }]);
+      expect(await todosOf('S1')).toMatchObject([
+        { status: 'open', suggested_project_id: id, payload: { reason: 'name_match' } },
+      ]);
+    });
+
+    it.each(['unlink', 'move'])(
+      'concurrency: an %s in flight: no item about the old, retired project',
+      async (what) => {
+        const by = await adminUserId();
+        await createFrom('S1', 'K');
+        const { id } = await projectOf('S1');
+        const other = await makeProject('Other');
+        await admin.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [id]);
+        const { running } = await asApi(async (c) => {
+          if (what === 'move') await lockIdentity(c);
+          await adminUnlink(c, id, 'S1', by);
+          if (what === 'move') {
+            await adminLink(c, other, 'S1', by);
+            await c.query(
+              `UPDATE integration.link_todo SET status = 'linked', resolved_by = $1, resolved_at = now()
+              WHERE external_id = 'S1'`,
+              [by],
+            );
+          }
+          const run = sync(complete('S1', 'K'));
+          await workerWaits();
+          return { running: run };
+        });
+        const { linking } = await running;
+        const [todo] = await todosOf('S1');
+        expect(todo!.payload['reason']).not.toBe('project_retired');
+        if (what === 'move') {
+          expect(todo!.status).toBe('linked');
+          expect(linking).toMatchObject({ byIdentity: 2, unmatched: 0 });
+        } else {
+          expect(todo!.status).toBe('open');
+          expect(linking).toMatchObject({ byIdentity: 1, unmatched: 1 });
+        }
+      },
+    );
+
+    it('a to-do that says linked without an active link returns to the list, also when the site is gone', async () => {
+      const by = await adminUserId();
+      await createFrom('S1', 'S2', 'K');
+      for (const s of ['S1', 'S2']) {
+        const { id } = await projectOf(s);
+        await asApi((c) => adminUnlink(c, id, s, by));
+      }
+      // What the race left behind; a dismissed item is not lost.
+      await admin.query(
+        `UPDATE integration.link_todo SET status = 'linked', resolved_at = now() WHERE external_id LIKE 'S%'`,
+      );
+      await sync(incomplete('K', 'S1'));
+      expect(await todosOf('S1')).toMatchObject([{ status: 'open', resolved_at: null }]);
+      expect(await todosOf('S2')).toMatchObject([{ status: 'open', resolved_at: null }]);
+      expect((await todosOf('K'))[0]!.status).toBe('linked');
+      await admin.query(
+        `UPDATE integration.link_todo SET status = 'ignored' WHERE external_id LIKE 'S%'`,
+      );
+      await sync(complete('K', 'S1', 'S2'));
+      expect((await todosOf('S1'))[0]!.status).toBe('ignored');
     });
 
     it('no site records at all (403, or no site list): asset-based linking works as before', async () => {

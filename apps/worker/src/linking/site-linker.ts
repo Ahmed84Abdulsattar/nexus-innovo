@@ -1,7 +1,8 @@
 import {
   countDecision,
   decideSite,
-  emptySiteLinkCounts,
+  emptyProjectWrites,
+  emptySiteResolution,
   type AssetPlacement,
   type MadeLink,
   type ProjectWriteResult,
@@ -73,6 +74,15 @@ const REOPEN_WHEN = {
 const LISTED_KEYS = ['siteTypeId', 'siteTypeName', 'latitude', 'longitude'] as const;
 
 const INSUFFICIENT_PRIVILEGE = '42501';
+/** lock_not_available (the `lock_timeout` of `shortTx`) and deadlock_detected: another session holds the project. */
+const BUSY_CODES: readonly unknown[] = ['55P03', '40P01'];
+
+/** What was done for one site without a link. */
+interface SiteOutcome {
+  decision: SiteDecision;
+  projectId?: string;
+  link?: MadeLink;
+}
 
 interface LinkRow {
   external_id: string;
@@ -92,12 +102,14 @@ interface LinkRow {
  * - Sites that already have an active link (the usual case) are resolved by identity in batches without the
  *   lock; their `source_name`, `source_payload` and `last_seen_at` are refreshed only when they changed (or
  *   the last refresh is older than 30 minutes), never per poll. A retired link that comes back is reopened.
+ * - A to-do item is written only inside the advisory lock, on a link read again FOR SHARE.
  * - Every other site is resolved inside the advisory lock, in a short transaction of at most 25 sites. The facts
  *   are read again under the lock, so a project an admin created a moment ago is seen.
  * - Nothing is ever deleted and no link is ever moved: only inserts, and `retired_at` / bookkeeping updates.
  * - D21-06f (ADR 0012 sections 4.4 and 5): `feedProjectFields` feeds the source-owned position and type,
  *   `retireLinksOfRetiredSites` and `retireProjects` finish a site retirement. The owner trigger of migration 0020
- *   checks every project write again; a refusal is counted, never an error of the run.
+ *   checks every project write again; a refusal or a lock held by another session is counted, never an error of the
+ *   run.
  */
 export class SiteLinker {
   constructor(
@@ -110,17 +122,18 @@ export class SiteLinker {
     sites: readonly ReportedSite[],
     settings: LinkingSettings,
     at: Date,
+    into: SiteResolution = emptySiteResolution(),
   ): Promise<SiteResolution> {
-    const projectIdBySite = new Map<string, string>();
-    const counts = emptySiteLinkCounts();
-    const links: MadeLink[] = [];
+    const { projectIdBySite, counts } = into;
+    const links = (into.links ??= []);
     const pending: PendingSite[] = [];
+    await this.reopenLostTodos(sourceSystem);
 
     for (const batch of chunks(sites, READ_BATCH)) {
       this.signal?.throwIfAborted();
       const active = await this.activeLinks(this.db, sourceSystem, batch);
       const refresh: { site: ReportedSite; row: LinkRow }[] = [];
-      const inForce: string[] = [];
+      const decisions = new Map<string, SiteDecision>();
       for (const site of batch) {
         const row = active.get(site.externalId);
         if (!row) {
@@ -128,26 +141,38 @@ export class SiteLinker {
           continue;
         }
         const decision = decideSite(site, factsOf(row), settings);
-        countDecision(counts, decision);
-        if (decision.kind === 'identity') {
-          projectIdBySite.set(site.externalId, decision.projectId);
-          refresh.push({ site, row });
-          if (!site.recordRetired) inForce.push(site.externalId);
-        } else if (decision.kind === 'todo') {
-          // The site's project is retired: never un-retired by the worker; the admin sees it again, even if
-          // the item was dismissed (the facts changed). The site's record is retired (Q102): the link stays retired
-          // and a dismissed item stays dismissed.
-          await this.upsertSiteTodo(
-            this.db,
-            sourceSystem,
-            site,
-            decision,
-            decision.reason === 'site_retired' ? 'linked' : 'linked_or_dismissed',
-          );
-        }
+        decisions.set(site.externalId, decision);
+        if (decision.kind === 'identity') refresh.push({ site, row });
       }
       await this.refreshLinks(sourceSystem, refresh, at);
-      await this.closeSiteRetiredTodos(sourceSystem, inForce, at);
+
+      // A to-do item is written only for a link read again under the lock: an admin may have unlinked or moved the site
+      // since the read above. Needed by the linked sites that became a to-do, and by those that are back in force
+      // while their `site_retired` item is still open.
+      const back = await this.openSiteRetiredTodos(
+        sourceSystem,
+        refresh.filter(({ site }) => !site.recordRetired).map(({ site }) => site.externalId),
+      );
+      const recheck = batch.filter(
+        (s) => decisions.get(s.externalId)?.kind === 'todo' || back.has(s.externalId),
+      );
+      for (const part of chunks(recheck, SITES_PER_TRANSACTION)) {
+        const again = await this.writeLinkedTodos(sourceSystem, part, settings, at);
+        for (const site of part) {
+          const decision = again.get(site.externalId);
+          if (!decision) {
+            // Unlinked a moment ago: the site goes the way of every site without a link.
+            decisions.delete(site.externalId);
+            pending.push(prepare(site));
+          } else if (decision.kind !== decisions.get(site.externalId)?.kind) {
+            decisions.set(site.externalId, decision);
+          }
+        }
+      }
+      for (const [externalId, decision] of decisions) {
+        countDecision(counts, decision);
+        if (decision.kind === 'identity') projectIdBySite.set(externalId, decision.projectId);
+      }
     }
 
     // Sites that share a normalised name with another pending site (this walk, or an open to-do item of a site
@@ -155,25 +180,97 @@ export class SiteLinker {
     const duplicates = await this.duplicatePendingNames(sourceSystem, pending);
     const run = { created: 0, capped: 0 };
     for (const batch of chunks(pending, SITES_PER_TRANSACTION)) {
-      await shortTx(this.db, this.signal, async (trx) => {
+      const outcomes = await shortTx(this.db, this.signal, async (trx) => {
         await lockIdentity(trx);
+        const out: { externalId: string; outcome: SiteOutcome }[] = [];
         for (const item of batch) {
+          const { externalId } = item.site;
           const outcome = await this.resolveOne(
             trx,
             sourceSystem,
             item,
-            duplicates.has(item.site.externalId),
+            duplicates.has(externalId),
             settings,
             run,
             at,
           );
-          if (outcome.projectId) projectIdBySite.set(item.site.externalId, outcome.projectId);
-          if (outcome.link) links.push(outcome.link);
-          countDecision(counts, outcome.decision);
+          out.push({ externalId, outcome });
         }
+        return out;
       });
+      // Only now, after the commit: `into` never names a link or a project that was rolled back.
+      for (const { externalId, outcome } of outcomes) {
+        if (outcome.projectId) projectIdBySite.set(externalId, outcome.projectId);
+        if (outcome.link) links.push(outcome.link);
+        countDecision(counts, outcome.decision);
+      }
+      into.creationsCapped = run.capped;
     }
-    return { projectIdBySite, counts, links, creationsCapped: run.capped };
+    return into;
+  }
+
+  /**
+   * The to-do items of sites that had an active link in the unlocked read, under the identity lock. Every link is read
+   * again FOR SHARE (an admin unlink holds the row FOR UPDATE and does not take the identity lock) and decided again,
+   * so an item never says something about a link that is gone. Returns the decisions; a site with no active link any
+   * more has none.
+   */
+  private async writeLinkedTodos(
+    sourceSystem: string,
+    sites: readonly ReportedSite[],
+    settings: LinkingSettings,
+    at: Date,
+  ): Promise<Map<string, SiteDecision>> {
+    return shortTx(this.db, this.signal, async (trx) => {
+      await lockIdentity(trx);
+      const rows = await this.activeLinks(trx, sourceSystem, sites);
+      const decisions = new Map<string, SiteDecision>();
+      const inForce: string[] = [];
+      for (const site of sites) {
+        const row = rows.get(site.externalId);
+        if (!row) continue;
+        const decision = decideSite(site, factsOf(row), settings);
+        decisions.set(site.externalId, decision);
+        if (decision.kind === 'todo') {
+          // The site's project is retired: never un-retired by the worker; the admin sees it again, even if
+          // the item was dismissed (the facts changed). The site's record is retired (Q102): the link stays retired
+          // and a dismissed item stays dismissed.
+          await this.upsertSiteTodo(
+            trx,
+            sourceSystem,
+            site,
+            decision,
+            decision.reason === 'site_retired' ? 'linked' : 'linked_or_dismissed',
+          );
+        } else if (!site.recordRetired && row.link_retired_at === null) {
+          inForce.push(site.externalId);
+        }
+      }
+      await this.closeSiteRetiredTodos(trx, sourceSystem, inForce, at);
+      return decisions;
+    });
+  }
+
+  /**
+   * A site item that says `linked` while the site has no active link is lost to the admin: nothing would ever show it
+   * again. It goes back to `open`. Under the identity lock no admin link is half done, and an unlink writes the link
+   * and the item in one transaction, so one statement sees both or neither.
+   */
+  private async reopenLostTodos(sourceSystem: string): Promise<void> {
+    const lost = sql`
+      t.source_system = ${sourceSystem} AND t.entity_type = 'site' AND t.status = 'linked'
+      AND NOT EXISTS (SELECT 1 FROM core.project_source s
+                       WHERE s.source_system = t.source_system AND s.external_id = t.external_id
+                         AND s.unlinked_at IS NULL)`;
+    const { rows } = await sql`
+      SELECT 1 FROM integration.link_todo t WHERE ${lost} LIMIT 1`.execute(this.db);
+    if (rows.length === 0) return;
+    await shortTx(this.db, this.signal, async (trx) => {
+      await lockIdentity(trx);
+      await sql`
+        UPDATE integration.link_todo t SET status = 'open', resolved_by = NULL, resolved_at = NULL
+         WHERE ${lost}`.execute(trx);
+    });
   }
 
   /** Under the lock. */
@@ -185,7 +282,7 @@ export class SiteLinker {
     settings: LinkingSettings,
     run: { created: number; capped: number },
     at: Date,
-  ): Promise<{ decision: SiteDecision; projectId?: string; link?: MadeLink }> {
+  ): Promise<SiteOutcome> {
     const { site } = item;
     const link = (await this.activeLinks(trx, sourceSystem, [site])).get(site.externalId);
     const todo = await trx
@@ -343,6 +440,7 @@ export class SiteLinker {
     return out;
   }
 
+  /** The active links of these sites; inside a transaction their rows are locked FOR SHARE until it ends. */
   private async activeLinks(
     executor: Database | Transaction<DB>,
     sourceSystem: string,
@@ -365,6 +463,7 @@ export class SiteLinker {
       .where('s.source_system', '=', sourceSystem)
       .where('s.unlinked_at', 'is', null)
       .where('s.external_id', 'in', ids)
+      .$if(executor.isTransaction, (qb) => qb.forShare('s'))
       .execute();
     return new Map(rows.map((r) => [r.external_id, r as LinkRow]));
   }
@@ -445,10 +544,10 @@ export class SiteLinker {
    * One `site` to-do per site: created when absent, updated while it is open and something changed, never
    * touched once an admin linked or ignored it, unless `reopen` says so (the site's project or record was retired).
    * The type and the position the site list gave are in the payload for the admin; a run whose site list did not give
-   * them keeps the stored ones.
+   * them keeps the stored ones. `recordRetired: true` says the site list no longer has the site (absent otherwise).
    */
   private async upsertSiteTodo(
-    executor: Database | Transaction<DB>,
+    trx: Transaction<DB>,
     sourceSystem: string,
     site: ReportedSite,
     decision: Extract<SiteDecision, { kind: 'todo' }>,
@@ -459,6 +558,7 @@ export class SiteLinker {
       siteExternalId: site.externalId,
       name: site.name,
       ...site.listed,
+      ...(site.recordRetired ? { recordRetired: true } : {}),
       ...(decision.candidateProjectIds
         ? { candidateProjectIds: decision.candidateProjectIds }
         : {}),
@@ -482,17 +582,36 @@ export class SiteLinker {
               AND (integration.link_todo.payload IS DISTINCT FROM ${next}
                    OR integration.link_todo.suggested_project_id IS DISTINCT FROM EXCLUDED.suggested_project_id))
           OR ${when}
-    `.execute(executor);
+    `.execute(trx);
   }
 
-  /** The site is back and its link is in force again: its open `site_retired` item (Q102) is done. */
+  /** Which of these sites have an open `site_retired` item (Q102). */
+  private async openSiteRetiredTodos(
+    sourceSystem: string,
+    externalIds: readonly string[],
+  ): Promise<Set<string>> {
+    if (externalIds.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom('integration.link_todo')
+      .select('external_id')
+      .where('source_system', '=', sourceSystem)
+      .where('entity_type', '=', 'site')
+      .where('external_id', 'in', externalIds)
+      .where('status', '=', 'open')
+      .where(sql<boolean>`payload->>'reason' = 'site_retired'`)
+      .execute();
+    return new Set(rows.map((r) => r.external_id));
+  }
+
+  /** The site is back and its link is in force again: its open `site_retired` item (Q102) is done. Under the lock. */
   private async closeSiteRetiredTodos(
+    trx: Transaction<DB>,
     sourceSystem: string,
     externalIds: readonly string[],
     at: Date,
   ): Promise<void> {
     if (externalIds.length === 0) return;
-    await this.db
+    await trx
       .updateTable('integration.link_todo')
       .set({ status: 'linked', resolved_at: at })
       .where('source_system', '=', sourceSystem)
@@ -565,7 +684,10 @@ export class SiteLinker {
   }
 
   /** `CatalogueRepository.feedProjectFields`. */
-  async feedProjectFields(sourceSystem: string): Promise<ProjectWriteResult> {
+  async feedProjectFields(
+    sourceSystem: string,
+    into: ProjectWriteResult = emptyProjectWrites(),
+  ): Promise<ProjectWriteResult> {
     const { rows } = await sql<{ id: string }>`
       SELECT p.id FROM core.project p
         ${FEEDING_SITE(sourceSystem)}
@@ -574,6 +696,7 @@ export class SiteLinker {
     // The project row is locked first, as every admin change of a project or its links does; the conditions are then
     // read again in the UPDATE, so an admin edit or unlink that commits first always wins.
     return this.writeProjects(
+      into,
       rows.map((r) => r.id),
       (trx, id) =>
         sql`
@@ -592,22 +715,29 @@ export class SiteLinker {
   }
 
   /** `CatalogueRepository.retireProjects`. */
-  async retireProjects(sourceSystem: string, at: Date, max: number): Promise<ProjectWriteResult> {
-    if (max < 1) return { written: 0, refused: 0 };
+  async retireProjects(
+    sourceSystem: string,
+    at: Date,
+    { max, afterHours }: { max: number; afterHours: number },
+    into: ProjectWriteResult = emptyProjectWrites(),
+  ): Promise<ProjectWriteResult> {
+    if (max < 1) return into;
+    const origin = RETIRED_ORIGIN(sourceSystem, afterHours);
     const { rows } = await sql<{ id: string }>`
       SELECT p.id FROM core.project p
-        ${RETIRED_ORIGIN(sourceSystem)}
+        ${origin}
        WHERE ${PROJECT_IS_DUE}
-       ORDER BY c.retired_at, p.id
+       ORDER BY r.retired_at, p.id
        LIMIT ${max}`.execute(this.db);
     return this.writeProjects(
+      into,
       rows.map((r) => r.id),
       (trx, id) =>
         // The trigger stamps its own now() as retired_at and checks the rule once more.
         sql`
           UPDATE core.project SET retired_at = ${at}
            WHERE id IN (SELECT p.id FROM core.project p
-                          ${RETIRED_ORIGIN(sourceSystem)}
+                          ${origin}
                          WHERE p.id = ${id}::uuid AND ${PROJECT_IS_DUE})
           RETURNING id`.execute(trx),
       true,
@@ -617,25 +747,28 @@ export class SiteLinker {
   /**
    * One short transaction per project: optionally the shared identity lock (an admin link takes it, so a link made
    * at that moment is either seen here or made after the project was retired, and then refused by the API), then the
-   * project row, then `write`, which reads its conditions again. A refusal by the owner trigger (42501) rolls back
-   * that project only and is counted.
+   * project row, then `write`, which reads its conditions again. A refusal by the owner trigger (42501) or a lock
+   * another session holds (BUSY_CODES) rolls back that project only and is counted; the next run finds it again.
    */
   private async writeProjects(
+    out: ProjectWriteResult,
     projectIds: readonly string[],
     write: (trx: Transaction<DB>, id: string) => Promise<{ rows: unknown[] }>,
     identityLock = false,
   ): Promise<ProjectWriteResult> {
-    const out: ProjectWriteResult = { written: 0, refused: 0 };
     for (const id of projectIds) {
       try {
-        out.written += await shortTx(this.db, this.signal, async (trx) => {
+        const written = await shortTx(this.db, this.signal, async (trx) => {
           if (identityLock) await lockIdentity(trx);
           await sql`SELECT 1 FROM core.project WHERE id = ${id}::uuid FOR UPDATE`.execute(trx);
-          return (await write(trx, id)).rows.length;
+          return (await write(trx, id)).rows.length > 0;
         });
+        if (written) out.ids.push(id);
       } catch (error) {
-        if ((error as { code?: unknown } | null)?.code !== INSUFFICIENT_PRIVILEGE) throw error;
-        out.refused++;
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code === INSUFFICIENT_PRIVILEGE) out.refused++;
+        else if (BUSY_CODES.includes(code)) out.busy++;
+        else throw error;
       }
     }
     return out;
@@ -718,16 +851,27 @@ const TYPE_DIFFERS = sql`(p.type_origin = 'source' AND r.site_type_name IS NOT N
    AND p.project_type IS DISTINCT FROM r.site_type_name)`;
 const FIELDS_DIFFER = sql`p.retired_at IS NULL AND (${POSITION_DIFFERS} OR ${TYPE_DIFFERS})`;
 
-/** The retired link project p was created with, behind a retired site record (ADR 0012 section 5). */
-const RETIRED_ORIGIN = (sourceSystem: string) => sql`
+/**
+ * The retired link project p was created with, behind a site record that has been retired for at least `afterHours`
+ * on the database clock, which also stamped it (ADR 0012 section 5). A site that came back has no `retired_at`.
+ */
+const RETIRED_ORIGIN = (sourceSystem: string, afterHours: number) => sql`
   JOIN core.project_source c ON c.project_id = p.id AND c.source_system = ${sourceSystem}
    AND c.link_method = 'created' AND c.linked_at = p.created_at
    AND c.unlinked_at IS NULL AND c.retired_at IS NOT NULL
   JOIN core.source_site r ON r.source_system = c.source_system AND r.external_id = c.external_id
-   AND r.retired_at IS NOT NULL`;
+   AND r.retired_at <= now() - make_interval(hours => ${afterHours}::int)`;
+/**
+ * No other site keeps project p: no link in force, and no retired link whose site is alive. The second happens when a
+ * site came back in a run that failed before its link was reopened; the next run that lists it reopens the link.
+ */
 const PROJECT_IS_DUE = sql`p.retired_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM core.project_source o
-   WHERE o.project_id = p.id AND o.unlinked_at IS NULL AND o.retired_at IS NULL)`;
+   WHERE o.project_id = p.id AND o.unlinked_at IS NULL
+     AND (o.retired_at IS NULL OR EXISTS (
+       SELECT 1 FROM core.source_site live
+        WHERE live.source_system = o.source_system AND live.external_id = o.external_id
+          AND live.retired_at IS NULL)))`;
 
 /** What a project created from the site gets besides its name: only what the site list reported. */
 function projectFieldsOf(site: ReportedSite): {

@@ -23,7 +23,7 @@ const types: AssetTypeRef[] = [
 const settingsWith = (over: Partial<CatalogueSettings> = {}, cap = 1): CatalogueSettings => ({
   retireAfterMisses: 2,
   retireMaxFraction: 0.05,
-  sites: { sitesEnabled: true, retireMaxSitesPerRun: cap },
+  sites: { sitesEnabled: true, retireMaxSitesPerRun: cap, retireProjectAfterHours: 24 },
   ...over,
 });
 

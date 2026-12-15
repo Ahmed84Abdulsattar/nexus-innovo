@@ -116,6 +116,25 @@ export const projectWriteRefusedWarningSchema = z.object({
   count: z.number().int().min(1),
 });
 
+/**
+ * A project could not be written because another session held its lock (a lock timeout or a deadlock, D21-06f). It was
+ * left as it is; the next run tries again. Count only.
+ */
+export const projectWriteBusyWarningSchema = z.object({
+  code: z.literal('project_write_busy'),
+  count: z.number().int().min(1),
+});
+
+/**
+ * Projects were retired in this run because the source stopped listing their site (ADR 0012 section 5), so they left
+ * the users' maps and lists. Not a fault, but a person should know (D21-06f security review M1). Count only; the ids
+ * are in `details.linking.retiredProjectIds`.
+ */
+export const projectsRetiredWarningSchema = z.object({
+  code: z.literal('projects_retired'),
+  count: z.number().int().min(1),
+});
+
 export const catalogueWarningSchema = z.discriminatedUnion('code', [
   retireBlockedWarningSchema,
   incompleteWalkWarningSchema,
@@ -128,6 +147,8 @@ export const catalogueWarningSchema = z.discriminatedUnion('code', [
   siteRetireBlockedWarningSchema,
   sitesFailedWarningSchema,
   projectWriteRefusedWarningSchema,
+  projectWriteBusyWarningSchema,
+  projectsRetiredWarningSchema,
 ]);
 export type CatalogueWarning = z.infer<typeof catalogueWarningSchema>;
 export type CatalogueWarningCode = CatalogueWarning['code'];
@@ -170,6 +191,11 @@ export const catalogueLinkingDetailsSchema = z.object({
   linksRetired: z.number().int().min(0).optional(),
   /** Projects retired because their `created` link was retired and no other active link exists (ADR 0012 section 5). */
   projectsRetired: z.number().int().min(0).optional(),
+  /**
+   * The ids of those projects (at most 100). Like `links`, this is information across projects: the health API returns
+   * `details.linking` only to a caller with all projects (D21-06g).
+   */
+  retiredProjectIds: z.array(z.string().max(100)).max(100).optional(),
   /** The links made in this run (at most 100): site id and project id, never names. */
   links: z
     .array(
