@@ -2249,6 +2249,8 @@ export interface components {
         DataIssueUnreadCountDto_Output: {
             count: number;
             capped: boolean;
+            /** @description The unread window the count covers, in days (`data_issue.unread_window_days`, 1 to 365, default 30). */
+            windowDays: number;
         };
         MarkDataIssuesReadBodyDto: {
             ids?: string[];
@@ -5416,7 +5418,7 @@ export interface operations {
                 status?: "open" | "resolved" | "all";
                 /** @description `true`: only reports the caller has not read. */
                 unread?: "true" | "false";
-                /** @description Start of the window on `reportedAt` (inclusive). Default: 30 days before `to`; at most 400 days. */
+                /** @description Start of the window on `reportedAt` (inclusive). Default: 30 days before `to`, or with `unread=true` the unread window (`data_issue.unread_window_days`, the `windowDays` of the unread count); at most 400 days. */
                 from?: string;
                 /** @description End of the window (exclusive). Default: now. */
                 to?: string;

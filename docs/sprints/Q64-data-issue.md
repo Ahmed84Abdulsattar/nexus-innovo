@@ -284,9 +284,9 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
 **Endpoints**
 1. **`GET /v1/data-issues` (`data_issue.read` · scoped).**
-   - Filters: `projectId` (out of scope → 404, same body as `ProjectScopeGuard`), `assetId`, `status=open|resolved|all` (default `open`), `unread=true`, `from`/`to` on `reported_at` (default 30 days, at most 400), `limit` (≤ 100), keyset cursor bound to the filters.
+   - Filters: `projectId` (out of scope → 404, same body as `ProjectScopeGuard`), `assetId`, `status=open|resolved|all` (default `open`), `unread=true`, `from`/`to` on `reported_at` (default 30 days, at most 400; with `unread=true` and no `from` the default is `data_issue.unread_window_days`, Q121), `limit` (≤ 100), keyset cursor bound to the filters.
    - Item: the `mine` item plus `reporter { id, displayName }`, `resolvedBy { id, displayName } | null` and `read` (boolean). Newest first.
-2. **`GET /v1/data-issues/unread-count?projectId=` (`data_issue.read` · scoped)** → `{ count, capped }`.
+2. **`GET /v1/data-issues/unread-count?projectId=` (`data_issue.read` · scoped)** → `{ count, capped, windowDays }` (`windowDays`: the unread window counted, Q121).
    - Counts visible reports that are `open`, reported within `data_issue.unread_window_days`, **not reported by the caller**, and with no `data_issue_read` row for the caller.
    - Capped at 100 (`SELECT count(*) FROM (… LIMIT 100)`).
    - It never touches `events.event`, and the events count never touches these tables.

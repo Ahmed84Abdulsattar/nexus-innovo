@@ -175,11 +175,13 @@ describe('QA DI-04: the committed OpenAPI contract', () => {
 
   it('the checker itself sees a wrong answer', () => {
     const count = COUNT.responses['200']?.content?.['application/json']?.schema as Schema;
-    expect(mismatches({ count: 3, capped: false }, count)).toEqual([]);
-    expect(mismatches({ count: 101, capped: false }, count)).toHaveLength(1);
-    expect(mismatches({ count: '3', capped: false }, count)).toHaveLength(1);
-    expect(mismatches({ count: 3 }, count)).toHaveLength(1);
-    expect(mismatches({ count: 3, capped: false, total: 9 }, count)).toHaveLength(1);
+    expect(mismatches({ count: 3, capped: false, windowDays: 30 }, count)).toEqual([]);
+    expect(mismatches({ count: 101, capped: false, windowDays: 30 }, count)).toHaveLength(1);
+    expect(mismatches({ count: '3', capped: false, windowDays: 30 }, count)).toHaveLength(1);
+    expect(mismatches({ count: 3, windowDays: 30 }, count)).toHaveLength(1);
+    expect(mismatches({ count: 3, capped: false, windowDays: 30, total: 9 }, count)).toHaveLength(
+      1,
+    );
   });
 });
 

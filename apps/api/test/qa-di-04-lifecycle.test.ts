@@ -393,7 +393,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             422,
           );
         }
-        expect(await getCount(f, 'project_manager')).toEqual({ count: 1, capped: false });
+        expect(await getCount(f, 'project_manager')).toEqual({
+          count: 1,
+          capped: false,
+          windowDays: 30,
+        });
         const { rows } = await f.admin.query('SELECT 1 FROM audit.log WHERE target_id = $1', [id]);
         expect(rows).toEqual([]);
       });

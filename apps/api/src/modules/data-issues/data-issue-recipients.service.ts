@@ -98,8 +98,16 @@ export class DataIssueRecipientsService {
     const assetId = query.assetId?.toLowerCase();
     const unread = query.unread === 'true';
     const decoded = query.cursor !== undefined ? decodeCursor(query.cursor) : null;
-    const window = await resolveWindow(query, decoded, DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS, () =>
-      this.reports.databaseNow(),
+    const unreadWindowDays = unread
+      ? (await loadDataIssueSettings(this.db)).unreadWindowDays
+      : undefined;
+    // Unread without `from`: the window of the unread count, so the two hold the same set (Q121). At most 365 days,
+    // so always inside the longest range. A cursor keeps the window of its first page.
+    const window = await resolveWindow(
+      query,
+      decoded,
+      unreadWindowDays ?? DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS,
+      () => this.reports.databaseNow(),
     );
     const hash = filterHash([
       'recipients',
@@ -113,9 +121,6 @@ export class DataIssueRecipientsService {
     if (decoded !== null && decoded.h !== hash) {
       throw invalidCursor();
     }
-    const unreadWindowDays = unread
-      ? (await loadDataIssueSettings(this.db)).unreadWindowDays
-      : undefined;
     const limit = query.limit;
     const rows = await this.repo.list(auth.access, auth.userId, {
       projectId,
@@ -139,7 +144,7 @@ export class DataIssueRecipientsService {
     };
   }
 
-  /** `GET /data-issues/unread-count`: open, recent, not own, not read; capped at 100 with `capped`. */
+  /** `GET /data-issues/unread-count`: open, recent, not own, not read; capped at 100 with `capped`; `windowDays` is its window. */
   async unreadCount(
     auth: AuthPrincipal,
     projectId: string | undefined,
@@ -154,6 +159,7 @@ export class DataIssueRecipientsService {
     return {
       count: Math.min(count, DATA_ISSUE_UNREAD_COUNT_CAP),
       capped: count >= DATA_ISSUE_UNREAD_COUNT_CAP,
+      windowDays: settings.unreadWindowDays,
     };
   }
 

@@ -64,7 +64,7 @@ export async function getCount(
   f: Fixture,
   user: UserKey,
   query = '',
-): Promise<{ count: number; capped: boolean }> {
+): Promise<{ count: number; capped: boolean; windowDays: number }> {
   const res = await f.req('GET', `/v1/data-issues/unread-count${query}`, user);
   expect(res.statusCode, `${user} ${res.body}`).toBe(200);
   return dataIssueUnreadCountSchema.parse(res.json());

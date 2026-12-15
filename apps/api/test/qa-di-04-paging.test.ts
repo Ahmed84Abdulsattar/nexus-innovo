@@ -268,7 +268,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(to).toBeLessThanOrEqual(Math.ceil(after) + 1);
         expect(to - Date.parse(page.window.from)).toBe(30 * DAY);
         expect(ids(page.items)).toEqual([rows[0]?.id]);
-        expect(unread).toEqual({ count: 1, capped: false });
+        expect(unread).toEqual({ count: 1, capped: false, windowDays: 30 });
       });
     });
   },
