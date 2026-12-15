@@ -11,7 +11,7 @@ import { DB } from '../../common/db/database.module.js';
 import { reportableProjects, visibleDataIssues } from './data-issue-scope.js';
 
 /** UTC with microseconds (`2026-12-14T08:01:00.123456Z`): exact, so a keyset cursor never skips or repeats a row. */
-const utcText = (column: string) =>
+export const utcText = (column: string) =>
   sql<string>`to_char(${sql.ref(column)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 /** A timestamp value as ISO text for a bound parameter (null stays null). */

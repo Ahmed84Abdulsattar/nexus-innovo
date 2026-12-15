@@ -34,6 +34,8 @@ export interface MatrixIds {
   asset: string;
   /** An asset event of `asset`, with its exact `occurredAt`. */
   event: { id: string; occurredAt: string };
+  /** A data issue report about `asset` in `project`, sent by the scratch user (DI-04). */
+  report: string;
   /** The project the admin writes go to: a scratch project, or one outside the caller's scope. */
   adminProject: string;
   /** An asset the admin may (re)assign: a scratch asset, or one outside the caller's scope. */
@@ -99,6 +101,11 @@ export const explorerBody = (assets: string[]): object => ({
  * report is refused by scope, not by a missing key.
  */
 export const DATA_ISSUE_KEY = 's7_04_report_hz';
+/**
+ * A fixed list window that holds every report of the run. The answer echoes its window, and the default one comes
+ * from the clock, so two calls would differ by milliseconds.
+ */
+const DATA_ISSUE_WINDOW = `from=${iso(86_400_000)}&to=${iso(-86_400_000)}`;
 /** The description of every report the matrix expects to be refused (none may ever be stored). */
 export const DATA_ISSUE_NEVER = 'S7-04 never stored';
 /**
@@ -272,6 +279,33 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // reports of projects the caller still sees, own ones included) is checked by the leak check: the matrix test
   // stores a report of every caller in project B, and the foreign set holds the ids of B's reports.
   'GET /data-issues/mine': { ok: 200, request: () => get('/v1/data-issues/mine') },
+
+  // ---- Data issue reports, the recipients' side (DI-04) ----
+  'GET /data-issues': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/data-issues?projectId=${d.project}&status=all`),
+  },
+  'GET /data-issues/unread-count': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/data-issues/unread-count?projectId=${d.project}`),
+  },
+  'POST /data-issues/read': {
+    ok: 200,
+    scoped: true,
+    request: (d) => post('/v1/data-issues/read', { all: true, projectId: d.project }),
+  },
+  // The first allowed caller resolves it; for the next ones it is the documented same-status no-op (200).
+  'PATCH /data-issues/:id': {
+    ok: 200,
+    scoped: true,
+    request: (d) => ({
+      method: 'PATCH',
+      url: `/v1/data-issues/${d.report}`,
+      payload: { status: 'resolved' },
+    }),
+  },
 
   // ---- Admin: audit ----
   'GET /admin/audit': {
@@ -521,6 +555,7 @@ export interface RouteAccess {
 const EVERY_ROLE = ['admin', 'leadership', 'project_manager', 'site_user', 'viewer'] as const;
 const ADMIN_ONLY = ['admin'] as const;
 const EXPLORER_ROLES = ['admin', 'leadership', 'project_manager'] as const;
+const RECIPIENT_ROLES = ['admin', 'leadership', 'project_manager'] as const;
 const HISTORY_ROLES = ['admin', 'leadership', 'project_manager', 'site_user'] as const;
 const p = (key: PermissionKey, roles: readonly RoleCode[]): RouteAccess => ({
   access: [key],
@@ -559,6 +594,14 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
 
   'POST /data-issues': p('data_issue.report', EVERY_ROLE),
   'GET /data-issues/mine': p('data_issue.report', EVERY_ROLE),
+  'GET /data-issues': p('data_issue.read', RECIPIENT_ROLES),
+  'GET /data-issues/unread-count': p('data_issue.read', RECIPIENT_ROLES),
+  'POST /data-issues/read': p('data_issue.read', RECIPIENT_ROLES),
+  // Q118 (Ahmed, 2026-12-14): both permissions.
+  'PATCH /data-issues/:id': {
+    access: ['data_issue.read', 'data_issue.resolve'],
+    roles: RECIPIENT_ROLES,
+  },
 
   'GET /admin/audit': p('audit.read', ADMIN_ONLY),
 
@@ -646,6 +689,7 @@ export interface ScopeTarget {
   project: string;
   asset: string;
   event: { id: string; occurredAt: string };
+  report: string;
   ownProject: string;
   ownAsset: string;
 }
@@ -899,6 +943,56 @@ export const SCOPE_CASES: ScopeCase[] = [
         context: 'device_card',
         description: DATA_ISSUE_NEVER,
       }),
+  },
+  // DI-04: the recipients' side.
+  {
+    name: 'data issue list ?projectId=',
+    route: 'GET /data-issues',
+    probes: ['query:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/data-issues?projectId=${t.project}&status=all`),
+  },
+  {
+    name: 'data issue list ?assetId= (a filter of the visible reports, docs/10: empty, never 404)',
+    route: 'GET /data-issues',
+    probes: ['query:assetId'],
+    status: 200,
+    check: emptyItems,
+    request: (t) => g(`/v1/data-issues?assetId=${t.asset}&status=all&${DATA_ISSUE_WINDOW}`),
+  },
+  {
+    name: 'data issue unread count ?projectId=',
+    route: 'GET /data-issues/unread-count',
+    probes: ['query:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/data-issues/unread-count?projectId=${t.project}`),
+  },
+  {
+    name: 'mark all data issues read, projectId in the body',
+    route: 'POST /data-issues/read',
+    probes: ['body:projectId'],
+    status: 404,
+    request: (t) => post('/v1/data-issues/read', { all: true, projectId: t.project }),
+  },
+  {
+    name: 'mark data issues read, a foreign report id in the body',
+    route: 'POST /data-issues/read',
+    probes: ['body:ids'],
+    status: 200,
+    check: (body) =>
+      body === '{"marked":0,"more":false}' ? null : `marked something: ${body.slice(0, 120)}`,
+    request: (t) => post('/v1/data-issues/read', { ids: [t.report] }),
+  },
+  {
+    name: 'resolve a foreign data issue',
+    route: 'PATCH /data-issues/:id',
+    probes: ['path:id'],
+    status: 404,
+    request: (t) => ({
+      method: 'PATCH',
+      url: `/v1/data-issues/${t.report}`,
+      payload: { status: 'resolved', note: DATA_ISSUE_NEVER },
+    }),
   },
   {
     name: 'admin asset list ?projectId=',

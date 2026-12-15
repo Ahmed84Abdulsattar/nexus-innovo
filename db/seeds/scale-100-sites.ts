@@ -18,6 +18,8 @@
 //   - 5-minute, hourly and daily rollups through the real SQL functions, plus synthetic older hourly
 //     (--history-days, default 90) and daily (3 years) rollups copied from a real one per asset
 //   - --events events (default 1,000,000) over 180 days
+//   - --data-issues data issue reports (default 100,000) over 365 days on all 100 projects, one in five resolved,
+//     from five reporter users; the benchmark user has read about a third of them (DI-04)
 // Then it prints sizes and the query timings (first run and warm median) against the N-04 targets.
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
@@ -31,11 +33,19 @@ interface Options {
   days: number;
   historyDays: number;
   events: number;
+  dataIssues: number;
   force: boolean;
 }
 
 function parseOptions(argv: string[]): Options {
-  const o: Options = { packetAssets: 300, days: 7, historyDays: 90, events: 1_000_000, force: false };
+  const o: Options = {
+    packetAssets: 300,
+    days: 7,
+    historyDays: 90,
+    events: 1_000_000,
+    dataIssues: 100_000,
+    force: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = (): number => {
@@ -47,6 +57,7 @@ function parseOptions(argv: string[]): Options {
     else if (arg === '--days') o.days = value();
     else if (arg === '--history-days') o.historyDays = value();
     else if (arg === '--events') o.events = value();
+    else if (arg === '--data-issues') o.dataIssues = value();
     else if (arg === '--force') o.force = true;
     else throw new Error(`unknown option ${arg}`);
   }
@@ -248,6 +259,31 @@ await runScript(async () => {
     const group = '22222222-2222-4222-8222-222222222222';
     await client.query(`INSERT INTO access.app_user (entra_oid, tenant_id, email) VALUES (gen_random_uuid(), gen_random_uuid(), 'scale@example.invalid')`);
     await client.query(`INSERT INTO access.project_access (project_id, entra_group_id) SELECT id, $1 FROM core.project WHERE code LIKE 'SC-%' ORDER BY name LIMIT 20`, [group]);
+
+    // ---- data issue reports (DI-04; ADR 0016) ------------------------------------------------
+    if (options.dataIssues > 0) {
+      await client.query(`INSERT INTO access.app_user (entra_oid, tenant_id, email, display_name)
+        SELECT gen_random_uuid(), gen_random_uuid(), 'scale-reporter-' || g || '@example.invalid', 'Reporter ' || g
+          FROM generate_series(1, 5) g`);
+      await client.query(`CREATE TEMP TABLE plist AS SELECT (row_number() OVER (ORDER BY code) - 1)::int AS n, id FROM core.project WHERE code LIKE 'SC-%'`);
+      await step(client, `data issues (${options.dataIssues})`, `
+        WITH r AS (SELECT array_agg(id ORDER BY email) AS ids FROM access.app_user WHERE email LIKE 'scale-reporter-%'),
+             t AS (SELECT g, now() - random() * interval '365 days' - interval '2 hours' AS at
+                     FROM generate_series(1, ${options.dataIssues}) g)
+        INSERT INTO events.data_issue (project_id, context, description, reported_by, reported_at, status, resolved_at,
+                                       resolved_by, resolution_note)
+        SELECT p.id, 'project', 'Scale report ' || t.g, r.ids[1 + t.g % 5], t.at,
+               CASE WHEN t.g % 5 = 0 THEN 'resolved' ELSE 'open' END,
+               CASE WHEN t.g % 5 = 0 THEN t.at + interval '1 hour' END,
+               CASE WHEN t.g % 5 = 0 THEN r.ids[1] END,
+               CASE WHEN t.g % 10 = 0 THEN 'Checked' END
+          FROM t CROSS JOIN r JOIN plist p ON p.n = t.g % (SELECT count(*) FROM plist)`);
+      await step(client, 'data issue read state', `
+        INSERT INTO events.data_issue_read (user_id, data_issue_id)
+        SELECT u.id, d.id FROM events.data_issue d
+          JOIN access.app_user u ON u.email = 'scale@example.invalid'
+         WHERE hashtext(d.id::text) % 3 = 0`);
+    }
 
     // ---- vacuum, sizes ----------------------------------------------------------------------
     await client.query('RESET ROLE'); // VACUUM needs ownership; the superuser has it

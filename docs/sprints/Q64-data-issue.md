@@ -294,7 +294,7 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
    - Ids not visible to the caller are ignored silently (same response shape).
    - `all` inserts read rows for the visible, open, unread reports in the unread window, at most 1,000 per call (`ON CONFLICT DO NOTHING`). The response has `{ marked, more }`, so the UI can call again.
    - Not audited: it is user read state.
-4. **`PATCH /v1/data-issues/{id}` (`data_issue.resolve` · scoped).** Body `{ status: 'resolved', note? }` or `{ status: 'open' }`.
+4. **`PATCH /v1/data-issues/{id}` (`data_issue.read` and `data_issue.resolve` · scoped; both keys since Q118, Ahmed 2026-12-14).** Body `{ status: 'resolved', note? }` or `{ status: 'open' }`.
    - Not visible → 404.
    - Same status → 200 no-op, no audit.
    - `resolved` sets `resolved_at = now()`, `resolved_by` from the token, and the cleaned note.
@@ -323,6 +323,17 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 - `PATCH` uses compare-and-set (`UPDATE … WHERE id = $1 AND status <> $new`), so a racing second resolver gets the same-status 200 no-op, not a 42501 from the resolution guard turned into a 500.
 - Mark-read inserts go in a fixed order (`ORDER BY data_issue_id`), for `ids` and for `all`, so two overlapping calls cannot deadlock (40P01).
 - Keep the `PATCH` transaction short: `data_issue_resolved_after_report_chk` compares with `now()`, the transaction start, so nothing slow may run before the update.
+
+**Built (DI-04, 2026-12-14; branch `DI-04-data-issue-recipients` on DI-03):**
+- Files: `data-issue-recipients.{service,repository}.ts`, `data-issue-paging.ts` (the cursor and window shared with `mine`) in `apps/api/src/modules/data-issues/`; tests `apps/api/test/data-issues-{scope,read,resolve,perf}.test.ts` with `test/helpers/data-issues-fixture.ts` (the app as the `nexus_api` role); bench cases in `db/bench/screens.ts` and a `--data-issues` load in `db/seeds/scale-100-sites.ts`.
+- All four endpoints start from `visibleDataIssues` (`data-issue-scope.ts`). Every 404 of the module is the one `"Not found."` body (Q117), including a PATCH path that is not a UUID. `assetId` is a filter on the stored asset only: never 404 (an invisible asset lists nothing).
+- `read` is true for the caller's own reports; `unread=true` keeps to the unread window, like the events list (Q116).
+- `PATCH` body: one strict object (`status`, `note?`; a note only with `resolved`) instead of a union, so the DTO class can extend it. The 23514 of `data_issue_resolved_after_report_chk` (a report newer than the PATCH's transaction) is 409 `data_busy`, not 500. `SET LOCAL lock_timeout = '1s'` before the update. A same-status PATCH ignores a new note (no-op).
+- Mark read: `ids` are sorted and inserted `ORDER BY` id; `all` takes 1,001 candidates in id order and inserts 1,000. Both run through `adminWrite()`. The deadlock test fails (409 from 40P01) when the order is removed; the racing-resolver test fails (500 from 42501) when the compare-and-set is removed.
+- Reads run with parallel query off (`serialRead`): on the bench machine a parallel worker's start cost about 300 ms on a 3 ms query. `read` is a scalar subquery (one primary-key probe per returned row), not `EXISTS` (which the planner hashed over all the caller's read rows).
+- Performance on 100,000 reports (`data-issues-perf.test.ts`, p95 over 30 requests through the API): PM open list (24 projects) about 15 to 30 ms; leadership unread count about 6 to 12 ms; PM count about 8 ms; leadership open list about 40 to 60 ms; PM unread only about 30 ms; leadership `status=all` over 399 days about 250 to 290 ms (held to 1 s; Q119). The test prints `EXPLAIN (ANALYZE, BUFFERS)` of the compiled statements.
+- Security review (2026-12-14), fixed: L1 a cursor position must lie inside the cursor's own window (a year-0000 position was a PostgreSQL 22008, a 500; now 422, for the list and `mine`); L2 tests pin the exact response keys and that no email or Entra oid is returned, and the 404 matrix compares body, `content-type` and `cache-control`; I1 the query schemas of the list, the count and `mine` are strict (`?projectid=` is 422, not an unfiltered list); I3 mark read and the PATCH run in short transactions with `lock_timeout` 1 s and parallel query off. Accepted as is: I2, I5, I6.
+- Questions raised and answered 2026-12-14: Q116 (own reports count as read: kept), Q117 (one "Not found." body: kept, orchestrator), Q118 (PATCH needs `data_issue.read` and `data_issue.resolve`: `@RequirePermission('data_issue.read', 'data_issue.resolve')`, tested with a test-only grant of `resolve` alone to the site user: 403, nothing changed), Q119 (no index now; revisit with real data).
 
 ### DI-05 · Web: report dialog, entry points, "My reports" (frontend, M)
 

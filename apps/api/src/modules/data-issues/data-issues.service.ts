@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   Inject,
   Injectable,
@@ -7,10 +6,7 @@ import {
 } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
-  DATA_ISSUE_MAX_RANGE_DAYS,
   DATA_ISSUE_MINE_DEFAULT_RANGE_DAYS,
-  HISTORY_MAX_TIME,
-  HISTORY_MIN_TIME,
   dataIssueReportedAuditDetailsSchema,
   dataIssueStatusSchema,
   isLocationKey,
@@ -31,14 +27,23 @@ import { DB } from '../../common/db/database.module.js';
 import { TooManyRequestsException } from '../../common/rate-limit/rate-limit.js';
 import { loadLiveSettings } from '../project-summary/live-settings.js';
 import {
+  decodeCursor,
+  encodeCursor,
+  filterHash,
+  INVALID_CURSOR,
+  resolveWindow,
+} from './data-issue-paging.js';
+import {
   DataIssuesRepository,
   loadDataIssueSettings,
   type MyReportRow,
   type StoredReport,
 } from './data-issues.repository.js';
 
-const DAY_MS = 86_400_000;
 const MAX_TEXT = 500;
+
+/** The one text of every 404 of this module: unknown, out of scope, retired, invisible asset or report. */
+export const NOT_FOUND_TEXT = 'Not found.';
 
 /** The one text of every parameter refusal: an unknown, hidden or withheld position key look the same. */
 export const PARAMETER_NOT_AVAILABLE = 'Parameter not available for this asset.';
@@ -63,45 +68,6 @@ function parameterNotAvailable(): ZodValidationException {
     ]),
   );
 }
-
-/** UTC with microseconds, as the repository writes it. */
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
-
-const cursorSchema = z.strictObject({
-  /** reported_at of the last item of the previous page. */
-  a: z.string().regex(TIMESTAMP),
-  /** id of that item. */
-  i: z.uuid(),
-  /** The window the first page resolved, so a default window does not slide between pages. */
-  f: z.iso.datetime(),
-  t: z.iso.datetime(),
-  /** The window the cursor belongs to (a hash); another window is 422. */
-  h: z.string().regex(/^[0-9a-f]{16}$/),
-});
-type Cursor = z.infer<typeof cursorSchema>;
-
-const INVALID_CURSOR = 'Invalid cursor.';
-
-function decodeCursor(cursor: string): Cursor {
-  try {
-    const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
-    const instant = new Date(parsed.a);
-    if (
-      Number.isFinite(instant.getTime()) &&
-      instant.toISOString().slice(0, 19) === parsed.a.slice(0, 19)
-    ) {
-      return parsed;
-    }
-  } catch {
-    // falls through to the same error
-  }
-  throw new UnprocessableEntityException(INVALID_CURSOR);
-}
-
-const encodeCursor = (c: Cursor): string => Buffer.from(JSON.stringify(c)).toString('base64url');
-
-const windowHash = (parts: unknown[]): string =>
-  createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 
 const isoOrNull = (d: Date | null): string | null => (d === null ? null : d.toISOString());
 const clip = (v: string | null): string | null => (v === null ? null : v.slice(0, MAX_TEXT));
@@ -181,7 +147,7 @@ export class DataIssuesService {
         const db = trx as Database;
         // 1. The project: in scope and not retired (all-projects admin: retired too).
         if (!(await this.repo.projectReportable(db, access, projectId))) {
-          throw new NotFoundException('Not found.');
+          throw new NotFoundException(NOT_FOUND_TEXT);
         }
         // 2. The asset (Q110): no time, in this project now; a time, inside a period of this project (a past one
         // only for holders of telemetry.history). Never retired, never without a project.
@@ -197,7 +163,7 @@ export class DataIssuesService {
             range,
             access.permissions.has('telemetry.history'),
           );
-          if (asset === null) throw new NotFoundException('Not found.');
+          if (asset === null) throw new NotFoundException(NOT_FOUND_TEXT);
           assetTypeId = asset.source_type_id;
           seenSince = asset.rule === 'period' ? asset.period_from : null;
         }
@@ -283,31 +249,13 @@ export class DataIssuesService {
   /** `GET /data-issues/mine`: the caller's own reports in projects they can still see, newest first. */
   async mine(auth: AuthPrincipal, query: MyDataIssuesQuery): Promise<MyDataIssuePage> {
     const decoded = query.cursor !== undefined ? decodeCursor(query.cursor) : null;
-    // The default end is the database's clock (reported_at is too), never the API's (QA D1). A cursor pins it.
-    const to =
-      query.to !== undefined
-        ? Date.parse(query.to)
-        : decoded
-          ? Date.parse(decoded.t)
-          : (await this.repo.databaseNow()).getTime();
-    const from =
-      query.from !== undefined
-        ? Date.parse(query.from)
-        : decoded
-          ? Date.parse(decoded.f)
-          : to - DATA_ISSUE_MINE_DEFAULT_RANGE_DAYS * DAY_MS;
-    if (!(from < to)) throw new UnprocessableEntityException('`from` must be before `to`.');
-    if (to - from > DATA_ISSUE_MAX_RANGE_DAYS * DAY_MS) {
-      throw new UnprocessableEntityException(
-        `The time range is at most ${DATA_ISSUE_MAX_RANGE_DAYS} days.`,
-      );
-    }
-    if (from < HISTORY_MIN_TIME || to > HISTORY_MAX_TIME) {
-      throw new UnprocessableEntityException('Must be between 2000-01-01 and 2100-12-31.');
-    }
-    const fromIso = new Date(from).toISOString();
-    const toIso = new Date(to).toISOString();
-    const hash = windowHash(['mine', fromIso, toIso]);
+    const { from: fromIso, to: toIso } = await resolveWindow(
+      query,
+      decoded,
+      DATA_ISSUE_MINE_DEFAULT_RANGE_DAYS,
+      () => this.repo.databaseNow(),
+    );
+    const hash = filterHash(['mine', fromIso, toIso]);
     if (decoded !== null && decoded.h !== hash) {
       throw new UnprocessableEntityException(INVALID_CURSOR);
     }

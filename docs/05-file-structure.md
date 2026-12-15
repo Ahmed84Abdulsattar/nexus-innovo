@@ -155,6 +155,8 @@ nexus/
 │   │   │       ├── energy/           # energy summary, table, trends
 │   │   │       ├── events/           # alerts/notifications + read state: NOT BUILT in phase 1 (ADR 0014)
 │   │   │       ├── data-issues/      # "Report a data issue" (ADR 0016): POST /v1/data-issues, GET /v1/data-issues/mine (DI-03);
+│   │   │       │                     #   recipients (DI-04, data-issue-recipients.*): GET /v1/data-issues, /unread-count,
+│   │   │       │                     #   POST /read, PATCH /{id}; data-issue-paging.ts (cursor, window);
 │   │   │       │                     #   data-issue-scope.ts is the one scope rule; never touches the DATOMS events tables
 │   │   │       ├── explorer/         # any asset/parameter/range + CSV export
 │   │   │       ├── trends/           # S5-03: GET /assets/{id}/trend and HistoryReader (period-scoped rollup reads, shared with explorer/)

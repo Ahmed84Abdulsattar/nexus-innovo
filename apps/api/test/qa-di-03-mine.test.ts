@@ -158,7 +158,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: GET /v1/data-issu
         const from = new Date(Date.now() - 10 * DAY).toISOString();
         const to = new Date(Date.now() + 60_000).toISOString();
         const cursor = forge({
-          a: '2100-01-01T00:00:00.000000Z',
+          // The top of its own window (a position outside the window is 422 since DI-04 review L1).
+          a: to.replace('Z', '000Z'),
           i: 'ffffffff-ffff-4fff-bfff-ffffffffffff',
           f: from,
           t: to,
@@ -343,7 +344,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: GET /v1/data-issu
       for (const i of borrowed.items) expect(siteIds).toContain(i.id);
       for (const i of borrowed.items) expect(leadIds).not.toContain(i.id);
       const pointing = forge({
-        a: '2100-01-01T00:00:00.000000Z',
+        // The top of its own window (a position outside the window is 422 since DI-04 review L1).
+        a: to.replace('Z', '000Z'),
         i: leadIds[0] ?? '',
         f: from,
         t: to,

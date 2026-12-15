@@ -84,6 +84,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
   let ctx: MatrixContext;
   let inScope: MatrixIds;
   let outOfScopeB: MatrixIds;
+  let issueB: string; // a report about B by the scratch user
   let unknownIds: MatrixIds;
   let a1: string;
   let b1: string;
@@ -283,18 +284,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       scratchAssetId,
       grantableRole: grantable.code,
     };
+    const scratchUser = (user as { id: string }).id;
+    const issueA = await addReport(scratchUser, A, a1);
+    issueB = await addReport(scratchUser, B, b1);
     inScope = {
       project: A,
       asset: a1,
       event: eA,
+      report: issueA,
       adminProject: scratchProjectId,
       adminAsset: scratchAssetId,
     };
-    outOfScopeB = { project: B, asset: b1, event: eB, adminProject: B, adminAsset: b1 };
+    outOfScopeB = {
+      project: B,
+      asset: b1,
+      event: eB,
+      report: issueB,
+      adminProject: B,
+      adminAsset: b1,
+    };
     unknownIds = {
       project: NO_SUCH,
       asset: NO_SUCH_ASSET,
       event: { id: NO_SUCH, occurredAt: eB.occurredAt },
+      report: NO_SUCH,
       adminProject: NO_SUCH,
       adminAsset: NO_SUCH_ASSET,
     };
@@ -461,6 +474,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       project: B,
       asset: b1,
       event: eB,
+      report: issueB,
       ownProject: A,
       ownAsset: a1,
     });
@@ -468,6 +482,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       project: NO_SUCH,
       asset: NO_SUCH_ASSET,
       event: { id: NO_SUCH, occurredAt: eB.occurredAt },
+      report: NO_SUCH,
       ownProject: A,
       ownAsset: a1,
     });
@@ -566,6 +581,21 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       expect(wrong).toEqual([]);
     });
 
+    it("B's data issue report is untouched: still open, and no limited caller has a read row (DI-04)", async () => {
+      expect(
+        await q(`SELECT status, resolution_note FROM events.data_issue WHERE id = $1`, issueB),
+      ).toEqual([{ status: 'open', resolution_note: null }]);
+      for (const u of scopedCallers()) {
+        const rows = await q(
+          `SELECT 1 FROM events.data_issue_read r JOIN events.data_issue d ON d.id = r.data_issue_id
+            WHERE d.project_id = $1 AND r.user_id = $2`,
+          B,
+          await ra.userId(u),
+        );
+        expect(rows, u.key).toHaveLength(0);
+      }
+    });
+
     it('a refused CSV export writes no audit row and no file', async () => {
       const count = async (): Promise<number> =>
         (
@@ -633,6 +663,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       ['GET /admin/assets', '/v1/admin/assets?project=B_ID'],
       ['GET /admin/projects', '/v1/admin/projects?status=all&project=B_ID'],
       ['GET /data-issues/mine', '/v1/data-issues/mine?projectId=B_ID&assetId=B_ASSET'],
+      ['GET /data-issues', '/v1/data-issues?project=B_ID'],
+      ['GET /data-issues', '/v1/data-issues?status=all&limit=100'],
+      ['GET /data-issues/unread-count', '/v1/data-issues/unread-count?project=B_ID'],
     ])('%s with unknown parameters (%s) never widens the scope', async (key, template) => {
       const url = template.replace('B_ID', B).replace('B_ASSET', b1);
       for (const u of scopedCallers()) {

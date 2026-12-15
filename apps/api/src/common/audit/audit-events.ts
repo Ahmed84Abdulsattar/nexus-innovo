@@ -1,4 +1,7 @@
-import type { DataIssueReportedAuditDetails } from '@nexus/shared';
+import type {
+  DataIssueReportedAuditDetails,
+  DataIssueStatusChangedAuditDetails,
+} from '@nexus/shared';
 import type { JsonObject } from './sanitize.js';
 
 /** What an audit row is about: `target_type` and `target_id` of audit.log. */
@@ -120,6 +123,16 @@ export type AuditEvent =
       action: 'data_issue.reported';
       target: AuditTarget;
       details: DataIssueReportedAuditDetails;
+    }
+  /**
+   * A data issue report was resolved or opened again (DI-04, ADR 0016). Target: the data_issue id. The details are
+   * the statuses and the note's length, never the note (parsed with the strict
+   * `dataIssueStatusChangedAuditDetailsSchema`). A same-status request changes nothing and writes no row.
+   */
+  | {
+      action: 'data_issue.status_changed';
+      target: AuditTarget;
+      details: DataIssueStatusChangedAuditDetails;
     }
   /** An admin edit of catalogue mappings: status labels, asset types, parameters, linking items (R-61, R-62). */
   | {
