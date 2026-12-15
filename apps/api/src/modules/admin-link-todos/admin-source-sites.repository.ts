@@ -4,6 +4,8 @@ import {
   type AdminSourceSite,
   type AdminSourceSiteLink,
   type AdminSourceSiteListQuery,
+  hasNoControlCharacters,
+  SOURCE_NAME_MAX_CHARS,
 } from '@nexus/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -19,9 +21,18 @@ const num = (value: number | string | null): number | null =>
 
 /**
  * The keyset of the list: the last row's name (null for a site without a name, sorted last) and its id. Opaque to
- * clients; anything that was not made by `encodeSiteCursor` is a 422.
+ * clients; anything that was not made by `encodeSiteCursor` is a 422. The name has
+ * at most 512 characters in the database, so at most twice as many UTF-16 units here; the worker strips control
+ * characters before it stores a name, and PostgreSQL refuses a NUL in a parameter.
  */
-const cursorSchema = z.object({ v: z.string().max(600).nullable(), i: z.uuid() });
+const cursorSchema = z.object({
+  v: z
+    .string()
+    .max(SOURCE_NAME_MAX_CHARS * 2)
+    .refine(hasNoControlCharacters)
+    .nullable(),
+  i: z.uuid(),
+});
 
 export function encodeSiteCursor(name: string | null, id: string): string {
   return Buffer.from(JSON.stringify({ v: name, i: id })).toString('base64url');

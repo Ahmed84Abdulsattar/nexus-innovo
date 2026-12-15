@@ -13,6 +13,7 @@ import {
   integrationHealthSchema,
   integrationRunPageSchema,
   projectDetailSchema,
+  SOURCE_NAME_CURSOR_MAX,
   type AdminSourceSite,
 } from '@nexus/shared';
 import pg from 'pg';
@@ -347,6 +348,24 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       expect(seen).toEqual([alpha, beta, gamma, unlinkedSite, unnamed]);
       const bad = await call('GET', '/admin/source-sites?cursor=bm90LWEtY3Vyc29y', 'admin');
       expect(bad.statusCode).toBe(422);
+    });
+
+    it('pages on from the longest name the table holds (512 characters of 4 bytes)', async () => {
+      const long = await site({ externalId: 'long-1', name: '\u{1F3D7}'.repeat(512) });
+      try {
+        const first = await list('?q=long-1&limit=1');
+        expect(ids(first.items)).toEqual([long]);
+        expect(first.nextCursor).toBeNull();
+        // Sorted after every plain name and before the nameless site.
+        const page = await list('?status=all&limit=5');
+        expect(ids(page.items).at(-1)).toBe(long);
+        expect(page.nextCursor!.length).toBeGreaterThan(2048);
+        expect(page.nextCursor!.length).toBeLessThanOrEqual(SOURCE_NAME_CURSOR_MAX);
+        const next = await list(`?status=all&limit=5&cursor=${page.nextCursor}`);
+        expect(ids(next.items)).toEqual([unnamed]);
+      } finally {
+        await q(`DELETE FROM core.source_site WHERE id = $1`, long);
+      }
     });
 
     it('q with a backslash matches a literal backslash only (it is the LIKE escape character)', async () => {

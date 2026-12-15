@@ -1591,6 +1591,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect(second.items[0]!.id).not.toBe(first.items[0]!.id);
       expect((await list('q=Asset')).items.length).toBeGreaterThan(0);
     });
+
+    it('GET /admin/assets pages on from the longest asset name the worker stores, in a 3-byte script', async () => {
+      const p = await makeProject({ name: 'Long asset names' });
+      const ids = [await makeAsset({ projectId: p.id }), await makeAsset({ projectId: p.id })];
+      // MAX_TEXT_CHARS = 512 in packages/datoms-client.
+      await q(`UPDATE core.asset SET name = $2 WHERE id = ANY($1::uuid[])`, ids, 'अ'.repeat(512));
+      const seen: string[] = [];
+      let cursor = '';
+      for (let page = 0; page < 2; page += 1) {
+        const res = await call(
+          'GET',
+          `/admin/assets?projectId=${p.id}&limit=1${cursor ? `&cursor=${cursor}` : ''}`,
+          'admin',
+        );
+        expect(res.statusCode, res.body).toBe(200);
+        const body = adminAssetPageSchema.parse(res.json());
+        seen.push(...body.items.map((a) => a.id));
+        cursor = body.nextCursor ?? '';
+      }
+      expect(seen).toEqual([...ids].sort());
+      expect(cursor).toBe('');
+    });
   });
 
   describe('asset project periods (history stays with its project)', () => {

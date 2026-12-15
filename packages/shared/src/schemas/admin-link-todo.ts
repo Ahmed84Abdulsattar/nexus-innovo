@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cursorPageQuerySchema, pageSchema } from '../paging.js';
+import { cursorPageQuerySchema, pageSchema, sourceNameCursorSchema } from '../paging.js';
 import { safeLabel, safeText } from '../safe-text.js';
 import { adminProjectSourceSchema } from './admin-projects.js';
 
@@ -131,6 +131,7 @@ export type AdminSourceSitePage = z.infer<typeof adminSourceSitePageSchema>;
 
 /** Query of GET /v1/admin/source-sites, sorted by name (sites without a name last), then id. */
 export const adminSourceSiteListQuerySchema = cursorPageQuerySchema.extend({
+  cursor: sourceNameCursorSchema,
   /** `active` (default): not retired; `retired`: only retired; `all`. */
   status: z.enum(['active', 'retired', 'all']).default('active'),
   /** `true`: only sites with a link in force; `false`: only those without. */

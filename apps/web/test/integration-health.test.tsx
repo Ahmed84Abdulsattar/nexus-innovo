@@ -327,7 +327,8 @@ describe('integration health page', () => {
     setup();
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Live poll has not completed in the last 5 minutes');
-    expect(alert).toHaveTextContent('7 min ago');
+    expect(alert).toHaveTextContent(/was 7 min ago at \d/);
+    expect(alert).not.toHaveTextContent('ago ago');
   });
 
   it('shows the alert when the live poll never completed', async () => {

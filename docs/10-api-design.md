@@ -7,7 +7,7 @@
 - Every endpoint below lists its **permission**. *Scoped* means the project scope filter applies.
 
 ## Conventions
-- **Paging:** cursor based, `?limit=50&cursor=<opaque>`. The maximum limit is 500. Responses look like `{ items: [...], nextCursor: string | null }`.
+- **Paging:** cursor based, `?limit=50&cursor=<opaque>`. The maximum limit is 500. Responses look like `{ items: [...], nextCursor: string | null }`. A cursor is at most 2,048 characters; on `/admin/source-sites` and `/admin/assets`, sorted by a name the source gives (up to 512 characters), the limit is longer (`SOURCE_NAME_CURSOR_MAX` in `packages/shared/src/paging.ts`). A cursor the API did not make is a 422.
 - **Filtering:** plain query params (`?state=active&district=…&q=text`). **Sorting:** `?sort=name` or `?sort=-updatedAt`.
 - **Time ranges:** `?from=ISO&to=ISO` in UTC. The server picks the resolution (raw / 5m / 1h / 1d) automatically, and the client can override it with `?resolution=1h`. 5m is available only within `retention.rollup_5m_days` (60). Older ranges fall back to 1h. The response always states the `resolution` it used.
 - **Coverage:** every rollup bucket returned carries `packets` (samples Nexus stored) and `expectedPackets` (bucket width × `telemetry.expected_packets_per_minute`, interim until Q12), so charts can show data coverage (ADR 0007). Nexus never fills a thin bucket.

@@ -3576,7 +3576,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 2048,
+              "maxLength": 2816,
               "type": "string"
             }
           },
@@ -4145,7 +4145,7 @@
             "description": "Opaque; copy `nextCursor` from the last page.",
             "schema": {
               "minLength": 1,
-              "maxLength": 2048,
+              "maxLength": 2816,
               "type": "string"
             }
           },

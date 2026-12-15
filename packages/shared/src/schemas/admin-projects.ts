@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cursorPageQuerySchema, pageSchema } from '../paging.js';
+import { cursorPageQuerySchema, pageSchema, sourceNameCursorSchema } from '../paging.js';
 import { projectNameSchema, safeLabel, safeText } from '../safe-text.js';
 
 // Admin projects (S3-09, R-63, docs/10, ADR 0012). Everything here needs `admin.projects.manage`.
@@ -366,6 +366,7 @@ export type AdminAsset = z.infer<typeof adminAssetSchema>;
 
 /** Query of GET /v1/admin/assets, sorted by name then id. */
 export const adminAssetListQuerySchema = cursorPageQuerySchema.extend({
+  cursor: sourceNameCursorSchema,
   /** Only the assets of this project. */
   projectId: lowerUuid.optional(),
   /** `true`: only assets with no project; `false`: only assigned ones. */
