@@ -338,7 +338,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(res.statusCode).toBe(200);
           before[user] = res.json();
         }
-        expect(before['project_manager']).toEqual({ count: 3, capped: false });
+        expect(before['project_manager']).toEqual({ count: 3, capped: false, windowDays: 30 });
         for (let i = 0; i < 50; i += 1) {
           const res = await f.req('POST', '/v1/data-issues', i % 2 ? 'site_user' : 'leadership', {
             projectId: C,
