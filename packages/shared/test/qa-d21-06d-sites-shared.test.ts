@@ -27,7 +27,7 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
       '{"catalogue.sites_enabled": true, "catalogue.retire_max_sites_per_run": 1}',
     ) as Record<string, unknown>;
     expect(parseSiteCatalogueSettings(fromDb)).toEqual({
-      settings: { sitesEnabled: true, retireMaxSitesPerRun: 1 },
+      settings: { sitesEnabled: true, retireMaxSitesPerRun: 1, retireProjectAfterHours: 24 },
       invalid: [],
     });
   });
@@ -37,7 +37,11 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
       '{"catalogue.sites_enabled": "true", "catalogue.retire_max_sites_per_run": "5"}',
     ) as Record<string, unknown>;
     const r = parseSiteCatalogueSettings(fromDb);
-    expect(r.settings).toEqual({ sitesEnabled: false, retireMaxSitesPerRun: 0 });
+    expect(r.settings).toEqual({
+      sitesEnabled: false,
+      retireMaxSitesPerRun: 0,
+      retireProjectAfterHours: 24,
+    });
     expect(r.invalid.sort()).toEqual([
       'catalogue.retire_max_sites_per_run',
       'catalogue.sites_enabled',
@@ -48,11 +52,11 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
 
   it('each key falls back on its own: a missing switch stays off while a valid cap is kept, and the other way round', () => {
     expect(parseSiteCatalogueSettings({ 'catalogue.retire_max_sites_per_run': 7 })).toEqual({
-      settings: { sitesEnabled: false, retireMaxSitesPerRun: 7 },
+      settings: { sitesEnabled: false, retireMaxSitesPerRun: 7, retireProjectAfterHours: 24 },
       invalid: [],
     });
     expect(parseSiteCatalogueSettings({ 'catalogue.sites_enabled': true })).toEqual({
-      settings: { sitesEnabled: true, retireMaxSitesPerRun: 1 },
+      settings: { sitesEnabled: true, retireMaxSitesPerRun: 1, retireProjectAfterHours: 24 },
       invalid: [],
     });
   });
@@ -64,7 +68,7 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
         'catalogue.retire_max_sites_per_run': undefined,
       }),
     ).toEqual({
-      settings: { sitesEnabled: false, retireMaxSitesPerRun: 1 },
+      settings: { sitesEnabled: false, retireMaxSitesPerRun: 1, retireProjectAfterHours: 24 },
       invalid: [],
     });
   });
@@ -85,7 +89,7 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
         .retireMaxSitesPerRun === 0,
     ).toBe(true);
     expect(parseSiteCatalogueSettings({ 'catalogue.retire_max_sites_per_run': 0 })).toEqual({
-      settings: { sitesEnabled: false, retireMaxSitesPerRun: 0 },
+      settings: { sitesEnabled: false, retireMaxSitesPerRun: 0, retireProjectAfterHours: 24 },
       invalid: [],
     });
     for (const bad of [1e3, 2 ** 53, -100, 100.5]) {
@@ -104,7 +108,7 @@ describe('parseSiteCatalogueSettings with values as stored in core.setting (json
       'Catalogue.Sites_Enabled': false,
     });
     expect(parseSiteCatalogueSettings(values)).toEqual({
-      settings: { sitesEnabled: true, retireMaxSitesPerRun: 2 },
+      settings: { sitesEnabled: true, retireMaxSitesPerRun: 2, retireProjectAfterHours: 24 },
       invalid: [],
     });
   });

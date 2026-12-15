@@ -2,9 +2,10 @@ import type { LinkingSettings } from '@nexus/shared';
 import {
   countDecision,
   decideSite,
-  emptySiteLinkCounts,
+  emptyProjectWrites,
+  emptySiteResolution,
   type AssetPlacement,
-  type MadeLink,
+  type ProjectWriteResult,
   type ReportedSite,
   type SiteResolution,
 } from './linking.js';
@@ -34,6 +35,18 @@ export interface MemorySiteRecord {
   retiredAt: Date | null;
   /** Bumped on every write of a reported field (like the touch trigger on `updated_at`). */
   writes: number;
+}
+
+/** A project in memory. The fields after `retired` are set only on projects the sync created (D21-06f). */
+export interface MemoryProject {
+  id: string;
+  name: string;
+  retired: boolean;
+  locationOrigin?: 'source' | 'admin';
+  typeOrigin?: 'source' | 'admin';
+  latitude?: number | null;
+  longitude?: number | null;
+  type?: string | null;
 }
 
 /** `numeric(9,6)`: six decimals. */
@@ -133,7 +146,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
   // ---- Site linking (same rules as the SQL implementation; the decision itself is `decideSite`) ----
 
   /** Projects of the in-memory world (a test adds them). */
-  readonly projects: { id: string; name: string; retired: boolean }[] = [];
+  readonly projects: MemoryProject[] = [];
   /** Active links by site external id. */
   readonly links = new Map<string, { projectId: string; retired: boolean; method: string }>();
   /** Site to-dos by site external id. */
@@ -146,10 +159,10 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
     sites: readonly ReportedSite[],
     settings: LinkingSettings,
     _at: Date,
+    into: SiteResolution = emptySiteResolution(),
   ): Promise<SiteResolution> {
-    const projectIdBySite = new Map<string, string>();
-    const counts = emptySiteLinkCounts();
-    const links: MadeLink[] = [];
+    const { projectIdBySite, counts } = into;
+    const links = (into.links ??= []);
     const pendingNames = new Map<string, number>();
     for (const site of sites) {
       if (!site.name?.trim() || this.links.has(site.externalId)) continue;
@@ -209,7 +222,16 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         projectIdBySite.set(site.externalId, decision.projectId);
       } else if (decision.kind === 'create') {
         const id = `project-${++this.seq}`;
-        this.projects.push({ id, name: site.name ?? site.externalId, retired: false });
+        this.projects.push({
+          id,
+          name: site.name ?? site.externalId,
+          retired: false,
+          locationOrigin: 'source',
+          typeOrigin: 'source',
+          latitude: round6(site.listed?.latitude ?? undefined),
+          longitude: round6(site.listed?.longitude ?? undefined),
+          type: site.listed?.siteTypeName ?? null,
+        });
         created++;
         this.links.set(site.externalId, { projectId: id, retired: false, method: 'created' });
         links.push({ siteExternalId: site.externalId, projectId: id, method: 'created' });
@@ -221,7 +243,74 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
         });
       }
     }
-    return Promise.resolve({ projectIdBySite, counts, links, creationsCapped: capped });
+    into.creationsCapped = capped;
+    return Promise.resolve(into);
+  }
+
+  retireLinksOfRetiredSites(): Promise<number> {
+    let retired = 0;
+    for (const [id, link] of this.links) {
+      if (link.retired || !this.siteRecords.get(id)?.retiredAt) continue;
+      link.retired = true;
+      retired++;
+    }
+    return Promise.resolve(retired);
+  }
+
+  /** Only a `created` link feeds fields here (as the worker makes them). */
+  feedProjectFields(
+    _sys: string,
+    into: ProjectWriteResult = emptyProjectWrites(),
+  ): Promise<ProjectWriteResult> {
+    for (const [id, link] of this.links) {
+      const site = this.siteRecords.get(id);
+      const p = this.projects.find((x) => x.id === link.projectId);
+      if (link.method !== 'created' || link.retired || !site || site.retiredAt) continue;
+      if (!p || p.retired) continue;
+      const position =
+        p.locationOrigin === 'source' &&
+        site.latitude !== null &&
+        (p.latitude !== site.latitude || p.longitude !== site.longitude);
+      const type =
+        p.typeOrigin === 'source' && site.siteTypeName !== null && p.type !== site.siteTypeName;
+      if (position) Object.assign(p, { latitude: site.latitude, longitude: site.longitude });
+      if (type) p.type = site.siteTypeName;
+      if (position || type) into.ids.push(p.id);
+    }
+    return Promise.resolve(into);
+  }
+
+  retireProjects(
+    _sys: string,
+    at: Date,
+    rule: { max: number; afterHours: number },
+    into: ProjectWriteResult = emptyProjectWrites(),
+  ): Promise<ProjectWriteResult> {
+    for (const [id, link] of this.links) {
+      const p = this.projects.find((x) => x.id === link.projectId);
+      if (into.ids.length >= rule.max) break;
+      if (link.method !== 'created' || !link.retired || !p || p.retired) continue;
+      const gone = (site: string | null): boolean => {
+        const since = site === null ? null : this.siteRecords.get(site)?.retiredAt;
+        return !!since && at.getTime() - since.getTime() >= rule.afterHours * 3_600_000;
+      };
+      if (!gone(id)) continue;
+      const keptBySite = [...this.links].some(
+        ([site, l]) =>
+          l.projectId === p.id && (!l.retired || (this.siteRecords.has(site) && !gone(site))),
+      );
+      const keptByEquipment = [...this.assets.values()].some(
+        (a) =>
+          a.projectId === p.id &&
+          !a.retiredAt &&
+          a.kind === 'physical' &&
+          !gone(a.reportedSite.externalId),
+      );
+      if (keptBySite || keptByEquipment) continue;
+      p.retired = true;
+      into.ids.push(p.id);
+    }
+    return Promise.resolve(into);
   }
 
   placeAssets(_sys: string, placements: readonly AssetPlacement[]): Promise<number> {
@@ -246,6 +335,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
     return Promise.resolve(
       [...this.siteRecords.values()].map((r) => ({
         externalId: r.externalId,
+        name: r.name,
         retiredAt: r.retiredAt,
         lastSeenAt: r.lastSeenAt,
         firstSeenAt: r.firstSeenAt,
@@ -302,7 +392,12 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
 
   loadSiteRetireBaseline(_sys: string, count: number): Promise<Date | undefined> {
     const complete = this.runs
-      .filter((r) => r.status !== 'failed' && r.details?.sites?.complete === true)
+      .filter(
+        (r) =>
+          r.status !== 'failed' &&
+          r.details?.sites?.complete === true &&
+          r.details.sites.listed > 0,
+      )
       .map((r) => r.startedAt.getTime())
       .sort((a, b) => b - a)
       .slice(0, count);
@@ -324,7 +419,7 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       if (!row || row.retiredAt || !(row.lastSeenAt < lastSeenBefore)) continue;
       row.retiredAt = at;
       retired++;
-      // The site's active link is retired with it (never a project here: D21-06f).
+      // The site's active link is retired with it (never a project here: `retireProjects`).
       const link = this.links.get(id);
       if (link) link.retired = true;
     }

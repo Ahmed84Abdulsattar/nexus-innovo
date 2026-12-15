@@ -21,7 +21,7 @@ import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
 
 /**
  * D21-06e QA on PostgreSQL (writing as nexus_worker): the anchored no_overlap rule over many runs, equal timestamps
- * after a database round trip, Q102 (an asset reopens a retired link in the same run), several source systems,
+ * after a database round trip, Q102 (an asset never reopens the link of a retired site), several source systems,
  * decimal and name edge cases at the repository, and non-prod scoping with existing records. In-memory connectors
  * only; DATOMS_LIVE is never set.
  */
@@ -214,33 +214,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await retiredIds()).toEqual(['D']);
     });
 
-    // ---- Q102 (open; confirm and describe the impact) ----
+    // ---- Q102 (answered 2026-12-15, option b; built in D21-06f) ----
 
-    it('Q102: an asset still naming a retired site reopens its link in the SAME run (record retired, link active)', async () => {
+    it('Q102: an asset still naming a retired site does not reopen its link (record and link stay retired)', async () => {
       const projectId = await project('QA Q102 project');
       await link(projectId, 'X');
       const assets = [asset('q102-a1', 'X')];
       await sync(complete(['X', 'K']), { assets });
       await sync(complete(['K']), { assets }); // miss 1
-      const { details } = await sync(complete(['K']), { assets }); // miss 2: retired, then reopened
+      const { details } = await sync(complete(['K']), { assets }); // miss 2: retired
       expect(details.sites?.retired).toBe(1);
       expect((await rec('X'))!.retired).toBe(true);
-      // The S3-02 identity rule reopened the link in the asset walk of the same run.
-      expect(details.linking).toMatchObject({ reappeared: 1 });
-      expect(await linkState('X')).toEqual({ retired: false });
-      // Next run: the record stays retired (List Sites does not list it), the link stays active, nothing is retired
-      // again (the record is no longer active). D21-06f would therefore never retire the project (Q102 impact).
-      const next = await sync(complete(['K']), { assets });
-      expect(next.details.sites?.retired).toBe(0);
-      expect((await rec('X'))!.retired).toBe(true);
-      expect(await linkState('X')).toEqual({ retired: false });
-      // Later the asset stops naming X too. The record is already retired (not active), so the site rule never
-      // considers X again: the reopened link stays active for good (nothing else retires a link).
-      for (let i = 0; i < 3; i++) {
-        const later = await sync(complete(['K']), { assets: [asset('q102-a1')] });
-        expect(later.details.sites?.retired).toBe(0);
+      expect(details.linking).toMatchObject({ reappeared: 0 });
+      expect(await linkState('X')).toEqual({ retired: true });
+      // Later runs keep it so, whether the asset still names the site or not.
+      for (const later of [assets, assets, [asset('q102-a1')]]) {
+        await sync(complete(['K']), { assets: later });
+        expect((await rec('X'))!.retired).toBe(true);
+        expect(await linkState('X')).toEqual({ retired: true });
       }
-      expect(await linkState('X')).toEqual({ retired: false });
     });
 
     // ---- Several sources ----

@@ -65,6 +65,22 @@ describe('catalogue sync details: sites (D21-06)', () => {
     expect(syncRunDetailsSchema.parse(details)).toEqual(details);
   });
 
+  it('reads the retired project ids (at most 100) and the project warnings (a count of at least 1)', () => {
+    const ids = Array.from({ length: 101 }, (_, i) => `p${i}`);
+    const details = {
+      ...base,
+      linking: { ...linking, projectsRetired: 101, retiredProjectIds: ids.slice(0, 100) },
+      warnings: ['projects_retired', 'project_write_busy'].map((code) => ({ code, count: 2 })),
+    };
+    expect(syncRunDetailsSchema.parse(details)).toEqual(details);
+    const tooMany = { ...details, linking: { ...details.linking, retiredProjectIds: ids } };
+    expect(catalogueSyncDetailsSchema.safeParse(tooMany).success).toBe(false);
+    for (const code of ['projects_retired', 'project_write_busy']) {
+      const zero = { ...details, warnings: [{ code, count: 0 }] };
+      expect(catalogueSyncDetailsSchema.safeParse(zero).success).toBe(false);
+    }
+  });
+
   it.each(['read', 'forbidden', 'disabled', 'failed'])('accepts the state %s', (state) => {
     expect(catalogueSitesDetailsSchema.parse({ ...sites, state }).state).toBe(state);
   });

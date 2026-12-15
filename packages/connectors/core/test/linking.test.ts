@@ -193,6 +193,39 @@ describe('decideSite (ADR 0012 section 4.1)', () => {
     expect(decideSite(site, { ...one(), firstSighting: false }, auto).kind).toBe('auto_link');
   });
 
+  it('Q102: a retired site record keeps its retired link retired and blocks every automatic step', () => {
+    const auto: LinkingSettings = {
+      ...suggest,
+      nameMatch: 'auto',
+      createProjectsForNewSites: true,
+    };
+    const gone = { ...site, recordRetired: true };
+    const link = (projectRetired: boolean, linkRetired: boolean) => ({
+      activeLink: { projectId: 'p9', projectRetired, linkRetired },
+      nameCandidates: [],
+    });
+    for (const projectRetired of [false, true]) {
+      expect(decideSite(gone, link(projectRetired, true), auto)).toEqual({
+        kind: 'todo',
+        reason: 'site_retired',
+      });
+    }
+    // Not retired yet, or made by an admin later: still the identity (the retire step decides, not this rule).
+    expect(decideSite(gone, link(false, false), auto).kind).toBe('identity');
+    // No record, or an active one, is not a retired record: the link is reopened.
+    expect(decideSite(site, link(false, true), auto)).toEqual({
+      kind: 'identity',
+      projectId: 'p9',
+      reopenedLink: true,
+    });
+    expect(decideSite(gone, one(), auto)).toEqual({
+      kind: 'todo',
+      reason: 'name_match',
+      suggestedProjectId: 'p1',
+    });
+    expect(decideSite(gone, none, auto)).toEqual({ kind: 'todo', reason: 'site_retired' });
+  });
+
   it('a site without a name cannot be matched or created', () => {
     expect(
       decideSite({ externalId: '1', name: null }, none, {

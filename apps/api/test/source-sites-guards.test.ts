@@ -74,6 +74,9 @@ const catalogueRun = (): IntegrationRun => ({
       { code: 'site_retire_blocked', wouldRetire: 2, maxPerRun: 1, reason: 'over_cap' },
       { code: 'sites_forbidden' },
       { code: 'sites_failed', errorCode: 'HTTP_503' },
+      { code: 'projects_retired', count: 1 },
+      { code: 'project_write_refused', count: 1 },
+      { code: 'project_write_busy', count: 1 },
       { code: 'duplicate_ids', count: 1 },
     ],
     linking: {
@@ -115,6 +118,7 @@ const health = (): IntegrationHealth => ({
       warnings24h: [
         { code: 'site_retire_blocked', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
         { code: 'sites_forbidden', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
+        { code: 'projects_retired', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
         { code: 'duplicate_ids', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
       ],
     },
