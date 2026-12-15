@@ -60,6 +60,9 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   // mass retirement. The 0011 guard refuses both to the API role (every catalogue.* key but interval_minutes).
   'catalogue.sites_enabled',
   'catalogue.retire_max_sites_per_run',
+  // How long a site's record must be retired before its project is (D21-06f, Ahmed 2026-12-15). Not seeded: the code
+  // default (24) applies until a row is added. The 0011 guard refuses it to the API role like the two above.
+  'catalogue.retire_project_after_hours',
   'retention.packet_days',
   'retention.rollup_5m_days',
   'retention.rollup_1h_days',
@@ -99,10 +102,12 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
 ] as const;
 
 /**
- * Deploy-only keys that are listed ahead of the migration that seeds them (S3-02 adds the last one). The
- * seed-classification test accepts these as not yet seeded; remove an entry here once its migration is merged.
+ * Deploy-only keys that no migration seeds (yet): their code default applies while the row is missing. The
+ * seed-classification test accepts these as not seeded; remove an entry here once a migration seeds it.
  */
-export const DEPLOY_ONLY_NOT_YET_SEEDED: readonly string[] = [];
+export const DEPLOY_ONLY_NOT_YET_SEEDED: readonly string[] = [
+  'catalogue.retire_project_after_hours',
+];
 
 const normalise = (key: string): string => key.trim().toLowerCase();
 
@@ -155,6 +160,10 @@ export function parseAdminSettingValue(key: string, value: unknown): SettingValu
  *   retire; if more are due, none is retired and the run records `site_retire_blocked`. A count, not a fraction: with a
  *   handful of sites any single retirement is above `catalogue.retire_max_fraction`. Missing → the default 1; present but
  *   invalid → **0** (fail closed: nothing is retired, since the stored value may have meant 0; D21-06e review L4).
+ * - `catalogue.retire_project_after_hours`: whole number 24 to 720, default 24, not seeded (D21-06f). A project is
+ *   retired only when its site's record has been retired for at least this long, on the database clock. 24 hours is
+ *   Ahmed's decision (2026-12-15), so a deployment may only wait longer. Missing → 24; present but invalid → **720**
+ *   (fail closed: the longest wait, since the stored value may have meant more than 24).
  *
  * A bad value never throws and never loosens anything. Every key that was present but invalid is listed in `invalid`,
  * so the caller logs the key name only (never the stored value). A missing key is not "invalid": the default applies.
@@ -162,17 +171,20 @@ export function parseAdminSettingValue(key: string, value: unknown): SettingValu
 export const SITE_CATALOGUE_SETTING_KEYS = [
   'catalogue.sites_enabled',
   'catalogue.retire_max_sites_per_run',
+  'catalogue.retire_project_after_hours',
 ] as const;
 
 export interface SiteCatalogueSettings {
   sitesEnabled: boolean;
   retireMaxSitesPerRun: number;
+  retireProjectAfterHours: number;
 }
 
 /** What the sync uses when nothing valid is stored. `sitesEnabled` is false here (fail closed); the migration seeds true. */
 export const DEFAULT_SITE_CATALOGUE_SETTINGS: Readonly<SiteCatalogueSettings> = Object.freeze({
   sitesEnabled: false,
   retireMaxSitesPerRun: 1,
+  retireProjectAfterHours: 24,
 });
 
 /** What an invalid stored `catalogue.retire_max_sites_per_run` reads as: 0, no site is retired (fail closed). */
@@ -187,6 +199,15 @@ const retireMaxSitesSchema = z
   .min(RETIRE_MAX_SITES_PER_RUN_RANGE.min)
   .max(RETIRE_MAX_SITES_PER_RUN_RANGE.max);
 
+/** Bounds of `catalogue.retire_project_after_hours` (inclusive). An invalid stored value reads as `max`. */
+export const RETIRE_PROJECT_AFTER_HOURS_RANGE = Object.freeze({ min: 24, max: 720 });
+
+const retireProjectAfterSchema = z
+  .number()
+  .int()
+  .min(RETIRE_PROJECT_AFTER_HOURS_RANGE.min)
+  .max(RETIRE_PROJECT_AFTER_HOURS_RANGE.max);
+
 export interface ParsedSiteCatalogueSettings {
   settings: SiteCatalogueSettings;
   /** Keys that were present but invalid (log the key name only). */
@@ -197,7 +218,8 @@ export function parseSiteCatalogueSettings(
   values: Readonly<Record<string, unknown>>,
 ): ParsedSiteCatalogueSettings {
   const invalid: string[] = [];
-  let { sitesEnabled, retireMaxSitesPerRun } = DEFAULT_SITE_CATALOGUE_SETTINGS;
+  let { sitesEnabled, retireMaxSitesPerRun, retireProjectAfterHours } =
+    DEFAULT_SITE_CATALOGUE_SETTINGS;
 
   const rawEnabled = Object.hasOwn(values, 'catalogue.sites_enabled')
     ? values['catalogue.sites_enabled']
@@ -219,7 +241,15 @@ export function parseSiteCatalogueSettings(
       invalid.push('catalogue.retire_max_sites_per_run');
     }
   }
-  return { settings: { sitesEnabled, retireMaxSitesPerRun }, invalid };
+  const rawAfter = Object.hasOwn(values, 'catalogue.retire_project_after_hours')
+    ? values['catalogue.retire_project_after_hours']
+    : undefined;
+  if (rawAfter !== undefined) {
+    const parsed = retireProjectAfterSchema.safeParse(rawAfter);
+    retireProjectAfterHours = parsed.success ? parsed.data : RETIRE_PROJECT_AFTER_HOURS_RANGE.max;
+    if (!parsed.success) invalid.push('catalogue.retire_project_after_hours');
+  }
+  return { settings: { sitesEnabled, retireMaxSitesPerRun, retireProjectAfterHours }, invalid };
 }
 
 /**

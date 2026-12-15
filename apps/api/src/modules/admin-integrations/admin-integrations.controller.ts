@@ -69,8 +69,11 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
   throw invalidCursor();
 }
 
-/** The site warning codes of a catalogue run (`sites_forbidden`, `sites_incomplete`, `sites_failed`, `site_retire_blocked`). */
-const SITE_WARNING_CODE = /^sites?_/;
+/**
+ * The site and project warning codes of a catalogue run: `sites_forbidden`, `sites_incomplete`, `sites_failed`,
+ * `site_retire_blocked`, and the linker's `projects_retired`, `project_write_refused`, `project_write_busy` (D21-06f).
+ */
+const SITE_WARNING_CODE = /^(sites?|projects?)_/;
 
 const isSiteWarning = (warning: unknown): boolean =>
   typeof warning === 'object' &&
@@ -81,7 +84,8 @@ const isSiteWarning = (warning: unknown): boolean =>
 /**
  * What a catalogue run says about sites and links across all projects is for a role with all projects only (D21-06g,
  * like `/admin/source-sites` and `/admin/link-todo`): `details.sites` (counts of every DATOMS site), `details.linking`
- * (the links the run made, with site and project ids) and the site warnings (`sites_*`, `site_*`, with their counts).
+ * (the links the run made, with site and project ids) and the site and project warnings (`site_*`, `sites_*`, `project_*`,
+ * `projects_*`, with their counts).
  * For any other caller the run is returned without them. Never mutates the shared (cached) answer.
  *
  * Defence in depth only: the primary guard is Q115, which makes `admin.integrations` all-projects only (a database
