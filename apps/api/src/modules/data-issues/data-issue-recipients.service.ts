@@ -1,9 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS,
@@ -24,14 +19,9 @@ import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AuthPrincipal } from '../../common/auth/request.js';
 import { adminWrite, BUSY_DETAIL } from '../../common/db/admin-write.js';
 import { DB } from '../../common/db/database.module.js';
+import { invalidCursor } from '../../common/http/field-error.js';
 import { conflict } from '../../common/http/problem-code.js';
-import {
-  decodeCursor,
-  encodeCursor,
-  filterHash,
-  INVALID_CURSOR,
-  resolveWindow,
-} from './data-issue-paging.js';
+import { decodeCursor, encodeCursor, filterHash, resolveWindow } from './data-issue-paging.js';
 import {
   DataIssueRecipientsRepository,
   type RecipientRow,
@@ -108,8 +98,16 @@ export class DataIssueRecipientsService {
     const assetId = query.assetId?.toLowerCase();
     const unread = query.unread === 'true';
     const decoded = query.cursor !== undefined ? decodeCursor(query.cursor) : null;
-    const window = await resolveWindow(query, decoded, DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS, () =>
-      this.reports.databaseNow(),
+    const unreadWindowDays = unread
+      ? (await loadDataIssueSettings(this.db)).unreadWindowDays
+      : undefined;
+    // Unread without `from`: the window of the unread count, so the two hold the same set (Q121). At most 365 days,
+    // so always inside the longest range. A cursor keeps the window of its first page.
+    const window = await resolveWindow(
+      query,
+      decoded,
+      unreadWindowDays ?? DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS,
+      () => this.reports.databaseNow(),
     );
     const hash = filterHash([
       'recipients',
@@ -121,11 +119,8 @@ export class DataIssueRecipientsService {
       window.to,
     ]);
     if (decoded !== null && decoded.h !== hash) {
-      throw new UnprocessableEntityException(INVALID_CURSOR);
+      throw invalidCursor();
     }
-    const unreadWindowDays = unread
-      ? (await loadDataIssueSettings(this.db)).unreadWindowDays
-      : undefined;
     const limit = query.limit;
     const rows = await this.repo.list(auth.access, auth.userId, {
       projectId,
@@ -149,7 +144,7 @@ export class DataIssueRecipientsService {
     };
   }
 
-  /** `GET /data-issues/unread-count`: open, recent, not own, not read; capped at 100 with `capped`. */
+  /** `GET /data-issues/unread-count`: open, recent, not own, not read; capped at 100 with `capped`; `windowDays` is its window. */
   async unreadCount(
     auth: AuthPrincipal,
     projectId: string | undefined,
@@ -164,6 +159,7 @@ export class DataIssueRecipientsService {
     return {
       count: Math.min(count, DATA_ISSUE_UNREAD_COUNT_CAP),
       capped: count >= DATA_ISSUE_UNREAD_COUNT_CAP,
+      windowDays: settings.unreadWindowDays,
     };
   }
 

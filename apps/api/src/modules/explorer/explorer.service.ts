@@ -1,10 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  ServiceUnavailableException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   BUCKET_SECONDS,
@@ -30,6 +24,7 @@ import { withProjectScope } from '../../common/auth/project-scope.js';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import { DB } from '../../common/db/database.module.js';
+import { fieldError } from '../../common/http/field-error.js';
 import {
   HistoryReader,
   seesRetiredProjects,
@@ -37,6 +32,7 @@ import {
   type HistorySettings,
   type VisibleAsset,
 } from '../trends/history-reader.js';
+import { openableAssets } from '../device-card/device-card.repository.js';
 import { csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
 
 /**
@@ -109,8 +105,13 @@ interface LoadedSeries {
   compare: { points: HistoryPoint[] } | null;
 }
 
-const unprocessable = (message: string): UnprocessableEntityException =>
-  new UnprocessableEntityException(message);
+/** 422 texts (Q114): fixed, so no setting's value or input is in them. The limits are in docs/10. */
+const RANGE_TOO_LONG: Record<HistoryResolution, string> = {
+  packet: `The range is too long for raw readings (at most ${MAX_RANGE_SECONDS.packet / 3_600} hours).`,
+  '5m': `The range is too long for 5-minute data (at most ${MAX_RANGE_SECONDS['5m'] / 86_400} days).`,
+  '1h': `The range is too long for hourly data (at most ${MAX_RANGE_SECONDS['1h'] / 86_400} days).`,
+  '1d': `The range is too long for daily data (at most ${MAX_RANGE_SECONDS['1d'] / 86_400} days).`,
+};
 
 /** Reads and exports of Nexus's stored history for any asset and parameter (S7-01, R-50). */
 @Injectable()
@@ -136,25 +137,22 @@ export class ExplorerService {
     const to = new Date(body.to);
     const span = (to.getTime() - from.getTime()) / 1000;
     const resolution = body.resolution ?? HistoryReader.autoResolution(from, to, now, settings);
-    const maxSpan = MAX_RANGE_SECONDS[resolution];
-    if (span > maxSpan) {
-      throw unprocessable(
-        `The range is too long for ${resolution} data (at most ${Math.round(maxSpan / DAY_MS)} days; 6 hours for raw readings).`,
-      );
-    }
+    if (span > MAX_RANGE_SECONDS[resolution]) throw fieldError('to', RANGE_TOO_LONG[resolution]);
     const age = (days: number): boolean => from.getTime() >= now.getTime() - days * DAY_MS;
     if (resolution === '5m' && !age(settings.rollup5mDays)) {
-      throw unprocessable(`5-minute data is kept for ${settings.rollup5mDays} days; use 1h or 1d.`);
+      throw fieldError('resolution', '5-minute data is not kept this far back; use 1h or 1d.');
     }
     if (resolution === 'packet' && !age(settings.packetDays)) {
-      throw unprocessable(
-        `Raw readings are kept for ${settings.packetDays} days; use a coarser resolution.`,
+      throw fieldError(
+        'resolution',
+        'Raw readings are not kept this far back; use a coarser resolution.',
       );
     }
     const width = BUCKET_SECONDS[resolution];
     const compareFactor = body.compare ? 2 : 1;
     if (width > 0 && body.series.length * compareFactor * Math.ceil(span / width) > maxPoints) {
-      throw unprocessable(
+      throw fieldError(
+        'series',
         'Too many points: choose fewer series, a shorter range or a coarser resolution.',
       );
     }
@@ -168,7 +166,7 @@ export class ExplorerService {
         shiftSeconds,
       };
       if (compare.from.getTime() < HISTORY_MIN_TIME) {
-        throw unprocessable('The compare range would start before 2000-01-01.');
+        throw fieldError('compare', 'The compare range would start before 2000-01-01.');
       }
     }
     return { from, to, resolution, compare };
@@ -182,7 +180,10 @@ export class ExplorerService {
     );
   }
 
-  /** 404 (one body) when any asset is unknown or out of the caller's scope. */
+  /**
+   * 404 (one body, no partial answer) when any asset is unknown or out of the caller's scope. An asset with no
+   * project opens for an all-projects admin only (Q160, `HistoryReader.openAssets`).
+   */
   private async loadSeries(
     reader: HistoryReader,
     access: AccessContext,
@@ -195,7 +196,7 @@ export class ExplorerService {
     concurrency: number = READ_CONCURRENCY,
   ): Promise<LoadedSeries[]> {
     const ids = [...new Set(body.series.map((s) => s.assetId.toLowerCase()))];
-    const visible = await reader.visibleAssets(access, ids);
+    const visible = await reader.openAssets(access, ids);
     if (ids.some((id) => !visible.has(id))) throw new NotFoundException('Asset not found.');
     const meta = await reader.parameterMeta(
       [...visible.values()],
@@ -222,7 +223,11 @@ export class ExplorerService {
     const tasks: (() => Promise<void>)[] = [];
     for (const { series, read } of loaded) {
       if (!read) continue;
-      const q = { assetId: series.asset.id, key: series.key };
+      const q = {
+        assetId: series.asset.id,
+        key: series.key,
+        unassigned: series.asset.unassigned,
+      };
       tasks.push(async () => {
         series.points = await reader.points(
           access,
@@ -256,7 +261,10 @@ export class ExplorerService {
       return loaded.map((l) => l.series);
     } catch (error) {
       if (error instanceof TooManyPointsError) {
-        throw unprocessable('Too many points: choose a shorter range or a coarser resolution.');
+        throw fieldError(
+          'series',
+          'Too many points: choose a shorter range or a coarser resolution.',
+        );
       }
       throw error;
     }
@@ -379,7 +387,8 @@ export class ExplorerService {
         for (const p of points) {
           rows += 1;
           if (rows > EXPLORER_MAX_EXPORT_ROWS) {
-            throw unprocessable(
+            throw fieldError(
+              'series',
               `The export would have more than ${EXPLORER_MAX_EXPORT_ROWS} rows: narrow it.`,
             );
           }
@@ -446,7 +455,7 @@ export class ExplorerService {
   /**
    * Parameters one asset reports (telemetry.asset_parameter) with the metadata of its own source type
    * (ADR 0011). Hidden parameters and, for a withheld category, position keys are left out. Null when
-   * the asset is unknown or out of the caller's scope.
+   * the asset is unknown or out of the caller's scope. An asset with no project: an all-projects admin only (Q112).
    *
    * `lastSeenAt` is computed per row in SQL over the caller's in-scope (and, unless they may see retired
    * projects, non-retired) periods (S5-03 L-3, docs/08 section 4). A period is `[valid_from, valid_to)`. Only
@@ -464,8 +473,9 @@ export class ExplorerService {
     access: AccessContext,
     assetId: string,
   ): Promise<AssetParametersResponse | null> {
-    const asset = (await this.reader.visibleAssets(access, [assetId])).get(assetId);
+    const asset = await this.reader.openAsset(access, assetId);
     if (!asset) return null;
+    if (asset.unassigned) return this.unassignedParameters(access, asset);
     const unclamped = seesRetiredProjects(access);
     const lastSeen = unclamped
       ? sql<Date | null>`max(ap.last_seen_at)`
@@ -508,20 +518,67 @@ export class ExplorerService {
       access,
       'pp.project_id',
     ).execute();
-    return {
-      assetId,
-      items: rows
-        .filter((r) => asset.locationShown || !isLocationKey(r.key))
-        .map((r) => ({
-          key: r.key.slice(0, 200),
-          displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
-          unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
-          displayFormat: asDisplayFormat(r.display_format),
-          dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
-          category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
-          // The stored time only when it lies in one of the caller's periods, else null (A-M3, L-3, L1).
-          lastSeenAt: r.last_seen_at === null ? null : new Date(r.last_seen_at).toISOString(),
-        })),
-    };
+    return toParametersResponse(asset, rows);
   }
+
+  /**
+   * The parameters of an asset with no project, for an all-projects admin (Q112): every non-hidden key the asset
+   * reports, with the stored `last_seen_at`. No period is joined (there may be none); the device card rule is applied
+   * again here.
+   */
+  private async unassignedParameters(
+    access: AccessContext,
+    asset: VisibleAsset,
+  ): Promise<AssetParametersResponse> {
+    const rows = await openableAssets(this.db, access)
+      .innerJoin('telemetry.asset_parameter as ap', 'ap.asset_id', 'a.id')
+      .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
+      .select([
+        'p.key',
+        'p.display_name',
+        'p.unit',
+        'p.display_format',
+        'p.data_type',
+        'p.category',
+        'ap.last_seen_at',
+      ])
+      .where('a.id', '=', asset.id)
+      .where('a.project_id', 'is', null)
+      .where('p.is_hidden', '=', false)
+      .orderBy('p.key')
+      .limit(1_000)
+      .execute();
+    return toParametersResponse(asset, rows);
+  }
+}
+
+interface ParameterRow {
+  key: string;
+  display_name: string | null;
+  unit: string | null;
+  display_format: string | null;
+  data_type: string;
+  category: string | null;
+  last_seen_at: Date | null;
+}
+
+function toParametersResponse(
+  asset: VisibleAsset,
+  rows: readonly ParameterRow[],
+): AssetParametersResponse {
+  return {
+    assetId: asset.id,
+    items: rows
+      .filter((r) => asset.locationShown || !isLocationKey(r.key))
+      .map((r) => ({
+        key: r.key.slice(0, 200),
+        displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
+        unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
+        displayFormat: asDisplayFormat(r.display_format),
+        dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
+        category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
+        // The stored time only when it lies in one of the caller's periods, else null (A-M3, L-3, L1).
+        lastSeenAt: r.last_seen_at === null ? null : new Date(r.last_seen_at).toISOString(),
+      })),
+  };
 }

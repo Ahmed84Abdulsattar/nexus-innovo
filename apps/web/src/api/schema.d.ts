@@ -2151,7 +2151,7 @@ export interface components {
              */
             dataTo?: string;
             /** @enum {string} */
-            context: "device_card" | "asset_panel" | "equipment" | "energy" | "project" | "explorer";
+            context: "device_card" | "asset_panel" | "equipment" | "energy" | "project" | "explorer" | "equipment_box" | "energy_box";
             /** @description Plain text, 1 to 1000 characters and at most 20 lines after cleaning (control, bidi, invisible and tag characters are removed; line breaks are kept). Do not include personal information. */
             description: string;
         };
@@ -2252,6 +2252,8 @@ export interface components {
         DataIssueUnreadCountDto_Output: {
             count: number;
             capped: boolean;
+            /** @description The unread window the count covers, in days (`data_issue.unread_window_days`, 1 to 365, default 30). */
+            windowDays: number;
         };
         MarkDataIssuesReadBodyDto: {
             ids?: string[];
@@ -5419,7 +5421,7 @@ export interface operations {
                 status?: "open" | "resolved" | "all";
                 /** @description `true`: only reports the caller has not read. */
                 unread?: "true" | "false";
-                /** @description Start of the window on `reportedAt` (inclusive). Default: 30 days before `to`; at most 400 days. */
+                /** @description Start of the window on `reportedAt` (inclusive). Default: 30 days before `to`, or with `unread=true` the unread window (`data_issue.unread_window_days`, the `windowDays` of the unread count); at most 400 days. */
                 from?: string;
                 /** @description End of the window (exclusive). Default: now. */
                 to?: string;

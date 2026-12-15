@@ -14,6 +14,17 @@ export {
   useSetUserActive,
   type AdminUserFilters,
 } from './useAdminAccess';
+export { useAccessCacheGuard } from './useAccessCacheGuard';
+export {
+  dataIssuesKey,
+  fetchMyDataIssues,
+  myDataIssuesKey,
+  sendDataIssue,
+  useMyDataIssues,
+  useSendDataIssue,
+  type MyDataIssueItem,
+  type MyDataIssuePage,
+} from './useDataIssues';
 export { configQueryKey, fetchConfig, useConfig } from './useConfig';
 export { MAX_AUTO_PAGES, nextCursor, stoppedEarly } from './paging';
 export { LIVE_REFRESH, LIVE_REFRESH_MS, liveRefresh } from './refresh';

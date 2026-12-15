@@ -16,4 +16,5 @@ export {
   type RefreshableQuery,
 } from './RefreshFailed';
 export { RouteError } from './RouteError';
+export { LOAD_MORE_ITEM, useLoadMoreFocus } from './useLoadMoreFocus';
 export { Value } from './Value';

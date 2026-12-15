@@ -1,7 +1,5 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
 import { Link } from 'react-router';
-import { eventsKey, useUnreadEventCount } from '../../api/queries';
+import { eventsKey, useAccessCacheGuard, useUnreadEventCount } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
 import { unreadNotificationsLink } from '../../features/notifications';
 import { NOTIFICATIONS } from '../navigation';
@@ -73,29 +71,8 @@ function Bell() {
   );
 }
 
-/**
- * Cached events must not outlive the access that fetched them (docs/11; security review D21-04 L2):
- * - when `events.read` goes, every events query is dropped;
- * - when the project scope of `/v1/me` changes (a project granted or revoked), every events query is
- *   dropped too: unused ones are removed and the ones on screen are reset, so they show nothing old
- *   and ask the API again under the new scope.
- */
-function useEventsCacheGuard(allowed: boolean, scopeKey: string | undefined) {
-  const client = useQueryClient();
-  const previous = useRef(scopeKey);
-  useEffect(() => {
-    if (!allowed) client.removeQueries({ queryKey: eventsKey });
-  }, [allowed, client]);
-  useEffect(() => {
-    if (previous.current === scopeKey) return;
-    previous.current = scopeKey;
-    client.removeQueries({ queryKey: eventsKey, type: 'inactive' });
-    void client.resetQueries({ queryKey: eventsKey, type: 'active' });
-  }, [scopeKey, client]);
-}
-
 function SignedInBell({ allowed, scopeKey }: { allowed: boolean; scopeKey: string | undefined }) {
-  useEventsCacheGuard(allowed, scopeKey);
+  useAccessCacheGuard(eventsKey, allowed, scopeKey);
   return allowed ? <Bell /> : null;
 }
 

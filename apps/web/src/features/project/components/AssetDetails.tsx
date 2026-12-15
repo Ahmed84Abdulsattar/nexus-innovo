@@ -4,11 +4,13 @@ import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
 import { ErrorState, LoadingState, showsErrorState } from '../../../components/feedback';
+import { ReportDataIssueButton } from '../../data-issues';
 import { AssetRecentEvents } from '../../notifications';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
 import { Missing } from '../../../components/data/Missing';
+import type { ProjectRef } from './EquipmentBox';
 import { ReportedValues } from './ReportedValues';
 import { StatusTag } from '../../../components/data/StatusTag';
 
@@ -72,7 +74,8 @@ function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId
  * stale and offline labels, the location time, and the latest values as reported. All of it is read
  * from the asset list item; nothing is worked out here.
  */
-export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; projectId: string }) {
+export function AssetDetails({ asset, project }: { asset: ProjectAssetItem; project: ProjectRef }) {
+  const projectId = project.id;
   const access = useAssetAccess();
   const canReadEvents = hasPermission(useAccess(), 'events.read');
   const since = formatDubai(asset.statusSince);
@@ -160,6 +163,17 @@ export function AssetDetails({ asset, projectId }: { asset: ProjectAssetItem; pr
           </Link>
         </div>
       ) : null}
+      <ReportDataIssueButton
+        variant="secondary"
+        className="self-start"
+        about={asset.name}
+        target={{
+          context: 'asset_panel',
+          project,
+          asset: { id: asset.id, name: asset.name },
+          dataFrom: asset.lastPacketAt,
+        }}
+      />
     </div>
   );
 }

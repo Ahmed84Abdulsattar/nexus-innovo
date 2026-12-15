@@ -1,13 +1,4 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Inject,
-  NotFoundException,
-  Param,
-  Query,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
   hasNoControlCharacters,
@@ -20,6 +11,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { fieldError } from '../../common/http/field-error.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import {
   PROJECTS_REPOSITORY,
@@ -60,7 +52,7 @@ export function decodeCursor(cursor: string, sort: string): ProjectKeyset {
   } catch {
     // falls through to the same error as a cursor for another sort
   }
-  throw new UnprocessableEntityException('Invalid cursor for this sort.');
+  throw fieldError('cursor', 'Invalid cursor for this sort.');
 }
 
 @ApiTags('projects')

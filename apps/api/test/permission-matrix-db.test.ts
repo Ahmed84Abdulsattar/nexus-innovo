@@ -714,9 +714,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
 
     /**
      * [route, which asset, URL suffix, does an all-projects admin see it]. docs/10: the device card and the asset
-     * events show an all-projects admin retired and unassigned time (the device-card rule, Q66); `/trend` and
-     * `/parameters` keep the retired-project exemption but are 404 for an unassigned asset for everyone, the
-     * admin included. Whether they should follow Q66 is open question Q112.
+     * events show an all-projects admin retired and unassigned time (the device-card rule, Q66), and so do `/trend`
+     * and `/parameters` (Q112, Ahmed 2026-12-15). Everyone else, leadership included, keeps the 404.
      */
     it.each([
       ['GET /assets/:assetId', 'retired', '', true],
@@ -724,8 +723,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       ['GET /assets/:assetId/parameters', 'retired', '/parameters', true],
       ['GET /assets/:assetId/events', 'retired', '/events', true],
       ['GET /assets/:assetId', 'unassigned', '', true],
-      ['GET /assets/:assetId/trend', 'unassigned', '/trend?parameter=kw&range=day', false],
-      ['GET /assets/:assetId/parameters', 'unassigned', '/parameters', false],
+      ['GET /assets/:assetId/trend', 'unassigned', '/trend?parameter=kw&range=day', true],
+      ['GET /assets/:assetId/parameters', 'unassigned', '/parameters', true],
       ['GET /assets/:assetId/events', 'unassigned', '/events', true],
     ] as const)(
       '%s of a %s asset: 404 for every caller but an all-projects admin (sees it: %s)',
@@ -742,6 +741,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
                 ? 200
                 : 404;
           if (res.statusCode !== want) wrong.push(`${u.key}: ${res.statusCode}, expected ${want}`);
+        }
+        expect(wrong).toEqual([]);
+      },
+    );
+
+    /** Q160: the explorer's query and export follow the same rule; one refused series refuses the whole list. */
+    it.each(['POST /explorer/query', 'POST /explorer/export'] as const)(
+      '%s of a retired project or an unassigned asset, alone or in a list: 404 but for an all-projects admin',
+      async (key) => {
+        const wrong: string[] = [];
+        for (const u of ra.all()) {
+          const outcome = expectedOutcome(handlerOf(key).policy, u, ROUTE_SPECS[key]);
+          const want =
+            outcome.kind !== 'allowed' ? outcome.status : allProjectsAdmin(u) ? 200 : 404;
+          for (const [name, assets] of [
+            ['retired', [r1]],
+            ['unassigned', [u1]],
+            ['list', [a1, u1]],
+          ] as const) {
+            const res = await call(
+              { method: 'POST', url: `/v1${key.slice(5)}`, payload: explorerBody([...assets]) },
+              u,
+            );
+            if (res.statusCode !== want) {
+              wrong.push(`${u.key} ${name}: ${res.statusCode}, expected ${want}`);
+            }
+          }
         }
         expect(wrong).toEqual([]);
       },

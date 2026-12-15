@@ -223,7 +223,7 @@ function ProjectView({
                   <span aria-hidden="true">×</span>
                 </Button>
               </div>
-              <AssetDetails asset={selected} projectId={project.id} />
+              <AssetDetails asset={selected} project={project} />
             </section>
           ) : null}
           <div
@@ -232,8 +232,8 @@ function ProjectView({
             aria-labelledby={tabId('boxes')}
             className={`grid min-w-0 gap-4 md:grid-cols-2 lg:grid-cols-1 ${view === 'boxes' ? '' : 'max-md:hidden'}`}
           >
-            <EquipmentBox projectId={project.id} />
-            <EnergyBox projectId={project.id} />
+            <EquipmentBox project={project} />
+            <EnergyBox project={project} />
             {canReadEvents ? (
               <section
                 aria-labelledby="recent-events-title"
@@ -292,7 +292,7 @@ function ProjectView({
           title={selected.name}
           description="Selected asset"
         >
-          <AssetDetails asset={selected} projectId={project.id} />
+          <AssetDetails asset={selected} project={project} />
         </SidePanel>
       ) : null}
     </main>

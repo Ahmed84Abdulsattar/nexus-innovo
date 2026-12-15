@@ -112,6 +112,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(dataIssueUnreadCountSchema.parse(res.json())).toEqual({
             count: expected.length,
             capped: false,
+            windowDays: 30,
           });
         },
       );
@@ -169,7 +170,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           );
           expect(names(rows.map((x) => x.id))).toEqual(expected);
           const count = await f.req('GET', '/v1/data-issues/unread-count', user as UserKey);
-          expect(count.json()).toEqual({ count: 0, capped: false });
+          expect(count.json()).toEqual({ count: 0, capped: false, windowDays: 30 });
         }
       });
     });
@@ -203,6 +204,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await service.unreadCount(noProjects, undefined)).toEqual({
           count: 0,
           capped: false,
+          windowDays: 30,
         });
         expect(await service.markRead(noProjects, { all: true })).toEqual({
           marked: 0,
@@ -354,9 +356,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
         // ... while the data issue count did see them (the project manager received all 50).
         const own = await f.req('GET', '/v1/data-issues/unread-count', 'project_manager');
-        expect(own.json()).toEqual({ count: 50, capped: false });
+        expect(own.json()).toEqual({ count: 50, capped: false, windowDays: 30 });
         const lead = await f.req('GET', '/v1/data-issues/unread-count', 'leadership');
-        expect(lead.json()).toEqual({ count: 25, capped: false }); // its own 25 are never counted
+        expect(lead.json()).toEqual({ count: 25, capped: false, windowDays: 30 }); // its own 25 are never counted
         // And the events list shows no report.
         const events = await f.req(
           'GET',

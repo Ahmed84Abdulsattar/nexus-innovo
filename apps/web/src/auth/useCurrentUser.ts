@@ -35,6 +35,10 @@ export type CurrentSession = {
    * Navigation and route guards read this, never a role name (docs/08).
    */
   permissions?: readonly PermissionKey[];
+  /** `id` from `GET /v1/me`: tells one person from the next (data issue drafts, Q150). Absent until known. */
+  userId?: string;
+  /** How often someone signed out on purpose. A session that only ended does not count. */
+  signOuts?: number;
   /** `projectScope.all` from `GET /v1/me`. Absent until known. */
   allProjects?: boolean;
   /**
@@ -93,15 +97,20 @@ export function useDevSession(): CurrentSession {
     },
   });
 
-  const signOut = useCallback(() => {
+  const endSession = useCallback(() => {
     devSignOut();
     resetCache();
   }, [resetCache]);
+  const [signOuts, setSignOuts] = useState(0);
+  const signOut = useCallback(() => {
+    setSignOuts((n) => n + 1);
+    endSession();
+  }, [endSession]);
 
   // An expired (1 h) or foreign token: go back to signed out rather than show a broken page.
   useEffect(() => {
-    if (me.error instanceof ApiError && me.error.status === 401) signOut();
-  }, [me.error, signOut]);
+    if (me.error instanceof ApiError && me.error.status === 401) endSession();
+  }, [me.error, endSession]);
 
   const signIn = useCallback(
     (userKey: string) => {
@@ -119,9 +128,11 @@ export function useDevSession(): CurrentSession {
   return {
     user: name ? { name } : null,
     signOut: state.token ? signOut : null,
+    signOuts,
     permissions: me.data?.permissions,
     ...(me.data
       ? {
+          userId: me.data.id,
           allProjects: me.data.projectScope.all,
           projectScopeKey: projectScopeKey(me.data.projectScope),
         }

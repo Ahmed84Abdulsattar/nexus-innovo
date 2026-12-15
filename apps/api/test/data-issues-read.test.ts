@@ -394,7 +394,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(patched.statusCode).toBe(200);
         check(patched.json());
         const count = await f.req('GET', '/v1/data-issues/unread-count', 'project_manager');
-        expect(Object.keys(count.json<object>()).sort()).toEqual(['capped', 'count']);
+        expect(Object.keys(count.json<object>()).sort()).toEqual(['capped', 'count', 'windowDays']);
         const marked = await f.req('POST', '/v1/data-issues/read', 'project_manager', {
           ids: [id],
         });
@@ -433,12 +433,24 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await bulk(2, D, f.userIds['project_manager'], 1); // own: never counted
         await f.addReport({ project: D, by: reporter, resolvedBy: 'admin' }); // resolved: not counted
         await f.addReport({ project: D, by: reporter, at: new Date(Date.now() - 31 * DAY) }); // outside the window
-        expect(await count(`?projectId=${D}`)).toEqual({ count: base + 3, capped: false });
+        expect(await count(`?projectId=${D}`)).toEqual({
+          count: base + 3,
+          capped: false,
+          windowDays: 30,
+        });
         await mark({ ids: [others[0]] });
-        expect(await count(`?projectId=${D}`)).toEqual({ count: base + 2, capped: false });
+        expect(await count(`?projectId=${D}`)).toEqual({
+          count: base + 2,
+          capped: false,
+          windowDays: 30,
+        });
         // The window is the deploy-only setting.
         await f.setSetting('data_issue.unread_window_days', 40);
-        expect(await count(`?projectId=${D}`)).toEqual({ count: base + 3, capped: false });
+        expect(await count(`?projectId=${D}`)).toEqual({
+          count: base + 3,
+          capped: false,
+          windowDays: 40,
+        });
         await f.setSetting('data_issue.unread_window_days', 30);
         // Leadership counts every one of them that it did not send.
         expect((await count(`?projectId=${D}`, 'leadership')).count).toBeGreaterThanOrEqual(
@@ -448,11 +460,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
       it('stops at 100 with capped (count up to the cap only)', async () => {
         await bulk(99, E, reporter);
-        expect(await count(`?projectId=${E}`, 'leadership')).toEqual({ count: 99, capped: false });
+        expect(await count(`?projectId=${E}`, 'leadership')).toEqual({
+          count: 99,
+          capped: false,
+          windowDays: 30,
+        });
         await bulk(1, E, reporter);
-        expect(await count(`?projectId=${E}`, 'leadership')).toEqual({ count: 100, capped: true });
+        expect(await count(`?projectId=${E}`, 'leadership')).toEqual({
+          count: 100,
+          capped: true,
+          windowDays: 30,
+        });
         await bulk(150, E, reporter);
-        expect(await count(`?projectId=${E}`, 'leadership')).toEqual({ count: 100, capped: true });
+        expect(await count(`?projectId=${E}`, 'leadership')).toEqual({
+          count: 100,
+          capped: true,
+          windowDays: 30,
+        });
         expect(await count('', 'leadership')).toMatchObject({ count: 100, capped: true });
       });
     });
@@ -485,7 +509,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           at: new Date(Date.now() - 31 * DAY),
         });
         await bulk(2, E, reporter);
-        expect(await count(`?projectId=${F}`, 'admin')).toEqual({ count: 100, capped: true });
+        expect(await count(`?projectId=${F}`, 'admin')).toEqual({
+          count: 100,
+          capped: true,
+          windowDays: 30,
+        });
         expect(await mark({ all: true, projectId: F }, 'admin')).toEqual({
           marked: 1_000,
           more: true,
@@ -498,7 +526,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           marked: 0,
           more: false,
         });
-        expect(await count(`?projectId=${F}`, 'admin')).toEqual({ count: 0, capped: false });
+        expect(await count(`?projectId=${F}`, 'admin')).toEqual({
+          count: 0,
+          capped: false,
+          windowDays: 30,
+        });
         const { rows } = await f.admin.query<{ id: string }>(
           `SELECT data_issue_id AS id FROM events.data_issue_read WHERE user_id = $1 AND data_issue_id = ANY($2::uuid[])`,
           [f.userIds['admin'], [resolved, old]],
@@ -508,7 +540,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect((await count(`?projectId=${E}`, 'admin')).count).toBeGreaterThan(0);
         let more = true;
         while (more) more = (await mark({ all: true }, 'admin')).more;
-        expect(await count('', 'admin')).toEqual({ count: 0, capped: false });
+        expect(await count('', 'admin')).toEqual({ count: 0, capped: false, windowDays: 30 });
       });
 
       it('refuses malformed bodies with 422 (both, neither, extra keys, too many ids)', async () => {

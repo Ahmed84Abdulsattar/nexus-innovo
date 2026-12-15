@@ -1,11 +1,12 @@
 import { Slot } from '@radix-ui/react-slot';
-import { type ButtonHTMLAttributes } from 'react';
+import { type ButtonHTMLAttributes, type Ref } from 'react';
 import { cn } from './cn';
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'secondary' | 'ghost';
   /** Render the child element (for example a router Link) with button styling. */
   asChild?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 };
 
 const variants = {

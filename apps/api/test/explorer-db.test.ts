@@ -66,6 +66,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         );
       }
     });
+    it('an asset with no project (Q112): the all-projects admin gets the list, everyone else the 404', async () => {
+      const res = await get(`/v1/assets/${unassigned}/parameters`, 'admin');
+      expect(res.statusCode, res.body).toBe(200);
+      const p = assetParametersResponseSchema.parse(res.json());
+      expect(p.assetId).toBe(unassigned);
+      // Without the hidden one, with the metadata and the stored last sighting.
+      expect(p.items.map((i) => i.key)).toEqual(['hz', 'kw', 'lat']);
+      expect(p.items.find((i) => i.key === 'kw')).toMatchObject({ unit: 'kW' });
+      expect(p.items.every((i) => i.lastSeenAt !== null)).toBe(true);
+      for (const user of ['leadership', 'project_manager']) {
+        const [none, unknown] = await Promise.all(
+          [unassigned, NO_SUCH].map((id) => get(`/v1/assets/${id}/parameters`, user)),
+        );
+        expect(none!.statusCode, user).toBe(404);
+        expect({ ...none!.json(), correlationId: '' }).toEqual({
+          ...unknown!.json(),
+          correlationId: '',
+        });
+      }
+    });
   });
 
   describe('POST /explorer/query', () => {
@@ -369,6 +389,271 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       );
       expect(res.statusCode, res.body).toBe(200);
       expect(explorerResponseSchema.parse(res.json()).series).toHaveLength(8);
+    });
+  });
+
+  describe('an asset with no project in query and export (Q160): the all-projects admin only', () => {
+    const body = (ids: string[], extra: Record<string, unknown> = {}) => ({
+      series: ids.map((assetId) => ({ assetId, parameter: 'kw' })),
+      from: new Date(Date.now() - 7 * DAY).toISOString(),
+      to: new Date().toISOString(),
+      resolution: '1d',
+      ...extra,
+    });
+    const query = async (ids: string[], user: string, extra: Record<string, unknown> = {}) => {
+      const res = await post('/v1/explorer/query', body(ids, extra), user);
+      expect(res.statusCode, `${user}: ${res.body}`).toBe(200);
+      return explorerResponseSchema.parse(res.json());
+    };
+    /** The `min` cells of the CSV (the day offset) per asset id, oldest first. */
+    const exported = async (ids: string[], user: string, extra: Record<string, unknown> = {}) => {
+      const res = await post('/v1/explorer/export', body(ids, extra), user);
+      expect(res.statusCode, `${user}: ${res.body}`).toBe(200);
+      const out: Record<string, number[]> = {};
+      for (const line of res.body.split('\r\n').filter((l) => l !== '')) {
+        const cells = line.split(',');
+        if (cells[0] === 'asset_id') continue;
+        (out[cells[0]!.replaceAll('"', '')] ??= []).push(Number(cells[9]));
+      }
+      return out;
+    };
+    /** The 404 of both routes, without the correlation id: one text to compare. */
+    const refused = async (ids: string[], user: string): Promise<string> => {
+      const texts: string[] = [];
+      for (const route of ['query', 'export']) {
+        const res = await post(`/v1/explorer/${route}`, body(ids), user);
+        expect(res.statusCode, `${user} ${route}: ${res.body}`).toBe(404);
+        expect(res.headers['content-type']).toContain('application/problem+json');
+        texts.push(JSON.stringify({ ...res.json(), correlationId: undefined }));
+      }
+      return texts.join('\n');
+    };
+    const exports = async (): Promise<{ details: Record<string, unknown> }[]> =>
+      (
+        await admin.query<{ details: Record<string, unknown> }>(
+          `SELECT details FROM audit.log WHERE action = 'export.explorer_csv' ORDER BY id`,
+        )
+      ).rows;
+
+    it('the admin gets its series with the metadata, also in a list with other assets', async () => {
+      const one = await query([unassigned], 'admin');
+      expect(one.series[0]).toMatchObject({
+        assetId: unassigned,
+        assetName: 'DG nowhere',
+        displayName: 'Active power',
+        unit: 'kW',
+        withheld: false,
+      });
+      expect(mins(one.series[0]!)).toEqual([2, 1]);
+      const mixed = await query([dg, unassigned, otherProject], 'admin');
+      expect(mixed.series.map((s) => [s.assetId, mins(s)])).toEqual([
+        [dg, [7, 6, 5, 4, 2, 1]],
+        [unassigned, [2, 1]],
+        [otherProject, [3, 2, 1]],
+      ]);
+      // The id is matched in any letter case, as for every other asset.
+      expect(mins((await query([unassigned.toUpperCase()], 'admin')).series[0]!)).toEqual([2, 1]);
+    });
+
+    it('the admin exports the same rows, with the audit row of every export', async () => {
+      const before = (await exports()).length;
+      expect(await exported([dg, unassigned], 'admin')).toEqual({
+        [dg]: [7, 6, 5, 4, 2, 1],
+        [unassigned]: [2, 1],
+      });
+      const rows = await exports();
+      expect(rows).toHaveLength(before + 1);
+      expect(rows.at(-1)!.details).toMatchObject({
+        assetIds: [dg, unassigned],
+        parameters: ['kw'],
+        resolution: '1d',
+        rows: 8,
+      });
+    });
+
+    it('everyone else gets the 404 of an unknown id, alone or in a list, and no audit row', async () => {
+      const before = (await exports()).length;
+      for (const user of ['leadership', 'project_manager']) {
+        const unknown = await refused([NO_SUCH], user);
+        expect(await refused([unassigned], user), user).toBe(unknown);
+        // Nothing says which series was refused, wherever it stands in the list.
+        expect(await refused([dg, unassigned], user), user).toBe(unknown);
+        expect(await refused([unassigned, dg], user), user).toBe(unknown);
+      }
+      // One unknown id refuses the admin's whole list too.
+      expect(await refused([dg, unassigned, NO_SUCH], 'admin')).toBe(
+        await refused([NO_SUCH], 'admin'),
+      );
+      expect((await exports()).length).toBe(before);
+      // Each route's own permission comes first.
+      for (const route of ['query', 'export']) {
+        for (const user of ['site_user', 'viewer']) {
+          const res = await post(`/v1/explorer/${route}`, body([unassigned]), user);
+          expect(res.statusCode, `${user} ${route}`).toBe(403);
+        }
+      }
+    });
+
+    it('a retired asset and a site-level record with no project stay 404 for the admin', async () => {
+      const retired = await addAsset({ project: null, name: 'DG nowhere, retired' });
+      const metric = await addAsset({ project: null, name: 'Site nowhere', kind: 'site_metric' });
+      for (const id of [retired, metric]) await rollup1d(id, [1]);
+      await admin.query(`UPDATE core.asset SET retired_at = now() WHERE id = $1`, [retired]);
+      const unknown = await refused([NO_SUCH], 'admin');
+      for (const id of [retired, metric]) {
+        expect(await refused([id], 'admin')).toBe(unknown);
+        expect(await refused([unassigned, id], 'admin')).toBe(unknown);
+      }
+    });
+
+    it('raw, 5-minute and hourly data and the compare range are read too', async () => {
+      const id = await addAsset({ project: null, name: 'DG nowhere all tables' });
+      await rollup1d(id, [1, 2, 3, 5, 6]);
+      await fx.rollup1h(id, [2, 3]);
+      await fx.rollup5m(id, [3, 4]);
+      await admin.query(
+        `INSERT INTO telemetry.packet (asset_id, ts, values)
+           SELECT $1, now() - make_interval(mins => m), jsonb_build_object('kw', m) FROM unnest(ARRAY[4, 5]) m`,
+        [id],
+      );
+      const hours = (h: number) => ({ from: new Date(Date.now() - h * 3_600_000).toISOString() });
+      for (const [resolution, range, want] of [
+        ['packet', hours(3), [5, 4]],
+        ['5m', hours(24), [4, 3]],
+        ['1h', hours(24), [3, 2]],
+      ] as const) {
+        const extra = { resolution, ...range };
+        expect(mins((await query([id], 'admin', extra)).series[0]!), resolution).toEqual(want);
+        expect(await exported([id], 'admin', extra), resolution).toEqual({ [id]: want });
+      }
+      const compare = {
+        from: (await dubaiMidnight(3)).toISOString(),
+        to: (await dubaiMidnight(0)).toISOString(),
+        compare: 'previous_period',
+      };
+      const s = (await query([id], 'admin', compare)).series[0]!;
+      expect(mins(s)).toEqual([3, 2, 1]);
+      expect(mins(s.compare!)).toEqual([6, 5]);
+      expect(await exported([id], 'admin', compare)).toEqual({ [id]: [3, 2, 1, 6, 5] });
+    });
+
+    it('taken out of its project: the whole history for the admin, the old period for the others', async () => {
+      const id = await addAsset({ project: P1, name: 'DG taken out (explorer)' });
+      await rollup1d(id, [1, 2, 3, 4, 5, 6]);
+      await admin.query(`UPDATE core.asset SET project_id = NULL WHERE id = $1`, [id]);
+      // Taken out at noon of day 3: the bucket that spans the move is hidden from everybody (Q69).
+      const noon = new Date((await dubaiMidnight(3)).getTime() + 12 * 3_600_000);
+      await admin.query(`UPDATE core.asset_project_period SET valid_to = $2 WHERE asset_id = $1`, [
+        id,
+        noon,
+      ]);
+      const of = async (user: string): Promise<number[]> => {
+        const days = mins((await query([id], user)).series[0]!);
+        expect(await exported([id], user), user).toEqual({ [id]: days });
+        return days;
+      };
+      expect(await of('admin')).toEqual([6, 5, 4, 2, 1]);
+      expect(await of('leadership')).toEqual([6, 5, 4]);
+      expect(await of('project_manager')).toEqual([6, 5, 4]);
+
+      // Assigned again at the Dubai midnight of day 1: the time with no project is shown to nobody (Q160 part 2).
+      await admin.query(`UPDATE core.asset SET project_id = $2 WHERE id = $1`, [id, P1]);
+      await admin.query(
+        `UPDATE core.asset_project_period SET valid_from = $2 WHERE asset_id = $1 AND valid_to IS NULL`,
+        [id, await dubaiMidnight(1)],
+      );
+      for (const user of ['admin', 'leadership', 'project_manager']) {
+        expect(await of(user), user).toEqual([6, 5, 4, 1]);
+      }
+    });
+
+    describe('when the access changes', () => {
+      const me = async (user: string) =>
+        (await get('/v1/me', user)).json<{ id: string; permissions: string[] }>();
+      /** Waits for the database's access notification (milliseconds; the cache itself would live 5 minutes). */
+      const waitForManage = async (user: string, held: boolean): Promise<void> => {
+        for (let i = 0; i < 100; i += 1) {
+          if ((await me(user)).permissions.includes('admin.projects.manage') === held) return;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error('the access change was not seen');
+      };
+      const trend = (user: string) =>
+        get(`/v1/assets/${unassigned}/trend?parameter=kw&range=month`, user);
+      const explore = (user: string) => post('/v1/explorer/query', body([unassigned]), user);
+
+      // leadership keeps all projects and both permissions, so the rule itself refuses it (404); viewer keeps
+      // neither permission (403).
+      it.each([
+        ['leadership', 404],
+        ['viewer', 403],
+      ] as const)(
+        'an admin who loses the role is refused on the next request (then only %s: %i)',
+        async (user, status) => {
+          const { id } = await me(user);
+          const remove = () =>
+            admin.query(`DELETE FROM access.user_role WHERE user_id = $1 AND role_code = 'admin'`, [
+              id,
+            ]);
+          await admin.query(
+            `INSERT INTO access.user_role (user_id, role_code) VALUES ($1, 'admin')`,
+            [id],
+          );
+          try {
+            await waitForManage(user, true);
+            for (const res of [await trend(user), await explore(user)]) {
+              expect(res.statusCode, res.body).toBe(200);
+            }
+            await remove();
+            await waitForManage(user, false);
+            for (const res of [await trend(user), await explore(user)]) {
+              expect(res.statusCode, res.body).toBe(status);
+              expect(res.body).not.toContain('DG nowhere');
+            }
+          } finally {
+            await remove();
+            await waitForManage(user, false);
+          }
+        },
+      );
+
+      it('admin.projects.manage without all projects gets the same 404 on both routes', async () => {
+        const unknown = await refused([NO_SUCH], 'project_manager');
+        await admin.query(
+          `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.projects.manage')`,
+        );
+        try {
+          await waitForManage('project_manager', true);
+          expect(await refused([unassigned], 'project_manager')).toBe(unknown);
+          expect(await refused([dg, unassigned], 'project_manager')).toBe(unknown);
+          // Its own projects still open.
+          expect(mins((await query([dg], 'project_manager')).series[0]!)).toEqual([
+            7, 6, 5, 4, 2, 1,
+          ]);
+        } finally {
+          await admin.query(
+            `DELETE FROM access.role_permission WHERE role_code = 'project_manager' AND permission_key = 'admin.projects.manage'`,
+          );
+          await waitForManage('project_manager', false);
+        }
+      });
+    });
+
+    it('a hidden parameter and a withheld position give no points to the admin', async () => {
+      const truck = await addAsset({
+        project: null,
+        name: 'Truck nowhere (explorer)',
+        sourceTypeId: '67',
+      });
+      await rollup1d(truck, [1], 'lat');
+      await rollup1d(truck, [1], 'secret');
+      const series = ['lat', 'secret'].map((parameter) => ({ assetId: truck, parameter }));
+      const r = await query([truck], 'admin', { series });
+      expect(r.series.map((s) => [s.parameter, s.withheld, s.points])).toEqual([
+        ['lat', true, []],
+        ['secret', false, []],
+      ]);
+      expect(await exported([truck], 'admin', { series })).toEqual({});
     });
   });
 

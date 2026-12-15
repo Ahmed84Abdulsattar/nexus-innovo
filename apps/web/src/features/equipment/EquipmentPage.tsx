@@ -80,10 +80,16 @@ function EquipmentView({ projectId }: { projectId: string }) {
       />
     );
   } else {
+    const reportProject = { id: projectId, name: project.data?.name ?? null };
     body = (
       <>
         {phone ? (
-          <EquipmentCards items={items} showSite={showSite} search={search} />
+          <EquipmentCards
+            items={items}
+            showSite={showSite}
+            search={search}
+            project={reportProject}
+          />
         ) : (
           <EquipmentTable
             items={items}
@@ -91,6 +97,7 @@ function EquipmentView({ projectId }: { projectId: string }) {
             onSort={(sort) => update({ sort })}
             showSite={showSite}
             search={search}
+            project={reportProject}
           />
         )}
         <div className="mt-3 flex flex-wrap items-center gap-3">

@@ -322,7 +322,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: GET /v1/data-issu
           type: 'about:blank',
           title: 'Unprocessable Entity',
           status: 422,
-          detail: 'Unprocessable Entity.',
+          detail: 'The request did not pass validation.',
+          errors: [{ path: 'cursor', message: 'Invalid cursor.' }],
         }),
       ]);
       // The same cursor with another explicit window: 422; with its own window: 200.

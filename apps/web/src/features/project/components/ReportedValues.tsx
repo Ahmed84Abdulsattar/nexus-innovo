@@ -1,4 +1,5 @@
 import type { LiveValue } from '@nexus/shared';
+import type { ReactNode } from 'react';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { FRESHNESS_LABELS } from '../../../components/data/labels';
 import { Missing } from '../../../components/data/Missing';
@@ -13,11 +14,14 @@ export function ReportedValues({
   values,
   ts,
   label,
+  action,
 }: {
   values: readonly LiveValue[];
   /** The packet time the values came from; `null` when the asset has no packet. */
   ts: string | null;
   label: string;
+  /** A button after each value ("Report a data issue"). */
+  action?: (entry: LiveValue) => ReactNode;
 }) {
   if (values.length === 0) {
     // "—" with the packet time, never a zero (the shared missing-value look, docs/11 rule 3).
@@ -36,16 +40,19 @@ export function ReportedValues({
   return (
     <dl aria-label={label} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm">
       {values.map((entry) => (
-        <div key={entry.key} className="col-span-2 grid grid-cols-subgrid">
+        <div key={entry.key} className="col-span-2 grid grid-cols-subgrid items-center">
           <dt className="min-w-0 text-fg-muted [overflow-wrap:anywhere]">
             {entry.displayName ?? entry.key}
           </dt>
-          <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
-            <ReportedValue
-              value={entry.value}
-              unit={entry.unit}
-              displayFormat={entry.displayFormat}
-            />
+          <dd className="flex min-w-0 items-center justify-end gap-1 text-right font-medium">
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              <ReportedValue
+                value={entry.value}
+                unit={entry.unit}
+                displayFormat={entry.displayFormat}
+              />
+            </span>
+            {action?.(entry)}
           </dd>
         </div>
       ))}

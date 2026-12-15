@@ -1,4 +1,5 @@
 import { EXPLORER_MAX_SERIES, type ExplorerSeriesRef } from '@nexus/shared';
+import { ReportDataIssueButton, type ReportTarget } from '../../data-issues';
 import { Button } from '../../../components/ui';
 import { seriesColorVar } from '../chart/palette';
 import { seriesKey } from '../selection';
@@ -7,11 +8,14 @@ import { seriesKey } from '../selection';
 export function SeriesBar({
   series,
   labelOf,
+  reportTargetOf,
   onRemove,
   onClear,
 }: {
   series: readonly ExplorerSeriesRef[];
   labelOf: (s: ExplorerSeriesRef) => string;
+  /** What a data issue report about this series names; undefined when its project is not known. */
+  reportTargetOf: (s: ExplorerSeriesRef) => ReportTarget | undefined;
   onRemove: (s: ExplorerSeriesRef) => void;
   onClear: () => void;
 }) {
@@ -32,6 +36,7 @@ export function SeriesBar({
       <ul aria-label="Chart series" className="flex flex-wrap gap-2">
         {series.map((s, index) => {
           const label = labelOf(s);
+          const target = reportTargetOf(s);
           return (
             <li
               key={seriesKey(s)}
@@ -43,6 +48,14 @@ export function SeriesBar({
                 style={{ background: seriesColorVar(index) }}
               />
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+              {target ? (
+                <ReportDataIssueButton
+                  label="icon"
+                  className="rounded-full"
+                  about={label}
+                  target={target}
+                />
+              ) : null}
               <Button
                 variant="ghost"
                 className="rounded-full px-3"

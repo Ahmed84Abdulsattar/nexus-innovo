@@ -109,6 +109,7 @@ nexus/
 │   │       │   ├── equipment/        # equipment detail table, device card
 │   │       │   ├── energy/           # energy ribbon, table, charts
 │   │       │   ├── notifications/    # Notifications list, EventItem, RuleParamsTable, RecentEvents (DATOMS Customer Events, ADR 0015; D21-04c to 04e)
+│   │       │   ├── data-issues/      # "Report a data issue" dialog and button, My reports (people's notes, not DATOMS events, ADR 0016; DI-05)
 │   │       │   ├── explorer/         # data explorer
 │   │       │   ├── admin/            # users and roles, project access, integration health, linking to-do
 │   │       │   └── dev/              # components page (dev builds only, S0-06); never in the production bundle
@@ -133,7 +134,7 @@ nexus/
 │   │   │   │   │                     # decorators.ts (@RequirePermission, @AnySignedIn, @Public), project-scope.guard.ts,
 │   │   │   │   │                     # project-scope.ts (withProjectScope for Kysely queries)
 │   │   │   │   ├── db/               # Nest DatabaseModule (DB token: the Kysely provider). The table types are generated into db/src/types.ts (@nexus/db), not here
-│   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), ProblemDetails DTO,
+│   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
@@ -269,6 +270,7 @@ nexus/
 | `/projects/:projectId/equipment` | Equipment detail | R-30 |
 | `/projects/:projectId/energy` | Energy detail | R-31, R-32 |
 | `/notifications` | Notifications: DATOMS Customer Events as reported, behind `events.read` (ADR 0015, D21-04c/04d) | R-40, R-41 |
+| `/data-issues/mine` | My reports: the data issue reports the user sent, behind `data_issue.report` (ADR 0016, DI-05); no nav item | S8-04 |
 | `/explorer` | Data explorer | R-50 |
 | `/admin/users` · `/admin/access` · `/admin/integrations` · `/admin/linking` | Admin | R-60–R-62 |
 | reserved: `/projects/:id/manpower`, `/materials`, `/gallery`, `/bim` | Future | 13-roadmap |
