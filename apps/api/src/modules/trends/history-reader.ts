@@ -41,7 +41,7 @@ export interface VisibleAsset {
  * manage projects (the same exemption as the device card).
  */
 export function seesRetiredProjects(access: AccessContext): boolean {
-  return access.allProjects && access.permissions.has('admin.projects.manage');
+  return isAllProjectsAdmin(access);
 }
 
 /**
