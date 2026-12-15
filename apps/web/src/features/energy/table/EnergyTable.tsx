@@ -12,7 +12,7 @@ import { cn } from '../../../components/ui/cn';
 import { Freshness } from '../../../components/data/Freshness';
 import { Missing } from '../../../components/data/Missing';
 import { StatusTag } from '../../../components/data/StatusTag';
-import { ReportDataIssueButton, useCanReport } from '../../data-issues';
+import { energyReadingTime, ReportDataIssueButton, useCanReport } from '../../data-issues';
 import { formatCount, formatDubai, NO_STATUS_LABEL } from '../format';
 import {
   buildRows,
@@ -98,6 +98,7 @@ function ReportRow({
         context: 'energy',
         project,
         asset: { id: row.asset.assetId, name: row.asset.name },
+        dataFrom: energyReadingTime(row.asset),
       }}
     />
   );

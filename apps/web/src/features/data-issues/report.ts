@@ -2,6 +2,7 @@ import {
   createDataIssueBodySchema,
   type CreateDataIssueBody,
   type DataIssueContext,
+  type EnergyValues,
   type LiveValue,
 } from '@nexus/shared';
 import { createContext, useContext } from 'react';
@@ -43,6 +44,15 @@ export function useCanReport(): boolean {
   const open = useContext(ReportContext);
   return hasPermission(useAccess(), 'data_issue.report') && open !== null;
 }
+
+/**
+ * The time a report from the energy screens names (Q142, Ahmed 2026-12-15): the reading the shown values came from,
+ * so the time of the last real values when newer readings carried none (Q93). Null when no value is shown: never the
+ * time of the page or of its last refresh.
+ */
+export const energyReadingTime = (
+  item: Pick<EnergyValues, 'ts' | 'valuesTs' | 'values'>,
+): string | null => (item.values.length === 0 ? null : (item.valuesTs ?? item.ts));
 
 type ReportFields = Omit<CreateDataIssueBody, 'description'>;
 

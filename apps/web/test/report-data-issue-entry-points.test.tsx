@@ -1,4 +1,4 @@
-import type { EnergySummary, PermissionKey } from '@nexus/shared';
+import type { EnergySummary, EnergyValues, PermissionKey } from '@nexus/shared';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
@@ -131,40 +131,86 @@ describe.each([1440, 390])('at %i px', (width) => {
     }
   });
 
-  it('a Box 3 value, a site-level one too: sends the key, and shows the value without sending it', async () => {
+  const READ_AT = '2026-12-15T08:27:00.000Z';
+  const VALUES_AT = '2026-12-12T05:15:00.000Z';
+  /** Box 3 and the energy page with these fields on every asset (the page reads both endpoints). */
+  const serveEnergy = (fields: Partial<EnergyValues>) => {
     const summary = mockEnergySummary(PROJECT.id);
-    const site = { ...summary.assets[0]!, assetId: PROJECT.id, name: 'Site meter' };
-    const withSite: EnergySummary = { ...summary, siteMetrics: [site] };
-    server.use(http.get('*/v1/projects/:id/energy/summary', () => HttpResponse.json(withSite)));
-    open(`/projects/${PROJECT.id}`);
-    const { body, text } = await reportFrom(await button(`Active power, ${DG.name}`));
+    const assets = summary.assets.map((asset) => ({ ...asset, ...fields }));
+    const site = { ...assets[0]!, assetId: PROJECT.id, name: 'Site meter' };
+    const body: EnergySummary = { ...summary, assets, siteMetrics: [site] };
+    server.use(
+      http.get('*/v1/projects/:id/energy/summary', () => HttpResponse.json(body)),
+      http.get('*/v1/projects/:id/energy/assets', () =>
+        HttpResponse.json({ items: assets, nextCursor: null }),
+      ),
+    );
+  };
+
+  it.each([
+    ['the newest reading', { ts: READ_AT, valuesTs: READ_AT }, READ_AT, '15 Dec 2026, 12:27'],
+    ['an older API with no valuesTs', { ts: READ_AT }, READ_AT, '15 Dec 2026, 12:27'],
+    [
+      'the last real values (Q93)',
+      { ts: READ_AT, valuesTs: VALUES_AT },
+      VALUES_AT,
+      '12 Dec 2026, 09:15',
+    ],
+  ])(
+    'a Box 3 value and an energy row send the time of %s, not of the page (Q142)',
+    async (_name, times, dataFrom, shown) => {
+      serveEnergy(times);
+      const base = {
+        projectId: PROJECT.id,
+        assetId: DG.id,
+        dataFrom,
+        context: 'energy',
+        description: 'Looks wrong',
+      };
+      const box = open(`/projects/${PROJECT.id}`);
+      const opener = await button(`Active power, ${DG.name}`);
+      // The report is sent later than the page was loaded: neither moment is the reading's time.
+      vi.setSystemTime(NOW.getTime() + 25_000);
+      const value = await reportFrom(opener);
+      expect(value.body).toEqual({ ...base, parameterKey: 'watt' });
+      expect(value.text).toContain(`Value on the page: 312.5 kW, ${shown}`);
+      expect(value.text).toContain(`Time (Dubai)${shown}`);
+      expect(await button('Active power, Site meter')).toBeInTheDocument();
+      box.unmount();
+
+      open(`/projects/${PROJECT.id}/energy`);
+      const row = await reportFrom(await button(DG.name));
+      expect(row.body).toEqual(base);
+      expect(row.text).toContain(`Time (Dubai)${shown}`);
+    },
+  );
+
+  it.each([
+    ['no reading at all', { ts: null, valuesTs: null, receivedAt: null, values: [] }],
+    ['a reading that carried no value', { ts: READ_AT, valuesTs: null, values: [] }],
+  ])('an energy row with %s shows "—" and sends no time', async (_name, fields) => {
+    serveEnergy(fields);
+    open(`/projects/${PROJECT.id}/energy`);
+    const { body, text } = await reportFrom(await button(DG.name));
     expect(body).toEqual({
       projectId: PROJECT.id,
       assetId: DG.id,
-      parameterKey: 'watt',
       context: 'energy',
       description: 'Looks wrong',
     });
-    expect(text).toContain('Value on the page: 312.5 kW');
-    expect(await button('Active power, Site meter')).toBeInTheDocument();
+    expect(text).toContain('Time (Dubai)—');
   });
 
-  it('equipment and energy rows: send the project and the asset', async () => {
-    for (const [path, context] of [
-      ['equipment', 'equipment'],
-      ['energy', 'energy'],
-    ] as const) {
-      const { unmount } = open(`/projects/${PROJECT.id}/${path}`);
-      const { body, text } = await reportFrom(await button(DG.name));
-      expect(body).toEqual({
-        projectId: PROJECT.id,
-        assetId: DG.id,
-        context,
-        description: 'Looks wrong',
-      });
-      expect(text).toContain(PROJECT.name);
-      unmount();
-    }
+  it('an equipment row sends the project and the asset', async () => {
+    open(`/projects/${PROJECT.id}/equipment`);
+    const { body, text } = await reportFrom(await button(DG.name));
+    expect(body).toEqual({
+      projectId: PROJECT.id,
+      assetId: DG.id,
+      context: 'equipment',
+      description: 'Looks wrong',
+    });
+    expect(text).toContain(PROJECT.name);
   });
 
   it('is axe clean on the device card and the equipment page', async () => {

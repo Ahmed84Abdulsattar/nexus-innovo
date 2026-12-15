@@ -18,6 +18,8 @@ export interface ReportErrorView {
   descriptionError?: string;
   /** Sending the same report again can help. */
   retry: boolean;
+  /** A 404 to a report with a time: the same report without the time may be accepted (Q141). */
+  canLeaveOutTime?: boolean;
 }
 
 /** "in 1 minute", "in 12 minutes", "in 3 h 5 min": the `Retry-After` wait, rounded up to the minute. */
@@ -75,6 +77,7 @@ export function describeReportError(error: unknown, hasTime: boolean): ReportErr
             : 'This project or asset is no longer available to you. Nothing was sent.',
         ),
         retry: false,
+        canLeaveOutTime: hasTime,
       };
     case 409:
       return {

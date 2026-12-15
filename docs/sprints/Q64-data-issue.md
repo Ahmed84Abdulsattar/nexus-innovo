@@ -385,7 +385,8 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 - **Differences from the steps:** the table rows have a direct icon button, not a menu with one entry. "Sent from" is listed under "What will be sent", because `context` is in the body. A value on the page is repeated for reference with the words "the value is not sent". No answer and 5xx are told apart from a refusal: the report may have been stored. The 404 text also names the time when one was sent (Q110 (1)).
 - The explorer keeps the project of each charted device in the URL (`&p=<assetId>:<projectId>`), because a series names only the asset.
 - No API change. Tests: `test/report-data-issue.test.tsx`, `test/report-data-issue-entry-points.test.tsx`, `test/my-reports.test.tsx`, `e2e-api/data-issues-report.spec.ts`.
-- Questions raised: Q140 (chart ranges the API refuses), Q141 (one 404 for a lost project and for a time before the asset joined), Q142 (energy rows and Box 3 values send no time).
+- Questions raised and answered 2026-12-15 (Ahmed): Q140 (a chart range the API refuses: sent without it, said first; kept as built), Q141 (a 404 to a report with a time offers "Send without the time": the same report, once, with no `dataFrom` or `dataTo`), Q142 (energy rows and Box 3 values send the time of the values shown, `valuesTs`; no value, no time).
+- Open: Q143 (the API refuses the time of values read before the asset's first project period, although the screens show them).
 
 ### DI-06 · Web: the reports tab and the nav rule (frontend, M)
 

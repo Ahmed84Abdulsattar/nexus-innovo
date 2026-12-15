@@ -238,6 +238,7 @@ The window shows **what will be sent**: the project, the asset, the value's name
 - The report goes to the Admins, to Leadership and to the Project managers of that project. It is an in-app message, not an email. The page where they read and resolve reports is coming soon.
 - Nexus does not change DATOMS data. A report is a note from you, not a DATOMS event.
 - If sending fails, your text stays. If Nexus says it **may or may not** have been stored, check **My reports** before you send it again.
+- If Nexus says the time may be from before the asset joined the project, select **Send without the time** to send the same report without it.
 - There is a limit, normally 10 reports in an hour and 30 in a day. After that, Nexus tells you when you can try again.
 
 **My reports** lists the reports you sent in the last 90 days, with their status (Open or Resolved) and the note of whoever resolved them. Open it from the link in the report window. Reports on a project you can no longer see are not listed.

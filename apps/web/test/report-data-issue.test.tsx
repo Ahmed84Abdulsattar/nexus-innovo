@@ -8,7 +8,7 @@ import {
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReportDataIssueButton, type ReportTarget } from '../src/features/data-issues';
 import { waitText } from '../src/features/data-issues/errors';
@@ -21,7 +21,14 @@ import {
 import { mockAssets } from '../src/test/projectLive';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
-import { renderWithDialog, SIGNED_OUT, signedIn, VIEWER, without } from './data-issue-helpers';
+import {
+  renderWithDialog,
+  setWidth,
+  SIGNED_OUT,
+  signedIn,
+  VIEWER,
+  without,
+} from './data-issue-helpers';
 
 /** DI-05: the report dialog against the MSW fake of `POST /v1/data-issues` (docs/10). */
 const NOW = new Date('2026-12-15T08:30:00.000Z');
@@ -71,6 +78,14 @@ async function openDialog(target?: ReportTarget, access = signedIn(VIEWER)) {
 }
 /** Types at once (userEvent.type is slow for long or hostile text). */
 const fill = (text: string) => fireEvent.change(box(), { target: { value: text } });
+
+async function axeClean() {
+  const result = await axe.run(document.body, {
+    // jsdom has no layout: contrast is checked by test/tokens-contrast and the e2e spec.
+    rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
+  });
+  expect(result.violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
+}
 
 async function failWith(failure: FakeProblem | 'network', target?: ReportTarget) {
   fake.failNext(failure);
@@ -395,6 +410,131 @@ describe('refusals', () => {
   });
 });
 
+describe.each([1440, 390])('a 404 to a report with a time (Q141), at %i px', (width) => {
+  beforeEach(() => setWidth(width));
+  afterEach(() => vi.unstubAllGlobals());
+  const TEXT = 'Fuel reads 0 but the tank is full';
+  const withoutTime = () =>
+    within(dialog()).queryByRole('button', { name: 'Send without the time' });
+  const NO_TIME = {
+    projectId: PROJECT.id,
+    assetId: ASSET.id,
+    parameterKey: 'fuel_lvl',
+    context: 'device_card',
+    description: TEXT,
+  };
+
+  it('offers the same report without the time, says what changes, and sends exactly that', async () => {
+    const { user } = await failWith({ status: 404 });
+    expect(withoutTime()).toHaveAccessibleDescription(
+      'You can send the same report without the time, 15 Dec 2026, 12:10. Nothing else changes.',
+    );
+    await user.click(withoutTime()!);
+    const message = await within(dialog()).findByText(/^Sent without the time\./);
+    expect(message).toHaveFocus();
+    expect(fake.posted).toEqual([{ ...NO_TIME, dataFrom: READ_AT }, NO_TIME]);
+    expect(fake.reports).toHaveLength(1);
+    expect(fake.reports[0]).toMatchObject({ dataFrom: null, dataTo: null, description: TEXT });
+  });
+
+  it('leaves out both ends of a range', async () => {
+    const dataTo = '2026-12-15T08:20:00.000Z';
+    const { user } = await failWith({ status: 404 }, { ...TARGET, shown: undefined, dataTo });
+    expect(withoutTime()).toHaveAccessibleDescription(/15 Dec 2026, 12:10 to 15 Dec 2026, 12:20/);
+    await user.click(withoutTime()!);
+    await within(dialog()).findByText(/^Sent without the time\./);
+    expect(fake.posted).toEqual([{ ...NO_TIME, dataFrom: READ_AT, dataTo }, NO_TIME]);
+  });
+
+  it('works by keyboard, and a second 404 is the plain message with no such button', async () => {
+    const { user } = await failWith({ status: 404 });
+    fake.failNext({ status: 404 });
+    withoutTime()!.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(within(dialog()).getByRole('alert')).toHaveTextContent(
+        'This project or asset is no longer available to you. Nothing was sent.',
+      ),
+    );
+    expect(within(dialog()).getByRole('alert')).not.toHaveTextContent('joined');
+    expect(withoutTime()).toBeNull();
+    // The pressed button is gone; the keyboard is on Send, and the text and the choice are kept.
+    expect(send()).toHaveFocus();
+    expect(box()).toHaveValue(TEXT);
+    const sent = within(dialog()).getByRole('region', { name: 'What will be sent' });
+    expect(sent).toHaveTextContent(
+      'You chose to send the report without the time, 15 Dec 2026, 12:10.',
+    );
+    await user.keyboard('{Enter}');
+    await within(dialog()).findByText(/^Sent without the time\./);
+    expect(fake.posted.slice(1)).toEqual([NO_TIME, NO_TIME]);
+  });
+
+  it('sends once for a double press, with either button, and is read-only meanwhile', async () => {
+    await failWith({ status: 404 });
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post('*/v1/data-issues', async ({ request }) => {
+        await gate;
+        return fake.create(request);
+      }),
+    );
+    const button = withoutTime()!;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(within(dialog()).getByText('Sending…')).toHaveFocus());
+    expect(box()).toHaveAttribute('readonly');
+    fireEvent.click(within(dialog()).getByText('Sending…'));
+    release();
+    await within(dialog()).findByText(/^Sent without the time\./);
+    expect(fake.posted).toHaveLength(2);
+    expect(fake.reports).toHaveLength(1);
+  });
+
+  it('no answer, then "Try again" inside a minute: still without the time, stored once', async () => {
+    const { user } = await failWith({ status: 404 });
+    // Stored, but the answer is lost on the way.
+    server.use(
+      http.post(
+        '*/v1/data-issues',
+        async ({ request }) => {
+          await fake.create(request);
+          return HttpResponse.error();
+        },
+        { once: true },
+      ),
+    );
+    await user.click(withoutTime()!);
+    await waitFor(() => expect(send()).toHaveTextContent('Try again'));
+    expect(withoutTime()).toBeNull();
+    await user.click(send());
+    await within(dialog()).findByText(/^Sent without the time\./);
+    expect(fake.posted.slice(1)).toEqual([NO_TIME, NO_TIME]);
+    expect(fake.reports).toHaveLength(1);
+  });
+
+  it('is not offered when no time was sent, or for another refusal', async () => {
+    const first = await failWith({ status: 404 }, { ...TARGET, dataFrom: null });
+    expect(withoutTime()).toBeNull();
+    first.unmount();
+    // Left out already, because the API would refuse it (Q140).
+    const second = await failWith(
+      { status: 404 },
+      { ...TARGET, dataFrom: '2026-12-16T08:00:00.000Z' },
+    );
+    expect(withoutTime()).toBeNull();
+    second.unmount();
+    await failWith({ status: 409, code: 'data_busy' });
+    expect(withoutTime()).toBeNull();
+  });
+
+  it('is axe clean with the button', async () => {
+    await failWith({ status: 404 });
+    await axeClean();
+  });
+});
+
 describe('the typed text is never lost', () => {
   it('survives Cancel, Esc and the link, for the same subject only', async () => {
     const { user, update } = await openDialog();
@@ -435,6 +575,43 @@ describe('the typed text is never lost', () => {
   });
 });
 
+describe('a click outside', () => {
+  const clickOutside = () => {
+    const overlay = document.querySelector('[data-report-dialog]')!.previousElementSibling!;
+    fireEvent.pointerDown(overlay);
+    fireEvent.mouseDown(overlay);
+    fireEvent.click(overlay);
+  };
+
+  it('closes the form (the draft is kept), but not a report on its way or just sent', async () => {
+    const { user } = await openDialog();
+    fill('Outside');
+    clickOutside();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(opener());
+    expect(box()).toHaveValue('Outside');
+
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post('*/v1/data-issues', async ({ request }) => {
+        await gate;
+        return fake.create(request);
+      }),
+    );
+    fireEvent.click(send());
+    await within(dialog()).findByText('Sending…');
+    clickOutside();
+    expect(dialog()).toBeInTheDocument();
+    release();
+    await within(dialog()).findByText(/^Sent\./);
+    clickOutside();
+    expect(dialog()).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
 describe('keyboard and accessibility', () => {
   it('opens and sends by keyboard, keeps Tab inside and gives focus back to the opener', async () => {
     const user = userEvent.setup();
@@ -460,17 +637,10 @@ describe('keyboard and accessibility', () => {
   });
 
   it('is axe clean: form, refusal and success', async () => {
-    const check = async () => {
-      const result = await axe.run(document.body, {
-        // jsdom has no layout: contrast is checked by test/tokens-contrast and the e2e spec.
-        rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
-      });
-      expect(result.violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
-    };
     const { user } = await failWith({ status: 409, code: 'data_busy' });
-    await check();
+    await axeClean();
     await user.click(send());
     await within(dialog()).findByText(/^Sent\./);
-    await check();
+    await axeClean();
   });
 });

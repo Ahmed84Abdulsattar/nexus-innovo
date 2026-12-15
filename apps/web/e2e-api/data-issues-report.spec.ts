@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { type Query, withDb } from './db';
 
 // "Report a data issue" and "My reports" (DI-05) against the REAL local API (AUTH_MODE=dev) and this run's own
@@ -232,6 +232,112 @@ for (const run of [
       await expect(row).not.toContainText('Demo');
       await checkPage(page, 'main');
       await shot(page, `di-05-mine-${run.name}`);
+    });
+
+    test('energy: a Box 3 value and an energy row send the time of the last real values, shown in My reports', async ({
+      page,
+    }) => {
+      // The newest readings carried no values (Q93): the page shows the values of an hour ago with their own time.
+      const valuesTs = await withDb(
+        async (q) =>
+          (
+            (await q(
+              `UPDATE telemetry.latest_packet SET values_ts = date_trunc('milliseconds', now()) - interval '1 hour'
+                WHERE asset_id = $1 RETURNING values_ts`,
+              [generatorId],
+            )) as { rows: { values_ts: Date }[] }
+          ).rows[0]!.values_ts,
+      );
+      await page.addInitScript((theme) => localStorage.setItem('nexus.theme', theme), run.theme);
+      await page.goto('/');
+      await signInAsViewer(page);
+      const dialog = page.getByRole('dialog', { name: 'Report a data issue' });
+      const report = async (opener: Locator, text: string) => {
+        await opener.click();
+        await expect(dialog.locator(`time[datetime="${valuesTs.toISOString()}"]`)).not.toHaveCount(
+          0,
+        );
+        await dialog.getByRole('textbox').fill(text);
+        await dialog.getByRole('button', { name: 'Send' }).click();
+        await expect(dialog.getByText(/^Sent\./)).toBeVisible();
+      };
+
+      await page.goto(`/projects/${PROJECT_01}/energy?q=E2E+DI`);
+      await report(
+        page.getByRole('button', { name: `Report a data issue: ${GENERATOR}` }),
+        `Energy row ${run.name}`,
+      );
+      await page.goto(`/projects/${PROJECT_01}`);
+      const value = page.getByRole('button', {
+        name: `Report a data issue: Active power, ${GENERATOR}`,
+      });
+      if (run.width < 768) {
+        // On a phone the boxes are a tab, and each box is closed until "Details" is pressed.
+        await page.getByRole('tab', { name: 'Boxes' }).click();
+        await page
+          .getByRole('region', { name: 'Energy' })
+          .getByRole('button', { name: 'Details' })
+          .click();
+      }
+      await report(value, `Box 3 ${run.name}`);
+
+      const stored = await withDb(
+        async (q) =>
+          (
+            (await q(
+              `SELECT context, parameter_key, data_from, data_to FROM events.data_issue
+                WHERE asset_id = $1 ORDER BY reported_at`,
+              [generatorId],
+            )) as { rows: Record<string, unknown>[] }
+          ).rows,
+      );
+      const time = { context: 'energy', data_from: valuesTs, data_to: null };
+      expect(stored).toEqual([
+        { ...time, parameter_key: null },
+        { ...time, parameter_key: 'e2e_kw' },
+      ]);
+
+      await dialog.getByRole('link', { name: 'My reports' }).click();
+      for (const text of [`Energy row ${run.name}`, `Box 3 ${run.name}`]) {
+        const row = page.getByRole('article').filter({ hasText: text });
+        await expect(row.locator(`time[datetime="${valuesTs.toISOString()}"]`)).toBeVisible();
+      }
+    });
+
+    test('a time from before the asset joined the project: "Send without the time" stores one report', async ({
+      page,
+    }) => {
+      await page.addInitScript((theme) => localStorage.setItem('nexus.theme', theme), run.theme);
+      await page.goto('/');
+      await signInAsViewer(page);
+      await page.goto(`/assets/${generatorId}`);
+      const opener = page.getByRole('button', { name: 'Report a data issue: Fuel level' });
+      await opener.click();
+      // While the page is open the asset turns out to have joined the project only now.
+      await withDb((q) =>
+        q('UPDATE core.asset_project_period SET valid_from = now() WHERE asset_id = $1', [
+          generatorId,
+        ]),
+      );
+      const dialog = page.getByRole('dialog', { name: 'Report a data issue' });
+      await dialog.getByRole('textbox').fill('No time');
+      await dialog.getByRole('button', { name: 'Send' }).click();
+      const withoutTime = dialog.getByRole('button', { name: 'Send without the time' });
+      await expect(withoutTime).toBeVisible();
+      await expect(dialog.getByRole('textbox')).toHaveValue('No time');
+      await withoutTime.scrollIntoViewIfNeeded();
+      await checkPage(page, '[role=dialog]');
+      await shot(page, `di-05-no-time-${run.name}`);
+      await withoutTime.dblclick();
+      await expect(dialog.getByText(/^Sent without the time\./)).toBeVisible();
+      expect((await storedReports()).map(({ id: _id, ...row }) => row)).toEqual([
+        {
+          context: 'device_card',
+          parameter_key: 'e2e_fuel',
+          description: 'No time',
+          has_time: false,
+        },
+      ]);
     });
 
     test('an equipment row reports the project and the asset', async ({ page }) => {

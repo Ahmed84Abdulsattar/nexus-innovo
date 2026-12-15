@@ -13,7 +13,7 @@ import {
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
 import { Freshness } from '../../../components/data/Freshness';
-import { ReportDataIssueButton } from '../../data-issues';
+import { energyReadingTime, ReportDataIssueButton } from '../../data-issues';
 import { FreshnessSummary, type ProjectRef } from './EquipmentBox';
 import { LiveBox } from './LiveBox';
 import { ReportedValues } from './ReportedValues';
@@ -46,11 +46,12 @@ function EnergyRow({ item, project }: { item: EnergyValues; project: ProjectRef 
                   project,
                   asset: { id: item.assetId, name: item.name },
                   parameter: { key: entry.key, displayName: entry.displayName },
+                  dataFrom: energyReadingTime(item),
                   shown: {
                     value: entry.value,
                     unit: entry.unit,
                     displayFormat: entry.displayFormat,
-                    at: item.valuesTs ?? item.ts,
+                    at: energyReadingTime(item),
                   },
                 }}
               />

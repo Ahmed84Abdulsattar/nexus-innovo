@@ -17,12 +17,19 @@ import { ErrorState } from '../../components/feedback';
 import { Button } from '../../components/ui';
 import { cn } from '../../components/ui/cn';
 import { formatDubaiFull } from '../../lib/format-dubai';
-import { describeReportError } from './errors';
+import { describeReportError, type ReportErrorView } from './errors';
 import { contextLabel, MY_REPORTS_PATH, REPORT_HINT, REPORT_LABEL } from './labels';
 import { reportFields, type ReportTarget } from './report';
 
 const numbers = new Intl.NumberFormat('en-AE');
 const descriptionSchema = dataIssueTextSchema();
+
+/** The same report with no time (Q141). */
+const omitTime = (target: ReportTarget): ReportTarget => ({
+  ...target,
+  dataFrom: undefined,
+  dataTo: undefined,
+});
 
 /** Said when the API would refuse the time on the page (`reportFields`). */
 const TIME_LEFT_OUT = `The time on the page is not sent: a report can only name a time from ${new Date(HISTORY_MIN_TIME).getUTCFullYear()} to now, and a range of at most ${DATA_ISSUE_DATA_RANGE_MAX_DAYS} days. You can write it in the description.`;
@@ -54,9 +61,25 @@ const name = (text: string | null | undefined, missing: string) =>
 
 const when = (iso: string) => <time dateTime={iso}>{formatDubaiFull(iso) ?? iso}</time>;
 
+/** The time or range of the page, as the dialog writes it. */
+const timeOf = ({ dataFrom, dataTo }: ReportTarget): ReactNode =>
+  dataFrom ? (
+    <>
+      {when(dataFrom)}
+      {dataTo ? <> to {when(dataTo)}</> : null}
+    </>
+  ) : null;
+
 /** "What will be sent": every field of the request except the description, read-only (plan DI-05 step 1). */
-function WhatIsSent({ target, timeLeftOut }: { target: ReportTarget; timeLeftOut: boolean }) {
-  const { dataFrom, dataTo, parameter } = target;
+function WhatIsSent({
+  target,
+  noTime,
+}: {
+  target: ReportTarget;
+  /** Why the time on the page is not sent; undefined when it is, or when there is none. */
+  noTime: ReactNode;
+}) {
+  const { parameter } = target;
   return (
     <dl className="divide-y divide-border">
       <Row label="Project">{name(target.project.name, 'Name not known')}</Row>
@@ -73,17 +96,8 @@ function WhatIsSent({ target, timeLeftOut }: { target: ReportTarget; timeLeftOut
         )}
       </Row>
       <Row label="Time (Dubai)">
-        {dataFrom && !timeLeftOut ? (
-          <>
-            {when(dataFrom)}
-            {dataTo ? <> to {when(dataTo)}</> : null}
-          </>
-        ) : (
-          <Missing srLabel="None" />
-        )}
-        {timeLeftOut ? (
-          <span className="mt-1 block text-xs text-fg-muted">{TIME_LEFT_OUT}</span>
-        ) : null}
+        {target.dataFrom && !noTime ? timeOf(target) : <Missing srLabel="None" />}
+        {noTime ? <span className="mt-1 block text-xs text-fg-muted">{noTime}</span> : null}
       </Row>
       <Row label="Sent from">{contextLabel(target.context)}</Row>
     </dl>
@@ -118,13 +132,16 @@ export function ReportDataIssueDialog({
   const [sent, setSent] = useState(false);
   const send = useSendDataIssue();
   const sending = useRef(false);
+  // Q141: the user chose to send without the time, after the API answered 404 to the report with it.
+  const [withoutTime, setWithoutTime] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
 
-  const { fields, timeLeftOut } = reportFields(target);
-  const failure = send.isError
-    ? describeReportError(send.error, fields.dataFrom !== undefined)
-    : undefined;
+  const { timeLeftOut } = reportFields(target);
+  // Kept on screen until the next answer, so nothing moves under the pointer of a double press.
+  const [failure, setFailure] = useState<ReportErrorView & { attempt: number }>();
+  const attempts = useRef(0);
   const length = storedLength(text);
   const problem = textProblem(text);
   // "Must not be empty." only after Send was pressed; too long or too many lines at once.
@@ -138,9 +155,9 @@ export function ReportDataIssueDialog({
   }, [sent]);
   useEffect(() => {
     if (failure?.descriptionError) textarea.current?.focus();
-  }, [failure?.descriptionError]);
+  }, [failure]);
 
-  const submit = async () => {
+  const submit = async (leaveOutTime = withoutTime) => {
     // A ref, not state: two clicks in one frame must still send once.
     if (sending.current) return;
     setAsked(true);
@@ -150,13 +167,24 @@ export function ReportDataIssueDialog({
       return;
     }
     sending.current = true;
+    if (leaveOutTime && !withoutTime) {
+      setWithoutTime(true);
+      // "Send without the time" goes away with the next answer; the keyboard stays in the dialog.
+      sendButton.current?.focus();
+    }
+    const { fields } = reportFields(leaveOutTime ? omitTime(target) : target);
     try {
       await send.mutateAsync({ ...fields, description: parsed.data });
       // Also when the dialog was closed meanwhile: stored text is no longer a draft.
       draft.write('');
       setSent(true);
-    } catch {
-      // Shown from `send.error`. The text stays in the box and in the draft.
+    } catch (error) {
+      // The text stays in the box and in the draft.
+      attempts.current += 1;
+      setFailure({
+        ...describeReportError(error, fields.dataFrom !== undefined),
+        attempt: attempts.current,
+      });
     } finally {
       sending.current = false;
     }
@@ -173,6 +201,10 @@ export function ReportDataIssueDialog({
         <Dialog.Overlay className="fixed inset-0 z-[60] bg-brand-slate/60" />
         <Dialog.Content
           data-report-dialog=""
+          onInteractOutside={(event) => {
+            // The dialog gets smaller once the report is sent: the second click of a double press must not close it.
+            if (busy || sent) event.preventDefault();
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             textarea.current?.focus();
@@ -197,7 +229,7 @@ export function ReportDataIssueDialog({
             <>
               <Dialog.Description asChild>
                 <p ref={done} tabIndex={-1} className="mt-3 text-sm outline-none">
-                  Sent. You can follow it in{' '}
+                  {withoutTime ? 'Sent without the time.' : 'Sent.'} You can follow it in{' '}
                   <Link
                     to={MY_REPORTS_PATH}
                     onClick={onClose}
@@ -232,7 +264,16 @@ export function ReportDataIssueDialog({
                 <h3 id={`${ids}-sent`} className="font-medium">
                   What will be sent
                 </h3>
-                <WhatIsSent target={target} timeLeftOut={timeLeftOut} />
+                <WhatIsSent
+                  target={target}
+                  noTime={
+                    withoutTime ? (
+                      <>You chose to send the report without the time, {timeOf(target)}.</>
+                    ) : timeLeftOut ? (
+                      TIME_LEFT_OUT
+                    ) : undefined
+                  }
+                />
               </section>
               {target.shown ? (
                 <p className="mt-3 text-sm [overflow-wrap:anywhere]" data-shown-value="">
@@ -266,7 +307,7 @@ export function ReportDataIssueDialog({
                 onChange={(event) => {
                   setText(event.target.value);
                   draft.write(event.target.value);
-                  if (send.isError) send.reset();
+                  setFailure(undefined);
                 }}
                 className={cn(
                   'mt-1 block min-h-28 w-full resize-y rounded-md border bg-surface-raised p-3 text-sm text-fg',
@@ -286,9 +327,27 @@ export function ReportDataIssueDialog({
                 </p>
               ) : null}
               {failure ? (
-                <div className="mt-3">
+                // A new answer is a new alert, also when it says the same.
+                <div key={failure.attempt} className="mt-3">
                   <ErrorState error={failure.view} />
                   <p className="mt-1 text-xs text-fg-muted">Your text is kept.</p>
+                  {failure.canLeaveOutTime ? (
+                    <div className="mt-3">
+                      <p id={`${ids}-no-time`} className="text-sm">
+                        You can send the same report without the time, {timeOf(target)}. Nothing
+                        else changes.
+                      </p>
+                      <Button
+                        variant="secondary"
+                        className="mt-2 aria-disabled:cursor-wait aria-disabled:opacity-60"
+                        aria-disabled={busy || undefined}
+                        aria-describedby={`${ids}-no-time`}
+                        onClick={() => void submit(true)}
+                      >
+                        Send without the time
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
@@ -304,6 +363,7 @@ export function ReportDataIssueDialog({
                 </Dialog.Close>
                 {/* aria-disabled, not disabled: a disabled button would drop the keyboard focus. */}
                 <Button
+                  ref={sendButton}
                   type="submit"
                   aria-disabled={busy || undefined}
                   className="aria-disabled:cursor-wait aria-disabled:opacity-60"
