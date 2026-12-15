@@ -10,6 +10,7 @@ import { hasPermission, useAccess } from '../../auth';
 import { api } from '../client';
 import { integrationKey } from './useIntegrationHealth';
 import { NO_PROJECT_FILTERS, fetchProjects, projectsQueryKey } from './useProjects';
+import { sourceSitesKey } from './useSourceSites';
 
 /** The linking to-do list (S3-05, docs/10 `/admin/link-todo`, `admin.integrations`, all-projects admins). */
 export const linkTodoKey = ['admin', 'link-todo'] as const;
@@ -38,10 +39,11 @@ function required<T>(data: T | undefined, what: string): T {
   return data;
 }
 
-/** Oldest first, "Load more" paging by cursor. */
-export function useLinkTodos(filters: LinkTodoFilters) {
+/** Oldest first, "Load more" paging by cursor. Asked only while `enabled` (its tab is open). */
+export function useLinkTodos(filters: LinkTodoFilters, enabled = true) {
   return useInfiniteQuery({
     queryKey: [...linkTodoKey, 'list', filters],
+    enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       const { data } = await api.GET('/v1/admin/link-todo', {
@@ -65,7 +67,8 @@ export function useLinkTodos(filters: LinkTodoFilters) {
 
 /**
  * A write changes the item, the open counts on integration health and (for a confirm) the project's
- * sources, so the lists are refetched rather than patched: the API is the only place that knows the result.
+ * sources, which the DATOMS sites tab and the project page show, so the lists are refetched rather than
+ * patched: the API is the only place that knows the result.
  */
 function useRefetchAfterWrite() {
   const queryClient = useQueryClient();
@@ -73,6 +76,8 @@ function useRefetchAfterWrite() {
     Promise.all([
       queryClient.invalidateQueries({ queryKey: linkTodoKey }),
       queryClient.invalidateQueries({ queryKey: integrationKey }),
+      queryClient.invalidateQueries({ queryKey: sourceSitesKey }),
+      queryClient.invalidateQueries({ queryKey: [...projectsQueryKey, 'detail'] }),
     ]);
 }
 

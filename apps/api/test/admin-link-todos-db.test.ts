@@ -325,6 +325,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await auditCount()).toBe(auditBefore + 2);
       });
 
+      it('a site the source no longer lists can still be confirmed, and the answer says so (Q170, Q124)', async () => {
+        const project = await makeProject('Gone Site Project');
+        const todo = await makeTodo({
+          name: 'Gone Site Project',
+          suggested: project,
+          extra: { recordRetired: true },
+        });
+        const res = await call('POST', `/admin/link-todo/${todo.id}/confirm`, 'admin');
+        expect(res.statusCode, res.body).toBe(201);
+        const { item, link } = adminLinkTodoConfirmResultSchema.parse(res.json());
+        expect(item).toMatchObject({ status: 'linked', recordRetired: true });
+        expect(link).toMatchObject({ projectId: project, linkMethod: 'admin', retiredAt: null });
+      });
+
       it('keeps only the site id and name of the to-do payload in source_payload (I1)', async () => {
         const p = await makeProject('Payload site');
         const todo = await makeTodo({

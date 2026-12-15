@@ -431,6 +431,45 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       }
     });
 
+    it('recordRetired is true only for the JSON value true on a site; anything else is false and never fails the list (Q170)', async () => {
+      await q('TRUNCATE integration.link_todo');
+      const gone = await todo('site', 'rr-true', { reason: 'name_match', recordRetired: true });
+      const others = [
+        await todo('site', 'rr-false', { reason: 'name_match', recordRetired: false }),
+        await todo('site', 'rr-missing', { reason: 'name_match' }),
+        ...(await Promise.all(
+          ['true', 1, null, {}, [true]].map((value, i) =>
+            todo('site', `rr-malformed-${i}`, { reason: 'name_match', recordRetired: value }),
+          ),
+        )),
+        // Payloads that are not an object at all.
+        await todo('site', 'rr-array', [{ recordRetired: true }]),
+        await todo('site', 'rr-text', 'recordRetired' as unknown as object),
+        await todo('site', 'rr-null', null as unknown as object),
+        // Another kind never carries it.
+        await todo('asset', 'rr-asset', { reason: 'no_site', recordRetired: true }),
+      ];
+      const res = await call('GET', '/admin/link-todo?limit=50', 'admin');
+      expect(res.statusCode, res.body).toBe(200);
+      const items = adminLinkTodoPageSchema.parse(res.json()).items;
+      const flags = new Map(items.map((i) => [i.id, i.recordRetired]));
+      expect(items).toHaveLength(others.length + 1);
+      expect(flags.get(gone)).toBe(true);
+      expect(others.map((id) => flags.get(id))).toEqual(others.map(() => false));
+    });
+
+    it('without access the answer is the same 401 or 403 as before, with nothing of the item in it (Q170)', async () => {
+      await q('TRUNCATE integration.link_todo');
+      await todo('site', 'rr-secret', { reason: 'name_match', recordRetired: true });
+      expect((await call('GET', '/admin/link-todo')).statusCode).toBe(401);
+      for (const user of NON_ADMINS) {
+        const res = await call('GET', '/admin/link-todo', user);
+        expect(res.statusCode).toBe(403);
+        expect(res.headers['content-type']).toContain('application/problem+json');
+        expect(res.body).not.toMatch(/recordRetired|rr-secret/);
+      }
+    });
+
     it.each(NON_ADMINS)('%s gets 403', async (user) => {
       expect((await call('GET', '/admin/link-todo', user)).statusCode).toBe(403);
     });

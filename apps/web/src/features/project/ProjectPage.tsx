@@ -31,6 +31,7 @@ import { EnergyBox } from './components/EnergyBox';
 import { EquipmentBox } from './components/EquipmentBox';
 import { ProjectStateTag } from './components/ProjectStateTag';
 import { panelId, ProjectViewTabs, tabId, type ProjectView } from './components/ProjectViewTabs';
+import { SourceSites } from './components/SourceSites';
 import { useAssetAccess } from './useAssetAccess';
 
 /** The map centres on one asset at this zoom (a site is a few hundred metres wide). */
@@ -173,6 +174,7 @@ function ProjectView({
               </span>
             </span>
           }
+          below={<SourceSites sites={project.sourceSites} />}
           actions={
             <Button asChild variant="secondary">
               <Link to="/">Back to portfolio</Link>

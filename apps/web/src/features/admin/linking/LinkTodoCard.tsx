@@ -1,9 +1,9 @@
-import { Link } from 'react-router';
 import type { AdminLinkTodo } from '@nexus/shared';
 import { useProjectNames } from '../../../api/queries';
 import { Button, Tag } from '../../../components/ui';
 import { Dash, Row, When } from '../integrations/format';
-import { entityLabel, reasonView } from './reasons';
+import { ProjectLink, SitePosition, SourceText } from './fields';
+import { entityLabel, reasonView, UNLISTED_CONFIRM, UNLISTED_SITE } from './reasons';
 
 /** A suggestion the admin may confirm: an open site item with a suggested project that is not blocked. */
 export function canConfirm(item: AdminLinkTodo): boolean {
@@ -20,17 +20,6 @@ const STATUS_TAGS: Record<AdminLinkTodo['status'], { label: string; hollow: bool
   linked: { label: 'Linked', hollow: false },
   ignored: { label: 'Dismissed', hollow: true },
 };
-
-function ProjectLink({ id, name }: { id: string; name: string | null | undefined }) {
-  return (
-    <Link
-      to={`/projects/${encodeURIComponent(id)}`}
-      className="inline-flex min-h-11 items-center font-medium underline underline-offset-2"
-    >
-      {name ?? 'Unnamed project'}
-    </Link>
-  );
-}
 
 function Candidates({ ids }: { ids: readonly string[] }) {
   const { names, loading, error } = useProjectNames(ids.length > 0);
@@ -62,8 +51,9 @@ function Candidates({ ids }: { ids: readonly string[] }) {
 }
 
 /**
- * One to-do item as the worker recorded it: the source id and name exactly as reported, why it is here
- * (with the code), the suggested project or the candidates, and the actions for an open item.
+ * One to-do item as the worker recorded it: the source id and name exactly as reported, the type and position of a
+ * site ("—" when the source gave none), why it is here (with the code) and what the admin can do, the suggested
+ * project or the candidates, and the actions for an open item.
  */
 export function LinkTodoCard({
   item,
@@ -84,7 +74,7 @@ export function LinkTodoCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h2 id={titleId} className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">
-          {item.name ?? <Dash why="The source gave no name" />}
+          <SourceText value={item.name} why="The source gave no name" />
         </h2>
         <span className="flex flex-wrap gap-1.5">
           <Tag label={entityLabel(item.entityType)} />
@@ -97,17 +87,40 @@ export function LinkTodoCard({
           <code className="text-xs">{item.externalId}</code>
         </Row>
         <Row label="Source system">{item.sourceSystem}</Row>
+        {item.entityType === 'site' ? (
+          <>
+            <Row label="Site type">
+              <SourceText value={item.siteTypeName} why="The source gave no site type" />
+            </Row>
+            <Row label="Position">
+              <SitePosition latitude={item.latitude} longitude={item.longitude} />
+            </Row>
+          </>
+        ) : null}
         <Row label="Why it is here">
           {reason ? (
             <>
               <span className="font-medium">{reason.label}</span>{' '}
               <code className="text-xs text-fg-muted">({item.reason})</code>
               <span className="mt-0.5 block text-fg-muted">{reason.text}</span>
+              {reason.action && item.status === 'open' ? (
+                <span className="mt-1 block">
+                  <span className="font-medium">What you can do:</span> {reason.action}
+                </span>
+              ) : null}
             </>
           ) : (
             <Dash why="The worker gave no reason" />
           )}
         </Row>
+        {item.recordRetired && item.status === 'open' && !reason?.saysUnlisted ? (
+          <Row label="In the DATOMS list">
+            <span className="font-medium">{UNLISTED_SITE}</span>
+            {canConfirm(item) ? (
+              <span className="mt-0.5 block text-fg-muted">{UNLISTED_CONFIRM}</span>
+            ) : null}
+          </Row>
+        ) : null}
         <Row label="Created">
           <When iso={item.createdAt} />
         </Row>

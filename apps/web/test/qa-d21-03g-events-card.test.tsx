@@ -19,7 +19,7 @@ import { server } from '../src/test/server';
 /**
  * QA of D21-03g on the merged branch: the events card for every recorded run status and off state, stale runs, details
  * the page cannot use, Dubai times over a day edge, the keyboard, axe at 390 and 1440 px, and what the budget panel
- * does with `siteCalls` (sent by the API since D21-06g; its column is D21-06h).
+ * does with `siteCalls` (sent by the API since D21-06g; its column was added by D21-06h).
  */
 const NOW = '2026-12-01T09:00:00.000Z';
 const at = (secondsAgo: number) => new Date(Date.parse(NOW) - secondsAgo * 1000).toISOString();
@@ -391,6 +391,40 @@ describe('budget panel with sites calls in the answer (column: D21-06h)', () => 
     expect(panel).not.toHaveTextContent('%');
   });
 
-  // Until D21-06h the shown parts are lower than "Calls" by exactly the sites calls (15n against 12n above).
-  it.todo('D21-06h: a "Sites calls" column, so the parts shown add up to "Calls"');
+  it('D21-06h: a "Sites calls" column, so the parts shown add up to "Calls"', async () => {
+    show(health());
+    const panel = await section('DATOMS call budget');
+    const table = within(panel).getByRole('table');
+    const headers = within(table)
+      .getAllByRole('columnheader')
+      .map((h) => h.textContent);
+    const list = within(panel).getByRole('list', { name: 'Calls and credits per window' });
+    const toNumber = (text: string | null | undefined) => Number((text ?? '').replace(/,/g, ''));
+    const PARTS = ['Bulk reads', 'Asset list', 'Events calls', 'Sites calls'];
+    for (const [i, n] of [7, 11, 13].entries()) {
+      const cells = within(within(table).getAllByRole('row')[i + 1] as HTMLElement).getAllByRole(
+        'cell',
+      );
+      const phone = within(list).getAllByRole('listitem')[i] as HTMLElement;
+      const inTable = (label: string) => toNumber(cells[headers.indexOf(label)]?.textContent);
+      const onPhone = (label: string) =>
+        toNumber(within(phone).getByText(label).nextElementSibling?.textContent);
+      for (const read of [inTable, onPhone]) {
+        expect(read('Sites calls')).toBe(3 * n);
+        expect(PARTS.reduce((sum, label) => sum + read(label), 0)).toBe(read('Calls'));
+      }
+    }
+  });
+
+  it('D21-06h: "—", never 0, when the answer has no sites count (an older API)', async () => {
+    const h = health();
+    for (const w of h.budget.windows) delete w.siteCalls;
+    show(h);
+    const panel = await section('DATOMS call budget');
+    const list = within(panel).getByRole('list', { name: 'Calls and credits per window' });
+    const first = within(list).getAllByRole('listitem')[0] as HTMLElement;
+    expect(within(first).getByText('Sites calls').nextElementSibling).toHaveTextContent(
+      '—Not reported',
+    );
+  });
 });

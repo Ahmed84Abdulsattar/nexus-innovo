@@ -12,7 +12,14 @@ import {
   statusTag,
   words,
 } from './format';
-import { EventsOffNotice, EventsSyncRows, eventsDetails, eventsOffCode } from './EventsSync';
+import {
+  CatalogueSyncRows,
+  catalogueDetails,
+  catalogueWarningHelp,
+  sitesOff,
+} from './CatalogueSync';
+import { EVENTS_OFF_TEXT, EventsSyncRows, eventsDetails, eventsOffCode } from './EventsSync';
+import { OffNotice } from './OffNotice';
 import { RunHistory } from './RunHistory';
 
 /**
@@ -61,8 +68,12 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
   const last = job.lastRun;
   const tag = last ? statusTag(last.status) : undefined;
   const headingId = `job-${job.job}`;
-  // Only the events job has an "off" state, and only when its last run recorded one (D21-03g).
-  const offCode = job.job === 'events_sync' ? eventsOffCode(eventsDetails(last)) : null;
+  // The events job and the catalogue's sites step have an "off" state, only when the last run recorded one.
+  const eventsCode = job.job === 'events_sync' ? eventsOffCode(eventsDetails(last)) : null;
+  const off =
+    job.job === 'catalogue_sync'
+      ? sitesOff(catalogueDetails(last))
+      : eventsCode && { code: eventsCode, ...EVENTS_OFF_TEXT[eventsCode] };
   return (
     <Card aria-labelledby={headingId} data-job={job.job} className="min-w-0">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
@@ -79,7 +90,7 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
         )}
       </div>
 
-      {offCode && last ? <EventsOffNotice code={offCode} run={last} /> : null}
+      {off && last ? <OffNotice {...off} run={last} /> : null}
 
       <dl>
         <Row label="Last run started">
@@ -159,6 +170,7 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
           )
         ) : null}
 
+        {job.job === 'catalogue_sync' ? <CatalogueSyncRows run={last} /> : null}
         {job.job === 'events_sync' ? <EventsSyncRows run={last} /> : null}
       </dl>
 
@@ -181,14 +193,18 @@ export function JobCard({ job, generatedAt }: { job: JobHealth; generatedAt: str
           <p className="mt-1 text-sm text-fg-muted">None recorded.</p>
         ) : (
           <ul className="mt-1 flex flex-col gap-1 text-sm">
-            {job.warnings24h.map((w) => (
-              <li key={w.code} className="flex flex-wrap items-baseline gap-x-2">
-                <Tag label={words(w.code)} token="status-idle" />
-                <span>
-                  in {w.runs} {w.runs === 1 ? 'run' : 'runs'}, last <When iso={w.lastSeenAt} />
-                </span>
-              </li>
-            ))}
+            {job.warnings24h.map((w) => {
+              const help = job.job === 'catalogue_sync' ? catalogueWarningHelp(w.code) : undefined;
+              return (
+                <li key={w.code} className="flex flex-wrap items-baseline gap-x-2">
+                  <Tag label={words(w.code)} token="status-idle" />
+                  <span>
+                    in {w.runs} {w.runs === 1 ? 'run' : 'runs'}, last <When iso={w.lastSeenAt} />
+                  </span>
+                  {help ? <p className="mt-1 mb-2 basis-full text-fg-muted">{help}</p> : null}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

@@ -149,6 +149,8 @@ function mock(
       item.resolvedAt = '2026-11-30T09:05:00.000Z';
       return HttpResponse.json(item);
     }),
+    // No DATOMS site is stored: the to-do list is the only tab (the sites tab: source-sites.test.tsx).
+    http.get('*/v1/admin/source-sites', () => HttpResponse.json({ items: [], nextCursor: null })),
     projectsHandler(),
   );
   return calls;
@@ -286,11 +288,12 @@ describe('confirm a suggestion', () => {
     [
       'The suggestion is no longer valid: the exact-name match changed. Link the site from the project instead.',
       'The suggestion is out of date',
+      true,
     ],
-    ['The project is retired. Restore it first.', 'The project is retired'],
-    ['This source id is already linked to a project. Unlink it first.', 'Already linked'],
-    ['The item is not open.', 'Already handled'],
-  ])('409 "%s" shows "%s" and keeps the dialog open', async (detail, title) => {
+    ['The project is retired. Restore it first.', 'The project is retired', true],
+    ['This source id is already linked to a project. Unlink it first.', 'Already linked', true],
+    ['The item is not open.', 'Already handled', false],
+  ])('409 "%s" shows "%s" and keeps the dialog open', async (detail, title, advice) => {
     mock(seed(), { confirm409: detail });
     const { user } = setup();
     const marina = await cardOf('Marina Tower');
@@ -300,6 +303,9 @@ describe('confirm a suggestion', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent(title);
     expect(alert).toHaveTextContent(detail);
+    if (advice)
+      expect(alert).toHaveTextContent(/in Admin, Projects \(that screen is not available yet/);
+    else expect(alert).not.toHaveTextContent('Admin, Projects');
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 });
