@@ -773,8 +773,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await retireRecordAndLink('S%');
       // S2 is listed again, but the run fails before the links are resolved.
       const failing = Object.assign(Object.create(repo) as KyselyCatalogueRepository, {
-        loadAssets: () => Promise.reject(new Error('connection lost')),
-        loadSiteRecords: () => Promise.reject(new Error('connection lost')),
         resolveSites: () => Promise.reject(new Error('connection lost')),
       });
       await expect(sync(complete('S2', 'K'), { repo: failing })).rejects.toThrow('connection lost');
