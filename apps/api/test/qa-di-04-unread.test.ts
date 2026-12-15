@@ -75,12 +75,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(await getCount(f, user), `${step}: ${user} count`).toEqual({
             count: expected.length,
             capped: false,
+            windowDays: 30,
           });
           for (const project of new Set(listed.map((i) => i.project.id))) {
             const inProject = listed.filter((i) => i.project.id === project);
             expect(await getCount(f, user, `?projectId=${project}`), `${step}: ${user}`).toEqual({
               count: inProject.length,
               capped: false,
+              windowDays: 30,
             });
             const one = await getPage(f, user, `?unread=true&limit=100&projectId=${project}`);
             expect(ids(one.items)).toEqual(ids(inProject));
@@ -175,26 +177,101 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       it('at the cap: 99 is exact, 100 and more are "100, capped" while the list pages through all of them', async () => {
         const at = utcMicros(Date.now() - HOUR);
         await insertAt(f, D, reporter, Array(99).fill(at) as string[]);
-        expect(await getCount(f, 'project_manager')).toEqual({ count: 99, capped: false });
+        expect(await getCount(f, 'project_manager')).toEqual({
+          count: 99,
+          capped: false,
+          windowDays: 30,
+        });
         await insertAt(f, D, reporter, Array(38).fill(at) as string[]);
-        expect(await getCount(f, 'project_manager')).toEqual({ count: 100, capped: true });
+        expect(await getCount(f, 'project_manager')).toEqual({
+          count: 100,
+          capped: true,
+          windowDays: 30,
+        });
         expect(new Set(ids(await walk(f, 'project_manager', '&unread=true', 100))).size).toBe(137);
         // Back below the cap the number is exact again.
         const { items } = await getPage(f, 'project_manager', '?unread=true&limit=100');
         expect((await markRead(f, 'project_manager', { ids: ids(items) })).marked).toBe(100);
-        expect(await getCount(f, 'project_manager')).toEqual({ count: 37, capped: false });
+        expect(await getCount(f, 'project_manager')).toEqual({
+          count: 37,
+          capped: false,
+          windowDays: 30,
+        });
       });
 
-      it('an unread window longer than 30 days: the list needs `from` to show all the count counts (as built, Q121)', async () => {
-        const [old] = await insertAt(f, A, reporter, [utcMicros(Date.now() - 45 * DAY)]);
-        await f.setSetting('data_issue.unread_window_days', 60);
+      it.each([60, 365, 7])(
+        'the unread list without `from` covers the unread window (%s days), like the count (Q121)',
+        async (days) => {
+          const t = Date.now();
+          const at = (n: number): string => utcMicros(t - n * DAY);
+          // Newest first: 1 day old, just inside the window, just outside it.
+          const made = await insertAt(f, A, reporter, [
+            at(1),
+            utcMicros(t - days * DAY + HOUR),
+            utcMicros(t - days * DAY - HOUR),
+          ]);
+          await f.setSetting('data_issue.unread_window_days', days);
+          try {
+            expect(await getCount(f, 'project_manager')).toEqual({
+              count: 2,
+              capped: false,
+              windowDays: days,
+            });
+            const page = await getPage(f, 'project_manager', '?unread=true');
+            expect(ids(page.items)).toEqual(made.slice(0, 2));
+            const span = (w: { from: string; to: string }): number =>
+              (Date.parse(w.to) - Date.parse(w.from)) / DAY;
+            expect(span(page.window)).toBe(days);
+            // `to` alone: the unread window before it.
+            const to = new Date(t - 12 * HOUR).toISOString();
+            const before = await getPage(f, 'project_manager', `?unread=true&to=${to}`);
+            expect(before.window.to).toBe(to);
+            expect(span(before.window)).toBe(days);
+            // Not only unread: still 30 days; with `from`: exactly what was asked for.
+            for (const q of ['', '?unread=false', '?status=all']) {
+              expect(span((await getPage(f, 'project_manager', q)).window), q).toBe(30);
+            }
+            const from = new Date(t - 2 * DAY).toISOString();
+            const asked = await getPage(f, 'project_manager', `?unread=true&from=${from}`);
+            expect(asked.window.from).toBe(from);
+            expect(ids(asked.items)).toEqual(made.slice(0, 1));
+          } finally {
+            await f.setSetting('data_issue.unread_window_days', 30);
+          }
+        },
+      );
+
+      it('the longest range is still 400 days, and a cursor keeps the window of its first page (Q121)', async () => {
+        const t = Date.now();
+        const made = await insertAt(f, A, reporter, [
+          utcMicros(t - DAY),
+          utcMicros(t - 40 * DAY),
+          utcMicros(t - 50 * DAY),
+        ]);
+        const status = async (q: string): Promise<number> =>
+          (await f.req('GET', `/v1/data-issues?unread=true${q}`, 'project_manager')).statusCode;
+        await f.setSetting('data_issue.unread_window_days', 365);
         try {
-          expect(await getCount(f, 'project_manager')).toEqual({ count: 1, capped: false });
-          const from = new Date(Date.now() - 61 * DAY).toISOString();
-          const wide = await getPage(f, 'project_manager', `?unread=true&from=${from}`);
-          expect(ids(wide.items)).toEqual([old]);
-          // The default window of the list stays 30 days, whatever the setting (docs/10).
-          expect((await getPage(f, 'project_manager', '?unread=true')).items).toEqual([]);
+          const ago = (n: number): string => new Date(t - n * DAY).toISOString();
+          expect(await status(`&from=${ago(401)}`)).toBe(422);
+          expect(await status(`&from=${ago(400)}&to=${ago(0)}`)).toBe(200);
+
+          await f.setSetting('data_issue.unread_window_days', 60);
+          const first = await getPage(f, 'project_manager', '?unread=true&limit=1');
+          const cursor = first.nextCursor as string;
+          expect(ids(first.items)).toEqual([made[0]]);
+          // The setting changes between two pages: the cursor's window stays, and it is bound to it.
+          await f.setSetting('data_issue.unread_window_days', 90);
+          const second = await getPage(
+            f,
+            'project_manager',
+            `?unread=true&limit=1&cursor=${cursor}`,
+          );
+          expect(second.window).toEqual(first.window);
+          expect(ids(second.items)).toEqual([made[1]]);
+          expect(await status(`&cursor=${cursor}&from=${ago(60)}`)).toBe(422);
+          const all = await f.req('GET', `/v1/data-issues?cursor=${cursor}`, 'project_manager');
+          expect(all.statusCode).toBe(422);
         } finally {
           await f.setSetting('data_issue.unread_window_days', 30);
         }
@@ -204,7 +281,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         for (const user of RECIPIENTS) {
           const page = await getPage(f, user, '?status=all');
           expect(page).toMatchObject({ items: [], nextCursor: null });
-          expect(await getCount(f, user)).toEqual({ count: 0, capped: false });
+          expect(await getCount(f, user)).toEqual({ count: 0, capped: false, windowDays: 30 });
           expect(await markRead(f, user, { all: true })).toEqual({ marked: 0, more: false });
         }
       });
@@ -261,7 +338,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           await waitForProject(f, 'project_manager', B, true);
           const { items } = await getPage(f, 'project_manager', '?unread=true');
           expect(ids(items)).toEqual(hidden);
-          expect(await getCount(f, 'project_manager')).toEqual({ count: 1, capped: false });
+          expect(await getCount(f, 'project_manager')).toEqual({
+            count: 1,
+            capped: false,
+            windowDays: 30,
+          });
         } finally {
           await revoke(f, B);
           await waitForProject(f, 'project_manager', B, false);
@@ -308,7 +389,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           if (calls === 1) await insertAt(f, A, reporter, [utcMicros(Date.now())]);
         });
         expect(marked).toEqual([1_000, 1_000, 51]);
-        expect(await getCount(f, 'project_manager')).toEqual({ count: 0, capped: false });
+        expect(await getCount(f, 'project_manager')).toEqual({
+          count: 0,
+          capped: false,
+          windowDays: 30,
+        });
         const read = new Set(await readIdsOf('project_manager'));
         expect(read.size).toBe(2_051);
         expect(never.filter((id) => read.has(id))).toEqual([]);
@@ -325,7 +410,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await insertAt(f, A, reporter, Array(2_500).fill(at) as string[]);
         const both = await Promise.all([loop(), loop()]);
         expect(both.flat().reduce((sum, n) => sum + n, 0)).toBe(2_500);
-        expect(await getCount(f, 'project_manager')).toEqual({ count: 0, capped: false });
+        expect(await getCount(f, 'project_manager')).toEqual({
+          count: 0,
+          capped: false,
+          windowDays: 30,
+        });
       });
     });
   },

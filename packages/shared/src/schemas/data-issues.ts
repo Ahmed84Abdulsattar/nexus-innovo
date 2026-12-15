@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DATA_ISSUE_SETTING_RANGES } from '../settings.js';
 import { historyTimeSchema } from './history.js';
 
 // ---- Data issue reports (ADR 0016; Q64, Q95; plan docs/sprints/Q64-data-issue.md; migration 0021) ----
@@ -305,7 +306,7 @@ export const dataIssueListQuerySchema = z.strictObject({
   from: historyTimeSchema
     .optional()
     .describe(
-      `Start of the window on \`reportedAt\` (inclusive). Default: ${DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS} days before \`to\`; at most ${DATA_ISSUE_MAX_RANGE_DAYS} days.`,
+      `Start of the window on \`reportedAt\` (inclusive). Default: ${DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS} days before \`to\`, or with \`unread=true\` the unread window (\`data_issue.unread_window_days\`, the \`windowDays\` of the unread count); at most ${DATA_ISSUE_MAX_RANGE_DAYS} days.`,
     ),
   to: historyTimeSchema.optional().describe('End of the window (exclusive). Default: now.'),
   limit: limitSchema,
@@ -342,13 +343,24 @@ export const dataIssueUnreadCountQuerySchema = z.strictObject({
 });
 export type DataIssueUnreadCountQuery = z.infer<typeof dataIssueUnreadCountQuerySchema>;
 
+const UNREAD_WINDOW_RANGE = DATA_ISSUE_SETTING_RANGES['data_issue.unread_window_days'];
+
 /**
  * Open reports in the caller's scope, within `data_issue.unread_window_days`, not sent by the caller and not read by
- * them. Never added to the DATOMS events count (Q88, Q95).
+ * them. Never added to the DATOMS events count (Q88, Q95). `windowDays` is the window this count used (Q121, as the
+ * events count, Q113), also the default window of the list with `unread=true`.
  */
 export const dataIssueUnreadCountSchema = z.object({
   count: z.number().int().min(0).max(DATA_ISSUE_UNREAD_COUNT_CAP),
   capped: z.boolean(),
+  windowDays: z
+    .number()
+    .int()
+    .min(UNREAD_WINDOW_RANGE.min)
+    .max(UNREAD_WINDOW_RANGE.max)
+    .describe(
+      'The unread window the count covers, in days (`data_issue.unread_window_days`, 1 to 365, default 30).',
+    ),
 });
 export type DataIssueUnreadCount = z.infer<typeof dataIssueUnreadCountSchema>;
 

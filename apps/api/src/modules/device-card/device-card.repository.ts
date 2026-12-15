@@ -74,6 +74,29 @@ export function isAllProjectsAdmin(access: AccessContext): boolean {
   return access.allProjects && access.permissions.has('admin.projects.manage');
 }
 
+/**
+ * `core.asset as a` (with `core.project as pr`, null for an unassigned asset) limited to the assets whose device card
+ * the caller may open (Q66, docs/08 section 4): physical, not retired, current project in scope and not retired. An
+ * all-projects admin also opens assets of a retired project and assets with no project. The ONE place of the rule: the
+ * device card and the history of an unassigned asset (`/trend`, `/parameters` and the explorer: Q112, Q160,
+ * `HistoryReader.openAssets`) start here.
+ */
+export function openableAssets(db: Database, access: AccessContext) {
+  const allAdmin = isAllProjectsAdmin(access);
+  return withProjectScope(
+    db
+      .selectFrom('core.asset as a')
+      .leftJoin('core.project as pr', 'pr.id', 'a.project_id')
+      .where('a.kind', '=', 'physical')
+      .where('a.retired_at', 'is', null)
+      // A retired project is 404 like GET /projects/{id}; only an all-projects admin still opens the card.
+      .where(sql<boolean>`(${allAdmin}::boolean OR pr.retired_at IS NULL)`),
+    access,
+    'a.project_id',
+    allAdmin ? { includeUnlinked: true } : {},
+  );
+}
+
 function cleanValues(raw: unknown, ts: string): DeviceValue[] {
   type Raw = Omit<DeviceValue, 'ts'>;
   return (Array.isArray(raw) ? (raw as Raw[]) : []).map((x) => ({
@@ -104,28 +127,17 @@ export class PostgresDeviceCardRepository implements DeviceCardRepository {
     // location may be shown (Q55, Q71 "hide until reviewed", fail closed).
     const shown = locationShownSql(settings, sql.raw('a.source_type_id'));
 
-    const row = await withProjectScope(
-      this.db
-        .selectFrom('core.asset as a')
-        .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
-        .leftJoin('telemetry.asset_status_current as s', 's.asset_id', 'a.id')
-        .leftJoin('telemetry.status_map as m', (j) =>
-          j
-            .onRef('m.source_system', '=', 'a.source_system')
-            .onRef('m.source_value', '=', 's.source_value'),
-        )
-        .leftJoin('telemetry.latest_packet as lp', 'lp.asset_id', 'a.id')
-        .leftJoin('telemetry.asset_location_current as l', 'l.asset_id', 'a.id')
-        .leftJoin('core.project as pr', 'pr.id', 'a.project_id')
-        .where('a.id', '=', assetId)
-        .where('a.kind', '=', 'physical')
-        .where('a.retired_at', 'is', null)
-        // A retired project is 404 like GET /projects/{id}; only an all-projects admin still opens the card.
-        .where(sql<boolean>`(${allAdmin}::boolean OR pr.retired_at IS NULL)`),
-      access,
-      'a.project_id',
-      allAdmin ? { includeUnlinked: true } : {},
-    )
+    const row = await openableAssets(this.db, access)
+      .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
+      .leftJoin('telemetry.asset_status_current as s', 's.asset_id', 'a.id')
+      .leftJoin('telemetry.status_map as m', (j) =>
+        j
+          .onRef('m.source_system', '=', 'a.source_system')
+          .onRef('m.source_value', '=', 's.source_value'),
+      )
+      .leftJoin('telemetry.latest_packet as lp', 'lp.asset_id', 'a.id')
+      .leftJoin('telemetry.asset_location_current as l', 'l.asset_id', 'a.id')
+      .where('a.id', '=', assetId)
       .select([
         'a.id',
         'a.project_id',

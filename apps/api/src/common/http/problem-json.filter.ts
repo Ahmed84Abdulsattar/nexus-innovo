@@ -13,6 +13,7 @@ import {
 } from '@nexus/shared';
 import { ZodValidationException } from 'nestjs-zod';
 import { correlationId } from './correlation.js';
+import { FieldErrorException } from './field-error.js';
 import { problemCodeOf } from './problem-code.js';
 import { RetryLaterException, TooManyRequestsException } from '../rate-limit/rate-limit.js';
 import type { ZodError } from 'zod';
@@ -42,7 +43,8 @@ const TITLES: Record<number, string> = {
 /**
  * RFC 9457 errors for every response (docs/10): { type, title, status, detail, correlationId }.
  * The body matches `problemDetailsSchema` in @nexus/shared, which is also the OpenAPI component.
- * Input that fails a zod DTO is 422 with the field failures in `errors` (docs/10), not Nest's 400.
+ * Input that fails a zod DTO is 422 with the field failures in `errors` (docs/10), not Nest's 400. The API's own checks
+ * (`FieldErrorException`, Q114) answer the same shape with their one failure.
  */
 @Catch()
 export class ProblemJsonFilter implements ExceptionFilter {
@@ -67,8 +69,12 @@ export class ProblemJsonFilter implements ExceptionFilter {
       }));
       const omitted = issues.length - errors.length;
       detail =
-        'The request did not pass validation.' +
+        VALIDATION_DETAIL +
         (omitted > 0 ? ` ${omitted} more error${omitted === 1 ? '' : 's'} not shown.` : '');
+    } else if (exception instanceof FieldErrorException) {
+      status = 422;
+      errors = [{ path: exception.path, message: exception.message }];
+      detail = VALIDATION_DETAIL;
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       detail = detailFor(status, () => messageOf(exception));
@@ -107,6 +113,8 @@ export class ProblemJsonFilter implements ExceptionFilter {
 }
 
 const GENERIC_DETAIL = 'Unexpected error.';
+/** The fixed detail of every 422 that carries `errors`. */
+const VALIDATION_DETAIL = 'The request did not pass validation.';
 /** The fixed detail of a RetryLaterException (a 503 the client may retry). */
 const BUSY_READ_DETAIL = 'The data is busy. Try again shortly.';
 const MAX_FIELD_ERRORS = 20;

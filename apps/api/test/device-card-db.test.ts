@@ -852,9 +852,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
       );
       const fresh = await createDbApp(testDb.adminUrl);
       try {
-        expect((await fresh.get(`/v1/assets/${unassigned}`, 'project_manager')).statusCode).toBe(
-          404,
-        );
+        // The card, and its trend and parameters (Q112): one rule.
+        for (const suffix of ['', '/trend?parameter=kw&range=day', '/parameters']) {
+          const url = `/v1/assets/${unassigned}${suffix}`;
+          expect((await fresh.get(url, 'project_manager')).statusCode, url).toBe(404);
+          expect((await fresh.get(url, 'admin')).statusCode, url).toBe(200);
+        }
       } finally {
         await fresh.app.close();
         await admin.query(

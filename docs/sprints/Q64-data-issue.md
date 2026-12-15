@@ -234,7 +234,7 @@ Checks, in one transaction, in this order. Every 404 is the same "Not found." bo
 1. **Project:** in the caller's scope (`withProjectScope`) and not retired. Otherwise 404. An all-projects admin may report on a retired project, following the `/trend` rule.
 2. **Asset** (when given): `kind` either (ADR 0009: this is not an equipment list; a `site_metric` value in Box 3 may be reported). A retired asset and an asset with no project now are always 404, under every rule (Q110 (2), (3), Ahmed 2026-12-14). Otherwise it must be visible **for that project**:
    - (a) **no time sent:** its current `project_id` equals `projectId` (the device-card rule, `08` §4);
-   - (b) **a time sent** (`dataFrom`, with or without `dataTo`): the time lies inside **one** non-empty `core.asset_project_period` of `projectId` for this asset (`valid_from <= dataFrom`, and `dataFrom < valid_to` for a reading or `dataTo <= valid_to` for a range; an open period has no end). So a moved asset is reportable by the new project's users only from the move on, and by the old project's users only for the old period (Q110 (1), Ahmed 2026-12-14).
+   - (b) **a time sent** (`dataFrom`, with or without `dataTo`): the time lies inside **one** non-empty `core.asset_project_period` of `projectId` for this asset (`valid_from <= dataFrom`, and `dataFrom < valid_to` for a reading or `dataTo <= valid_to` for a range; an open period has no end). So a moved asset is reportable by the new project's users only from the move on, and by the old project's users only for the old period (Q110 (1), Ahmed 2026-12-14). A time before the asset's first period is accepted too while the asset is still in its first project (Q143, `docs/08` §4).
    - A past period (the asset is in another project now, or the period is closed) counts only for callers who hold `telemetry.history` (QA O1). Without it, only the current project and its open period count.
 
    Otherwise 404. `reportableAsset` returns which rule matched (`current` or `period`, with the period's start).
@@ -284,9 +284,9 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
 **Endpoints**
 1. **`GET /v1/data-issues` (`data_issue.read` · scoped).**
-   - Filters: `projectId` (out of scope → 404, same body as `ProjectScopeGuard`), `assetId`, `status=open|resolved|all` (default `open`), `unread=true`, `from`/`to` on `reported_at` (default 30 days, at most 400), `limit` (≤ 100), keyset cursor bound to the filters.
+   - Filters: `projectId` (out of scope → 404, same body as `ProjectScopeGuard`), `assetId`, `status=open|resolved|all` (default `open`), `unread=true`, `from`/`to` on `reported_at` (default 30 days, at most 400; with `unread=true` and no `from` the default is `data_issue.unread_window_days`, Q121), `limit` (≤ 100), keyset cursor bound to the filters.
    - Item: the `mine` item plus `reporter { id, displayName }`, `resolvedBy { id, displayName } | null` and `read` (boolean). Newest first.
-2. **`GET /v1/data-issues/unread-count?projectId=` (`data_issue.read` · scoped)** → `{ count, capped }`.
+2. **`GET /v1/data-issues/unread-count?projectId=` (`data_issue.read` · scoped)** → `{ count, capped, windowDays }` (`windowDays`: the unread window counted, Q121).
    - Counts visible reports that are `open`, reported within `data_issue.unread_window_days`, **not reported by the caller**, and with no `data_issue_read` row for the caller.
    - Capped at 100 (`SELECT count(*) FROM (… LIMIT 100)`).
    - It never touches `events.event`, and the events count never touches these tables.

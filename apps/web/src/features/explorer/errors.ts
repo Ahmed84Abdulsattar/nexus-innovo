@@ -14,7 +14,13 @@ export interface ExplorerErrorView extends ErrorView {
 }
 
 /** Fixed `detail` texts that only repeat the status (docs/10 Errors); not worth showing twice. */
-const PLAIN_DETAILS = new Set(['Unprocessable Entity.', 'Not found.', 'Unexpected error.']);
+const PLAIN_DETAILS = new Set([
+  'Unprocessable Entity.',
+  // A 422 with field failures: they are listed, so this line would add nothing (Q114).
+  'The request did not pass validation.',
+  'Not found.',
+  'Unexpected error.',
+]);
 
 const RANGE_LIMITS =
   'The explorer allows 1 to 8 series; ranges of at most 6 hours of raw readings, 7 days of 5-minute, 90 days of hourly and 1,830 days of daily buckets; and 5-minute and raw data only while they are kept.';

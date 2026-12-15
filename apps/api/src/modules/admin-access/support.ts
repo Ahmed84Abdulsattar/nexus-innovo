@@ -1,5 +1,5 @@
-import { UnprocessableEntityException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
+import { invalidCursor } from '../../common/http/field-error.js';
 import { conflict, unprocessableWithCode } from '../../common/http/problem-code.js';
 import { hasNoControlCharacters } from '@nexus/shared';
 import { sql } from 'kysely';
@@ -156,7 +156,7 @@ export function encodeCursor(value: string, id: string): string {
   return Buffer.from(JSON.stringify({ v: value, i: id })).toString('base64url');
 }
 
-/** @throws UnprocessableEntityException for anything that was not made by encodeCursor. */
+/** @throws 422 (`invalidCursor`) for anything that was not made by encodeCursor. */
 export function decodeCursor(
   cursor: string,
   checks: { value: (v: string) => boolean; id: (i: string) => boolean },
@@ -169,7 +169,7 @@ export function decodeCursor(
   } catch {
     // falls through to the same error
   }
-  throw new UnprocessableEntityException('Invalid cursor.');
+  throw invalidCursor();
 }
 
 export const isUuid = (v: string): boolean => z.uuid().safeParse(v).success;

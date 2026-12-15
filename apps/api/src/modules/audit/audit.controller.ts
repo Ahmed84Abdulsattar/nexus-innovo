@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Inject,
-  Query,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Controller, Get, Header, Inject, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
   AUDIT_DEFAULT_RANGE_DAYS,
@@ -17,6 +10,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { assertTimeRange, invalidCursor } from '../../common/http/field-error.js';
 import { AUDIT_REPOSITORY, type AuditKeyset, type AuditRepository } from './audit.repository.js';
 
 class AuditListQueryDto extends createZodDto(auditListQuerySchema) {}
@@ -59,7 +53,7 @@ export function decodeAuditCursor(cursor: string): { keyset: AuditKeyset; from: 
   } catch {
     // falls through to the same error
   }
-  throw new UnprocessableEntityException('Invalid cursor.');
+  throw invalidCursor();
 }
 
 @ApiTags('audit')
@@ -81,12 +75,7 @@ export class AuditController {
     const from = query.from
       ? new Date(query.from)
       : (decoded?.from ?? new Date(to.getTime() - AUDIT_DEFAULT_RANGE_DAYS * DAY_MS));
-    if (!(from < to)) throw new UnprocessableEntityException('`from` must be before `to`.');
-    if (to.getTime() - from.getTime() > AUDIT_MAX_RANGE_DAYS * DAY_MS) {
-      throw new UnprocessableEntityException(
-        `The time range is at most ${AUDIT_MAX_RANGE_DAYS} days.`,
-      );
-    }
+    assertTimeRange(query, from.getTime(), to.getTime(), AUDIT_MAX_RANGE_DAYS);
     const { items, next } = await this.repository.list(
       {
         from,
