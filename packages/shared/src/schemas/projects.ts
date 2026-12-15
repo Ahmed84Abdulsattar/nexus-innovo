@@ -88,6 +88,18 @@ export const projectDetailSchema = projectItemSchema.extend({
   consultantName: z.string().nullable(),
   managerName: z.string().nullable(),
   updatedAt: z.iso.datetime(),
+  /**
+   * The source sites of this project (D21-06g): its own links in force and not retired, of any source, sorted by name.
+   * `name` is the site's name as the source last listed it (`core.source_site`), else the name the source's asset list
+   * reported for the link (Q120); a link with neither is left out, so a name is never made up. `siteTypeName` comes
+   * only from the site record, null without one. A link whose site record is retired is left out. Never a source id,
+   * a position or a link method (ADR 0012 section 6). Empty when the project has no such link. Always sent; optional
+   * only for older clients (additive).
+   */
+  sourceSites: z
+    .array(z.object({ name: orNull(boundedText), siteTypeName: orNull(boundedText) }))
+    .max(100)
+    .optional(),
 });
 export type ProjectDetail = z.infer<typeof projectDetailSchema>;
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cursorPageQuerySchema, pageSchema } from '../paging.js';
+import { cursorPageQuerySchema, pageSchema, sourceNameCursorSchema } from '../paging.js';
 import { projectNameSchema, safeLabel, safeText } from '../safe-text.js';
 
 // Admin projects (S3-09, R-63, docs/10, ADR 0012). Everything here needs `admin.projects.manage`.
@@ -119,8 +119,27 @@ export const adminProjectSourceSchema = z.object({
   unlinkReason: orNull(boundedText),
   /** True while the link is in force (`unlinkedAt` is null). */
   active: z.boolean(),
+  /**
+   * The site as the source last listed it (`core.source_site`, D21-06), for comparison with the project's own fields;
+   * null when Nexus holds no site record for this id (the source has not listed it, or the key may not read sites), and
+   * always null for an unlinked (history) link, whose site may now belong to another project. Each field is as reported, null when the source gave none. Always sent; optional only for older clients (additive).
+   */
+  sourceSite: orNull(
+    z.object({
+      name: orNull(boundedText),
+      siteTypeName: orNull(boundedText),
+      latitude: orNull(z.number().min(-90).max(90)),
+      longitude: orNull(z.number().min(-180).max(180)),
+      /** The source stopped listing the site. */
+      retiredAt: orNull(z.iso.datetime()),
+    }),
+  ).optional(),
 });
 export type AdminProjectSource = z.infer<typeof adminProjectSourceSchema>;
+
+/** Who owns a project field: `source` while the source feeds it, `admin` once an admin set it (for good). */
+export const FIELD_ORIGINS = ['source', 'admin'] as const;
+export type FieldOrigin = (typeof FIELD_ORIGINS)[number];
 
 /** One project in the admin list: the stored fields without the boundary (see `hasBoundary`). */
 export const adminProjectListItemSchema = z.object({
@@ -137,6 +156,13 @@ export const adminProjectListItemSchema = z.object({
   address: orNull(boundedText),
   latitude: orNull(latitudeSchema),
   longitude: orNull(longitudeSchema),
+  /**
+   * Who owns the position (D21-06, ADR 0012 amendment): `source` while the feeding link may update it, `admin` once
+   * an admin set or cleared it. Editing the position makes it admin-owned; the source never changes it again.
+   */
+  locationOrigin: z.enum(FIELD_ORIGINS),
+  /** Who owns `type`, the same rule as `locationOrigin`. */
+  typeOrigin: z.enum(FIELD_ORIGINS),
   hasBoundary: z.boolean(),
   timezone: z.string().max(64),
   clientName: orNull(boundedText),
@@ -237,7 +263,8 @@ export type AdminProjectCreate = z.infer<typeof adminProjectCreateSchema>;
  * PATCH /v1/admin/projects/{projectId}. Two kinds of change, never mixed in one call:
  *  - fields: any of the fields of POST, `null` clears an optional one; `name`, `state` and `timezone` cannot be null;
  *  - `retired`: `true` retires the project, `false` restores it (never a delete).
- * Setting `state` marks `stateOrigin` as `admin`.
+ * Setting `state` marks `stateOrigin` as `admin`. Changing the position or `type` makes that field admin-owned
+ * (`locationOrigin` / `typeOrigin` = `admin`, set by the database): DATOMS never changes it again.
  */
 export const adminProjectUpdateSchema = z
   .object({
@@ -339,6 +366,7 @@ export type AdminAsset = z.infer<typeof adminAssetSchema>;
 
 /** Query of GET /v1/admin/assets, sorted by name then id. */
 export const adminAssetListQuerySchema = cursorPageQuerySchema.extend({
+  cursor: sourceNameCursorSchema,
   /** Only the assets of this project. */
   projectId: lowerUuid.optional(),
   /** `true`: only assets with no project; `false`: only assigned ones. */

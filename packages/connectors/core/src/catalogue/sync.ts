@@ -1,6 +1,8 @@
 import {
   DEFAULT_LINKING_SETTINGS,
   DEFAULT_SITE_CATALOGUE_SETTINGS,
+  type SITE_RETIRE_BLOCKED_REASONS,
+  type CatalogueLinkingDetails,
   type CatalogueSitesDetails,
   type CatalogueSyncDetails,
   type CatalogueWarning,
@@ -9,7 +11,15 @@ import {
 import type { SourceConnector } from '../connector.js';
 import { sanitizeErrorText } from '../safe-error.js';
 import type { NameplateColumns, ReportedSiteFields, SourceAsset, SourceSite } from '../types.js';
-import { emptySiteLinkCounts, type AssetPlacement, type ReportedSite } from './linking.js';
+import {
+  emptyProjectWrites,
+  emptySiteResolution,
+  type AssetPlacement,
+  type ListedSiteFields,
+  type ProjectWriteResult,
+  type ReportedSite,
+  type SiteResolution,
+} from './linking.js';
 import type {
   AssetPatch,
   AssetTypeRef,
@@ -91,6 +101,11 @@ export interface CatalogueSyncResult {
  *   the site list is read once, stored in the site records and retired safely BEFORE the asset walk. It is a step of
  *   its own: a 403 from it (the key lacks the permission), a budget skip or any other error is recorded in
  *   `details.sites` and the asset walk goes on. Only a shared auth failure (a 401) and an abort end the run.
+ * - Site linking (D21-06f): every site this run listed and every site an asset names goes through
+ *   `repo.resolveSites` (`sitesToResolve`). Then the source-owned project fields are fed (`repo.feedProjectFields`),
+ *   and projects are retired (`repo.retireProjects`, ADR 0012 section 5). Links and projects retire only in a run whose
+ *   site walk was complete, listed at least one site and was not blocked by a stop of the site retire rule: hiding a
+ *   project is the harmful direction. What was linked, fed and retired stays on record if the run fails later.
  */
 export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<CatalogueSyncResult> {
   const { connector, repo, settings } = deps;
@@ -106,13 +121,38 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
   // Kept outside the try: if the asset walk fails after the site step wrote (or retired) site records, the failed
   // run still records what the site step did (QA of D21-06e).
   let siteStep: CatalogueSitesDetails | undefined;
+  // The same for what the linking steps did: filled as the store commits it (D21-06f security review L2).
+  const trail: LinkingTrail = {
+    started: false,
+    sites: 0,
+    resolution: emptySiteResolution(),
+    fed: emptyProjectWrites(),
+    retired: emptyProjectWrites(),
+    linksRetired: 0,
+    assetsPlaced: 0,
+    assetsKept: 0,
+  };
+  let projectsWarned = false;
+  const warnProjects = (): void => {
+    if (projectsWarned) return;
+    projectsWarned = true;
+    const refused = trail.fed.refused + trail.retired.refused;
+    const busy = trail.fed.busy + trail.retired.busy;
+    if (refused > 0) warn({ code: 'project_write_refused', count: refused });
+    if (busy > 0) warn({ code: 'project_write_busy', count: busy });
+    if (trail.retired.ids.length > 0)
+      warn({ code: 'projects_retired', count: trail.retired.ids.length });
+  };
   try {
     const signal = deps.signal;
     // ---- The source's site list (D21-06e): its own step, before the asset walk ----
+    const siteSettings = settings.sites ?? DEFAULT_SITE_CATALOGUE_SETTINGS;
+    const walk: SiteWalkResult = { listed: new Map(), blocked: false };
     siteStep = await runSitesStep({
       connector,
       repo,
-      settings: settings.sites ?? DEFAULT_SITE_CATALOGUE_SETTINGS,
+      settings: siteSettings,
+      walk,
       retireAfterMisses: settings.retireAfterMisses,
       startedAt,
       now,
@@ -147,27 +187,30 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     const at = now();
 
     // ---- Sites first: an asset's project is the project its site resolves to (ADR 0012 section 4.1) ----
-    const sites = new Map<string, ReportedSite>();
-    for (const a of incoming.values()) {
-      const site = siteOf(a);
-      if (!site) continue;
-      const known = sites.get(site.externalId);
-      if (!known) sites.set(site.externalId, site);
-      else if (known.name === null && site.name !== null) known.name = site.name;
-    }
+    // Links and projects retire only when the site retire rule itself could act: a complete walk that listed sites and
+    // was not blocked (an empty answer, `no_overlap`, `over_cap`, `last_site`; D21-06f security review L4).
+    const mayRetire = siteStep?.complete === true && siteStep.listed > 0 && !walk.blocked;
+    trail.started = true;
+    // A link of an already retired record (Q102). Before the sites are resolved, so this run sees it as retired.
+    if (mayRetire) trail.linksRetired = await repo.retireLinksOfRetiredSites(sys, at);
+    const records = connector.listSites ? await repo.loadSiteRecords(sys) : [];
+    const sites = sitesToResolve(incoming.values(), walk.listed, records, siteStep?.state);
+    trail.sites = sites.size;
     signal?.throwIfAborted();
-    const resolution = sites.size
-      ? await repo.resolveSites(
-          sys,
-          [...sites.values()],
-          settings.linking ?? DEFAULT_LINKING_SETTINGS,
-          at,
-        )
-      : { projectIdBySite: new Map<string, string>(), counts: emptySiteLinkCounts() };
+    const { resolution } = trail;
+    if (sites.size)
+      await repo.resolveSites(
+        sys,
+        [...sites.values()],
+        settings.linking ?? DEFAULT_LINKING_SETTINGS,
+        at,
+        resolution,
+      );
     if (resolution.creationsCapped)
       warn({ code: 'creation_capped', count: resolution.creationsCapped });
+    signal?.throwIfAborted();
+    await repo.feedProjectFields(sys, trail.fed);
     const placements: AssetPlacement[] = [];
-    let assetsKept = 0;
 
     const inserts: NewAssetRow[] = [];
     const patches: AssetPatch[] = [];
@@ -210,7 +253,7 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       const placement = placementOf(a, resolution.projectIdBySite);
       if (placement && !row.retiredAt) {
         if (row.projectId === null) placements.push(placement);
-        else if (row.projectId !== placement.projectId) assetsKept++;
+        else if (row.projectId !== placement.projectId) trail.assetsKept++;
       }
       const patch = diff(row, a, typeIndex, addTodo);
       if (patch) patches.push(patch);
@@ -220,11 +263,24 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     signal?.throwIfAborted();
     if (inserts.length) await repo.insertAssets(sys, inserts);
     signal?.throwIfAborted();
-    const assetsPlaced = placements.length ? await repo.placeAssets(sys, placements, at) : 0;
+    if (placements.length) trail.assetsPlaced = await repo.placeAssets(sys, placements, at);
     signal?.throwIfAborted();
     if (patches.length) await repo.updateAssets(patches, at);
     signal?.throwIfAborted();
     if (seenIds.length) await repo.markSeen(sys, seenIds, at);
+    // After the assets: equipment this run placed, moved to another site or saw again keeps its project (Q130).
+    signal?.throwIfAborted();
+    if (mayRetire)
+      await repo.retireProjects(
+        sys,
+        at,
+        {
+          max: siteSettings.retireMaxSitesPerRun,
+          afterHours: siteSettings.retireProjectAfterHours,
+        },
+        trail.retired,
+      );
+    warnProjects();
     signal?.throwIfAborted();
 
     // ---- Misses and safe retire (only on a complete walk) ----
@@ -280,13 +336,7 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       retired,
       linkTodos: todoRows.length,
       warnings,
-      linking: {
-        sites: sites.size,
-        ...resolution.counts,
-        assetsPlaced,
-        assetsKept,
-        links: (resolution.links ?? []).slice(0, 100),
-      },
+      linking: linkingDetailsOf(trail),
       ...(siteStep ? { sites: siteStep } : {}),
       ...(deps.mode ? { mode: deps.mode } : {}),
     };
@@ -300,33 +350,37 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         inserts.length +
         patches.length +
         retired +
-        assetsPlaced +
+        linkingWritesOf(trail) +
         (siteStep ? siteStep.inserted + siteStep.updated + siteStep.retired : 0),
       details,
     });
     return { details };
   } catch (err) {
     const message = sanitizeErrorText(err);
-    // A failure after the site step: its counts (a retirement included) stay on record. The asset counts are 0 and
-    // `complete` is false, and failed runs never count towards a retire baseline (both read ok/partial runs only).
-    const failedDetails: CatalogueSyncDetails | undefined = siteStep
-      ? {
-          job: 'catalogue_sync',
-          seen: 0,
-          total: null,
-          complete: false,
-          inserted: 0,
-          updated: 0,
-          unchanged: 0,
-          reappeared: 0,
-          missed: 0,
-          retired: 0,
-          linkTodos: 0,
-          warnings,
-          sites: siteStep,
-          ...(deps.mode ? { mode: deps.mode } : {}),
-        }
-      : undefined;
+    warnProjects();
+    // A failure after the site step or the linking: what they did (retirements included) stays on record. The asset
+    // counts are 0 and `complete` is false, and failed runs never count towards a retire baseline (both read
+    // ok/partial runs only).
+    const failedDetails: CatalogueSyncDetails | undefined =
+      siteStep || trail.started
+        ? {
+            job: 'catalogue_sync',
+            seen: 0,
+            total: null,
+            complete: false,
+            inserted: 0,
+            updated: 0,
+            unchanged: 0,
+            reappeared: 0,
+            missed: 0,
+            retired: 0,
+            linkTodos: 0,
+            warnings,
+            ...(trail.started ? { linking: linkingDetailsOf(trail) } : {}),
+            ...(siteStep ? { sites: siteStep } : {}),
+            ...(deps.mode ? { mode: deps.mode } : {}),
+          }
+        : undefined;
     try {
       await repo.writeSyncRun(sys, {
         job: 'catalogue_sync',
@@ -334,7 +388,9 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
         finishedAt: now(),
         status: 'failed',
         itemsRead: 0,
-        itemsWritten: siteStep ? siteStep.inserted + siteStep.updated + siteStep.retired : 0,
+        itemsWritten:
+          linkingWritesOf(trail) +
+          (siteStep ? siteStep.inserted + siteStep.updated + siteStep.retired : 0),
         ...(failedDetails ? { details: failedDetails } : {}),
         error: { message },
       });
@@ -345,15 +401,58 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
   }
 }
 
+/** What the linking steps of one run did so far (`details.linking`), also when a later step fails. */
+interface LinkingTrail {
+  /** The linking began (the asset walk succeeded). */
+  started: boolean;
+  sites: number;
+  resolution: SiteResolution;
+  fed: ProjectWriteResult;
+  retired: ProjectWriteResult;
+  linksRetired: number;
+  assetsPlaced: number;
+  assetsKept: number;
+}
+
+/** Links and retired project ids are listed up to this many (the bounds of `catalogueLinkingDetailsSchema`). */
+const MAX_LISTED = 100;
+
+function linkingDetailsOf(t: LinkingTrail): CatalogueLinkingDetails {
+  return {
+    sites: t.sites,
+    ...t.resolution.counts,
+    assetsPlaced: t.assetsPlaced,
+    assetsKept: t.assetsKept,
+    fieldsFed: t.fed.ids.length,
+    linksRetired: t.linksRetired,
+    projectsRetired: t.retired.ids.length,
+    retiredProjectIds: t.retired.ids.slice(0, MAX_LISTED),
+    links: (t.resolution.links ?? []).slice(0, MAX_LISTED),
+  };
+}
+
+const linkingWritesOf = (t: LinkingTrail): number =>
+  t.assetsPlaced + t.fed.ids.length + t.linksRetired + t.retired.ids.length;
+
 // -----------------------------------------------------------------------------------------------
 // The site step (D21-06e; ADR 0012 as amended by D21-06; docs/07 section 6 "Retire safely")
 // -----------------------------------------------------------------------------------------------
+
+/** What the linking steps need to know of the site step. */
+interface SiteWalkResult {
+  /** The sites of the walk, once their records are stored (empty when nothing was read or stored). */
+  listed: Map<string, SourceSite>;
+  /** The site retire rule was stopped (`site_retire_blocked`): this run retires no link and no project either. */
+  blocked: boolean;
+}
 
 interface SitesStepDeps {
   connector: Pick<SourceConnector, 'sourceSystem' | 'listSites'>;
   repo: CatalogueRepository;
   settings: SiteCatalogueSettings;
   retireAfterMisses: number;
+  /** Filled for the linking steps that follow. */
+  walk: SiteWalkResult;
   /** The run's start: the baseline of a one-miss retire rule, like the asset rule. */
   startedAt: Date;
   now: () => Date;
@@ -473,6 +572,7 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
     out.updated = written.updated;
     out.unchanged = written.unchanged;
     out.reappeared = written.reappeared;
+    for (const [id, site] of listed) deps.walk.listed.set(id, site);
     signal?.throwIfAborted();
 
     if (!complete) {
@@ -508,7 +608,8 @@ async function runSitesStep(deps: SitesStepDeps): Promise<CatalogueSitesDetails 
  * - a walk that lists none of the active sites seen together with the due sites before they went missing (first seen
  *   no later than the earliest last sighting of a due site) retires nothing (`no_overlap`, review L1);
  * - never the last known active site of the source (`last_site`, M1);
- * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects are D21-06f.
+ * - otherwise the records and their active links get `retired_at` (`repo.retireSites`). Projects follow after the
+ *   links are resolved (`repo.retireProjects`).
  */
 async function retireSites(
   deps: SitesStepDeps,
@@ -522,14 +623,13 @@ async function retireSites(
   const missing = active.filter((s) => !listed.has(s.externalId));
   if (missing.length === 0) return 0;
   const maxPerRun = settings.retireMaxSitesPerRun;
-  if (listed.size === 0) {
-    deps.warn({
-      code: 'site_retire_blocked',
-      wouldRetire: missing.length,
-      maxPerRun,
-      reason: 'empty_walk',
-    });
+  const block = (wouldRetire: number, reason: (typeof SITE_RETIRE_BLOCKED_REASONS)[number]): 0 => {
+    deps.walk.blocked = true;
+    deps.warn({ code: 'site_retire_blocked', wouldRetire, maxPerRun, reason });
     return 0;
+  };
+  if (listed.size === 0) {
+    return block(missing.length, 'empty_walk');
   }
   // This walk is miss number 1; the other N-1 come from earlier runs with a complete site walk.
   const needed = Math.max(1, deps.retireAfterMisses);
@@ -539,13 +639,7 @@ async function retireSites(
   const due = missing.filter((s) => s.lastSeenAt < baseline);
   if (due.length === 0) return 0;
   if (due.length > maxPerRun) {
-    deps.warn({
-      code: 'site_retire_blocked',
-      wouldRetire: due.length,
-      maxPerRun,
-      reason: 'over_cap',
-    });
-    return 0;
+    return block(due.length, 'over_cap');
   }
   // A listed site counts as "still there" only if it was seen together with the due sites before they went missing
   // (first seen no later than the earliest last sighting of a due site; `<=` because sites inserted in one run share
@@ -558,25 +652,13 @@ async function retireSites(
     (s) => listed.has(s.externalId) && s.firstSeenAt.getTime() <= missSince,
   ).length;
   if (knownListed === 0) {
-    deps.warn({
-      code: 'site_retire_blocked',
-      wouldRetire: due.length,
-      maxPerRun,
-      reason: 'no_overlap',
-    });
-    return 0;
+    return block(due.length, 'no_overlap');
   }
   // Known active sites left after this run: the listed ones plus the missing ones that are not due yet. Belt and
   // braces: after the `no_overlap` stop this is at least 1, but the last-site rule must not depend on that.
   const activeAfter = knownListed + (missing.length - due.length);
   if (activeAfter === 0) {
-    deps.warn({
-      code: 'site_retire_blocked',
-      wouldRetire: due.length,
-      maxPerRun,
-      reason: 'last_site',
-    });
-    return 0;
+    return block(due.length, 'last_site');
   }
   deps.signal?.throwIfAborted();
   // The store re-checks the miss rule on each row (`last_seen_at` before the baseline, L2).
@@ -634,6 +716,59 @@ function typeTodo(a: SourceAsset, known: boolean, add: (t: LinkTodoRow) => void)
       exampleAssetExternalId: a.externalId,
     },
   });
+}
+
+/**
+ * The sites of one run to resolve (ADR 0012 amendment D21-06): every site the site list gave, then every site an
+ * asset names. One name per id: the site list's, then the one it gave last while its record is active (a walk that
+ * failed or was incomplete must not make a name go back and forth), then the asset's. When the site list is refused or
+ * switched off the asset list alone names the sites, as before D21-06. A retired record only marks the site (Q102).
+ */
+function sitesToResolve(
+  assets: Iterable<SourceAsset>,
+  listed: ReadonlyMap<string, SourceSite>,
+  records: readonly StoredSiteRecord[],
+  state: CatalogueSitesDetails['state'] | undefined,
+): Map<string, ReportedSite> {
+  const recordBy = new Map(records.map((r) => [r.externalId, r]));
+  const useRecordNames = state === 'read' || state === 'failed';
+  const sites = new Map<string, ReportedSite>();
+  const start = (externalId: string, name: string | null): ReportedSite => {
+    const record = recordBy.get(externalId);
+    const stored = useRecordNames && record && !record.retiredAt ? record.name : null;
+    return {
+      externalId,
+      name: name ?? stored,
+      ...(record?.retiredAt ? { recordRetired: true } : {}),
+    };
+  };
+  for (const s of listed.values()) {
+    sites.set(s.externalId, {
+      ...start(s.externalId, s.name ?? null),
+      listed: listedFieldsOf(s),
+    });
+  }
+  for (const a of assets) {
+    const site = siteOf(a);
+    if (!site) continue;
+    let known = sites.get(site.externalId);
+    if (!known) {
+      known = start(site.externalId, null);
+      sites.set(site.externalId, known);
+    }
+    known.name ??= site.name;
+  }
+  return sites;
+}
+
+function listedFieldsOf(s: SourceSite): ListedSiteFields {
+  const position = s.latitude !== undefined && s.longitude !== undefined;
+  return {
+    siteTypeId: s.siteTypeId ?? null,
+    siteTypeName: s.siteTypeName ?? null,
+    latitude: position ? s.latitude! : null,
+    longitude: position ? s.longitude! : null,
+  };
 }
 
 /** The asset's site as the source gives it; the name may be absent (only the id is known). */

@@ -8,8 +8,10 @@ import type {
   AdminProjectListItem,
   AdminProjectListQuery,
   AdminProjectUpdate,
+  FieldOrigin,
   GeoJsonPolygon,
 } from '@nexus/shared';
+import { FIELD_ORIGINS } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import type { JsonObject, JsonValue } from '../../common/audit/sanitize.js';
@@ -38,6 +40,16 @@ import {
 /** Longest text a response field takes (the schema bound), so one over-long stored value cannot fail a whole list. */
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
 
+/**
+ * A stored field owner (`location_origin`, `type_origin`). The CHECK constraints allow only these two values; anything
+ * else is a broken database and fails loudly rather than being reported or audited as something it is not.
+ */
+function fieldOrigin(value: string): FieldOrigin {
+  const found = FIELD_ORIGINS.find((o) => o === value);
+  if (found === undefined) throw new Error('Unexpected field owner value in core.project.');
+  return found;
+}
+
 /** The core.project columns in the order the select builds them. */
 function projectQuery(db: Database) {
   return db
@@ -60,6 +72,8 @@ function projectQuery(db: Database) {
       'p.manager_name',
       sql<number | null>`p.latitude::float8`.as('latitude'),
       sql<number | null>`p.longitude::float8`.as('longitude'),
+      'p.location_origin',
+      'p.type_origin',
       sql<boolean>`(p.boundary IS NOT NULL)`.as('has_boundary'),
       isoTs('p.retired_at').as('retired_at'),
       isoTs('p.created_at').as('created_at'),
@@ -90,6 +104,8 @@ function toListItem(row: ProjectRow): AdminProjectListItem {
     address: clip(row.address),
     latitude: row.latitude,
     longitude: row.longitude,
+    locationOrigin: fieldOrigin(row.location_origin),
+    typeOrigin: fieldOrigin(row.type_origin),
     hasBoundary: row.has_boundary,
     timezone: row.timezone,
     clientName: clip(row.client_name),
@@ -285,6 +301,8 @@ export class AdminProjectsRepository {
           after[AUDIT_KEY[field]] = auditValue(field, created[field] as Values[Field]);
         }
         after['stateOrigin'] = created.stateOrigin;
+        after['locationOrigin'] = created.locationOrigin;
+        after['typeOrigin'] = created.typeOrigin;
         await this.audit.record(
           {
             action: 'admin.project_changed',
@@ -370,13 +388,32 @@ export class AdminProjectsRepository {
         }
         // An admin who sets the state owns it from now on: a source never overwrites it (R-63).
         if (changed.includes('state')) set['state_origin'] = 'admin';
-        await trx.updateTable('core.project').set(set).where('id', '=', projectId).execute();
+        // The database trigger makes an edited position or type admin-owned (D21-06); read back what it set.
+        const owners = await trx
+          .updateTable('core.project')
+          .set(set)
+          .where('id', '=', projectId)
+          .returning(['location_origin', 'type_origin'])
+          .executeTakeFirstOrThrow();
 
         const beforeAudit: JsonObject = {};
         const afterAudit: JsonObject = {};
         for (const field of changed) {
           beforeAudit[AUDIT_KEY[field]] = auditValue(field, before[field]);
           afterAudit[AUDIT_KEY[field]] = auditValue(field, next[field] ?? null);
+        }
+        const ownerChanges: [string, FieldOrigin, FieldOrigin][] = [
+          [
+            'locationOrigin',
+            fieldOrigin(current.location_origin),
+            fieldOrigin(owners.location_origin),
+          ],
+          ['typeOrigin', fieldOrigin(current.type_origin), fieldOrigin(owners.type_origin)],
+        ];
+        for (const [key, was, now] of ownerChanges) {
+          if (was === now) continue;
+          beforeAudit[key] = was;
+          afterAudit[key] = now;
         }
         await this.audit.record(
           {

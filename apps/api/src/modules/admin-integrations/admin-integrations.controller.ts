@@ -13,6 +13,8 @@ import {
   integrationHealthSchema,
   integrationRunPageSchema,
   integrationRunsQuerySchema,
+  type IntegrationHealth,
+  type IntegrationRun,
 } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
@@ -74,6 +76,62 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
 }
 
 /**
+ * The site and project warning codes of a catalogue run: `sites_forbidden`, `sites_incomplete`, `sites_failed`,
+ * `site_retire_blocked`, and the linker's `projects_retired`, `project_write_refused`, `project_write_busy` (D21-06f).
+ */
+const SITE_WARNING_CODE = /^(sites?|projects?)_/;
+
+const isSiteWarning = (warning: unknown): boolean =>
+  typeof warning === 'object' &&
+  warning !== null &&
+  typeof (warning as { code?: unknown }).code === 'string' &&
+  SITE_WARNING_CODE.test((warning as { code: string }).code);
+
+/**
+ * What a catalogue run says about sites and links across all projects is for a role with all projects only (D21-06g,
+ * like `/admin/source-sites` and `/admin/link-todo`): `details.sites` (counts of every DATOMS site), `details.linking`
+ * (the links the run made, with site and project ids) and the site and project warnings (`site_*`, `sites_*`, `project_*`,
+ * `projects_*`, with their counts).
+ * For any other caller the run is returned without them. Never mutates the shared (cached) answer.
+ *
+ * Defence in depth only: the primary guard is Q115, which makes `admin.integrations` all-projects only (a database
+ * trigger plus an API backstop), so no caller of these routes lacks all projects (Q120 (a), 2026-12-14).
+ */
+export function withoutSiteDetails(run: IntegrationRun): IntegrationRun {
+  if (run.job !== 'catalogue_sync' || run.details === null) return run;
+  const { sites: _sites, linking: _linking, ...details } = run.details;
+  void _sites;
+  void _linking;
+  const warnings = details['warnings'];
+  return {
+    ...run,
+    details: {
+      ...details,
+      ...(Array.isArray(warnings)
+        ? { warnings: warnings.filter((w: unknown) => !isSiteWarning(w)) }
+        : {}),
+    },
+  };
+}
+
+/** The health answer for one caller: without the site details of `withoutSiteDetails` unless they see all projects. */
+export function healthFor(health: IntegrationHealth, allProjects: boolean): IntegrationHealth {
+  if (allProjects) return health;
+  return {
+    ...health,
+    jobs: health.jobs.map((j) =>
+      j.job !== 'catalogue_sync'
+        ? j
+        : {
+            ...j,
+            lastRun: j.lastRun === null ? null : withoutSiteDetails(j.lastRun),
+            warnings24h: j.warnings24h.filter((w) => !isSiteWarning(w)),
+          },
+    ),
+  };
+}
+
+/**
  * Per-route limit (M1): the existing per-user limiter has one budget for the whole API, so these two routes keep
  * their own, per user. In memory and per instance, like the global one (docs/08 section 6). The page itself asks
  * once a minute, so 30 leaves room for the refresh button and several open tabs.
@@ -99,7 +157,7 @@ export class AdminIntegrationsController {
   @ZodResponse({ status: 200, description: 'Integration health.', type: IntegrationHealthDto })
   async health(@CurrentAuth() auth: CurrentAuthValue): Promise<IntegrationHealthDto> {
     this.limit(this.healthLimit, auth.userId);
-    return this.repository.health();
+    return healthFor(await this.repository.health(), auth.access.allProjects);
   }
 
   /** `sync_run` history of one job, newest first, with the typed details. Always time-bounded. */
@@ -128,7 +186,10 @@ export class AdminIntegrationsController {
       query.limit,
       decoded?.keyset ?? null,
     );
-    return { items, nextCursor: next ? encodeRunCursor(next, from, to) : null };
+    return {
+      items: auth.access.allProjects ? items : items.map(withoutSiteDetails),
+      nextCursor: next ? encodeRunCursor(next, from, to) : null,
+    };
   }
 
   private limit(limiter: FixedWindowLimiter, userId: string): void {

@@ -143,6 +143,9 @@ export class CatalogueSyncJob implements OnModuleInit {
           ? `sites ${details.sites.state} (listed ${details.sites.listed}, inserted ${details.sites.inserted}, ` +
             `updated ${details.sites.updated}, retired ${details.sites.retired}), `
           : '') +
+        (details.linking
+          ? `links retired ${details.linking.linksRetired ?? 0}, projects retired ${details.linking.projectsRetired ?? 0}, `
+          : '') +
         `warnings ${details.warnings.length}`,
     );
     if (details.sites) await this.noteSitesState(details.sites.state);

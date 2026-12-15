@@ -6,7 +6,8 @@ import type { LinkingSettings } from '@nexus/shared';
  * a clock, so every rule can be tested without either.
  *
  * Order (the first rule that applies wins):
- *  1. Identity: an active link for this (source system, site id) is the project. Not an auto-link.
+ *  1. Identity: an active link for this (source system, site id) is the project. Not an auto-link. A retired link of
+ *     a site whose site record is retired is the exception (Q102): it stays retired, a `site_retired` to-do item.
  *  2. A dismissed to-do item (`ignored`) blocks every automatic link and creation.
  *  3. A site name that is not a valid project name, or no name at all, is a to-do item.
  *  4. Another pending site of the same source with the same normalised name, or more than one project with that
@@ -18,12 +19,32 @@ import type { LinkingSettings } from '@nexus/shared';
  *     site is seen (its to-do item is written first, a later run links); otherwise it suggests.
  *  6. Otherwise no guessing: create a project only when `linking.create_projects_for_new_sites` is on AND there
  *     is no name candidate at all AND the site was never unlinked; else a to-do item.
+ *
+ * A site whose record is retired (the source's site list no longer lists it, only an asset still names it) is never
+ * linked or created automatically either. A site with NO record is not a retired one: without a site list (DATOMS
+ * 403) every rule works on the asset-reported sites alone.
  */
 
 /** A site as the source reports it (the connector produces it; the name may be absent). */
 export interface ReportedSite {
   externalId: string;
   name: string | null;
+  /**
+   * The site type and position as the source's site list gave them in this run: set together, null when the source
+   * records none (D21-06f). Absent when this run's site list did not list the site: then nothing is known about them,
+   * and stored values stay.
+   */
+  listed?: ListedSiteFields;
+  /** The site's record (`core.source_site`) is retired: the site list stopped listing it. Absent: no, or no record. */
+  recordRetired?: boolean;
+}
+
+export interface ListedSiteFields {
+  siteTypeId: string | null;
+  siteTypeName: string | null;
+  /** Both coordinates or neither. */
+  latitude: number | null;
+  longitude: number | null;
 }
 
 export interface SiteNameCandidate {
@@ -58,6 +79,16 @@ export type SiteTodoReason =
   | 'name_match_blocked'
   /** More than one exact-name candidate, or another pending site with the same name (no suggestion). */
   | 'ambiguous_name'
+  /**
+   * The site's record is retired (the site list no longer lists it) while an asset still names it: its retired link
+   * stays retired, and nothing is created for it (Q102; no suggestion).
+   */
+  | 'site_retired'
+  /**
+   * The site is gone and nothing else is linked, but its project still has equipment of another site, so it is not
+   * retired (Q130). Written by `retireProjects`, never by `decideSite`.
+   */
+  | 'project_has_equipment'
   /** The site's link points at a retired project; the worker never un-retires one (no suggestion). */
   | 'project_retired'
   /** The source gave no site name, so nothing can be matched or created (no suggestion). */
@@ -89,6 +120,8 @@ export function decideSite(
 ): SiteDecision {
   const link = facts.activeLink;
   if (link) {
+    // Before the project: once the project is retired too, the item keeps its reason (and stays dismissed if it was).
+    if (site.recordRetired && link.linkRetired) return { kind: 'todo', reason: 'site_retired' };
     if (link.projectRetired) return { kind: 'todo', reason: 'project_retired' };
     return { kind: 'identity', projectId: link.projectId, reopenedLink: link.linkRetired };
   }
@@ -116,7 +149,7 @@ export function decideSite(
     }
     if (settings.nameMatch === 'auto') {
       if (facts.previouslyUnlinked) return { kind: 'todo', reason: 'previously_unlinked' };
-      if (!only.renamedAfterSiteSeen && !facts.firstSighting) {
+      if (!only.renamedAfterSiteSeen && !facts.firstSighting && !site.recordRetired) {
         return { kind: 'auto_link', projectId: only.projectId };
       }
     }
@@ -125,6 +158,7 @@ export function decideSite(
 
   if (settings.createProjectsForNewSites) {
     if (facts.previouslyUnlinked) return { kind: 'todo', reason: 'previously_unlinked' };
+    if (site.recordRetired) return { kind: 'todo', reason: 'site_retired' };
     if (facts.firstSighting) return { kind: 'todo', reason: 'site_not_linked' };
     return { kind: 'create' };
   }
@@ -186,6 +220,25 @@ export interface SiteResolution {
   /** Sites that would have created a project but hit `linking.max_projects_created_per_run`. */
   creationsCapped?: number;
 }
+
+/** What a step that writes `core.project` did, one project at a time. */
+export interface ProjectWriteResult {
+  /** The projects written (committed). */
+  ids: string[];
+  /** Projects the database's owner trigger refused. */
+  refused: number;
+  /** Projects another session held (lock timeout or deadlock): the next run tries again. */
+  busy: number;
+}
+
+export const emptyProjectWrites = (): ProjectWriteResult => ({ ids: [], refused: 0, busy: 0 });
+
+export const emptySiteResolution = (): SiteResolution => ({
+  projectIdBySite: new Map(),
+  counts: emptySiteLinkCounts(),
+  links: [],
+  creationsCapped: 0,
+});
 
 /** An asset to put on a project (new, or still without one). */
 export interface AssetPlacement {

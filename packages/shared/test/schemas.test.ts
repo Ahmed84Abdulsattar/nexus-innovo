@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import type { z } from 'zod';
 import {
+  adminAssetListQuerySchema,
+  adminProjectListQuerySchema,
+  adminSourceSiteListQuerySchema,
   cursorPageQuerySchema,
   healthLiveSchema,
   problemDetailsSchema,
+  SOURCE_NAME_CURSOR_MAX,
   syncRunDetailsSchema,
 } from '../src/index.js';
 
@@ -21,6 +26,17 @@ describe('cursorPageQuerySchema (docs/10 paging)', () => {
     expect(cursorPageQuerySchema.parse({})).toEqual({ limit: 50 });
     expect(cursorPageQuerySchema.parse({ limit: '500' }).limit).toBe(500);
     expect(cursorPageQuerySchema.safeParse({ limit: '501' }).success).toBe(false);
+  });
+
+  it('takes a longer cursor only on the lists sorted by a source-given name', () => {
+    const atMost = (schema: z.ZodType, max: number) => {
+      expect(schema.safeParse({ cursor: 'A'.repeat(max) }).success).toBe(true);
+      expect(schema.safeParse({ cursor: 'A'.repeat(max + 1) }).success).toBe(false);
+    };
+    atMost(cursorPageQuerySchema, 2048);
+    atMost(adminProjectListQuerySchema, 2048);
+    atMost(adminSourceSiteListQuerySchema, SOURCE_NAME_CURSOR_MAX);
+    atMost(adminAssetListQuerySchema, SOURCE_NAME_CURSOR_MAX);
   });
 });
 

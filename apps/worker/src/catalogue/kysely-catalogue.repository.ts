@@ -8,6 +8,7 @@ import type {
   CatalogueRepository,
   LinkTodoRow,
   NewAssetRow,
+  ProjectWriteResult,
   SiteUpsertResult,
   SourceSite,
   StoredAsset,
@@ -177,8 +178,9 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     sites: readonly ReportedSite[],
     settings: LinkingSettings,
     at: Date,
+    into?: SiteResolution,
   ): Promise<SiteResolution> {
-    return new SiteLinker(this.db, this.signal).resolve(sourceSystem, sites, settings, at);
+    return new SiteLinker(this.db, this.signal).resolve(sourceSystem, sites, settings, at, into);
   }
 
   placeAssets(
@@ -187,6 +189,23 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     at: Date,
   ): Promise<number> {
     return new SiteLinker(this.db, this.signal).placeAssets(sourceSystem, placements, at);
+  }
+
+  retireLinksOfRetiredSites(sourceSystem: string, at: Date): Promise<number> {
+    return new SiteLinker(this.db, this.signal).retireLinksOfRetiredSites(sourceSystem, at);
+  }
+
+  feedProjectFields(sourceSystem: string, into?: ProjectWriteResult): Promise<ProjectWriteResult> {
+    return new SiteLinker(this.db, this.signal).feedProjectFields(sourceSystem, into);
+  }
+
+  retireProjects(
+    sourceSystem: string,
+    at: Date,
+    rule: { max: number; afterHours: number },
+    into?: ProjectWriteResult,
+  ): Promise<ProjectWriteResult> {
+    return new SiteLinker(this.db, this.signal).retireProjects(sourceSystem, at, rule, into);
   }
 
   async updateAssets(patches: AssetPatch[]): Promise<void> {
@@ -297,11 +316,12 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
   async loadSiteRecords(sourceSystem: string): Promise<StoredSiteRecord[]> {
     const rows = await this.db
       .selectFrom('core.source_site')
-      .select(['external_id', 'retired_at', 'last_seen_at', 'first_seen_at'])
+      .select(['external_id', 'name', 'retired_at', 'last_seen_at', 'first_seen_at'])
       .where('source_system', '=', sourceSystem)
       .execute();
     return rows.map((r) => ({
       externalId: r.external_id,
+      name: r.name,
       retiredAt: r.retired_at,
       lastSeenAt: r.last_seen_at,
       firstSeenAt: r.first_seen_at,
@@ -403,7 +423,8 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
 
   async loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined> {
     if (count < 1) return undefined;
-    // Same as loadRetireBaseline, on the SITE walk's completeness (details.sites.complete).
+    // Same as loadRetireBaseline, on the SITE walk's completeness (details.sites.complete). An empty list counts for
+    // nothing (Q131, Ahmed 2026-12-15): that run is skipped, so it is no miss and does not reset the count either.
     const rows = await this.db
       .selectFrom('integration.sync_run')
       .select('started_at')
@@ -411,6 +432,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
       .where('job', '=', 'catalogue_sync')
       .where('status', 'in', ['ok', 'partial'])
       .where(sql<boolean>`details->'sites'->>'complete' = 'true'`)
+      .where(sql<boolean>`details->'sites'->>'listed' <> '0'`)
       .orderBy('started_at', 'desc')
       .orderBy('id', 'desc')
       .limit(count)
@@ -421,14 +443,15 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
 
   /**
    * Retires the records and the ACTIVE link of each (`unlinked_at` and `retired_at` NULL) in one transaction. The
-   * worker grant allows `UPDATE (retired_at)` on both; never a DELETE, never a project (D21-06f). The miss rule is
+   * worker grant allows `UPDATE (retired_at)` on both; never a DELETE, never a project (`retireProjects`). The miss rule is
    * checked again in the UPDATE itself (`last_seen_at < lastSeenBefore`, security review L2), so a site that a
    * concurrent writer saw since the baseline is never retired, and only the links of the rows it returns are retired.
+   * `retired_at` is the database's now(): the wait before a project retires is measured on that clock.
    */
   async retireSites(
     sourceSystem: string,
     externalIds: readonly string[],
-    at: Date,
+    _at: Date,
     lastSeenBefore: Date,
   ): Promise<number> {
     let retired = 0;
@@ -436,7 +459,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
       retired += await this.tx(async (trx) => {
         const rows = await trx
           .updateTable('core.source_site')
-          .set({ retired_at: at })
+          .set({ retired_at: sql<Date>`now()` })
           .where('source_system', '=', sourceSystem)
           .where('external_id', 'in', batch)
           .where('retired_at', 'is', null)
@@ -446,7 +469,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
         if (rows.length === 0) return 0;
         await trx
           .updateTable('core.project_source')
-          .set({ retired_at: at })
+          .set({ retired_at: sql<Date>`now()` })
           .where('source_system', '=', sourceSystem)
           .where(
             'external_id',

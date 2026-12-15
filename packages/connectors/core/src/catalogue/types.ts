@@ -1,6 +1,11 @@
 import type { CatalogueSyncDetails, LinkingSettings, SiteCatalogueSettings } from '@nexus/shared';
 import type { AssetKind, NameplateColumns, ReportedSiteFields, SourceSite } from '../types.js';
-import type { AssetPlacement, ReportedSite, SiteResolution } from './linking.js';
+import type {
+  AssetPlacement,
+  ProjectWriteResult,
+  ReportedSite,
+  SiteResolution,
+} from './linking.js';
 
 /** Settings (from `core.setting`), passed in as config, never constants. */
 export interface CatalogueSettings {
@@ -17,9 +22,11 @@ export interface CatalogueSettings {
   sites?: SiteCatalogueSettings;
 }
 
-/** A `core.source_site` row, reduced to what the site retire rule needs (D21-06e). */
+/** A `core.source_site` row, reduced to what the site retire rule and the linking need (D21-06e, D21-06f). */
 export interface StoredSiteRecord {
   externalId: string;
+  /** The name the site list last gave. */
+  name: string | null;
   retiredAt: Date | null;
   /** When a site walk last listed it. The site retire rule compares this with run start times. */
   lastSeenAt: Date;
@@ -158,13 +165,16 @@ export interface CatalogueRepository {
   /**
    * Resolves the sites the walk named (ADR 0012 section 4.1): identity, exact name, optional creation, else a
    * `site` link_todo. Runs under the shared advisory lock, one short transaction per site that is not yet
-   * linked. Returns the project of every site that is linked after it.
+   * linked. Returns the project of every site that is linked after it. `into` (and the steps below that take one) is
+   * filled as the work is committed and is what is returned, so the caller still knows what was done if a later batch
+   * throws.
    */
   resolveSites(
     sourceSystem: string,
     sites: readonly ReportedSite[],
     settings: LinkingSettings,
     at: Date,
+    into?: SiteResolution,
   ): Promise<SiteResolution>;
   /**
    * Puts assets that have no project on the given project and opens their `core.asset_project_period`.
@@ -198,16 +208,20 @@ export interface CatalogueRepository {
   ): Promise<SiteUpsertResult>;
   /**
    * The start time of the OLDEST of the last `count` runs of this job whose SITE walk was complete
-   * (`details.sites.complete = true`), or undefined when fewer than `count` exist. Same rule as `loadRetireBaseline`.
+   * (`details.sites.complete = true`) and listed at least one site, or undefined when fewer than `count` exist. Same
+   * rule as `loadRetireBaseline`. A run with an empty site list is skipped: it is no miss and resets nothing (Q131).
    */
   loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined>;
   /**
    * Sets `retired_at` on these site records and on the ACTIVE `core.project_source` link of each (not unlinked, not
-   * retired), in one transaction. Never deletes; never touches a project (project retirement is D21-06f). Returns
+   * retired), in one transaction. Never deletes; never touches a project (`retireProjects` does). Returns
    * how many records it retired.
    *
    * The miss rule is checked again on each row (D21-06e security review L2): only records whose `last_seen_at` is
    * before `lastSeenBefore` (the retire baseline) and that are not retired are retired, and only their links.
+   *
+   * `retired_at` is stamped with the store's own clock (the database's `now()`), not with `at`: `retireProjects` and
+   * `retireLinksOfRetiredSites` compare it with that clock.
    */
   retireSites(
     sourceSystem: string,
@@ -215,6 +229,39 @@ export interface CatalogueRepository {
     at: Date,
     lastSeenBefore: Date,
   ): Promise<number>;
+
+  /**
+   * Sets `retired_at` on every active, non-retired link whose site record is ALREADY retired and that was made before
+   * the record was retired (Q102: a link an earlier version reopened must not stay active for good). A link an admin
+   * made after that is an explicit decision and stays. Called only in a run whose complete site walk may retire.
+   * Returns how many links it retired.
+   */
+  retireLinksOfRetiredSites(sourceSystem: string, at: Date): Promise<number>;
+  /**
+   * Feeds the position and the type of each active site record to the project its active, non-retired
+   * `feeds_fields` link names (ADR 0012 section 4.4): only a field the source owns (`location_origin` /
+   * `type_origin` = `source`), only when the record has a value and it differs. A null never clears. Retired projects
+   * are left alone.
+   */
+  feedProjectFields(sourceSystem: string, into?: ProjectWriteResult): Promise<ProjectWriteResult>;
+  /**
+   * Project retirement (ADR 0012 section 5), under the shared advisory lock: a project whose `created` link (made with
+   * it, not unlinked) is retired behind a site record that has been retired for at least `afterHours` (the store's own
+   * clock), and that nothing else keeps, gets `retired_at`. Kept by another site: a link of any source in force, or one
+   * whose site is alive or retired for less than `afterHours`. Kept by equipment (Q130): a non-retired physical asset
+   * whose own reported site is alive, unknown, or retired for less than `afterHours`. At most `max` per call, the
+   * longest retired record first; the rest follow in later runs. Never un-retires. Called only in a run whose complete
+   * site walk may retire, after this run's assets are written.
+   *
+   * Also keeps the `project_has_equipment` to-do of the gone site of each project that only equipment keeps (not when
+   * `max` is 0): raised once, never again once dismissed, done when the project retires or another site keeps it.
+   */
+  retireProjects(
+    sourceSystem: string,
+    at: Date,
+    rule: { max: number; afterHours: number },
+    into?: ProjectWriteResult,
+  ): Promise<ProjectWriteResult>;
 
   /** Insert-if-absent on (source_system, entity_type, external_id); never reopens a resolved row. */
   addLinkTodos(sourceSystem: string, rows: LinkTodoRow[]): Promise<void>;
