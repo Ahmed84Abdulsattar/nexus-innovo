@@ -567,6 +567,78 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       }
     });
 
+    describe('when the access changes', () => {
+      const me = async (user: string) =>
+        (await get('/v1/me', user)).json<{ id: string; permissions: string[] }>();
+      /** Waits for the database's access notification (milliseconds; the cache itself would live 5 minutes). */
+      const waitForManage = async (user: string, held: boolean): Promise<void> => {
+        for (let i = 0; i < 100; i += 1) {
+          if ((await me(user)).permissions.includes('admin.projects.manage') === held) return;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error('the access change was not seen');
+      };
+      const trend = (user: string) =>
+        get(`/v1/assets/${unassigned}/trend?parameter=kw&range=month`, user);
+      const explore = (user: string) => post('/v1/explorer/query', body([unassigned]), user);
+
+      // leadership keeps all projects and both permissions, so the rule itself refuses it (404); viewer keeps
+      // neither permission (403).
+      it.each([
+        ['leadership', 404],
+        ['viewer', 403],
+      ] as const)(
+        'an admin who loses the role is refused on the next request (then only %s: %i)',
+        async (user, status) => {
+          const { id } = await me(user);
+          const remove = () =>
+            admin.query(`DELETE FROM access.user_role WHERE user_id = $1 AND role_code = 'admin'`, [
+              id,
+            ]);
+          await admin.query(
+            `INSERT INTO access.user_role (user_id, role_code) VALUES ($1, 'admin')`,
+            [id],
+          );
+          try {
+            await waitForManage(user, true);
+            for (const res of [await trend(user), await explore(user)]) {
+              expect(res.statusCode, res.body).toBe(200);
+            }
+            await remove();
+            await waitForManage(user, false);
+            for (const res of [await trend(user), await explore(user)]) {
+              expect(res.statusCode, res.body).toBe(status);
+              expect(res.body).not.toContain('DG nowhere');
+            }
+          } finally {
+            await remove();
+            await waitForManage(user, false);
+          }
+        },
+      );
+
+      it('admin.projects.manage without all projects gets the same 404 on both routes', async () => {
+        const unknown = await refused([NO_SUCH], 'project_manager');
+        await admin.query(
+          `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('project_manager', 'admin.projects.manage')`,
+        );
+        try {
+          await waitForManage('project_manager', true);
+          expect(await refused([unassigned], 'project_manager')).toBe(unknown);
+          expect(await refused([dg, unassigned], 'project_manager')).toBe(unknown);
+          // Its own projects still open.
+          expect(mins((await query([dg], 'project_manager')).series[0]!)).toEqual([
+            7, 6, 5, 4, 2, 1,
+          ]);
+        } finally {
+          await admin.query(
+            `DELETE FROM access.role_permission WHERE role_code = 'project_manager' AND permission_key = 'admin.projects.manage'`,
+          );
+          await waitForManage('project_manager', false);
+        }
+      });
+    });
+
     it('a hidden parameter and a withheld position give no points to the admin', async () => {
       const truck = await addAsset({
         project: null,
