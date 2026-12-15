@@ -66,12 +66,22 @@ function payloadPosition(payload: unknown): { latitude: number | null; longitude
     : { latitude, longitude };
 }
 
+/** True only for the JSON value `true`: a missing or malformed flag is false, so it never fails the list. */
+function payloadFlag(payload: unknown, key: string): boolean {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    (payload as Record<string, unknown>)[key] === true
+  );
+}
+
 function toTodo(row: TodoRow): AdminLinkTodo {
   const candidates =
     typeof row.payload === 'object' && row.payload !== null
       ? (row.payload as Record<string, unknown>)['candidateProjectIds']
       : undefined;
-  // Type and position belong to sites only (the other kinds never carry them, whatever their payload holds).
+  // Type, position and recordRetired belong to sites only (the other kinds never carry them, whatever their payload
+  // holds).
   const isSite = row.entity_type === 'site';
   const position = isSite ? payloadPosition(row.payload) : { latitude: null, longitude: null };
   return {
@@ -90,6 +100,7 @@ function toTodo(row: TodoRow): AdminLinkTodo {
     siteTypeName: isSite ? payloadText(row.payload, 'siteTypeName') : null,
     latitude: position.latitude,
     longitude: position.longitude,
+    recordRetired: isSite && payloadFlag(row.payload, 'recordRetired'),
     status: row.status as AdminLinkTodo['status'],
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at,

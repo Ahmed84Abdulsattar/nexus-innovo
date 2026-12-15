@@ -437,6 +437,78 @@ describe('site type and position on the to-do items', () => {
     expect(why).toHaveTextContent(/dismiss this item/);
   });
 
+  it.each([
+    ['site_not_linked', /Link it to its project in Admin, Projects/],
+    ['ambiguous_name', /Link the site to the project it belongs to in Admin, Projects/],
+    ['no_site', /Assign it to a project in Admin, Projects/],
+  ])('%s sends nobody to a screen that cannot do it (Q171)', async (reason, action) => {
+    mock([], [todo({ id: ID(57), externalId: 'T-7', reason })]);
+    setup('/admin/linking');
+    const why = valueOf(await itemOf('T-7'), 'Why it is here');
+    expect(why).toHaveTextContent(action);
+    expect(why).toHaveTextContent('not available yet; until it is, ask the Nexus team');
+    expect(why).not.toHaveTextContent(/project page|from the project/);
+  });
+
+  describe.each([390, 1440])(
+    'a suggested site DATOMS no longer lists, at %i px (Q170)',
+    (width) => {
+      const UNLISTED = 'DATOMS no longer lists this site.';
+      const suggested = (over: Partial<AdminLinkTodo> = {}) =>
+        todo({
+          id: ID(58),
+          externalId: 'T-8',
+          name: 'Old Yard',
+          reason: 'name_match',
+          suggestedProjectId: PROJECT.id,
+          suggestedProjectName: PROJECT.name,
+          recordRetired: true,
+          ...over,
+        });
+      beforeEach(() => setWidth(width));
+
+      it('says so on the card and in the dialog, and Confirm still works', async () => {
+        mock([], [suggested()]);
+        let confirmed = 0;
+        server.use(
+          http.post('*/v1/admin/link-todo/:id/confirm', () => {
+            confirmed += 1;
+            return problem(409, 'The item is not open.');
+          }),
+        );
+        const { user, container } = setup('/admin/linking');
+        const card = await itemOf('T-8');
+        expect(valueOf(card, 'In the DATOMS list')).toHaveTextContent(
+          `${UNLISTED}You can still link`,
+        );
+        expect(await violations(container)).toEqual([]);
+        await user.click(within(card).getByRole('button', { name: /Confirm link/ }));
+        const dialog = await screen.findByRole('alertdialog');
+        expect(dialog).toHaveTextContent(UNLISTED);
+        expect(dialog).toHaveTextContent('removed later in Admin, Projects (that screen is not');
+        await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
+        await waitFor(() => expect(confirmed).toBe(1));
+      });
+
+      it.each([
+        ['false', { recordRetired: false }],
+        ['not sent (an older API)', { recordRetired: undefined }],
+        ['true on a handled item', { status: 'linked' as const }],
+      ])('says nothing when it is %s', async (_name, over) => {
+        mock([], [suggested(over)]);
+        setup('/admin/linking?status=all');
+        expect(await itemOf('T-8')).not.toHaveTextContent('no longer lists');
+      });
+
+      it.each(['site_retired', 'project_has_equipment'])('says it once for %s', async (reason) => {
+        mock([], [todo({ id: ID(59), externalId: 'T-9', reason, recordRetired: true })]);
+        setup('/admin/linking');
+        const card = await itemOf('T-9');
+        expect(card.textContent?.match(/DATOMS no longer lists this site/g)).toHaveLength(1);
+      });
+    },
+  );
+
   it('a handled item no longer says what to do', async () => {
     mock([], [todo({ id: ID(56), externalId: 'T-6', reason: 'site_retired', status: 'ignored' })]);
     setup('/admin/linking?status=ignored');

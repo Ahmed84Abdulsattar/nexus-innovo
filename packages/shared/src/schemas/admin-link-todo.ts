@@ -49,6 +49,12 @@ export const adminLinkTodoSchema = z.object({
   siteTypeName: orNull(boundedText).optional(),
   latitude: orNull(latitudeSchema).optional(),
   longitude: orNull(longitudeSchema).optional(),
+  /**
+   * `site` items: the source's site list no longer has the site, as of the worker's last look at the item (its payload,
+   * D21-06f; Q170). False when the payload does not say so and for the other kinds. It can still be linked (Q124).
+   * Always sent; optional only for older clients (additive).
+   */
+  recordRetired: z.boolean().optional(),
   status: z.enum(LINK_TODO_STATUSES),
   resolvedBy: orNull(z.uuid()),
   resolvedAt: orNull(z.iso.datetime()),

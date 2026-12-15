@@ -85,6 +85,8 @@ async function seed() {
         siteTypeName: 'Water Treatment Plant',
         latitude: 25.204849,
         longitude: 55.2708,
+        // As the worker writes it for a site DATOMS stopped listing (D21-06f, Q170): it can still be confirmed.
+        recordRetired: true,
       },
       projectId,
     );
@@ -176,8 +178,13 @@ test.beforeEach(async () => {
   await cleanup();
   await seed();
 });
+// The API reuses its integration health answer for 20 s (HEALTH_TTL_MS). This spec is the last to open that page before
+// integration-health.spec.ts seeds its own runs, so it waits until the answer it caused has expired. Polling would
+// only cache a new one.
+const HEALTH_CACHE_MS = 21_000;
 test.afterAll(async () => {
   await cleanup();
+  await new Promise((resolve) => setTimeout(resolve, HEALTH_CACHE_MS));
 });
 
 for (const viewport of [
@@ -199,6 +206,7 @@ for (const viewport of [
         page.getByRole('article').filter({ has: page.getByText(externalId, { exact: true }) });
       await expect(item(MATCH)).toContainText('Water Treatment Plant');
       await expect(item(MATCH)).toContainText('Latitude 25.204849, longitude 55.2708');
+      await expect(item(MATCH)).toContainText('DATOMS no longer lists this site.');
       await expect(item(GONE)).toContainText('Site no longer listed');
       await expect(item(GONE)).toContainText('What you can do:');
       await checkPage(page);
@@ -229,7 +237,10 @@ for (const viewport of [
       await item(MATCH)
         .getByRole('button', { name: /Confirm link/ })
         .click();
-      await page.getByRole('alertdialog').getByRole('button', { name: 'Confirm link' }).click();
+      const dialog = page.getByRole('alertdialog');
+      await expect(dialog).toContainText('DATOMS no longer lists this site.');
+      await shot(page, `sites-${viewport.name}-confirm`);
+      await dialog.getByRole('button', { name: 'Confirm link' }).click();
       await expect(page.getByRole('status')).toContainText('Linked site');
       await page.getByRole('tab', { name: 'DATOMS sites' }).click();
       await page.getByLabel('Project').selectOption('true');

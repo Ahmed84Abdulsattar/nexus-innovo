@@ -3,7 +3,7 @@ import { useProjectNames } from '../../../api/queries';
 import { Button, Tag } from '../../../components/ui';
 import { Dash, Row, When } from '../integrations/format';
 import { ProjectLink, SitePosition, SourceText } from './fields';
-import { entityLabel, reasonView } from './reasons';
+import { entityLabel, reasonView, UNLISTED_CONFIRM, UNLISTED_SITE } from './reasons';
 
 /** A suggestion the admin may confirm: an open site item with a suggested project that is not blocked. */
 export function canConfirm(item: AdminLinkTodo): boolean {
@@ -113,6 +113,14 @@ export function LinkTodoCard({
             <Dash why="The worker gave no reason" />
           )}
         </Row>
+        {item.recordRetired && item.status === 'open' && !reason?.saysUnlisted ? (
+          <Row label="In the DATOMS list">
+            <span className="font-medium">{UNLISTED_SITE}</span>
+            {canConfirm(item) ? (
+              <span className="mt-0.5 block text-fg-muted">{UNLISTED_CONFIRM}</span>
+            ) : null}
+          </Row>
+        ) : null}
         <Row label="Created">
           <When iso={item.createdAt} />
         </Row>

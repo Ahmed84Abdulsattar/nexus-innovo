@@ -12700,6 +12700,9 @@
                     }
                   ]
                 },
+                "recordRetired": {
+                  "type": "boolean"
+                },
                 "status": {
                   "type": "string",
                   "enum": [
@@ -12916,6 +12919,9 @@
                     "type": "null"
                   }
                 ]
+              },
+              "recordRetired": {
+                "type": "boolean"
               },
               "status": {
                 "type": "string",
@@ -13362,6 +13368,9 @@
                 "type": "null"
               }
             ]
+          },
+          "recordRetired": {
+            "type": "boolean"
           },
           "status": {
             "type": "string",

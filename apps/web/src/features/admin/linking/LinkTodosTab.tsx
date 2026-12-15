@@ -11,7 +11,13 @@ import { EmptyState, ErrorState, LoadingState } from '../../../components/feedba
 import { Button, ConfirmDialog } from '../../../components/ui';
 import { inputClass } from '../users/shared';
 import { LinkTodoCard } from './LinkTodoCard';
-import { describeLinkProblem, entityLabel } from './reasons';
+import {
+  describeLinkProblem,
+  entityLabel,
+  IN_PROJECTS,
+  UNLISTED_CONFIRM,
+  UNLISTED_SITE,
+} from './reasons';
 
 export const LINK_SEARCH_DEBOUNCE_MS = 300;
 
@@ -299,10 +305,15 @@ export function LinkTodosTab({
                 <code className="text-xs">({action.item.externalId})</code> to project{' '}
                 <strong>{action.item.suggestedProjectName ?? 'the suggested project'}</strong>.
               </p>
+              {action.item.recordRetired ? (
+                <p className="mt-2 font-medium text-fg">
+                  {UNLISTED_SITE} {UNLISTED_CONFIRM}
+                </p>
+              ) : null}
               <p className="mt-2">
                 Nexus checks again that the name still matches only this project. The site&apos;s
                 assets join the project at the next catalogue run. The link is audited and can be
-                removed later from the project.
+                removed later {IN_PROJECTS}.
               </p>
             </>
           ) : null

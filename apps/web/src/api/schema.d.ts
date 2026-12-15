@@ -1805,6 +1805,7 @@ export interface components {
                 siteTypeName?: string | null;
                 latitude?: number | null;
                 longitude?: number | null;
+                recordRetired?: boolean;
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
                 resolvedBy: string | null;
@@ -1836,6 +1837,7 @@ export interface components {
                 siteTypeName?: string | null;
                 latitude?: number | null;
                 longitude?: number | null;
+                recordRetired?: boolean;
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
                 resolvedBy: string | null;
@@ -1897,6 +1899,7 @@ export interface components {
             siteTypeName?: string | null;
             latitude?: number | null;
             longitude?: number | null;
+            recordRetired?: boolean;
             /** @enum {string} */
             status: "open" | "linked" | "ignored";
             resolvedBy: string | null;
