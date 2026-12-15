@@ -29,3 +29,20 @@ export function formatDubai(iso: string | null | undefined): string | null {
     ? timeOnly.format(when)
     : dateTime.format(when);
 }
+
+const fullDateTime = new Intl.DateTimeFormat('en-GB', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  timeZone: DUBAI,
+});
+
+/** Always with the date and year: "05 Oct 2026, 08:28" (Dubai time). `null` or an invalid date is `null`. */
+export function formatDubaiFull(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const when = new Date(iso);
+  return Number.isNaN(when.getTime()) ? null : fullDateTime.format(when);
+}

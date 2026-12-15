@@ -353,6 +353,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
       });
 
+      it('Box 2 and Box 3 reports are two reports, stored and listed with their own context (Q152); "project" still works', async () => {
+        const description = text('Same words, another box');
+        const contexts = ['equipment_box', 'energy_box', 'project'] as const;
+        const ids = [];
+        for (const context of contexts)
+          ids.push(created(await post({ projectId: A, context, description }, 'leadership')).id);
+        expect(new Set(ids).size).toBe(3);
+        const { items } = await mine('leadership');
+        expect(ids.map((id) => items.find((item) => item.id === id)?.context)).toEqual(contexts);
+        expect((await post({ projectId: A, context: 'box_9', description })).statusCode).toBe(422);
+      });
+
       it('a moved asset: A users report on A time, B users on B time (asset_project_period)', async () => {
         const before = new Date(moveAt.getTime() - DAY).toISOString();
         const after = new Date(moveAt.getTime() + DAY).toISOString();

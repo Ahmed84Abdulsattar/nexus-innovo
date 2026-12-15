@@ -46,11 +46,11 @@ A report is a message between people about the data, not a property of the data 
 
 | Entry point | Passes | Task |
 |---|---|---|
-| Device card (header button, and a per-value row action in "Latest values") | project, asset, parameter key (row action), the packet time shown | DI-05 |
+| Device card (header button, and a per-value row action in "Latest values") | project, asset, parameter key (row action), the time of the values shown (Q151; a row action: the value's own time) | DI-05 |
 | Project page asset side panel | project, asset, the packet time | DI-05 |
 | Equipment table row menu | project, asset | DI-05 |
-| Energy table row menu, and a value in Box 3 | project, asset, parameter key (Box 3 value) | DI-05 |
-| Project page Box 2 and Box 3 headers | project only | DI-05 |
+| Energy table row menu, and a value in Box 3 | project, asset, parameter key (Box 3 value), the time of the values shown (Q142) | DI-05 |
+| Project page Box 2 and Box 3 headers | project only, with the context `equipment_box` or `energy_box` (Q152) | DI-05 |
 | Data explorer, per series | project (the one the asset was picked from), asset, parameter key, the chart's `from` and `to` | DI-05 |
 
 Not offered:
@@ -141,7 +141,7 @@ Not offered:
    | `asset_id` | `uuid` → `core.asset(id)` | Optional. Never updated |
    | `parameter_key` | `text` | Optional; CHECK 1 to 128 characters; CHECK `parameter_key IS NULL OR asset_id IS NOT NULL` |
    | `data_from`, `data_to` | `timestamptz` | Optional. The reading time (`data_from` only) or the chart range the reporter looked at. CHECK `data_to IS NULL OR (data_from IS NOT NULL AND data_to > data_from)` |
-   | `context` | `text NOT NULL` | Where it was sent from; CHECK `^[a-z_]{1,32}$`. Values come from the shared zod enum (`device_card`, `asset_panel`, `equipment`, `energy`, `project`, `explorer`); a new place needs no migration |
+   | `context` | `text NOT NULL` | Where it was sent from; CHECK `^[a-z_]{1,32}$`. Values come from the shared zod enum (`device_card`, `asset_panel`, `equipment`, `energy`, `project`, `explorer`, and since Q152 `equipment_box`, `energy_box`); a new place needs no migration |
    | `description` | `text NOT NULL` | CHECK 1 to 1,000 characters. Cleaned before insert |
    | `reported_by` | `uuid NOT NULL` → `access.app_user(id)` | From the token, never the body |
    | `reported_at` | `timestamptz NOT NULL DEFAULT now()` | |
@@ -378,6 +378,17 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 
 **Notes from DI-02 QA (build them in DI-05):**
 - The dialog's live count must count the text as the API stores it: `cleanDataIssueText` (NFC included), then code points (`dataIssueTextLength`). NFC can lengthen a text: 400 × U+FB2C becomes 1,200 code points, so a raw count would show 400 for a description the API refuses with 422.
+
+**Built (DI-05, 2026-12-15; branch `DI-05-report-dialog` on DI-04):**
+- Files: `apps/web/src/features/data-issues/`, `api/queries/useDataIssues.ts`, `api/queries/useAccessCacheGuard.ts` (taken out of the bell and shared). The details are in `docs/11`, "Report a data issue".
+- The dialog lives in the app shell, not in the page that opens it, so a refresh that removes the row cannot lose the text.
+- **Differences from the steps:** the table rows have a direct icon button, not a menu with one entry. "Sent from" is listed under "What will be sent", because `context` is in the body. A value on the page is repeated for reference with the words "the value is not sent". No answer and 5xx are told apart from a refusal: the report may have been stored. The 404 text also names the time when one was sent (Q110 (1)).
+- The explorer keeps the project of each charted device in the URL (`&p=<assetId>:<projectId>`), because a series names only the asset.
+- No API change. Tests: `test/report-data-issue.test.tsx`, `test/report-data-issue-entry-points.test.tsx`, `test/my-reports.test.tsx`, `e2e-api/data-issues-report.spec.ts`.
+- Questions raised and answered 2026-12-15 (Ahmed): Q140 (a chart range the API refuses: sent without it, said first; kept as built), Q141 (a 404 to a report with a time offers "Send without the time": the same report, once, with no `dataFrom` or `dataTo`), Q142 (energy rows and Box 3 values send the time of the values shown, `valuesTs`; no value, no time).
+- QA DI-05 (2026-12-15), fixed: B1 a stored report clears only the text that was sent; B2 see Q150; B3 an asset sent without a known name reads "Name not known"; B4 whether the time is sent is decided once, on opening; B5 "Load more" keeps the keyboard focus, also on the Notifications page. Each line of a person's text has its own direction.
+- Answered 2026-12-15: Q150 (Ahmed: drafts outlive a session that ended, for the same `/v1/me` id only; `drafts.ts`), Q151 (orchestrator: the device card header sends the time of the values shown), Q152 (Ahmed: `equipment_box` and `energy_box` in `DATA_ISSUE_CONTEXTS`, no migration).
+- Open: Q143 (the API refuses the time of values read before the asset's first project period, although the screens show them).
 
 ### DI-06 · Web: the reports tab and the nav rule (frontend, M)
 

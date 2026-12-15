@@ -1,9 +1,10 @@
-import type { DeviceCard } from '@nexus/shared';
+import type { DeviceCard, DeviceValue } from '@nexus/shared';
 import type { ReactNode } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import { useConfig, useDeviceCard, useProject } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
+import { ReportDataIssueButton, shownValuesTime } from '../data-issues';
 import { AssetRecentEvents } from '../notifications';
 import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
@@ -307,6 +308,53 @@ function ProjectName({ projectId }: { projectId: string }) {
   return <>{project.data?.name ?? 'Project'}</>;
 }
 
+/**
+ * "Report a data issue" for the card (the time of the values shown, Q151) or for one value (that value's own time). Only for an
+ * asset in a project: a report is always about a project.
+ */
+function ReportFromCard({
+  card,
+  projectId,
+  entry,
+}: {
+  card: DeviceCard;
+  projectId: string;
+  entry?: DeviceValue;
+}) {
+  const project = useProject(projectId);
+  const target = {
+    context: 'device_card' as const,
+    project: { id: projectId, name: project.data?.name ?? null },
+    asset: { id: card.id, name: card.name },
+  };
+  if (!entry) {
+    return (
+      <ReportDataIssueButton
+        variant="secondary"
+        about={card.name}
+        target={{ ...target, dataFrom: shownValuesTime(card.latest) }}
+      />
+    );
+  }
+  return (
+    <ReportDataIssueButton
+      label="icon"
+      about={entry.displayName ?? entry.key}
+      target={{
+        ...target,
+        parameter: { key: entry.key, displayName: entry.displayName },
+        dataFrom: entry.ts,
+        shown: {
+          value: entry.value,
+          unit: entry.unit,
+          displayFormat: entry.displayFormat,
+          at: entry.ts,
+        },
+      }}
+    />
+  );
+}
+
 function CardView({ card, date }: { card: DeviceCard; date: string | undefined }) {
   const location = useLocation();
   // D21-04e: DATOMS events only with events.read; without it no panel and no request.
@@ -342,8 +390,9 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
           </span>
         }
         actions={
-          project ? (
+          project && card.projectId !== null ? (
             <>
+              <ReportFromCard card={card} projectId={card.projectId} />
               <Button asChild variant="secondary">
                 <Link to={`/projects/${project}/equipment${query}`}>Back to equipment</Link>
               </Button>
@@ -362,7 +411,16 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
         <TimelinePanel card={card} date={date} />
         {card.location ? <LocationPanel location={card.location} /> : null}
         <Panel title="Latest values" className={card.location ? '' : 'lg:col-span-2'}>
-          <LatestValues latest={card.latest} assetName={card.name} wide={!card.location} />
+          <LatestValues
+            latest={card.latest}
+            assetName={card.name}
+            wide={!card.location}
+            action={(entry) =>
+              card.projectId === null ? null : (
+                <ReportFromCard card={card} projectId={card.projectId} entry={entry} />
+              )
+            }
+          />
         </Panel>
         {canReadEvents ? (
           <Panel title="Recent DATOMS events" className="lg:col-span-2">

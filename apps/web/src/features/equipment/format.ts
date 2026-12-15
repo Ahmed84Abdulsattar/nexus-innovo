@@ -2,6 +2,7 @@ import type { Nameplate } from '@nexus/shared';
 import { formatReported, formatReportedNumber } from '../../lib/format-reported';
 
 export { formatReported };
+export { formatDubaiFull } from '../../lib/format-dubai';
 
 /**
  * Display helpers of the equipment table and the device card. Time is always shown in Asia/Dubai
@@ -11,15 +12,6 @@ export { formatReported };
  */
 const DUBAI = 'Asia/Dubai';
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: DUBAI });
-const dateTime = new Intl.DateTimeFormat('en-GB', {
-  day: '2-digit',
-  month: 'short',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-  timeZone: DUBAI,
-});
 const shortDateTime = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit',
   month: 'short',
@@ -55,12 +47,6 @@ export function formatDubai(iso: string | null | undefined): string | null {
   return dayKey.format(when) === dayKey.format(new Date())
     ? timeOnly.format(when)
     : shortDateTime.format(when);
-}
-
-/** Always with the date and year: "05 Oct 2026, 08:28" (Dubai). For identity fields such as "In DATOMS since". */
-export function formatDubaiFull(iso: string | null | undefined): string | null {
-  const when = parse(iso);
-  return when ? dateTime.format(when) : null;
 }
 
 /** Always with the day: "05 Oct 08:28" (Dubai), also when the instant is today. */

@@ -138,7 +138,7 @@ describe('cleanDataIssueText / dataIssueTextSchema (hostile text)', () => {
 });
 
 describe('dataIssueContextSchema', () => {
-  it('lists the six places and matches the database CHECK ^[a-z_]{1,32}$', () => {
+  it('lists the eight places and matches the database CHECK ^[a-z_]{1,32}$', () => {
     expect(DATA_ISSUE_CONTEXTS).toEqual([
       'device_card',
       'asset_panel',
@@ -146,6 +146,8 @@ describe('dataIssueContextSchema', () => {
       'energy',
       'project',
       'explorer',
+      'equipment_box',
+      'energy_box',
     ]);
     for (const c of DATA_ISSUE_CONTEXTS) expect(c).toMatch(/^[a-z_]{1,32}$/);
     expect(dataIssueContextSchema.safeParse('portfolio').success).toBe(false);

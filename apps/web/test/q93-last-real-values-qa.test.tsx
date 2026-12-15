@@ -171,11 +171,7 @@ describe('energy screens (Q93): the values must show their own time', () => {
   // QA Medium 1 (fixed): with values, the row showed "Updated <ts>" only, so 3-day-old values read as fresh.
   it('project page energy box shows the values time of an asset whose values are older than last seen', async () => {
     serveEnergyData([carried()]);
-    providers(
-      <EnergyBox projectId={project.id} />,
-      `/projects/${project.id}`,
-      'projects/:projectId',
-    );
+    providers(<EnergyBox project={project} />, `/projects/${project.id}`, 'projects/:projectId');
     const list = await screen.findByRole('list', { name: 'Energy assets' });
     expect(within(list).getByText('312.5 kW')).toBeInTheDocument();
     expect(list.querySelector(`time[datetime="${VALUES_TS}"]`)).not.toBeNull();

@@ -131,7 +131,8 @@ export const dataIssueTextSchema = (max: number = DATA_ISSUE_TEXT_MAX_CHARS) =>
 
 /**
  * Where a report was sent from. UI vocabulary, not DATOMS data (hard rule 3 does not apply). The database only checks
- * the shape (^[a-z_]{1,32}$), so a new place is a change here, not a migration.
+ * the shape (^[a-z_]{1,32}$), so a new place is a change here, not a migration. The headers of Box 2 and Box 3 send
+ * `equipment_box` and `energy_box` since Q152; older reports from them carry `project`.
  */
 export const DATA_ISSUE_CONTEXTS = [
   'device_card',
@@ -140,6 +141,8 @@ export const DATA_ISSUE_CONTEXTS = [
   'energy',
   'project',
   'explorer',
+  'equipment_box',
+  'energy_box',
 ] as const;
 export const dataIssueContextSchema = z.enum(DATA_ISSUE_CONTEXTS);
 export type DataIssueContext = z.infer<typeof dataIssueContextSchema>;

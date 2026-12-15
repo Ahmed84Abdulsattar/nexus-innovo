@@ -6,10 +6,20 @@ import { formatDubai, formatDubaiFull, nameplateUnit, TYPED_NAMEPLATE_KEYS } fro
 import { Freshness } from '../../../components/data/Freshness';
 import { Missing } from '../../../components/data/Missing';
 import { StatusTag } from '../../../components/data/StatusTag';
+import { ReportDataIssueButton } from '../../data-issues';
 import { Field, InfoList, NameplateLabel, NumberOrDash, OrDash } from './display';
 
 /** Where a row links to. The table's own URL travels along, so the card can link back to this view. */
 export const deviceCardPath = (id: string) => `/assets/${encodeURIComponent(id)}`;
+
+/** The open project as a data issue report names it; the name is null until it is read. */
+type ReportProject = { id: string; name: string | null };
+
+const reportTarget = (item: EquipmentItem, project: ReportProject) => ({
+  context: 'equipment' as const,
+  project,
+  asset: { id: item.id, name: item.name },
+});
 
 type SortKey = 'name' | 'type' | 'status' | 'statusSince' | 'lastPacket';
 
@@ -146,6 +156,7 @@ export function EquipmentTable({
   onSort,
   showSite,
   search,
+  project,
 }: {
   items: readonly EquipmentItem[];
   sort: EquipmentSort;
@@ -153,6 +164,7 @@ export function EquipmentTable({
   /** Only when at least one row has a DATOMS site name (no empty column, docs/11 rule 8). */
   showSite: boolean;
   search: string;
+  project: ReportProject;
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = (id: string) =>
@@ -229,17 +241,24 @@ export function EquipmentTable({
                   </Td>
                 ) : null}
                 <Td className="py-1 align-top">
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    aria-controls={detailsId}
-                    aria-label={`${expanded ? 'Hide' : 'Show'} nameplate of ${item.name}`}
-                    onClick={() => toggle(item.id)}
-                    className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm font-medium whitespace-nowrap hover:bg-surface"
-                  >
-                    Nameplate
-                    <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-controls={detailsId}
+                      aria-label={`${expanded ? 'Hide' : 'Show'} nameplate of ${item.name}`}
+                      onClick={() => toggle(item.id)}
+                      className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm font-medium whitespace-nowrap hover:bg-surface"
+                    >
+                      Nameplate
+                      <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
+                    </button>
+                    <ReportDataIssueButton
+                      label="icon"
+                      about={item.name}
+                      target={reportTarget(item, project)}
+                    />
+                  </div>
                 </Td>
               </Tr>
               {expanded ? (
@@ -271,10 +290,12 @@ export function EquipmentCards({
   items,
   showSite,
   search,
+  project,
 }: {
   items: readonly EquipmentItem[];
   showSite: boolean;
   search: string;
+  project: ReportProject;
 }) {
   return (
     <ul aria-label="Equipment" className="flex flex-col gap-3">
@@ -332,6 +353,11 @@ export function EquipmentCards({
               <NameplateDetails item={item} />
             </div>
           </details>
+          <ReportDataIssueButton
+            variant="secondary"
+            about={item.name}
+            target={reportTarget(item, project)}
+          />
         </li>
       ))}
     </ul>

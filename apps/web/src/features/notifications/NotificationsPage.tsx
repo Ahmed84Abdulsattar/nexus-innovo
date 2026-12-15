@@ -13,7 +13,15 @@ import {
 } from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
 import { hasPermission, useAccess } from '../../auth';
-import { EmptyState, ErrorState, LoadingState, NotFound } from '../../components/feedback';
+import {
+  EmptyState,
+  ErrorState,
+  FOCUS_RING,
+  LOAD_MORE_ITEM,
+  LoadingState,
+  NotFound,
+  useLoadMoreFocus,
+} from '../../components/feedback';
 import {
   Button,
   ConfirmDialog,
@@ -339,7 +347,7 @@ function EventTable({
           const open = openIds.has(event.id);
           return (
             <Fragment key={event.id}>
-              <Tr className="align-top">
+              <Tr {...LOAD_MORE_ITEM} className={`align-top ${FOCUS_RING}`}>
                 <Td>
                   <ReadMark read={event.read} />
                 </Td>
@@ -414,6 +422,7 @@ export function NotificationsPage() {
   const [confirmAll, setConfirmAll] = useState(false);
 
   const events = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  const loadMore = useLoadMoreFocus<HTMLElement>(events.length, list.hasNextPage);
   const markAll = useMarkSeen();
   // The API's `asOf` of the first page on screen: "Mark all read" covers what Nexus had stored by then (Q89).
   // Placeholder rows (the previous filters, while new ones load) never count as "seen", and neither do rows kept from
@@ -530,7 +539,12 @@ export function NotificationsPage() {
           <ErrorState error={mark.error ?? markAll.error} />
         </div>
       ) : null}
-      <section aria-label="Event list" className="mt-4">
+      <section
+        ref={loadMore.list}
+        tabIndex={-1}
+        aria-label="Event list"
+        className={`mt-4 ${FOCUS_RING}`}
+      >
         {list.isPending ? (
           <LoadingState label="Loading events" />
         ) : errorKind ? (
@@ -562,7 +576,7 @@ export function NotificationsPage() {
                 {events.map((event) => {
                   const open = openIds.has(event.id);
                   return (
-                    <li key={event.id}>
+                    <li key={event.id} {...LOAD_MORE_ITEM} className={FOCUS_RING}>
                       <EventItem
                         event={event}
                         actions={
@@ -604,8 +618,14 @@ export function NotificationsPage() {
               <div className="mt-3">
                 <Button
                   variant="secondary"
-                  onClick={() => void list.fetchNextPage()}
-                  disabled={list.isFetchingNextPage}
+                  // aria-disabled, not disabled: a disabled button would drop the keyboard focus.
+                  aria-disabled={list.isFetchingNextPage || undefined}
+                  className="aria-disabled:cursor-wait aria-disabled:opacity-60"
+                  onClick={(event) => {
+                    if (list.isFetchingNextPage) return;
+                    loadMore.pressed(event.currentTarget);
+                    void list.fetchNextPage();
+                  }}
                 >
                   {list.isFetchingNextPage ? 'Loading more events…' : 'Load more'}
                 </Button>
