@@ -1,4 +1,4 @@
-import { Inject, Injectable, UnprocessableEntityException } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   type AdminSourceSite,
@@ -12,6 +12,7 @@ import { z } from 'zod';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { invalidCursor } from '../../common/http/field-error.js';
 import { isoTs } from '../admin-access/support.js';
 import { escapeLike } from '../projects/projects.repository.js';
 
@@ -46,7 +47,7 @@ export function decodeSiteCursor(cursor: string): { name: string | null; id: str
   } catch {
     // falls through to the same error
   }
-  throw new UnprocessableEntityException('Invalid cursor.');
+  throw invalidCursor();
 }
 
 function siteQuery(db: Database) {

@@ -1,10 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   EVENTS_DEFAULT_RANGE_DAYS,
@@ -27,6 +22,7 @@ import {
 import { z } from 'zod';
 import type { AuthPrincipal } from '../../common/auth/request.js';
 import { DB } from '../../common/db/database.module.js';
+import { assertTimeRange, invalidCursor } from '../../common/http/field-error.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 import type { EventScopeFilters } from './event-scope.js';
 import { loadEventsReadSettings } from './events-settings.js';
@@ -50,8 +46,6 @@ const cursorSchema = z.strictObject({
 });
 type Cursor = z.infer<typeof cursorSchema>;
 
-const INVALID_CURSOR = 'Invalid cursor.';
-
 function decodeCursor(cursor: string): Cursor {
   try {
     const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
@@ -66,7 +60,7 @@ function decodeCursor(cursor: string): Cursor {
   } catch {
     // falls through to the same error
   }
-  throw new UnprocessableEntityException(INVALID_CURSOR);
+  throw invalidCursor();
 }
 
 const encodeCursor = (c: Cursor): string => Buffer.from(JSON.stringify(c)).toString('base64url');
@@ -314,15 +308,10 @@ export class EventsService {
         : decoded
           ? Date.parse(decoded.f)
           : to - EVENTS_DEFAULT_RANGE_DAYS * DAY_MS;
-    if (!(from < to)) throw new UnprocessableEntityException('`from` must be before `to`.');
-    if (to - from > EVENTS_MAX_RANGE_DAYS * DAY_MS) {
-      throw new UnprocessableEntityException(
-        `The time range is at most ${EVENTS_MAX_RANGE_DAYS} days.`,
-      );
-    }
-    if (from < HISTORY_MIN_TIME || to > HISTORY_MAX_TIME) {
-      throw new UnprocessableEntityException('Must be between 2000-01-01 and 2100-12-31.');
-    }
+    assertTimeRange(query, from, to, EVENTS_MAX_RANGE_DAYS, {
+      min: HISTORY_MIN_TIME,
+      max: HISTORY_MAX_TIME,
+    });
     const fromIso = new Date(from).toISOString();
     const toIso = new Date(to).toISOString();
     const hash = filterHash([
@@ -335,7 +324,7 @@ export class EventsService {
       toIso,
     ]);
     if (decoded !== null && decoded.h !== hash) {
-      throw new UnprocessableEntityException(INVALID_CURSOR);
+      throw invalidCursor();
     }
 
     const globalReadBefore = await this.events.globalReadBefore(auth.userId);

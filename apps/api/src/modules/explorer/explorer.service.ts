@@ -1,10 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  ServiceUnavailableException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   BUCKET_SECONDS,
@@ -30,6 +24,7 @@ import { withProjectScope } from '../../common/auth/project-scope.js';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import { DB } from '../../common/db/database.module.js';
+import { fieldError } from '../../common/http/field-error.js';
 import {
   HistoryReader,
   seesRetiredProjects,
@@ -110,8 +105,13 @@ interface LoadedSeries {
   compare: { points: HistoryPoint[] } | null;
 }
 
-const unprocessable = (message: string): UnprocessableEntityException =>
-  new UnprocessableEntityException(message);
+/** 422 texts (Q114): fixed, so no setting's value or input is in them. The limits are in docs/10. */
+const RANGE_TOO_LONG: Record<HistoryResolution, string> = {
+  packet: `The range is too long for raw readings (at most ${MAX_RANGE_SECONDS.packet / 3_600} hours).`,
+  '5m': `The range is too long for 5-minute data (at most ${MAX_RANGE_SECONDS['5m'] / 86_400} days).`,
+  '1h': `The range is too long for hourly data (at most ${MAX_RANGE_SECONDS['1h'] / 86_400} days).`,
+  '1d': `The range is too long for daily data (at most ${MAX_RANGE_SECONDS['1d'] / 86_400} days).`,
+};
 
 /** Reads and exports of Nexus's stored history for any asset and parameter (S7-01, R-50). */
 @Injectable()
@@ -137,25 +137,22 @@ export class ExplorerService {
     const to = new Date(body.to);
     const span = (to.getTime() - from.getTime()) / 1000;
     const resolution = body.resolution ?? HistoryReader.autoResolution(from, to, now, settings);
-    const maxSpan = MAX_RANGE_SECONDS[resolution];
-    if (span > maxSpan) {
-      throw unprocessable(
-        `The range is too long for ${resolution} data (at most ${Math.round(maxSpan / DAY_MS)} days; 6 hours for raw readings).`,
-      );
-    }
+    if (span > MAX_RANGE_SECONDS[resolution]) throw fieldError('to', RANGE_TOO_LONG[resolution]);
     const age = (days: number): boolean => from.getTime() >= now.getTime() - days * DAY_MS;
     if (resolution === '5m' && !age(settings.rollup5mDays)) {
-      throw unprocessable(`5-minute data is kept for ${settings.rollup5mDays} days; use 1h or 1d.`);
+      throw fieldError('resolution', '5-minute data is not kept this far back; use 1h or 1d.');
     }
     if (resolution === 'packet' && !age(settings.packetDays)) {
-      throw unprocessable(
-        `Raw readings are kept for ${settings.packetDays} days; use a coarser resolution.`,
+      throw fieldError(
+        'resolution',
+        'Raw readings are not kept this far back; use a coarser resolution.',
       );
     }
     const width = BUCKET_SECONDS[resolution];
     const compareFactor = body.compare ? 2 : 1;
     if (width > 0 && body.series.length * compareFactor * Math.ceil(span / width) > maxPoints) {
-      throw unprocessable(
+      throw fieldError(
+        'series',
         'Too many points: choose fewer series, a shorter range or a coarser resolution.',
       );
     }
@@ -169,7 +166,7 @@ export class ExplorerService {
         shiftSeconds,
       };
       if (compare.from.getTime() < HISTORY_MIN_TIME) {
-        throw unprocessable('The compare range would start before 2000-01-01.');
+        throw fieldError('compare', 'The compare range would start before 2000-01-01.');
       }
     }
     return { from, to, resolution, compare };
@@ -257,7 +254,10 @@ export class ExplorerService {
       return loaded.map((l) => l.series);
     } catch (error) {
       if (error instanceof TooManyPointsError) {
-        throw unprocessable('Too many points: choose a shorter range or a coarser resolution.');
+        throw fieldError(
+          'series',
+          'Too many points: choose a shorter range or a coarser resolution.',
+        );
       }
       throw error;
     }
@@ -380,7 +380,8 @@ export class ExplorerService {
         for (const p of points) {
           rows += 1;
           if (rows > EXPLORER_MAX_EXPORT_ROWS) {
-            throw unprocessable(
+            throw fieldError(
+              'series',
               `The export would have more than ${EXPLORER_MAX_EXPORT_ROWS} rows: narrow it.`,
             );
           }

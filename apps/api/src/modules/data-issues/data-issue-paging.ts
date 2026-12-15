@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { UnprocessableEntityException } from '@nestjs/common';
 import { DATA_ISSUE_MAX_RANGE_DAYS, HISTORY_MAX_TIME, HISTORY_MIN_TIME } from '@nexus/shared';
 import { z } from 'zod';
+import { assertTimeRange, invalidCursor } from '../../common/http/field-error.js';
 
 /**
  * Keyset paging and the time window of the two data issue lists (`GET /data-issues/mine`, DI-03, and
@@ -29,8 +29,6 @@ const cursorSchema = z.strictObject({
 });
 export type Cursor = z.infer<typeof cursorSchema>;
 
-export const INVALID_CURSOR = 'Invalid cursor.';
-
 export function decodeCursor(cursor: string): Cursor {
   try {
     const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
@@ -51,7 +49,7 @@ export function decodeCursor(cursor: string): Cursor {
   } catch {
     // falls through to the same error
   }
-  throw new UnprocessableEntityException(INVALID_CURSOR);
+  throw invalidCursor();
 }
 
 export const encodeCursor = (c: Cursor): string =>
@@ -89,14 +87,9 @@ export async function resolveWindow(
       : decoded
         ? Date.parse(decoded.f)
         : to - defaultDays * DAY_MS;
-  if (!(from < to)) throw new UnprocessableEntityException('`from` must be before `to`.');
-  if (to - from > DATA_ISSUE_MAX_RANGE_DAYS * DAY_MS) {
-    throw new UnprocessableEntityException(
-      `The time range is at most ${DATA_ISSUE_MAX_RANGE_DAYS} days.`,
-    );
-  }
-  if (from < HISTORY_MIN_TIME || to > HISTORY_MAX_TIME) {
-    throw new UnprocessableEntityException('Must be between 2000-01-01 and 2100-12-31.');
-  }
+  assertTimeRange(query, from, to, DATA_ISSUE_MAX_RANGE_DAYS, {
+    min: HISTORY_MIN_TIME,
+    max: HISTORY_MAX_TIME,
+  });
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }

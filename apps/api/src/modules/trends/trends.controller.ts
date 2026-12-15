@@ -1,13 +1,4 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Inject,
-  NotFoundException,
-  Param,
-  Query,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
   BUCKET_SECONDS,
@@ -21,6 +12,7 @@ import {
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { fieldError } from '../../common/http/field-error.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { HistoryReader, TooManyPointsError } from './history-reader.js';
 
@@ -109,7 +101,7 @@ export class TrendsController {
         );
       } catch (error) {
         if (error instanceof TooManyPointsError) {
-          throw new UnprocessableEntityException('Too many points.');
+          throw fieldError('range', 'Too many points: choose a shorter range.');
         }
         throw error;
       }

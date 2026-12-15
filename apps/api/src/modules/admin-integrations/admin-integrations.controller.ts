@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Inject,
-  Query,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Controller, Get, Header, Inject, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
   RUNS_DEFAULT_RANGE_DAYS,
@@ -23,6 +16,7 @@ import { FixedWindowLimiter } from '../../common/rate-limit/fixed-window-limiter
 import { TooManyRequestsException } from '../../common/rate-limit/rate-limit.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { createDto } from '../../common/http/dto.js';
+import { assertTimeRange, invalidCursor } from '../../common/http/field-error.js';
 import {
   ADMIN_INTEGRATIONS_REPOSITORY,
   type AdminIntegrationsRepository,
@@ -72,7 +66,7 @@ export function decodeRunCursor(cursor: string): { keyset: RunKeyset; from: Date
   } catch {
     // falls through to the same error
   }
-  throw new UnprocessableEntityException('Invalid cursor.');
+  throw invalidCursor();
 }
 
 /** The site warning codes of a catalogue run (`sites_forbidden`, `sites_incomplete`, `sites_failed`, `site_retire_blocked`). */
@@ -171,12 +165,7 @@ export class AdminIntegrationsController {
     const from = query.from
       ? new Date(query.from)
       : (decoded?.from ?? new Date(to.getTime() - RUNS_DEFAULT_RANGE_DAYS * DAY_MS));
-    if (!(from < to)) throw new UnprocessableEntityException('`from` must be before `to`.');
-    if (to.getTime() - from.getTime() > RUNS_MAX_RANGE_DAYS * DAY_MS) {
-      throw new UnprocessableEntityException(
-        `The time range is at most ${RUNS_MAX_RANGE_DAYS} days.`,
-      );
-    }
+    assertTimeRange(query, from.getTime(), to.getTime(), RUNS_MAX_RANGE_DAYS);
     const { items, next } = await this.repository.runs(
       { job: query.job, status: query.status, from, to },
       query.limit,

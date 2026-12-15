@@ -1,9 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   DATA_ISSUE_MINE_DEFAULT_RANGE_DAYS,
@@ -17,22 +12,19 @@ import {
   type MyDataIssuePage,
   type MyDataIssuesQuery,
 } from '@nexus/shared';
-import { ZodValidationException } from 'nestjs-zod';
-import { z } from 'zod';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AuthPrincipal } from '../../common/auth/request.js';
 import { adminWrite } from '../../common/db/admin-write.js';
 import { DB } from '../../common/db/database.module.js';
+import {
+  fieldError,
+  type FieldErrorException,
+  invalidCursor,
+} from '../../common/http/field-error.js';
 import { TooManyRequestsException } from '../../common/rate-limit/rate-limit.js';
 import { loadLiveSettings } from '../project-summary/live-settings.js';
-import {
-  decodeCursor,
-  encodeCursor,
-  filterHash,
-  INVALID_CURSOR,
-  resolveWindow,
-} from './data-issue-paging.js';
+import { decodeCursor, encodeCursor, filterHash, resolveWindow } from './data-issue-paging.js';
 import {
   DataIssuesRepository,
   loadDataIssueSettings,
@@ -56,17 +48,8 @@ export const RATE_LIMITED_MESSAGE =
  * 422 for a parameter the asset does not report, a hidden one, or a position key of an asset whose location is not
  * shown (Q55, Q71). One fixed body for all three (plan DI-03 step 3): the field error names `parameterKey` only.
  */
-function parameterNotAvailable(): ZodValidationException {
-  return new ZodValidationException(
-    new z.ZodError([
-      {
-        code: 'custom',
-        path: ['parameterKey'],
-        message: PARAMETER_NOT_AVAILABLE,
-        input: undefined,
-      },
-    ]),
-  );
+function parameterNotAvailable(): FieldErrorException {
+  return fieldError('parameterKey', PARAMETER_NOT_AVAILABLE);
 }
 
 const isoOrNull = (d: Date | null): string | null => (d === null ? null : d.toISOString());
@@ -257,7 +240,7 @@ export class DataIssuesService {
     );
     const hash = filterHash(['mine', fromIso, toIso]);
     if (decoded !== null && decoded.h !== hash) {
-      throw new UnprocessableEntityException(INVALID_CURSOR);
+      throw invalidCursor();
     }
     const limit = query.limit;
     const rows = await this.repo.mine(auth.access, auth.userId, {

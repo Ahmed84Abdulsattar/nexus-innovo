@@ -424,6 +424,19 @@ describe('error messages', () => {
     expect(view.problemDetail).toBeUndefined();
   });
 
+  it('shows the field errors of an own check of the API, without its fixed detail (Q114)', () => {
+    const limit = err(422, {
+      detail: 'The request did not pass validation.',
+      errors: [{ path: 'to', message: 'The range is too long for hourly data (at most 90 days).' }],
+    });
+    for (const view of [describeQueryError(limit), describeExportError(limit)]) {
+      expect(view.fieldErrors).toEqual([
+        'to: The range is too long for hourly data (at most 90 days).',
+      ]);
+      expect(view.problemDetail).toBeUndefined();
+    }
+  });
+
   it('explains export refusals', () => {
     expect(describeExportError(err(403)).title).toBe('CSV export is turned off');
     expect(describeExportError(err(429, {}, 12)).message).toContain('Try again in 12 s');

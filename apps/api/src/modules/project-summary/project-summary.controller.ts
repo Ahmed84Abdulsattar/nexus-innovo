@@ -1,13 +1,4 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Inject,
-  NotFoundException,
-  Param,
-  Query,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import {
   cursorPageQuerySchema,
@@ -21,6 +12,7 @@ import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { invalidCursor } from '../../common/http/field-error.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import {
   PROJECT_SUMMARY_REPOSITORY,
@@ -45,7 +37,7 @@ export function decodeAssetCursor(cursor: string): string {
   try {
     return cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString())).i;
   } catch {
-    throw new UnprocessableEntityException('Invalid cursor.');
+    throw invalidCursor();
   }
 }
 

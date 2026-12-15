@@ -133,7 +133,7 @@ nexus/
 │   │   │   │   │                     # decorators.ts (@RequirePermission, @AnySignedIn, @Public), project-scope.guard.ts,
 │   │   │   │   │                     # project-scope.ts (withProjectScope for Kysely queries)
 │   │   │   │   ├── db/               # Nest DatabaseModule (DB token: the Kysely provider). The table types are generated into db/src/types.ts (@nexus/db), not here
-│   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), ProblemDetails DTO,
+│   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers

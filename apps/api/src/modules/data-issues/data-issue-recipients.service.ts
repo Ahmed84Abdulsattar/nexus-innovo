@@ -1,9 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS,
@@ -24,14 +19,9 @@ import { AuditWriter } from '../../common/audit/audit-writer.js';
 import type { AuthPrincipal } from '../../common/auth/request.js';
 import { adminWrite, BUSY_DETAIL } from '../../common/db/admin-write.js';
 import { DB } from '../../common/db/database.module.js';
+import { invalidCursor } from '../../common/http/field-error.js';
 import { conflict } from '../../common/http/problem-code.js';
-import {
-  decodeCursor,
-  encodeCursor,
-  filterHash,
-  INVALID_CURSOR,
-  resolveWindow,
-} from './data-issue-paging.js';
+import { decodeCursor, encodeCursor, filterHash, resolveWindow } from './data-issue-paging.js';
 import {
   DataIssueRecipientsRepository,
   type RecipientRow,
@@ -121,7 +111,7 @@ export class DataIssueRecipientsService {
       window.to,
     ]);
     if (decoded !== null && decoded.h !== hash) {
-      throw new UnprocessableEntityException(INVALID_CURSOR);
+      throw invalidCursor();
     }
     const unreadWindowDays = unread
       ? (await loadDataIssueSettings(this.db)).unreadWindowDays
