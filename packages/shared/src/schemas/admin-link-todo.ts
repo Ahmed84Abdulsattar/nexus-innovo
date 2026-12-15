@@ -3,13 +3,15 @@ import { cursorPageQuerySchema, pageSchema } from '../paging.js';
 import { safeLabel, safeText } from '../safe-text.js';
 import { adminProjectSourceSchema } from './admin-projects.js';
 
-// Linking to-do (S3-02, docs/10, ADR 0012 section 4.3). Everything here needs `admin.integrations` and a role with
-// all projects (a suggestion names a project, and a source id is global). Items are created by the worker; an
-// admin confirms a suggested link or dismisses an item. Nothing is deleted.
+// Linking to-do (S3-02, docs/10, ADR 0012 section 4.3) and the source's site list (D21-06g). Everything here needs
+// `admin.integrations` and a role with all projects (a suggestion names a project, and a source id is global). Items
+// are created by the worker; an admin confirms a suggested link or dismisses an item. Nothing is deleted.
 
 const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
 const boundedText = z.string().max(600);
 const lowerUuid = z.uuid().toLowerCase();
+const latitudeSchema = z.number().min(-90).max(90);
+const longitudeSchema = z.number().min(-180).max(180);
 
 export const LINK_TODO_ENTITY_TYPES = ['site', 'asset', 'asset_type', 'status_value'] as const;
 export const LINK_TODO_STATUSES = ['open', 'linked', 'ignored'] as const;
@@ -39,6 +41,14 @@ export const adminLinkTodoSchema = z.object({
     .array(z.object({ id: z.uuid(), name: boundedText, retired: z.boolean() }))
     .max(20)
     .optional(),
+  /**
+   * `site` items: the site type name and the position as the source reported them (the worker's payload, D21-06),
+   * for comparison with the projects. Null when the source gave none, for older rows and for the other kinds; a
+   * position is a pair or both null. Always sent; optional only for older clients (additive).
+   */
+  siteTypeName: orNull(boundedText).optional(),
+  latitude: orNull(latitudeSchema).optional(),
+  longitude: orNull(longitudeSchema).optional(),
   status: z.enum(LINK_TODO_STATUSES),
   resolvedBy: orNull(z.uuid()),
   resolvedAt: orNull(z.iso.datetime()),
@@ -74,3 +84,58 @@ export const adminLinkTodoConfirmResultSchema = z.object({
   link: adminProjectSourceSchema,
 });
 export type AdminLinkTodoConfirmResult = z.infer<typeof adminLinkTodoConfirmResultSchema>;
+
+// ---- DATOMS sites as the source lists them (D21-06g, ADR 0012 amendment, docs/10) ----
+
+/** The site's link in force (`unlinked_at` null; a retired link still holds the identity, ADR 0012 section 1). */
+export const adminSourceSiteLinkSchema = z.object({
+  projectId: z.uuid(),
+  /** From one scoped read of the projects; null only for a project outside the caller's scope. */
+  projectName: orNull(boundedText),
+  linkMethod: z.enum(['created', 'auto_name', 'admin']),
+  feedsFields: z.boolean(),
+  /** The source stopped reporting the site (worker, ADR 0012 section 5); the link still holds the identity. */
+  retiredAt: orNull(z.iso.datetime()),
+});
+export type AdminSourceSiteLink = z.infer<typeof adminSourceSiteLinkSchema>;
+
+/**
+ * One `core.source_site` row: a site exactly as the source last listed it (DATOMS List Sites). A field the source
+ * did not give is null, never a guess. Global admin information: all-projects admins only.
+ */
+export const adminSourceSiteSchema = z.object({
+  id: z.uuid(),
+  sourceSystem: z.string().max(100),
+  /** The site id exactly as the source gives it. */
+  externalId: z.string().max(300),
+  name: orNull(boundedText),
+  /** The source's site type (DATOMS `category_id` / `category_name`): a site type, not an asset category. */
+  siteTypeId: orNull(z.string().max(100)),
+  siteTypeName: orNull(boundedText),
+  /** As reported: a pair, or both null. */
+  latitude: orNull(latitudeSchema),
+  longitude: orNull(longitudeSchema),
+  firstSeenAt: z.iso.datetime(),
+  lastSeenAt: z.iso.datetime(),
+  /** The source stopped listing the site (the safe retire rule); the row is kept. */
+  retiredAt: orNull(z.iso.datetime()),
+  /** The link in force, or null when the site is linked to no project. */
+  link: orNull(adminSourceSiteLinkSchema),
+  /** Assets that report this site and are not retired, `kind = physical` only (ADR 0009). A count of records. */
+  assetCount: z.number().int().min(0),
+});
+export type AdminSourceSite = z.infer<typeof adminSourceSiteSchema>;
+
+export const adminSourceSitePageSchema = pageSchema(adminSourceSiteSchema);
+export type AdminSourceSitePage = z.infer<typeof adminSourceSitePageSchema>;
+
+/** Query of GET /v1/admin/source-sites, sorted by name (sites without a name last), then id. */
+export const adminSourceSiteListQuerySchema = cursorPageQuerySchema.extend({
+  /** `active` (default): not retired; `retired`: only retired; `all`. */
+  status: z.enum(['active', 'retired', 'all']).default('active'),
+  /** `true`: only sites with a link in force; `false`: only those without. */
+  linked: z.enum(['true', 'false']).optional(),
+  /** Name or site id, case-insensitive, anywhere in the text (`%` and `_` are literal). */
+  q: safeLabel(100).optional(),
+});
+export type AdminSourceSiteListQuery = z.infer<typeof adminSourceSiteListQuerySchema>;

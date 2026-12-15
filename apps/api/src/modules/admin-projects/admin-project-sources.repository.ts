@@ -26,9 +26,20 @@ function payloadName(payload: unknown): string | null {
 
 const clip = (value: string | null): string | null => (value === null ? null : value.slice(0, 600));
 
+/**
+ * Every link column, plus the site as the source last listed it (`ss`, D21-06), for comparison with the project. Only a
+ * link in force gets the record: an unlinked (history) row says nothing about the site today, which may now belong to
+ * another project (Q67 rule, docs/08 section 4; D21-06g security review M1), so its `sourceSite` is null.
+ */
 function sourceQuery(db: Database) {
   return db
     .selectFrom('core.project_source as s')
+    .leftJoin('core.source_site as ss', (join) =>
+      join
+        .onRef('ss.source_system', '=', 's.source_system')
+        .onRef('ss.external_id', '=', 's.external_id')
+        .on('s.unlinked_at', 'is', null),
+    )
     .select([
       's.id',
       's.project_id',
@@ -45,6 +56,12 @@ function sourceQuery(db: Database) {
       isoTs('s.retired_at').as('retired_at'),
       isoTs('s.linked_at').as('linked_at'),
       isoTs('s.unlinked_at').as('unlinked_at'),
+      'ss.id as site_id',
+      'ss.name as site_name',
+      'ss.site_type_name as site_type_name',
+      sql<number | null>`ss.latitude::float8`.as('site_latitude'),
+      sql<number | null>`ss.longitude::float8`.as('site_longitude'),
+      isoTs('ss.retired_at').as('site_retired_at'),
     ]);
 }
 
@@ -68,6 +85,21 @@ function toSource(row: SourceRow): AdminProjectSource {
     unlinkedBy: row.unlinked_by,
     unlinkReason: clip(row.unlink_reason),
     active: row.unlinked_at === null,
+    sourceSite: row.site_id === null ? null : toSourceSite(row),
+  };
+}
+
+/** The site record as stored; the position is a pair or nothing (the table's CHECK, kept here too). */
+function toSourceSite(row: SourceRow): NonNullable<AdminProjectSource['sourceSite']> {
+  const latitude = row.site_latitude === null ? null : Number(row.site_latitude);
+  const longitude = row.site_longitude === null ? null : Number(row.site_longitude);
+  const pair = latitude !== null && longitude !== null;
+  return {
+    name: clip(row.site_name),
+    siteTypeName: clip(row.site_type_name),
+    latitude: pair ? latitude : null,
+    longitude: pair ? longitude : null,
+    retiredAt: row.site_retired_at,
   };
 }
 

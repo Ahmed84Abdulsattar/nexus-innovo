@@ -139,11 +139,15 @@ export type JobHealth = z.infer<typeof jobHealthSchema>;
 export const BUDGET_WINDOWS = ['1h', '24h', '30d'] as const;
 
 /**
- * The logical endpoint names the worker writes to `integration.api_call.endpoint` that the budget sums split out
- * (`ENDPOINT_ASSETS` and `ENDPOINT_EVENTS` of packages/datoms-client; a test there keeps them equal). Names only:
- * the API never calls the source.
+ * The logical endpoint names the worker stores in `integration.api_call.endpoint`, by which the budget windows split
+ * the calls. The API may not import the DATOMS client, so a datoms-client test keeps these equal to its `ENDPOINT_*`
+ * constants (`health-endpoint-names.test.ts`).
  */
-export const API_CALL_ENDPOINTS = { assetsList: 'assets.list', eventsList: 'events.list' } as const;
+export const API_CALL_ENDPOINTS = {
+  assetsList: 'assets.list',
+  eventsList: 'events.list',
+  sitesList: 'sites.list',
+} as const;
 
 /** `integration.api_call` summed over one window. Numbers as stored; no caps are invented. */
 export const budgetWindowSchema = z.object({
@@ -152,12 +156,17 @@ export const budgetWindowSchema = z.object({
   /** Calls to `assets.list` (counted against the request limit, no bulk credits). */
   listCalls: z.number().int().min(0),
   /**
-   * `calls` minus `listCalls` and `eventCalls`: the bulk reads (`telemetry.bulk`), and any other endpoint the worker
-   * logs (today also the `sites.list` calls of the site catalogue, D21-06).
+   * `calls` minus `listCalls`, `eventCalls` and `siteCalls`: the bulk reads (`telemetry.bulk`), and any other
+   * endpoint that has no count of its own here. The parts add up to `calls`.
    */
   bulkCalls: z.number().int().min(0),
   /** Calls to `events.list` (DATOMS Customer Events, ADR 0015; their own request limits, no bulk credits). */
   eventCalls: z.number().int().min(0),
+  /**
+   * Calls to `sites.list` (DATOMS List Sites, D21-06: its own request limit, no credits), as the worker recorded them.
+   * Not part of `bulkCalls`. Always sent; optional only for older clients (additive).
+   */
+  siteCalls: z.number().int().min(0).optional(),
   /** Sum of `credits` as the worker recorded it (as charged, or the estimate for a timeout). */
   credits: z.number().int().min(0),
   /** `http_status` 0 or 400 and above, or an `error_code`. */

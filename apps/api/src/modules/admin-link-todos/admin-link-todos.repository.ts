@@ -46,11 +46,34 @@ function payloadText(payload: unknown, key: string): string | null {
   return typeof value === 'string' ? clip(value) : null;
 }
 
+function payloadNumber(payload: unknown, key: string, min: number, max: number): number | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+    ? value
+    : null;
+}
+
+/**
+ * The site's position as the worker's payload holds it (D21-06f writes `latitude` and `longitude` as reported). Both
+ * or neither: a lone or out-of-range coordinate gives null for both, never half a position.
+ */
+function payloadPosition(payload: unknown): { latitude: number | null; longitude: number | null } {
+  const latitude = payloadNumber(payload, 'latitude', -90, 90);
+  const longitude = payloadNumber(payload, 'longitude', -180, 180);
+  return latitude === null || longitude === null
+    ? { latitude: null, longitude: null }
+    : { latitude, longitude };
+}
+
 function toTodo(row: TodoRow): AdminLinkTodo {
   const candidates =
     typeof row.payload === 'object' && row.payload !== null
       ? (row.payload as Record<string, unknown>)['candidateProjectIds']
       : undefined;
+  // Type and position belong to sites only (the other kinds never carry them, whatever their payload holds).
+  const isSite = row.entity_type === 'site';
+  const position = isSite ? payloadPosition(row.payload) : { latitude: null, longitude: null };
   return {
     id: row.id,
     sourceSystem: row.source_system.slice(0, 600),
@@ -64,6 +87,9 @@ function toTodo(row: TodoRow): AdminLinkTodo {
     candidateProjectIds: Array.isArray(candidates)
       ? candidates.filter((c): c is string => typeof c === 'string' && UUID.test(c)).slice(0, 20)
       : [],
+    siteTypeName: isSite ? payloadText(row.payload, 'siteTypeName') : null,
+    latitude: position.latitude,
+    longitude: position.longitude,
     status: row.status as AdminLinkTodo['status'],
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at,
