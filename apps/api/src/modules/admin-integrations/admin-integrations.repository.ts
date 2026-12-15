@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { DB, Database } from '@nexus/db';
 import {
+  API_CALL_ENDPOINTS,
   BUDGET_WINDOWS,
   LINK_TODO_KINDS,
   SYNC_RUN_JOBS,
@@ -294,7 +295,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       });
   }
 
-  /** One statement: the window sums, the newest call and the share setting. */
+  /**
+   * One statement: the window sums, the newest call and the share setting. Calls are split by the logical endpoint the
+   * worker stored (`API_CALL_ENDPOINTS`): asset list, events list, site list, and the rest (bulk reads). Counts only.
+   */
   private async budget(trx: Trx): Promise<BudgetUsage> {
     const cols = BUDGET_WINDOWS.map((w) => {
       // The interval is a bound parameter; the alias names come from the fixed window list.
@@ -302,7 +306,9 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       const name = (suffix: string) => sql.id(`w${w}_${suffix}`);
       return sql`
         (count(*) FILTER (WHERE ${at}))::int AS ${name('calls')},
-        (count(*) FILTER (WHERE ${at} AND endpoint = 'assets.list'))::int AS ${name('list')},
+        (count(*) FILTER (WHERE ${at} AND endpoint = ${API_CALL_ENDPOINTS.assetsList}))::int AS ${name('list')},
+        (count(*) FILTER (WHERE ${at} AND endpoint = ${API_CALL_ENDPOINTS.eventsList}))::int AS ${name('events')},
+        (count(*) FILTER (WHERE ${at} AND endpoint = ${API_CALL_ENDPOINTS.sitesList}))::int AS ${name('sites')},
         (coalesce(sum(credits) FILTER (WHERE ${at}), 0))::bigint AS ${name('credits')},
         (count(*) FILTER (WHERE ${at} AND (http_status = 0 OR http_status >= 400 OR error_code IS NOT NULL)))::int AS ${name('errors')},
         (count(*) FILTER (WHERE ${at} AND http_status = 429))::int AS ${name('rl')}`;
@@ -326,7 +332,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       window: w,
       calls: num(`w${w}_calls`),
       listCalls: num(`w${w}_list`),
-      bulkCalls: num(`w${w}_calls`) - num(`w${w}_list`),
+      bulkCalls: num(`w${w}_calls`) - num(`w${w}_list`) - num(`w${w}_events`) - num(`w${w}_sites`),
+      eventCalls: num(`w${w}_events`),
+      // The rows the worker's budget tracker wrote for DATOMS List Sites (D21-06): a count, no cap invented.
+      siteCalls: num(`w${w}_sites`),
       credits: num(`w${w}_credits`),
       errors: num(`w${w}_errors`),
       rateLimited: num(`w${w}_rl`),

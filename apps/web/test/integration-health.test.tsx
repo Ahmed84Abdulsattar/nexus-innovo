@@ -4,8 +4,8 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
-import type { IntegrationHealth, IntegrationRun } from '@nexus/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EventsSyncDetails, IntegrationHealth, IntegrationRun } from '@nexus/shared';
 import { IntegrationsPage } from '../src/features/admin/integrations/IntegrationsPage';
 import { server } from '../src/test/server';
 
@@ -47,6 +47,77 @@ const emptyJob = (
   rollup: null,
   warnings24h: [],
 });
+
+/** Typed details of an events-sync run as the worker stores them (D21-03g, ADR 0015). */
+const eventsRunDetails = (over: Partial<EventsSyncDetails> = {}): EventsSyncDetails => ({
+  job: 'events_sync',
+  mode: 'live',
+  state: 'on',
+  windows: [
+    {
+      kind: 'catchup',
+      from: '2026-11-27T06:00:00.000Z',
+      to: '2026-11-27T08:45:00.000Z',
+      pages: 2,
+      complete: true,
+    },
+    {
+      kind: 'poll',
+      from: '2026-11-27T08:45:00.000Z',
+      to: '2026-11-27T09:00:00.000Z',
+      pages: 1,
+      complete: false,
+    },
+  ],
+  calls: 3,
+  received: 12,
+  inserted: 9,
+  alreadyStored: 3,
+  linked: 2,
+  unresolved: 1,
+  invalid: 0,
+  paramsDropped: 0,
+  positionRedacted: 0,
+  historySkipped: 0,
+  timeChanged: 0,
+  readThrough: '2026-11-27T08:45:00.000Z',
+  warnings: [{ code: 'unresolved_entities', count: 1 }],
+  ...over,
+});
+
+/** A skipped events run that recorded the "off" state (`events_forbidden` or `events_disabled`). */
+const eventsOffRun = (state: 'forbidden' | 'disabled'): IntegrationRun =>
+  run({
+    id: '501',
+    job: 'events_sync',
+    status: 'skipped',
+    startedAt: '2026-11-27T08:30:00.000Z',
+    finishedAt: '2026-11-27T08:30:01.000Z',
+    itemsRead: 0,
+    itemsWritten: 0,
+    apiCalls: state === 'forbidden' ? 1 : 0,
+    creditsUsed: 0,
+    lagSeconds: null,
+    detailsState: 'ok',
+    details: eventsRunDetails({
+      state,
+      windows: [],
+      calls: state === 'forbidden' ? 1 : 0,
+      received: 0,
+      inserted: 0,
+      alreadyStored: 0,
+      linked: 0,
+      unresolved: 0,
+      warnings: [{ code: state === 'forbidden' ? 'events_forbidden' : 'events_disabled' }],
+    }),
+  });
+
+function withEvents(h: IntegrationHealth, lastRun: IntegrationRun | null): IntegrationHealth {
+  return {
+    ...h,
+    jobs: h.jobs.map((j) => (j.job === 'events_sync' ? { ...j, lastRun } : j)),
+  };
+}
 
 function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
   return {
@@ -98,6 +169,22 @@ function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
         },
       },
       emptyJob('maintenance'),
+      {
+        ...emptyJob('events_sync'),
+        lastRun: run({
+          id: '500',
+          job: 'events_sync',
+          apiCalls: 3,
+          creditsUsed: 0,
+          lagSeconds: 900,
+          detailsState: 'ok',
+          details: eventsRunDetails(),
+        }),
+        lastSuccessAt: ago(59),
+        lastCompletedAt: ago(59),
+        runs24h: 1300,
+        warnings24h: [{ code: 'unresolved_entities', runs: 4, lastSeenAt: ago(60) }],
+      },
     ],
     budget: {
       windows: [
@@ -105,7 +192,8 @@ function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
           window: '1h',
           calls: 60,
           listCalls: 12,
-          bulkCalls: 48,
+          bulkCalls: 40,
+          eventCalls: 8,
           credits: 1056,
           errors: 1,
           rateLimited: 0,
@@ -114,7 +202,8 @@ function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
           window: '24h',
           calls: 1440,
           listCalls: 288,
-          bulkCalls: 1152,
+          bulkCalls: 960,
+          eventCalls: 192,
           credits: 25344,
           errors: 3,
           rateLimited: 1,
@@ -123,7 +212,8 @@ function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
           window: '30d',
           calls: 43200,
           listCalls: 8640,
-          bulkCalls: 34560,
+          bulkCalls: 28800,
+          eventCalls: 5760,
           credits: 760320,
           errors: 9,
           rateLimited: 2,
@@ -189,7 +279,14 @@ describe('integration health page', () => {
   it('shows one card per job with the stored status, last success, lag and warnings', async () => {
     mock(healthy());
     setup();
-    for (const name of ['Catalogue sync', 'Asset state', 'Live poll', 'Rollup', 'Maintenance']) {
+    for (const name of [
+      'Catalogue sync',
+      'Asset state',
+      'Live poll',
+      'Rollup',
+      'Maintenance',
+      'Events sync',
+    ]) {
       expect(await card(name)).toBeInTheDocument();
     }
     const poll = await card('Live poll');
@@ -230,7 +327,8 @@ describe('integration health page', () => {
     setup();
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Live poll has not completed in the last 5 minutes');
-    expect(alert).toHaveTextContent('7 min ago');
+    expect(alert).toHaveTextContent(/was 7 min ago at \d/);
+    expect(alert).not.toHaveTextContent('ago ago');
   });
 
   it('shows the alert when the live poll never completed', async () => {
@@ -254,6 +352,38 @@ describe('integration health page', () => {
     expect(budget).toHaveTextContent('limit 200, remaining 150, reset —');
   });
 
+  describe.each([
+    ['phone', 390],
+    ['desktop', 1440],
+  ])('events calls in the budget panel at %s width (%i px)', (_name, width) => {
+    it('shows the events calls per window as the API counted them', async () => {
+      setWidth(width);
+      mock(healthy());
+      setup();
+      const budget = (await screen.findByRole('heading', { name: 'DATOMS call budget' })).closest(
+        'section',
+      ) as HTMLElement;
+      // From md up: a column of the table.
+      const table = within(budget).getByRole('table');
+      expect(within(table).getByRole('columnheader', { name: 'Events calls' })).toBeInTheDocument();
+      const row = within(table).getByRole('row', { name: /Last 24 hours/ });
+      const cells = within(row).getAllByRole('cell');
+      const headers = within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent);
+      expect(cells[headers.indexOf('Events calls')]).toHaveTextContent('192');
+      expect(cells[headers.indexOf('Bulk reads')]).toHaveTextContent('960');
+      // Phones: one card per window with the same numbers.
+      const list = within(budget).getByRole('list', { name: 'Calls and credits per window' });
+      const month = within(list).getAllByRole('listitem')[2] as HTMLElement;
+      expect(month).toHaveTextContent('Last 30 days');
+      const label = within(month).getByText('Events calls');
+      expect(label.nextElementSibling).toHaveTextContent('5,760');
+      // No cap or percentage is worked out.
+      expect(budget).not.toHaveTextContent('%');
+    });
+  });
+
   it('lists open link to-dos by kind with links to the linking screen', async () => {
     mock(healthy());
     setup();
@@ -275,6 +405,170 @@ describe('integration health page', () => {
     setup();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
+
+/** PageLayout picks its layout with matchMedia; jsdom has none, so each width is stubbed. */
+function setWidth(width: number) {
+  vi.stubGlobal('matchMedia', (query: string) => {
+    const min = Number(/min-width:\s*(\d+)px/.exec(query)?.[1] ?? 0);
+    return {
+      matches: width >= min,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+  window.innerWidth = width;
+}
+const originalWidth = window.innerWidth;
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.innerWidth = originalWidth;
+});
+
+describe('events sync card (D21-03g)', () => {
+  it('shows the read-through mark, the windows, the counts and the warnings of the last run', async () => {
+    mock(healthy());
+    setup();
+    const events = await card('Events sync');
+    expect(within(events).getByText('ok')).toBeInTheDocument();
+    const through = within(events).getByText('Events read through')
+      .nextElementSibling as HTMLElement;
+    expect(through).toHaveTextContent('27 Nov 2026, 12:45:00 (Dubai)');
+    const windows = within(events).getByText('Windows, last run').nextElementSibling as HTMLElement;
+    expect(within(windows).getAllByRole('listitem')).toHaveLength(2);
+    expect(windows).toHaveTextContent(
+      'Catchup: 27 Nov 2026, 10:00:00 (Dubai) to 27 Nov 2026, 12:45:00 (Dubai), 2 pages, complete',
+    );
+    expect(windows).toHaveTextContent('Poll:');
+    expect(windows).toHaveTextContent('1 page, not complete');
+    const counts = within(events).getByText('Events, last run').nextElementSibling as HTMLElement;
+    expect(counts).toHaveTextContent(
+      '12 received, 9 new, 3 already stored, 2 linked, 1 unresolved',
+    );
+    expect(counts).toHaveTextContent('3 DATOMS calls, live mode');
+    expect(within(events).getByText('Warnings, last run').nextElementSibling).toHaveTextContent(
+      'Unresolved entities (1)',
+    );
+    expect(within(events).getByText(/in 4 runs/)).toBeInTheDocument();
+    // Reading normally: no switched-off note anywhere.
+    expect(screen.queryByText(/DATOMS events are (switched|turned) off/)).toBeNull();
+  });
+
+  it('shows "—" with a reason when the job never ran or the details cannot be read', async () => {
+    mock(withEvents(healthy(), null));
+    const first = setup();
+    let events = await card('Events sync');
+    expect(within(events).getByText('never ran')).toBeInTheDocument();
+    const through = within(events).getByText('Events read through')
+      .nextElementSibling as HTMLElement;
+    expect(through).toHaveTextContent('—');
+    expect(through).toHaveTextContent('no run recorded');
+    first.unmount();
+
+    mock(
+      withEvents(
+        healthy(),
+        run({ id: '502', job: 'events_sync', detailsState: 'unreadable', details: null }),
+      ),
+    );
+    setup();
+    events = await card('Events sync');
+    const counts = within(events).getByText('Events, last run').nextElementSibling as HTMLElement;
+    expect(counts).toHaveTextContent('—');
+    expect(counts).toHaveTextContent('details not readable');
+    expect(screen.queryByText(/DATOMS events are (switched|turned) off/)).toBeNull();
+  });
+
+  it('shows "—" for the read-through mark before any window was read completely', async () => {
+    mock(
+      withEvents(
+        healthy(),
+        run({
+          id: '503',
+          job: 'events_sync',
+          detailsState: 'ok',
+          details: eventsRunDetails({ readThrough: null, windows: [], warnings: [] }),
+        }),
+      ),
+    );
+    setup();
+    const events = await card('Events sync');
+    const through = within(events).getByText('Events read through')
+      .nextElementSibling as HTMLElement;
+    expect(through).toHaveTextContent('—');
+    expect(through).toHaveTextContent('no window read completely yet');
+    expect(within(events).getByText('Windows, last run').nextElementSibling).toHaveTextContent(
+      'None read',
+    );
+    expect(within(events).getByText('Warnings, last run').nextElementSibling).toHaveTextContent(
+      'None recorded',
+    );
+  });
+
+  describe.each([
+    ['phone', 390],
+    ['desktop', 1440],
+  ])('switched off at %s width (%i px)', (_name, width) => {
+    it('events_forbidden: the plain-words message with the time the run recorded it', async () => {
+      setWidth(width);
+      mock(withEvents(healthy(), eventsOffRun('forbidden')));
+      setup();
+      const events = await card('Events sync');
+      const note = within(events).getByRole('group', { name: 'DATOMS events are switched off' });
+      expect(note).toHaveTextContent('The DATOMS key lacks the events permission (events_read)');
+      expect(note).toHaveTextContent('Ask DATOMS to add it (Q77)');
+      expect(note).toHaveTextContent(
+        'Recorded as events_forbidden by the run at 27 Nov 2026, 12:30:00 (Dubai)',
+      );
+      expect(within(note).getByText(/12:30:00/, { selector: 'time' })).toHaveAttribute(
+        'dateTime',
+        '2026-11-27T08:30:00.000Z',
+      );
+      expect(within(events).getByText('skipped')).toBeInTheDocument();
+      // Not the stopped-poll alert: that one is only for the live poll.
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('events_disabled: the setting message with the time the run recorded it', async () => {
+      setWidth(width);
+      mock(withEvents(healthy(), eventsOffRun('disabled')));
+      setup();
+      const events = await card('Events sync');
+      const note = within(events).getByRole('group', { name: 'DATOMS events are turned off' });
+      expect(note).toHaveTextContent('Turned off by the setting events.enabled');
+      expect(note).toHaveTextContent(
+        'Recorded as events_disabled by the run at 27 Nov 2026, 12:30:00 (Dubai)',
+      );
+      expect(
+        within(events).queryByRole('group', { name: 'DATOMS events are switched off' }),
+      ).toBeNull();
+    });
+  });
+
+  it('shows the note from the run state even when the warning list is empty', async () => {
+    const off = eventsOffRun('forbidden');
+    off.details = { ...(off.details as EventsSyncDetails), warnings: [] };
+    mock(withEvents(healthy(), off));
+    setup();
+    const events = await card('Events sync');
+    expect(
+      within(events).getByRole('group', { name: 'DATOMS events are switched off' }),
+    ).toBeInTheDocument();
+  });
+
+  it('never shows the note on another job, even with the same warning code', async () => {
+    const h = healthy();
+    h.jobs = h.jobs.map((j) =>
+      j.job === 'live_poll'
+        ? { ...j, warnings24h: [{ code: 'events_forbidden', runs: 1, lastSeenAt: ago(60) }] }
+        : j,
+    );
+    mock(h);
+    setup();
+    await card('Live poll');
+    expect(screen.queryByText(/DATOMS events are (switched|turned) off/)).toBeNull();
   });
 });
 
@@ -357,4 +651,19 @@ describe('accessibility', () => {
     const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
     expect(results.violations.map((v) => v.id)).toEqual([]);
   });
+
+  it.each([390, 1440])(
+    'has no axe violations with the events switched-off note at %i px',
+    async (width) => {
+      setWidth(width);
+      mock(withEvents(healthy(), eventsOffRun('forbidden')));
+      const { container } = setup();
+      const events = await card('Events sync');
+      within(events).getByRole('group', { name: 'DATOMS events are switched off' });
+      const results = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(results.violations.map((v) => v.id)).toEqual([]);
+    },
+  );
 });

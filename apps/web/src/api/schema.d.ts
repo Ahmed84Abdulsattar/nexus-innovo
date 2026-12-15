@@ -568,6 +568,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/source-sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the source sites (DATOMS List Sites)
+         * @description Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, retired, all; default active), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. 403 "Needs a role with all projects." for a role that does not cover all projects.
+         */
+        get: operations["AdminSourceSitesController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/assets/{assetId}/trend": {
         parameters: {
             query?: never;
@@ -892,6 +912,10 @@ export interface components {
             managerName: string | null;
             /** Format: date-time */
             updatedAt: string;
+            sourceSites?: {
+                name: string | null;
+                siteTypeName: string | null;
+            }[];
         };
         EquipmentSummaryDto_Output: {
             /** Format: uuid */
@@ -1460,6 +1484,8 @@ export interface components {
                     calls: number;
                     listCalls: number;
                     bulkCalls: number;
+                    eventCalls: number;
+                    siteCalls?: number;
                     credits: number;
                     errors: number;
                     rateLimited: number;
@@ -1526,6 +1552,10 @@ export interface components {
                 address: string | null;
                 latitude: number | null;
                 longitude: number | null;
+                /** @enum {string} */
+                locationOrigin: "source" | "admin";
+                /** @enum {string} */
+                typeOrigin: "source" | "admin";
                 hasBoundary: boolean;
                 timezone: string;
                 clientName: string | null;
@@ -1578,6 +1608,10 @@ export interface components {
             address: string | null;
             latitude: number | null;
             longitude: number | null;
+            /** @enum {string} */
+            locationOrigin: "source" | "admin";
+            /** @enum {string} */
+            typeOrigin: "source" | "admin";
             timezone: string;
             clientName: string | null;
             consultantName: string | null;
@@ -1616,6 +1650,13 @@ export interface components {
                 unlinkedBy: string | null;
                 unlinkReason: string | null;
                 active: boolean;
+                sourceSite?: {
+                    name: string | null;
+                    siteTypeName: string | null;
+                    latitude: number | null;
+                    longitude: number | null;
+                    retiredAt: string | null;
+                } | null;
             }[];
         };
         AdminProjectUpdateDto: {
@@ -1661,6 +1702,13 @@ export interface components {
                 unlinkedBy: string | null;
                 unlinkReason: string | null;
                 active: boolean;
+                sourceSite?: {
+                    name: string | null;
+                    siteTypeName: string | null;
+                    latitude: number | null;
+                    longitude: number | null;
+                    retiredAt: string | null;
+                } | null;
             }[];
         };
         AdminSourceCreateDto: {
@@ -1690,6 +1738,13 @@ export interface components {
             unlinkedBy: string | null;
             unlinkReason: string | null;
             active: boolean;
+            sourceSite?: {
+                name: string | null;
+                siteTypeName: string | null;
+                latitude: number | null;
+                longitude: number | null;
+                retiredAt: string | null;
+            } | null;
         };
         AdminSourceUpdateDto: {
             feedsFields: boolean;
@@ -1747,6 +1802,9 @@ export interface components {
                     name: string;
                     retired: boolean;
                 }[];
+                siteTypeName?: string | null;
+                latitude?: number | null;
+                longitude?: number | null;
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
                 resolvedBy: string | null;
@@ -1775,6 +1833,9 @@ export interface components {
                     name: string;
                     retired: boolean;
                 }[];
+                siteTypeName?: string | null;
+                latitude?: number | null;
+                longitude?: number | null;
                 /** @enum {string} */
                 status: "open" | "linked" | "ignored";
                 resolvedBy: string | null;
@@ -1803,6 +1864,13 @@ export interface components {
                 unlinkedBy: string | null;
                 unlinkReason: string | null;
                 active: boolean;
+                sourceSite?: {
+                    name: string | null;
+                    siteTypeName: string | null;
+                    latitude: number | null;
+                    longitude: number | null;
+                    retiredAt: string | null;
+                } | null;
             };
         };
         AdminLinkTodoDismissDto: {
@@ -1826,12 +1894,44 @@ export interface components {
                 name: string;
                 retired: boolean;
             }[];
+            siteTypeName?: string | null;
+            latitude?: number | null;
+            longitude?: number | null;
             /** @enum {string} */
             status: "open" | "linked" | "ignored";
             resolvedBy: string | null;
             resolvedAt: string | null;
             /** Format: date-time */
             createdAt: string;
+        };
+        AdminSourceSitePageDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                sourceSystem: string;
+                externalId: string;
+                name: string | null;
+                siteTypeId: string | null;
+                siteTypeName: string | null;
+                latitude: number | null;
+                longitude: number | null;
+                /** Format: date-time */
+                firstSeenAt: string;
+                /** Format: date-time */
+                lastSeenAt: string;
+                retiredAt: string | null;
+                link: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectName: string | null;
+                    /** @enum {string} */
+                    linkMethod: "created" | "auto_name" | "admin";
+                    feedsFields: boolean;
+                    retiredAt: string | null;
+                } | null;
+                assetCount: number;
+            }[];
+            nextCursor: string | null;
         };
         TrendResponseDto_Output: {
             /** Format: uuid */
@@ -4676,6 +4776,60 @@ export interface operations {
                          */
                         code: "link_todo_already_linked" | "data_busy";
                     };
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminSourceSitesController_list: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description Opaque; copy `nextCursor` from the last page. */
+                cursor?: string;
+                status?: "active" | "retired" | "all";
+                linked?: "true" | "false";
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Source sites. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSourceSitePageDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Validation failed; see `errors`. */

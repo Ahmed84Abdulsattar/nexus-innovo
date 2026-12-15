@@ -98,7 +98,7 @@ export function IntegrationsPage() {
                 {job.lastCompletedAt ? (
                   <>
                     The last run that finished (ok or partial) was{' '}
-                    {agoText(job.lastCompletedAt, health.generatedAt) ?? 'a while'} ago at{' '}
+                    {agoText(job.lastCompletedAt, health.generatedAt) ?? 'some time ago'} at{' '}
                     <When iso={job.lastCompletedAt} />. Live values on the site pages may be out of
                     date.
                   </>
