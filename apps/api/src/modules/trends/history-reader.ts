@@ -11,10 +11,11 @@ import {
   type HistoryResolution,
   type ParameterDisplayFormat,
 } from '@nexus/shared';
-import { type RawBuilder, sql } from 'kysely';
+import { type AliasedRawBuilder, type RawBuilder, type SqlBool, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { isAllProjectsAdmin, openableAssets } from '../device-card/device-card.repository.js';
 import { type LiveSettings, loadLiveSettings } from '../project-summary/live-settings.js';
 
 const MAX_TEXT = 500;
@@ -28,6 +29,11 @@ export interface VisibleAsset {
   sourceTypeName: string | null;
   /** Position keys are returned only when this is true (Q55; unreadable setting = false, fail closed). */
   locationShown: boolean;
+  /**
+   * True only from `openAsset`, for an all-projects admin on an asset with no project now (Q112): the reads then do
+   * not join the project periods (there may be none), like the admin's device card.
+   */
+  unassigned?: boolean;
 }
 
 /**
@@ -80,6 +86,23 @@ export interface HistorySettings {
 export interface SeriesQuery {
   assetId: string;
   key: string;
+  /** `VisibleAsset.unassigned` (Q112): the whole stored history, re-checked by the device card rule. */
+  unassigned?: boolean | undefined;
+}
+
+/** The stored rows of one series (`r`), before the scope is applied. */
+interface SeriesRows {
+  /** The history table. */
+  table: RawBuilder<{ asset_id: string }>;
+  columns: readonly AliasedRawBuilder<unknown, string>[];
+  /** When a row of `r` lies inside a project period `pp`. */
+  inPeriod: RawBuilder<SqlBool>;
+  /** Buckets only: no period of the asset `a` starts or ends inside the row (a move, Q69). */
+  noMoveInside?: RawBuilder<SqlBool>;
+  /** The time range and the key. */
+  where: readonly RawBuilder<SqlBool>[];
+  orderBy: RawBuilder<unknown>;
+  limit: number;
 }
 
 /** A query is cancelled once this many rows would come back for one series (answered 422 by the callers). */
@@ -107,6 +130,25 @@ export function locationShown(
   return isLocationShown(settings.reviewedCategoryIds, settings.withheldCategoryIds, typeId);
 }
 
+function toVisible(
+  r: {
+    id: string;
+    name: string;
+    source_system: string;
+    source_type_name: string | null;
+    source_type_id: string | null;
+  },
+  settings: LiveSettings,
+): VisibleAsset {
+  return {
+    id: r.id,
+    name: r.name.slice(0, MAX_TEXT),
+    sourceSystem: r.source_system,
+    sourceTypeName: r.source_type_name,
+    locationShown: locationShown(settings, r.source_type_id),
+  };
+}
+
 /**
  * Reads of Nexus's stored history (rollups and raw packets) for the trend and explorer endpoints.
  *
@@ -114,7 +156,9 @@ export function locationShown(
  * data and applies `withProjectScope` to the period's `project_id`, never the asset's current project.
  * A bucket belongs to a period only when the WHOLE bucket lies inside it, so a bucket that straddles a
  * move is shown to neither project (nothing taken after a move leaks to the old project, nor the
- * reverse); a raw reading belongs to the period that contains its `ts`.
+ * reverse); a raw reading belongs to the period that contains its `ts`. The one exception is an asset with no
+ * project now, read by an all-projects admin (`openAsset`, Q112): its whole history, like the admin's device card,
+ * except a bucket that straddles a move (Q69).
  */
 @Injectable()
 export class HistoryReader {
@@ -179,16 +223,30 @@ export class HistoryReader {
     await this.guard?.();
     const settings = await loadLiveSettings(this.db);
     const out = new Map<string, VisibleAsset>();
-    for (const r of rows) {
-      out.set(r.id, {
-        id: r.id,
-        name: r.name.slice(0, MAX_TEXT),
-        sourceSystem: r.source_system,
-        sourceTypeName: r.source_type_name,
-        locationShown: locationShown(settings, r.source_type_id),
-      });
-    }
+    for (const r of rows) out.set(r.id, toVisible(r, settings));
     return out;
+  }
+
+  /**
+   * The asset of `GET /assets/{id}/trend` and `/parameters`, or null (404). As `visibleAssets`, and (Q112, Ahmed
+   * 2026-12-15) an all-projects admin also gets an asset with no project now, by the device card's own rule
+   * (`openableAssets`: physical and not retired). Everyone else keeps the 404. The explorer's query and export use
+   * `visibleAssets` only.
+   */
+  async openAsset(access: AccessContext, assetId: string): Promise<VisibleAsset | null> {
+    if (isAllProjectsAdmin(access)) {
+      await this.guard?.();
+      const row = await openableAssets(this.db, access)
+        .select(['a.id', 'a.name', 'a.source_system', 'a.source_type_name', 'a.source_type_id'])
+        .where('a.id', '=', assetId)
+        .where('a.project_id', 'is', null)
+        .executeTakeFirst();
+      if (row) {
+        await this.guard?.();
+        return { ...toVisible(row, await loadLiveSettings(this.db)), unassigned: true };
+      }
+    }
+    return (await this.visibleAssets(access, [assetId])).get(assetId) ?? null;
   }
 
   /** Metadata of the asset's own source type (ADR 0011), keyed `assetId|key`. No entry = raw key, no unit. */
@@ -249,6 +307,38 @@ export class HistoryReader {
   }
 
   /**
+   * Runs one series read with the scope on it: inside the caller's project periods, or (`q.unassigned`) the whole
+   * history of an asset with no project, by the device card rule again (so it never depends on the caller's check).
+   */
+  private async scopedRows<R>(access: AccessContext, q: SeriesQuery, s: SeriesRows): Promise<R[]> {
+    await this.guard?.();
+    const table = s.table.as<'r'>('r');
+    if (q.unassigned) {
+      let whole = openableAssets(this.db, access)
+        .innerJoin(table, (j) => j.onRef('r.asset_id', '=', 'a.id'))
+        .select([...s.columns])
+        .where('a.id', '=', q.assetId)
+        .where('a.project_id', 'is', null);
+      for (const w of s.where) whole = whole.where(w);
+      if (s.noMoveInside) whole = whole.where(s.noMoveInside);
+      return (await whole.orderBy(s.orderBy).limit(s.limit).execute()) as R[];
+    }
+    let rows = this.db
+      .selectFrom('core.asset_project_period as pp')
+      .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
+      .innerJoin(table, (j) => j.onRef('r.asset_id', '=', 'pp.asset_id'))
+      .select([...s.columns])
+      .where('pp.asset_id', '=', q.assetId)
+      .$if(!seesRetiredProjects(access), (qb) => qb.where('pr.retired_at', 'is', null));
+    for (const w of s.where) rows = rows.where(w);
+    return (await withProjectScope(
+      rows.where(s.inPeriod).orderBy(s.orderBy).limit(s.limit),
+      access,
+      'pp.project_id',
+    ).execute()) as R[];
+  }
+
+  /**
    * The buckets of one parameter of one asset that overlap [from, to) and lie inside a period of a project the
    * caller may see. Missing buckets are absent. Oldest first. Throws TooManyPointsError past the
    * per-series cap.
@@ -264,36 +354,18 @@ export class HistoryReader {
   ): Promise<HistoryPoint[]> {
     const limit = maxPoints + 1;
     const width = BUCKET_SECONDS[resolution];
-    await this.guard?.();
-    const retired = !seesRetiredProjects(access);
     if (resolution === 'packet') {
-      const rows = await withProjectScope(
-        this.db
-          .selectFrom('core.asset_project_period as pp')
-          .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
-          .innerJoin(
-            sql<{
-              asset_id: string;
-              ts: Date;
-              values: Record<string, unknown>;
-            }>`telemetry.packet`.as('r'),
-            (j) => j.onRef('r.asset_id', '=', 'pp.asset_id'),
-          )
-          .select([sql<Date>`r.ts`.as('t'), jsonNumber(sql`r.values -> ${q.key}::text`).as('v')])
-          .where('pp.asset_id', '=', q.assetId)
-          .$if(retired, (qb) => qb.where('pr.retired_at', 'is', null))
-          .where(
-            sql<boolean>`r.ts >= ${from.toISOString()}::timestamptz AND r.ts < ${to.toISOString()}::timestamptz`,
-          )
-          .where(sql<boolean>`jsonb_typeof(r.values -> ${q.key}::text) = 'number'`)
-          .where(
-            sql<boolean>`r.ts >= pp.valid_from AND (pp.valid_to IS NULL OR r.ts < pp.valid_to)`,
-          )
-          .orderBy(sql`r.ts`)
-          .limit(limit),
-        access,
-        'pp.project_id',
-      ).execute();
+      const rows = await this.scopedRows<{ t: Date; v: number | null }>(access, q, {
+        table: sql`telemetry.packet`,
+        columns: [sql`r.ts`.as('t'), jsonNumber(sql`r.values -> ${q.key}::text`).as('v')],
+        where: [
+          sql`r.ts >= ${from.toISOString()}::timestamptz AND r.ts < ${to.toISOString()}::timestamptz`,
+          sql`jsonb_typeof(r.values -> ${q.key}::text) = 'number'`,
+        ],
+        inPeriod: sql`r.ts >= pp.valid_from AND (pp.valid_to IS NULL OR r.ts < pp.valid_to)`,
+        orderBy: sql`r.ts`,
+        limit,
+      });
       if (rows.length > maxPoints) throw new TooManyPointsError();
       // A value outside float8 is absent, not 0.
       return rows
@@ -315,39 +387,38 @@ export class HistoryReader {
     );
     const expected = Math.round((width / 60) * settings.expectedPacketsPerMinute * 1000) / 1000;
     const stat = (field: string) => jsonNumber(sql`r.stats -> ${q.key}::text -> ${field}::text`);
-    const rows = await withProjectScope(
-      this.db
-        .selectFrom('core.asset_project_period as pp')
-        .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
-        .innerJoin(
-          sql<{ asset_id: string; bucket: Date; stats: unknown; packets: number }>`${table}`.as(
-            'r',
-          ),
-          (j) => j.onRef('r.asset_id', '=', 'pp.asset_id'),
-        )
-        .select([
-          sql<Date>`r.bucket`.as('t'),
-          stat('min').as('mn'),
-          stat('avg').as('av'),
-          stat('max').as('mx'),
-          stat('last').as('lst'),
-          stat('n').as('n'),
-          sql<number>`r.packets`.as('packets'),
-        ])
-        .where('pp.asset_id', '=', q.assetId)
-        .$if(retired, (qb) => qb.where('pr.retired_at', 'is', null))
-        .where(
-          sql<boolean>`r.bucket > ${from.toISOString()}::timestamptz - make_interval(secs => ${width}::double precision) AND r.bucket < ${to.toISOString()}::timestamptz`,
-        )
-        .where(sql<boolean>`jsonb_typeof(r.stats -> ${q.key}::text) = 'object'`)
-        .where(
-          sql<boolean>`r.bucket >= pp.valid_from AND (pp.valid_to IS NULL OR r.bucket + make_interval(secs => ${width}::double precision) <= pp.valid_to)`,
-        )
-        .orderBy(sql`r.bucket`)
-        .limit(limit),
-      access,
-      'pp.project_id',
-    ).execute();
+    const rows = await this.scopedRows<{
+      t: Date;
+      mn: number | null;
+      av: number | null;
+      mx: number | null;
+      lst: number | null;
+      n: number | null;
+      packets: number;
+    }>(access, q, {
+      table: sql`${table}`,
+      columns: [
+        sql`r.bucket`.as('t'),
+        stat('min').as('mn'),
+        stat('avg').as('av'),
+        stat('max').as('mx'),
+        stat('last').as('lst'),
+        stat('n').as('n'),
+        sql`r.packets`.as('packets'),
+      ],
+      where: [
+        sql`r.bucket > ${from.toISOString()}::timestamptz - make_interval(secs => ${width}::double precision) AND r.bucket < ${to.toISOString()}::timestamptz`,
+        sql`jsonb_typeof(r.stats -> ${q.key}::text) = 'object'`,
+      ],
+      // A bucket that spans a move is hidden from every caller, the all-projects admin included (Q69).
+      noMoveInside: sql`NOT EXISTS (SELECT 1 FROM core.asset_project_period pp
+        WHERE pp.asset_id = a.id
+          AND ((pp.valid_from > r.bucket AND pp.valid_from < r.bucket + make_interval(secs => ${width}::double precision))
+            OR (pp.valid_to > r.bucket AND pp.valid_to < r.bucket + make_interval(secs => ${width}::double precision))))`,
+      inPeriod: sql`r.bucket >= pp.valid_from AND (pp.valid_to IS NULL OR r.bucket + make_interval(secs => ${width}::double precision) <= pp.valid_to)`,
+      orderBy: sql`r.bucket`,
+      limit,
+    });
     if (rows.length > maxPoints) throw new TooManyPointsError();
     // A bucket whose stats are missing, not numbers, outside float8 or (for `n`) not a count in 0 .. 2^53-1 is
     // absent: never Number(null) = 0, and never a 500 from the response check.

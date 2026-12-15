@@ -37,6 +37,7 @@ import {
   type HistorySettings,
   type VisibleAsset,
 } from '../trends/history-reader.js';
+import { openableAssets } from '../device-card/device-card.repository.js';
 import { csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
 
 /**
@@ -446,7 +447,7 @@ export class ExplorerService {
   /**
    * Parameters one asset reports (telemetry.asset_parameter) with the metadata of its own source type
    * (ADR 0011). Hidden parameters and, for a withheld category, position keys are left out. Null when
-   * the asset is unknown or out of the caller's scope.
+   * the asset is unknown or out of the caller's scope. An asset with no project: an all-projects admin only (Q112).
    *
    * `lastSeenAt` is computed per row in SQL over the caller's in-scope (and, unless they may see retired
    * projects, non-retired) periods (S5-03 L-3, docs/08 section 4). A period is `[valid_from, valid_to)`. Only
@@ -464,8 +465,9 @@ export class ExplorerService {
     access: AccessContext,
     assetId: string,
   ): Promise<AssetParametersResponse | null> {
-    const asset = (await this.reader.visibleAssets(access, [assetId])).get(assetId);
+    const asset = await this.reader.openAsset(access, assetId);
     if (!asset) return null;
+    if (asset.unassigned) return this.unassignedParameters(access, asset);
     const unclamped = seesRetiredProjects(access);
     const lastSeen = unclamped
       ? sql<Date | null>`max(ap.last_seen_at)`
@@ -508,20 +510,67 @@ export class ExplorerService {
       access,
       'pp.project_id',
     ).execute();
-    return {
-      assetId,
-      items: rows
-        .filter((r) => asset.locationShown || !isLocationKey(r.key))
-        .map((r) => ({
-          key: r.key.slice(0, 200),
-          displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
-          unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
-          displayFormat: asDisplayFormat(r.display_format),
-          dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
-          category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
-          // The stored time only when it lies in one of the caller's periods, else null (A-M3, L-3, L1).
-          lastSeenAt: r.last_seen_at === null ? null : new Date(r.last_seen_at).toISOString(),
-        })),
-    };
+    return toParametersResponse(asset, rows);
   }
+
+  /**
+   * The parameters of an asset with no project, for an all-projects admin (Q112): every non-hidden key the asset
+   * reports, with the stored `last_seen_at`. No period is joined (there may be none); the device card rule is applied
+   * again here.
+   */
+  private async unassignedParameters(
+    access: AccessContext,
+    asset: VisibleAsset,
+  ): Promise<AssetParametersResponse> {
+    const rows = await openableAssets(this.db, access)
+      .innerJoin('telemetry.asset_parameter as ap', 'ap.asset_id', 'a.id')
+      .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
+      .select([
+        'p.key',
+        'p.display_name',
+        'p.unit',
+        'p.display_format',
+        'p.data_type',
+        'p.category',
+        'ap.last_seen_at',
+      ])
+      .where('a.id', '=', asset.id)
+      .where('a.project_id', 'is', null)
+      .where('p.is_hidden', '=', false)
+      .orderBy('p.key')
+      .limit(1_000)
+      .execute();
+    return toParametersResponse(asset, rows);
+  }
+}
+
+interface ParameterRow {
+  key: string;
+  display_name: string | null;
+  unit: string | null;
+  display_format: string | null;
+  data_type: string;
+  category: string | null;
+  last_seen_at: Date | null;
+}
+
+function toParametersResponse(
+  asset: VisibleAsset,
+  rows: readonly ParameterRow[],
+): AssetParametersResponse {
+  return {
+    assetId: asset.id,
+    items: rows
+      .filter((r) => asset.locationShown || !isLocationKey(r.key))
+      .map((r) => ({
+        key: r.key.slice(0, 200),
+        displayName: r.display_name === null ? null : r.display_name.slice(0, MAX_TEXT),
+        unit: r.unit === null ? null : r.unit.slice(0, MAX_TEXT),
+        displayFormat: asDisplayFormat(r.display_format),
+        dataType: r.data_type as AssetParametersResponse['items'][number]['dataType'],
+        category: r.category === null ? null : r.category.slice(0, MAX_TEXT),
+        // The stored time only when it lies in one of the caller's periods, else null (A-M3, L-3, L1).
+        lastSeenAt: r.last_seen_at === null ? null : new Date(r.last_seen_at).toISOString(),
+      })),
+  };
 }

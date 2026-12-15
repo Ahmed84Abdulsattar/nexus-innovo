@@ -714,9 +714,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
 
     /**
      * [route, which asset, URL suffix, does an all-projects admin see it]. docs/10: the device card and the asset
-     * events show an all-projects admin retired and unassigned time (the device-card rule, Q66); `/trend` and
-     * `/parameters` keep the retired-project exemption but are 404 for an unassigned asset for everyone, the
-     * admin included. Whether they should follow Q66 is open question Q112.
+     * events show an all-projects admin retired and unassigned time (the device-card rule, Q66), and so do `/trend`
+     * and `/parameters` (Q112, Ahmed 2026-12-15). Everyone else, leadership included, keeps the 404.
      */
     it.each([
       ['GET /assets/:assetId', 'retired', '', true],
@@ -724,8 +723,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       ['GET /assets/:assetId/parameters', 'retired', '/parameters', true],
       ['GET /assets/:assetId/events', 'retired', '/events', true],
       ['GET /assets/:assetId', 'unassigned', '', true],
-      ['GET /assets/:assetId/trend', 'unassigned', '/trend?parameter=kw&range=day', false],
-      ['GET /assets/:assetId/parameters', 'unassigned', '/parameters', false],
+      ['GET /assets/:assetId/trend', 'unassigned', '/trend?parameter=kw&range=day', true],
+      ['GET /assets/:assetId/parameters', 'unassigned', '/parameters', true],
       ['GET /assets/:assetId/events', 'unassigned', '/events', true],
     ] as const)(
       '%s of a %s asset: 404 for every caller but an all-projects admin (sees it: %s)',

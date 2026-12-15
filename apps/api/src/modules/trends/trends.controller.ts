@@ -60,7 +60,7 @@ export async function trendWindow(
  * Trend chart data for one asset parameter (S5-03, R-32): per bucket min / avg / max / last / count as
  * Nexus stored them, never raw readings. A bucket with no data is absent (a gap), never filled.
  * Scope is by `core.asset_project_period` (docs/08 section 4), so an asset that moved shows each project
- * only its own period.
+ * only its own period. An all-projects admin also gets an asset with no project, its whole history (Q112).
  */
 @ApiTags('assets')
 @Controller('assets/:assetId')
@@ -78,7 +78,7 @@ export class TrendsController {
   ): Promise<TrendResponseDto> {
     if (!UUID.test(assetId)) throw new NotFoundException('Asset not found.');
     const id = assetId.toLowerCase();
-    const asset = (await this.reader.visibleAssets(auth.access, [id])).get(id);
+    const asset = await this.reader.openAsset(auth.access, id);
     if (!asset) throw new NotFoundException('Asset not found.');
 
     const now = new Date();
@@ -101,7 +101,7 @@ export class TrendsController {
       try {
         points = await this.reader.points(
           auth.access,
-          { assetId: asset.id, key: query.parameter },
+          { assetId: asset.id, key: query.parameter, unassigned: asset.unassigned },
           resolution,
           from,
           to,

@@ -258,13 +258,97 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('trend API on PostgreSQL (S5
         );
       }
       expect(new Set(bodies).size).toBe(1);
-      // The unassigned asset is hidden from admins too (Q66).
-      expect(
-        (await get(`/v1/assets/${unassigned}/trend?parameter=kw&range=day`, 'admin')).statusCode,
-      ).toBe(404);
       expect(
         (await get(`/v1/assets/${dg}/trend?parameter=kw&range=day`, 'site_user')).statusCode,
       ).toBe(404);
+    });
+
+    describe('an asset with no project (Q112): the all-projects admin only', () => {
+      const trend = (id: string, user: string, range = 'month') =>
+        get(`/v1/assets/${id}/trend?parameter=kw&range=${range}`, user);
+      const body404 = async (id: string, user: string): Promise<string> => {
+        const res = await trend(id, user);
+        expect(res.statusCode, `${user} ${id}`).toBe(404);
+        return JSON.stringify({ ...res.json(), correlationId: undefined });
+      };
+
+      it('the admin gets the stored buckets with their metadata; everyone else the 404 of an unknown id', async () => {
+        const t = trendResponseSchema.parse((await trend(unassigned, 'admin')).json());
+        expect(t).toMatchObject({ assetId: unassigned, displayName: 'Active power', unit: 'kW' });
+        expect(mins(t)).toEqual([2, 1]);
+        for (const user of ['leadership', 'project_manager', 'site_user']) {
+          expect(await body404(unassigned, user), user).toBe(await body404(NO_SUCH, user));
+        }
+        // No telemetry.history: 403, as for any asset.
+        expect((await trend(unassigned, 'viewer')).statusCode).toBe(403);
+      });
+
+      it('every resolution is read: hourly, 5-minute and daily', async () => {
+        const id = await addAsset({ project: null, name: 'DG nowhere, all tables' });
+        await rollup1d(id, [1, 2]);
+        await fx.rollup1h(id, [2, 3]);
+        await fx.rollup5m(id, [3, 4]);
+        for (const [range, want] of [
+          ['day', [4, 3]],
+          ['week', [3, 2]],
+          ['month', [2, 1]],
+        ] as const) {
+          const t = trendResponseSchema.parse((await trend(id, 'admin', range)).json());
+          expect(mins(t), range).toEqual(want);
+        }
+      });
+
+      it('a retired asset and a site-level record with no project stay 404, as on the device card', async () => {
+        const retired = await addAsset({ project: null, name: 'DG nowhere, retired' });
+        const metric = await addAsset({ project: null, name: 'Site nowhere', kind: 'site_metric' });
+        for (const id of [retired, metric]) await rollup1d(id, [1]);
+        await admin.query(`UPDATE core.asset SET retired_at = now() WHERE id = $1`, [retired]);
+        for (const id of [retired, metric]) {
+          expect((await get(`/v1/assets/${id}`, 'admin')).statusCode).toBe(404);
+          expect(await body404(id, 'admin')).toBe(await body404(NO_SUCH, 'admin'));
+          expect((await get(`/v1/assets/${id}/parameters`, 'admin')).statusCode).toBe(404);
+        }
+      });
+
+      it('an asset taken out of its project: the admin gets the whole history, its old project only its period', async () => {
+        const id = await addAsset({ project: P1, name: 'DG taken out' });
+        await rollup1d(id, [1, 2, 3, 4, 5, 6]);
+        await admin.query(`UPDATE core.asset SET project_id = NULL WHERE id = $1`, [id]);
+        await admin.query(
+          `UPDATE core.asset_project_period SET valid_to = $2 WHERE asset_id = $1`,
+          [id, await fx.dubaiMidnight(3)],
+        );
+        const of = async (user: string) =>
+          mins(trendResponseSchema.parse((await trend(id, user)).json()));
+        expect(await of('admin')).toEqual([6, 5, 4, 3, 2, 1]);
+        expect(await of('project_manager')).toEqual([6, 5, 4]);
+        expect(await of('leadership')).toEqual([6, 5, 4]);
+        expect((await trend(id, 'site_user')).statusCode).toBe(404);
+        // Retired while it has no project: as before Q112, the periods only, for the admin too.
+        await admin.query(`UPDATE core.asset SET retired_at = now() WHERE id = $1`, [id]);
+        expect(await of('admin')).toEqual([6, 5, 4]);
+        expect(await of('project_manager')).toEqual([6, 5, 4]);
+      });
+
+      it('a bucket that spans the moment it left its project stays hidden, for the admin too (Q69)', async () => {
+        const id = await addAsset({ project: P1, name: 'DG taken out at noon' });
+        await rollup1d(id, [1, 2, 3, 4, 5]);
+        await admin.query(`UPDATE core.asset SET project_id = NULL WHERE id = $1`, [id]);
+        const noon = new Date((await fx.dubaiMidnight(3)).getTime() + 12 * 3_600_000);
+        await admin.query(
+          `UPDATE core.asset_project_period SET valid_to = $2 WHERE asset_id = $1`,
+          [id, noon],
+        );
+        const t = trendResponseSchema.parse((await trend(id, 'admin')).json());
+        expect(mins(t)).toEqual([5, 4, 2, 1]);
+      });
+
+      it('position keys of a category whose location is hidden stay withheld for the admin', async () => {
+        const id = await addAsset({ project: null, name: 'Truck nowhere', sourceTypeId: '67' });
+        await rollup1d(id, [1], 'lat');
+        const res = await get(`/v1/assets/${id}/trend?parameter=lat&range=month`, 'admin');
+        expect(trendResponseSchema.parse(res.json())).toMatchObject({ withheld: true, points: [] });
+      });
     });
 
     it('422 for a bad range, missing parameter or bad end', async () => {

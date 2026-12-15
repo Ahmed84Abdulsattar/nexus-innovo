@@ -66,6 +66,34 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         );
       }
     });
+    it('an asset with no project (Q112): the all-projects admin gets the list, everyone else the 404', async () => {
+      const res = await get(`/v1/assets/${unassigned}/parameters`, 'admin');
+      expect(res.statusCode, res.body).toBe(200);
+      const p = assetParametersResponseSchema.parse(res.json());
+      expect(p.assetId).toBe(unassigned);
+      // Without the hidden one, with the metadata and the stored last sighting.
+      expect(p.items.map((i) => i.key)).toEqual(['hz', 'kw', 'lat']);
+      expect(p.items.find((i) => i.key === 'kw')).toMatchObject({ unit: 'kW' });
+      expect(p.items.every((i) => i.lastSeenAt !== null)).toBe(true);
+      for (const user of ['leadership', 'project_manager']) {
+        const [none, unknown] = await Promise.all(
+          [unassigned, NO_SUCH].map((id) => get(`/v1/assets/${id}/parameters`, user)),
+        );
+        expect(none!.statusCode, user).toBe(404);
+        expect({ ...none!.json(), correlationId: '' }).toEqual({
+          ...unknown!.json(),
+          correlationId: '',
+        });
+      }
+      // Only these two routes: the explorer's own query and export keep the 404 for the admin too.
+      const series = {
+        series: [{ assetId: unassigned, parameter: 'kw' }],
+        from: new Date(Date.now() - 5 * DAY).toISOString(),
+        to: new Date().toISOString(),
+      };
+      expect((await post('/v1/explorer/query', series, 'admin')).statusCode).toBe(404);
+      expect((await post('/v1/explorer/export', series, 'admin')).statusCode).toBe(404);
+    });
   });
 
   describe('POST /explorer/query', () => {
