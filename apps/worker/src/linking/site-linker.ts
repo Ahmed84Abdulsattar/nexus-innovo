@@ -13,7 +13,7 @@ import {
 } from '@nexus/connectors-core';
 import type { Database, DB } from '@nexus/db';
 import { projectNameSchema, type LinkingSettings } from '@nexus/shared';
-import { sql, type Transaction } from 'kysely';
+import { sql, type RawBuilder, type Transaction } from 'kysely';
 import { shortTx } from '../db/tx.js';
 
 /**
@@ -76,6 +76,9 @@ const LISTED_KEYS = ['siteTypeId', 'siteTypeName', 'latitude', 'longitude'] as c
 const INSUFFICIENT_PRIVILEGE = '42501';
 /** lock_not_available (the `lock_timeout` of `shortTx`) and deadlock_detected: another session holds the project. */
 const BUSY_CODES: readonly unknown[] = ['55P03', '40P01'];
+
+/** The reasons of an item that is done once its site is back and its link is in force again. */
+const SITE_GONE_REASONS = sql.join(['site_retired', 'project_has_equipment']);
 
 /** What was done for one site without a link. */
 interface SiteOutcome {
@@ -542,7 +545,8 @@ export class SiteLinker {
 
   /**
    * One `site` to-do per site: created when absent, updated while it is open and something changed, never
-   * touched once an admin linked or ignored it, unless `reopen` says so (the site's project or record was retired).
+   * touched once an admin linked or ignored it, unless `reopen` says so; an open `project_has_equipment` item is not
+   * turned back into `site_retired` (`retireProjects` owns it) (the site's project or record was retired).
    * The type and the position the site list gave are in the payload for the admin; a run whose site list did not give
    * them keeps the stored ones. `recordRetired: true` says the site list no longer has the site (absent otherwise).
    */
@@ -579,13 +583,15 @@ export class SiteLinker {
              resolved_by = CASE WHEN ${when} THEN NULL ELSE integration.link_todo.resolved_by END,
              resolved_at = CASE WHEN ${when} THEN NULL ELSE integration.link_todo.resolved_at END
        WHERE (integration.link_todo.status = 'open'
+              AND NOT (${decision.reason === 'site_retired'}
+                       AND coalesce(integration.link_todo.payload->>'reason', '') = 'project_has_equipment')
               AND (integration.link_todo.payload IS DISTINCT FROM ${next}
                    OR integration.link_todo.suggested_project_id IS DISTINCT FROM EXCLUDED.suggested_project_id))
           OR ${when}
     `.execute(trx);
   }
 
-  /** Which of these sites have an open `site_retired` item (Q102). */
+  /** Which of these sites have an open item about the site being gone (SITE_GONE_REASONS). */
   private async openSiteRetiredTodos(
     sourceSystem: string,
     externalIds: readonly string[],
@@ -598,12 +604,12 @@ export class SiteLinker {
       .where('entity_type', '=', 'site')
       .where('external_id', 'in', externalIds)
       .where('status', '=', 'open')
-      .where(sql<boolean>`payload->>'reason' = 'site_retired'`)
+      .where(sql<boolean>`payload->>'reason' IN (${SITE_GONE_REASONS})`)
       .execute();
     return new Set(rows.map((r) => r.external_id));
   }
 
-  /** The site is back and its link is in force again: its open `site_retired` item (Q102) is done. Under the lock. */
+  /** The site is back and its link is in force again: its open SITE_GONE_REASONS item is done. Under the lock. */
   private async closeSiteRetiredTodos(
     trx: Transaction<DB>,
     sourceSystem: string,
@@ -618,7 +624,7 @@ export class SiteLinker {
       .where('entity_type', '=', 'site')
       .where('external_id', 'in', externalIds)
       .where('status', '=', 'open')
-      .where(sql<boolean>`payload->>'reason' = 'site_retired'`)
+      .where(sql<boolean>`payload->>'reason' IN (${SITE_GONE_REASONS})`)
       .execute();
   }
 
@@ -723,25 +729,98 @@ export class SiteLinker {
   ): Promise<ProjectWriteResult> {
     if (max < 1) return into;
     const origin = RETIRED_ORIGIN(sourceSystem, afterHours);
+    const due = sql`${NO_SITE_LEFT(afterHours)} AND NOT ${EQUIPMENT_NOT_OF(GONE_FOR(afterHours))}`;
     const { rows } = await sql<{ id: string }>`
       SELECT p.id FROM core.project p
         ${origin}
-       WHERE ${PROJECT_IS_DUE}
+       WHERE ${due}
        ORDER BY r.retired_at, p.id
        LIMIT ${max}`.execute(this.db);
-    return this.writeProjects(
+    await this.writeProjects(
       into,
       rows.map((r) => r.id),
       (trx, id) =>
+        // One statement decides and writes, after the project row is locked: an admin who assigns an asset to the
+        // project locks that row first, so the asset is seen here or the assignment is refused (project retired).
         // The trigger stamps its own now() as retired_at and checks the rule once more.
         sql`
           UPDATE core.project SET retired_at = ${at}
            WHERE id IN (SELECT p.id FROM core.project p
                           ${origin}
-                         WHERE p.id = ${id}::uuid AND ${PROJECT_IS_DUE})
+                         WHERE p.id = ${id}::uuid AND ${due})
           RETURNING id`.execute(trx),
       true,
     );
+    await this.keepEquipmentTodos(sourceSystem, at, afterHours);
+    return into;
+  }
+
+  /**
+   * The `project_has_equipment` items (Q130): one per project whose own site is gone and that only equipment of a site
+   * that is not gone keeps. It is the item of the gone site. Nothing is read for update or written while nothing
+   * changes: an open or a dismissed item is left alone.
+   */
+  private async keepEquipmentTodos(
+    sourceSystem: string,
+    at: Date,
+    afterHours: number,
+  ): Promise<void> {
+    const origin = RETIRED_ORIGIN(sourceSystem, afterHours);
+    const kept = sql`
+      SELECT c.external_id, coalesce(c.source_name, r.name) AS name
+        FROM core.project p
+        ${origin}
+       WHERE ${NO_SITE_LEFT(afterHours)} AND ${EQUIPMENT_NOT_OF(sql`g.retired_at IS NOT NULL`)}
+         AND NOT EXISTS (
+           SELECT 1 FROM integration.link_todo t
+            WHERE t.source_system = c.source_system AND t.entity_type = 'site' AND t.external_id = c.external_id
+              AND (t.status = 'ignored'
+                   OR (t.status = 'open' AND t.payload->>'reason' = 'project_has_equipment')))`;
+    type Kept = { external_id: string; name: string | null };
+    const found = await sql<Kept>`${kept} ORDER BY c.external_id`.execute(this.db);
+    for (const batch of chunks(found.rows, SITES_PER_TRANSACTION)) {
+      await shortTx(this.db, this.signal, async (trx) => {
+        await lockIdentity(trx);
+        // Read again with the link locked: an admin unlink does not take the identity lock.
+        const { rows } = await sql<Kept>`
+          ${kept} AND c.external_id IN (${sql.join(batch.map((b) => b.external_id))})
+          FOR SHARE OF c`.execute(trx);
+        for (const row of rows) {
+          await this.upsertSiteTodo(
+            trx,
+            sourceSystem,
+            { externalId: row.external_id, name: row.name, recordRetired: true },
+            { kind: 'todo', reason: 'project_has_equipment' },
+            'linked',
+          );
+        }
+      });
+    }
+
+    // No longer so: the project retired, or another site keeps it (a project that is due but waits for the cap keeps
+    // its item). Without an active link the item cannot be `linked`: it says that an admin unlinked the site.
+    const stale = sql`
+      t.source_system = ${sourceSystem} AND t.entity_type = 'site' AND t.status = 'open'
+      AND t.payload->>'reason' = 'project_has_equipment'
+      AND NOT EXISTS (SELECT 1 FROM core.project p ${origin}
+                       WHERE c.external_id = t.external_id AND ${NO_SITE_LEFT(afterHours)})`;
+    const { rows } = await sql`
+      SELECT 1 FROM integration.link_todo t WHERE ${stale} LIMIT 1`.execute(this.db);
+    if (rows.length === 0) return;
+    await shortTx(this.db, this.signal, async (trx) => {
+      await lockIdentity(trx);
+      await sql`
+        UPDATE integration.link_todo t SET
+          status      = CASE WHEN l.linked THEN 'linked' ELSE t.status END,
+          resolved_at = CASE WHEN l.linked THEN ${at}::timestamptz ELSE t.resolved_at END,
+          payload     = CASE WHEN l.linked THEN t.payload
+                             ELSE t.payload || '{"reason": "previously_unlinked"}'::jsonb END
+         FROM (SELECT i.id, EXISTS (SELECT 1 FROM core.project_source s
+                                     WHERE s.source_system = i.source_system AND s.external_id = i.external_id
+                                       AND s.unlinked_at IS NULL) AS linked
+                 FROM integration.link_todo i) AS l
+         WHERE l.id = t.id AND ${stale}`.execute(trx);
+    });
   }
 
   /**
@@ -851,6 +930,9 @@ const TYPE_DIFFERS = sql`(p.type_origin = 'source' AND r.site_type_name IS NOT N
    AND p.project_type IS DISTINCT FROM r.site_type_name)`;
 const FIELDS_DIFFER = sql`p.retired_at IS NULL AND (${POSITION_DIFFERS} OR ${TYPE_DIFFERS})`;
 
+/** A site record retired before this moment has been gone for the whole wait (the database's clock). */
+const WAIT_ENDED = (afterHours: number) => sql`now() - make_interval(hours => ${afterHours}::int)`;
+
 /**
  * The retired link project p was created with, behind a site record that has been retired for at least `afterHours`
  * on the database clock, which also stamped it (ADR 0012 section 5). A site that came back has no `retired_at`.
@@ -860,18 +942,34 @@ const RETIRED_ORIGIN = (sourceSystem: string, afterHours: number) => sql`
    AND c.link_method = 'created' AND c.linked_at = p.created_at
    AND c.unlinked_at IS NULL AND c.retired_at IS NOT NULL
   JOIN core.source_site r ON r.source_system = c.source_system AND r.external_id = c.external_id
-   AND r.retired_at <= now() - make_interval(hours => ${afterHours}::int)`;
+   AND r.retired_at <= ${WAIT_ENDED(afterHours)}`;
 /**
- * No other site keeps project p: no link in force, and no retired link whose site is alive. The second happens when a
- * site came back in a run that failed before its link was reopened; the next run that lists it reopens the link.
+ * No site keeps project p: no link in force, and no retired link whose site is alive or not gone for the whole wait.
+ * Alive happens when a site came back in a run that failed before its link was reopened; the next run that lists it
+ * reopens the link. Without the wait here, a short fault that hides a second site would hide the project.
  */
-const PROJECT_IS_DUE = sql`p.retired_at IS NULL AND NOT EXISTS (
+const NO_SITE_LEFT = (afterHours: number) => sql`(p.retired_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM core.project_source o
    WHERE o.project_id = p.id AND o.unlinked_at IS NULL
      AND (o.retired_at IS NULL OR EXISTS (
        SELECT 1 FROM core.source_site live
         WHERE live.source_system = o.source_system AND live.external_id = o.external_id
-          AND live.retired_at IS NULL)))`;
+          AND (live.retired_at IS NULL OR live.retired_at > ${WAIT_ENDED(afterHours)})))))`;
+
+/** For `EQUIPMENT_NOT_OF`: the site has been gone for the whole wait. */
+const GONE_FOR = (afterHours: number) => sql`g.retired_at <= ${WAIT_ENDED(afterHours)}`;
+
+/**
+ * Project p has live equipment (Q130): a non-retired physical asset, unless its own site g is `gone`. An asset that
+ * names no site, or a site without a record, counts as live: nothing says that it is gone. Uses `asset_project_idx`
+ * and the unique key of `core.source_site`; measured at 20,000 assets, no further index is needed.
+ */
+const EQUIPMENT_NOT_OF = (gone: RawBuilder<unknown>) => sql`EXISTS (
+  SELECT 1 FROM core.asset a
+   WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.kind = 'physical'
+     AND NOT EXISTS (
+       SELECT 1 FROM core.source_site g
+        WHERE g.source_system = a.source_system AND g.external_id = a.source_site_id AND ${gone}))`;
 
 /** What a project created from the site gets besides its name: only what the site list reported. */
 function projectFieldsOf(site: ReportedSite): {

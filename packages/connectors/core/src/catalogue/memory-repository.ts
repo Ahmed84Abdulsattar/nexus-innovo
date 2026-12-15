@@ -290,13 +290,23 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
       const p = this.projects.find((x) => x.id === link.projectId);
       if (into.ids.length >= rule.max) break;
       if (link.method !== 'created' || !link.retired || !p || p.retired) continue;
-      const gone = this.siteRecords.get(id)?.retiredAt;
-      if (!gone || at.getTime() - gone.getTime() < rule.afterHours * 3_600_000) continue;
-      const kept = [...this.links].some(
+      const gone = (site: string | null): boolean => {
+        const since = site === null ? null : this.siteRecords.get(site)?.retiredAt;
+        return !!since && at.getTime() - since.getTime() >= rule.afterHours * 3_600_000;
+      };
+      if (!gone(id)) continue;
+      const keptBySite = [...this.links].some(
         ([site, l]) =>
-          l.projectId === p.id && (!l.retired || this.siteRecords.get(site)?.retiredAt === null),
+          l.projectId === p.id && (!l.retired || (this.siteRecords.has(site) && !gone(site))),
       );
-      if (kept) continue;
+      const keptByEquipment = [...this.assets.values()].some(
+        (a) =>
+          a.projectId === p.id &&
+          !a.retiredAt &&
+          a.kind === 'physical' &&
+          !gone(a.reportedSite.externalId),
+      );
+      if (keptBySite || keptByEquipment) continue;
       p.retired = true;
       into.ids.push(p.id);
     }
@@ -382,7 +392,12 @@ export class InMemoryCatalogueRepository implements CatalogueRepository {
 
   loadSiteRetireBaseline(_sys: string, count: number): Promise<Date | undefined> {
     const complete = this.runs
-      .filter((r) => r.status !== 'failed' && r.details?.sites?.complete === true)
+      .filter(
+        (r) =>
+          r.status !== 'failed' &&
+          r.details?.sites?.complete === true &&
+          r.details.sites.listed > 0,
+      )
       .map((r) => r.startedAt.getTime())
       .sort((a, b) => b - a)
       .slice(0, count);

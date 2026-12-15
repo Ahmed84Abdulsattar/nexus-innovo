@@ -208,7 +208,8 @@ export interface CatalogueRepository {
   ): Promise<SiteUpsertResult>;
   /**
    * The start time of the OLDEST of the last `count` runs of this job whose SITE walk was complete
-   * (`details.sites.complete = true`), or undefined when fewer than `count` exist. Same rule as `loadRetireBaseline`.
+   * (`details.sites.complete = true`) and listed at least one site, or undefined when fewer than `count` exist. Same
+   * rule as `loadRetireBaseline`. A run with an empty site list is skipped: it is no miss and resets nothing (Q131).
    */
   loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined>;
   /**
@@ -246,9 +247,14 @@ export interface CatalogueRepository {
   /**
    * Project retirement (ADR 0012 section 5), under the shared advisory lock: a project whose `created` link (made with
    * it, not unlinked) is retired behind a site record that has been retired for at least `afterHours` (the store's own
-   * clock), and that has no other active, non-retired link of any source, gets `retired_at`. At most `max` per call,
-   * the longest retired record first; the rest follow in later runs. Never un-retires. Called only in a run whose
-   * complete site walk may retire.
+   * clock), and that nothing else keeps, gets `retired_at`. Kept by another site: a link of any source in force, or one
+   * whose site is alive or retired for less than `afterHours`. Kept by equipment (Q130): a non-retired physical asset
+   * whose own reported site is alive, unknown, or retired for less than `afterHours`. At most `max` per call, the
+   * longest retired record first; the rest follow in later runs. Never un-retires. Called only in a run whose complete
+   * site walk may retire, after this run's assets are written.
+   *
+   * Also keeps the `project_has_equipment` to-do of the gone site of each project that only equipment keeps (not when
+   * `max` is 0): raised once, never again once dismissed, done when the project retires or another site keeps it.
    */
   retireProjects(
     sourceSystem: string,

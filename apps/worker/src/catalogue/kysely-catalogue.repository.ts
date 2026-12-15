@@ -423,7 +423,8 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
 
   async loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined> {
     if (count < 1) return undefined;
-    // Same as loadRetireBaseline, on the SITE walk's completeness (details.sites.complete).
+    // Same as loadRetireBaseline, on the SITE walk's completeness (details.sites.complete). An empty list counts for
+    // nothing (Q131, Ahmed 2026-12-15): that run is skipped, so it is no miss and does not reset the count either.
     const rows = await this.db
       .selectFrom('integration.sync_run')
       .select('started_at')
@@ -431,6 +432,7 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
       .where('job', '=', 'catalogue_sync')
       .where('status', 'in', ['ok', 'partial'])
       .where(sql<boolean>`details->'sites'->>'complete' = 'true'`)
+      .where(sql<boolean>`details->'sites'->>'listed' <> '0'`)
       .orderBy('started_at', 'desc')
       .orderBy('id', 'desc')
       .limit(count)

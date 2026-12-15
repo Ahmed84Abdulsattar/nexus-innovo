@@ -84,6 +84,11 @@ export type SiteTodoReason =
    * stays retired, and nothing is created for it (Q102; no suggestion).
    */
   | 'site_retired'
+  /**
+   * The site is gone and nothing else is linked, but its project still has equipment of another site, so it is not
+   * retired (Q130). Written by `retireProjects`, never by `decideSite`.
+   */
+  | 'project_has_equipment'
   /** The site's link points at a retired project; the worker never un-retires one (no suggestion). */
   | 'project_retired'
   /** The source gave no site name, so nothing can be matched or created (no suggestion). */

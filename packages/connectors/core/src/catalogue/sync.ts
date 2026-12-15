@@ -210,18 +210,6 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
       warn({ code: 'creation_capped', count: resolution.creationsCapped });
     signal?.throwIfAborted();
     await repo.feedProjectFields(sys, trail.fed);
-    signal?.throwIfAborted();
-    if (mayRetire)
-      await repo.retireProjects(
-        sys,
-        at,
-        {
-          max: siteSettings.retireMaxSitesPerRun,
-          afterHours: siteSettings.retireProjectAfterHours,
-        },
-        trail.retired,
-      );
-    warnProjects();
     const placements: AssetPlacement[] = [];
 
     const inserts: NewAssetRow[] = [];
@@ -280,6 +268,19 @@ export async function runCatalogueSync(deps: CatalogueSyncDeps): Promise<Catalog
     if (patches.length) await repo.updateAssets(patches, at);
     signal?.throwIfAborted();
     if (seenIds.length) await repo.markSeen(sys, seenIds, at);
+    // After the assets: equipment this run placed, moved to another site or saw again keeps its project (Q130).
+    signal?.throwIfAborted();
+    if (mayRetire)
+      await repo.retireProjects(
+        sys,
+        at,
+        {
+          max: siteSettings.retireMaxSitesPerRun,
+          afterHours: siteSettings.retireProjectAfterHours,
+        },
+        trail.retired,
+      );
+    warnProjects();
     signal?.throwIfAborted();
 
     // ---- Misses and safe retire (only on a complete walk) ----

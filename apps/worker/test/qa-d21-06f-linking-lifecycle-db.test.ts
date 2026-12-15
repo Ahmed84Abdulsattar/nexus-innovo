@@ -29,8 +29,8 @@ import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
  * as nexus_worker and the admin as nexus_api. The main question: can a project that still has a live site, or that an
  * admin made, ever be retired or overwritten? In-memory connectors and fixtures only; DATOMS_LIVE is never set.
  *
- * The run clock starts now and moves an hour per run. A link an admin makes gets that clock too, so "made before the
- * record was retired" (Q124) reads as it would in production.
+ * The run clock starts now and moves an hour per run. Links and retirements are stamped by the database, as in
+ * production; `age` moves the retirement of a record back, because a project waits 24 hours on the database's clock.
  */
 describe.skipIf(testDatabaseAdminUrl === undefined)(
   'QA D21-06f linking over many runs on PostgreSQL',
@@ -74,7 +74,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       externalId: id,
       name: `Asset ${id}`,
       sourceTypeName: 'DG Set',
-      ...(siteId ? { sourceSite: { externalId: siteId, name: `Site ${siteId}` } } : {}),
+      // The client always gives both: the site the linking uses and the one stored on the asset.
+      ...(siteId
+        ? {
+            sourceSite: { externalId: siteId, name: `Site ${siteId}` },
+            reportedSite: { externalId: siteId, name: `Site ${siteId}` },
+          }
+        : {}),
     });
 
     interface SyncOptions {
@@ -109,6 +115,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // The worker's own rules decide; the owner trigger of migration 0020 is only the second guard: it did not even try.
       expect(warnings.map((w) => w.code)).not.toContain('project_write_refused');
       return { details, linking: details.linking!, warnings };
+    }
+    /** The retired records went this long ago, on the database's clock. */
+    const age = (interval = '24 hours') =>
+      admin.query(
+        `UPDATE core.source_site SET retired_at = now() - $1::interval WHERE retired_at IS NOT NULL`,
+        [interval],
+      );
+    /**
+     * The 24 hour rule (Ahmed, 2026-12-15): the site of project p went, and p is still there just before 24 hours;
+     * then this walk retires it, and only it.
+     */
+    async function retiresAfterTheWait(p: string, walk: SourceSiteCatalogue, opts?: SyncOptions) {
+      await age('23 hours 59 minutes');
+      expect((await sync(walk, opts)).linking.projectsRetired).toBe(0);
+      expect(await retired(p)).toBe(false);
+      await age();
+      const out = await sync(walk, opts);
+      expect(out.linking.retiredProjectIds).toEqual([p]);
+      expect(await retired(p)).toBe(true);
+      return out;
     }
     const reasons = (warnings: CatalogueWarning[]) =>
       warnings.map((w) => ('reason' in w ? w.reason : w.code));
@@ -224,11 +250,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           [siteId, adminUser],
         );
       });
-      // On the clock of the runs (see the head of this file).
-      await q(
-        `UPDATE core.project_source SET linked_at = $2 WHERE external_id = $1 AND unlinked_at IS NULL`,
-        [siteId, new Date(clock + 10 * 60_000)],
-      );
     }
     const adminUnlink = (siteId: string) =>
       asApi(async () => {
@@ -311,11 +332,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     describe('a live site keeps its project', () => {
       /**
-       * BUG (found in this QA). `PROJECT_IS_DUE` (site-linker.ts) counts only links whose `retired_at` is null. The
-       * link of a site that came back stays retired until a run RESOLVES the site. So when the run that listed it
-       * again failed in the asset walk, and the site is missing from the next walk (its first miss: not due, its
-       * record stays active), the project is retired although one of its sites is alive, and the worker never
-       * un-retires it.
+       * A bug this QA found, since fixed (`NO_SITE_LEFT`, site-linker.ts). The link of a site that came back stays
+       * retired until a run RESOLVES the site. So when the run that listed it again failed in the asset walk, and the
+       * site is missing from the next walk (its first miss: not due, its record stays active), the project was retired
+       * although one of its sites is alive, and the worker never un-retires it.
        */
       it('a site that came back in a run whose asset walk failed still keeps its project', async () => {
         await createFrom('S1', 'S2', 'K');
@@ -336,6 +356,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await recordRetired('S2')).toBe(false);
         expect(await retired(p)).toBe(false);
         // One walk without S2: its first miss. Its record stays active, so S2 is a live site of P.
+        await age(); // S1 went a day ago: only S2 keeps P
         await sync(complete('K'));
         expect(await recordRetired('S2')).toBe(false);
         expect(await retired(p)).toBe(false);
@@ -382,20 +403,31 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(await q(`SELECT 1 FROM ${table} WHERE retired_at IS NOT NULL`)).toEqual([]);
       });
 
-      /**
-       * An empty answer is not trusted to retire anything (security review M1), but it is stored as a complete walk, so
-       * the next walk reads it as miss number 1: one empty answer plus ONE real miss retires the site and hides its
-       * project, half of `catalogue.retire_after_misses`. The rule of docs/07 read literally; open question Q131.
-       */
-      it('current behaviour (Q131): an empty list counts as a miss, so the next single miss retires the project', async () => {
+      /** Q131 (Ahmed, 2026-12-15): an empty list counts for nothing. It is still recorded as `empty_walk`. */
+      it('Q131: empty lists are no miss: with one real miss nothing retires', async () => {
+        await createFrom('S1', 'K');
+        for (let i = 0; i < 3; i++)
+          expect(reasons((await sync(complete())).warnings)).toEqual(['empty_walk']);
+        const { details, linking } = await sync(complete('K')); // the first list that really misses S1
+        expect(details.sites?.retired).toBe(0);
+        expect(linking.projectsRetired).toBe(0);
+        for (let i = 0; i < 3; i++) await sync(complete());
+        expect(await recordRetired('S1')).toBe(false);
+        expect(await activeLink('S1')).toMatchObject({ retired: false });
+      });
+
+      it('Q131: empty lists between two real misses do not reset the count either: the second one retires', async () => {
         await createFrom('S1', 'K');
         const p = await createdFrom('S1');
-        expect(reasons((await sync(complete())).warnings)).toEqual(['empty_walk']);
-        expect(await retired(p)).toBe(false);
-        const { details, linking } = await sync(complete('K')); // the first list that really misses S1
-        expect(details.sites?.retired).toBe(1);
-        expect(linking.projectsRetired).toBe(1);
-        expect(await retired(p)).toBe(true);
+        expect((await sync(complete('K'))).details.sites?.retired).toBe(0); // real miss 1
+        for (let i = 0; i < 3; i++) {
+          const { details, warnings } = await sync(complete());
+          expect(details.sites).toMatchObject({ complete: true, listed: 0, retired: 0 });
+          expect(reasons(warnings)).toEqual(['empty_walk']);
+        }
+        expect(await recordRetired('S1')).toBe(false);
+        expect((await sync(complete('K'))).details.sites?.retired).toBe(1); // real miss 2
+        await retiresAfterTheWait(p, complete('K'));
       });
 
       it('a list that shrinks sharply retires nothing; when it recovers only the site still gone retires', async () => {
@@ -408,7 +440,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
         const back = await sync(complete('S2', 'S3', 'S4', 'S5', 'K'));
         expect(back.details.sites?.retired).toBe(1);
-        expect(back.linking.projectsRetired).toBe(1);
+        expect(back.linking.projectsRetired).toBe(0);
+        await retiresAfterTheWait(await createdFrom('S1'), complete('S2', 'S3', 'S4', 'S5', 'K'));
         for (const id of all) expect(await retired(await createdFrom(id))).toBe(id === 'S1');
       });
 
@@ -418,6 +451,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const emptied = await createdFrom('S2');
         await adminMove('S2', p);
         for (let i = 0; i < 4; i++) await sync(complete('S2', 'K'));
+        await age(); // S1 alone would be enough by now
+        await sync(complete('S2', 'K'));
         expect(await activeLink('S1')).toMatchObject({ retired: true });
         expect(await retired(p)).toBe(false);
         // The created one comes back: its link is in force again, nothing was hidden.
@@ -429,8 +464,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await retired(p)).toBe(false);
         // Both gone.
         await sync(complete('K'));
-        expect((await sync(complete('K'))).linking.projectsRetired).toBe(1);
-        expect(await retired(p)).toBe(true);
+        await sync(complete('K'));
+        await retiresAfterTheWait(p, complete('K'));
         // The project S2 was moved away from has no link in force: the admin emptied it, the worker leaves it.
         expect(await retired(emptied)).toBe(false);
       });
@@ -447,6 +482,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         for (let i = 0; i < 4; i++) await sync(complete('K'));
         expect(await recordRetired('S1')).toBe(true);
         expect(await recordRetired('S2')).toBe(true);
+        await age();
+        await sync(complete('K'));
         expect([await retired(p1), await retired(p2)]).toEqual([false, false]);
       });
 
@@ -455,6 +492,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const p = await createdFrom('S1');
         await adminMove('S1', p);
         for (let i = 0; i < 4; i++) await sync(complete('K'));
+        await age();
+        await sync(complete('K'));
         expect(await activeLink('S1')).toMatchObject({ link_method: 'admin', retired: true });
         expect(await retired(p)).toBe(false);
       });
@@ -472,6 +511,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         );
         for (let i = 0; i < 4; i++) await sync(complete('K'));
         expect(await recordRetired('S1')).toBe(true);
+        await age();
+        await sync(complete('K'));
         expect(
           await q(`SELECT retired_at FROM core.project_source WHERE source_system = 'qa_other'`),
         ).toEqual([{ retired_at: null }]);
@@ -485,16 +526,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await expect(sync(complete('K'), { assets: new Error('HTTP 503') })).rejects.toThrow();
         expect(await recordRetired('S1')).toBe(true);
         expect(await retired(p)).toBe(false);
+        await age(); // due: without S1 the next walk would retire it
         const { linking } = await sync(complete('S1', 'K'));
         expect(linking).toMatchObject({ reappeared: 1, projectsRetired: 0 });
         expect(await retired(p)).toBe(false);
       });
 
-      /**
-       * ADR 0012 section 5 as written: only LINKS decide. A live device of another site that an admin assigned to the
-       * project does not keep it, so it leaves users' screens with the project. Open question Q130.
-       */
-      it('current behaviour (Q130): a live asset an admin assigned does not keep the project', async () => {
+      /** Q130 (Ahmed, 2026-12-15): live equipment of another site keeps the project, and the admin is told. */
+      it('Q130: a live asset an admin assigned keeps the project; once it is moved away the project retires', async () => {
         await createFrom('S1', 'K');
         const p = await createdFrom('S1');
         const assets = [asset('qa-live', 'K')];
@@ -506,10 +545,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await sync(complete('S1', 'K'), { assets });
         await sync(complete('K'), { assets });
         await sync(complete('K'), { assets });
+        await age();
+        for (let i = 0; i < 2; i++)
+          expect((await sync(complete('K'), { assets })).linking.projectsRetired).toBe(0);
         expect(
           await q(`SELECT project_id, retired_at FROM core.asset WHERE external_id = 'qa-live'`),
         ).toEqual([{ project_id: p, retired_at: null }]);
-        expect(await retired(p)).toBe(true);
+        expect(await retired(p)).toBe(false);
+        expect(await todosOf('S1')).toEqual([
+          { status: 'open', reason: 'project_has_equipment', suggested: null },
+        ]);
+        await asApi(async () =>
+          q(`UPDATE core.asset SET project_id = $1 WHERE external_id = 'qa-live'`, [
+            await createdFrom('K'),
+          ]),
+        );
+        expect((await sync(complete('K'), { assets })).linking.retiredProjectIds).toEqual([p]);
+        expect(await todosOf('S1')).toMatchObject([{ status: 'linked' }]);
       });
     });
 
@@ -544,6 +596,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await todosOf('NEW')).toEqual([
         { status: 'open', reason: 'name_match_blocked', suggested: p },
       ]);
+      await sync(complete(fresh, 'K'), { linking: CREATE });
+      expect(await recordRetired('OLD')).toBe(true);
+      expect(await retired(p)).toBe(false);
+      expect(await projectCount()).toBe(2); // no twin while the old one is there
+      await age();
       const counts: number[] = [];
       for (let i = 0; i < 4; i++) {
         await sync(complete(fresh, 'K'), { linking: CREATE });
@@ -561,7 +618,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const p = await createdFrom('S1');
       await sync(complete('K'));
       await sync(complete('K'));
-      expect(await retired(p)).toBe(true);
+      await retiresAfterTheWait(p, complete('K'));
       await adminRestore(p, 'S1');
       const everything = { linking: { ...CREATE, nameMatch: 'auto' as const } };
       for (let i = 0; i < 3; i++) await sync(complete('K'), everything);
@@ -573,6 +630,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await adminLink(p, 'S1');
       await sync(complete(site('S1', DEPOT), 'K'));
       for (let i = 0; i < 4; i++) await sync(complete('K'));
+      await age();
+      await sync(complete('K'));
       expect(await activeLink('S1')).toMatchObject({ retired: true });
       expect(await projectById(p)).toMatchObject({ retired: false, type: 'Plant', lat: 25.1 });
     });
@@ -582,6 +641,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const p = await createdFrom('S1');
       await sync(complete('K'));
       await sync(complete('K'));
+      await retiresAfterTheWait(p, complete('K'));
       const version = `SELECT xmin::text, updated_at, retired_at FROM core.project WHERE id = $1`;
       const before = await q(version, [p]);
       for (let i = 0; i < 3; i++) {
@@ -780,8 +840,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await sync(complete('S1', 'K'), { assets: naming, linking: CREATE });
         await sync(complete('S1', 'K'), { assets: naming, linking: CREATE });
         const p = await createdFrom('S1');
-        for (let i = 0; i < 3; i++) await sync(complete('K'), { assets: naming });
-        expect(await retired(p)).toBe(true);
+        for (let i = 0; i < 2; i++) await sync(complete('K'), { assets: naming });
+        // The asset is of the site that went: it does not keep the project (Q130).
+        await retiresAfterTheWait(p, complete('K'), { assets: naming });
         expect(await todosOf('S1')).toMatchObject([{ status: 'open', reason: 'site_retired' }]);
         await sync(complete('S1', 'K'), { assets: naming });
         expect(await todosOf('S1')).toMatchObject([{ status: 'open', reason: 'project_retired' }]);
@@ -829,7 +890,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       });
 
-      it('sites: more due than the cap retires no record, link or project; at the cap all go together', async () => {
+      it('sites: more due than the cap retires no record, link or project; at the cap all go together, the projects a day later', async () => {
         await createFrom('S1', 'S2', 'S3', 'K');
         await setCap(2);
         await sync(complete('K'));
@@ -844,18 +905,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await setCap(3);
         const { linking, details } = await sync(complete('K'));
         expect(details.sites?.retired).toBe(3);
-        expect(linking.projectsRetired).toBe(3);
+        expect(linking.projectsRetired).toBe(0);
+        for (const id of ['S1', 'S2', 'S3'])
+          expect(await retired(await createdFrom(id))).toBe(false);
+        await age();
+        expect((await sync(complete('K'))).linking.projectsRetired).toBe(3);
       });
 
       it('projects left over by the cap wait for the next runs; a site that returns meanwhile keeps its project', async () => {
         // Three records already retired behind links still in force (what the version before D21-06f could leave).
         await createFrom('S1', 'S2', 'S3', 'K');
-        await q(`UPDATE core.source_site SET retired_at = $1 WHERE external_id LIKE 'S%'`, [
-          new Date(clock + 30 * 60_000),
-        ]);
-        const first = await sync(complete('K'));
+        // On the database's clock, like the links: a link made before its record was retired.
+        await q(`UPDATE core.source_site SET retired_at = now() WHERE external_id LIKE 'S%'`);
         // The links of retired records are NOT capped (docs/07 section 6 caps the projects); the projects are.
-        expect(first.linking).toMatchObject({ linksRetired: 3, projectsRetired: 1 });
+        const links = await sync(complete('K'));
+        expect(links.linking).toMatchObject({ linksRetired: 3, projectsRetired: 0 });
+        for (const id of ['S1', 'S2', 'S3'])
+          expect(await retired(await createdFrom(id))).toBe(false);
+        await age();
+        const first = await sync(complete('K'));
+        expect(first.linking).toMatchObject({ linksRetired: 0, projectsRetired: 1 });
         const left: string[] = [];
         for (const id of ['S1', 'S2', 'S3'])
           if (!(await retired(await createdFrom(id)))) left.push(id);
@@ -890,7 +959,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await sync(walk(), { assets });
       await sync(walk(), { assets });
       expect(await recordRetired('GONE')).toBe(true);
-      expect(await retired(await createdFrom('GONE'))).toBe(true);
+      await retiresAfterTheWait(await createdFrom('GONE'), walk(), { assets });
       await sync(walk(), { assets });
 
       const snapshot = async () => ({
@@ -997,9 +1066,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     /**
      * Seeded random histories of sites going and coming, bad walks and admin actions. After every run: a project is
-     * newly retired only when the worker created it, its created link was never unlinked, and every site linked to it
-     * has been missing from at least the last two complete walks; what an admin set is still there. Runs that fail in
-     * the asset walk are left out: that case is the BUG test above.
+     * newly retired only when the worker created it, its created link was never unlinked, every site linked to it
+     * has been missing from at least the last two complete lists that were not empty (Q131) and its record retired for
+     * 24 hours, and no live equipment is left in it (Q130); what an admin set is still there. Some runs fail in the
+     * asset walk.
      */
     it.each([1, 2, 3, 4])(
       'random histories never retire or overwrite a project by mistake (seed %i)',
@@ -1053,12 +1123,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           else if (kind > 0.8) walk = forbidden();
           else if (kind > 0.7) walk = incomplete(...listed.filter(() => rnd() < 0.6));
           const trusted = !(walk instanceof Error) && walk.complete && walk.sites.length > 0;
-          // An empty complete list retires nothing but counts as a miss (Q131, the test above).
-          if (!(walk instanceof Error) && walk.complete)
-            for (const s of ids) misses.set(s, misses.get(s)! + 1);
+          const failing = rnd() < 0.08;
+          // An empty list counts for nothing (Q131), and neither does a run that fails.
+          if (trusted && !failing) for (const s of ids) misses.set(s, misses.get(s)! + 1);
           if (!(walk instanceof Error)) for (const s of walk.sites) misses.set(s.externalId, 0);
           const named = ids.filter(() => rnd() < 0.3).map((s) => asset(`qa-${s}`, s));
-          await sync(walk, { assets: [asset('qa-k', 'K'), ...named] });
+          if (failing) {
+            await expect(sync(walk, { assets: new Error('HTTP 503') })).rejects.toThrow('503');
+          } else {
+            await sync(walk, { assets: [asset('qa-k', 'K'), ...named] });
+          }
 
           const now = (
             await q<{ id: string }>(`SELECT id FROM core.project WHERE retired_at IS NOT NULL`)
@@ -1068,7 +1142,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             gone.add(r);
             const context = [`seed ${seed}, run ${run}: project ${r} retired`, ...log].join('\n');
             expect(r, context).not.toBe(own);
-            expect(trusted, context).toBe(true);
+            expect(trusted && !failing, context).toBe(true);
             const links = await q<{ external_id: string; link_method: string }>(
               `SELECT external_id, link_method FROM core.project_source
                 WHERE project_id = $1 AND unlinked_at IS NULL`,
@@ -1080,7 +1154,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             ).toContain('created');
             for (const l of links)
               expect(misses.get(l.external_id), `${l.external_id}\n${context}`).toBeGreaterThan(1);
+            const waiting = `(SELECT s.external_id FROM core.source_site s
+              WHERE s.retired_at IS NULL OR s.retired_at > now() - interval '24 hours')`;
+            const alive = await q(
+              `SELECT external_id FROM core.project_source
+                WHERE project_id = $1 AND unlinked_at IS NULL AND external_id IN ${waiting}
+               UNION ALL
+               SELECT external_id FROM core.asset
+                WHERE project_id = $1 AND retired_at IS NULL AND source_site_id IN ${waiting}`,
+              [r],
+            );
+            expect(alive, context).toEqual([]);
           }
+          // Sometimes a day passes before the next run.
+          if (rnd() < 0.5) await age();
           for (const [x, lat] of adminSet) expect((await projectById(x)).lat).toBeCloseTo(lat, 6);
         }
         expect(await projectById(own)).toMatchObject({ retired: false, type: 'Tower' });

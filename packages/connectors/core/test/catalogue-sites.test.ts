@@ -366,6 +366,17 @@ describe('site step: safe retire', () => {
     expect([...r.repo.siteRecords.values()].filter((s) => s.retiredAt === null)).toHaveLength(2);
   });
 
+  it('Q131: an empty walk is no miss and does not reset the count', async () => {
+    const full = complete([site('A'), site('B')]);
+    const without = complete([site('B')]);
+    const empty = complete([]);
+    const once = rig([full, empty, empty, without, empty]);
+    for (let run = 1; run <= 5; run++) expect((await once.run()).details.sites?.retired).toBe(0);
+    const twice = rig([full, without, empty, empty, without]);
+    for (let run = 1; run <= 4; run++) expect((await twice.run()).details.sites?.retired).toBe(0);
+    expect((await twice.run()).details.sites?.retired).toBe(1);
+  });
+
   it('an empty walk with no site records is a valid, quiet answer', async () => {
     const r = rig([complete([])]);
     const { details } = await r.run();
