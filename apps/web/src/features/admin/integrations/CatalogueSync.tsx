@@ -49,8 +49,20 @@ export function sitesOff(details: CatalogueSyncDetails | null) {
   return code === null ? null : { code, ...SITES_OFF_TEXT[code] };
 }
 
-/** What the warning codes about sites and projects mean and what to do, for the 24 h list (codes only, no counts). */
-const WARNING_HELP: Partial<Record<CatalogueWarningCode, string>> = {
+/** What each warning code means and what to do, for the 24 h list (codes only, no counts). */
+const WARNING_HELP: Record<CatalogueWarningCode, string> = {
+  retire_blocked:
+    'More assets disappeared from DATOMS than one run may retire, so no asset was retired. Check in DATOMS whether they were really removed before raising catalogue.retire_max_fraction.',
+  incomplete_walk:
+    'The DATOMS asset list did not arrive complete, so no asset was retired. The next run reads it again.',
+  duplicate_ids:
+    'DATOMS listed the same asset id more than once. Nexus kept the last one, and no asset was retired, because the list was not certain. If it keeps happening, ask DATOMS.',
+  invalid_rows:
+    'DATOMS sent assets that Nexus could not use, for example without a valid id. They were left out, and no asset was retired. If it keeps happening, ask DATOMS.',
+  capped:
+    'Nexus stopped reading the DATOMS asset list before its end, because it was longer than one run reads or its pages did not add up. No asset was retired. If it keeps happening, tell the Nexus team.',
+  creation_capped:
+    'More new sites needed a project than one run may create (linking.max_projects_created_per_run). The other sites wait in the linking list, and later runs continue.',
   projects_retired:
     'DATOMS stopped listing the site of these projects, so Nexus took the projects off the maps and lists. Nothing was deleted. If one should still be visible, check its site in DATOMS.',
   project_write_refused:
@@ -61,7 +73,7 @@ const WARNING_HELP: Partial<Record<CatalogueWarningCode, string>> = {
   sites_incomplete:
     'The DATOMS site list did not arrive complete, so no site was retired. The next run reads it again.',
   sites_failed:
-    'The DATOMS site list could not be read. Sites came from the asset list, and no site was retired. The next run tries again.',
+    'The DATOMS site list could not be read or stored. No site was retired. The next run tries again.',
   site_retire_blocked:
     'Sites were missing from the DATOMS list, but Nexus did not trust the list enough to retire them, so nothing was retired. The details of each run give the reason.',
 };
@@ -87,9 +99,35 @@ function retireBlockedText(w: RetireBlocked): string {
   }
 }
 
+/** "listed of total" as the run stored it. */
+const listedOf = ({ listed, total }: CatalogueSitesDetails) =>
+  `${listed} listed${total === null ? ' (DATOMS gave no total)' : ` of ${total}`}`;
+
+/**
+ * A failed step that still has the walk's counts: DATOMS gave the list, and storing it (or a step after that) failed.
+ * Without counts the run does not say which of the two failed.
+ */
+const readNotStored = (sites: CatalogueSitesDetails | undefined) =>
+  sites?.state === 'failed' && (sites.listed > 0 || sites.total !== null);
+
+/** A share such as 0.05 as "5%", with at most one decimal. */
+const percent = (fraction: number) => `${Math.round(fraction * 1000) / 10}%`;
+
 /** One warning of the last run, with what that run counted. */
-function warningText(w: CatalogueWarning): string {
+function warningText(w: CatalogueWarning, sites: CatalogueSitesDetails | undefined): string {
   switch (w.code) {
+    case 'retire_blocked':
+      return `${plural(w.wouldRetire, 'asset')} of ${w.active} disappeared from DATOMS (${percent(w.fraction)}), more than one run may retire (${percent(w.maxFraction)}); nothing was retired.`;
+    case 'incomplete_walk':
+      return `The asset list was not complete: ${w.seen} read${w.total === null ? ', and DATOMS gave no total' : ` of ${w.total}`}; no asset was retired.`;
+    case 'duplicate_ids':
+      return `${plural(w.count, 'row')} of the asset list repeated an asset id; the last row of each id was used.`;
+    case 'invalid_rows':
+      return `${plural(w.count, 'row')} of the asset list could not be used and ${w.count === 1 ? 'was' : 'were'} left out.`;
+    case 'capped':
+      return 'Reading the asset list stopped before its end.';
+    case 'creation_capped':
+      return `${plural(w.count, 'new site')} got no project in this run, because it reached its limit of new projects; later runs continue.`;
     case 'site_retire_blocked':
       return retireBlockedText(w);
     case 'projects_retired':
@@ -103,19 +141,32 @@ function warningText(w: CatalogueWarning): string {
         w.total === null ? ', and DATOMS gave no total' : ` of ${w.total}`
       }.`;
     case 'sites_failed':
-      return `The site list could not be read (${w.errorCode}).`;
-    default:
-      return 'count' in w ? `${words(w.code)} (${w.count})` : words(w.code);
+      return readNotStored(sites)
+        ? `DATOMS gave the site list, but Nexus could not finish storing it (${w.errorCode}).`
+        : `The site list could not be read or stored (${w.errorCode}).`;
+    case 'sites_forbidden':
+      return words(w.code);
   }
 }
 
 const NOT_READ: Record<Exclude<CatalogueSitesDetails['state'], 'read'>, string> = {
   forbidden: 'not allowed by the DATOMS key',
   disabled: 'switched off by the setting',
-  failed: 'the site list could not be read',
+  failed: 'the site list could not be read or stored',
 };
 
 function SitesCounts({ sites }: { sites: CatalogueSitesDetails }) {
+  if (readNotStored(sites)) {
+    return (
+      <>
+        {listedOf(sites)}
+        <span className="block">
+          DATOMS gave the list, but Nexus could not finish storing it
+          {sites.errorCode ? ` (${sites.errorCode})` : ''}. No site was retired.
+        </span>
+      </>
+    );
+  }
   // Nothing was read: the stored counts are placeholders (0), so they are not shown as if DATOMS had said them.
   if (sites.state !== 'read') {
     return (
@@ -127,9 +178,7 @@ function SitesCounts({ sites }: { sites: CatalogueSitesDetails }) {
   }
   return (
     <>
-      {sites.listed} listed
-      {sites.total === null ? ' (DATOMS gave no total)' : ` of ${sites.total}`},{' '}
-      {sites.complete ? 'complete' : 'not complete'}
+      {listedOf(sites)}, {sites.complete ? 'complete' : 'not complete'}
       <span className="block">
         {sites.inserted} new, {sites.updated} changed, {sites.unchanged} unchanged,{' '}
         {sites.reappeared} came back, {sites.retired} retired, {sites.invalid} not usable
@@ -176,7 +225,7 @@ export function CatalogueSyncRows({ run }: { run: IntegrationRun | null }) {
         ) : (
           <ul className="flex flex-col gap-1">
             {details.warnings.map((w, i) => (
-              <li key={`${w.code}-${i}`}>{warningText(w)}</li>
+              <li key={`${w.code}-${i}`}>{warningText(w, details.sites)}</li>
             ))}
           </ul>
         )}

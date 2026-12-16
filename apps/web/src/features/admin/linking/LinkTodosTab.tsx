@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LINK_TODO_ENTITY_TYPES, LINK_TODO_STATUSES, type AdminLinkTodo } from '@nexus/shared';
 import {
   useConfirmLinkTodo,
@@ -7,7 +6,14 @@ import {
   type useLinkTodos,
   type LinkTodoFilters,
 } from '../../../api/queries';
-import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
+import {
+  EmptyState,
+  ErrorState,
+  FOCUS_RING,
+  LOAD_MORE_ITEM,
+  LoadingState,
+  useLoadMoreFocus,
+} from '../../../components/feedback';
 import { Button, ConfirmDialog } from '../../../components/ui';
 import { inputClass } from '../users/shared';
 import { LinkTodoCard } from './LinkTodoCard';
@@ -17,9 +23,9 @@ import {
   IN_PROJECTS,
   UNLISTED_CONFIRM,
   UNLISTED_SITE,
+  type LinkProblem,
 } from './reasons';
-
-export const LINK_SEARCH_DEBOUNCE_MS = 300;
+import { SEARCH_DEBOUNCE_MS, useUrlFilters } from './useUrlFilters';
 
 type Action = { kind: 'confirm' | 'dismiss'; item: AdminLinkTodo };
 
@@ -55,6 +61,32 @@ function paramsFromFilters(f: LinkTodoFilters): Record<string, string> {
 }
 
 /**
+ * What dismissing does, by kind of item. Only a dismissed site is kept from being linked (ADR 0012 section 4.3): an
+ * asset still joins the project its site is linked to, whatever the state of its own item.
+ */
+const DISMISS_MEANS: Record<AdminLinkTodo['entityType'], string> = {
+  site: 'Dismissing blocks automatic linking. Nexus will not link this item or create a project for it on its own, whatever the name matching setting says.',
+  asset:
+    'Dismissing only takes the item off this list. If the site of this asset is linked to a project later, Nexus still places the asset there.',
+  asset_type: 'Dismissing only takes the item off this list. Nothing else changes.',
+  status_value: 'Dismissing only takes the item off this list. Nothing else changes.',
+};
+
+/** Why the API refused a confirm or dismiss, inside the dialog. */
+function Refused({ problem }: { problem: LinkProblem }) {
+  return (
+    <div
+      role="alert"
+      className="rounded-md border border-l-4 border-border border-l-error bg-surface-raised p-3 text-sm"
+    >
+      <p className="font-semibold">{problem.title}</p>
+      <p className="mt-1">{problem.message}</p>
+      {problem.detail ? <p className="mt-1 text-fg-muted">{problem.detail}</p> : null}
+    </div>
+  );
+}
+
+/**
  * Device linking to-do list (S3-05, R-62, ADR 0012 section 4): the DATOMS sites and assets the worker could not
  * place on its own. An admin confirms a suggested project or dismisses the item. Everything shown is what
  * `GET /v1/admin/link-todo` returns (`query`, read by LinkingPage, which also handles a refusal).
@@ -66,29 +98,30 @@ export function LinkTodosTab({
   filters: LinkTodoFilters;
   query: ReturnType<typeof useLinkTodos>;
 }) {
-  const [, setParams] = useSearchParams();
   const [search, setSearch] = useState({ q: filters.q, source: filters.sourceSystem });
   const [action, setAction] = useState<Action | null>(null);
   const [reason, setReason] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const confirm = useConfirmLinkTodo();
   const dismiss = useDismissLinkTodo();
-
-  const setFilters = (next: Partial<LinkTodoFilters>) =>
-    setParams(paramsFromFilters({ ...filters, ...next }), { replace: true });
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  /** The last action went through: its item leaves the list with its button, so the focus goes to the notice. */
+  const done = useRef(false);
+  const setFilters = useUrlFilters(filters, paramsFromFilters);
 
   // Typing is debounced into the URL. The effect depends on the typed text and the URL value only.
   useEffect(() => {
     if (search.q.trim() === filters.q && search.source.trim() === filters.sourceSystem) return;
     const timer = setTimeout(
       () => setFilters({ q: search.q.trim(), sourceSystem: search.source.trim() }),
-      LINK_SEARCH_DEBOUNCE_MS,
+      SEARCH_DEBOUNCE_MS,
     );
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, filters.q, filters.sourceSystem]);
 
   const items = useMemo(() => query.data?.pages.flatMap((page) => page.items) ?? [], [query.data]);
+  const loadMore = useLoadMoreFocus<HTMLUListElement>(items.length, query.hasNextPage);
   const filtered =
     filters.status !== 'open' ||
     filters.entityType ||
@@ -107,6 +140,7 @@ export function LinkTodosTab({
     dismiss.reset();
     setReason('');
     setNotice(null);
+    done.current = false;
     setAction({ kind, item });
   };
   const nameOf = (item: AdminLinkTodo) => item.name ?? item.externalId;
@@ -117,6 +151,7 @@ export function LinkTodosTab({
     if (action.kind === 'confirm') {
       confirm.mutate(item.id, {
         onSuccess: () => {
+          done.current = true;
           setAction(null);
           setNotice(
             `Linked ${entityLabel(item.entityType).toLowerCase()} ${nameOf(item)} to ${
@@ -130,14 +165,23 @@ export function LinkTodosTab({
         { id: item.id, ...(reason.trim() ? { reason: reason.trim() } : {}) },
         {
           onSuccess: () => {
+            done.current = true;
             setAction(null);
             setNotice(
-              `Dismissed ${nameOf(item)}. Nexus will not link or create anything for it automatically.`,
+              item.entityType === 'site'
+                ? `Dismissed ${nameOf(item)}. Nexus will not link or create anything for it automatically.`
+                : `Dismissed ${nameOf(item)}. It is off this list; nothing else changed.`,
             );
           },
         },
       );
     }
+  };
+
+  const focusNotice = (event: Event) => {
+    if (!done.current) return;
+    event.preventDefault();
+    noticeRef.current?.focus();
   };
 
   const mutation = action?.kind === 'confirm' ? confirm : dismiss;
@@ -237,7 +281,12 @@ export function LinkTodosTab({
       </form>
 
       <div className="mt-4 flex flex-col gap-4">
-        <p role="status" className="text-sm font-medium empty:hidden">
+        <p
+          ref={noticeRef}
+          role="status"
+          tabIndex={-1}
+          className={`text-sm font-medium [overflow-wrap:anywhere] empty:hidden ${FOCUS_RING}`}
+        >
           {notice}
         </p>
         {query.isPending ? <LoadingState label="Loading linking items…" /> : null}
@@ -264,9 +313,14 @@ export function LinkTodosTab({
               {items.length} {items.length === 1 ? 'item' : 'items'} shown, oldest first
               {query.hasNextPage ? ', more available' : ''}
             </p>
-            <ul aria-label="Linking items" className="flex flex-col gap-3">
+            <ul
+              ref={loadMore.list}
+              tabIndex={-1}
+              aria-label="Linking items"
+              className={`flex flex-col gap-3 ${FOCUS_RING}`}
+            >
               {items.map((item) => (
-                <li key={item.id}>
+                <li key={item.id} {...LOAD_MORE_ITEM} className={FOCUS_RING}>
                   <LinkTodoCard
                     item={item}
                     onConfirm={(i) => openAction('confirm', i)}
@@ -279,8 +333,14 @@ export function LinkTodosTab({
               <div>
                 <Button
                   variant="secondary"
-                  disabled={query.isFetchingNextPage}
-                  onClick={() => void query.fetchNextPage()}
+                  // aria-disabled, not disabled: a disabled button would drop the keyboard focus.
+                  aria-disabled={query.isFetchingNextPage || undefined}
+                  className="aria-disabled:cursor-wait aria-disabled:opacity-60"
+                  onClick={(event) => {
+                    if (query.isFetchingNextPage) return;
+                    loadMore.pressed(event.currentTarget);
+                    void query.fetchNextPage();
+                  }}
                 >
                   {query.isFetchingNextPage ? 'Loading…' : 'Load more items'}
                 </Button>
@@ -293,6 +353,7 @@ export function LinkTodosTab({
       <ConfirmDialog
         open={action?.kind === 'confirm'}
         onOpenChange={(open) => (open ? undefined : closeAction())}
+        onCloseAutoFocus={focusNotice}
         title="Confirm this link?"
         confirmLabel="Confirm link"
         pending={confirm.isPending}
@@ -318,22 +379,12 @@ export function LinkTodosTab({
             </>
           ) : null
         }
-        error={
-          action?.kind === 'confirm' && problem ? (
-            <div
-              role="alert"
-              className="rounded-md border border-l-4 border-border border-l-error bg-surface-raised p-3 text-sm"
-            >
-              <p className="font-semibold">{problem.title}</p>
-              <p className="mt-1">{problem.message}</p>
-              {problem.detail ? <p className="mt-1 text-fg-muted">{problem.detail}</p> : null}
-            </div>
-          ) : null
-        }
+        error={action?.kind === 'confirm' && problem ? <Refused problem={problem} /> : null}
       />
       <ConfirmDialog
         open={action?.kind === 'dismiss'}
         onOpenChange={(open) => (open ? undefined : closeAction())}
+        onCloseAutoFocus={focusNotice}
         title="Dismiss this item?"
         confirmLabel="Dismiss item"
         pending={dismiss.isPending}
@@ -345,10 +396,7 @@ export function LinkTodosTab({
                 Dismiss <strong>{nameOf(action.item)}</strong>{' '}
                 <code className="text-xs">({action.item.externalId})</code>.
               </p>
-              <p className="mt-2 font-medium text-fg">
-                Dismissing blocks automatic linking. Nexus will not link this item or create a
-                project for it on its own, whatever the name matching setting says.
-              </p>
+              <p className="mt-2 font-medium text-fg">{DISMISS_MEANS[action.item.entityType]}</p>
               <label htmlFor="dismiss-reason" className="mt-3 mb-1 block font-medium text-fg">
                 Reason (optional, kept in the audit log)
               </label>
@@ -364,18 +412,7 @@ export function LinkTodosTab({
             </>
           ) : null
         }
-        error={
-          action?.kind === 'dismiss' && problem ? (
-            <div
-              role="alert"
-              className="rounded-md border border-l-4 border-border border-l-error bg-surface-raised p-3 text-sm"
-            >
-              <p className="font-semibold">{problem.title}</p>
-              <p className="mt-1">{problem.message}</p>
-              {problem.detail ? <p className="mt-1 text-fg-muted">{problem.detail}</p> : null}
-            </div>
-          ) : null
-        }
+        error={action?.kind === 'dismiss' && problem ? <Refused problem={problem} /> : null}
       />
     </>
   );

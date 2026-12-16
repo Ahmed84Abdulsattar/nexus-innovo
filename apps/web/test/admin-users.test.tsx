@@ -238,6 +238,10 @@ describe('ConfirmDialog', () => {
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(fake.calls).toHaveLength(0);
+    // Back to the button that opened it (D21-06h QA B6).
+    expect(
+      screen.getByRole('button', { name: /Remove Viewer mapping for Demo: Nexus-Viewers/ }),
+    ).toHaveFocus();
   });
 });
 

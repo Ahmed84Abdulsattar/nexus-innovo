@@ -179,10 +179,32 @@ describe('the sites step', () => {
     const node = await card();
     const row = valueOf(node, 'Sites, last run');
     expect(row).toHaveTextContent('—');
-    expect(row).toHaveTextContent('could not be read (HttpError.503)');
+    expect(row).toHaveTextContent('could not be read or stored (HttpError.503)');
     expect(row).not.toHaveTextContent('listed');
     expect(valueOf(node, 'Warnings, last run')).toHaveTextContent('could not be read');
     expect(screen.queryByRole('group', { name: OFF })).toBeNull();
+  });
+
+  it('failed after the list was read: the counts DATOMS gave, and that storing failed', async () => {
+    show(
+      run({
+        details: details([{ code: 'sites_failed', errorCode: 'error' }], {
+          ...notRead('failed', 'error'),
+          listed: 0,
+          total: 0,
+        }),
+      }),
+    );
+    const node = await card();
+    // An empty list is an answer too: the total says DATOMS gave it.
+    const row = valueOf(node, 'Sites, last run');
+    expect(row).toHaveTextContent(/^0 listed of 0/);
+    expect(row).toHaveTextContent(
+      'DATOMS gave the list, but Nexus could not finish storing it (error). No site was retired.',
+    );
+    expect(valueOf(node, 'Warnings, last run')).toHaveTextContent(
+      'DATOMS gave the site list, but Nexus could not finish storing it (error).',
+    );
   });
 
   it.each([
@@ -246,6 +268,29 @@ describe.each([390, 1440])('sites not read, at %i px', (width) => {
 });
 
 describe('warnings in words', () => {
+  it('the codes of the asset walk: each with its counts, and no number when there is none', async () => {
+    const warnings: CatalogueSyncDetails['warnings'] = [
+      { code: 'retire_blocked', wouldRetire: 9, active: 22, fraction: 9 / 22, maxFraction: 0.05 },
+      { code: 'incomplete_walk', seen: 17, total: 22 },
+      { code: 'incomplete_walk', seen: 17, total: null },
+      { code: 'duplicate_ids', count: 2 },
+      { code: 'invalid_rows', count: 1 },
+      { code: 'capped' },
+      { code: 'creation_capped', count: 4 },
+    ];
+    show(run({ details: details(warnings) }));
+    const list = within(valueOf(await card(), 'Warnings, last run'));
+    expect(list.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      '9 assets of 22 disappeared from DATOMS (40.9%), more than one run may retire (5%); nothing was retired.',
+      'The asset list was not complete: 17 read of 22; no asset was retired.',
+      'The asset list was not complete: 17 read, and DATOMS gave no total; no asset was retired.',
+      '2 rows of the asset list repeated an asset id; the last row of each id was used.',
+      '1 row of the asset list could not be used and was left out.',
+      'Reading the asset list stopped before its end.',
+      '4 new sites got no project in this run, because it reached its limit of new projects; later runs continue.',
+    ]);
+  });
+
   it('the last run: each with its count', async () => {
     show(
       run({
@@ -266,7 +311,7 @@ describe('warnings in words', () => {
       '2 projects could not be changed and were left as before.',
       '1 project was being changed by someone else; the next run tries again.',
       'The site list was not complete: 3 listed, and DATOMS gave no total.',
-      'Invalid rows (7)',
+      '7 rows of the asset list could not be used and were left out.',
     ]);
   });
 

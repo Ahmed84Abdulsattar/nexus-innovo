@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link } from 'react-router';
 import type { AdminSourceSite, AdminSourceSiteLink } from '@nexus/shared';
 import type { SourceSiteFilters, useSourceSites } from '../../../api/queries';
 import { useLayoutMode } from '../../../app/layout';
-import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
+import {
+  EmptyState,
+  ErrorState,
+  FOCUS_RING,
+  LOAD_MORE_ITEM,
+  LoadingState,
+  useLoadMoreFocus,
+} from '../../../components/feedback';
 import { Button, Table, Tag, TBody, Td, Th, THead, Tr } from '../../../components/ui';
 import { Row, When } from '../integrations/format';
 import { inputClass } from '../users/shared';
 import { ProjectLink, SitePosition, SourceText } from './fields';
-
-const SEARCH_DEBOUNCE_MS = 300;
+import { SEARCH_DEBOUNCE_MS, useUrlFilters } from './useUrlFilters';
 
 const STATUS_LABELS: Record<SourceSiteFilters['status'], string> = {
   active: 'Listed by DATOMS',
@@ -115,7 +121,7 @@ function SitesTable({ sites }: { sites: readonly AdminSourceSite[] }) {
       </THead>
       <TBody>
         {sites.map((site) => (
-          <Tr key={site.id} className="align-top">
+          <Tr key={site.id} {...LOAD_MORE_ITEM} className={`align-top ${FOCUS_RING}`}>
             <Td className="[overflow-wrap:anywhere]">
               <span className="block font-medium">
                 <SiteName site={site} />
@@ -192,12 +198,10 @@ export function SourceSitesTab({
   filters: SourceSiteFilters;
   query: ReturnType<typeof useSourceSites>;
 }) {
-  const [, setParams] = useSearchParams();
   const desktop = useLayoutMode() === 'desktop';
   const [search, setSearch] = useState(filters.q);
 
-  const setFilters = (next: Partial<SourceSiteFilters>) =>
-    setParams(paramsFromFilters({ ...filters, ...next }), { replace: true });
+  const setFilters = useUrlFilters(filters, paramsFromFilters);
 
   // Typing is debounced into the URL, as on the to-do tab.
   useEffect(() => {
@@ -208,6 +212,7 @@ export function SourceSitesTab({
   }, [search, filters.q]);
 
   const sites = useMemo(() => query.data?.pages.flatMap((page) => page.items) ?? [], [query.data]);
+  const loadMore = useLoadMoreFocus<HTMLDivElement>(sites.length, query.hasNextPage);
   const filtered = filters.status !== 'active' || filters.linked !== '' || filters.q !== '';
 
   return (
@@ -301,17 +306,19 @@ export function SourceSitesTab({
               {sites.length} {sites.length === 1 ? 'site' : 'sites'} shown, by name
               {query.hasNextPage ? ', more available' : ''}
             </p>
-            {desktop ? (
-              <SitesTable sites={sites} />
-            ) : (
-              <ul aria-label="DATOMS sites" className="flex flex-col gap-3">
-                {sites.map((site) => (
-                  <li key={site.id}>
-                    <SiteCard site={site} />
-                  </li>
-                ))}
-              </ul>
-            )}
+            <div ref={loadMore.list} tabIndex={-1} className={FOCUS_RING}>
+              {desktop ? (
+                <SitesTable sites={sites} />
+              ) : (
+                <ul aria-label="DATOMS sites" className="flex flex-col gap-3">
+                  {sites.map((site) => (
+                    <li key={site.id} {...LOAD_MORE_ITEM} className={FOCUS_RING}>
+                      <SiteCard site={site} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
             {query.isFetchNextPageError ? (
               <ErrorState
                 error={query.error}
@@ -322,8 +329,14 @@ export function SourceSitesTab({
               <div>
                 <Button
                   variant="secondary"
-                  disabled={query.isFetchingNextPage}
-                  onClick={() => void query.fetchNextPage()}
+                  // aria-disabled, not disabled: a disabled button would drop the keyboard focus.
+                  aria-disabled={query.isFetchingNextPage || undefined}
+                  className="aria-disabled:cursor-wait aria-disabled:opacity-60"
+                  onClick={(event) => {
+                    if (query.isFetchingNextPage) return;
+                    loadMore.pressed(event.currentTarget);
+                    void query.fetchNextPage();
+                  }}
                 >
                   {query.isFetchingNextPage ? 'Loading…' : 'Load more sites'}
                 </Button>

@@ -1,3 +1,4 @@
+import type { ProblemCode } from '@nexus/shared';
 import { ApiError } from '../../../api/client';
 import { describeError } from '../../../api/errors';
 
@@ -54,10 +55,12 @@ const REASONS: Record<string, ReasonView> = {
   invalid_site_name: {
     label: 'Site name not usable',
     text: 'The name the source gave is not a valid project name (for example it is too long or has control characters), so it cannot be matched.',
+    action: `Correct the name in DATOMS; the next catalogue run reads it again. Or link the site to its project ${IN_PROJECTS}, or dismiss this item.`,
   },
   no_site_name: {
     label: 'No site name',
     text: 'The source gave this site no name, so it cannot be matched or created automatically.',
+    action: `Give the site a name in DATOMS; the next catalogue run reads it. Or link the site to its project ${IN_PROJECTS}, or dismiss this item.`,
   },
   site_retired: {
     label: 'Site no longer listed',
@@ -96,10 +99,25 @@ const REASONS: Record<string, ReasonView> = {
   },
 };
 
-export function reasonView(reason: string | null): ReasonView | null {
+/**
+ * The codes that mean something else on an `asset` item. The worker writes `site_not_linked` for both kinds: on an
+ * asset it is about the site the asset names, not about the item itself (D21-06h QA B2).
+ */
+const ASSET_REASONS: Record<string, ReasonView> = {
+  site_not_linked: {
+    label: 'Its site has no project',
+    text: 'The source gives this asset a site, but no Nexus project is linked to that site, so the asset is in no project yet.',
+    action: `Link the site of this asset: confirm the site's own item if it is in this list with a suggestion, or link the site to its project ${IN_PROJECTS}. The asset joins the project at the next catalogue run.`,
+  },
+};
+
+export function reasonView(reason: string | null, entityType?: string): ReasonView | null {
   if (reason === null) return null;
+  const known = (views: Record<string, ReasonView>) =>
+    Object.hasOwn(views, reason) ? views[reason] : undefined;
   return (
-    REASONS[reason] ?? {
+    (entityType === 'asset' ? known(ASSET_REASONS) : undefined) ??
+    known(REASONS) ?? {
       label: reason.replace(/_/g, ' '),
       text: 'Nexus has no explanation for this reason code yet. The code is shown as the worker wrote it.',
     }
@@ -121,8 +139,44 @@ export interface LinkProblem {
 }
 
 /**
- * What an admin reads when a confirm or dismiss is refused. The 409 cases of `POST /admin/link-todo/{id}/confirm`
- * (docs/10) are told apart by the API's own detail text; the detail is also shown as received.
+ * The refusals the web can explain, by the problem `code` (docs/10 "Errors"). Their `detail` is not shown: it would
+ * send an admin to a screen that does not exist yet.
+ */
+const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
+  project_retired: {
+    title: 'The project is retired',
+    message: `The suggested project has been retired since the suggestion was made. Restore it, or link the site to another project, ${IN_PROJECTS}.`,
+  },
+  link_todo_suggestion_stale: {
+    title: 'The suggestion is out of date',
+    message: `The suggested project was renamed, or another project now has the same name, so the match no longer holds. Nothing was linked. Link the site to its project ${IN_PROJECTS}.`,
+  },
+  source_already_linked: {
+    title: 'Already linked',
+    message: `This site id (or the suggested project) already has a link from this source, so nothing was added. If that link is wrong, unlink it first ${IN_PROJECTS}.`,
+  },
+  link_todo_already_linked: {
+    title: 'Already linked',
+    message:
+      'This item was linked in the meantime, so it cannot be dismissed. The list was refreshed.',
+  },
+  link_todo_not_open: {
+    title: 'Already handled',
+    message: 'Someone else linked or dismissed this item. The list was refreshed.',
+  },
+  link_todo_no_suggestion: {
+    title: 'No suggestion to confirm',
+    message: 'The item no longer has a suggested project.',
+  },
+  data_busy: {
+    title: 'Nexus was busy',
+    message: 'Someone else was changing the same data, so nothing was done. Try again.',
+  },
+};
+
+/**
+ * What an admin reads when a confirm or dismiss is refused. A 409 with a code the web knows has the web's own words
+ * only; any other refusal also shows the API's `detail` as received.
  */
 export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss'): LinkProblem {
   const view = describeError(error);
@@ -130,48 +184,18 @@ export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss
   const withDetail = (p: Omit<LinkProblem, 'detail'>): LinkProblem =>
     detail ? { ...p, detail } : p;
   if (error instanceof ApiError && error.status === 409) {
-    const d = (detail ?? '').toLowerCase();
-    if (action === 'dismiss') {
-      return withDetail({
-        title: 'Already linked',
-        message:
-          'This item was linked in the meantime, so it cannot be dismissed. The list was refreshed.',
-      });
-    }
-    if (d.includes('retired')) {
-      return withDetail({
-        title: 'The project is retired',
-        message: `The suggested project has been retired since the suggestion was made. Restore it, or link the site to another project, ${IN_PROJECTS}.`,
-      });
-    }
-    if (d.includes('no longer valid') || d.includes('exact-name') || d.includes('renamed')) {
-      return withDetail({
-        title: 'The suggestion is out of date',
-        message: `The suggested project was renamed, or another project now has the same name, so the match no longer holds. Nothing was linked. Link the site to its project ${IN_PROJECTS}.`,
-      });
-    }
-    if (d.includes('already linked') || d.includes('already has a link')) {
-      return withDetail({
-        title: 'Already linked',
-        message: `This site id (or the suggested project) already has a link from this source, so nothing was added. If that link is wrong, unlink it first ${IN_PROJECTS}.`,
-      });
-    }
-    if (d.includes('not open')) {
-      return withDetail({
-        title: 'Already handled',
-        message: 'Someone else linked or dismissed this item. The list was refreshed.',
-      });
-    }
-    if (d.includes('no suggested')) {
-      return withDetail({
-        title: 'No suggestion to confirm',
-        message: 'The item no longer has a suggested project.',
-      });
-    }
-    return withDetail({
-      title: 'Not accepted',
-      message: 'The item changed, so the link was not made. The list was refreshed.',
-    });
+    const code = (error.problem as { code?: string } | undefined)?.code;
+    const known =
+      code !== undefined && Object.hasOwn(CONFLICTS, code)
+        ? CONFLICTS[code as ProblemCode]
+        : undefined;
+    return (
+      known ??
+      withDetail({
+        title: 'Not accepted',
+        message: 'The item changed, so nothing was done. The list was refreshed.',
+      })
+    );
   }
   if (view.kind === 'not-found') {
     return {

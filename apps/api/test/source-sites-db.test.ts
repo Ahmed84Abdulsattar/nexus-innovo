@@ -678,6 +678,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
 
   // ---------------------------------------------------------------------------------------------------------------
   describe('GET /projects/{id}: sourceSites', () => {
+    // `core.source_system.name` as seeded (Q180): the API has no name of its own.
+    const DATOMS_SOURCE = 'DATOMS IoT Platform';
+    const SAMPLE_SOURCE = 'Sample data (local and dev only)';
     beforeAll(async () => {
       // Sample 3: two listed sites with active links (one without a type), plus an unlinked link, a retired link, a
       // link whose site record is retired, and a link with no site record. Sample 4: its own site, never on 3.
@@ -707,14 +710,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       const body = projectDetailSchema.parse(res.json());
       // The seeded `sample` link has no record: its reported name, type null (Q120 b). `ps-none` has no name at all.
       expect(body.sourceSites).toEqual([
-        { name: 'Alpha tower', siteTypeName: null },
-        { name: 'Sample project 03', siteTypeName: null },
-        { name: 'Zulu yard', siteTypeName: 'Yard' },
+        { name: 'Alpha tower', siteTypeName: null, sourceName: DATOMS_SOURCE },
+        { name: 'Sample project 03', siteTypeName: null, sourceName: SAMPLE_SOURCE },
+        { name: 'Zulu yard', siteTypeName: 'Yard', sourceName: DATOMS_SOURCE },
       ]);
       // Never a source id, a position or a link method (ADR 0012 section 6): the key list is fixed.
       const raw = res.json() as { sourceSites: Record<string, unknown>[] };
       for (const s of raw.sourceSites)
-        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName']);
+        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName', 'sourceName']);
       for (const leak of ['ps-a', 'ps-b', 'auto_name', 'Other project site']) {
         expect(res.body).not.toContain(leak);
       }
@@ -723,7 +726,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
     it('falls back to the name the asset list reported when the link has no site record (type null; Q120 b)', async () => {
       // Sample 8's seeded link (source `sample`) has no site record; its source_name is the project name.
       const body = projectDetailSchema.parse((await detail(SAMPLE(8))).json());
-      expect(body.sourceSites).toEqual([{ name: 'Sample project 08', siteTypeName: null }]);
+      expect(body.sourceSites).toEqual([
+        { name: 'Sample project 08', siteTypeName: null, sourceName: SAMPLE_SOURCE },
+      ]);
     });
 
     it('the record wins when present; a nameless record takes the reported name; no name at all = no entry', async () => {
@@ -749,9 +754,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       await link(p, 'fb-retired', { sourceName: 'Reported for retired' });
       const res = await detail(p);
       expect(projectDetailSchema.parse(res.json()).sourceSites).toEqual([
-        { name: 'Before records', siteTypeName: null },
-        { name: 'Record name', siteTypeName: 'Tower' },
-        { name: 'Reported only', siteTypeName: 'Depot' },
+        { name: 'Before records', siteTypeName: null, sourceName: DATOMS_SOURCE },
+        { name: 'Record name', siteTypeName: 'Tower', sourceName: DATOMS_SOURCE },
+        { name: 'Reported only', siteTypeName: 'Depot', sourceName: DATOMS_SOURCE },
       ]);
       for (const leak of [
         'Asset list name',
@@ -764,7 +769,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       }
       const raw = res.json() as { sourceSites: Record<string, unknown>[] };
       for (const s of raw.sourceSites)
-        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName']);
+        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName', 'sourceName']);
+    });
+
+    it('sourceName is the stored name of the source, never its code, and follows a rename (Q180)', async () => {
+      const before = await detail(SAMPLE(3));
+      expect(before.body).not.toMatch(/"(datoms|sample)"/);
+      await q(`UPDATE core.source_system SET name = 'Renamed source' WHERE code = 'datoms'`);
+      try {
+        const sites = projectDetailSchema.parse((await detail(SAMPLE(3))).json()).sourceSites!;
+        expect(sites.map((x) => x.sourceName)).toEqual([
+          'Renamed source',
+          SAMPLE_SOURCE,
+          'Renamed source',
+        ]);
+      } finally {
+        await q(`UPDATE core.source_system SET name = $1 WHERE code = 'datoms'`, DATOMS_SOURCE);
+      }
+    });
+
+    it('a name and a type of 512 characters, the most Nexus stores, are not cut', async () => {
+      const p = (
+        await q<{ id: string }>(
+          `INSERT INTO core.project (name, project_type) VALUES ('D21-06h long type', $1) RETURNING id`,
+          'P'.repeat(512),
+        )
+      )[0]!.id;
+      await site({ externalId: 'ps-long', name: 'N'.repeat(512), typeName: 'T'.repeat(512) });
+      await link(p, 'ps-long');
+      const body = projectDetailSchema.parse((await detail(p)).json());
+      expect(body.type).toBe('P'.repeat(512));
+      expect(body.sourceSites).toEqual([
+        { name: 'N'.repeat(512), siteTypeName: 'T'.repeat(512), sourceName: DATOMS_SOURCE },
+      ]);
     });
 
     it('is empty when the project has no link', async () => {
@@ -800,8 +837,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
       // and its seeded `sample` link (no record: the reported name).
       const res = await detail(SAMPLE(2), 'site_user');
       expect(projectDetailSchema.parse(res.json()).sourceSites).toEqual([
-        { name: 'Compare One', siteTypeName: 'Tower' },
-        { name: 'Sample project 02', siteTypeName: null },
+        { name: 'Compare One', siteTypeName: 'Tower', sourceName: DATOMS_SOURCE },
+        { name: 'Sample project 02', siteTypeName: null, sourceName: SAMPLE_SOURCE },
       ]);
       for (const leak of ['Compare Two', 'New owner name', 'cmp-1']) {
         expect(res.body).not.toContain(leak);

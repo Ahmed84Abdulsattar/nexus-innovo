@@ -52,7 +52,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe.each([390, 1440])('at %i px', (width) => {
   it('shows the name and type as reported', async () => {
-    await show([{ name: 'Alpha Plant', siteTypeName: 'Water Treatment Plant' }], width);
+    await show(
+      [{ name: 'Alpha Plant', siteTypeName: 'Water Treatment Plant', sourceName: 'DATOMS' }],
+      width,
+    );
     const line = screen.getByText(/^DATOMS site:/);
     expect(within(line).getByText('Alpha Plant')).toBeInTheDocument();
     expect(within(line).getByText('Water Treatment Plant')).toBeInTheDocument();
@@ -61,8 +64,8 @@ describe.each([390, 1440])('at %i px', (width) => {
   it('"—" for a missing type or name, and axe clean', async () => {
     const { container } = await show(
       [
-        { name: 'Alpha Plant', siteTypeName: null },
-        { name: null, siteTypeName: 'Depot' },
+        { name: 'Alpha Plant', siteTypeName: null, sourceName: 'DATOMS' },
+        { name: null, siteTypeName: 'Depot', sourceName: 'DATOMS' },
       ],
       width,
     );
@@ -82,7 +85,7 @@ it.each([
   { name: 'not sent (an older API)', value: undefined as Sites },
 ])('no line at all when the list is $name', async ({ value }) => {
   await show(value);
-  expect(screen.queryByText(/DATOMS site/)).toBeNull();
+  expect(screen.queryByText(/ sites?\b/i)).toBeNull();
 });
 
 it('long and right-to-left names are isolated and may wrap', async () => {
@@ -97,8 +100,59 @@ it('long and right-to-left names are isolated and may wrap', async () => {
 });
 
 it('many sites are folded behind their count', async () => {
-  await show(Array.from({ length: 5 }, (_, i) => ({ name: `Site ${i}`, siteTypeName: null })));
+  await show(
+    Array.from({ length: 5 }, (_, i) => ({
+      name: `Site ${i}`,
+      siteTypeName: null,
+      sourceName: 'DATOMS',
+    })),
+  );
   const fold = screen.getByText('DATOMS sites (5)').closest('details') as HTMLElement;
   expect(fold).not.toHaveAttribute('open');
   expect(fold.querySelectorAll('li')).toHaveLength(5);
+  // The open and close arrow: the marker of the browser is gone with `flex`.
+  expect(fold.querySelector('summary svg')).not.toBeNull();
+});
+
+describe('the source is named as the API names it (Q180)', () => {
+  it.each([
+    ['not sent (an older API)', undefined],
+    ['null', null],
+    ['blank', '  '],
+  ])('"Source site" when the name is %s', async (_name, sourceName) => {
+    await show([
+      {
+        name: 'Alpha Plant',
+        siteTypeName: null,
+        ...(sourceName === undefined ? {} : { sourceName }),
+      },
+    ]);
+    const line = screen.getByText(/^Source site:/);
+    expect(line).toHaveTextContent('Alpha Plant');
+    expect(line).toHaveTextContent('The source gave no site type');
+    expect(document.body).not.toHaveTextContent('DATOMS site');
+  });
+
+  const site = (name: string, sourceName: string) => ({ name, siteTypeName: 'Depot', sourceName });
+
+  it('sites of several sources: each under its own source', async () => {
+    await show([
+      site('A', 'DATOMS IoT Platform'),
+      site('B', 'BIM'),
+      site('C', 'DATOMS IoT Platform'),
+    ]);
+    expect(screen.getByText(/^BIM site:/)).toHaveTextContent('B');
+    expect(
+      within(screen.getByRole('list', { name: 'DATOMS IoT Platform sites' }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent?.charAt(0)),
+    ).toEqual(['A', 'C']);
+  });
+
+  it('folded, with several sources: the count names no source, the groups do', async () => {
+    await show(['A', 'B', 'C', 'D'].map((name) => site(name, name === 'D' ? 'BIM' : 'DATOMS')));
+    const fold = screen.getByText('Source sites (4)').closest('details') as HTMLElement;
+    expect(fold).toHaveTextContent('DATOMS sites:');
+    expect(fold).toHaveTextContent('BIM site: D');
+  });
 });
