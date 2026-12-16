@@ -5788,7 +5788,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The report after the change (unchanged when it already had that status). */
+            /** @description The report after the change, which also marks it read for the caller only (`read: true`). Unchanged, also its read state, when it already had that status. */
             200: {
                 headers: {
                     [name: string]: unknown;

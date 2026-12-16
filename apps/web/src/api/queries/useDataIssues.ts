@@ -1,4 +1,10 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import {
   createDataIssueResponseSchema,
   DATA_ISSUE_MARK_READ_MAX_IDS,
@@ -156,6 +162,34 @@ export function useDataIssues(filters: DataIssueFilters) {
     getNextPageParam: nextPage,
     ...LIVE_REFRESH,
   });
+}
+
+/**
+ * What the app holds of one `useDataIssues` list, to write a change the API confirmed into it. So the row shows the
+ * API's answer at once, whatever was read while the change was on its way, and also when the next read fails; the next
+ * good read replaces it.
+ */
+export function useDataIssueListCache(filters: DataIssueFilters) {
+  const client = useQueryClient();
+  const { key } = useRecipient();
+  const queryKey = [...key, 'list', filters];
+  const read = () => client.getQueryData<InfiniteData<DataIssuePage, PageParam>>(queryKey);
+  return {
+    /** Goes up with every answer of the list, also an identical one (then `data` stays the same object). */
+    version: () => client.getQueryState(queryKey)?.dataUpdateCount ?? 0,
+    find: (id: string) =>
+      read()
+        ?.pages.flatMap((page) => page.items)
+        .find((i) => i.id === id),
+    edit: (change: (item: DataIssueItem) => DataIssueItem) => {
+      const data = read();
+      if (!data) return;
+      const pages = data.pages.map((page) => ({ ...page, items: page.items.map(change) }));
+      // The rest of the list is not newer than it was: "data as of" keeps its time.
+      const updatedAt = client.getQueryState(queryKey)?.dataUpdatedAt ?? 0;
+      client.setQueryData(queryKey, { ...data, pages }, { updatedAt });
+    },
+  };
 }
 
 /** GET /v1/data-issues/unread-count, as the API counts it. Never added to the DATOMS events count (Q88, Q95). */

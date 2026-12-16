@@ -444,13 +444,13 @@ Build exactly the answer to Q95. The rules that hold in every option:
 ### DI-08 · QA (qa, S)
 See §7.
 
-**QA (DI-06, DI-07, DI-08, 2026-12-16; branch `DI-06-qa`):** tests in `apps/web/test/qa-di-06-*.test.tsx` and `apps/web/e2e-api/qa-di-06.spec.ts`. Five bugs, each held by a failing test named `BUG B<n>`:
+**QA (DI-06, DI-07, DI-08, 2026-12-16; branch `DI-06-qa`):** tests in `apps/web/test/qa-di-06-*.test.tsx` and `apps/web/e2e-api/qa-di-06.spec.ts`. Five bugs, each held by a test named `BUG B<n>`; all fixed on `DI-06-reports-tab` (2026-12-16; how the rows now behave: `docs/11`, "Data issue reports tab"):
 - **B1**, **B2** (`DataIssuesTab.tsx`): a report resolved here without being read keeps "Unread" after "Mark these read", and keeps "Mark all read" offered although it can never mark it (see Q210).
 - **B3** (`DataIssuesTab.tsx`): when the list is read again while a change is on its way and the next read fails, the row shows the old status next to "The report is resolved.".
 - **B4** (`ConfirmDialog.tsx`, `lib/return-focus.ts`): after a role or project access is revoked in the user drawer, the focus goes to the page behind the open drawer. In the browser this came with this branch.
 - **B5** (`DataIssuesTab.tsx`): when a project is taken away, reports marked read or resolved here stay on the screen after the list refresh.
 
-Not done: the load test of §7 item 6 (it needs a deployed environment, `docs/14`). Questions raised: Q210 to Q212.
+Not done: the load test of §7 item 6 (it needs a deployed environment, `docs/14`). Questions raised: Q210 to Q212, all answered 2026-12-16. Q210 changed the API: the PATCH also writes the read row of whoever changed the status.
 
 ## 4. Order of work
 

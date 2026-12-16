@@ -21,8 +21,8 @@ export type ConfirmDialogProps = {
 /**
  * Confirmation for a destructive change. Focus starts on Cancel (the safe choice), Esc closes,
  * and a failure is shown in the dialog instead of closing it. After closing, the focus goes back to what had it when
- * the dialog opened (Radix only does that for its own Trigger, which a dialog opened by state does not have), or to the
- * page when that is gone; never to `<body>`.
+ * the dialog opened (Radix only does that for its own Trigger, which a dialog opened by state does not have). When that
+ * is gone, it goes to the dialog or drawer still open behind this one, else to the page; never to `<body>`.
  */
 export function ConfirmDialog({
   open,

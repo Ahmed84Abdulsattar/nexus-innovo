@@ -3,7 +3,7 @@ import {
   DATA_ISSUE_MAX_RANGE_DAYS,
   type DataIssueListQuery,
 } from '@nexus/shared';
-import type { DataIssueFilters } from '../../api/queries';
+import type { DataIssueFilters, DataIssueItem } from '../../api/queries';
 import { DATA_ISSUES_TAB } from '../../app/navigation';
 import { DAY_MS, dubaiDaysWindow } from '../../lib/dubai-days';
 
@@ -112,6 +112,32 @@ export function coversUnread(
   if ('days' in window) return window.days >= windowDays;
   return Date.parse(window.from) <= now - windowDays * DAY_MS && Date.parse(window.to) >= now;
 }
+
+/**
+ * Whether "mark all" of the API marks this report: open, unread and sent within the unread window (docs/10). Not a
+ * resolved one, and not an older one, which a longer period may list too.
+ */
+export const markAllTakes = (
+  item: Pick<DataIssueItem, 'status' | 'read' | 'reportedAt'>,
+  windowDays: number,
+  now: number = Date.now(),
+): boolean => item.status === 'open' && !item.read && inUnreadWindow(item, windowDays, now);
+
+export const inUnreadWindow = (
+  item: Pick<DataIssueItem, 'reportedAt'>,
+  windowDays: number,
+  now: number = Date.now(),
+): boolean => Date.parse(item.reportedAt) >= now - windowDays * DAY_MS;
+
+/**
+ * Whether the status or "Unread only" filter is why a report, as the API last answered it, is not in the list. Any
+ * other absence means that the API no longer gives it.
+ */
+export const filteredOut = (
+  item: Pick<DataIssueItem, 'status' | 'read'>,
+  filters: Pick<ReportFilters, 'status' | 'unread'>,
+): boolean =>
+  (filters.status !== 'all' && item.status !== filters.status) || (filters.unread && item.read);
 
 /** The view the header bell opens when it counts unread reports: the same reports, over the API's own window. */
 export const UNREAD_REPORTS_LINK = `${DATA_ISSUES_TAB.to}?${toSearchParams({

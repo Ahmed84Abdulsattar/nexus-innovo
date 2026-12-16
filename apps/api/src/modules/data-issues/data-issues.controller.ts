@@ -202,7 +202,8 @@ export class DataIssuesController {
 
   /**
    * Resolves (optional note) or reopens a report. `resolvedBy` is the caller from the token; a body with any other
-   * key (for example `resolvedBy` or `reportedBy`) is 422. The same status is a 200 no-op (no audit row).
+   * key (for example `resolvedBy` or `reportedBy`) is 422. The same status is a 200 no-op (no audit row, no read row).
+   * A change also marks the report read for the caller, and only for them (Q210).
    * Needs both `data_issue.read` and `data_issue.resolve` (Q118, Ahmed 2026-12-14): the answer is the recipient's item,
    * with the reporter's name, which only a recipient may see.
    */
@@ -213,7 +214,8 @@ export class DataIssuesController {
   @ApiConflictCodes([], 'The data was busy; nothing was changed.')
   @ZodResponse({
     status: 200,
-    description: 'The report after the change (unchanged when it already had that status).',
+    description:
+      'The report after the change, which also marks it read for the caller only (`read: true`). Unchanged, also its read state, when it already had that status.',
     type: UpdateDataIssueResponseDto,
   })
   async update(

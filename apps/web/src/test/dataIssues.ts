@@ -309,6 +309,8 @@ export function createReceivedFake(
       resolvedAt: resolved ? new Date().toISOString() : null,
       resolvedBy: resolved ? RECIPIENT : null,
       resolutionNote: resolved ? (parsed.data.note ?? null) : null,
+      // Whoever changes the status has read the report (Q210).
+      read: true,
     };
     reports[at] = now;
     return HttpResponse.json(now);

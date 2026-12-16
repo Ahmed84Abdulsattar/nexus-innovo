@@ -26,6 +26,7 @@ export {
   receivedDataIssuesKey,
   sendDataIssue,
   updateDataIssue,
+  useDataIssueListCache,
   useDataIssues,
   useMarkDataIssuesRead,
   useMyDataIssues,

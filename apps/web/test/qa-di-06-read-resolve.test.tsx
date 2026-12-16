@@ -112,21 +112,29 @@ describe('many unread reports', () => {
 });
 
 describe('a report that was resolved here without being read', () => {
-  const resolveFirst = async () => {
+  /** `unread`: the API's answer says "not read" (since Q210 only for a change that somebody else had made already). */
+  const resolveFirst = async (fake: ReturnType<typeof openTab>['fake'], unread = false) => {
+    if (unread)
+      server.use(
+        http.patch('*/v1/data-issues/:id', async ({ request, params }) => {
+          const answer = (await (await fake.patch(request, String(params['id']))).json()) as object;
+          fake.reports[0] = { ...fake.reports[0]!, read: false };
+          return HttpResponse.json({ ...answer, read: false });
+        }),
+      );
     await press('Mark resolved', row('Unseen'));
     await press('Mark resolved', screen.getByRole('dialog'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await within(row('Unseen')).findByText(/no longer matches the filters/);
   };
 
-  it('resolving does not mark it read', async () => {
+  it('resolving marks it read for who resolved it, by the API’s answer (Q210)', async () => {
     const { fake } = openTab({ reports: [makeReceived(5, { description: 'Unseen' })] });
     await rows();
-    await resolveFirst();
+    await resolveFirst(fake);
     expect(fake.marked).toEqual([]);
-    expect(within(row('Unseen')).getByText('Unread')).toBeInTheDocument();
-    await press('Mark read', row('Unseen'));
-    await waitFor(() => expect(within(row('Unseen')).getByText('Read')).toBeInTheDocument());
+    expect(within(row('Unseen')).getByText('Read')).toBeInTheDocument();
+    expect(within(row('Unseen')).queryByRole('button', { name: 'Mark read' })).toBeNull();
   });
 
   it('BUG B1: "Mark these read" marks it, and its row says so', async () => {
@@ -135,7 +143,7 @@ describe('a report that was resolved here without being read', () => {
       { path: `${PATH}?range=7d` },
     );
     await rows();
-    await resolveFirst();
+    await resolveFirst(fake, true);
     await press('Mark these read');
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toHaveTextContent('the 1 unread report loaded in this list');
@@ -146,9 +154,9 @@ describe('a report that was resolved here without being read', () => {
   });
 
   it('BUG B2: "Mark all read" does not stay offered for a report it can never mark', async () => {
-    openTab({ reports: [makeReceived(5, { description: 'Unseen' })] });
+    const { fake } = openTab({ reports: [makeReceived(5, { description: 'Unseen' })] });
     await rows();
-    await resolveFirst();
+    await resolveFirst(fake, true);
     // The tab already counts none, and the API's "mark all" is for open reports only.
     expect(screen.getByRole('link', { name: 'Data issue reports, no unread' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Mark all read' })).toHaveAttribute(

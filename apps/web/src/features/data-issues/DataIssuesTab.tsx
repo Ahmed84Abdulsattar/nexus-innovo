@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { describeError } from '../../api/errors';
 import {
+  useDataIssueListCache,
   useDataIssues,
   useMarkDataIssuesRead,
   useProjectNames,
@@ -28,15 +29,24 @@ import { NotificationsHeader } from '../notifications/components/NotificationsHe
 import { ReceivedReport } from './components/ReceivedReport';
 import { ReportFilters } from './components/ReportFilters';
 import { describeRecipientError } from './errors';
-import { coversUnread, NO_FILTERS, parseFilters, toListFilters, toSearchParams } from './filters';
+import {
+  coversUnread,
+  filteredOut,
+  inUnreadWindow,
+  markAllTakes,
+  NO_FILTERS,
+  parseFilters,
+  toListFilters,
+  toSearchParams,
+} from './filters';
 import { RECEIVED_NOTE } from './labels';
 import { ReopenReportDialog, ResolveReportDialog } from './ResolveReportDialog';
 
 /** A report the user changed here, as the API confirmed it. */
 interface Changed {
   item: DataIssueItem;
-  /** The list at that moment: a later answer of the list is newer than this. */
-  list: unknown;
+  /** The version of the list at that moment: a later answer of the list is newer than this. */
+  version: number;
 }
 
 /** What belongs to one view (one person, project scope and set of filters) and goes with it. */
@@ -70,12 +80,15 @@ const plural = (count: number) => `${count} ${count === 1 ? 'report' : 'reports'
  * need `data_issue.resolve` too (Q118). After every change the list and the count are asked again.
  *
  * A report changed here stays in place, as the API answered, until the filters change: in an unread or open list the
- * next answer no longer holds it, and it must not vanish while it is being read.
+ * next answer no longer holds it, and it must not vanish while it is being read. Only those filters may explain that it
+ * is gone, and only while the user still sees its project; otherwise, or when the page cannot tell, the row goes (B5).
  */
 export function DataIssuesTab() {
   const access = useAccess();
   const { filters, update, replace } = useUrlFilters(parseFilters, toSearchParams);
-  const list = useDataIssues(useMemo(() => toListFilters(filters), [filters]));
+  const listFilters = useMemo(() => toListFilters(filters), [filters]);
+  const list = useDataIssues(listFilters);
+  const cache = useDataIssueListCache(listFilters);
   const count = useUnreadDataIssueCount();
   const windowDays = count.data?.windowDays;
   const projects = useProjectNames(true);
@@ -89,22 +102,47 @@ export function DataIssuesTab() {
   const change = (edit: (current: View) => Partial<View>) =>
     setStored((current) => (current.key === key ? { ...current, ...edit(current) } : current));
   const showDialog = (dialog: View['dialog']) => change(() => ({ dialog }));
-  const keep = (item: DataIssueItem, done: string) =>
+  /** The report as the API answered: in the list, and kept for when the list no longer holds it. */
+  const keep = (item: DataIssueItem, done: string) => {
+    cache.edit((old) => (old.id === item.id ? item : old));
+    const version = cache.version();
     change((current) => ({
-      changed: new Map(current.changed).set(item.id, { item, list: list.data }),
+      changed: new Map(current.changed).set(item.id, { item, version }),
       done,
     }));
+  };
 
   const listed = useMemo(
     () => new Map((list.data?.pages ?? []).flatMap((p) => p.items.map((i) => [i.id, i] as const))),
     [list.data],
   );
-  const rows = useMemo(() => {
-    const all = new Map(listed);
-    for (const [id, changed] of view.changed)
-      if (!listed.has(id) || changed.list === list.data) all.set(id, changed.item);
-    return [...all.values()].sort(newestFirst);
-  }, [listed, list.data, view.changed]);
+  // `dataUpdatedAt` is read so that an answer identical to the one before is drawn too.
+  const version = list.dataUpdatedAt ? cache.version() : 0;
+  const { refresh: refreshProjects } = projects;
+  const { rows, askProjects } = useMemo(() => {
+    const shown = new Map(listed);
+    const projectsListed = new Set([...listed.values()].map((item) => item.project.id));
+    let ask = false;
+    for (const [id, changed] of view.changed) {
+      if (listed.has(id)) continue;
+      const { item } = changed;
+      if (changed.version !== version) {
+        if (!filteredOut(item, filters)) continue;
+        // A list of one project is 404 without access, and a report of the project in the list proves it too.
+        if (filters.project !== item.project.id && !projectsListed.has(item.project.id)) {
+          ask = true;
+          if (projects.error || !projects.names.has(item.project.id)) continue;
+        }
+      }
+      shown.set(id, item);
+    }
+    return { rows: [...shown.values()].sort(newestFirst), askProjects: ask };
+  }, [listed, version, view.changed, filters, projects.names, projects.error]);
+  // The projects are read once; while a kept row depends on them, again with every answer of the list (one read for all
+  // such rows).
+  useEffect(() => {
+    if (askProjects) refreshProjects();
+  }, [askProjects, version, refreshProjects]);
   const loadMore = useLoadMoreFocus<HTMLUListElement>(rows.length, list.hasNextPage);
 
   if (filters.project && showsErrorState(list) && describeError(list.error).kind === 'not-found')
@@ -117,15 +155,33 @@ export function DataIssuesTab() {
 
   const canResolve =
     hasPermission(access, 'data_issue.read') && hasPermission(access, 'data_issue.resolve');
-  const unreadIds = rows.filter((row) => !row.read).map((row) => row.id);
-  const all = coversUnread(filters, windowDays);
+  const all = windowDays !== undefined && coversUnread(filters, windowDays);
   const markLabel = all ? 'Mark all read' : 'Mark these read';
-  // "Mark all read" also covers the pages not loaded yet.
+  const unreadIds = rows
+    .filter((row) => (all ? markAllTakes(row, windowDays) : !row.read))
+    .map((row) => row.id);
+  // "Mark all read" also covers the pages not loaded yet, which are older than the last report here.
+  const last = [...listed.values()].at(-1);
+  const moreToMark =
+    all && list.hasNextPage && (last === undefined || inUnreadWindow(last, windowDays));
   const markOff =
     list.data === undefined ||
     list.isError ||
     count.isPending ||
-    (unreadIds.length === 0 && !(all && list.hasNextPage));
+    (unreadIds.length === 0 && !moreToMark);
+  /** After the API marked these: in the list and on the kept rows, with nothing else of them changed. */
+  const showRead = (ids: readonly string[], done: string) => {
+    const marked = new Set(ids);
+    const asRead = (item: DataIssueItem) => (marked.has(item.id) ? { ...item, read: true } : item);
+    cache.edit(asRead);
+    change((current) => ({
+      changed: new Map(
+        [...current.changed].map(([id, kept]) => [id, { ...kept, item: asRead(kept.item) }]),
+      ),
+      done,
+      dialog: null,
+    }));
+  };
   const projectName = filters.project ? projects.names.get(filters.project) : undefined;
 
   // With "Unread only" the API also leaves out what is older than its unread window, so the start of a longer period
@@ -205,7 +261,9 @@ export function DataIssuesTab() {
                         return { open };
                       })
                     }
-                    onMarked={() => keep({ ...item, read: true }, 'Report marked read.')}
+                    onMarked={() =>
+                      keep({ ...(cache.find(item.id) ?? item), read: true }, 'Report marked read.')
+                    }
                     onChangeStatus={
                       canResolve ? (opener) => showDialog({ item, opener }) : undefined
                     }
@@ -302,9 +360,7 @@ export function DataIssuesTab() {
         }
         onConfirm={() =>
           markAll.mutate(all ? { all: true, projectId: filters.project } : { ids: unreadIds }, {
-            onSuccess: (marked) => {
-              change(() => ({ done: `${plural(marked)} marked read.`, dialog: null }));
-            },
+            onSuccess: (marked) => showRead(unreadIds, `${plural(marked)} marked read.`),
           })
         }
       />

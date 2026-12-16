@@ -169,7 +169,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         });
       });
 
-      it('changes the one report only, and no read state', async () => {
+      it('changes the one report only, and the read state of the resolver only (Q210)', async () => {
         const id = await f.addReport({ project: C, by: reporter });
         const other = await f.addReport({ project: C, by: reporter });
         await markRead(f, 'leadership', { ids: [id] });
@@ -185,11 +185,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             [other, 'open'],
           ]),
         );
-        // Resolving does not mark it read for the resolver, and leadership's read row stays.
-        const read = await f.admin.query(
+        // Resolving marks it read for the resolver, once; leadership's read row stays, and nobody else gets one.
+        const read = await f.admin.query<{ user_id: string; data_issue_id: string }>(
           'SELECT user_id, data_issue_id FROM events.data_issue_read',
         );
-        expect(read.rows).toEqual([{ user_id: f.userIds['leadership'], data_issue_id: id }]);
+        expect(read.rows.map((r) => r.data_issue_id)).toEqual([id, id]);
+        expect(read.rows.map((r) => r.user_id).sort()).toEqual(
+          [f.userIds['leadership'], f.userIds['admin']].sort(),
+        );
       });
 
       it('an id in capitals is the same report, and is audited under its stored id', async () => {
