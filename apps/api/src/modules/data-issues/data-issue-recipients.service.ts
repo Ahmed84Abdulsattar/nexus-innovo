@@ -97,7 +97,7 @@ export class DataIssueRecipientsService {
       query.projectId !== undefined ? await this.requireProject(auth, query.projectId) : undefined;
     const assetId = query.assetId?.toLowerCase();
     const unread = query.unread === 'true';
-    const decoded = query.cursor !== undefined ? decodeCursor(query.cursor) : null;
+    const decoded = query.cursor !== undefined ? decodeCursor(query.cursor, unread ? 1 : 0) : null;
     const unreadWindowDays = unread
       ? (await loadDataIssueSettings(this.db)).unreadWindowDays
       : undefined;
@@ -109,7 +109,7 @@ export class DataIssueRecipientsService {
       unreadWindowDays ?? DATA_ISSUE_LIST_DEFAULT_RANGE_DAYS,
       () => this.reports.databaseNow(),
     );
-    const hash = filterHash([
+    const filters = [
       'recipients',
       projectId ?? null,
       assetId ?? null,
@@ -117,7 +117,15 @@ export class DataIssueRecipientsService {
       unread,
       window.from,
       window.to,
-    ]);
+    ];
+    // The default `from` of the unread list comes from the database clock rounded UP to a millisecond, so it can lie up
+    // to 1 ms after the exact unread limit, and the count would hold a report the list misses (QA B1). Only then the
+    // read starts 1 ms earlier; the exact limit in SQL (`unreadFor`) still decides. Whether `from` was the default is
+    // known on the first page only, so the cursor's hash carries it: a later page may name the window itself.
+    const defaultHash = unread ? filterHash([...filters, 'default from']) : undefined;
+    const defaultFrom =
+      decoded !== null ? decoded.h === defaultHash : unread && query.from === undefined;
+    const hash = defaultFrom && defaultHash !== undefined ? defaultHash : filterHash(filters);
     if (decoded !== null && decoded.h !== hash) {
       throw invalidCursor();
     }
@@ -127,7 +135,7 @@ export class DataIssueRecipientsService {
       assetId,
       status: query.status,
       unreadWindowDays,
-      from: window.from,
+      from: defaultFrom ? new Date(Date.parse(window.from) - 1).toISOString() : window.from,
       to: window.to,
       before: decoded ? { at: decoded.a, id: decoded.i } : undefined,
       limit: limit + 1,
