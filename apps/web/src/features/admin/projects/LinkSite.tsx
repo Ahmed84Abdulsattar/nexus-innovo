@@ -10,7 +10,7 @@ import { useLinkSource, useSourceSites } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
 import { Button, ConfirmDialog } from '../../../components/ui';
 import { Row } from '../integrations/format';
-import { SitePosition, SourceText } from '../linking/fields';
+import { LinkConsequences, SitePosition, SourceText } from '../linking/fields';
 import { inputClass } from '../users/shared';
 import { describeProjectProblem, ProjectProblemNote } from './problems';
 import { useSearchText } from './shared';
@@ -318,15 +318,7 @@ export function LinkSite({
                 </strong>
                 .
               </p>
-              <p className="mt-2 font-medium text-fg">
-                At the next catalogue run, the equipment of this site that was never in a project
-                joins this one. Everyone who can see this project then also sees its earlier
-                readings.
-              </p>
-              <p className="mt-2">
-                Unlinking the site later does not take that equipment out again. Equipment that is
-                in a project, or was taken out of one, does not move.
-              </p>
+              <LinkConsequences />
             </>
           ) : null
         }

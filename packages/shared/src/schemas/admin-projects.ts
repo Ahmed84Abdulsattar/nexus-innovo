@@ -344,6 +344,7 @@ export type AdminProjectAssetIds = z.infer<typeof adminProjectAssetIdsSchema>;
  * POST /v1/admin/projects/{projectId}/assets. `expectedProjects` is optional, also per asset: the project the caller
  * believes an asset is in (null: in none). When one is somewhere else by now, the call is a 409
  * `asset_project_changed` and nothing changes, so nobody moves an asset out of a project they did not know about.
+ * Strict, so a misspelt `expectedProjects` is a 422 and not a call without the check.
  */
 export const adminProjectAssetsAssignSchema = adminProjectAssetIdsSchema
   .extend({
@@ -352,6 +353,7 @@ export const adminProjectAssetsAssignSchema = adminProjectAssetIdsSchema
       .max(MAX_ASSET_IDS_PER_CALL)
       .optional(),
   })
+  .strict()
   .superRefine(({ assetIds, expectedProjects = [] }, ctx) => {
     const asked = new Set(assetIds);
     const seen = new Set<string>();

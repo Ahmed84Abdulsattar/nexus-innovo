@@ -304,7 +304,7 @@ Open **Admin** in the menu. You see only the sections your role allows.
 
 **Linking** (admins with all projects). DATOMS sites or assets that Nexus could not match to a project by itself. For each item you see the name and ID as DATOMS sent them, the reason, and a suggested project if Nexus found an exact name match.
 
-- **Confirm** accepts the suggestion. The site's assets join the project at the next catalogue check (within about an hour).
+- **Confirm** accepts the suggestion. The site's equipment that was never in a project joins the project at the next catalogue check (within about an hour), with its earlier readings. Unlinking later does not take it out again.
 - **Dismiss** stops Nexus from linking that site by itself.
 - **DATOMS sites** (second tab, shown once Nexus has read the DATOMS site list) lists every site as DATOMS gave it: name, type, position, when it was last seen and the project it is linked to.
 

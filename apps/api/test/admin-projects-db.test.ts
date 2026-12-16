@@ -533,6 +533,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       ['an asset id that is not a UUID', 'assets', { assetIds: ['1'] }],
       ['the same asset twice', 'assets', { assetIds: [NOBODY, NOBODY] }],
       [
+        'a misspelt expectedProjects',
+        'assets',
+        { assetIds: [NOBODY], expectedProject: [{ assetId: NOBODY, projectId: null }] },
+      ],
+      [
         'an expected project for the same asset twice',
         'assets',
         {

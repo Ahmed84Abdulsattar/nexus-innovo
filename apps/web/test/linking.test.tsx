@@ -275,6 +275,10 @@ describe('confirm a suggestion', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/Link DATOMS site/)).toHaveTextContent('Marina Tower');
     expect(calls.some((c) => c.path.startsWith('confirm'))).toBe(false);
+    expect(dialog).toHaveTextContent(
+      /never in a project joins this one.*sees its earlier readings/,
+    );
+    expect(dialog).toHaveTextContent(/Unlinking the site later does not take that equipment out/);
     await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
     expect(await screen.findByRole('status')).toHaveTextContent(/Linked site Marina Tower/);
     await waitFor(() =>

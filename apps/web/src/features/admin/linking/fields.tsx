@@ -74,3 +74,19 @@ export function SitePosition({
     </span>
   );
 }
+
+/** What linking a site to a project does to its equipment. Every confirm that links a site says this. */
+export function LinkConsequences() {
+  return (
+    <>
+      <p className="mt-2 font-medium text-fg">
+        At the next catalogue run, the equipment of this site that was never in a project joins this
+        one. Everyone who can see this project then also sees its earlier readings.
+      </p>
+      <p className="mt-2">
+        Unlinking the site later does not take that equipment out again. Equipment that is in a
+        project, or was taken out of one, does not move.
+      </p>
+    </>
+  );
+}

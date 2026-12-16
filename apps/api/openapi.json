@@ -12425,7 +12425,8 @@
         },
         "required": [
           "assetIds"
-        ]
+        ],
+        "additionalProperties": false
       },
       "AdminAssetsResultDto_Output": {
         "type": "object",
