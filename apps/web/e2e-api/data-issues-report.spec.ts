@@ -304,7 +304,7 @@ for (const run of [
       }
     });
 
-    test('a time from before the asset joined the project: "Send without the time" stores one report', async ({
+    test('a time from before the asset moved to the project: "Send without the time" stores one report', async ({
       page,
     }) => {
       await page.addInitScript((theme) => localStorage.setItem('nexus.theme', theme), run.theme);
@@ -313,12 +313,20 @@ for (const run of [
       await page.goto(`/assets/${generatorId}`);
       const opener = page.getByRole('button', { name: 'Report a data issue: Fuel level' });
       await opener.click();
-      // While the page is open the asset turns out to have joined the project only now.
-      await withDb((q) =>
-        q('UPDATE core.asset_project_period SET valid_from = now() WHERE asset_id = $1', [
+      // While the page is open the asset turns out to have moved here from another project only now. A move, because
+      // an asset still in its first project may be reported with any earlier time (Q143).
+      await withDb(async (q) => {
+        await q('UPDATE core.asset_project_period SET valid_from = now() WHERE asset_id = $1', [
           generatorId,
-        ]),
-      );
+        ]);
+        await q(
+          `INSERT INTO core.asset_project_period (asset_id, project_id, valid_from, valid_to)
+           SELECT p.asset_id, (SELECT id FROM core.project WHERE id <> $2 ORDER BY id LIMIT 1),
+                  p.valid_from - interval '2 days', p.valid_from
+             FROM core.asset_project_period p WHERE p.asset_id = $1`,
+          [generatorId, PROJECT_01],
+        );
+      });
       const dialog = page.getByRole('dialog', { name: 'Report a data issue' });
       await dialog.getByRole('textbox').fill('No time');
       await dialog.getByRole('button', { name: 'Send' }).click();
