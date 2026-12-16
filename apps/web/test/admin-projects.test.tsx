@@ -70,12 +70,13 @@ describe('the list', () => {
 
     await user.selectOptions(screen.getByLabelText('Status'), 'all');
     await user.selectOptions(screen.getByLabelText('DATOMS site'), 'No DATOMS site linked');
-    await user.selectOptions(await screen.findByLabelText('State'), 'In bid');
+    // The state names come from /config, which may answer after the projects.
+    await screen.findByRole('option', { name: 'In bid' });
+    await user.selectOptions(screen.getByLabelText('State'), 'In bid');
     await user.type(screen.getByLabelText('Search name or code'), 'creek​');
     await waitFor(() =>
       expect(router.state.location.search).toBe('?q=creek&state=in_bid&status=all&linked=false'),
     );
-    expect(await screen.findByRole('link', { name: 'Creek Yard' })).toBeInTheDocument();
     await waitFor(() => {
       const query = calls.filter((c) => c.path === '/projects').at(-1)!.query;
       expect(Object.fromEntries(query)).toMatchObject({
@@ -85,6 +86,10 @@ describe('the list', () => {
         awaitingSource: 'true',
       });
     });
+    // After that request: the list before it also had this link, and goes while the new one loads.
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Creek Yard' })).toBeInTheDocument(),
+    );
   });
 
   it('nothing found: the filters can be cleared, the search box too', async () => {
