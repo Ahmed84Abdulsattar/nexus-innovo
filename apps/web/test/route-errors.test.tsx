@@ -18,7 +18,11 @@ it('shows the route error page when a lazy chunk fails to load', async () => {
   });
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const { createTestRouter: fresh } = await import('../src/app/router');
-  render(<RouterProvider router={fresh('/projects/abc')} />);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={fresh('/projects/abc')} />
+    </QueryClientProvider>,
+  );
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent('Something went wrong');
   expect(screen.queryByRole('heading', { name: 'Project' })).not.toBeInTheDocument();
@@ -32,7 +36,11 @@ it('shows the route error page when a page throws while rendering', async () => 
   }));
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const { createTestRouter: fresh } = await import('../src/app/router');
-  render(<RouterProvider router={fresh('/projects/abc')} />);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={fresh('/projects/abc')} />
+    </QueryClientProvider>,
+  );
   expect(await screen.findByRole('alert')).toHaveTextContent('boom');
 });
 
