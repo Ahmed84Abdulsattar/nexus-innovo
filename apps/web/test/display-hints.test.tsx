@@ -261,6 +261,8 @@ describe('energy trend with a hinted series', () => {
     expect(option.yAxis[0]!.type).toBe('value');
     expect(option.yAxis[0]!.axisLabel.formatter(UNIX - 20)).toMatch(/^09 Oct 2025,? 12:53$/);
     const tip = option.tooltip.formatter([{ axisValue: Date.parse('2025-10-09T08:50:00.000Z') }]);
-    expect(tip).toMatch(/avg 09 Oct 2025,? 12:53:20/);
+    // Q91: the last value of the bucket, never an average of times (test/unix-charts.test.tsx).
+    expect(tip).toMatch(/last 09 Oct 2025,? 12:53:20/);
+    expect(tip).not.toContain('avg');
   });
 });

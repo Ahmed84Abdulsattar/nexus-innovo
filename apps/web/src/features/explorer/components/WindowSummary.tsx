@@ -1,5 +1,6 @@
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
 import type { DisplayFormat } from '../../../lib/format-reported';
+import { drawsLast, notDrawnText } from '../../../lib/bucket-line';
 import { formatCount } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Missing } from '../../../components/data/Missing';
@@ -103,12 +104,15 @@ export function WindowSummary({
       </h3>
       <p className="text-xs text-fg-muted">
         Picked from the stored minimum and maximum of each bucket the chart shows. Nexus shows no
-        average for the whole range: it would be a new number that DATOMS never reported. The
-        average of each bucket is in the chart tooltip and the tables below.
+        average for the whole range: it would be a new number that DATOMS never reported.
+        {rows.some((row) => !drawsLast(row.format))
+          ? ' The average of each bucket is in the chart tooltip and the tables below.'
+          : null}
       </p>
       <ul className="grid gap-2 md:grid-cols-2" aria-label="Summary per series">
         {rows.map((row) => {
           const e = extremes(row.points);
+          const notDrawn = notDrawnText(row.points, row.format);
           return (
             <li key={row.key} className="rounded-md border border-border p-3 text-sm">
               <p className="flex items-start gap-2 font-medium min-w-0 [overflow-wrap:anywhere]">
@@ -148,6 +152,9 @@ export function WindowSummary({
                   <dd>
                     {formatCount(e.buckets)}
                     {e.thin > 0 ? `, ${formatCount(e.thin)} with fewer samples than expected` : ''}
+                    {notDrawn ? (
+                      <span className="block text-xs text-fg-muted">{notDrawn}</span>
+                    ) : null}
                   </dd>
                 </dl>
               )}

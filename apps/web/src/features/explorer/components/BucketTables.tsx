@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
 import type { DisplayFormat } from '../../../lib/format-reported';
+import { drawsLast } from '../../../lib/bucket-line';
 import { formatCount } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
@@ -43,6 +44,8 @@ function Table({
 }) {
   const when = (t: string | number) => (daily ? formatDubaiDay(t) : formatDubaiDateTime(t));
   const rows = bucketRows(points, bucketSeconds);
+  // No average of times: nobody reported it (Q91).
+  const average = !drawsLast(format);
   if (rows.length === 0) return <p className="p-2 text-sm text-fg-muted">No data in this range.</p>;
   return (
     <div
@@ -66,9 +69,11 @@ function Table({
               </th>
             ) : (
               <>
-                <th scope="col" className={cell}>
-                  Avg
-                </th>
+                {average ? (
+                  <th scope="col" className={cell}>
+                    Avg
+                  </th>
+                ) : null}
                 <th scope="col" className={cell}>
                   Min
                 </th>
@@ -92,7 +97,10 @@ function Table({
           {rows.map((row) =>
             row.gap ? (
               <tr key={`gap-${row.from}`} className="bg-surface" data-gap="true">
-                <td colSpan={raw ? 2 : 7} className="px-2 py-1.5 text-fg-muted italic">
+                <td
+                  colSpan={raw ? 2 : average ? 7 : 6}
+                  className="px-2 py-1.5 text-fg-muted italic"
+                >
                   No data from {when(row.from)} to {when(row.to)} (a gap, not a zero)
                 </td>
               </tr>
@@ -107,9 +115,11 @@ function Table({
                   </td>
                 ) : (
                   <>
-                    <td className={cell}>
-                      <ReportedValue value={row.point.avg} displayFormat={format} />
-                    </td>
+                    {average ? (
+                      <td className={cell}>
+                        <ReportedValue value={row.point.avg} displayFormat={format} />
+                      </td>
+                    ) : null}
                     <td className={cell}>
                       <ReportedValue value={row.point.min} displayFormat={format} />
                     </td>

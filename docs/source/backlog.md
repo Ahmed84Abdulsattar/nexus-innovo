@@ -1551,6 +1551,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-50
 - **Depends on:** S7-03
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q252)
 - **Acceptance check:** The chart of a `unix_seconds` parameter shows only times DATOMS reported
 
 ### S2-04b · Client, consultant and project manager on a user screen (Q62)

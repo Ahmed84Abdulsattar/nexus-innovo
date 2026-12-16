@@ -9,12 +9,14 @@ import {
   unitForHint,
   type DisplayFormat,
 } from '../../../lib/format-reported';
+import { bucketLine, drawnRange, drawsLast } from '../../../lib/bucket-line';
 import { formatCount, unitSuffix } from '../format';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
 /**
  * ECharts options of the explorer chart, built from the API response only (CLAUDE.md hard rule 1):
- * per bucket the stored avg as a line and the stored min and max as a band. Nothing is summed or
+ * per bucket the stored avg as a line and the stored min and max as a band, or only the stored last
+ * value for a Unix time (Q91, `lib/bucket-line`). Nothing is summed or
  * combined across series. A bucket the API did not return is a gap: a null is put one bucket width
  * after the last bucket before it, so the line and the band break there (`connectNulls: false`).
  * Pure functions with no ECharts import at run time, so they are unit-tested without a canvas.
@@ -131,7 +133,7 @@ export type GapPoint = [number, number | null];
 export function withGaps(
   points: readonly HistoryPoint[],
   bucketSeconds: number,
-  value: (p: HistoryPoint) => number,
+  value: (p: HistoryPoint) => number | null,
   shiftMs: number,
 ): { data: GapPoint[]; source: (HistoryPoint | null)[] } {
   const data: GapPoint[] = [];
@@ -190,7 +192,7 @@ function coverageText(p: HistoryPoint): string {
 /**
  * Tooltip line of one bucket: the stored numbers, never a computed one. With a display hint (Q84) a
  * positive number reads as a Dubai date-time or hours and minutes, with no unit after it; a 0 keeps
- * the API's unit, as everywhere (`lib/format-reported`).
+ * the API's unit, as everywhere (`lib/format-reported`). A Unix time names the bucket's last value (Q91).
  */
 export function bucketText(
   p: HistoryPoint,
@@ -201,20 +203,21 @@ export function bucketText(
   const n = (value: number) => formatHintedNumber(value, format);
   const withUnit = (value: number) =>
     formatByHint(value, format) ?? `${formatReportedNumber(value)}${unitSuffix(unit)}`;
-  if (raw) return withUnit(p.avg);
-  return `avg ${withUnit(p.avg)} (min ${n(p.min)}, max ${n(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
+  if (raw) return withUnit(p.last);
+  const samples = `${formatCount(p.count)} readings · ${coverageText(p)}`;
+  if (drawsLast(format)) return `last ${withUnit(p.last)} · ${samples}`;
+  return `avg ${withUnit(p.avg)} (min ${n(p.min)}, max ${n(p.max)}) · ${samples}`;
 }
 
-/** The lowest stored min and highest stored max of the given series (and their previous periods). */
+/** The lowest and highest drawn value of the given series (and their previous periods). */
 function valueRange(series: readonly ExplorerSeries[], compare: boolean): [number, number] {
   let low = Infinity;
   let high = -Infinity;
   for (const s of series) {
     const points = compare && s.compare ? [...s.points, ...s.compare.points] : s.points;
-    for (const p of points) {
-      low = Math.min(low, p.min);
-      high = Math.max(high, p.max);
-    }
+    const [from, to] = drawnRange(points, s.displayFormat);
+    low = Math.min(low, from);
+    high = Math.max(high, to);
   }
   return [low, high];
 }
@@ -259,8 +262,9 @@ export function buildOption({
     const symbol = SERIES_SYMBOLS[index % SERIES_SYMBOLS.length]!;
     const yAxisIndex = axisIndexOf(group, s);
     const format = hintOf(s);
-    const avg = withGaps(s.points, response.bucketSeconds, (p) => p.avg, offsetMs);
-    meta.set(`avg:${index}`, { label, unit: s.unit, format, source: avg.source, previous: false });
+    const drawn = (p: HistoryPoint) => bucketLine(p, format);
+    const line = withGaps(s.points, response.bucketSeconds, drawn, offsetMs);
+    meta.set(`avg:${index}`, { label, unit: s.unit, format, source: line.source, previous: false });
     legend.push({ name: label, icon: symbol });
 
     if (raw) {
@@ -272,7 +276,7 @@ export function buildOption({
         symbol,
         symbolSize: 6,
         itemStyle: { color },
-        data: avg.data,
+        data: line.data,
       });
     } else {
       series.push({
@@ -286,8 +290,10 @@ export function buildOption({
         connectNulls: false,
         lineStyle: { color, width: 2 },
         itemStyle: { color },
-        data: markedItems(avg.data),
+        data: markedItems(line.data),
       });
+    }
+    if (!raw && !drawsLast(format)) {
       // The band: the stored min, then (max - min) stacked on it and filled. Drawing only; the
       // tooltip and the tables always show the stored min and max.
       const low = withGaps(s.points, response.bucketSeconds, (p) => p.min, offsetMs);
@@ -317,7 +323,7 @@ export function buildOption({
 
     if (compare && s.compare) {
       const shift = s.compare.shiftSeconds * 1000 + offsetMs;
-      const prev = withGaps(s.compare.points, response.bucketSeconds, (p) => p.avg, shift);
+      const prev = withGaps(s.compare.points, response.bucketSeconds, drawn, shift);
       const name = `${label} (previous period)`;
       meta.set(`cmp:${index}`, {
         label: name,

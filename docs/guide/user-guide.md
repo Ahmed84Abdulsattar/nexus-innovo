@@ -218,7 +218,8 @@ Open it with **Data explorer** in the menu (Admin, Leadership, Project manager).
 4. Choose the range: **24 h**, **7 days**, **30 days** or **Custom** (choose start and end, then **Apply**). Nexus tells you the time slot size it used, for example "5 minutes buckets".
 5. **+ Compare** on another tile, or **Add a series from another device**, puts up to 8 lines on the chart. Values with different units get their own axis or their own chart.
 6. **Show the previous period** adds the period before as a dashed line.
-7. Under the chart you see the lowest and highest values and how complete the data is. **Data tables** list every time slot, and every gap is written out as "a gap, not a zero".
+7. A value that is itself a **date and time** (for example when a fuel filling started) shows the **last** one reported in each time slot, never an average. A reported 0 is not a date, so it is not drawn; the table shows it as 0.
+8. Under the chart you see the lowest and highest values and how complete the data is. **Data tables** list every time slot, and every gap is written out as "a gap, not a zero".
 
 **Download CSV** (Admin, Leadership, Project manager) saves the data of the chart as a file.
 
