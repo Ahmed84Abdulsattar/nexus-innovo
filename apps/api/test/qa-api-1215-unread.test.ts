@@ -241,12 +241,97 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: the unread window'
       [400, 400],
       [400, 900],
     ])(
-      'BUG B1: a report on the edge of the window is counted but not listed (clock +%i us, report +%i us)',
+      'B1 (fixed): a report on the edge of the window is counted and listed (clock +%i us, report +%i us)',
       async (clock, report) => {
         await stopAt(clock);
         const made = await insertAt(f, A, reporter, [utcMicros(CLOCK - 30 * DAY, report)]);
         expect(await both()).toEqual({ listed: made, count: 1 });
       },
     );
+
+    /** Every page of the unread list, by the cursor alone; each page has the window of the first. */
+    const pages = async (
+      limit: number,
+      first: { from?: string; to?: string } = {},
+      /** The web names the first page's window on every later page; another client may send the cursor alone. */
+      nameWindow = false,
+    ) => {
+      const query = { status: 'open', unread: 'true', limit } as const;
+      let page = await service.list(admin, { ...query, ...first });
+      const { window } = page;
+      const listed = ids(page.items);
+      while (page.nextCursor !== null) {
+        page = await service.list(admin, {
+          ...query,
+          cursor: page.nextCursor,
+          ...(nameWindow ? window : {}),
+        });
+        expect(page.window).toEqual(window);
+        listed.push(...ids(page.items));
+      }
+      return { listed, window };
+    };
+
+    it.each([1, 2, 3, 4, 100])(
+      'B1: both sides of the edge, page by page (limit %i): the list holds what the count counts',
+      async (limit) => {
+        await stopAt(400);
+        const edge = CLOCK - 30 * DAY;
+        const made = await insertAt(f, A, reporter, [
+          utcMicros(CLOCK),
+          utcMicros(edge, 900),
+          utcMicros(edge, 401),
+          utcMicros(edge, 400), // the exact limit: the last one inside
+          utcMicros(edge, 399),
+          utcMicros(edge - 1, 900),
+        ]);
+        const { listed, window } = await pages(limit);
+        expect(listed).toEqual(made.slice(0, 4));
+        expect((await pages(limit, {}, true)).listed).toEqual(made.slice(0, 4));
+        expect((await both()).count).toBe(4);
+        // The answer's window is the one of before: the rounded clock and 30 days before it.
+        expect(window).toEqual({
+          from: new Date(edge + 1).toISOString(),
+          to: new Date(CLOCK + 1).toISOString(),
+        });
+      },
+    );
+
+    it('B1: a `from` the caller sent is kept exactly, on the next page too', async () => {
+      await stopAt(400);
+      const from = CLOCK - 5 * DAY;
+      const made = await insertAt(f, A, reporter, [
+        utcMicros(CLOCK),
+        utcMicros(from),
+        utcMicros(from - 1, 999),
+      ]);
+      for (const limit of [1, 100]) {
+        for (const nameWindow of [false, true]) {
+          const { listed } = await pages(limit, { from: new Date(from).toISOString() }, nameWindow);
+          expect(listed, `${limit} ${nameWindow}`).toEqual(made.slice(0, 2));
+        }
+      }
+    });
+
+    it('B1: a `from` the caller sent that equals the default is still kept exactly, on every page', async () => {
+      await stopAt(400);
+      const edge = CLOCK - 30 * DAY;
+      const made = await insertAt(f, A, reporter, [
+        utcMicros(CLOCK),
+        utcMicros(edge + 1),
+        utcMicros(edge, 900), // the count holds it; the caller's own window does not
+      ]);
+      const own = {
+        from: new Date(edge + 1).toISOString(),
+        to: new Date(CLOCK + 1).toISOString(),
+      };
+      for (const limit of [1, 100]) {
+        for (const nameWindow of [false, true]) {
+          const { listed } = await pages(limit, own, nameWindow);
+          expect(listed, `${limit} ${nameWindow}`).toEqual(made.slice(0, 2));
+        }
+      }
+      expect((await both()).count).toBe(3);
+    });
   });
 });
