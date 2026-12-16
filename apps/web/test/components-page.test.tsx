@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RouterProvider } from 'react-router';
@@ -16,7 +17,11 @@ afterEach(() => {
 describe.each(Object.entries(widths))('components page at %s width', (_n, width) => {
   it('shows every base component and every token with its text label', async () => {
     window.innerWidth = width;
-    render(<RouterProvider router={createTestRouter('/dev/components')} />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={createTestRouter('/dev/components')} />
+      </QueryClientProvider>,
+    );
     expect(await screen.findByRole('heading', { name: 'Components' })).toBeInTheDocument();
 
     for (const title of ['Button', 'InfoBox', 'Table', 'Tabs', 'SidePanel']) {
@@ -33,7 +38,11 @@ describe.each(Object.entries(widths))('components page at %s width', (_n, width)
 
 it('opens the side panel and switches theme', async () => {
   const user = userEvent.setup();
-  render(<RouterProvider router={createTestRouter('/dev/components')} />);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={createTestRouter('/dev/components')} />
+    </QueryClientProvider>,
+  );
   await screen.findByRole('heading', { name: 'Components' });
   await user.click(screen.getByRole('button', { name: 'Open side panel' }));
   expect(screen.getByRole('dialog', { name: 'Asset panel' })).toBeInTheDocument();

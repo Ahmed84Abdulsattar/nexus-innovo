@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import axe from 'axe-core';
 import { RouterProvider } from 'react-router';
@@ -16,7 +17,9 @@ it.each(['light', 'dark'] as const)(
   async (theme) => {
     document.documentElement.dataset.theme = theme;
     const { container, findByRole } = render(
-      <RouterProvider router={createTestRouter('/dev/components')} />,
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={createTestRouter('/dev/components')} />
+      </QueryClientProvider>,
     );
     await findByRole('heading', { name: 'Components' });
     const results = await axe.run(container, {

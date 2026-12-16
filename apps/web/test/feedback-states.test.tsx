@@ -153,7 +153,11 @@ it('owned pages use the states: project and not-found', async () => {
   // The project page shows the loading state, then the API's 404 as the not-found page.
   expect(await screen.findByRole('heading', { name: 'Project not found' })).toBeInTheDocument();
   unmount();
-  render(<RouterProvider router={createTestRouter('/nope')} />);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={createTestRouter('/nope')} />
+    </QueryClientProvider>,
+  );
   await waitFor(() =>
     expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument(),
   );
