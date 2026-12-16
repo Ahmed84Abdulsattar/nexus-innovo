@@ -47,16 +47,39 @@ export const EXPLORER: NavDestination = {
   permission: 'explorer.use',
 };
 
-export const ADMIN_DESTINATIONS: readonly NavDestination[] = [
-  { to: '/admin/users', label: 'Users', permission: 'admin.users.manage' },
-  { to: '/admin/projects', label: 'Projects', permission: 'admin.projects.manage' },
+export type AdminPath = `/admin/${'users' | 'projects' | 'linking' | 'integrations'}`;
+export type AdminDestination = NavDestination & {
+  to: AdminPath;
+  /** One line for the `/admin` landing page. */
+  description: string;
+};
+
+export const ADMIN_DESTINATIONS: readonly AdminDestination[] = [
+  {
+    to: '/admin/users',
+    label: 'Users',
+    description: 'Who can sign in, their roles, and the projects they can see.',
+    permission: 'admin.users.manage',
+  },
+  {
+    to: '/admin/projects',
+    label: 'Projects',
+    description: 'Add and edit projects, their source sites and their equipment.',
+    permission: 'admin.projects.manage',
+  },
   {
     to: '/admin/linking',
     label: 'Linking',
+    description: 'Equipment waiting for a project, and the sites the data source lists.',
     permission: 'admin.integrations',
     requiresAllProjects: true,
   },
-  { to: '/admin/integrations', label: 'Integration health', permission: 'admin.integrations' },
+  {
+    to: '/admin/integrations',
+    label: 'Integration health',
+    description: 'Whether data is arriving: the sync jobs, their runs and the call budget.',
+    permission: 'admin.integrations',
+  },
 ];
 
 /** Opens `/admin` itself: any one admin screen is enough. */
@@ -74,7 +97,7 @@ export function projectDestinations(projectId: string): readonly NavDestination[
   ];
 }
 
-export function visible(access: Access, items: readonly NavDestination[]): NavDestination[] {
+export function visible<T extends NavDestination>(access: Access, items: readonly T[]): T[] {
   return items.filter(
     (item) =>
       hasPermission(access, item.permission) && (!item.requiresAllProjects || access.allProjects),

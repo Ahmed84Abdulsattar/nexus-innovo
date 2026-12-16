@@ -55,7 +55,7 @@ Your role comes from your Microsoft group. A Nexus admin connects each group to 
 
 **Viewer.** You can see your projects, the boxes, the equipment table, the energy page and the device cards. You see **today only**: trend charts and earlier days are not available to your role.
 
-**Admin.** You have everything above for all projects, plus the admin pages (section 13).
+**Admin.** You have everything above for all projects, plus the admin pages (section 14).
 
 ## 4. The portfolio map (start page)
 
@@ -300,7 +300,7 @@ Ask your Nexus admin if you think a type should show its position. The decision 
 
 ## 14. Admin pages (Admin only)
 
-Open **Admin** in the menu and choose a section from the list. You see only the sections your role allows.
+Open **Admin** in the menu and choose a section from the list. You see only the sections your role allows. The page `/admin` lists the same sections, each with one line about what it is for.
 
 **Users.** Three tabs:
 

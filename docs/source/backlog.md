@@ -1541,6 +1541,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-60 to R-63
 - **Depends on:** S3-05, S3-06, S3-07, S3-09
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q254)
 - **Acceptance check:** `/admin` shows no placeholder text, and lists only the sections the role allows
 
 ### S7-03b · Explorer chart of `unix_seconds` parameters: the last value, not the average (Q91)

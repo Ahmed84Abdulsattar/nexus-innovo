@@ -103,7 +103,7 @@ nexus/
 │   │       │   │   └── legend/
 │   │       │   ├── charts/           # TrendChart, Timeline, Gauge (ECharts wrappers)
 │   │       │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ReadMark, unreadCount, ClockIcon; labels.ts (freshness words, one place)
-│   │       │   └── feedback/         # Loading, Empty, Error, ComingSoon
+│   │       │   └── feedback/         # Loading, Empty, Error, RefreshFailed
 │   │       ├── features/             # one folder per screen area; each has components/, hooks/, routes
 │   │       │   ├── portfolio/        # top-level map, project list, summary tiles, filters
 │   │       │   ├── project/          # project page: site map, info boxes, asset side panel
@@ -274,6 +274,7 @@ nexus/
 | `/notifications/data-issues` | Data issue reports: the second tab of Notifications, the reports a recipient gets, behind `data_issue.read` (ADR 0016, DI-06) | S8-04 |
 | `/data-issues/mine` | My reports: the data issue reports the user sent, behind `data_issue.report` (ADR 0016, DI-05); no nav item | S8-04 |
 | `/explorer` | Data explorer | R-50 |
+| `/admin` | Landing page: the admin screens this person may open | R-60–R-63 |
 | `/admin/users` · `/admin/access` · `/admin/integrations` · `/admin/linking` | Admin | R-60–R-62 |
 | `/admin/projects` · `/admin/projects/new` · `/admin/projects/:projectId` | Admin projects: the list, a new project, one project (fields, DATOMS sites, equipment, retire and restore), behind `admin.projects.manage` (S3-09) | R-63 |
 | reserved: `/projects/:id/manpower`, `/materials`, `/gallery`, `/bim` | Future | 13-roadmap |
