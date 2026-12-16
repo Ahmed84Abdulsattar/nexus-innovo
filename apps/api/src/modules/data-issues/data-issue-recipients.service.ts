@@ -197,10 +197,11 @@ export class DataIssueRecipientsService {
 
   /**
    * `PATCH /data-issues/{id}`: resolve (with an optional cleaned note) or reopen. One short transaction: the
-   * compare-and-set UPDATE first (nothing slow before it), then, only when it changed the row, the audit row
-   * `data_issue.status_changed` (strict details: ids, statuses and the note's length, never the note), then the item.
+   * compare-and-set UPDATE first (nothing slow before it), then, only when it changed the row, the caller's read row
+   * (Q210: who changes the status has read the report) and the audit row `data_issue.status_changed` (strict details:
+   * ids, statuses and the note's length, never the note), then the item.
    * `resolved_by` is the caller from the token; the body is strict, so `resolvedBy` or any other key is 422.
-   * The same status (also a racing resolver that lost) is a 200 no-op with no audit row. Busy is 409 `data_busy`.
+   * The same status (also a racing resolver that lost) is a 200 no-op with no read or audit row. Busy is 409 `data_busy`.
    */
   async update(
     auth: AuthPrincipal,
@@ -225,6 +226,7 @@ export class DataIssueRecipientsService {
               : { status: 'open' },
           );
           if (changed !== null) {
+            await this.repo.markChangedRead(db, auth.access, auth.userId, changed.id);
             const details = dataIssueStatusChangedAuditDetailsSchema.parse({
               projectId: changed.project_id,
               before: body.status === 'resolved' ? 'open' : 'resolved',

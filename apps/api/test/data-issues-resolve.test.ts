@@ -147,6 +147,65 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect((await audits(id))[2]?.details).toMatchObject({ after: 'resolved', noteLength: 0 });
     });
 
+    /** Who has a read row of this report, by id. */
+    const readers = async (id: string): Promise<string[]> => {
+      const { rows } = await f.admin.query<{ user_id: string }>(
+        'SELECT user_id FROM events.data_issue_read WHERE data_issue_id = $1 ORDER BY user_id',
+        [id],
+      );
+      return rows.map((r) => r.user_id);
+    };
+    const readOf = async (id: string, user: UserKey): Promise<boolean | undefined> =>
+      (await f.req('GET', '/v1/data-issues?status=all&limit=100', user))
+        .json<{ items: DataIssueItem[] }>()
+        .items.find((i) => i.id === id)?.read;
+    const unreadOf = async (user: UserKey): Promise<number> =>
+      (await f.req('GET', '/v1/data-issues/unread-count', user)).json<{ count: number }>().count;
+
+    it('Q210: whoever resolves or reopens has read it: their read row only, and read: true in the answer', async () => {
+      const id = await f.addReport({ project: A, by: reporter });
+      const before = { pm: await unreadOf('project_manager'), lead: await unreadOf('leadership') };
+      expect(ok(await patch(id, { status: 'resolved' })).read).toBe(true);
+      expect(await readers(id)).toEqual([f.userIds['project_manager']]);
+      expect(await readOf(id, 'project_manager')).toBe(true);
+      expect(await readOf(id, 'leadership')).toBe(false);
+      // Resolved: it counts for nobody.
+      expect(await unreadOf('project_manager')).toBe(before.pm - 1);
+      expect(await unreadOf('leadership')).toBe(before.lead - 1);
+      // Reopened by the same person (a read row already there): idempotent. Unread again only for who never read it.
+      expect(ok(await patch(id, { status: 'open' })).read).toBe(true);
+      expect(await readers(id)).toEqual([f.userIds['project_manager']]);
+      expect(await unreadOf('project_manager')).toBe(before.pm - 1);
+      expect(await unreadOf('leadership')).toBe(before.lead);
+      // Another person changes it: their row is added, the first one stays.
+      expect(ok(await patch(id, { status: 'resolved' }, 'leadership')).read).toBe(true);
+      expect(await readers(id)).toEqual(
+        [f.userIds['project_manager'], f.userIds['leadership']].sort(),
+      );
+    });
+
+    it('Q210: reopening a report somebody else resolved marks it read for who reopened it', async () => {
+      const id = await f.addReport({ project: A, by: reporter });
+      ok(await patch(id, { status: 'resolved' }, 'leadership'));
+      const before = await unreadOf('project_manager');
+      expect(ok(await patch(id, { status: 'open' })).read).toBe(true);
+      expect(await readers(id)).toEqual(
+        [f.userIds['project_manager'], f.userIds['leadership']].sort(),
+      );
+      expect(await unreadOf('project_manager')).toBe(before);
+    });
+
+    it('Q210: no read row when nothing changed: the same status, and a report out of scope', async () => {
+      const id = await f.addReport({ project: A, by: reporter });
+      ok(await patch(id, { status: 'resolved' }, 'leadership'));
+      expect(ok(await patch(id, { status: 'resolved' })).read).toBe(false);
+      expect(await readers(id)).toEqual([f.userIds['leadership']]);
+      const hidden = await f.addReport({ project: R, by: reporter });
+      expect((await patch(hidden, { status: 'resolved' })).statusCode).toBe(404);
+      expect((await patch(hidden, { status: 'resolvd' })).statusCode).toBe(422);
+      expect(await readers(hidden)).toEqual([]);
+    });
+
     it('a strict body: resolvedBy, reportedBy or any other key, a note with open, a bad note or status are 422', async () => {
       const id = await f.addReport({ project: A, by: reporter });
       const someone = f.userIds['admin'];
@@ -193,6 +252,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           new Set([row?.resolution_note]),
         );
         expect(log[0]?.user_id).toBe(row?.resolved_by);
+        expect(await readers(id)).toEqual([row?.resolved_by]);
       }
     });
 
@@ -232,6 +292,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
       expect((await stored(id))?.status).toBe('open');
       expect(await audits(id)).toEqual([]);
+      expect(await readers(id)).toEqual([]);
     });
 
     it('a report newer than the resolving transaction (the resolved_after_report CHECK) is 409 data_busy, not 500', async () => {
@@ -261,6 +322,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await f.admin.query('DROP FUNCTION public.di04_fail_audit()');
       }
       expect(await stored(id)).toMatchObject({ status: 'open', resolution_note: null });
+      expect(await readers(id)).toEqual([]);
     });
 
     it('the all-projects admin may resolve a report of a retired project; leadership gets the one 404', async () => {
@@ -302,6 +364,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           resolution_note: null,
         });
         expect(await audits(id)).toEqual([]);
+        expect(await readers(id)).toEqual([]);
         // With both keys the same caller may resolve: the 403 was the missing read key.
         await grant('data_issue.read');
         await waitFor((p) => p.includes('data_issue.read'));

@@ -82,11 +82,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: the unread window'
         expect((await patchStatus(f, 'admin', id, { status: 'open' })).statusCode).toBe(200);
       }
 
-      // Written by hand: the project manager sees P1 (A), P2 (C) and P4 (D), not P6 (E); P3 (R) is retired.
+      // Written by hand: the project manager sees P1 (A), P2 (C) and P4 (D), not P6 (E); P3 (R) is retired. The admin
+      // reopened `reopened`, so has read it (Q210).
       const want: Record<Recipient, string[][]> = {
         project_manager: [plain, shared, reopened],
         leadership: [plain, own, shared, read, reopened, foreign],
-        admin: [plain, own, shared, read, reopened, foreign, retired],
+        admin: [plain, own, shared, read, foreign, retired],
       };
       for (const user of ['project_manager', 'leadership', 'admin'] as const) {
         const expected = want[user].flatMap((made) => made.slice(0, 3)).sort();

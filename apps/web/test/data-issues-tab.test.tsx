@@ -727,7 +727,93 @@ describe('the tabs', () => {
   });
 });
 
+describe('a row that was changed here and left the list', () => {
+  const [ONE, TWO] = SAMPLE_PROJECTS.map(({ id, name }) => ({ id, name }));
+  /** Counts the reads of the project list; `gone` is the project taken away, `fails` breaks the read. */
+  const projectReads = () => {
+    const state = { count: 0, gone: '', fails: false };
+    server.use(
+      http.get('*/v1/projects', () => {
+        state.count += 1;
+        if (state.fails) return HttpResponse.json({ status: 500 }, { status: 500 });
+        return HttpResponse.json({
+          items: SAMPLE_PROJECTS.filter((p) => p.id !== state.gone),
+          nextCursor: null,
+        });
+      }),
+    );
+    return state;
+  };
+  const readBoth = async (
+    path: string,
+    reports = [
+      makeReceived(1, { description: 'First', project: ONE! }),
+      makeReceived(2, { description: 'Second', project: ONE! }),
+      makeReceived(3, { description: 'Other', project: TWO! }),
+    ],
+  ) => {
+    const projects = projectReads();
+    const opened = open({ reports }, { path });
+    await rows();
+    for (const text of ['First', 'Second']) {
+      await press('Mark read', row(text));
+      await within(row(text)).findByText(/no longer matches the filters/);
+    }
+    const refresh = async () => {
+      vi.setSystemTime(Date.now() + 60_000);
+      await act(() => opened.client.refetchQueries({ queryKey: receivedDataIssuesKey }));
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+    };
+    return { ...opened, projects, refresh };
+  };
+  const shown = () => ['First', 'Second'].filter((text) => screen.queryByText(text) !== null);
+
+  it('stays while only "Unread only" explains it; one read of the projects per refresh for all such rows', async () => {
+    const { projects, refresh } = await readBoth(`${PATH}?unread=1`);
+    await refresh();
+    const before = projects.count;
+    await refresh();
+    expect(shown()).toEqual(['First', 'Second']);
+    expect(projects.count).toBe(before + 1);
+  });
+
+  it('goes with the next refresh when its project was taken away', async () => {
+    const { fake, projects, refresh } = await readBoth(`${PATH}?unread=1`);
+    projects.gone = ONE!.id;
+    fake.reports.splice(0, 2);
+    await refresh();
+    expect(shown()).toEqual([]);
+    expect(screen.getByText('Other')).toBeInTheDocument();
+  });
+
+  it('goes when the projects cannot be read: the page cannot tell', async () => {
+    const { projects, refresh } = await readBoth(`${PATH}?unread=1`);
+    projects.fails = true;
+    await refresh();
+    expect(shown()).toEqual([]);
+  });
+
+  it('in a list of its one project the list itself is the proof: the projects are not read again', async () => {
+    const { projects, refresh } = await readBoth(`${PATH}?unread=1&project=${ONE!.id}`);
+    await refresh();
+    expect(shown()).toEqual(['First', 'Second']);
+    expect(projects.count).toBe(1);
+  });
+});
+
 describe('states', () => {
+  it('"Mark all read" is off when the only unread report is older than the unread window', async () => {
+    open(
+      { reports: [makeReceived(40 * 24 * 60, { description: 'Old' })] },
+      { path: `${PATH}?range=90d` },
+    );
+    expect(within((await rows())[0]!).getByText('Unread')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  });
+
   it('"Load more" follows the cursor and moves the focus to the first new report', async () => {
     const { fake } = open({ reports: many(60) });
     expect(await rows()).toHaveLength(50);

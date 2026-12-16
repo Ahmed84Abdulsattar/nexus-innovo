@@ -247,7 +247,7 @@ The window shows **what will be sent**: the project, the asset, the value's name
 **If you receive reports** (Admin, Leadership and Project manager), open **Notifications** and select the tab **Data issue reports**. It is a separate list from the DATOMS events, with its own number of unread reports. The bell shows that number too, in a second badge with a speech bubble. The two numbers are never added together.
 
 - The list starts with the **open** reports of the last 30 days. Change the project, the status or the dates to see others.
-- A report is marked read, for you only, when you select **Details** or **Mark read**. Scrolling past it does not.
+- A report is marked read, for you only, when you select **Details** or **Mark read**, or when you resolve or reopen it. Scrolling past it does not.
 - **Mark resolved** closes the report for everyone who receives it. You can add a note: the person who sent the report sees the note, not your name. If somebody else resolved it first, Nexus shows you their note and tells you that yours was not saved.
 - **Reopen** opens it again and removes the resolution and its note.
 - Resolving a report changes no data.
