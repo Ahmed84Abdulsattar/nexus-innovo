@@ -231,7 +231,7 @@ function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefi
   const today = card.timeline.date;
   const otherDay = history && date !== undefined && date !== today ? date : undefined;
   const deniedDay = !history && date !== undefined && date !== today;
-  const dated = useDeviceCard(card.id, otherDay, otherDay !== undefined);
+  const dated = useDeviceCard(card.id, otherDay, { enabled: otherDay !== undefined });
 
   const setDate = (next: string) =>
     setParams(

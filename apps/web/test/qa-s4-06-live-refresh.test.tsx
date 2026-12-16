@@ -176,8 +176,10 @@ describe('QA S4-06 timers', () => {
     expect(after.energy - before.energy).toBe(5);
     // Every request of those 5 minutes, per minute (the evidence for the report).
     const perMinute = (requests.all.length - start) / 5;
-    // project + assets + equipment + energy + project events (+ at most the panel's asset events).
-    expect(perMinute).toBeLessThanOrEqual(6);
+    // project + assets + equipment + energy + project events + the panel's own read (S4-07b)
+    // (+ at most the panel's asset events).
+    expect(perMinute).toBeLessThanOrEqual(7);
+    expect(requests.all.slice(start).filter((p) => p === `/v1/assets/${crane.id}`)).toHaveLength(5);
     // The project itself (the header) refreshes once a minute too (QA finding 5); the config never.
     expect(requests.all.slice(start).filter((p) => p === base(projectA.id))).toHaveLength(5);
     expect(requests.all.slice(start).filter((p) => p === '/v1/config')).toHaveLength(0);

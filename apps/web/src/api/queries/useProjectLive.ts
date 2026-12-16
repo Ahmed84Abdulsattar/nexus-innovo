@@ -14,7 +14,7 @@ const liveKey = (projectId: string) => [...projectsQueryKey, 'live', projectId] 
 /**
  * `refresh: true` asks again every 60 s while the tab is visible (ADR 0017, `LIVE_REFRESH`). The
  * project page sets it on one observer per query (the map's asset list and the two boxes); other
- * readers of the same query (the asset panel's latest values) get the new data through the cache.
+ * readers of the same query (its access watch) get the new data through the cache.
  */
 export interface LiveOptions {
   refresh?: boolean;

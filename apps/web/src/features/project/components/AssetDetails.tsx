@@ -1,21 +1,37 @@
 import type { ProjectAssetItem } from '@nexus/shared';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import { useEnergySummary } from '../../../api/queries';
+import { useDeviceCard } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
-import { ErrorState, LoadingState, showsErrorState } from '../../../components/feedback';
-import { ReportDataIssueButton } from '../../data-issues';
+import { Freshness } from '../../../components/data/Freshness';
+import { Missing } from '../../../components/data/Missing';
+import { StatusTag } from '../../../components/data/StatusTag';
+import {
+  ErrorState,
+  FOCUS_RING,
+  isRefreshFailure,
+  LoadingState,
+  REFRESH_FOCUS_TARGET,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../../components/feedback';
+import { ReportDataIssueButton, shownValuesTime } from '../../data-issues';
+import { LatestValues } from '../../equipment/components/LatestValues';
+import { StatusTimeline } from '../../equipment/components/StatusTimeline';
+import { formatDay } from '../../equipment/format';
 import { AssetRecentEvents } from '../../notifications';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
-import { Freshness } from '../../../components/data/Freshness';
-import { Missing } from '../../../components/data/Missing';
 import type { ProjectRef } from './EquipmentBox';
-import { ReportedValues } from './ReportedValues';
-import { StatusTag } from '../../../components/data/StatusTag';
 
 const dash = (value: string | null | undefined) =>
   value && value.trim() !== '' ? value : <Missing />;
+
+function SectionTitle({ children }: { children: ReactNode }) {
+  return (
+    <h3 className="mb-2 text-xs font-medium tracking-wide text-fg-muted uppercase">{children}</h3>
+  );
+}
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -27,56 +43,75 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * The latest values of the selected asset. No endpoint returns them for every asset yet:
- * `GET /v1/assets/{id}` (the device card API, S6-02) is not built. Until then the only source is the
- * energy summary, which carries the approved energy values of the project's energy assets. An asset
- * that is not in that list is told so; no value is invented and no extra call is made.
- * No refresh timer here: the Energy box (always mounted on the project page) refreshes this query
- * every 60 s, and this reader gets the new values through the shared cache (ADR 0017).
+ * The asset's current values and today's status timeline, from the same read and through the same
+ * components as the device card (`GET /v1/assets/{id}`), for every kind of asset. Nothing is worked
+ * out here. The query belongs to one asset, so the answer of another one is never drawn.
  */
-function LatestValues({ asset, projectId }: { asset: ProjectAssetItem; projectId: string }) {
-  const energy = useEnergySummary(projectId);
-  if (energy.isPending) return <LoadingState label="Loading latest values" />;
-  // A failed refresh keeps the last values (the Energy box shows the "could not refresh" note).
-  if (energy.data === undefined || showsErrorState(energy)) {
+function LiveReadings({
+  asset,
+  card,
+}: {
+  asset: ProjectAssetItem;
+  card: ReturnType<typeof useDeviceCard>;
+}) {
+  if (card.isPending) return <LoadingState label="Loading latest values" />;
+  // The first read failed, or access ended (403/404): no cached value is drawn any more.
+  if (card.data === undefined || showsErrorState(card)) {
     return (
       <ErrorState
-        error={energy.error}
-        retrying={energy.isFetching}
-        onRetry={() => void energy.refetch()}
+        error={card.error}
+        retrying={card.isFetching}
+        onRetry={() => void card.refetch()}
       />
     );
   }
-  const item = energy.data.assets.find((entry) => entry.assetId === asset.id);
-  if (!item) {
-    return (
-      <p className="text-sm text-fg-muted">
-        Latest values for this asset are not available here yet. Open the device card to see them.
-      </p>
-    );
-  }
-  // The values keep their own time when newer readings carried none (Q93).
-  const valuesTs = item.valuesTs ?? item.ts;
+  const { latest, timeline } = card.data;
   return (
-    <>
-      <ReportedValues values={item.values} ts={valuesTs} label={`${asset.name} latest values`} />
-      {valuesTs ? (
-        <p className="mt-2 text-xs text-fg-muted">
-          Values from the packet of <time dateTime={valuesTs}>{formatDubai(valuesTs)}</time>
-        </p>
+    <div
+      {...REFRESH_FOCUS_TARGET}
+      className={`flex min-w-0 flex-col gap-4 rounded-md ${FOCUS_RING}`}
+    >
+      {isRefreshFailure(card) ? (
+        <RefreshFailedNote query={card} label={`${asset.name} values`} />
       ) : null}
-    </>
+      <section aria-label="Latest values">
+        <SectionTitle>Latest values</SectionTitle>
+        {/* A generator reports dozens of values: they scroll here, so the boxes below stay in reach
+            (on a phone the sheet itself scrolls). */}
+        <div
+          role="region"
+          aria-label={`${asset.name} latest values`}
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must be reachable by keyboard
+          tabIndex={0}
+          className={`rounded-md md:max-h-96 md:overflow-y-auto md:pr-2 ${FOCUS_RING}`}
+        >
+          <LatestValues latest={latest} assetName={asset.name} compact />
+        </div>
+      </section>
+      <section aria-label="Status timeline">
+        <SectionTitle>Status timeline</SectionTitle>
+        <p className="mb-2 text-xs text-fg-muted">
+          {formatDay(timeline.date)} · DATOMS status changes observed by Nexus · Asia/Dubai
+        </p>
+        {/* A status still in force is drawn up to the last good read, never beyond it. */}
+        <StatusTimeline timeline={timeline} now={card.dataUpdatedAt} />
+      </section>
+    </div>
   );
 }
 
 /**
- * The asset side panel (R-23, S4-07): type, DATOMS status and since when, the last packet with the
- * stale and offline labels, the location time, and the latest values as reported. All of it is read
- * from the asset list item; nothing is worked out here.
+ * The asset side panel (R-23, S4-07): type, DATOMS status and since when and the position from the
+ * asset list item, so they stay in step with the pin and the row; then the last packet with the stale
+ * and offline labels, the current values and today's timeline from the asset's own read, refreshed
+ * every 60 s while the tab is visible (ADR 0017). Until that read answers, the last packet is the
+ * list item's.
  */
 export function AssetDetails({ asset, project }: { asset: ProjectAssetItem; project: ProjectRef }) {
   const projectId = project.id;
   const access = useAssetAccess();
+  const card = useDeviceCard(asset.id, undefined, { refresh: true });
+  const latest = showsErrorState(card) ? undefined : card.data?.latest;
   const canReadEvents = hasPermission(useAccess(), 'events.read');
   const since = formatDubai(asset.statusSince);
   const located = formatDubai(asset.locationAt);
@@ -104,9 +139,9 @@ export function AssetDetails({ asset, project }: { asset: ProjectAssetItem; proj
         </Row>
         <Row label="Last packet">
           <Freshness
-            lastPacketAt={asset.lastPacketAt}
-            stale={asset.stale}
-            offline={asset.offline}
+            lastPacketAt={latest ? latest.ts : asset.lastPacketAt}
+            stale={(latest ?? asset).stale}
+            offline={(latest ?? asset).offline}
             className="text-sm"
           />
         </Row>
@@ -132,17 +167,10 @@ export function AssetDetails({ asset, project }: { asset: ProjectAssetItem; proj
           )}
         </Row>
       </dl>
-      <section aria-label="Latest values">
-        <h3 className="mb-2 text-xs font-medium tracking-wide text-fg-muted uppercase">
-          Latest values
-        </h3>
-        <LatestValues asset={asset} projectId={projectId} />
-      </section>
+      <LiveReadings key={asset.id} asset={asset} card={card} />
       {canReadEvents ? (
         <section aria-label="Recent DATOMS events">
-          <h3 className="mb-2 text-xs font-medium tracking-wide text-fg-muted uppercase">
-            Recent DATOMS events
-          </h3>
+          <SectionTitle>Recent DATOMS events</SectionTitle>
           <AssetRecentEvents assetId={asset.id} limit={5} />
         </section>
       ) : null}
@@ -171,7 +199,7 @@ export function AssetDetails({ asset, project }: { asset: ProjectAssetItem; proj
           context: 'asset_panel',
           project,
           asset: { id: asset.id, name: asset.name },
-          dataFrom: asset.lastPacketAt,
+          dataFrom: latest ? shownValuesTime(latest) : asset.lastPacketAt,
         }}
       />
     </div>

@@ -352,14 +352,15 @@ describe('asset side panel (S4-07)', () => {
     await user.click(within(rows).getByRole('button', { name: /Diesel generator DG-01/ }));
     const panel = await screen.findByRole('region', { name: 'Selected asset' });
     expect(within(panel).getByText('Diesel generator')).toBeInTheDocument(); // type
-    expect(within(panel).getByText('running')).toBeInTheDocument(); // DATOMS status as text
+    const status = within(panel).getByText('DATOMS status').closest('div')!;
+    expect(within(status).getByText('running')).toBeInTheDocument(); // DATOMS status as text
     expect(within(panel).getByText('Status since')).toBeInTheDocument();
     expect(within(panel).getByText('observed by Nexus')).toBeInTheDocument();
     expect(within(panel).getByText(/Updated/)).toBeInTheDocument(); // last packet
     expect(within(panel).getByText(/Location time/)).toBeInTheDocument();
-    // Latest values: the approved energy values from the energy summary, as reported.
+    // Latest values: every value of the device card read, as reported (test/asset-panel.test.tsx).
     const values = await within(panel).findByLabelText('Diesel generator DG-01 latest values');
-    expect(within(values).getByText('312.5 kW')).toBeInTheDocument();
+    expect(await within(values).findByText('312.5 kW')).toBeInTheDocument();
     expect(within(panel).getByRole('link', { name: 'Open the equipment page' })).toHaveAttribute(
       'href',
       `/projects/${project.id}/equipment`,
@@ -369,18 +370,6 @@ describe('asset side panel (S4-07)', () => {
       'href',
       `/assets/${byName('Diesel generator DG-01').id}`,
     );
-  });
-
-  it('says plainly that values for other assets arrive with the device card (S6-02), and invents none', async () => {
-    const user = userEvent.setup();
-    renderPage();
-    const rows = await list();
-    await user.click(within(rows).getByRole('button', { name: /Forklift F-01/ }));
-    const panel = await screen.findByRole('region', { name: 'Selected asset' });
-    expect(within(panel).getByText('Stale')).toBeInTheDocument();
-    expect(
-      await within(panel).findByText(/Latest values for this asset are not available here yet/),
-    ).toBeInTheDocument();
   });
 
   it('shows "—" for every missing value: no status, no packet, no make', async () => {

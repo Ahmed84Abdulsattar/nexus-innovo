@@ -166,7 +166,9 @@ describe('project page: 60 s refresh (S4-06)', () => {
     const panel = await screen.findByRole('region', { name: 'Selected asset' });
     await waitFor(() => expect(pin(crane.id)?.colorKey).toBe('running'));
     expect(pin(crane.id)?.selected).toBe(true);
-    expect(within(panel).getByText('running')).toBeInTheDocument();
+    // The panel's status row: the same list item as the pin (the timeline below has its own words).
+    const statusRow = within(panel).getByText('DATOMS status').closest('div')!;
+    expect(within(statusRow).getByText('running')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Satellite' }));
     expect(screen.getByTestId('adapter')).toHaveAttribute('data-mode', 'satellite');
@@ -178,7 +180,7 @@ describe('project page: 60 s refresh (S4-06)', () => {
     await waitFor(() => expect(pin(crane.id)?.colorKey).toBe('off'));
 
     // The status is text too (never colour alone), in the open panel.
-    expect(within(panel).getByText('stopped')).toBeInTheDocument();
+    expect(within(statusRow).getByText('stopped')).toBeInTheDocument();
     expect(pin(crane.id)?.selected).toBe(true);
     expect(pins()).toHaveLength(pinCount);
     // The map was not re-created, and the camera was not moved.
