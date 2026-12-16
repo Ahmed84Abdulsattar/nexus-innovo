@@ -131,7 +131,8 @@ export const adminSourceSiteSchema = z.object({
   assetCount: z.number().int().min(0),
   /**
    * `POST /admin/source-sites/{id}/retire` would be accepted now: the record is not retired and the site was missing from
-   * the last `catalogue.retire_after_misses` complete site lists, the worker's own rule (docs/07 section 6, D21-06j).
+   * the last `catalogue.retire_after_misses` complete site lists, the worker's own rule, the newest read in the last 24 hours
+   * (docs/07 section 6, D21-06j).
    * Always sent; optional only for older clients (additive).
    */
   retirable: z.boolean().optional(),

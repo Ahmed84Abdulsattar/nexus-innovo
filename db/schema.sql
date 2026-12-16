@@ -821,6 +821,8 @@ CREATE TRIGGER source_site_touch BEFORE UPDATE ON core.source_site
 -- Admin action "retire this site" (migration 0023, D21-06j, Q123): an API session (role membership, the 0011 pattern)
 -- may only set retired_at, never clear or move it (the catalogue sync brings a site back), and on a link only while it is
 -- in force and its site record is retired. The value is stamped now(). SQLSTATE 42501 otherwise.
+-- A login must not be a member of both app roles: it would count as the API, so a catalogue sync running as it could
+-- never bring a site back.
 CREATE FUNCTION core.api_site_retire_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp

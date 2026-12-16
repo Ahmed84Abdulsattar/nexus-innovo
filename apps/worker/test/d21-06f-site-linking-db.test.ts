@@ -1394,18 +1394,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     /** `POST /admin/source-sites/{id}/retire`: the identity lock, the record, its link in force. */
     async function adminRetire(siteId: string): Promise<void> {
       expect(await missing(siteId)).toBe(true);
-      await asApi(async (c) => {
-        await lockIdentity(c);
-        await c.query(`SELECT 1 FROM core.source_site WHERE external_id = $1 FOR UPDATE`, [siteId]);
-        await c.query(`UPDATE core.source_site SET retired_at = now() WHERE external_id = $1`, [
-          siteId,
-        ]);
-        await c.query(
-          `UPDATE core.project_source SET retired_at = now()
-            WHERE external_id = $1 AND unlinked_at IS NULL AND retired_at IS NULL`,
-          [siteId],
-        );
-      });
+      await asApi((c) => retireRows(c, siteId));
+    }
+    async function retireRows(c: pg.PoolClient, siteId: string): Promise<void> {
+      await lockIdentity(c);
+      await c.query(`SELECT 1 FROM core.source_site WHERE external_id = $1 FOR UPDATE`, [siteId]);
+      await c.query(`UPDATE core.source_site SET retired_at = now() WHERE external_id = $1`, [
+        siteId,
+      ]);
+      await c.query(
+        `UPDATE core.project_source SET retired_at = now()
+          WHERE external_id = $1 AND unlinked_at IS NULL AND retired_at IS NULL`,
+        [siteId],
+      );
     }
     const blockedBy = (warnings: CatalogueWarning[]) =>
       warnings.flatMap((w) => (w.code === 'site_retire_blocked' ? [w.reason] : []));
@@ -1475,6 +1476,70 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await todosOf('OLD')).toMatchObject([{ status: 'linked' }]);
       expect((await projectOf('OLD')).retired).toBe(false);
       expect(await missing('OLD')).toBe(false);
+    });
+
+    it('a listed site comes back in the same run when an admin retire commits while its record is written', async () => {
+      await createFrom('S1', 'S2');
+      const at = new Date(clock + 60 * 60_000);
+      const pidOf = async (c: pg.PoolClient) =>
+        (await c.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+      const workerWaitsFor = async (pid: number) => {
+        for (let i = 0; i < 120; i++) {
+          const rows = await q(
+            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+               AND application_name = 'd21-06f-worker' AND $1 = ANY (pg_blocking_pids(pid))`,
+            [pid],
+          );
+          if (rows.length > 0) return;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        throw new Error('the worker never waited for that session');
+      };
+      const holder = await adminPool.connect();
+      let writing: ReturnType<typeof repo.upsertSites> | undefined;
+      try {
+        // The worker's insert is done and its field update of S2 waits here, so the retire of S1 starts between the
+        // statements of its transaction (the insert itself would wait for an open change of S1).
+        await holder.query('BEGIN');
+        await holder.query(`SELECT 1 FROM core.source_site WHERE external_id = 'S2' FOR UPDATE`);
+        writing = repo.upsertSites('datoms', [site('S1'), site('S2', { name: 'Renamed' })], at);
+        await workerWaitsFor(await pidOf(holder));
+        await asApi(async (c) => {
+          await retireRows(c, 'S1');
+          const pid = await pidOf(c);
+          await holder.query('COMMIT');
+          await workerWaitsFor(pid); // for the record of S1
+        });
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+      expect(await writing).toEqual({ inserted: 0, updated: 1, unchanged: 1, reappeared: 1 });
+      expect(await recordRetired('S1')).toBe(false);
+      const [row] = await q(`SELECT last_seen_at FROM core.source_site WHERE external_id = 'S1'`);
+      expect(row!['last_seen_at']).toEqual(at);
+    });
+
+    it('a link an admin retire holds stays retired when the worker refreshes it', async () => {
+      await createFrom('S1', 'S2');
+      const at = new Date(clock + 60 * 60_000);
+      const sites = ['S2', 'S1'].map((id) => ({ externalId: id, name: `Site ${id}` }));
+      let resolving: ReturnType<typeof repo.resolveSites> | undefined;
+      await asApi(async (c) => {
+        await retireRows(c, 'S1');
+        // The worker reads the link as active, then waits for its row.
+        resolving = repo.resolveSites('datoms', sites, DEFAULT_LINKING_SETTINGS, at);
+        await workerWaits();
+      });
+      await resolving;
+      expect(await recordRetired('S1')).toBe(true);
+      expect((await linksOf('S1'))[0]!.retired).toBe(true);
+      // The other link of the batch is refreshed as always.
+      expect(
+        await q(
+          `SELECT last_seen_at, retired_at FROM core.project_source WHERE external_id = 'S2'`,
+        ),
+      ).toEqual([{ last_seen_at: at, retired_at: null }]);
     });
   },
 );

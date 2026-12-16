@@ -354,6 +354,36 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('retire a source site (D21-0
       expect((await retire(s.id)).statusCode).toBe(200);
     });
 
+    it('only while the site list is read: the newest counted list is at most 24 hours old (L3)', async () => {
+      const s = await site(100);
+      const lists = async (...newestMinutesAgo: number[]) => {
+        await q(`TRUNCATE integration.sync_run`);
+        await run(50, COMPLETE);
+        for (const minutes of newestMinutesAgo) {
+          await run(0, COMPLETE);
+          await q(
+            `UPDATE integration.sync_run SET started_at = now() - make_interval(mins => $1::int)
+              WHERE id = (SELECT max(id) FROM integration.sync_run)`,
+            minutes,
+          );
+        }
+      };
+      await lists(24 * 60 + 2);
+      // A run that could not read the list does not make the old ones count again.
+      await run(0, { state: 'forbidden', complete: false, listed: 0 });
+      await expectRefused(s);
+      // A longer wait before a project retires does not allow an older list.
+      await q(
+        `INSERT INTO core.setting (key, value) VALUES ('catalogue.retire_project_after_hours', '720')`,
+      );
+      await expectRefused(s);
+      await q(`DELETE FROM core.setting WHERE key = 'catalogue.retire_project_after_hours'`);
+
+      await lists(24 * 60 - 2);
+      expect((await list(`?q=${s.externalId}`))[0]!.retirable).toBe(true);
+      expect((await retire(s.id)).statusCode).toBe(200);
+    });
+
     it('no run on record, or an invalid setting: nothing is missing', async () => {
       const s = await site(5);
       await q(`UPDATE core.setting SET value = '0' WHERE key = 'catalogue.retire_after_misses'`);

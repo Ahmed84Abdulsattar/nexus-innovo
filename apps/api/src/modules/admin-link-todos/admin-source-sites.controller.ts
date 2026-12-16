@@ -65,14 +65,14 @@ export class AdminSourceSitesController {
   @ApiOperation({
     summary: 'Retire a source site that the source no longer lists',
     description:
-      'For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record and the link back. Retiring a retired site changes nothing.',
+      'For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them, the newest read in the last 24 hours); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record and the link back, but never a project that has already retired: for that an admin unlinks the site, restores the project and links the site again. Clearing one stuck site can let the next sync retire other missing sites by itself, and their projects can follow after 24 hours. Retiring a retired site changes nothing.',
   })
   @Post(':id/retire')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The site after the change.', type: AdminSourceSiteDto })
   @ApiConflictCodes(
     ['source_site_not_missing'],
-    'The source still lists the site, or it is not missing for long enough.',
+    'The source still lists the site, it is not missing for long enough, or no complete site list was read in the last 24 hours.',
   )
   async retire(
     @CurrentAuth() auth: CurrentAuthValue,

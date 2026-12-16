@@ -447,7 +447,9 @@ Added 2026-12-16. Rule and effect: `docs/07` §6; endpoint: `docs/10`; grants: `
 - Tests: `apps/api/test/admin-source-site-retire-db.test.ts`, `db/test/source-site-admin-retire.test.ts`, the D21-06j block of `apps/worker/test/d21-06f-site-linking-db.test.ts`, and cases in the busy-data, guard, OpenAPI and permission matrix tests.
 - Decisions: Q240 to Q242.
 
-**To do, web part:** the action in the `SiteState` block of `SourceSitesTab.tsx`, offered when `retirable` is true, with a confirm and a reason; words for 409 `source_site_not_missing`; the `site_retire_blocked` advice on the integration page points to it.
+**To do, web part:** the action in the `SiteState` block of `SourceSitesTab.tsx`, offered when `retirable` is true, with a confirm and a reason; words for 409 `source_site_not_missing`; the `site_retire_blocked` advice on the integration page points to it. The confirm dialog says:
+- if DATOMS lists the site again, the site and its link come back by themselves, but a project that has already retired does not: the way back is to unlink the site, restore the project and link the site again;
+- clearing one stuck site can let the next catalogue run retire other missing sites by itself, and their projects can follow after 24 hours.
 
 ## 4. Order of work
 

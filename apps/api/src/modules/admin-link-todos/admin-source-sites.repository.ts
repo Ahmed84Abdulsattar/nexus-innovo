@@ -4,6 +4,7 @@ import {
   type AdminSourceSite,
   type AdminSourceSiteLink,
   type AdminSourceSiteListQuery,
+  RETIRE_PROJECT_AFTER_HOURS_RANGE,
   hasNoControlCharacters,
   SOURCE_NAME_MAX_CHARS,
 } from '@nexus/shared';
@@ -114,9 +115,17 @@ type MissingBefore = ReadonlyMap<string, Date>;
 const RETIRE_AFTER_MISSES_KEY = 'catalogue.retire_after_misses';
 
 /**
+ * The site list must have been read within the shortest wait before a project retires (24 hours, D21-06f). A list that is
+ * no longer read (the key lost the permission, or `catalogue.sites_enabled` is off) could never bring a site back that
+ * was retired by mistake. The fixed lower bound, not the stored setting: a longer wait must not allow an older list.
+ */
+const NEWEST_WALK_MAX_AGE_MS = RETIRE_PROJECT_AFTER_HOURS_RANGE.min * 60 * 60_000;
+
+/**
  * The worker's own miss rule (docs/07 section 6), read after its last run: a site is missing when its last sighting is
  * before the start of the oldest of the last `catalogue.retire_after_misses` complete, non-empty site walks. The worker
- * refuses to run on an invalid setting, so no site is missing then.
+ * refuses to run on an invalid setting, so no site is missing then. Stricter than the worker in one point: no site of a
+ * source is missing while the newest of those walks is older than `NEWEST_WALK_MAX_AGE_MS`.
  */
 async function loadMissingBefore(
   db: Database,
@@ -131,6 +140,8 @@ async function loadMissingBefore(
   const misses = z.number().int().min(1).safeParse(setting?.value);
   if (!misses.success) return out;
   for (const system of new Set(sourceSystems)) {
+    const newest = await loadSiteRetireBaseline(db, system, 1);
+    if (!newest || Date.now() - newest.getTime() > NEWEST_WALK_MAX_AGE_MS) continue;
     const before = await loadSiteRetireBaseline(db, system, misses.data);
     if (before) out.set(system, before);
   }
@@ -241,7 +252,8 @@ export class AdminSourceSitesRepository {
    * retirement: the to-do item when an asset still names the site, and the project once the wait is over.
    *
    * 404 unknown site; 409 when the site is not missing, because the next run would bring it back or the source may
-   * still have it. A record that is already retired is answered as it is: nothing is written or audited.
+   * still have it (or when the site list is no longer read, see NEWEST_WALK_MAX_AGE_MS). A record that is already
+   * retired is answered as it is: nothing is written or audited.
    */
   async retire(
     access: AccessContext,
@@ -265,7 +277,7 @@ export class AdminSourceSitesRepository {
         if (!isMissing(site, await loadMissingBefore(trx, [site.source_system]))) {
           throw conflict(
             'source_site_not_missing',
-            'The source still lists this site, or it has not been missing from enough complete site lists yet.',
+            'The source still lists this site, it has not been missing from enough complete site lists yet, or no complete site list was read in the last 24 hours.',
           );
         }
 
