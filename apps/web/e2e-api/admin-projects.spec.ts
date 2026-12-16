@@ -66,6 +66,41 @@ async function seed() {
   });
 }
 
+/** A project as an administrator left it, for a test that does not start with the form. */
+async function createProject(): Promise<{ id: string }> {
+  let id = '';
+  await withDb(async (q) => {
+    const { rows } = await q(
+      "INSERT INTO core.project (name, state, state_origin) VALUES ($1, 'active', 'admin') RETURNING id",
+      [PROJECT],
+    );
+    id = (rows[0] as { id: string }).id;
+  });
+  return { id };
+}
+
+/** Links in force of the seeded site, as stored. */
+async function linksOf(): Promise<number> {
+  let count = 0;
+  await withDb(async (q) => {
+    const { rows } = await q(
+      'SELECT 1 FROM core.project_source WHERE external_id = $1 AND unlinked_at IS NULL',
+      [SITE],
+    );
+    count = rows.length;
+  });
+  return count;
+}
+
+/** Another administrator puts an asset in a project, after the page under test read its list. */
+const moveBehindThePage = (name: string, project: string) =>
+  withDb(async (q) => {
+    await q(
+      'UPDATE core.asset SET project_id = (SELECT id FROM core.project WHERE name = $2) WHERE name = $1',
+      [name, project],
+    );
+  });
+
 /** The demo user is there before the app starts, as after a reload. */
 const startAs = (page: Page, who: string) =>
   page.addInitScript((user) => sessionStorage.setItem('nexus.devAuth.user', user), who);
@@ -162,7 +197,16 @@ for (const width of [1440, 768, 390]) {
         .getByLabel('DATOMS site', { exact: true })
         .selectOption({ label: `${SITE_NAME} (${SITE})` });
       await shot('link');
+      // Enter in the search box sends nothing (M2).
+      await page.getByLabel('Find a site').press('Enter');
+      await expect(page.getByRole('alertdialog')).toHaveCount(0);
       await page.getByRole('button', { name: 'Link this site' }).click();
+      const ask = page.getByRole('alertdialog', { name: 'Link this site?' });
+      await expect(ask).toContainText(`${SITE_NAME} with site id ${SITE} (datoms)`);
+      await expect(ask).toContainText('also sees its earlier readings');
+      expect(await linksOf()).toBe(0);
+      await shot('link-ask');
+      await ask.getByRole('button', { name: 'Link site' }).click();
       await notice(page, /^Linked site/);
       await expect(page.getByRole('heading', { level: 3, name: SITE_NAME })).toBeVisible();
       await expect(page.getByText('Water Treatment Plant')).toBeVisible();
@@ -179,6 +223,7 @@ for (const width of [1440, 768, 390]) {
         .getByLabel('DATOMS site', { exact: true })
         .selectOption({ label: `${SITE_NAME} (${SITE})` });
       await page.getByRole('button', { name: 'Link this site' }).click();
+      await ask.getByRole('button', { name: 'Link site' }).click();
       await notice(page, /^Linked site/);
       // The two sides stay in their own columns, the long position included.
       const spilled = await page.evaluate(() =>
@@ -258,6 +303,31 @@ for (const width of [1440, 768, 390]) {
       await page.getByRole('button', { name: 'Restore project' }).click();
       await dialog.getByRole('button', { name: 'Restore project' }).click();
       await notice(page, /is active again/);
+    });
+
+    test('an asset that another admin placed in the meantime is asked about, not moved', async ({
+      page,
+    }) => {
+      const { id } = await createProject();
+      await startAs(page, 'admin');
+      await page.goto(`/admin/projects/${id}?tab=equipment`, { waitUntil: 'domcontentloaded' });
+      await page.getByRole('button', { name: 'Add equipment' }).click();
+      const add = page.getByRole('region', { name: 'Add equipment' });
+      await add.getByLabel('Search name').fill(TAG);
+      await add.getByRole('checkbox', { name: NEW_UNIT }).check();
+      await moveBehindThePage(NEW_UNIT, OTHER);
+      await add.getByRole('button', { name: 'Add to this project' }).click();
+      const ask = page.getByRole('alertdialog');
+      await expect(ask).toContainText('The equipment changed in the meantime');
+      await expect(ask).toContainText(`1 asset leaves ${OTHER}`);
+      await checkPage(page, `admin-projects-${width}-changed`);
+      await ask.getByRole('button', { name: 'Move', exact: true }).click();
+      await notice(page, /^Added 1 asset to/);
+      await expect(
+        page
+          .getByRole('list', { name: 'Assets in this project' })
+          .getByRole('checkbox', { name: NEW_UNIT }),
+      ).toBeVisible();
     });
 
     test('a viewer gets the not-found page', async ({ page }) => {

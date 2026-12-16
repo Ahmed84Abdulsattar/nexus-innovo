@@ -63,7 +63,11 @@ export function DetailsTab({ project }: { project: AdminProject }) {
           notice.say('Saved.');
         },
         onError: (error) => {
-          const refused = describeProjectProblem(error, 'save');
+          const refused = describeProjectProblem(
+            error,
+            'save',
+            !allProjects && ('name' in body || 'code' in body),
+          );
           setProblem(refused);
           setErrors(refused.fields);
         },

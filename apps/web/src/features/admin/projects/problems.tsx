@@ -115,6 +115,12 @@ function wordsOf(code: ProblemCode, action: ProjectAction): Words | undefined {
         message:
           'At least one chosen asset was retired in the meantime, so nothing was added. Clear the selection and choose again.',
       };
+    case 'asset_project_changed':
+      return {
+        title: 'The equipment changed in the meantime',
+        message:
+          'At least one chosen asset is no longer where this page showed it, so nothing was added.',
+      };
     case 'data_busy':
       return {
         title: 'Nexus was busy',
@@ -126,7 +132,12 @@ function wordsOf(code: ProblemCode, action: ProjectAction): Words | undefined {
 }
 
 /** Why the API refused a change, in plain words: what was refused, that nothing changed, and what to do. */
-export function describeProjectProblem(error: unknown, action: ProjectAction): ProjectProblem {
+export function describeProjectProblem(
+  error: unknown,
+  action: ProjectAction,
+  /** A `save`: whether it changed the name or the code, which this person's role does not allow. */
+  needsAllProjects = action !== 'save',
+): ProjectProblem {
   const view = describeError(error);
   const detail = view.problemDetail ? { detail: view.problemDetail } : {};
 
@@ -173,7 +184,7 @@ export function describeProjectProblem(error: unknown, action: ProjectAction): P
       };
     }
     if (status === 403) {
-      const message = NEEDS_ALL_PROJECTS[action];
+      const message = needsAllProjects ? NEEDS_ALL_PROJECTS[action] : undefined;
       return { title: 'Not allowed', message: message ?? view.message, fields: {} };
     }
     if (status === 404) {
@@ -195,6 +206,11 @@ export function describeProjectProblem(error: unknown, action: ProjectAction): P
     fields: {},
   };
 }
+
+/** Someone else moved a chosen asset after this page read it. */
+export const isAssetProjectChanged = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  (error.problem as { code?: string } | undefined)?.code === 'asset_project_changed';
 
 export function ProjectProblemNote({ problem }: { problem: ProjectProblem }) {
   return (

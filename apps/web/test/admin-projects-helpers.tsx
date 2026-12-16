@@ -1,17 +1,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router';
 import { vi } from 'vitest';
 import type {
   AdminAsset,
   AdminProject,
+  AdminProjectAssetsAssign,
   AdminProjectSource,
   AdminSourceSite,
   PermissionKey,
 } from '@nexus/shared';
+import { useAdminProjectsGuard } from '../src/api/queries';
 import { AccessProvider, type Access } from '../src/auth';
 import { adminProjectsRoute } from '../src/features/admin';
 import { server } from '../src/test/server';
@@ -245,8 +248,13 @@ export function mockAdminProjects(
       return HttpResponse.json(link);
     }),
     on('post', '/projects/:id/assets', ({ id }, { body }) => {
-      const chosen = assets.filter((a) => (body as { assetIds: string[] }).assetIds.includes(a.id));
+      const { assetIds, expectedProjects = [] } = body as AdminProjectAssetsAssign;
+      const chosen = assets.filter((a) => assetIds.includes(a.id));
       const changed = chosen.filter((a) => a.projectId !== id);
+      const expected = new Map(expectedProjects.map((e) => [e.assetId, e.projectId]));
+      if (changed.some((a) => expected.has(a.id) && expected.get(a.id) !== a.projectId)) {
+        return problem(409, 'asset_project_changed');
+      }
       for (const a of changed) {
         a.projectId = String(id);
         a.projectName = find(id)!.name;
@@ -313,24 +321,38 @@ export const ADMIN_KEYS: PermissionKey[] = [
   'project.read',
 ];
 
+/** As in the app shell. */
+function Guard() {
+  useAdminProjectsGuard();
+  return null;
+}
+
 export function openProjects(
   path: string,
   access: { permissions?: PermissionKey[]; allProjects?: boolean } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const value: Access = {
-    status: 'signed-in',
-    permissions: access.permissions ?? ADMIN_KEYS,
-    allProjects: access.allProjects ?? true,
-  };
+  let setAccess!: (next: Access) => void;
+  function App() {
+    const [value, change] = useState<Access>({
+      status: 'signed-in',
+      permissions: access.permissions ?? ADMIN_KEYS,
+      allProjects: access.allProjects ?? true,
+      userId: 'user-1',
+      scopeKey: 'scope-1',
+    });
+    setAccess = change;
+    return (
+      <AccessProvider access={value}>
+        <Guard />
+        <Outlet />
+      </AccessProvider>
+    );
+  }
   const router = createMemoryRouter(
     [
       {
-        element: (
-          <AccessProvider access={value}>
-            <Outlet />
-          </AccessProvider>
-        ),
+        element: <App />,
         hydrateFallbackElement: <p>Opening</p>,
         children: [adminProjectsRoute],
       },
@@ -342,7 +364,14 @@ export function openProjects(
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { user: userEvent.setup(), router, client, ...utils };
+  return {
+    user: userEvent.setup(),
+    router,
+    client,
+    /** `/v1/me` answered something else: another person, another scope, or signed out. */
+    changeAccess: (next: Access) => act(() => setAccess(next)),
+    ...utils,
+  };
 }
 
 /** matchMedia at a width, so the page picks its phone, tablet or desktop layout. */

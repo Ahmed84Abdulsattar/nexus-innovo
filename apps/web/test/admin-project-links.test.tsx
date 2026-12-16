@@ -22,6 +22,21 @@ const EQUIPMENT = `/admin/projects/${A}?tab=equipment`;
 
 afterEach(() => vi.unstubAllGlobals());
 
+type User = ReturnType<typeof openProjects>['user'];
+
+/** Presses "Link site" in the question, and returns the dialog. */
+const confirmLink = async (user: User) => {
+  const dialog = await screen.findByRole('alertdialog', { name: 'Link this site?' });
+  await user.click(within(dialog).getByRole('button', { name: 'Link site' }));
+  return dialog;
+};
+
+/** The body of an add: each asset with the project the person was shown. */
+const from = (...assets: [number, string | null][]) => ({
+  assetIds: assets.map(([n]) => ID(n)),
+  expectedProjects: assets.map(([n, projectId]) => ({ assetId: ID(n), projectId })),
+});
+
 const card = async (name: string) =>
   (await screen.findByRole('heading', { level: 3, name })).closest('article') as HTMLElement;
 
@@ -128,7 +143,10 @@ describe('the DATOMS sites of a project', () => {
     expect(Object.fromEntries(asked)).toMatchObject({ linked: 'false', status: 'active' });
 
     await user.click(screen.getByRole('button', { name: 'Link this site' }));
-    expect(await screen.findByText(/Linked site Site 31 to Marina Tower/)).toHaveFocus();
+    await confirmLink(user);
+    await waitFor(() =>
+      expect(screen.getByText(/Linked site Site 31 to Marina Tower/)).toHaveFocus(),
+    );
     expect(sent('POST', `/projects/${A}/sources`)).toEqual([
       { sourceSystem: 'datoms', externalId: 'S-31', feedsFields: false },
     ]);
@@ -151,6 +169,9 @@ describe('the DATOMS sites of a project', () => {
     await user.type(screen.getByLabelText('Site id'), ' 4127 ');
     await user.click(screen.getByRole('checkbox', { name: /fill the position and type/ }));
     await user.click(screen.getByRole('button', { name: 'Link this site' }));
+    expect(await confirmLink(user)).toHaveTextContent(
+      'The site with id 4127 (datoms) will be linked to Marina Tower.',
+    );
     await screen.findByText(/Linked site 4127/);
     expect(sent('POST', `/projects/${A}/sources`)).toEqual([
       { sourceSystem: 'datoms', externalId: '4127', feedsFields: true },
@@ -172,10 +193,67 @@ describe('the DATOMS sites of a project', () => {
     await screen.findByRole('option', { name: 'Site 31 (S-31)' });
     await user.selectOptions(screen.getByLabelText('DATOMS site'), 'Site 31 (S-31)');
     await user.click(screen.getByRole('button', { name: 'Link this site' }));
-    const alert = await screen.findByRole('alert');
+    const dialog = await confirmLink(user);
+    const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent(text);
     expect(alert).not.toHaveTextContent('RAW DETAIL');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByLabelText('DATOMS site')).toHaveDisplayValue('Site 31 (S-31)');
+  });
+
+  it('Enter in the search links nothing, and a link is asked about first (M2)', async () => {
+    const { calls } = mockAdminProjects({ sites: [site(31), site(32)] });
+    const { user, container } = openProjects(SITES);
+    await user.click(await screen.findByRole('button', { name: 'Link a site' }));
+    await screen.findByRole('option', { name: 'Site 31 (S-31)' });
+    await user.selectOptions(screen.getByLabelText('DATOMS site'), 'Site 31 (S-31)');
+    await user.type(screen.getByLabelText('Find a site'), '32{Enter}');
+    await waitFor(() =>
+      expect(
+        calls
+          .filter((c) => c.path === '/source-sites')
+          .at(-1)!
+          .query.get('q'),
+      ).toBe('32'),
+    );
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    const link = screen.getByRole('button', { name: 'Link this site' });
+    await user.click(link);
+    const dialog = await screen.findByRole('alertdialog', { name: 'Link this site?' });
+    expect(dialog).toHaveTextContent(
+      'Site 31 with site id S-31 (datoms) will be linked to Marina Tower.',
+    );
+    expect(dialog).toHaveTextContent(
+      'At the next catalogue run, the equipment of this site that was never in a project joins this one.',
+    );
+    expect(dialog).toHaveTextContent('also sees its earlier readings');
+    expect(dialog).toHaveTextContent(
+      'Unlinking the site later does not take that equipment out again.',
+    );
+    expect(await violations(container.ownerDocument.body)).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(link).toHaveFocus());
+
+    // Enter in a typed id asks too.
+    await user.click(screen.getByRole('radio', { name: 'Type a site id' }));
+    await user.type(screen.getByLabelText('Source system'), 'datoms');
+    await user.type(screen.getByLabelText('Site id'), '4127{Enter}');
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('4127');
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+  });
+
+  it('a scoped administrator is told that an unlink cannot be undone by them (L4)', async () => {
+    const UNDO = /only an administrator whose role covers all projects can link the site again/;
+    mockAdminProjects({ projects: [project({ sources: [source(11)] })] });
+    const { user, unmount } = openProjects(SITES, { allProjects: false });
+    await user.click(await screen.findByRole('button', { name: /^Unlink/ }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(UNDO);
+    unmount();
+    const { user: admin } = openProjects(SITES);
+    await admin.click(await screen.findByRole('button', { name: /^Unlink/ }));
+    expect(await screen.findByRole('alertdialog')).not.toHaveTextContent(UNDO);
   });
 
   it('without the site list permission only an id can be typed, and the list is never asked for', async () => {
@@ -303,7 +381,7 @@ describe('the equipment of a project', () => {
     expect(await violations(container)).toEqual([]);
     await user.click(screen.getByRole('button', { name: 'Add to this project' }));
     expect(await screen.findByText('Added 2 assets to Marina Tower.')).toBeInTheDocument();
-    expect(sent('POST', `/projects/${A}/assets`)).toEqual([{ assetIds: [ID(24), ID(25)] }]);
+    expect(sent('POST', `/projects/${A}/assets`)).toEqual([from([24, null], [25, null])]);
     expect(await screen.findByRole('checkbox', { name: /Generator 24/ })).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
@@ -331,7 +409,203 @@ describe('the equipment of a project', () => {
     dialog = await screen.findByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Move and add' }));
     expect(await screen.findByText('Added 2 assets to Marina Tower.')).toBeInTheDocument();
-    expect(sent('POST', `/projects/${A}/assets`)).toEqual([{ assetIds: [ID(24), ID(26)] }]);
+    expect(sent('POST', `/projects/${A}/assets`)).toEqual([from([24, null], [26, B])]);
+  });
+
+  describe('an asset that someone else moved after the list was read (M1)', () => {
+    const CHANGED = 'The equipment changed in the meantime';
+
+    it('shown as in no project, now in another: nothing is added, then the move is asked about', async () => {
+      const data = seed();
+      const { sent, assets } = mockAdminProjects(data);
+      const { user } = openProjects(EQUIPMENT);
+      await openAdd(user);
+      await user.click(screen.getByRole('checkbox', { name: /Generator 24/ }));
+      await user.click(screen.getByRole('checkbox', { name: /Generator 25/ }));
+      // Another search: the list no longer holds the chosen asset, so only a new read can tell where it is.
+      const panel = screen.getByRole('region', { name: 'Add equipment' });
+      await user.type(within(panel).getByLabelText('Search name'), '25');
+      await waitFor(() =>
+        expect(screen.queryByRole('checkbox', { name: /Generator 24/ })).toBeNull(),
+      );
+      Object.assign(
+        assets.find((a) => a.id === ID(24))!,
+        inB,
+      );
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent(/1 asset leaves Creek Yard:\s*Generator 24/);
+      expect(dialog).toHaveTextContent('1 asset in no project yet is added too.');
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(CHANGED);
+      expect(within(dialog).getByRole('alert')).toHaveTextContent('confirm again');
+      expect(dialog).not.toHaveTextContent('RAW DETAIL');
+      expect(assets.find((a) => a.id === ID(25))!.projectId).toBeNull();
+      await user.click(within(dialog).getByRole('button', { name: 'Move and add' }));
+      expect(await screen.findByText('Added 2 assets to Marina Tower.')).toBeInTheDocument();
+      expect(sent('POST', `/projects/${A}/assets`)).toEqual([
+        from([24, null], [25, null]),
+        from([24, B], [25, null]),
+      ]);
+      expect(screen.queryByText(/^[1-9]\d* chosen/)).toBeNull();
+    });
+
+    it('moved on while the question was open: it is asked again with the new project', async () => {
+      const data = seed();
+      data.projects.push(project({ id: ID(3), name: 'Palm Depot' }));
+      const { sent, assets } = mockAdminProjects(data);
+      const { user } = openProjects(EQUIPMENT);
+      await openAdd(user);
+      await user.selectOptions(screen.getByLabelText('Which assets'), 'In a project');
+      await user.click(await screen.findByRole('checkbox', { name: /Generator 26/ }));
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('leaves Creek Yard');
+      Object.assign(
+        assets.find((a) => a.id === ID(26))!,
+        {
+          projectId: ID(3),
+          projectName: 'Palm Depot',
+        },
+      );
+      await user.click(within(dialog).getByRole('button', { name: 'Move' }));
+      await waitFor(() => expect(dialog).toHaveTextContent('leaves Palm Depot'));
+      expect(dialog).not.toHaveTextContent('Creek Yard');
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(CHANGED);
+      await user.click(within(dialog).getByRole('button', { name: 'Move' }));
+      await screen.findByText('Added 1 asset to Marina Tower.');
+      expect(sent('POST', `/projects/${A}/assets`)).toEqual([from([26, B]), from([26, ID(3)])]);
+    });
+
+    it('taken out of its project: the question closes, the choice stays, and it can be added', async () => {
+      const { sent, assets } = mockAdminProjects(seed());
+      const { user } = openProjects(EQUIPMENT);
+      await openAdd(user);
+      await user.selectOptions(screen.getByLabelText('Which assets'), 'In a project');
+      await user.click(await screen.findByRole('checkbox', { name: /Generator 26/ }));
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      const dialog = await screen.findByRole('alertdialog');
+      Object.assign(
+        assets.find((a) => a.id === ID(26))!,
+        { projectId: null, projectName: null },
+      );
+      await user.click(within(dialog).getByRole('button', { name: 'Move' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(screen.getByRole('alert')).toHaveTextContent('1 asset is still chosen. Add it again.');
+      expect(screen.getByText('1 chosen')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      await screen.findByText('Added 1 asset to Marina Tower.');
+      expect(sent('POST', `/projects/${A}/assets`).at(-1)).toEqual(from([26, null]));
+    });
+
+    it('what is already here or gone leaves the choice', async () => {
+      const { assets, refuse } = mockAdminProjects(seed());
+      const { user } = openProjects(EQUIPMENT);
+      await openAdd(user);
+      const panel = screen.getByRole('region', { name: 'Add equipment' });
+      await user.click(within(panel).getByRole('button', { name: 'Choose all shown' }));
+      // Between the list and the answer: one came into this project, one was retired.
+      refuse.set(`POST /projects/${A}/assets`, () => {
+        Object.assign(
+          assets.find((a) => a.id === ID(24))!,
+          inA,
+        );
+        assets.find((a) => a.id === ID(25))!.retired = true;
+        return problem(409, 'asset_project_changed');
+      });
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('1 asset is already in this project.');
+      expect(alert).toHaveTextContent('1 asset is retired or no longer available to you');
+      expect(alert).toHaveTextContent('Nothing is left to add.');
+      expect(screen.queryByText(/^[1-9]\d* chosen/)).toBeNull();
+    });
+
+    it('another project opened while they are read again: nothing of it shows there', async () => {
+      const { assets, refuse } = mockAdminProjects(seed());
+      const { user, router } = openProjects(EQUIPMENT);
+      await openAdd(user);
+      await user.click(screen.getByRole('checkbox', { name: /Generator 24/ }));
+      Object.assign(
+        assets.find((a) => a.id === ID(24))!,
+        inB,
+      );
+      let read = false;
+      refuse.set('GET /assets', async () => {
+        await delay(150);
+        read = true;
+        return HttpResponse.json({ items: [asset(24, inB)], nextCursor: null });
+      });
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      await router.navigate(`/admin/projects/${B}?tab=equipment`);
+      await screen.findByRole('heading', { level: 1, name: 'Creek Yard' });
+      await waitFor(() => expect(read).toBe(true));
+      await delay(50);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(document.body).not.toHaveTextContent(CHANGED);
+    });
+
+    it('when the assets cannot be read again, it says so and a new try works', async () => {
+      const { assets, refuse } = mockAdminProjects(seed());
+      const { user } = openProjects(EQUIPMENT);
+      await openAdd(user);
+      await user.click(screen.getByRole('checkbox', { name: /Generator 24/ }));
+      Object.assign(
+        assets.find((a) => a.id === ID(24))!,
+        inB,
+      );
+      refuse.set('GET /assets', () => problem(500));
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      expect(await screen.findByText(/could not be read again\. Try again/)).toBeInTheDocument();
+      expect(screen.getByText(/^1 chosen/)).toBeInTheDocument();
+      refuse.clear();
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent('leaves Creek Yard');
+    });
+  });
+
+  it('a refused page takes the rows away, a failed one keeps them (L3)', async () => {
+    const { refuse } = mockAdminProjects({
+      assets: Array.from({ length: 60 }, (_, n) => asset(1000 + n, inA)),
+    });
+    const { user } = openProjects(EQUIPMENT);
+    const list = await screen.findByRole('list', { name: 'Assets in this project' });
+    refuse.set('GET /assets', () => problem(500));
+    await user.click(screen.getByRole('button', { name: 'Load more assets' }));
+    await screen.findByRole('alert');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(50);
+    refuse.set('GET /assets', () => problem(403));
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('list', { name: 'Assets in this project' })).toBeNull(),
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('No access');
+    expect(document.body).not.toHaveTextContent('Generator 1000');
+  });
+
+  it('a scoped administrator is offered only moves, and told what they cannot undo (L4)', async () => {
+    const { calls } = mockAdminProjects(seed());
+    const { user, unmount } = openProjects(EQUIPMENT, { allProjects: false });
+    const list = await openAdd(user);
+    expect(list).toHaveTextContent('Generator 26');
+    expect(list).not.toHaveTextContent('Generator 24');
+    expect(screen.queryByLabelText('Which assets')).toBeNull();
+    expect(screen.getByText(/sees equipment that is in no project yet/)).toBeInTheDocument();
+    expect(calls.some((c) => c.query.get('unassigned') === 'true')).toBe(false);
+    expect(screen.queryByText(/brings its earlier readings/)).toBeNull();
+    const own = screen.getByRole('region', { name: 'Equipment of this project' });
+    await user.click(await within(own).findByRole('checkbox', { name: /Generator 21/ }));
+    await user.click(screen.getByRole('button', { name: 'Remove from this project' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      'You cannot undo this: only an administrator whose role covers all projects can add it',
+    );
+    unmount();
+    const { user: admin } = openProjects(EQUIPMENT);
+    await openAdd(admin);
+    expect(
+      screen.getByText(
+        'Equipment that was never in a project brings its earlier readings into this one.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it.each([

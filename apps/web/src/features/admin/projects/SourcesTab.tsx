@@ -273,6 +273,7 @@ export function SourcesTab({ project }: { project: AdminProject }) {
             {linking ? (
               <LinkSite
                 project={project}
+                onCloseAutoFocus={notice.takeFocus}
                 onLinked={(text) => {
                   setLinking(false);
                   notice.say(text, true);
@@ -345,6 +346,12 @@ export function SourcesTab({ project }: { project: AdminProject }) {
                 link is kept as history. New equipment of the site no longer joins on its own, and
                 Nexus does not link the site again by itself.
               </p>
+              {allProjects ? null : (
+                <p className="mt-2 font-medium text-fg">
+                  You cannot undo this: only an administrator whose role covers all projects can
+                  link the site again.
+                </p>
+              )}
               <label htmlFor={reasonId} className="mt-3 mb-1 block font-medium text-fg">
                 Reason (optional, kept with the link)
               </label>

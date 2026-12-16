@@ -297,8 +297,8 @@ Open **Admin** in the menu. You see only the sections your role allows.
 **Projects.** The list shows every project you manage. Search by name or code, and filter by state, by active or retired, and by "No DATOMS site linked". Open a project to change it:
 
 - **Details:** name, code, state, type, district, address, position, client, consultant and project manager. The position and the type say "From DATOMS" or "Set by an admin". If you change one that comes from DATOMS, DATOMS no longer updates it.
-- **DATOMS sites:** the sites linked to the project, with what DATOMS says beside what the project has. Link a site, unlink it, or choose the one site that fills the position and type. Links that were removed stay listed.
-- **Equipment:** add equipment that is in no project yet, or move it from another project. After a move, past readings stay with the old project.
+- **DATOMS sites:** the sites linked to the project, with what DATOMS says beside what the project has. Link a site, unlink it, or choose the one site that fills the position and type. Links that were removed stay listed. Nexus asks before it links: equipment of that site that was never in a project joins this project at the next catalogue check, with its earlier readings, and unlinking does not take it out again.
+- **Equipment:** add equipment that is in no project yet, or move it from another project. After a move, past readings stay with the old project. If someone else moved a chosen asset in the meantime, nothing is added and Nexus asks you again.
 - **Retire project** takes a project off the map and the lists. Nothing is deleted, its code stays reserved, and you can restore it. If DATOMS created the project, unlink its site first.
 - Creating a project, linking a site, changing a name or code, and restoring need an admin role that covers all projects.
 

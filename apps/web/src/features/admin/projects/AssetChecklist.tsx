@@ -4,6 +4,7 @@ import type { useAdminAssets } from '../../../api/queries';
 import {
   ErrorState,
   FOCUS_RING,
+  isAccessError,
   isRefreshFailure,
   LOAD_MORE_ITEM,
   LoadingState,
@@ -79,7 +80,8 @@ export function AssetChecklist({
     );
 
   if (query.isPending) return <LoadingState label="Loading assets…" />;
-  if (showsErrorState(query) && !query.isFetchNextPageError) {
+  // A refused page (403/404) means access ended, so the rows go too; any other failed page keeps them.
+  if (showsErrorState(query) && (!query.isFetchNextPageError || isAccessError(query.error))) {
     return (
       <ErrorState
         error={query.error}

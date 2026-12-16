@@ -1,18 +1,25 @@
 import { Outlet } from 'react-router';
-import { adminProjectsKey, useAccessCacheGuard } from '../../api/queries';
+import {
+  linkTodoKey,
+  sourceSitesKey,
+  useAccessCacheGuard,
+  useAdminProjectsGuard,
+} from '../../api/queries';
 import { AccessProvider, accessOf, hasPermission, useAccess, useCurrentUser } from '../../auth';
 import { DataIssueProvider } from '../../features/data-issues';
 import { Header } from './Header';
 import { MainNav } from './MainNav';
 
-/** The admin project lists hold names outside a smaller scope, so they go with the access that read them. */
+/**
+ * The admin lists hold names outside a smaller scope, so they go with the access that read them. The linking lists are
+ * for `admin.integrations` with all projects only, as in the API.
+ */
 function AdminCacheGuard() {
   const access = useAccess();
-  useAccessCacheGuard(
-    adminProjectsKey,
-    hasPermission(access, 'admin.projects.manage'),
-    access.scopeKey,
-  );
+  useAdminProjectsGuard();
+  const linking = access.allProjects && hasPermission(access, 'admin.integrations');
+  useAccessCacheGuard(sourceSitesKey, linking, access.scopeKey);
+  useAccessCacheGuard(linkTodoKey, linking, access.scopeKey);
   return null;
 }
 

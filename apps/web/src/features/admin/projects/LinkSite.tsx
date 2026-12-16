@@ -8,7 +8,7 @@ import {
 import { describeError } from '../../../api/errors';
 import { useLinkSource, useSourceSites } from '../../../api/queries';
 import { hasPermission, useAccess } from '../../../auth';
-import { Button } from '../../../components/ui';
+import { Button, ConfirmDialog } from '../../../components/ui';
 import { Row } from '../integrations/format';
 import { SitePosition, SourceText } from '../linking/fields';
 import { inputClass } from '../users/shared';
@@ -44,6 +44,10 @@ function SitePicker({
           value={search.text}
           maxLength={100}
           onChange={(event) => search.setText(event.target.value)}
+          // Enter searches (the list follows the typing); it must not send the site chosen before.
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.preventDefault();
+          }}
           placeholder="Site id or name"
           autoComplete="off"
           className={inputClass}
@@ -149,9 +153,12 @@ function TypedField({
 export function LinkSite({
   project,
   onLinked,
+  onCloseAutoFocus,
 }: {
   project: AdminProject;
   onLinked: (text: string) => void;
+  /** Where the focus goes when the question closes because the site was linked. */
+  onCloseAutoFocus: (event: Event) => void;
 }) {
   const access = useAccess();
   const canPick = access.allProjects && hasPermission(access, 'admin.integrations');
@@ -165,6 +172,10 @@ export function LinkSite({
   const [sourceSystem, setSourceSystem] = useState(known.length === 1 ? (known[0] ?? '') : '');
   const [feeds, setFeeds] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [asking, setAsking] = useState<{
+    body: AdminProjectSourceCreate;
+    name: string | null;
+  } | null>(null);
 
   const feedTaken = project.sources.some((source) => source.active && source.feedsFields);
   const adminOwned = project.locationOrigin === 'admin' && project.typeOrigin === 'admin';
@@ -183,13 +194,16 @@ export function LinkSite({
     link.reset();
     setChecked(true);
     if (!parsed.success) return;
-    const name = picking && site?.name ? site.name : parsed.data.externalId;
+    setAsking({ body: parsed.data, name: picking ? (site?.name ?? null) : null });
+  };
+  const run = () => {
+    if (!asking) return;
     link.mutate(
-      { projectId: project.id, body: parsed.data },
+      { projectId: project.id, body: asking.body },
       {
         onSuccess: () =>
           onLinked(
-            `Linked site ${name} to ${project.name}. Its equipment that is in no project yet joins at the next catalogue run.`,
+            `Linked site ${asking.name ?? asking.body.externalId} to ${project.name}. Its equipment that was never in a project joins at the next catalogue run.`,
           ),
       },
     );
@@ -268,18 +282,60 @@ export function LinkSite({
               : 'Only for what no administrator has set.'}
         </p>
       </div>
-      {link.isError ? (
-        <ProjectProblemNote problem={describeProjectProblem(link.error, 'link')} />
-      ) : null}
       <div>
-        <Button
-          type="submit"
-          aria-disabled={link.isPending || undefined}
-          className="aria-disabled:cursor-wait aria-disabled:opacity-60"
-        >
-          {link.isPending ? 'Linking…' : 'Link this site'}
-        </Button>
+        <Button type="submit">Link this site</Button>
       </div>
+      <ConfirmDialog
+        open={asking !== null}
+        onOpenChange={(open) => {
+          if (open) return;
+          setAsking(null);
+          link.reset();
+        }}
+        onCloseAutoFocus={onCloseAutoFocus}
+        title="Link this site?"
+        confirmLabel="Link site"
+        pending={link.isPending}
+        onConfirm={run}
+        description={
+          asking ? (
+            <>
+              <p>
+                {asking.name ? (
+                  <>
+                    <strong>
+                      <bdi>{asking.name}</bdi>
+                    </strong>{' '}
+                    with site id{' '}
+                  </>
+                ) : (
+                  'The site with id '
+                )}
+                <strong>{asking.body.externalId}</strong> ({asking.body.sourceSystem}) will be
+                linked to{' '}
+                <strong>
+                  <bdi>{project.name}</bdi>
+                </strong>
+                .
+              </p>
+              <p className="mt-2 font-medium text-fg">
+                At the next catalogue run, the equipment of this site that was never in a project
+                joins this one. Everyone who can see this project then also sees its earlier
+                readings.
+              </p>
+              <p className="mt-2">
+                Unlinking the site later does not take that equipment out again. Equipment that is
+                in a project, or was taken out of one, does not move.
+              </p>
+            </>
+          ) : null
+        }
+        error={
+          link.isError ? (
+            <ProjectProblemNote problem={describeProjectProblem(link.error, 'link')} />
+          ) : null
+        }
+      />
     </form>
   );
 }

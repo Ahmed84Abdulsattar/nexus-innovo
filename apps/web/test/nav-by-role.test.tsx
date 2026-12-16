@@ -346,11 +346,30 @@ describe('cached admin project data goes with the access that read it (S3-09)', 
     mockApi();
     await renderApp('/', 'admin');
     await screen.findByRole('button', { name: 'Admin' });
-    const key = ['admin', 'projects', 'list', 'probe'];
-    lastClient!.setQueryData(key, ['a project outside the new scope']);
+    const keys = ['projects', 'source-sites', 'link-todo'].map((area) => ['admin', area, 'probe']);
+    for (const key of keys) lastClient!.setQueryData(key, ['a name outside the new scope']);
     mockApi(next);
     await lastClient!.invalidateQueries({ queryKey: ['me'] });
-    await waitFor(() => expect(lastClient!.getQueryData(key)).toBeUndefined());
+    for (const key of keys) {
+      await waitFor(() => expect(lastClient!.getQueryData(key)).toBeUndefined());
+    }
+  });
+
+  it('the linking lists also go when only their own permission goes (L2)', async () => {
+    mockApi();
+    await renderApp('/', 'admin');
+    await screen.findByRole('button', { name: 'Admin' });
+    const [projects, sites, todos] = ['projects', 'source-sites', 'link-todo'].map((area) => [
+      'admin',
+      area,
+      'probe',
+    ]);
+    for (const key of [projects!, sites!, todos!]) lastClient!.setQueryData(key, ['a name']);
+    mockApi({ permissions: ['portfolio.read', 'admin.projects.manage'] });
+    await lastClient!.invalidateQueries({ queryKey: ['me'] });
+    await waitFor(() => expect(lastClient!.getQueryData(sites!)).toBeUndefined());
+    expect(lastClient!.getQueryData(todos!)).toBeUndefined();
+    expect(lastClient!.getQueryData(projects!)).toEqual(['a name']);
   });
 });
 

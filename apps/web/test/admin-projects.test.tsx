@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
+import type { QueryClient } from '@tanstack/react-query';
 import { delay, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -22,6 +23,14 @@ const LIST = '/admin/projects';
 const PAGE = `${LIST}/${A}`;
 
 afterEach(() => vi.unstubAllGlobals());
+
+/** Every cached answer for one project, whoever it was read for. */
+const storedProjects = (client: QueryClient, id: string) =>
+  client
+    .getQueryCache()
+    .findAll({ queryKey: ['admin', 'projects'] })
+    .filter((query) => query.queryKey.at(-1) === id && query.state.data !== undefined)
+    .map((query) => query.state.data);
 
 const heading = (name: string) => screen.findByRole('heading', { level: 1, name });
 const alertText = async () => (await screen.findByRole('alert')).textContent;
@@ -428,6 +437,36 @@ describe('the fields of a project', () => {
     expect(sent('PATCH', `/projects/${A}`)).toEqual([{ address: 'Pier 7' }]);
   });
 
+  it('a refused save blames the name only when the name was sent and the role is too small (L4)', async () => {
+    const { refuse } = mockAdminProjects();
+    refuse.set('PATCH', () => problem(403));
+    const { user, changeAccess } = openProjects(PAGE);
+    await heading('Marina Tower');
+    const save = async () => {
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      return alertText();
+    };
+    // Every project, and still refused: the name is not the reason.
+    await user.type(screen.getByLabelText('Name'), ' 2');
+    expect(await save()).toContain('You do not have access to this');
+    await user.click(screen.getByRole('button', { name: 'Undo changes' }));
+    await user.type(screen.getByLabelText('Address'), 'Pier 7');
+    const scoped = {
+      status: 'signed-in' as const,
+      permissions: ADMIN_KEYS,
+      allProjects: false,
+      userId: 'user-1',
+      scopeKey: 'scope-1',
+    };
+    changeAccess(scoped);
+    expect(await save()).not.toContain('name or the code');
+    // The role became smaller while a new name was typed.
+    changeAccess({ ...scoped, allProjects: true });
+    await user.type(screen.getByLabelText('Name'), ' 2');
+    changeAccess(scoped);
+    expect(await save()).toContain('Changing the name or the code needs a role that covers all');
+  });
+
   it('shows the position on the map only when asked', async () => {
     mockAdminProjects();
     const { user } = openProjects(PAGE);
@@ -477,14 +516,44 @@ describe('one page per project id', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByLabelText('Address')).toHaveValue('');
     await waitFor(() =>
-      expect(client.getQueryData(['admin', 'projects', 'detail', A])).toMatchObject({
-        address: 'Pier 7',
-      }),
+      expect(storedProjects(client, A)).toEqual([expect.objectContaining({ address: 'Pier 7' })]),
     );
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Creek Yard');
     expect(screen.getByLabelText('Address')).toHaveValue('');
     expect(screen.queryByText('Saved.')).toBeNull();
   });
+
+  it.each([
+    ['another scope', { allProjects: false, scopeKey: 'scope-2', userId: 'user-1' }],
+    ['another person', { scopeKey: 'scope-2', userId: 'user-2' }],
+    ['signed out', null],
+  ])(
+    'a write that is answered after the access changed is kept for nobody: %s (L1)',
+    async (_, next) => {
+      const { refuse } = mockAdminProjects();
+      let answered = false;
+      refuse.set('PATCH', async () => {
+        await delay(150);
+        answered = true;
+        return HttpResponse.json(project({ address: 'Pier 7' }));
+      });
+      const { user, client, changeAccess } = openProjects(PAGE);
+      await heading('Marina Tower');
+      await user.type(screen.getByLabelText('Address'), 'Pier 7');
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      // The new access may not see this project.
+      refuse.set('GET', () => problem(404));
+      changeAccess(
+        next
+          ? { status: 'signed-in', permissions: ADMIN_KEYS, allProjects: true, ...next }
+          : { status: 'signed-out', permissions: [], allProjects: false },
+      );
+      await waitFor(() => expect(answered).toBe(true));
+      await delay(50);
+      expect(storedProjects(client, A)).toEqual([]);
+      expect(document.body).not.toHaveTextContent('Marina Tower');
+    },
+  );
 
   it('"Back to projects" returns to the same view of the list', async () => {
     mockAdminProjects();

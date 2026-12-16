@@ -3,9 +3,11 @@ import type { AdminAsset, AdminProject } from '@nexus/shared';
 import {
   useAdminAssets,
   useAssignAssets,
+  useReadAssetsAgain,
   useRemoveAssets,
   type AdminAssetFilters,
 } from '../../../api/queries';
+import { useAccess } from '../../../auth';
 import { EmptyState } from '../../../components/feedback';
 import {
   Button,
@@ -17,7 +19,7 @@ import {
 } from '../../../components/ui';
 import { plural } from '../integrations/format';
 import { AssetChecklist, ChoiceNames, NO_CHOICE, type AssetChoice } from './AssetChecklist';
-import { describeProjectProblem, ProjectProblemNote } from './problems';
+import { describeProjectProblem, isAssetProjectChanged, ProjectProblemNote } from './problems';
 import { useNotice, useSearchText } from './shared';
 
 function SearchField({ search }: { search: ReturnType<typeof useSearchText> }) {
@@ -72,28 +74,51 @@ function AddEquipment({
   onAdded: (text: string) => void;
 }) {
   const search = useSearchText();
-  const [unassigned, setUnassigned] = useState<AdminAssetFilters['unassigned']>('true');
+  // The API gives equipment in no project only to a role with all projects, so the others can only move.
+  const { allProjects } = useAccess();
+  const [unassigned, setUnassigned] = useState<AdminAssetFilters['unassigned']>(
+    allProjects ? 'true' : 'false',
+  );
   const query = useAdminAssets({ q: search.q, unassigned, includeRetired: false });
   const [choice, setChoice] = useState<AssetChoice>(NO_CHOICE);
-  const [asking, setAsking] = useState(false);
+  // The assets of the open question, as the person is shown them. These facts go with the request.
+  const [asking, setAsking] = useState<readonly AdminAsset[] | null>(null);
   const assign = useAssignAssets();
+  const reread = useReadAssetsAgain();
+  const [rereadAt, setRereadAt] = useState(0);
+  const [outcome, setOutcome] = useState('');
+  const pending = assign.isPending || reread.isPending;
   // As last read, so the question before a move names the project an asset is in now.
   const latest = useMemo(
-    () => new Map(query.data?.pages.flatMap((page) => page.items.map((a) => [a.id, a] as const))),
-    [query.data],
+    () =>
+      new Map(
+        // A list read before the chosen assets were read again does not know better.
+        query.dataUpdatedAt < rereadAt
+          ? []
+          : query.data?.pages.flatMap((page) => page.items.map((a) => [a.id, a] as const)),
+      ),
+    [query.data, query.dataUpdatedAt, rereadAt],
   );
   const chosen = [...choice.values()].map((asset) => latest.get(asset.id) ?? asset);
-  const moves = chosen.filter(
-    (asset) => asset.projectId !== null && asset.projectId !== project.id,
-  );
+  const movesOf = (assets: readonly AdminAsset[]) =>
+    assets.filter((asset) => asset.projectId !== null && asset.projectId !== project.id);
+  const moves = movesOf(chosen);
+  const askedMoves = movesOf(asking ?? []);
+  const joining = (asking?.length ?? 0) - askedMoves.length;
 
-  const add = () =>
+  const add = (assets: readonly AdminAsset[]) => {
+    reread.reset();
+    setOutcome('');
     assign.mutate(
-      { projectId: project.id, assetIds: chosen.map((asset) => asset.id) },
+      { projectId: project.id, assets },
       {
         onSuccess: ({ changed, unchanged }) => {
-          setAsking(false);
-          setChoice(NO_CHOICE);
+          setAsking(null);
+          setChoice((now) => {
+            const next = new Map(now);
+            for (const asset of assets) next.delete(asset.id);
+            return next;
+          });
           onAdded(
             `${
               changed.length > 0
@@ -102,36 +127,99 @@ function AddEquipment({
             }${unchanged.length > 0 ? ` ${plural(unchanged.length, 'asset')} already in it.` : ''}`,
           );
         },
+        onError: (error) => {
+          if (isAssetProjectChanged(error)) readAgain(assets);
+        },
       },
     );
-  const press = () => {
-    if (assign.isPending || chosen.length === 0) return;
-    assign.reset();
-    if (moves.length > 0) setAsking(true);
-    else add();
   };
-  const problem = assign.isError ? (
-    <ProjectProblemNote problem={describeProjectProblem(assign.error, 'assign')} />
-  ) : null;
+
+  /** Someone moved a chosen asset: keep what can still be added, with the new facts, and ask again about a move. */
+  const readAgain = (assets: readonly AdminAsset[]) =>
+    reread.mutate(assets, {
+      onSuccess: (found) => {
+        const now = assets.flatMap((asset) => found.get(asset.id) ?? []);
+        const left = now.filter((asset) => asset.projectId !== project.id);
+        const already = now.length - left.length;
+        const gone = assets.length - now.length;
+        setRereadAt(Date.now());
+        setChoice((current) => {
+          const next = new Map(current);
+          for (const asset of assets) next.delete(asset.id);
+          for (const asset of left) next.set(asset.id, asset);
+          return next;
+        });
+        const ask = movesOf(left).length > 0;
+        setAsking(ask ? left : null);
+        setOutcome(
+          [
+            already > 0
+              ? `${plural(already, 'asset')} ${already === 1 ? 'is' : 'are'} already in this project.`
+              : '',
+            gone > 0
+              ? `${plural(gone, 'asset')} ${gone === 1 ? 'is' : 'are'} retired or no longer available to you, and not chosen any more.`
+              : '',
+            ask
+              ? 'Check where the equipment is now, and confirm again.'
+              : left.length > 0
+                ? `${plural(left.length, 'asset')} ${left.length === 1 ? 'is' : 'are'} still chosen. Add ${left.length === 1 ? 'it' : 'them'} again.`
+                : 'Nothing is left to add.',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
+      },
+    });
+
+  const press = () => {
+    if (pending || chosen.length === 0) return;
+    assign.reset();
+    if (moves.length > 0) setAsking(chosen);
+    else add(chosen);
+  };
+  const refused = assign.isError ? describeProjectProblem(assign.error, 'assign') : null;
+  const changed = isAssetProjectChanged(assign.error);
+  const problem =
+    refused && !pending ? (
+      <ProjectProblemNote
+        problem={
+          changed
+            ? {
+                ...refused,
+                message: `${refused.message} ${
+                  reread.isError ? 'The equipment could not be read again. Try again.' : outcome
+                }`,
+              }
+            : refused
+        }
+      />
+    ) : null;
 
   return (
     <>
       <div className="mb-4 grid gap-3 sm:grid-cols-2">
         <SearchField search={search} />
-        <label className={filterLabelClass}>
-          Which assets
-          <select
-            className={filterInputClass}
-            value={unassigned}
-            onChange={(event) =>
-              setUnassigned(event.target.value as AdminAssetFilters['unassigned'])
-            }
-          >
-            <option value="true">In no project yet</option>
-            <option value="false">In a project</option>
-            <option value="">All</option>
-          </select>
-        </label>
+        {allProjects ? (
+          <label className={filterLabelClass}>
+            Which assets
+            <select
+              className={filterInputClass}
+              value={unassigned}
+              onChange={(event) =>
+                setUnassigned(event.target.value as AdminAssetFilters['unassigned'])
+              }
+            >
+              <option value="true">In no project yet</option>
+              <option value="false">In a project</option>
+              <option value="">All</option>
+            </select>
+          </label>
+        ) : (
+          <p className="text-sm text-fg-muted sm:self-end">
+            Equipment in your projects. Only an administrator whose role covers all projects sees
+            equipment that is in no project yet.
+          </p>
+        )}
       </div>
       <AssetChecklist
         label="Assets to add"
@@ -163,36 +251,43 @@ function AddEquipment({
         {asking ? null : problem}
         <div className="flex flex-wrap items-center gap-3">
           <Button
-            aria-disabled={chosen.length === 0 || assign.isPending || undefined}
+            aria-disabled={chosen.length === 0 || pending || undefined}
             className="aria-disabled:opacity-60"
             onClick={press}
           >
-            {assign.isPending ? 'Adding…' : 'Add to this project'}
+            {pending ? 'Adding…' : 'Add to this project'}
           </Button>
           <span className="text-sm text-fg-muted" aria-live="polite">
             {chosen.length} chosen
             {moves.length > 0 ? `, ${moves.length} from another project` : ''}
           </span>
         </div>
+        {allProjects ? (
+          <p className="text-sm text-fg-muted">
+            Equipment that was never in a project brings its earlier readings into this one.
+          </p>
+        ) : null}
       </div>
       <ConfirmDialog
-        open={asking}
+        open={asking !== null}
         onOpenChange={(open) => {
           if (open) return;
-          setAsking(false);
+          setAsking(null);
           assign.reset();
         }}
-        title={`Move ${moves.length === 1 ? 'this asset' : `${moves.length} assets`} to this project?`}
-        confirmLabel={chosen.length > moves.length ? 'Move and add' : 'Move'}
-        pending={assign.isPending}
-        onConfirm={add}
+        title={`Move ${askedMoves.length === 1 ? 'this asset' : `${askedMoves.length} assets`} to this project?`}
+        confirmLabel={joining > 0 ? 'Move and add' : 'Move'}
+        pending={pending}
+        onConfirm={() => {
+          if (asking) add(asking);
+        }}
         description={
           <>
-            <Moves assets={moves} to={project.name} />
-            {chosen.length > moves.length ? (
+            <Moves assets={askedMoves} to={project.name} />
+            {joining > 0 ? (
               <p className="mt-2">
-                {plural(chosen.length - moves.length, 'asset')} in no project yet{' '}
-                {chosen.length - moves.length === 1 ? 'is' : 'are'} added too.
+                {plural(joining, 'asset')} in no project yet {joining === 1 ? 'is' : 'are'} added
+                too.
               </p>
             ) : null}
           </>
@@ -208,6 +303,7 @@ function AddEquipment({
  * project takes no equipment, but equipment can still leave it.
  */
 export function EquipmentTab({ project }: { project: AdminProject }) {
+  const { allProjects } = useAccess();
   const retired = project.retiredAt !== null;
   const panel = useId();
   const search = useSearchText();
@@ -341,8 +437,10 @@ export function EquipmentTab({ project }: { project: AdminProject }) {
               of the equipment are cleared.
             </p>
             <p className="mt-2">
-              The equipment is then in no project, and Nexus does not put it back on its own: an
-              administrator adds it to a project.
+              The equipment is then in no project, and Nexus does not put it back on its own.{' '}
+              {allProjects
+                ? 'An administrator whose role covers all projects adds it to a project.'
+                : 'You cannot undo this: only an administrator whose role covers all projects can add it to a project again.'}
             </p>
           </>
         }

@@ -1,4 +1,11 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query';
 import {
   adminAssetPageSchema,
   adminDistrictListSchema,
@@ -6,13 +13,17 @@ import {
   adminProjectPageSchema,
   adminProjectSchema,
   adminProjectSourceSchema,
+  type AdminAsset,
   type AdminProject,
   type AdminProjectCreate,
   type AdminProjectSourceCreate,
   type AdminProjectUpdate,
   type ProjectStateKey,
 } from '@nexus/shared';
+import { useEffect } from 'react';
+import { hasPermission, useAccess } from '../../auth';
 import { api } from '../client';
+import { useAccessCacheGuard } from './useAccessCacheGuard';
 import { integrationKey } from './useIntegrationHealth';
 import { linkTodoKey } from './useLinkTodos';
 import { projectsQueryKey } from './useProjects';
@@ -20,7 +31,31 @@ import { sourceSitesKey } from './useSourceSites';
 
 /** The admin Projects screen (S3-09, docs/10 `/admin/projects*`, `admin.projects.manage`, project scoped). */
 export const adminProjectsKey = ['admin', 'projects'] as const;
-const detailKey = (projectId: string) => [...adminProjectsKey, 'detail', projectId] as const;
+
+/**
+ * The person's own place in the cache: who they are and their project scope are part of every key, so what one person or
+ * scope read is never drawn for another, not even for one frame.
+ */
+function useOwnKey() {
+  const { userId, scopeKey } = useAccess();
+  return [...adminProjectsKey, userId ?? null, scopeKey ?? null] as const;
+}
+
+/** Whose place is the current one, per cache; null without the permission. Kept by `useAdminProjectsGuard`. */
+const currentPlace = new WeakMap<QueryClient, string | null>();
+
+/** For the app shell, on every page: these lists go with the access that read them, late write answers included. */
+export function useAdminProjectsGuard() {
+  const client = useQueryClient();
+  const access = useAccess();
+  const key = useOwnKey();
+  const allowed = hasPermission(access, 'admin.projects.manage');
+  useAccessCacheGuard(adminProjectsKey, allowed, access.scopeKey);
+  const place = allowed ? JSON.stringify(key) : null;
+  useEffect(() => {
+    currentPlace.set(client, place);
+  }, [client, place]);
+}
 
 export const ADMIN_PROJECT_PAGE_SIZE = 25;
 export const ADMIN_ASSET_PAGE_SIZE = 50;
@@ -52,8 +87,9 @@ function required<T>(data: T | undefined, what: string): T {
 
 /** By name, "Load more" paging by cursor. */
 export function useAdminProjects(filters: AdminProjectFilters) {
+  const key = useOwnKey();
   return useInfiniteQuery({
-    queryKey: [...adminProjectsKey, 'list', filters],
+    queryKey: [...key, 'list', filters],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       const { data } = await api.GET('/v1/admin/projects', {
@@ -76,8 +112,9 @@ export function useAdminProjects(filters: AdminProjectFilters) {
 
 /** One project with its boundary and every site link, history included. Retired projects too. */
 export function useAdminProject(projectId: string) {
+  const key = useOwnKey();
   return useQuery({
-    queryKey: detailKey(projectId),
+    queryKey: [...key, 'detail', projectId],
     queryFn: async () => {
       const { data } = await api.GET('/v1/admin/projects/{projectId}', {
         params: { path: { projectId } },
@@ -89,8 +126,9 @@ export function useAdminProject(projectId: string) {
 
 /** Assets by name, also those in no project yet (the only list that has them). */
 export function useAdminAssets(filters: AdminAssetFilters) {
+  const key = useOwnKey();
   return useInfiniteQuery({
-    queryKey: [...adminProjectsKey, 'assets', filters],
+    queryKey: [...key, 'assets', filters],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       const { data } = await api.GET('/v1/admin/assets', {
@@ -113,8 +151,9 @@ export function useAdminAssets(filters: AdminAssetFilters) {
 
 /** Every district, for the project form. */
 export function useAdminDistricts() {
+  const key = useOwnKey();
   return useQuery({
-    queryKey: [...adminProjectsKey, 'districts'],
+    queryKey: [...key, 'districts'],
     queryFn: async () => {
       const { data } = await api.GET('/v1/admin/districts');
       return adminDistrictListSchema.parse(required(data, 'GET /v1/admin/districts')).items;
@@ -126,12 +165,14 @@ export function useAdminDistricts() {
 
 /**
  * What every write does afterwards. A project answer goes into the cache under its own id, so a late answer never lands
- * on another project's page. Then everything a project change can touch is read again: these screens, the portfolio, the
+ * on another project's page, and only in the place of the person and scope that sent the change (fixed when it was sent),
+ * while that is still the current one: after a sign-out or a scope change it is dropped. Then everything a project change can touch is read again: these screens, the portfolio, the
  * linking lists and the open counts. A success waits for that (the dialog closes on fresh data); a refusal does not, so
  * its reason shows at once.
  */
 function useAfterWrite() {
   const client = useQueryClient();
+  const key = useOwnKey();
   const refetch = () =>
     Promise.all(
       [adminProjectsKey, projectsQueryKey, linkTodoKey, sourceSitesKey, integrationKey].map(
@@ -139,7 +180,11 @@ function useAfterWrite() {
       ),
     );
   return {
-    store: (project: AdminProject) => client.setQueryData(detailKey(project.id), project),
+    onMutate: () => key,
+    store: (project: AdminProject, _sent: unknown, sentFrom: QueryKey) => {
+      if (currentPlace.get(client) !== JSON.stringify(sentFrom)) return;
+      client.setQueryData([...sentFrom, 'detail', project.id], project);
+    },
     onSettled: (_data: unknown, error: Error | null) => {
       const done = refetch();
       return error ? undefined : done;
@@ -148,12 +193,13 @@ function useAfterWrite() {
 }
 
 export function useCreateProject() {
-  const { store, onSettled } = useAfterWrite();
+  const { onMutate, store, onSettled } = useAfterWrite();
   return useMutation({
     mutationFn: async (body: AdminProjectCreate) => {
       const { data } = await api.POST('/v1/admin/projects', { body });
       return adminProjectSchema.parse(required(data, 'POST /v1/admin/projects'));
     },
+    onMutate,
     onSuccess: store,
     onSettled,
   });
@@ -161,7 +207,7 @@ export function useCreateProject() {
 
 /** Fields (only the changed ones), or `{ retired }` on its own. */
 export function useUpdateProject() {
-  const { store, onSettled } = useAfterWrite();
+  const { onMutate, store, onSettled } = useAfterWrite();
   return useMutation({
     mutationFn: async (v: { projectId: string; body: AdminProjectUpdate }) => {
       const { data } = await api.PATCH('/v1/admin/projects/{projectId}', {
@@ -170,6 +216,7 @@ export function useUpdateProject() {
       });
       return adminProjectSchema.parse(required(data, 'PATCH /v1/admin/projects/{projectId}'));
     },
+    onMutate,
     onSuccess: store,
     onSettled,
   });
@@ -224,20 +271,56 @@ export function useUnlinkSource() {
   });
 }
 
-/** Both are all or nothing: one refused asset changes none. */
+/**
+ * All or nothing: one refused asset changes none. The API compares where the person was shown each asset with where it
+ * is now, and refuses (`asset_project_changed`) when one differs.
+ */
 export function useAssignAssets() {
   const { onSettled } = useAfterWrite();
   return useMutation({
-    mutationFn: async (v: { projectId: string; assetIds: string[] }) => {
+    mutationFn: async (v: { projectId: string; assets: readonly AdminAsset[] }) => {
       const { data } = await api.POST('/v1/admin/projects/{projectId}/assets', {
         params: { path: { projectId: v.projectId } },
-        body: { assetIds: v.assetIds },
+        body: {
+          assetIds: v.assets.map((asset) => asset.id),
+          expectedProjects: v.assets.map((asset) => ({
+            assetId: asset.id,
+            projectId: asset.projectId,
+          })),
+        },
       });
       return adminProjectAssetsResultSchema.parse(
         required(data, 'POST /v1/admin/projects/{projectId}/assets'),
       );
     },
     onSettled,
+  });
+}
+
+/**
+ * Where the given assets are now, after a refusal. The API has no read by id, so this reads the list by name in its
+ * largest pages until it has them all. One that is missing from the answer is retired or no longer visible.
+ */
+export function useReadAssetsAgain() {
+  return useMutation({
+    mutationFn: async (assets: readonly AdminAsset[]) => {
+      const missing = new Set(assets.map((asset) => asset.id));
+      const found = new Map<string, AdminAsset>();
+      // One asset: its name finds it at once (the search takes at most 100 characters).
+      const q = assets.length === 1 ? assets[0]?.name.slice(0, 100).trim() : undefined;
+      let cursor: string | undefined;
+      do {
+        const { data } = await api.GET('/v1/admin/assets', {
+          params: { query: { limit: 500, ...(q ? { q } : {}), ...(cursor ? { cursor } : {}) } },
+        });
+        const page = adminAssetPageSchema.parse(required(data, 'GET /v1/admin/assets'));
+        for (const asset of page.items) {
+          if (missing.delete(asset.id)) found.set(asset.id, asset);
+        }
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor && missing.size > 0);
+      return found;
+    },
   });
 }
 
