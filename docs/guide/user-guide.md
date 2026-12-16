@@ -71,7 +71,7 @@ The start page has a list of projects and a map of the UAE.
 | Yellow / sand | In bid |
 | Outline only (hollow) | State not set yet |
 
-The project state and district are **entered by Nexus admins**. They are Innovo's own facts, not DATOMS data. The type and the position come from DATOMS or from an admin (section 14). Admins also enter the client, consultant and project manager, but only the admin pages show them today.
+The project state and district are **entered by Nexus admins**. They are Innovo's own facts, not DATOMS data. The type and the position come from DATOMS or from an admin (section 14). Admins also enter the client, consultant and project manager; the project page shows them.
 
 When many projects are close together, the map groups them into one round **cluster** with a number. Click the cluster to zoom in.
 
@@ -100,6 +100,8 @@ The map, the list and the tiles update by themselves every minute while the page
 ## 5. The project page
 
 On a computer the site map is on the left. On the right are, from the top: the panel of the selected asset, the **Equipment** box, the **Energy** box, the project's **Recent events** (not for Viewers) and the **asset list**. On a phone the page has three tabs: **Map**, **List** and **Boxes**.
+
+Under the project's name you see its state, code and district, then the **client, consultant and project manager**. Nexus admins enter these three (they are not DATOMS data). "—" means nobody has entered one yet.
 
 ### The site map
 

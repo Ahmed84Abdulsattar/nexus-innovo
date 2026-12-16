@@ -29,6 +29,7 @@ import { AssetDetails } from './components/AssetDetails';
 import { AssetList } from './components/AssetList';
 import { EnergyBox } from './components/EnergyBox';
 import { EquipmentBox } from './components/EquipmentBox';
+import { ProjectPeople } from './components/ProjectPeople';
 import { ProjectStateTag } from './components/ProjectStateTag';
 import { panelId, ProjectViewTabs, tabId, type ProjectView } from './components/ProjectViewTabs';
 import { SourceSites } from './components/SourceSites';
@@ -174,7 +175,12 @@ function ProjectView({
               </span>
             </span>
           }
-          below={<SourceSites sites={project.sourceSites} />}
+          below={
+            <>
+              <ProjectPeople project={project} />
+              <SourceSites sites={project.sourceSites} />
+            </>
+          }
           actions={
             <Button asChild variant="secondary">
               <Link to="/">Back to portfolio</Link>

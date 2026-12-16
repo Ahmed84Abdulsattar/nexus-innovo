@@ -1564,6 +1564,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-13, R-63
 - **Depends on:** S2-04, S3-09
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q255)
 - **Acceptance check:** A value an admin enters shows to a user who can open the project
 
 ### S1-09b · `/health/ready` with a database check
