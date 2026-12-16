@@ -6,7 +6,16 @@ import { useConfig, useDeviceCard, useProject } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
 import { ReportDataIssueButton, shownValuesTime } from '../data-issues';
 import { AssetRecentEvents } from '../notifications';
-import { ErrorState, LoadingState, NotFound } from '../../components/feedback';
+import {
+  ErrorState,
+  FOCUS_RING,
+  isRefreshFailure,
+  LoadingState,
+  NotFound,
+  REFRESH_FOCUS_TARGET,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { Freshness } from '../../components/data/Freshness';
 import { FRESHNESS_LABELS } from '../../components/data/labels';
@@ -220,9 +229,19 @@ function EarlierDaysDenied({ onToday }: { onToday: () => void }) {
  * (`?date=`), made only when the URL asks for one AND the user holds `telemetry.history` (docs/10,
  * Q68); the date picker is offered only then. Without the key no request is made and the panel says
  * so; cached data of another day is never drawn without it. The API's own 403 (a key revoked since
- * `/v1/me` was read) shows the same notice.
+ * `/v1/me` was read) shows the same notice. Today's timeline refreshes with the card; another day is
+ * read once.
  */
-function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefined }) {
+function TimelinePanel({
+  card,
+  readAt,
+  date,
+}: {
+  card: DeviceCard;
+  /** When the card was last read: a status still in force is drawn up to then, never beyond it. */
+  readAt: number;
+  date: string | undefined;
+}) {
   const access = useAccess();
   const [, setParams] = useSearchParams();
   // The router state (the table's filters, the project for the nav) survives a change of day.
@@ -248,7 +267,7 @@ function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefi
   if (deniedDay) {
     body = <EarlierDaysDenied onToday={() => setDate(today)} />;
   } else if (otherDay === undefined) {
-    body = <StatusTimeline timeline={card.timeline} now={Date.now()} />;
+    body = <StatusTimeline timeline={card.timeline} now={readAt} />;
   } else if (dated.isPending) {
     body = <LoadingState label="Loading the timeline" />;
   } else if (dated.isError) {
@@ -263,7 +282,7 @@ function TimelinePanel({ card, date }: { card: DeviceCard; date: string | undefi
         />
       );
   } else {
-    body = <StatusTimeline timeline={dated.data.timeline} now={Date.now()} />;
+    body = <StatusTimeline timeline={dated.data.timeline} now={dated.dataUpdatedAt} />;
   }
 
   // The heading names the day the URL asks for, also when it is denied, so the notice reads right.
@@ -355,7 +374,18 @@ function ReportFromCard({
   );
 }
 
-function CardView({ card, date }: { card: DeviceCard; date: string | undefined }) {
+function CardView({
+  card,
+  readAt,
+  date,
+  refreshNote,
+}: {
+  card: DeviceCard;
+  readAt: number;
+  date: string | undefined;
+  /** The "could not refresh" note, if the card's last refresh failed. */
+  refreshNote: ReactNode;
+}) {
   const location = useLocation();
   // D21-04e: DATOMS events only with events.read; without it no panel and no request.
   const canReadEvents = hasPermission(useAccess(), 'events.read');
@@ -371,44 +401,47 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
-      <PageHeading
-        eyebrow="Device card"
-        title={card.name}
-        description={
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <StatusTag sourceValue={card.status.sourceValue} display={card.status.display} />
-            <span>
-              <OrDash value={card.assetTypeName ?? card.assetType} />
+      <div {...REFRESH_FOCUS_TARGET} className={`rounded-lg ${FOCUS_RING}`}>
+        <PageHeading
+          eyebrow="Device card"
+          title={card.name}
+          description={
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <StatusTag sourceValue={card.status.sourceValue} display={card.status.display} />
+              <span>
+                <OrDash value={card.assetTypeName ?? card.assetType} />
+              </span>
+              <span>
+                {card.projectId === null ? (
+                  'Not assigned to a project'
+                ) : (
+                  <ProjectName projectId={card.projectId} />
+                )}
+              </span>
             </span>
-            <span>
-              {card.projectId === null ? (
-                'Not assigned to a project'
-              ) : (
-                <ProjectName projectId={card.projectId} />
-              )}
-            </span>
-          </span>
-        }
-        actions={
-          project && card.projectId !== null ? (
-            <>
-              <ReportFromCard card={card} projectId={card.projectId} />
-              <Button asChild variant="secondary">
-                <Link to={`/projects/${project}/equipment${query}`}>Back to equipment</Link>
-              </Button>
-              <Button asChild variant="secondary">
-                <Link to={`/projects/${project}?asset=${encodeURIComponent(card.id)}`}>
-                  Show on project page
-                </Link>
-              </Button>
-            </>
-          ) : undefined
-        }
-      />
+          }
+          actions={
+            project && card.projectId !== null ? (
+              <>
+                <ReportFromCard card={card} projectId={card.projectId} />
+                <Button asChild variant="secondary">
+                  <Link to={`/projects/${project}/equipment${query}`}>Back to equipment</Link>
+                </Button>
+                <Button asChild variant="secondary">
+                  <Link to={`/projects/${project}?asset=${encodeURIComponent(card.id)}`}>
+                    Show on project page
+                  </Link>
+                </Button>
+              </>
+            ) : undefined
+          }
+        />
+        {refreshNote}
+      </div>
       <div className="mt-4 grid items-start gap-4 lg:grid-cols-2">
         <StatusPanel card={card} />
         <IdentityPanel card={card} />
-        <TimelinePanel card={card} date={date} />
+        <TimelinePanel card={card} readAt={readAt} date={date} />
         {card.location ? <LocationPanel location={card.location} /> : null}
         <Panel title="Latest values" className={card.location ? '' : 'lg:col-span-2'}>
           <LatestValues
@@ -434,7 +467,8 @@ function CardView({ card, date }: { card: DeviceCard; date: string | undefined }
 
 /**
  * The device card (R-23, R-33, S6-07) at `/assets/:assetId`, opened from an equipment row or from
- * the project page's asset panel. One request (`GET /v1/assets/{id}`) serves it: identity and the
+ * the project page's asset panel. One request (`GET /v1/assets/{id}`), made again every 60 s while the
+ * tab is visible (ADR 0017), serves it: identity and the
  * whole nameplate, the DATOMS status with its details and freshness, every latest value, the
  * position when the API returns one, and today's status timeline. An asset out of scope, retired or
  * unknown answers 404 and shows the not-found page. With `events.read` a "Recent DATOMS events" panel
@@ -457,7 +491,7 @@ function DeviceCardLoader({ assetId }: { assetId: string }) {
   const [params] = useSearchParams();
   const raw = params.get(DATE_PARAM);
   const date = raw && DAY.test(raw) ? raw : undefined;
-  const card = useDeviceCard(assetId);
+  const card = useDeviceCard(assetId, undefined, { refresh: true });
 
   if (card.isPending) {
     return (
@@ -469,7 +503,8 @@ function DeviceCardLoader({ assetId }: { assetId: string }) {
       </main>
     );
   }
-  if (card.isError) {
+  // A failed first load, or access ended (403/404). A failed refresh keeps the card (below).
+  if (card.data === undefined || showsErrorState(card)) {
     if (describeError(card.error).kind === 'not-found') return assetNotFound;
     return (
       <main className="mx-auto w-full max-w-[110rem] p-4 md:p-6">
@@ -484,5 +519,16 @@ function DeviceCardLoader({ assetId }: { assetId: string }) {
       </main>
     );
   }
-  return <CardView card={card.data} date={date} />;
+  return (
+    <CardView
+      card={card.data}
+      readAt={card.dataUpdatedAt}
+      date={date}
+      refreshNote={
+        isRefreshFailure(card) ? (
+          <RefreshFailedNote query={card} label="Device card" className="mt-3" />
+        ) : null
+      }
+    />
+  );
 }

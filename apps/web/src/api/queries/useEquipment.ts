@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { equipmentPageSchema, type EquipmentSort } from '@nexus/shared';
 import { api } from '../client';
+import { liveRefresh } from './refresh';
 import { projectsQueryKey } from './useProjects';
 
 /** Rows per request of GET /v1/projects/{id}/equipment ("Load more" asks for the next page). */
@@ -57,13 +58,19 @@ export async function fetchEquipmentPage(
 
 /**
  * The project's equipment, one page at a time: the table asks for the next page only when the user
- * presses "Load more" (unlike the project map, which needs every pin).
+ * presses "Load more" (unlike the project map, which needs every pin). `refresh: true` asks for every
+ * loaded page again every 60 s while the tab is visible (ADR 0017).
  */
-export function useEquipmentList(projectId: string, filters: EquipmentFilters) {
+export function useEquipmentList(
+  projectId: string,
+  filters: EquipmentFilters,
+  options: { refresh?: boolean } = {},
+) {
   return useInfiniteQuery({
     queryKey: equipmentListKey(projectId, filters),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchEquipmentPage(projectId, filters, pageParam),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
+    ...liveRefresh(options.refresh),
   });
 }

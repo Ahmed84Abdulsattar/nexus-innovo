@@ -51,7 +51,7 @@ Your role comes from your Microsoft group. A Nexus admin connects each group to 
 
 **Project manager.** You see only your projects. Pick your project in the list, then **Open project**. The two boxes show your equipment and energy at a glance. Open **Equipment** for the full table, or click a pin to see one asset. The data explorer helps you look at any value over time.
 
-**Site user.** Open your project from the list. Click a pin or a row in the asset list to see the asset in the side panel. **Open device card** shows all its latest values and today's status timeline. You can also look at earlier days and at the energy trends.
+**Site user.** Open your project from the list. Click a pin or a row in the asset list to see the asset in the side panel. It shows the latest values and today's status timeline. **Open device card** adds the nameplate. There you can also look at earlier days and at the energy trends.
 
 **Viewer.** You can see your projects, the boxes, the equipment table, the energy page and the device cards. You see **today only**: trend charts and earlier days are not available to your role.
 
@@ -147,10 +147,11 @@ The side panel shows the selected asset:
 - DATOMS status and **"Status since"** (labelled "observed by Nexus", see section 12);
 - the time of its last data, with Stale or No data for 24 h if the data is old;
 - its position and when it was read (if Nexus may show it, see section 13);
-- the latest energy values, for energy assets. For other assets, open the device card to see the values;
+- the **latest values** DATOMS sent, for every kind of asset, each with its name, unit and time. With many values, scroll inside the list;
+- today's **status timeline** (the same band as on the device card, see section 7);
 - the asset's recent DATOMS events (not for Viewers).
 
-Click **Open device card** for all values, or the link to the equipment page.
+Click **Open device card** for the nameplate, status details and earlier days, or the link to the equipment page.
 
 ### Automatic updates
 
@@ -169,7 +170,7 @@ Open it with **Equipment** in the menu while a project is open.
 - An empty value is "—". Many assets have no make or model in DATOMS yet, so they show "—".
 - A deactivated asset stays in the list and shows DATOMS's word **inactive**.
 - On a phone the table becomes a list of cards.
-- The table does not update by itself yet. Reload the page to see newer values.
+- The table updates by itself every minute while it is open. Your search, filters, sort and loaded rows stay.
 
 Click a name to open its device card.
 
@@ -188,7 +189,7 @@ The device card shows one asset. Open it from the equipment table or from the si
 
 - **Recent DATOMS events** (not for Viewers): the newest events of the last 7 days, with a link to all of them.
 
-The status, the values and the timeline do not update by themselves yet. Reload the page to see newer ones.
+The status, the values and today's timeline update by themselves every minute while the card is open. If an update fails, the card keeps the last data and says so.
 
 **Back to equipment** returns you to the table with your filters. **Show on project page** opens the project with this asset selected.
 
