@@ -915,6 +915,7 @@ export interface components {
             sourceSites?: {
                 name: string | null;
                 siteTypeName: string | null;
+                sourceName?: string | null;
             }[];
         };
         EquipmentSummaryDto_Output: {

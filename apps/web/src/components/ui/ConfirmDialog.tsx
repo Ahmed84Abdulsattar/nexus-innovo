@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { Button } from './Button';
 
 export type ConfirmDialogProps = {
@@ -13,11 +13,14 @@ export type ConfirmDialogProps = {
   pending?: boolean;
   /** Shown inside the dialog (for example a refused change), so it stays open until it is understood. */
   error?: ReactNode;
+  /** Where the focus goes after closing, when not back to the opener: move it and call `event.preventDefault()`. */
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 /**
  * Confirmation for a destructive change. Focus starts on Cancel (the safe choice), Esc closes,
- * and a failure is shown in the dialog instead of closing it.
+ * and a failure is shown in the dialog instead of closing it. After closing, the focus goes back to what had it when
+ * the dialog opened: Radix only does that for its own Trigger, which a dialog opened by state does not have.
  */
 export function ConfirmDialog({
   open,
@@ -28,7 +31,9 @@ export function ConfirmDialog({
   onConfirm,
   pending = false,
   error,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
+  const opener = useRef<Element | null>(null);
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
       <Dialog.Portal>
@@ -36,12 +41,20 @@ export function ConfirmDialog({
         <Dialog.Content
           role="alertdialog"
           onOpenAutoFocus={(event) => {
+            opener.current = document.activeElement;
             event.preventDefault();
             (event.currentTarget as HTMLElement | null)
               ?.querySelector<HTMLElement>('[data-cancel]')
               ?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-5 text-fg shadow-overlay"
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            if (opener.current instanceof HTMLElement)
+              opener.current.focus({ preventScroll: true });
+          }}
+          className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-5 text-fg shadow-overlay [overflow-wrap:anywhere]"
         >
           <Dialog.Title className="text-lg font-semibold tracking-tight">{title}</Dialog.Title>
           <Dialog.Description asChild>

@@ -64,7 +64,8 @@ const seed = (): AdminLinkTodo[] => [
   todo({ id: ID(4), externalId: 'A-7', entityType: 'asset', reason: 'no_site', name: null }),
 ];
 
-type Confirm409 = string | null;
+/** A refused confirm: the problem `code` (docs/10) and the text of the API. */
+type Confirm409 = { code?: string; detail: string };
 
 function mock(
   items: AdminLinkTodo[] = seed(),
@@ -109,7 +110,7 @@ function mock(
       calls.push({ path: `confirm ${String(params['id'])}` });
       if (opts.confirm409) {
         return HttpResponse.json(
-          { type: 'about:blank', title: 'Conflict', status: 409, detail: opts.confirm409 },
+          { type: 'about:blank', title: 'Conflict', status: 409, ...opts.confirm409 },
           { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
         );
       }
@@ -286,27 +287,95 @@ describe('confirm a suggestion', () => {
 
   it.each([
     [
+      'link_todo_suggestion_stale',
       'The suggestion is no longer valid: the exact-name match changed. Link the site from the project instead.',
       'The suggestion is out of date',
       true,
     ],
-    ['The project is retired. Restore it first.', 'The project is retired', true],
-    ['This source id is already linked to a project. Unlink it first.', 'Already linked', true],
-    ['The item is not open.', 'Already handled', false],
-  ])('409 "%s" shows "%s" and keeps the dialog open', async (detail, title, advice) => {
-    mock(seed(), { confirm409: detail });
+    [
+      'project_retired',
+      'The project is retired. Restore it first.',
+      'The project is retired',
+      true,
+    ],
+    [
+      'source_already_linked',
+      'This source id is already linked to a project. Unlink it first.',
+      'Already linked',
+      true,
+    ],
+    ['link_todo_not_open', 'The item is not open.', 'Already handled', false],
+    ['link_todo_no_suggestion', 'The item has no suggested project.', 'No suggestion', false],
+    ['data_busy', 'The data was busy.', 'Nexus was busy', false],
+  ])(
+    '409 %s ("%s") shows only "%s" and keeps the dialog open',
+    async (code, detail, title, advice) => {
+      mock(seed(), { confirm409: { code, detail } });
+      const { user } = setup();
+      const marina = await cardOf('Marina Tower');
+      await user.click(within(marina).getByRole('button', { name: /Confirm link/ }));
+      const dialog = await screen.findByRole('alertdialog');
+      await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert).toHaveTextContent(title);
+      expect(alert).not.toHaveTextContent(detail);
+      if (advice)
+        expect(alert).toHaveTextContent(/in Admin, Projects \(that screen is not available yet/);
+      else expect(alert).not.toHaveTextContent('Admin, Projects');
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    },
+  );
+});
+
+describe('a refusal the web does not know', () => {
+  it.each([{ code: 'some_future_code' }, { code: 'constructor' }, {}])(
+    '409 %o shows the detail of the API as received',
+    async (code) => {
+      mock(seed(), { confirm409: { ...code, detail: 'Something new happened.' } });
+      const { user } = setup();
+      await user.click(
+        within(await cardOf('Marina Tower')).getByRole('button', { name: /Confirm link/ }),
+      );
+      const dialog = await screen.findByRole('alertdialog');
+      await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert).toHaveTextContent('Not accepted');
+      expect(alert).toHaveTextContent('Something new happened.');
+    },
+  );
+});
+
+describe('keyboard focus', () => {
+  it('goes back to the opener on Escape and on Cancel, and to the notice when the item is done', async () => {
+    mock();
     const { user } = setup();
-    const marina = await cardOf('Marina Tower');
-    await user.click(within(marina).getByRole('button', { name: /Confirm link/ }));
-    const dialog = await screen.findByRole('alertdialog');
-    await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
-    const alert = await within(dialog).findByRole('alert');
-    expect(alert).toHaveTextContent(title);
-    expect(alert).toHaveTextContent(detail);
-    if (advice)
-      expect(alert).toHaveTextContent(/in Admin, Projects \(that screen is not available yet/);
-    else expect(alert).not.toHaveTextContent('Admin, Projects');
-    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    const open = within(await cardOf('Marina Tower')).getByRole('button', { name: /Confirm link/ });
+    await user.click(open);
+    await screen.findByRole('alertdialog');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(open).toHaveFocus());
+    await user.click(open);
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    await waitFor(() => expect(open).toHaveFocus());
+    await user.click(open);
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm link' }),
+    );
+    await waitFor(() => expect(screen.getByRole('status')).toHaveFocus());
+    expect(screen.getByRole('status')).toHaveTextContent(/Linked site Marina Tower/);
+  });
+
+  it('"Load more items" hands the focus to the first new item', async () => {
+    mock(
+      Array.from({ length: 30 }, (_, n) =>
+        todo({ id: ID(n + 1), externalId: `S-${n + 1}`, name: `Site ${n + 1}` }),
+      ),
+    );
+    const { user } = setup();
+    await user.click(await screen.findByRole('button', { name: 'Load more items' }));
+    await waitFor(() => expect(screen.getByText('S-26').closest('li')).toHaveFocus());
   });
 });
 
@@ -324,6 +393,27 @@ describe('dismiss', () => {
     expect(calls.find((c) => c.path === `dismiss ${ID(2)}`)!.body).toEqual({ reason: 'Test yard' });
     await waitFor(() =>
       expect(screen.queryByRole('heading', { name: 'Creek Park', level: 2 })).toBeNull(),
+    );
+  });
+
+  it('an asset: says only the item goes, because its site decides its project', async () => {
+    mock([
+      todo({
+        id: ID(70),
+        entityType: 'asset',
+        externalId: 'A-70',
+        name: 'DG 70',
+        reason: 'no_site',
+      }),
+    ]);
+    const { user } = setup();
+    await user.click(within(await cardOf('DG 70')).getByRole('button', { name: /Dismiss/ }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Nexus still places the asset there');
+    expect(dialog).not.toHaveTextContent('blocks automatic linking');
+    await user.click(within(dialog).getByRole('button', { name: 'Dismiss item' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /Dismissed DG 70\. It is off this list/,
     );
   });
 

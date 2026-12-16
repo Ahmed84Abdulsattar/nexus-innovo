@@ -51,7 +51,8 @@ export type ProjectListQuery = z.infer<typeof projectListQuerySchema>;
 // the top level of a response: that renders as `anyOf` in OpenAPI (see apps/api common/http/dto.ts).
 const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
 // A bare `z.string()` in that union is rendered as `type: ["string", "null"]`; a length bound keeps `anyOf`.
-const boundedText = z.string().max(500);
+// 600, as in the admin schemas: above the 512 characters a source site's name or type (also copied to `type`) can have.
+const boundedText = z.string().max(600);
 
 /**
  * One project as stored (core.project). Anything the source or an admin has not provided is null:
@@ -92,12 +93,19 @@ export const projectDetailSchema = projectItemSchema.extend({
    * The source sites of this project (D21-06g): its own links in force and not retired, of any source, sorted by name.
    * `name` is the site's name as the source last listed it (`core.source_site`), else the name the source's asset list
    * reported for the link (Q120); a link with neither is left out, so a name is never made up. `siteTypeName` comes
-   * only from the site record, null without one. A link whose site record is retired is left out. Never a source id,
-   * a position or a link method (ADR 0012 section 6). Empty when the project has no such link. Always sent; optional
+   * only from the site record, null without one. `sourceName` is the source's name as Nexus holds it
+   * (`core.source_system.name`, Q180), for the label of the line; optional only for older clients. A link whose site
+   * record is retired is left out. Never a source id or the source's code, a position or a link method (ADR 0012 section 6). Empty when the project has no such link. Always sent; optional
    * only for older clients (additive).
    */
   sourceSites: z
-    .array(z.object({ name: orNull(boundedText), siteTypeName: orNull(boundedText) }))
+    .array(
+      z.object({
+        name: orNull(boundedText),
+        siteTypeName: orNull(boundedText),
+        sourceName: orNull(boundedText).optional(),
+      }),
+    )
     .max(100)
     .optional(),
 });

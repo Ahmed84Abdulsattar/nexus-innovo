@@ -263,18 +263,19 @@ for (const { width, height, scheme } of [
 
       // One site is a line; more than three are behind a fold. Both on the project page, with axe.
       await page.goto(`/projects/${soloProject}`, { waitUntil: 'domcontentloaded' });
-      const line = page.getByText(/^DATOMS site:/);
+      const line = page.getByText(/^DATOMS IoT Platform site:/);
       await expect(line).toContainText(LONG_NAME);
-      await expect(line).toContainText('DATOMS gave no site type');
+      await expect(line).toContainText('DATOMS IoT Platform gave no site type');
       await shot(page, `${name}-project-line`);
       expect(await axe(page)).toEqual([]);
       expect(await pageSideways(page)).toBe(0);
       await page.goto(`/projects/${SAMPLE(2)}`, { waitUntil: 'domcontentloaded' });
-      const fold = page.getByText(/^DATOMS sites \(\d\)$/);
+      // Five sites of DATOMS and the seeded one of the sample source: the count names no source (Q180).
+      const fold = page.getByText(/^Source sites \(\d\)$/);
       await expect(fold).toBeVisible();
       await fold.focus();
       await page.keyboard.press('Enter');
-      const lines = page.getByRole('list', { name: 'DATOMS sites' });
+      const lines = page.getByRole('list', { name: 'DATOMS IoT Platform sites' });
       await expect(lines.getByText(HTML_NAME)).toBeVisible();
       for (const n of [1, 2]) await expect(lines.getByText(`${TAG} own site ${n}`)).toBeVisible();
       await expect(lines.getByText(RTL_NAME).first()).toBeVisible();
@@ -310,7 +311,8 @@ for (const { width, height, scheme } of [
       await expect(page.getByText('Linked by an administrator')).toBeVisible();
       await project.click();
       await expect(page.getByRole('heading', { level: 1, name: GONE_PROJECT })).toBeVisible();
-      await expect(page.getByText(/^DATOMS sites?/)).toHaveCount(0);
+      await expect(page.getByText(/^DATOMS.* sites?/)).toHaveCount(0);
+      await expect(page.getByText(/ sites?(:| \()/)).toHaveCount(0);
     });
 
     test('integration health with every site warning, a refused site list and large counts', async ({
@@ -492,7 +494,11 @@ test.describe('the real API, 1440 px', () => {
     await signInAs(page, 'Admin');
     await page.goto(`/projects/${SAMPLE(3)}`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('heading', { level: 1, name: 'Sample project 03' })).toBeVisible();
-    expect(await page.getByText(/^DATOMS sites?/).allTextContents()).toEqual([]);
+    expect(await page.getByText(/^DATOMS.* sites?/).allTextContents()).toEqual([]);
+    // Q180 (a): the line names the source as Nexus holds it.
+    await expect(page.getByText(/^Sample data \(local and dev only\) site:/)).toContainText(
+      'Sample project 03',
+    );
   });
 
   test('who sees what: own sites on the project page, no admin request, nothing left after a change of user', async ({

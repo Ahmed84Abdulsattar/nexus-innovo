@@ -193,7 +193,11 @@ describe('the "DATOMS site" line of the project page', () => {
 
   it('shows what this answer holds: the next user gets their own, never the last one', async () => {
     mockApi((user) =>
-      HttpResponse.json(detail(user === 'admin' ? [{ name: SECRET, siteTypeName: 'Depot' }] : [])),
+      HttpResponse.json(
+        detail(
+          user === 'admin' ? [{ name: SECRET, siteTypeName: 'Depot', sourceName: 'DATOMS' }] : [],
+        ),
+      ),
     );
     await renderApp(`/projects/${PROJECT.id}`, 'admin');
     expect(await screen.findByText(SECRET)).toBeInTheDocument();
@@ -217,7 +221,7 @@ describe('the "DATOMS site" line of the project page', () => {
     await renderApp(`/projects/${PROJECT.id}`, 'viewer');
     await heading();
     expect(line()).toBeNull();
-    sites = [{ name: 'Alpha Plant', siteTypeName: null }];
+    sites = [{ name: 'Alpha Plant', siteTypeName: null, sourceName: 'DATOMS' }];
     await act(() => client.invalidateQueries());
     expect(await screen.findByText('Alpha Plant')).toBeInTheDocument();
     sites = [];
@@ -231,7 +235,11 @@ describe('the "DATOMS site" line of the project page', () => {
   ])('%i sites: folded %s; every one is there once, equal names included', async (n, folded) => {
     const name = '<img src=x onerror=alert(1)>';
     mockApi(() =>
-      HttpResponse.json(detail(Array.from({ length: n }, () => ({ name, siteTypeName: null })))),
+      HttpResponse.json(
+        detail(
+          Array.from({ length: n }, () => ({ name, siteTypeName: null, sourceName: 'DATOMS' })),
+        ),
+      ),
     );
     await renderApp(`/projects/${PROJECT.id}`, 'viewer');
     await heading();

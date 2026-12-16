@@ -69,9 +69,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA D21-06g: a site that mov
         continue;
       }
       const sites = projectDetailSchema.parse(res.json()).sourceSites!;
-      // Two keys only, and none of the ids, positions or link facts anywhere in the body.
+      // Three keys only (the source's name since Q180), and none of the ids, positions or link facts anywhere in the body.
       for (const s of (res.json() as { sourceSites: object[] }).sourceSites) {
-        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName']);
+        expect(Object.keys(s).sort()).toEqual(['name', 'siteTypeName', 'sourceName']);
       }
       for (const leak of [SITE, siteRecordId, ...linkIds, '24.111111', '54.222222']) {
         expect(res.body, user).not.toContain(leak);

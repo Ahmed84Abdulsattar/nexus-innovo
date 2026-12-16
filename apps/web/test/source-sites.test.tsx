@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
@@ -259,6 +259,31 @@ describe.each([390, 1440])('DATOMS sites tab at %i px', (width) => {
     await user.clear(screen.getByLabelText('Search id or name'));
     await user.type(screen.getByLabelText('Search id or name'), 'nothing like it');
     expect(await screen.findByText('No sites match')).toBeInTheDocument();
+  });
+
+  it('two filters changed at once, and the text typed before them, are all kept', async () => {
+    const calls = mock([ALPHA, BARE, GONE]);
+    setup();
+    await screen.findByText('4127');
+    act(() => {
+      fireEvent.change(screen.getByLabelText('Search id or name'), { target: { value: 'yard' } });
+      fireEvent.change(screen.getByLabelText('In the DATOMS list'), { target: { value: 'all' } });
+      fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'false' } });
+    });
+    expect(url()).toBe('/admin/linking?tab=sites&status=all&linked=false');
+    await waitFor(() => expect(calls.at(-1)!.get('q')).toBe('yard'));
+    expect(url()).toBe('/admin/linking?tab=sites&status=all&linked=false&q=yard');
+  });
+
+  it('"Load more sites" hands the focus to the first new site', async () => {
+    mock(
+      Array.from({ length: 30 }, (_, n) =>
+        site({ id: ID(n + 1), externalId: `S-${n + 1}`, name: `Site ${n + 1}` }),
+      ),
+    );
+    const { user } = setup();
+    await user.click(await screen.findByRole('button', { name: 'Load more sites' }));
+    await waitFor(() => expect(screen.getByText('S-26').closest('tr, li')).toHaveFocus());
   });
 
   it('an unknown filter value in the URL falls back to the default', async () => {
