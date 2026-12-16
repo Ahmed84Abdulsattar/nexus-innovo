@@ -250,6 +250,55 @@ describe('filters', () => {
   });
 });
 
+describe('custom dates being typed', () => {
+  const type = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  it('a year typed digit by digit keeps the fields and the last good dates, and says why', async () => {
+    const path = `${PATH}?range=custom&from=2026-12-01&to=2026-12-02`;
+    const { fake } = open({}, { path });
+    await screen.findByText('No open data issue reports');
+    for (const year of ['0002', '0020', '0202']) {
+      type('From', `${year}-11-20`);
+      expect(screen.getByLabelText('From')).toHaveValue(`${year}-11-20`);
+      expect(screen.getByLabelText('From')).toHaveAccessibleDescription(/not a range of at most/);
+      expect(url()).toBe(path);
+    }
+    type('From', '2026-11-20');
+    await waitFor(() => expect(url()).toBe(`${PATH}?range=custom&from=2026-11-20&to=2026-12-02`));
+    expect(screen.queryByText(/not a range of at most/)).toBeNull();
+    expect(fake.listed).toHaveLength(2);
+  });
+
+  it('a date and another filter changed at once both stay', async () => {
+    open({}, { path: `${PATH}?range=custom&from=2026-12-01&to=2026-12-02` });
+    await screen.findByText('No open data issue reports');
+    act(() => {
+      type('From', '2026-11-20');
+      fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Unread only' }));
+    });
+    expect(url()).toBe(`${PATH}?status=all&range=custom&from=2026-11-20&to=2026-12-02&unread=1`);
+  });
+});
+
+it('a report from just before the returned window is listed like any other', async () => {
+  // The unread list may hold one from less than 1 ms before `window.from`; the API decides, the web filters nothing.
+  const report = makeReceived(60 * 24 * 31, { description: 'At the edge' });
+  open({}, { path: `${PATH}?unread=1` });
+  server.use(
+    http.get('*/v1/data-issues', () =>
+      HttpResponse.json({
+        items: [report],
+        nextCursor: null,
+        window: { from: '2026-11-15T08:30:00.000Z', to: '2026-12-15T08:30:00.000Z' },
+      }),
+    ),
+  );
+  expect(await rows()).toHaveLength(1);
+  expect(row('At the edge')).toBeInTheDocument();
+});
+
 describe('marking read', () => {
   it('nothing is marked read by being shown, focused or scrolled past', async () => {
     const { fake } = open({ reports: many(8) });

@@ -189,16 +189,12 @@ export function ResolveReportDialog({ item, opener, onClose, onAnswer }: DialogP
 }
 
 /** Opens a resolved report again, after a confirmation that shows the resolution this removes. */
-export function ReopenReportDialog({ item, opener, onClose, onAnswer }: DialogProps) {
+export function ReopenReportDialog({ item, onClose, onAnswer }: Omit<DialogProps, 'opener'>) {
   const update = useUpdateDataIssue();
   return (
     <ConfirmDialog
       open
       onOpenChange={(next) => (next ? undefined : onClose())}
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        returnFocus(opener);
-      }}
       title="Reopen this report?"
       description={
         <>

@@ -64,7 +64,7 @@ export function LinkTodoCard({
   onConfirm: (item: AdminLinkTodo) => void;
   onDismiss: (item: AdminLinkTodo) => void;
 }) {
-  const reason = reasonView(item.reason);
+  const reason = reasonView(item.reason, item.entityType);
   const status = STATUS_TAGS[item.status];
   const titleId = `todo-${item.id}`;
   return (

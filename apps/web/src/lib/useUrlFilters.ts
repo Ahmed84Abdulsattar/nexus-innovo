@@ -1,6 +1,9 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 
+/** How long a search box waits after the last key before it writes the URL. */
+export const SEARCH_DEBOUNCE_MS = 300;
+
 /**
  * A list's filters, kept in the URL so a link reproduces the view. `parse` ignores a malformed value and `toParams`
  * writes only what differs from the defaults; both must be constant (module scope).
@@ -11,8 +14,9 @@ export function useUrlFilters<T extends object>(
 ) {
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => parse(params), [parse, params]);
-  // D21-04h QA M1: every change starts from the newest URL, not from this render's `filters`, so two changes
-  // before a re-render (clear the category, then pick "Last 30 days") both stay. react-router's functional
+  // Every change starts from the newest URL, not from this render's `filters`: two changes before a re-render (clear
+  // the category, then pick "Last 30 days") both stay (D21-04h QA M1), and a search timer that fires after another
+  // filter changed keeps that change (D21-06h QA B1). react-router's functional
   // `setParams(prev => ...)` would not help: its `prev` is this render's params too.
   // Synced in the commit (a layout effect), so no user event can fall between a render and the sync.
   const latest = useRef(params);

@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
+import { returnFocus } from '../../lib/return-focus';
 import { Button } from './Button';
 
 export type ConfirmDialogProps = {
@@ -13,13 +14,15 @@ export type ConfirmDialogProps = {
   pending?: boolean;
   /** Shown inside the dialog (for example a refused change), so it stays open until it is understood. */
   error?: ReactNode;
-  /** Where focus goes on closing. By default Radix gives it back to what had it before. */
+  /** Where the focus goes after closing, when not back to the opener: move it and call `event.preventDefault()`. */
   onCloseAutoFocus?: (event: Event) => void;
 };
 
 /**
  * Confirmation for a destructive change. Focus starts on Cancel (the safe choice), Esc closes,
- * and a failure is shown in the dialog instead of closing it.
+ * and a failure is shown in the dialog instead of closing it. After closing, the focus goes back to what had it when
+ * the dialog opened (Radix only does that for its own Trigger, which a dialog opened by state does not have), or to the
+ * page when that is gone; never to `<body>`.
  */
 export function ConfirmDialog({
   open,
@@ -32,6 +35,7 @@ export function ConfirmDialog({
   error,
   onCloseAutoFocus,
 }: ConfirmDialogProps) {
+  const opener = useRef<Element | null>(null);
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
       <Dialog.Portal>
@@ -39,13 +43,19 @@ export function ConfirmDialog({
         <Dialog.Content
           role="alertdialog"
           onOpenAutoFocus={(event) => {
+            opener.current = document.activeElement;
             event.preventDefault();
             (event.currentTarget as HTMLElement | null)
               ?.querySelector<HTMLElement>('[data-cancel]')
               ?.focus();
           }}
-          {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
-          className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-5 text-fg shadow-overlay"
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            returnFocus(opener.current);
+          }}
+          className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-5 text-fg shadow-overlay [overflow-wrap:anywhere]"
         >
           <Dialog.Title className="text-lg font-semibold tracking-tight">{title}</Dialog.Title>
           <Dialog.Description asChild>

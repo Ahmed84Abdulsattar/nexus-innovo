@@ -29,19 +29,20 @@ const cursorSchema = z.strictObject({
 });
 export type Cursor = z.infer<typeof cursorSchema>;
 
-export function decodeCursor(cursor: string): Cursor {
+/** `earlyMs`: how far before `f` this list reads. Only the unread list, which may read 1 ms before it (QA B1). */
+export function decodeCursor(cursor: string, earlyMs = 0): Cursor {
   try {
     const parsed = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString()));
     // `a` goes into a typed SQL comparison: it must be a real instant that reads back the same, and it must lie in
-    // the cursor's window, `f` <= a <= `t` (security review L1: "0000-01-01..." passes the regex and the JS Date
-    // check, but PostgreSQL refuses it with 22008, which was a 500). The window itself is checked to 2000..2100 by
-    // resolveWindow, and the filter hash binds it to the request, so `a` is always a time PostgreSQL accepts.
+    // the cursor's window, `f` - `earlyMs` <= a <= `t` (security review L1: "0000-01-01..." passes the regex and the JS
+    // Date check, but PostgreSQL refuses it with 22008, which was a 500). The window itself is checked to 2000..2100
+    // by resolveWindow, and the filter hash binds it to the request, so `a` is always a time PostgreSQL accepts.
     const instant = new Date(parsed.a);
     const at = instant.getTime();
     if (
       Number.isFinite(at) &&
       instant.toISOString().slice(0, 19) === parsed.a.slice(0, 19) &&
-      Date.parse(parsed.f) <= at &&
+      Date.parse(parsed.f) - earlyMs <= at &&
       at <= Date.parse(parsed.t)
     ) {
       return parsed;

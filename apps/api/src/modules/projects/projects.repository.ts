@@ -52,7 +52,7 @@ const SORT_COLUMNS: Record<string, string | undefined> = {
 } as const;
 
 /** Longest text a response field takes (the schema bound), so one over-long stored value cannot fail the whole list. */
-const MAX_TEXT = 500;
+const MAX_TEXT = 600;
 const clip = (value: string | null): string | null =>
   value === null ? null : value.slice(0, MAX_TEXT);
 
@@ -207,8 +207,8 @@ export class PostgresProjectsRepository implements ProjectsRepository {
 
   /**
    * The project's own source sites (D21-06g): links in force and not retired, of any source, with the site as the
-   * source last listed it (`core.source_site`; a link whose record is retired is left out). Name and site type only,
-   * never an id, a position or a link method (ADR 0012 section 6).
+   * source last listed it (`core.source_site`; a link whose record is retired is left out). Name, site type and the
+   * source's name (`core.source_system.name`, Q180) only, never an id, the source's code, a position or a link method (ADR 0012 section 6).
    *
    * Name: the site record's name when it has one, else the name the source's asset list reported for the link
    * (`core.project_source.source_name`; Q120 (b), Ahmed 2026-12-14: while the key may not read sites, Q77, there is
@@ -224,12 +224,13 @@ export class PostgresProjectsRepository implements ProjectsRepository {
     const rows = await withProjectScope(
       this.db
         .selectFrom('core.project_source as l')
+        .innerJoin('core.source_system as sys', 'sys.code', 'l.source_system')
         .leftJoin('core.source_site as ss', (join) =>
           join
             .onRef('ss.source_system', '=', 'l.source_system')
             .onRef('ss.external_id', '=', 'l.external_id'),
         )
-        .select([name.as('name'), 'ss.site_type_name'])
+        .select([name.as('name'), 'ss.site_type_name', 'sys.name as source_name'])
         .where('l.project_id', '=', projectId)
         .where('l.unlinked_at', 'is', null)
         .where('l.retired_at', 'is', null)
@@ -243,7 +244,11 @@ export class PostgresProjectsRepository implements ProjectsRepository {
       .orderBy('l.id')
       .limit(100)
       .execute();
-    return rows.map((s) => ({ name: clip(s.name), siteTypeName: clip(s.site_type_name) }));
+    return rows.map((s) => ({
+      name: clip(s.name),
+      siteTypeName: clip(s.site_type_name),
+      sourceName: clip(s.source_name),
+    }));
   }
 
   async summary(access: AccessContext): Promise<ProjectSummary> {

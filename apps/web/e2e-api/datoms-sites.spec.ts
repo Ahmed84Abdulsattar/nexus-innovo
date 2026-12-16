@@ -5,9 +5,10 @@ import { expect, test, type Page } from '@playwright/test';
 import { withDb } from './db';
 
 // DATOMS sites on the web (D21-06h) against the REAL local API (AUTH_MODE=dev) and this run's own database: the
-// linking items' type and position, the "DATOMS sites" tab, the project page's "DATOMS site" line and the sites step
-// on integration health. The rows the worker writes in production (core.source_site, the to-do items, sync_run,
-// api_call) are seeded, tagged and removed afterwards. Needs PostgreSQL on localhost:5432.
+// linking items' type and position, the "DATOMS sites" tab, and the line of the project page. The rows the worker
+// writes in production (core.source_site, the to-do items) are seeded, tagged and removed afterwards. The sites step on
+// integration health is in integration-health.spec.ts, with its rows: the API shares one health answer for 20 s, so
+// opening that page here would give the next spec an old answer. Needs PostgreSQL on localhost:5432.
 test.skip(process.env['E2E_DB_READY'] !== '1', 'Local PostgreSQL is not available.');
 
 const TAG = 'e2e-d21-06h';
@@ -29,8 +30,6 @@ async function cleanup() {
     await q(`DELETE FROM core.project_source WHERE external_id LIKE $1`, [`${TAG}%`]);
     await q(`DELETE FROM core.source_site WHERE external_id LIKE $1`, [`${TAG}%`]);
     await q(`DELETE FROM core.project WHERE name LIKE $1`, [`${TAG}%`]);
-    await q(`DELETE FROM integration.sync_run WHERE details->>'e2eTag' = $1`, [TAG]);
-    await q(`DELETE FROM integration.api_call WHERE correlation_id = $1`, [TAG]);
   });
 }
 
@@ -95,51 +94,6 @@ async function seed() {
       { reason: 'site_retired', name: `${TAG} Old Yard`, recordRetired: true },
       null,
     );
-
-    // The newest catalogue run: a complete site walk, and a project that left the map.
-    await q(
-      `INSERT INTO integration.sync_run
-         (source_system, job, started_at, finished_at, status, details, api_calls, credits_used)
-       VALUES ('datoms', 'catalogue_sync', now() - interval '1 minute', now() - interval '59 seconds', 'partial',
-               $1::jsonb, 2, 0)`,
-      [
-        JSON.stringify({
-          e2eTag: TAG,
-          job: 'catalogue_sync',
-          seen: 22,
-          total: 22,
-          complete: true,
-          inserted: 0,
-          updated: 0,
-          unchanged: 22,
-          reappeared: 0,
-          missed: 0,
-          retired: 0,
-          linkTodos: 2,
-          warnings: [{ code: 'projects_retired', count: 1 }],
-          sites: {
-            state: 'read',
-            listed: 4,
-            total: 4,
-            complete: true,
-            inserted: 1,
-            updated: 0,
-            unchanged: 3,
-            reappeared: 0,
-            retired: 1,
-            invalid: 0,
-          },
-        }),
-      ],
-    );
-    await q(
-      `SELECT core.create_range_partitions('integration.api_call', 'day', current_date - 1, 3)`,
-    );
-    await q(
-      `INSERT INTO integration.api_call (at, source_system, endpoint, http_status, credits, rate_limit, correlation_id)
-       VALUES (now() - interval '1 minute', 'datoms', 'sites.list', 200, 0, null, $1)`,
-      [TAG],
-    );
   });
 }
 
@@ -178,14 +132,7 @@ test.beforeEach(async () => {
   await cleanup();
   await seed();
 });
-// The API reuses its integration health answer for 20 s (HEALTH_TTL_MS). This spec is the last to open that page before
-// integration-health.spec.ts seeds its own runs, so it waits until the answer it caused has expired. Polling would
-// only cache a new one.
-const HEALTH_CACHE_MS = 21_000;
-test.afterAll(async () => {
-  await cleanup();
-  await new Promise((resolve) => setTimeout(resolve, HEALTH_CACHE_MS));
-});
+test.afterAll(cleanup);
 
 for (const viewport of [
   { name: '1440', width: 1440, height: 900 },
@@ -249,7 +196,7 @@ for (const viewport of [
 
       // The project page names the site and its type.
       await expect(page.getByRole('heading', { level: 1, name: PROJECT })).toBeVisible();
-      const line = page.getByText(/^DATOMS site:/);
+      const line = page.getByText(/^DATOMS IoT Platform site:/);
       await expect(line).toContainText(PROJECT);
       await expect(line).toContainText('Water Treatment Plant');
       const overflow = await page.evaluate(
@@ -258,23 +205,7 @@ for (const viewport of [
       expect(overflow).toBeLessThanOrEqual(0);
       await shot(page, `sites-${viewport.name}-project`);
 
-      // Integration health: the sites step, the warning in words and the sites calls.
-      await page.goto('/admin/integrations', { waitUntil: 'domcontentloaded' });
-      const card = page.locator('[data-job="catalogue_sync"]');
-      await expect(card).toContainText('4 listed of 4, complete');
-      await expect(card).toContainText('1 project left the maps and lists');
-      const budget = page.locator('section', {
-        has: page.getByRole('heading', { name: 'DATOMS call budget' }),
-      });
-      await expect(budget.getByText('Sites calls').filter({ visible: true }).first()).toBeVisible();
-      await checkPage(page);
-      await shot(page, `sites-${viewport.name}-health`);
-      await card.getByRole('link', { name: 'See the DATOMS sites' }).click();
-      await expect(page.getByRole('tab', { name: 'DATOMS sites' })).toHaveAttribute(
-        'aria-selected',
-        'true',
-      );
-
+      await page.goto('/admin/linking?tab=sites', { waitUntil: 'domcontentloaded' });
       await signInAs(page, 'Viewer');
       await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
     });

@@ -134,11 +134,47 @@ async function seed() {
       },
       null,
     );
+    // D21-06h: the newest catalogue run read the whole site list, and a project left the map.
+    await run(
+      'catalogue_sync',
+      '1 minute',
+      'partial',
+      null,
+      {
+        e2eTag: TAG,
+        job: 'catalogue_sync',
+        seen: 22,
+        total: 22,
+        complete: true,
+        inserted: 0,
+        updated: 0,
+        unchanged: 22,
+        reappeared: 0,
+        missed: 0,
+        retired: 0,
+        linkTodos: 2,
+        warnings: [{ code: 'projects_retired', count: 1 }],
+        sites: {
+          state: 'read',
+          listed: 4,
+          total: 4,
+          complete: true,
+          inserted: 1,
+          updated: 0,
+          unchanged: 3,
+          reappeared: 0,
+          retired: 1,
+          invalid: 0,
+        },
+      },
+      null,
+    );
     await q(
       `INSERT INTO integration.api_call (at, source_system, endpoint, http_status, credits, rate_limit, correlation_id)
        VALUES (now() - interval '30 seconds', 'datoms', 'telemetry.bulk', 200, 22,
                '{"unit":"credits","limit":200,"remaining":150,"mode":"fleet"}', $1),
               (now() - interval '2 minutes', 'datoms', 'assets.list', 429, 0, null, $1),
+              (now() - interval '1 minute', 'datoms', 'sites.list', 200, 0, null, $1),
               (now() - interval '5 minutes', 'datoms', 'events.list', 403, 0, '{"mode":"events"}', $1)`,
       [TAG],
     );
@@ -215,6 +251,11 @@ for (const viewport of [
       await expect(
         budget.getByText('Events calls').filter({ visible: true }).first(),
       ).toBeVisible();
+      // D21-06h: the sites step, the warning in words and the sites calls.
+      const catalogue = page.locator('[data-job="catalogue_sync"]');
+      await expect(catalogue).toContainText('4 listed of 4, complete');
+      await expect(catalogue).toContainText('1 project left the maps and lists');
+      await expect(budget.getByText('Sites calls').filter({ visible: true }).first()).toBeVisible();
       const poll = page.locator('[data-job="live_poll"]');
       await expect(poll).toContainText('Last run');
       await expect(poll).toContainText('partial');
@@ -269,6 +310,13 @@ for (const viewport of [
         () => document.documentElement.scrollWidth - window.innerWidth,
       );
       expect(overflow).toBeLessThanOrEqual(0);
+
+      // Last, because it leaves the page.
+      await catalogue.getByRole('link', { name: 'See the DATOMS sites' }).click();
+      await expect(page.getByRole('tab', { name: 'DATOMS sites' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
 
       await signInAs(page, 'Viewer');
       await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();

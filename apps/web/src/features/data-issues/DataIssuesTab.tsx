@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { describeError } from '../../api/errors';
 import {
   useDataIssues,
@@ -23,7 +23,6 @@ import {
 import { Button, ConfirmDialog } from '../../components/ui';
 import { DAY_MS } from '../../lib/dubai-days';
 import { formatDubaiFull } from '../../lib/format-dubai';
-import { returnFocus } from '../../lib/return-focus';
 import { useUrlFilters } from '../../lib/useUrlFilters';
 import { NotificationsHeader } from '../notifications/components/NotificationsHeader';
 import { ReceivedReport } from './components/ReceivedReport';
@@ -81,7 +80,6 @@ export function DataIssuesTab() {
   const windowDays = count.data?.windowDays;
   const projects = useProjectNames(true);
   const markAll = useMarkDataIssuesRead();
-  const markButton = useRef<HTMLButtonElement>(null);
 
   const key = JSON.stringify([access.userId, access.scopeKey, toSearchParams(filters).toString()]);
   const [stored, setStored] = useState(() => emptyView(key));
@@ -251,7 +249,6 @@ export function DataIssuesTab() {
         description={RECEIVED_NOTE}
         actions={
           <Button
-            ref={markButton}
             variant="secondary"
             aria-disabled={markOff || undefined}
             className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
@@ -290,10 +287,6 @@ export function DataIssuesTab() {
       <ConfirmDialog
         open={view.dialog === 'mark'}
         onOpenChange={(next) => (next ? undefined : showDialog(null))}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          returnFocus(markButton.current);
-        }}
         title={`${markLabel}?`}
         description={
           all
