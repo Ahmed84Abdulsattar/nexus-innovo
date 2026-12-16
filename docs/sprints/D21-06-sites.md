@@ -428,7 +428,7 @@
 - Steps 1 to 3 as planned. The sites tab is hidden while Nexus holds no site (`docs/11`).
 - Step 1 also has the words for the D21-06f reasons, with "What you can do". `GET /admin/link-todo` returns `recordRetired` (Q170), and the card and the confirm dialog say "DATOMS no longer lists this site."
 - Step 3 also has the plain words for `projects_retired`, `project_write_refused`, `project_write_busy` and every `site_retire_blocked` reason, the empty site list included (Q131). The sentence planned above for `site_retire_blocked` is used for `over_cap` only, because the other reasons need other advice.
-- Step 4 is not built: the web app has no admin Projects screen. It stays on the S3-09 web task (`docs/source/backlog.md`, S3-09 step 4), which also replaces the "ask the Nexus team" advice (Q171, `IN_PROJECTS` in `linking/reasons.ts`).
+- Step 4 was not built with this task, because the web app had no admin Projects screen then. The S3-09 web task built it on 2026-12-16 (`docs/11` "Admin projects screen") and replaced the "ask the Nexus team" advice (Q171).
 - "Retire this site" (Q123) is D21-06j. Its place in the tab is the `SiteState` block of `SourceSitesTab.tsx`.
 - Tests: `test/source-sites.test.tsx`, `test/catalogue-sites-card.test.tsx`, `test/project-source-sites.test.tsx`, the "Sites calls" test in `test/qa-d21-03g-events-card.test.tsx`, `e2e-api/datoms-sites.spec.ts` and the sites step in `e2e-api/integration-health.spec.ts`; QA: `test/qa-d21-06h-*.test.tsx`, `e2e-api/qa-d21-06h.spec.ts`.
 - After QA (2026-12-16): B1 to B7 fixed. `sourceSites` has `sourceName`, and the line names the source as Nexus holds it instead of "DATOMS site" (Q180).

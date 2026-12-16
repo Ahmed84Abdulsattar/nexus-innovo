@@ -328,7 +328,7 @@ export type AdminProjectSourceUnlink = z.infer<typeof adminProjectSourceUnlinkSc
 /** Largest id list of one assign or unassign call. */
 export const MAX_ASSET_IDS_PER_CALL = 500;
 
-/** POST /v1/admin/projects/{projectId}/assets and /assets/remove. */
+/** POST /v1/admin/projects/{projectId}/assets/remove, and the ids of an assign call. */
 export const adminProjectAssetIdsSchema = z.object({
   assetIds: z
     .array(lowerUuid)
@@ -339,6 +339,33 @@ export const adminProjectAssetIdsSchema = z.object({
     }),
 });
 export type AdminProjectAssetIds = z.infer<typeof adminProjectAssetIdsSchema>;
+
+/**
+ * POST /v1/admin/projects/{projectId}/assets. `expectedProjects` is optional, also per asset: the project the caller
+ * believes an asset is in (null: in none). When one is somewhere else by now, the call is a 409
+ * `asset_project_changed` and nothing changes, so nobody moves an asset out of a project they did not know about.
+ * Strict, so a misspelt `expectedProjects` is a 422 and not a call without the check.
+ */
+export const adminProjectAssetsAssignSchema = adminProjectAssetIdsSchema
+  .extend({
+    expectedProjects: z
+      .array(z.strictObject({ assetId: lowerUuid, projectId: orNull(lowerUuid) }))
+      .max(MAX_ASSET_IDS_PER_CALL)
+      .optional(),
+  })
+  .strict()
+  .superRefine(({ assetIds, expectedProjects = [] }, ctx) => {
+    const asked = new Set(assetIds);
+    const seen = new Set<string>();
+    expectedProjects.forEach(({ assetId }, index) => {
+      const refuse = (message: string) =>
+        ctx.addIssue({ code: 'custom', path: ['expectedProjects', index, 'assetId'], message });
+      if (seen.has(assetId)) refuse('Each asset id may appear once.');
+      else if (!asked.has(assetId)) refuse('The asset must also be in assetIds.');
+      seen.add(assetId);
+    });
+  });
+export type AdminProjectAssetsAssign = z.infer<typeof adminProjectAssetsAssignSchema>;
 
 /** Which assets the call changed and which were already as asked. */
 export const adminProjectAssetsResultSchema = z.object({
@@ -364,9 +391,41 @@ export const adminAssetSchema = z.object({
 });
 export type AdminAsset = z.infer<typeof adminAssetSchema>;
 
+/** Most asset ids one GET /v1/admin/assets takes. */
+export const ADMIN_ASSET_IDS_MAX = 100;
+
+/**
+ * Splits the `ids` query value (a comma list) into lower-case UUIDs. Returns null when the list is invalid: empty, more
+ * than ADMIN_ASSET_IDS_MAX, anything but UUIDs (no trimming), or an id given twice, in any case.
+ */
+export function parseAssetIdsFilter(value: string): string[] | null {
+  const parts = value.split(',');
+  if (parts.length > ADMIN_ASSET_IDS_MAX) return null;
+  const ids: string[] = [];
+  for (const part of parts) {
+    const id = lowerUuid.safeParse(part);
+    if (!id.success) return null;
+    ids.push(id.data);
+  }
+  return new Set(ids).size === ids.length ? ids : null;
+}
+
+const assetIdsFilterSchema = z
+  .string()
+  .min(1)
+  .max(ADMIN_ASSET_IDS_MAX * 37)
+  .refine((v) => parseAssetIdsFilter(v) !== null, {
+    message: `A comma list of 1 to ${ADMIN_ASSET_IDS_MAX} asset ids (UUIDs), each once.`,
+  })
+  .describe(
+    `Comma list of 1 to ${ADMIN_ASSET_IDS_MAX} asset ids, each once. An id that does not exist or is outside the caller's projects is not in the answer.`,
+  );
+
 /** Query of GET /v1/admin/assets, sorted by name then id. */
 export const adminAssetListQuerySchema = cursorPageQuerySchema.extend({
   cursor: sourceNameCursorSchema,
+  /** Only these assets. It narrows the list like any other filter; `limit` still sets the page size. */
+  ids: assetIdsFilterSchema.optional(),
   /** Only the assets of this project. */
   projectId: lowerUuid.optional(),
   /** `true`: only assets with no project; `false`: only assigned ones. */

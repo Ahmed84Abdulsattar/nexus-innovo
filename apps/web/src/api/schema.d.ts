@@ -1753,12 +1753,20 @@ export interface components {
         AdminSourceUnlinkDto: {
             reason?: string;
         };
-        AdminAssetIdsDto: {
+        AdminAssetsAssignDto: {
             assetIds: string[];
+            expectedProjects?: {
+                /** Format: uuid */
+                assetId: string;
+                projectId: string | null;
+            }[];
         };
         AdminAssetsResultDto_Output: {
             changed: string[];
             unchanged: string[];
+        };
+        AdminAssetIdsDto: {
+            assetIds: string[];
         };
         AdminAssetPageDto_Output: {
             items: {
@@ -4346,7 +4354,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminAssetIdsDto"];
+                "application/json": components["schemas"]["AdminAssetsAssignDto"];
             };
         };
         responses: {
@@ -4386,7 +4394,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description A retired project or asset. `data_busy`: another change held the data; nothing was changed, retry. */
+            /** @description A retired project or asset, or an asset is no longer in the project `expectedProjects` says. Nothing was changed. `data_busy`: another change held the data; nothing was changed, retry. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4397,7 +4405,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code: "project_retired" | "asset_retired" | "data_busy";
+                        code: "project_retired" | "asset_retired" | "asset_project_changed" | "data_busy";
                     };
                 };
             };
@@ -4495,6 +4503,8 @@ export interface operations {
                 limit?: number;
                 /** @description Opaque; copy `nextCursor` from the last page. */
                 cursor?: string;
+                /** @description Comma list of 1 to 100 asset ids, each once. An id that does not exist or is outside the caller's projects is not in the answer. */
+                ids?: string;
                 projectId?: string;
                 unassigned?: "true" | "false";
                 q?: string;

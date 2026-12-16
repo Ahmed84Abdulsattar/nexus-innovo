@@ -192,7 +192,7 @@ for (const viewport of [
       await page.getByRole('tab', { name: 'DATOMS sites' }).click();
       await page.getByLabel('Project').selectOption('true');
       await expect(site(MATCH)).toContainText('Linked by an administrator');
-      await site(MATCH).getByRole('link', { name: PROJECT }).click();
+      await site(MATCH).getByRole('link', { name: PROJECT, exact: true }).click();
 
       // The project page names the site and its type.
       await expect(page.getByRole('heading', { level: 1, name: PROJECT })).toBeVisible();

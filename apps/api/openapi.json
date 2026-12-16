@@ -3340,7 +3340,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AdminAssetIdsDto"
+                "$ref": "#/components/schemas/AdminAssetsAssignDto"
               }
             }
           }
@@ -3387,7 +3387,7 @@
             }
           },
           "409": {
-            "description": "A retired project or asset. `data_busy`: another change held the data; nothing was changed, retry.",
+            "description": "A retired project or asset, or an asset is no longer in the project `expectedProjects` says. Nothing was changed. `data_busy`: another change held the data; nothing was changed, retry.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3403,6 +3403,7 @@
                           "enum": [
                             "project_retired",
                             "asset_retired",
+                            "asset_project_changed",
                             "data_busy"
                           ],
                           "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
@@ -3577,6 +3578,17 @@
             "schema": {
               "minLength": 1,
               "maxLength": 2816,
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "required": false,
+            "in": "query",
+            "description": "Comma list of 1 to 100 asset ids, each once. An id that does not exist or is outside the caller's projects is not in the answer.",
+            "schema": {
+              "minLength": 1,
+              "maxLength": 3700,
               "type": "string"
             }
           },
@@ -12377,7 +12389,7 @@
           }
         }
       },
-      "AdminAssetIdsDto": {
+      "AdminAssetsAssignDto": {
         "type": "object",
         "properties": {
           "assetIds": {
@@ -12389,11 +12401,43 @@
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             }
+          },
+          "expectedProjects": {
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "assetId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "projectId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "assetId",
+                "projectId"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
           "assetIds"
-        ]
+        ],
+        "additionalProperties": false
       },
       "AdminAssetsResultDto_Output": {
         "type": "object",
@@ -12420,6 +12464,24 @@
           "unchanged"
         ],
         "additionalProperties": false
+      },
+      "AdminAssetIdsDto": {
+        "type": "object",
+        "properties": {
+          "assetIds": {
+            "minItems": 1,
+            "maxItems": 500,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        },
+        "required": [
+          "assetIds"
+        ]
       },
       "AdminAssetPageDto_Output": {
         "type": "object",

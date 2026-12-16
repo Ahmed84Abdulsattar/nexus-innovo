@@ -250,6 +250,9 @@ describe('route guards', () => {
     ['leadership', '/admin/integrations'],
     ['leadership', '/admin/linking'],
     ['viewer', '/admin/linking'],
+    ['leadership', '/admin/projects'],
+    ['project_manager', '/admin/projects/new'],
+    ['viewer', '/admin/projects/00000000-0000-4000-8000-00000000e001'],
     ['project_manager', '/admin'],
   ] as [RoleCode, string][])('%s opening %s sees the not-found page', async (role, path) => {
     mockApi();
@@ -263,6 +266,7 @@ describe('route guards', () => {
     ['admin', '/admin', 'Admin'],
     ['admin', '/admin/integrations', 'Integration health'],
     ['admin', '/admin/users/42/edit', 'Users and roles'],
+    ['admin', '/admin/projects/new', 'New project'],
     ['leadership', '/explorer', 'Data explorer'],
     ['site_user', '/notifications', 'Notifications'],
     ['project_manager', '/notifications/data-issues', 'Notifications'],
@@ -331,6 +335,41 @@ describe('linking needs a role with all projects (S3-05 review L1)', () => {
     mockApi({ allProjects: false });
     await renderApp('/admin/linking', 'admin');
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+});
+
+describe('cached admin project data goes with the access that read it (S3-09)', () => {
+  it.each([
+    ['a smaller project scope', { allProjects: false }],
+    ['the permission gone', { permissions: ['portfolio.read'] as PermissionKey[] }],
+  ])('%s, on any page', async (_what, next) => {
+    mockApi();
+    await renderApp('/', 'admin');
+    await screen.findByRole('button', { name: 'Admin' });
+    const keys = ['projects', 'source-sites', 'link-todo'].map((area) => ['admin', area, 'probe']);
+    for (const key of keys) lastClient!.setQueryData(key, ['a name outside the new scope']);
+    mockApi(next);
+    await lastClient!.invalidateQueries({ queryKey: ['me'] });
+    for (const key of keys) {
+      await waitFor(() => expect(lastClient!.getQueryData(key)).toBeUndefined());
+    }
+  });
+
+  it('the linking lists also go when only their own permission goes (L2)', async () => {
+    mockApi();
+    await renderApp('/', 'admin');
+    await screen.findByRole('button', { name: 'Admin' });
+    const [projects, sites, todos] = ['projects', 'source-sites', 'link-todo'].map((area) => [
+      'admin',
+      area,
+      'probe',
+    ]);
+    for (const key of [projects!, sites!, todos!]) lastClient!.setQueryData(key, ['a name']);
+    mockApi({ permissions: ['portfolio.read', 'admin.projects.manage'] });
+    await lastClient!.invalidateQueries({ queryKey: ['me'] });
+    await waitFor(() => expect(lastClient!.getQueryData(sites!)).toBeUndefined());
+    expect(lastClient!.getQueryData(todos!)).toBeUndefined();
+    expect(lastClient!.getQueryData(projects!)).toEqual(['a name']);
   });
 });
 

@@ -2,8 +2,8 @@ import type { AdminLinkTodo } from '@nexus/shared';
 import { useProjectNames } from '../../../api/queries';
 import { Button, Tag } from '../../../components/ui';
 import { Dash, Row, When } from '../integrations/format';
-import { ProjectLink, SitePosition, SourceText } from './fields';
-import { entityLabel, reasonView, UNLISTED_CONFIRM, UNLISTED_SITE } from './reasons';
+import { AdminProjectsLink, ProjectLink, SitePosition, SourceText } from './fields';
+import { entityLabel, needsProjects, reasonView, UNLISTED_CONFIRM, UNLISTED_SITE } from './reasons';
 
 /** A suggestion the admin may confirm: an open site item with a suggested project that is not blocked. */
 export function canConfirm(item: AdminLinkTodo): boolean {
@@ -32,7 +32,10 @@ function Candidates({ ids }: { ids: readonly string[] }) {
           return (
             <li key={id} className="[overflow-wrap:anywhere]">
               {name ? (
-                <ProjectLink id={id} name={name} />
+                <span className="flex flex-wrap items-center gap-x-4">
+                  <ProjectLink id={id} name={name} />
+                  <AdminProjectsLink project={{ id, name }} />
+                </span>
               ) : (
                 <span className="inline-flex min-h-11 items-center gap-2">
                   <Dash
@@ -106,6 +109,11 @@ export function LinkTodoCard({
               {reason.action && item.status === 'open' ? (
                 <span className="mt-1 block">
                   <span className="font-medium">What you can do:</span> {reason.action}
+                  {needsProjects(reason.action) ? (
+                    <span className="block">
+                      <AdminProjectsLink />
+                    </span>
+                  ) : null}
                 </span>
               ) : null}
             </>
@@ -136,8 +144,11 @@ export function LinkTodoCard({
           <p className="font-semibold">
             {item.reason === 'name_match_blocked' ? 'Matching project' : 'Suggested project'}
           </p>
-          <p className="[overflow-wrap:anywhere]">
+          <p className="flex flex-wrap items-center gap-x-4 [overflow-wrap:anywhere]">
             <ProjectLink id={item.suggestedProjectId} name={item.suggestedProjectName} />
+            <AdminProjectsLink
+              project={{ id: item.suggestedProjectId, name: item.suggestedProjectName }}
+            />
           </p>
         </div>
       ) : null}

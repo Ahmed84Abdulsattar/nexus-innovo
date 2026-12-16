@@ -11,11 +11,12 @@ export interface ReasonView {
 }
 
 /**
- * Where an admin links, unlinks, restores or moves by hand: the admin Projects screen, which the web app does not have
- * yet. The one place of this advice (Q171): the S3-09 web task replaces it here, and every text follows.
+ * Where an admin links, unlinks, restores or moves by hand: the admin Projects screen (S3-09). The one place of these
+ * words (Q171). A text that has them is shown with a link to that screen (`needsProjects`).
  */
-export const IN_PROJECTS =
-  'in Admin, Projects (that screen is not available yet; until it is, ask the Nexus team)';
+export const IN_PROJECTS = 'in Admin, Projects';
+export const needsProjects = (text: string | undefined): boolean =>
+  text?.includes(IN_PROJECTS) === true;
 
 /** For an open `site` item with `recordRetired` (Q170), on the card and again in the confirm dialog. */
 export const UNLISTED_SITE = 'DATOMS no longer lists this site.';
@@ -138,10 +139,7 @@ export interface LinkProblem {
   detail?: string;
 }
 
-/**
- * The refusals the web can explain, by the problem `code` (docs/10 "Errors"). Their `detail` is not shown: it would
- * send an admin to a screen that does not exist yet.
- */
+/** The refusals the web can explain, by the problem `code` (docs/10 "Errors"). Their `detail` is not shown. */
 const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
   project_retired: {
     title: 'The project is retired',

@@ -5,7 +5,7 @@ import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import type { AdminLinkTodo } from '@nexus/shared';
+import type { AdminLinkTodo, PermissionKey } from '@nexus/shared';
 import { AccessProvider } from '../src/auth';
 import { LinkingPage } from '../src/features/admin/linking/LinkingPage';
 import { projectsHandler } from '../src/test/handlers';
@@ -157,13 +157,11 @@ function mock(
   return calls;
 }
 
-function setup(url = '/admin/linking') {
+function setup(url = '/admin/linking', permissions: PermissionKey[] = ['portfolio.read']) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const utils = render(
     <QueryClientProvider client={client}>
-      <AccessProvider
-        access={{ status: 'signed-in', permissions: ['portfolio.read'], allProjects: true }}
-      >
+      <AccessProvider access={{ status: 'signed-in', permissions, allProjects: true }}>
         <MemoryRouter initialEntries={[url]}>
           <LinkingPage />
         </MemoryRouter>
@@ -277,6 +275,10 @@ describe('confirm a suggestion', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/Link DATOMS site/)).toHaveTextContent('Marina Tower');
     expect(calls.some((c) => c.path.startsWith('confirm'))).toBe(false);
+    expect(dialog).toHaveTextContent(
+      /never in a project joins this one.*sees its earlier readings/,
+    );
+    expect(dialog).toHaveTextContent(/Unlinking the site later does not take that equipment out/);
     await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
     expect(await screen.findByRole('status')).toHaveTextContent(/Linked site Marina Tower/);
     await waitFor(() =>
@@ -311,7 +313,7 @@ describe('confirm a suggestion', () => {
     '409 %s ("%s") shows only "%s" and keeps the dialog open',
     async (code, detail, title, advice) => {
       mock(seed(), { confirm409: { code, detail } });
-      const { user } = setup();
+      const { user } = setup('/admin/linking', ['portfolio.read', 'admin.projects.manage']);
       const marina = await cardOf('Marina Tower');
       await user.click(within(marina).getByRole('button', { name: /Confirm link/ }));
       const dialog = await screen.findByRole('alertdialog');
@@ -319,12 +321,44 @@ describe('confirm a suggestion', () => {
       const alert = await within(dialog).findByRole('alert');
       expect(alert).toHaveTextContent(title);
       expect(alert).not.toHaveTextContent(detail);
-      if (advice)
-        expect(alert).toHaveTextContent(/in Admin, Projects \(that screen is not available yet/);
-      else expect(alert).not.toHaveTextContent('Admin, Projects');
+      // What the linking screen cannot do is done on the Projects screen: the words say so, with a link (Q171).
+      const link = within(alert).queryByRole('link', { name: 'Open Admin, Projects' });
+      if (advice) {
+        expect(alert).toHaveTextContent(/ in Admin, Projects\./);
+        expect(link).toHaveAttribute('href', '/admin/projects');
+      } else {
+        expect(alert).not.toHaveTextContent('Admin, Projects');
+        expect(link).toBeNull();
+      }
       expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     },
   );
+});
+
+describe('the way to the admin Projects screen (S3-09, Q171)', () => {
+  const manage = { name: /^Manage in Admin, Projects/ };
+
+  it('each project an item names can be opened there, on its DATOMS sites', async () => {
+    mock();
+    setup('/admin/linking', ['portfolio.read', 'admin.projects.manage']);
+    const marina = await cardOf('Marina Tower');
+    expect(within(marina).getByRole('link', manage)).toHaveAttribute(
+      'href',
+      `/admin/projects/${PROJECT_A}?tab=sites`,
+    );
+    const creek = await cardOf('Creek Park');
+    await waitFor(() => expect(within(creek).getAllByRole('link', manage)).toHaveLength(2));
+    expect(within(creek).getByRole('link', { name: 'Open Admin, Projects' })).toBeInTheDocument();
+  });
+
+  it('without its permission the advice stays and no link is offered', async () => {
+    mock();
+    setup();
+    const creek = await cardOf('Creek Park');
+    expect(creek).toHaveTextContent('in Admin, Projects');
+    await within(creek).findByRole('link', { name: NAME_B });
+    expect(screen.queryByRole('link', { name: /Admin, Projects/ })).toBeNull();
+  });
 });
 
 describe('a refusal the web does not know', () => {

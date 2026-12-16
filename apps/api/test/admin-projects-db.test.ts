@@ -35,6 +35,13 @@ import { assertTimeZoneKnown, knownTimeZones } from '../src/modules/admin-projec
 const SAMPLE = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
 const NOBODY = '99999999-0000-4000-8000-000000000001';
+/** An id with letters in it, and `n` different unknown ids as a comma list. */
+const HEX_ID = 'abcdef00-0000-4000-8000-00000000000a';
+const manyIds = (n: number) =>
+  Array.from(
+    { length: n },
+    (_, i) => `abcdef00-0000-4000-8000-${String(i).padStart(12, '0')}`,
+  ).join(',');
 const NON_ADMINS = ['leadership', 'project_manager', 'site_user', 'viewer'] as const;
 const SQUARE = {
   type: 'Polygon',
@@ -118,6 +125,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       extra.retired ? new Date() : null,
     );
     return (rows[0] as { id: string }).id;
+  };
+
+  /** Assign with the project each asset is believed to be in. */
+  type Expected = { assetId: string; projectId: string | null }[];
+  const assignFrom = (projectId: string, expectedProjects: Expected, user = 'admin') =>
+    call('POST', `/admin/projects/${projectId}/assets`, user, {
+      assetIds: expectedProjects.map((e) => e.assetId),
+      expectedProjects,
+    });
+  const expectChanged = (res: Awaited<ReturnType<typeof assignFrom>>, ...hidden: string[]) => {
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'asset_project_changed' });
+    for (const id of hidden) expect(res.body).not.toContain(id);
   };
 
   beforeAll(async () => {
@@ -343,12 +363,51 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect(ids).toContain(mine);
       expect(ids).not.toContain(theirs);
       expect(ids).not.toContain(loose);
+      // By id too: out of scope, in no project and unknown are all just not in the answer.
+      const byId = await call(
+        'GET',
+        `/admin/assets?ids=${[theirs, loose, mine, NOBODY].join(',')}`,
+        'project_manager',
+      );
+      expect(byId.statusCode, byId.body).toBe(200);
+      expect(adminAssetPageSchema.parse(byId.json()).items.map((a) => a.id)).toEqual([mine]);
+      for (const id of [theirs, loose, NOBODY]) {
+        const alone = await call('GET', `/admin/assets?ids=${id}`, 'project_manager');
+        expect(alone.statusCode).toBe(200);
+        expect(alone.json()).toEqual({ items: [], nextCursor: null });
+      }
       for (const asset of [theirs, loose]) {
         const res = await call('POST', `/admin/projects/${SAMPLE(1)}/assets`, 'project_manager', {
           assetIds: [asset],
         });
         expect(res.statusCode).toBe(404);
       }
+      expect((await q(`SELECT project_id FROM core.asset WHERE id = $1`, theirs))[0]).toEqual({
+        project_id: SAMPLE(5),
+      });
+    });
+
+    it('expectedProjects: an asset out of scope or unknown stays 404, also beside one that is elsewhere', async () => {
+      const mine = await makeAsset({ projectId: SAMPLE(2) });
+      const theirs = await makeAsset({ projectId: SAMPLE(5) });
+      for (const hidden of [theirs, await makeAsset(), NOBODY]) {
+        for (const projectId of [SAMPLE(5), SAMPLE(2), null]) {
+          const res = await assignFrom(
+            SAMPLE(1),
+            [
+              { assetId: mine, projectId: SAMPLE(1) },
+              { assetId: hidden, projectId },
+            ],
+            'project_manager',
+          );
+          expect(res.statusCode, res.body).toBe(404);
+          expect(res.json()).not.toHaveProperty('code');
+        }
+      }
+      expectChanged(
+        await assignFrom(SAMPLE(1), [{ assetId: mine, projectId: null }], 'project_manager'),
+        SAMPLE(2),
+      );
       expect((await q(`SELECT project_id FROM core.asset WHERE id = $1`, theirs))[0]).toEqual({
         project_id: SAMPLE(5),
       });
@@ -494,6 +553,50 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       ['an asset id that is not a UUID', 'assets', { assetIds: ['1'] }],
       ['the same asset twice', 'assets', { assetIds: [NOBODY, NOBODY] }],
       [
+        'a misspelt expectedProjects',
+        'assets',
+        { assetIds: [NOBODY], expectedProject: [{ assetId: NOBODY, projectId: null }] },
+      ],
+      [
+        'an expected project for the same asset twice',
+        'assets',
+        {
+          assetIds: [NOBODY],
+          expectedProjects: [
+            { assetId: NOBODY, projectId: null },
+            { assetId: NOBODY, projectId: SAMPLE(1) },
+          ],
+        },
+      ],
+      [
+        'an expected project for an asset that is not in assetIds',
+        'assets',
+        { assetIds: [NOBODY], expectedProjects: [{ assetId: SAMPLE(1), projectId: null }] },
+      ],
+      [
+        'an expected project without projectId',
+        'assets',
+        { assetIds: [NOBODY], expectedProjects: [{ assetId: NOBODY }] },
+      ],
+      [
+        'an expected project that is not a UUID',
+        'assets',
+        { assetIds: [NOBODY], expectedProjects: [{ assetId: NOBODY, projectId: 'none' }] },
+      ],
+      [
+        'an unknown field in an expected project',
+        'assets',
+        {
+          assetIds: [NOBODY],
+          expectedProjects: [{ assetId: NOBODY, projectId: null, projectName: 'x' }],
+        },
+      ],
+      [
+        'expected projects that are not a list',
+        'assets',
+        { assetIds: [NOBODY], expectedProjects: { [NOBODY]: null } },
+      ],
+      [
         'more than 500 assets',
         'assets',
         {
@@ -522,6 +625,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       '/admin/assets?projectId=not-a-uuid',
       '/admin/assets?kind=widget',
       '/admin/assets?cursor=zzz',
+      '/admin/assets?ids=',
+      '/admin/assets?ids=not-a-uuid',
+      `/admin/assets?ids=${NOBODY},`,
+      `/admin/assets?ids=${NOBODY},%20${SAMPLE(1)}`,
+      // Twice, also in another case or as a repeated parameter.
+      `/admin/assets?ids=${NOBODY},${NOBODY}`,
+      `/admin/assets?ids=${HEX_ID},${HEX_ID.toUpperCase()}`,
+      `/admin/assets?ids=${NOBODY}&ids=${SAMPLE(1)}`,
+      `/admin/assets?ids=${manyIds(101)}`,
       '/admin/projects/not-a-uuid/sources',
     ])('GET %s', async (url) => {
       const res = await call('GET', url, 'admin');
@@ -1560,6 +1672,147 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect((await remove(p.id, [NOBODY])).statusCode).toBe(404);
     });
 
+    describe('expectedProjects (the caller says where it believes the assets are)', () => {
+      it('moves when every asset is where the caller believes, upper-case ids too', async () => {
+        const from = await makeProject({ name: 'Expected from' });
+        const to = await makeProject({ name: 'Expected to' });
+        const moved = await makeAsset({ projectId: from.id });
+        const loose = await makeAsset();
+        const res = await assignFrom(to.id, [
+          { assetId: moved.toUpperCase(), projectId: from.id.toUpperCase() },
+          { assetId: loose, projectId: null },
+        ]);
+        expect(res.statusCode, res.body).toBe(200);
+        expect([...adminProjectAssetsResultSchema.parse(res.json()).changed].sort()).toEqual(
+          [moved, loose].sort(),
+        );
+        expect([await projectOf(moved), await projectOf(loose)]).toEqual([to.id, to.id]);
+      });
+
+      it('409 in each way an asset can be elsewhere, without naming the project it is in', async () => {
+        const believed = await makeProject({ name: 'Expected believed' });
+        const actual = await makeProject({ name: 'Expected actual' });
+        const to = await makeProject({ name: 'Expected target' });
+        const inActual = await makeAsset({ projectId: actual.id });
+        const loose = await makeAsset();
+        const before = await auditTotal();
+        for (const [assetId, projectId] of [
+          [inActual, believed.id], // another project
+          [inActual, null], // believed to be in none
+          [loose, believed.id], // taken out in the meantime
+          [loose, to.id], // was in the target, and no longer is
+        ] as const) {
+          expectChanged(await assignFrom(to.id, [{ assetId, projectId }]), actual.id, actual.name);
+        }
+        expect(await projectOf(inActual)).toBe(actual.id);
+        expect(await projectOf(loose)).toBeNull();
+        expect(await auditTotal()).toBe(before);
+      });
+
+      it('one asset that is elsewhere changes none: no move, no period, no to-do, no audit row, no signal', async () => {
+        const other = await makeProject({ name: 'Expected other' });
+        const to = await makeProject({ name: 'Expected all or nothing' });
+        const loose = await makeAsset();
+        const elsewhere = await makeAsset({ projectId: other.id });
+        await q(
+          `INSERT INTO integration.link_todo (source_system, entity_type, external_id, payload) SELECT 'datoms','asset', external_id, '{}' FROM core.asset WHERE id = $1`,
+          loose,
+        );
+        const before = await auditTotal();
+        const signals: AccessChanged[] = [];
+        const stop = bus.subscribe((e) => void signals.push(e));
+        expectChanged(
+          await assignFrom(to.id, [
+            { assetId: loose, projectId: null },
+            { assetId: elsewhere, projectId: null },
+          ]),
+          other.id,
+        );
+        stop();
+        expect(await projectOf(loose)).toBeNull();
+        expect(await projectOf(elsewhere)).toBe(other.id);
+        expect(
+          await q(`SELECT 1 FROM core.asset_project_period WHERE asset_id = $1`, loose),
+        ).toEqual([]);
+        expect(
+          (
+            await q(
+              `SELECT status FROM integration.link_todo WHERE entity_type = 'asset' AND external_id = (SELECT external_id FROM core.asset WHERE id = $1)`,
+              loose,
+            )
+          )[0],
+        ).toEqual({ status: 'open' });
+        expect(await auditTotal()).toBe(before);
+        expect(signals).toEqual([]);
+      });
+
+      it('an asset already in the target is unchanged, whatever was believed', async () => {
+        const other = await makeProject({ name: 'Expected stale' });
+        const to = await makeProject({ name: 'Expected already' });
+        const there = await makeAsset({ projectId: to.id });
+        const before = await auditTotal();
+        for (const projectId of [null, other.id, to.id]) {
+          const res = await assignFrom(to.id, [{ assetId: there, projectId }]);
+          expect(res.statusCode, res.body).toBe(200);
+          expect(res.json()).toEqual({ changed: [], unchanged: [there] });
+        }
+        expect(await auditTotal()).toBe(before);
+      });
+
+      it('an asset without an expectation is not checked', async () => {
+        const other = await makeProject({ name: 'Expected partly' });
+        const to = await makeProject({ name: 'Expected partly to' });
+        const [named, unnamed] = [await makeAsset(), await makeAsset({ projectId: other.id })];
+        const res = await call('POST', `/admin/projects/${to.id}/assets`, 'admin', {
+          assetIds: [named, unnamed],
+          expectedProjects: [{ assetId: named, projectId: null }],
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        expect(await projectOf(unnamed)).toBe(to.id);
+      });
+
+      it('two admins at once: one moves the asset, the other is told it changed', async () => {
+        for (let round = 0; round < 5; round += 1) {
+          const from = await makeProject();
+          const [x, y] = [await makeProject(), await makeProject()];
+          const asset = await makeAsset({ projectId: from.id });
+          const results = await Promise.all(
+            [x, y].map((to) => assignFrom(to.id, [{ assetId: asset, projectId: from.id }])),
+          );
+          expect(results.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+          const lost = results[0]!.statusCode === 409 ? 0 : 1;
+          expectChanged(results[lost]!, [x, y][1 - lost]!.id);
+          expect(await projectOf(asset)).toBe([x, y][1 - lost]!.id);
+        }
+      });
+
+      it('a move that commits while the call waits for the lock is seen', async () => {
+        const [from, other, to] = [await makeProject(), await makeProject(), await makeProject()];
+        const asset = await makeAsset({ projectId: from.id });
+        await q('BEGIN');
+        let answered = false;
+        let pending: ReturnType<typeof assignFrom> | undefined;
+        try {
+          await q(`UPDATE core.asset SET project_id = $2 WHERE id = $1`, asset, other.id);
+          pending = assignFrom(to.id, [{ assetId: asset, projectId: from.id }]);
+          void pending.then(() => (answered = true));
+          await waitFor(
+            async () =>
+              (
+                await q(
+                  `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+                )
+              ).length > 0,
+          );
+          expect(answered).toBe(false);
+        } finally {
+          await q('COMMIT');
+        }
+        expectChanged(await pending!, other.id);
+        expect(await projectOf(asset)).toBe(other.id);
+      });
+    });
+
     it('GET /admin/assets lists assets with and without a project, filters, and pages', async () => {
       const p = await makeProject({ name: 'Listing' });
       const inP = await makeAsset({ projectId: p.id });
@@ -1590,6 +1843,42 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       const second = await list(`unassigned=true&limit=1&cursor=${first.nextCursor}`);
       expect(second.items[0]!.id).not.toBe(first.items[0]!.id);
       expect((await list('q=Asset')).items.length).toBeGreaterThan(0);
+    });
+
+    it('GET /admin/assets?ids= reads exactly those assets, with the other filters and the paging', async () => {
+      const p = await makeProject({ name: 'Read by id' });
+      const inP = await makeAsset({ projectId: p.id });
+      const loose = await makeAsset();
+      const retired = await makeAsset({ projectId: p.id, retired: true });
+      await makeAsset({ projectId: p.id });
+      // A name no search finds by typing it, and one that cannot be cut at 100 characters.
+      await q(`UPDATE core.asset SET name = $2 WHERE id = $1`, inP, 'Unit\u00a077');
+      await q(
+        `UPDATE core.asset SET name = $2 WHERE id = $1`,
+        loose,
+        `${'x'.repeat(99)}\u{1F3D7} end`,
+      );
+      const list = async (query: string) => {
+        const res = await call('GET', `/admin/assets?${query}`, 'admin');
+        expect(res.statusCode, res.body).toBe(200);
+        return adminAssetPageSchema.parse(res.json());
+      };
+      const idsOf = async (query: string) => (await list(query)).items.map((a) => a.id);
+      const all = `ids=${[loose, retired, inP, NOBODY].join(',')}`;
+      expect((await list(all)).items).toMatchObject([
+        { id: inP, name: 'Unit\u00a077', projectId: p.id, projectName: 'Read by id' },
+        { id: loose, projectId: null, projectName: null },
+      ]);
+      expect((await idsOf(`${all}&includeRetired=true`)).sort()).toEqual(
+        [inP, loose, retired].sort(),
+      );
+      expect(await idsOf(`${all}&projectId=${p.id}`)).toEqual([inP]);
+      expect(await idsOf(`${all}&unassigned=true`)).toEqual([loose]);
+      expect(await idsOf(`ids=${inP.toUpperCase()}`)).toEqual([inP]);
+      const first = await list(`${all}&limit=1`);
+      expect(first.items.map((a) => a.id)).toEqual([inP]);
+      expect(await idsOf(`${all}&limit=1&cursor=${first.nextCursor}`)).toEqual([loose]);
+      expect(await idsOf(`ids=${manyIds(99)},${inP}&limit=100`)).toEqual([inP]);
     });
 
     it('GET /admin/assets pages on from the longest asset name the worker stores, in a 3-byte script', async () => {
@@ -1626,6 +1915,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         `SELECT project_id, valid_from, valid_to FROM core.asset_project_period WHERE asset_id = $1 ORDER BY valid_from, valid_to NULLS LAST`,
         assetId,
       )) as Period[];
+    /** `now` is the database's own clock: Node's can be a millisecond behind the period that just opened. */
     const at = async (assetId: string, ts: string): Promise<string | null> =>
       (
         (await q(`SELECT core.asset_project_at($1, $2::timestamptz) AS p`, assetId, ts))[0] as {
@@ -1669,9 +1959,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         )
       )[0];
       expect(edge).toEqual({ p: b.id, before: a.id });
-      expect(await at(asset, new Date().toISOString())).toBe(b.id);
+      expect(await at(asset, 'now')).toBe(b.id);
       // The unassigned and unknown cases.
-      expect(await at(NOBODY, new Date().toISOString())).toBeNull();
+      expect(await at(NOBODY, 'now')).toBeNull();
     });
 
     it('unassign closes the open period and opens none; assigning again opens a new one', async () => {
@@ -1688,7 +1978,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       const closed = await periods(asset);
       expect(closed).toHaveLength(1);
       expect(closed[0]!.valid_to).not.toBeNull();
-      expect(await at(asset, new Date().toISOString())).toBeNull();
+      expect(await at(asset, 'now')).toBeNull();
       expect((await move(a.id, [asset])).statusCode).toBe(200);
       const again = await periods(asset);
       expect(again.map((r) => r.valid_to === null)).toEqual([false, true]);

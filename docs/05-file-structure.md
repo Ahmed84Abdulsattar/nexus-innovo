@@ -112,7 +112,7 @@ nexus/
 │   │       │   ├── notifications/    # Notifications list, EventItem, RuleParamsTable, RecentEvents (DATOMS Customer Events, ADR 0015; D21-04c to 04e)
 │   │       │   ├── data-issues/      # "Report a data issue" dialog and button, My reports, and the recipients' tab (people's notes, not DATOMS events, ADR 0016; DI-05, DI-06)
 │   │       │   ├── explorer/         # data explorer
-│   │       │   ├── admin/            # users and roles, project access, integration health, linking to-do
+│   │       │   ├── admin/            # users and roles, project access, projects (projects/, S3-09), integration health, linking to-do
 │   │       │   └── dev/              # components page (dev builds only, S0-06); never in the production bundle
 │   │       ├── assets/icons/asset-types/  # one per asset_type.icon: tower-crane.svg, hoist.svg, generator.svg,
 │   │       │                              # fuel-tank.svg, solar.svg, mains.svg, generic.svg … (missing icon → generic)
@@ -275,6 +275,7 @@ nexus/
 | `/data-issues/mine` | My reports: the data issue reports the user sent, behind `data_issue.report` (ADR 0016, DI-05); no nav item | S8-04 |
 | `/explorer` | Data explorer | R-50 |
 | `/admin/users` · `/admin/access` · `/admin/integrations` · `/admin/linking` | Admin | R-60–R-62 |
+| `/admin/projects` · `/admin/projects/new` · `/admin/projects/:projectId` | Admin projects: the list, a new project, one project (fields, DATOMS sites, equipment, retire and restore), behind `admin.projects.manage` (S3-09) | R-63 |
 | reserved: `/projects/:id/manpower`, `/materials`, `/gallery`, `/bim` | Future | 13-roadmap |
 
 ## Naming

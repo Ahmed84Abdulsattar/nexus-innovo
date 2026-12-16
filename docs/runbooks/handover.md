@@ -207,7 +207,6 @@ These are the main ones on 2026-12-04. The full list and details are in `docs/op
 - The D21-05 docs refresh against the 21 Oct reference.
 - Web follow-ups for Q72, Q84 and Q85.
 - **Live push:** S4-02 (Web PubSub publish, server-side subscriptions, closing connections on revocation) and S4-06 (live pins and boxes). Until then, the project page needs a reload.
-- **The admin Projects screen** (the web side of S3-09; the API exists).
 - The settings admin (four editable keys; a review list for new DATOMS categories, `docs/06` §8).
 - Smaller API gaps:
   - a roles list with names;
