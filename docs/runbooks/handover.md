@@ -1,7 +1,7 @@
 # Nexus handover: your first day
 
 - **For:** a new team member: developer, QA, DevOps, UX or data (backlog S9-01).
-- **State:** written 2026-12-04 against local `main` at `aa8878b`. Check `git log` for newer work.
+- **State:** written 2026-12-04, checked against the code on 2026-12-16. Check `git log` for newer work.
 - **Goal:** by the end of the day you can run Nexus, find any file, follow the rules, and know what is decided, what is open and what is left.
 
 ## 1. Your first day
@@ -21,16 +21,17 @@ README.md                how to run locally, checks, commits
 docs/                    the source of truth
   00-README.md … 14-…    product, requirements, architecture, stack, files, database,
                          DATOMS, auth, map, API, frontend, scale, roadmap, testing
-  adr/                   decision records 0001–0015 (and 0000-template.md)
-  open-questions.md      questions for Innovo, DATOMS or Ahmed (Q1–Q88)
+  adr/                   decision records 0001–0017 (and 0000-template.md)
+  open-questions.md      questions and their answers (Q1–Q223, with gaps in the numbers)
   scope/                 what the DATOMS API can supply, per requirement (ADR 0014);
                          gap analysis of the 21 Oct 2026 DATOMS reference
-  sprints/               task plans per sprint (S0–S2, D21-events) and the progress log
+  sprints/               task plans (S0–S2, D21-events, D21-06-sites, Q64-data-issue) and
+                         an early progress log
   source/                client inputs, read-only: brief, structure sheet, DATOMS reference,
                          DATOMS parameter list, backlog.md (copy of the sprint spreadsheet)
-  proposals/             proposals waiting for or carrying a decision (energy parameters)
-  runbooks/              setup and on-call runbooks (arcgis-key.md)
-  runbooks/              runbook.md (operations), handover.md (this file), arcgis-key.md
+  proposals/             proposals with or without a decision (energy parameters, live push)
+  runbooks/              runbook.md (operations), handover.md (this file), arcgis-key.md,
+                         azure-environment.md
   guide/                 user-guide.md (for Innovo staff)
 apps/
   web/                   React 19 + Vite SPA. features/ per screen, components/map/ wraps ArcGIS
@@ -38,7 +39,7 @@ apps/
   api/                   NestJS 11 (Fastify), REST /v1 + OpenAPI. modules/ per area; every route
                          has a permission decorator and project scope
   worker/                NestJS standalone. The only process that calls DATOMS. jobs/, poll/,
-                         state/, rollup/, maintenance/, leader/, scheduler/, budget/
+                         state/, events/, linking/, rollup/, maintenance/, leader/, scheduler/, budget/
 packages/
   shared/                types, zod schemas, permission keys, settings classification,
                          location and event redaction rules
@@ -55,7 +56,8 @@ db/
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks
 scripts/                 dev-local.mjs (pnpm dev:local), pg-local.ps1 (Windows PostgreSQL),
                          gen-backlog.py, check-api-dist.mjs
-tests/                   load (k6) and contract tests
+tests/                   load tests (k6)
+infra/                   Bicep for Azure dev and prod (runbooks/azure-environment.md); not deployed yet
 .github/workflows/ci.yml lint, format, typecheck, test, db:check, build, OpenAPI drift
 .claude/agents/          the agent roles: architect, backend-api, database, datoms-integration,
                          devops, frontend, qa, security-reviewer
@@ -63,7 +65,7 @@ tests/                   load (k6) and contract tests
 
 `docs/05-file-structure.md` says where every new file goes. If something has no place, ask the architect. Do not invent a new top-level folder.
 
-**Not there yet:** `infra/` (Bicep), the deploy workflows and the Dockerfiles. They wait for Azure access (Q25).
+**Not there yet:** the deploy workflows and the Dockerfiles (S0-03, S0-07). The first deploy waits for Azure access (Q25).
 
 ## 3. How agents and humans work
 
@@ -93,7 +95,7 @@ tests/                   load (k6) and contract tests
 1. **Show data as DATOMS reports it.** No Nexus statuses, thresholds, alarms or calculated values. Missing is "—" plus a time, never a guess or a zero.
 2. **DATOMS details live only in `packages/datoms-client`** (field names only in `src/mapping.ts`). The API and the browser never call DATOMS.
 3. **Nothing hard-coded:** no site lists, asset types, parameter names or status labels. They come from data (`asset_type`, `parameter`, `status_map`).
-4. **User count never changes DATOMS call volume.** Screens read Nexus's database and Web PubSub only.
+4. **User count never changes DATOMS call volume.** Screens read Nexus's database only (Web PubSub push is deferred, ADR 0017).
 5. **Respect the DATOMS limits:** the budget tracker, 422 halving, 429 `Retry-After`, and never `data/latest` outside the CLI. The bulk endpoint is the only telemetry source (ADR 0010).
 6. **Every endpoint has `@RequirePermission`** (or `@AnySignedIn` / `@Public` where `docs/10` says), and every project-data query uses `withProjectScope`. Default deny. Out of scope gives 404.
 7. **`@arcgis/*` only in `apps/web/src/components/map/arcgis/`.** Pages use `<MapView>`.
@@ -104,7 +106,7 @@ tests/                   load (k6) and contract tests
 12. **Small PRs,** one backlog task each, named with the backlog ID.
 13. **When unsure, stop and ask.** Put new things where `docs/05` says.
 
-Also: equipment queries filter `kind = 'physical'` (ADR 0009). Only prod polls the full fleet (ADR 0005). Rollups run once per closed bucket (ADR 0007). Live push joins groups on the server after a scope check (ADR 0008).
+Also: equipment queries filter `kind = 'physical'` (ADR 0009). Only prod polls the full fleet (ADR 0005). Rollups run once per closed bucket (ADR 0007). Phase 1 has no live push; open screens refresh every 60 s (ADR 0017).
 
 ## 5. Where decisions live
 
@@ -125,20 +127,22 @@ Also: equipment queries filter `kind = 'physical'` (ADR 0009). Only prod polls t
   | 0013 | Stale and "No data for 24 h" are freshness labels, never statuses |
   | 0014 | API-only scope: build only what the DATOMS API supplies |
   | 0015 | Notifications from DATOMS Customer Events, as reported |
+  | 0016 | "Report a data issue": in-app reports, stored apart from DATOMS events |
+  | 0017 | Live updates are a 60 s refresh in phase 1; Web PubSub push is deferred |
 
 - **Open questions** (`docs/open-questions.md`): the table of questions, who must answer, what each blocks, and the answers with dates. Ahmed's answers are recorded there and in the docs they change.
 - **Scope:** `docs/scope/api-availability.md` says, for each requirement and task, whether DATOMS supplies the data (Build, Build partly, Do not build, Ask).
-- **Sprint plans:** `docs/sprints/` (S0–S2 and D21-events). **Backlog:** `docs/source/backlog.md`, a copy of the sprint spreadsheet.
+- **Sprint plans:** `docs/sprints/` (S0–S2, D21-events, D21-06-sites, Q64-data-issue). **Backlog:** `docs/source/backlog.md`, a copy of the sprint spreadsheet.
 
 ## 6. Open questions waiting on others
 
-These are the main ones on 2026-12-04. The full list and details are in `docs/open-questions.md`.
+These are the main ones on 2026-12-16. The full list and details are in `docs/open-questions.md`.
 
 **Waiting on DATOMS**
 
 | Q | Question | Why it matters |
 |---|---|---|
-| Q77 | A new key (prod, and non-prod if separate) with assets read, `bulk_latest_telemetry_read`, sites read and `events_read`. The provisional key is refused since 10 Nov 2026 | No live data at all until it arrives; notifications and List Sites need their permissions |
+| Q77 | A new key (prod, and non-prod if separate) with assets read, `bulk_latest_telemetry_read`, sites read and `events_read`. The provisional key is refused since 10 Nov 2026 | No live data at all until it arrives; events and List Sites need their own permissions |
 | Q7, Q10 | A dev credential or test org, and whether non-prod can have its own quota | Dev stays on fixtures |
 | Q81 | Is polling Customer Events every 60 s acceptable? Per-key quota? When does the events feed come? How late can events be recorded? | Notifications cadence (settings only) |
 | Q82, Q63, Q51, Q33 | Status, site, position and parameter lists for Tower Crane, Construction Equipment, Car, Bus, Truck; per-asset offline timeouts | 52 of 74 assets show "No status yet" and raw keys |
@@ -152,7 +156,8 @@ These are the main ones on 2026-12-04. The full list and details are in `docs/op
 
 | Q | Question | Blocks |
 |---|---|---|
-| Q25 | Azure subscription, resource group, rights and policies in UAE North | All of Azure: S0-02, S0-03, S0-07, S7-02, S7-05, S8-02 |
+| Q25 | Azure subscription, resource group, rights and policies in UAE North | All of Azure: the first deploy of S0-02, S0-03, S0-07, S7-02, S7-05, S8-02 |
+| Q105, Q107, Q108 | Azure names and tags; who gets access; the Static Web Apps region | Q107 before the first deploy of dev; the others have a default |
 | Q16, Q24 | Entra P1 licence, app-assigned direct groups; who creates the app registrations and groups; test accounts | Sign-in: S0-04, S0-08; S7-04; the pilot |
 | Q20 | Must Nexus be reachable from the internet, or only from the corporate network or VPN? | The network design (S7-02), Front Door |
 | Q4, Q23 | ArcGIS organisation or Location Platform keys; who owns the account | The dev and prod map keys |
@@ -162,67 +167,59 @@ These are the main ones on 2026-12-04. The full list and details are in `docs/op
 **Waiting on Innovo (business)**
 
 - Q17: the role list.
-- Q55 and Q87: data classification of positions and event text (UAE PDPL).
+- Q55: data classification of positions and event text (UAE PDPL).
 - Q15: archive raw data before day 90 in prod.
 - Q5 and Q14: the monthly credit allowance and the fleet growth policy.
 - Q19: blink or pulse on pins.
 - Q43 and Q44: the site list, districts and DATOMS site ids for the pilot.
 - Q48: create projects from new DATOMS sites automatically?
 - Q52: brand colours.
-- Q18 and Q37: project metadata and the portfolio layout.
+- Q37: the portfolio layout.
 
-**Waiting on Ahmed (internal):** Q56, Q57, Q58, Q59, Q61, Q69, Q70, Q73.
+**Waiting inside the team:**
+
+- App questions, decided by the orchestrator: Q56, Q57, Q70, Q73.
+- Hosting and cost, decided by Ahmed: Q103, Q106.
 
 ## 7. What is left in phase 1
 
-**Built and on `main`:**
+**Built:**
 
-- **Web:** the portfolio map with markers, card, list, filters and tiles; the project page with the 2D, satellite and 3D site map, pins, the two boxes, the asset list and the side panel; the equipment table; the device card with the status timeline; the energy page with ribbon, table and trends; the data explorer with CSV export; the admin screens for users and roles, linking and integration health.
-- **API:** all of the above, plus the admin projects API, the audit log API and the pre-deploy hardening.
-- **Worker:** the catalogue sync, the status and position reader (every 60 s), the live poll, rollups and maintenance. The DATOMS client follows the 21 Oct 2026 limits.
-- **Database:** migrations 0001–0015, including the location privacy rule ("hide until reviewed"), the seeded status labels and the events schema.
+- **Web:** the portfolio map with markers, card, list, filters and tiles; the project page with the 2D, satellite and 3D site map, pins, the two boxes, recent events, the asset list and the side panel; the equipment table; the device card with the status timeline; the energy page with ribbon, table and trends; the data explorer with CSV export; Notifications and the bell (D21-04); "Report a data issue", My reports and the recipients' tab (S8-04, DI-05 to DI-07); the 60 s refresh (S4-06, ADR 0017); the admin screens for users and roles, projects (S3-09), linking with the DATOMS sites tab, and integration health.
+- **API:** all of the above, plus the audit log API (no screen) and the pre-deploy hardening. The permission tests for every role (S7-04).
+- **Worker:** the catalogue sync with DATOMS List Sites and site linking (D21-06), the status and position reader (every 60 s), the live poll, DATOMS Customer Events (`events-sync`, D21-03), rollups and maintenance. The DATOMS client follows the 21 Oct 2026 limits.
+- **Database:** migrations 0001 to 0022, including the location privacy rule ("hide until reviewed"), the status labels, the events, the DATOMS site records, the data issue reports and the admin-wide permission rule.
+- **Infrastructure:** the Bicep for dev and prod (S0-02). It has not been deployed.
 
-**In progress on 2026-12-04:**
+**Next, no outside blocker.** Details are in `docs/source/backlog.md`, "Open gaps found on 2026-12-16":
 
-| Work | Tasks |
-|---|---|
-| Notifications, DATOMS client side | D21-03b |
-| Notifications, events API | D21-04a, D21-04b |
-| Notifications, web: bell, list, recent events | D21-04c to D21-04e |
-| Web polish: rename "Offline" to "No data for 24 h" (Q78 b), stale states, mobile, accessibility | S7-06, S7-07, S8-03 |
-| Data decisions | Q72 energy roles, Q75 position words, Q84 readable times, Q85 nameplate units, Q86 empty readings |
-| These handover documents | S8-06, S9-01 |
+- the asset side panel: values for every asset and today's timeline (S4-07b);
+- the 60 s refresh of the device card and the equipment table (S4-06b);
+- the header search box and the `/admin` landing page, both placeholders today;
+- the explorer chart of date-time (`unix_seconds`) parameters (Q91);
+- client, consultant and project manager on a user screen (Q62);
+- `/health/ready`;
+- the k6 script brought in line with the API, before S8-01;
+- the MSAL sign-in code with mocks (S0-08).
 
-**Next, no outside blocker:**
+Also open:
 
-- The rest of Notifications:
-  - D21-03c (connector seam);
-  - D21-03e (store);
-  - D21-03f (the events-sync job);
-  - D21-03g (health card);
-  - D21-04g (QA);
-  - D21-04f (event push, after S4-02).
-- "Report a data issue" as an in-app message (S8-04, Q64 answered; plan `docs/sprints/Q64-data-issue.md`, ADR 0016, migration 0021 is reserved).
-- DATOMS List Sites in the catalogue and linking (D21-06, Q79 answered; plan `docs/sprints/D21-06-sites.md`, migration 0020 is reserved; live checks need the sites permission, Q77).
-- The D21-05 docs refresh against the 21 Oct reference.
-- Web follow-ups for Q72, Q84 and Q85.
-- **Live push:** S4-02 (Web PubSub publish, server-side subscriptions, closing connections on revocation) and S4-06 (live pins and boxes). Until then, the project page needs a reload.
-- The settings admin (four editable keys; a review list for new DATOMS categories, `docs/06` §8).
-- Smaller API gaps:
-  - a roles list with names;
-  - client, consultant and PM on the project list item;
-  - `statusSince` on the energy asset list;
-  - machine-readable 409 reasons.
+- the settings admin: an API route and a screen for four keys, and a review list for new DATOMS categories (`docs/06` §8);
+- D21-06i, the QA of List Sites end to end;
+- smaller API gaps: a roles list with names; client, consultant and PM on the project list item; `statusSince` on the energy asset list.
+
+**Deferred:** live push through Web PubSub (S4-02, D21-04f; ADR 0017). Phase 1 uses the 60 s refresh.
 
 **Blocked by Azure, Entra or other people:**
 
 | Work | Blocked by |
 |---|---|
-| S0-02, S0-03 deploy, S0-07, S7-05 (dev and prod environments, CI/CD) | Q25 |
-| S0-04, S0-08 (Entra and MSAL sign-in) | Q16, Q24 |
-| S7-02 (private endpoints, CSP, key rotation) | Azure and Q20 |
+| The first deploy of the S0-02 templates; S0-03 deploy, S0-07, S7-05 (dev and prod environments, CI/CD) | Q25, Q107 |
+| S0-04 (Entra app registrations), and S0-08 against the real tenant | Q16, Q24 |
+| S7-02 (private network checks, web security headers, key rotation) | Azure and Q20 |
 | S8-02 (backups, restore test, App Insights alerts) | Azure |
-| S8-01 load test at 100+ sites and 1,000 users (the harness exists from S5-04) | A dev environment |
+| S8-01 load test at 100+ sites and 1,000 users | A dev environment |
+| The live checks of events and List Sites (D21-04g, D21-06i) | A DATOMS key with all four permissions (Q77) |
 | S8-05 penetration test | An external slot |
 | S9-02 to S9-04 (pilot on GHAFWOODS) | Prod and pilot users |
 | S10-01 to S10-05 (rollout, cost review, onboarding, phase 2 grooming) | The pilot |

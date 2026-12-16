@@ -198,7 +198,7 @@ Two cloud environments only (ADR 0008):
 
 ## 7. Cross-cutting
 - **Config:** env vars validated at start-up (zod). Secrets are read from Key Vault through the managed identity.
-- **Logging:** pino JSON logs → App Insights. Every request and DATOMS call has a correlation ID.
+- **Logging:** today the API and the worker use Nest's default logger (plain text on the console). Planned with S8-02: pino JSON logs → App Insights. Every request and DATOMS call has a correlation ID.
 - **Errors:** RFC 7807 problem+json from the API. Users never see stack traces.
 - **Time:** everything is stored in UTC (`timestamptz`). Display uses Asia/Dubai.
 - **IDs:** internal `uuid` (v7 where available). External IDs are kept as text in `external_id`.
