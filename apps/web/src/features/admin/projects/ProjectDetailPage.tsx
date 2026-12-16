@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import type { AdminProject } from '@nexus/shared';
 import { useAdminProject } from '../../../api/queries';
@@ -23,7 +24,7 @@ import {
 import { isUuid } from '../../equipment/ids';
 import { ProjectStateTag } from '../../project/components/ProjectStateTag';
 import { Dash } from '../integrations/format';
-import { DetailsTab } from './DetailsTab';
+import { DetailsTab, hasUnsavedEdits, type DetailsEdits } from './DetailsTab';
 import { EquipmentTab } from './EquipmentTab';
 import { RetireProject } from './RetireProject';
 import { PROJECTS_PATH, ProjectsLayout } from './shared';
@@ -91,6 +92,14 @@ function ProjectPage({ project }: { project: AdminProject }) {
   const tab = TABS.find((t) => t === params.get('tab')) ?? 'details';
   const { list, created } = navigationState(location.state);
   const retired = project.retiredAt !== null;
+  const [edits, setEdits] = useState<DetailsEdits>({});
+  // The fields of a retired project are closed: they show what is stored, not what was typed and never saved.
+  const [dropped, setDropped] = useState(false);
+  if (retired && Object.keys(edits).length > 0) {
+    setDropped(hasUnsavedEdits(project, edits));
+    setEdits({});
+  }
+  if (!retired && dropped) setDropped(false);
 
   return (
     <>
@@ -145,7 +154,7 @@ function ProjectPage({ project }: { project: AdminProject }) {
         </TabsList>
         {/* Kept mounted, so edits that are not saved yet survive a look at another tab. */}
         <TabsContent value="details" forceMount hidden={tab !== 'details'}>
-          <DetailsTab project={project} />
+          <DetailsTab project={project} edits={edits} setEdits={setEdits} dropped={dropped} />
         </TabsContent>
         <TabsContent value="sites">
           <SourcesTab project={project} />
@@ -154,7 +163,7 @@ function ProjectPage({ project }: { project: AdminProject }) {
           <EquipmentTab project={project} />
         </TabsContent>
       </Tabs>
-      <RetireProject project={project} />
+      <RetireProject project={project} unsaved={hasUnsavedEdits(project, edits)} list={list} />
     </>
   );
 }

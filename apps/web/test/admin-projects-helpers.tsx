@@ -275,9 +275,12 @@ export function mockAdminProjects(
     on('get', '/assets', (_, { query }) => {
       const q = query.get('q')?.toLowerCase();
       const unassigned = query.get('unassigned');
+      const ids = query.get('ids')?.split(',');
+      if (ids && (ids.length > 100 || new Set(ids).size !== ids.length)) return problem(422);
       return page(
         assets.filter(
           (a) =>
+            (!ids || ids.includes(a.id)) &&
             (!query.get('projectId') || a.projectId === query.get('projectId')) &&
             (!unassigned || (unassigned === 'true') === (a.projectId === null)) &&
             (!q || a.name.toLowerCase().includes(q)) &&

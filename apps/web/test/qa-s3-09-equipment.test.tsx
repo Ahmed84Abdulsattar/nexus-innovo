@@ -79,8 +79,8 @@ describe('moving equipment that someone else moves at the same time (M1)', () =>
     expect(believed).toEqual([null, B, C, B, null, C]);
   });
 
-  it('500 chosen assets that were all moved, beyond the first page of the new read: one question', async () => {
-    // 600 other assets come first by name, so the chosen ones are on the second page of 500.
+  it('500 chosen assets that were all moved, read again by id in five parts: one question', async () => {
+    // 600 other assets come first by name: the new read must not depend on where the chosen ones are in the list.
     const others = Array.from({ length: 600 }, (_, n) => asset(5000 + n, IN_B));
     const mine = Array.from({ length: 500 }, (_, n) => asset(1000 + n));
     const mock = mockAdminProjects({ projects: threeProjects(), assets: [...others, ...mine] });
@@ -107,8 +107,10 @@ describe('moving equipment that someone else moves at the same time (M1)', () =>
     expect(dialog).toHaveTextContent('and 490 more');
     expect(dialog).not.toHaveTextContent('Creek Yard');
     expect(mine.every((unit) => unit.projectId === C)).toBe(true);
-    const reads = mock.calls.filter((c) => c.query.get('limit') === '500');
-    expect(reads.map((c) => c.query.get('cursor'))).toEqual([null, '500', '1000']);
+    // By id, 100 at a time (Q230): every chosen asset once, and no other.
+    const reads = mock.calls.flatMap((c) => c.query.get('ids')?.split(',') ?? []);
+    expect(mock.calls.filter((c) => c.query.has('ids'))).toHaveLength(5);
+    expect(reads).toEqual(mine.map((unit) => unit.id));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Move' }));
     expect(await screen.findByText('Added 500 assets to Marina Tower.')).toBeInTheDocument();
     const [first, second, ...more] = mock.sent('POST', ASSIGN) as {
@@ -270,7 +272,7 @@ describe('access lost while a question is open', () => {
       return HttpResponse.json({ items: [asset(24, IN_B)], nextCursor: null });
     });
     await pressAdd(user);
-    await waitFor(() => expect(mock.calls.some((c) => c.query.get('limit') === '500')).toBe(true));
+    await waitFor(() => expect(mock.calls.some((c) => c.query.has('ids'))).toBe(true));
     mock.refuse.set(`GET /projects/${A}`, () => problem(404));
     changeAccess({
       status: 'signed-in',

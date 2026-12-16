@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import {
   adminProjectSourceCreateSchema,
   type AdminProject,
@@ -139,7 +139,7 @@ function TypedField({
         className={inputClass}
       />
       <p id={`${id}-rule`} className={`mt-1 text-xs ${wrong ? 'font-medium' : 'text-fg-muted'}`}>
-        {wrong ? '! ' : ''}
+        {wrong ? <span aria-hidden="true">! </span> : null}
         {rule}
       </p>
     </div>
@@ -172,6 +172,14 @@ export function LinkSite({
   const [sourceSystem, setSourceSystem] = useState(known.length === 1 ? (known[0] ?? '') : '');
   const [feeds, setFeeds] = useState(false);
   const [checked, setChecked] = useState(false);
+  // A refused typed field takes the focus, so it and its rule are read and can be fixed at once.
+  const form = useRef<HTMLFormElement>(null);
+  const [refusals, setRefusals] = useState(0);
+  useEffect(() => {
+    if (refusals > 0) {
+      form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    }
+  }, [refusals]);
   const [asking, setAsking] = useState<{
     body: AdminProjectSourceCreate;
     name: string | null;
@@ -193,7 +201,10 @@ export function LinkSite({
     if (link.isPending) return;
     link.reset();
     setChecked(true);
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      setRefusals((n) => n + 1);
+      return;
+    }
     setAsking({ body: parsed.data, name: picking ? (site?.name ?? null) : null });
   };
   const run = () => {
@@ -210,7 +221,13 @@ export function LinkSite({
   };
 
   return (
-    <form aria-label="Link a site" onSubmit={submit} noValidate className="flex flex-col gap-4">
+    <form
+      ref={form}
+      aria-label="Link a site"
+      onSubmit={submit}
+      noValidate
+      className="flex flex-col gap-4"
+    >
       {canPick ? (
         <fieldset className="flex flex-wrap gap-x-6">
           <legend className="mb-1 text-sm font-medium">Which site</legend>

@@ -3582,6 +3582,17 @@
             }
           },
           {
+            "name": "ids",
+            "required": false,
+            "in": "query",
+            "description": "Comma list of 1 to 100 asset ids, each once. An id that does not exist or is outside the caller's projects is not in the answer.",
+            "schema": {
+              "minLength": 1,
+              "maxLength": 3700,
+              "type": "string"
+            }
+          },
+          {
             "name": "projectId",
             "required": false,
             "in": "query",

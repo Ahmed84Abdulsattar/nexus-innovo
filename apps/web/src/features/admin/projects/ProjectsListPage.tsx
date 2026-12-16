@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { PROJECT_STATES, type AdminProjectListItem } from '@nexus/shared';
+import { describeError } from '../../../api/errors';
 import { useAdminProjects, useConfig, type AdminProjectFilters } from '../../../api/queries';
 import { useLayoutMode } from '../../../app/layout';
 import { useAccess } from '../../../auth';
@@ -180,7 +181,15 @@ export function ProjectsListPage() {
   const desktop = useLayoutMode() === 'desktop';
   const { filters, update, replace } = useUrlFilters(projectFiltersFromParams, paramsFromFilters);
   const query = useAdminProjects(filters);
-  const states = useConfig().data?.enums.projectStates ?? [];
+  const config = useConfig();
+  const states = (config.data?.enums.projectStates ?? []).map((entry) => ({
+    value: entry.key,
+    label: entry.label,
+  }));
+  // The names are not here (yet): the filter in force still stands in its box, by its key.
+  if (filters.state && !states.some((entry) => entry.value === filters.state)) {
+    states.unshift({ value: filters.state, label: filters.state.replaceAll('_', ' ') });
+  }
 
   const [search, setSearch] = useState({ text: filters.q, url: filters.q, sent: filters.q });
   // A search that this box did not send ("Clear the filters", a link) replaces what was typed.
@@ -242,15 +251,22 @@ export function ProjectsListPage() {
             className={filterInputClass}
           />
         </label>
-        <SelectField
-          label="State"
-          allLabel="Any state"
-          value={filters.state}
-          options={states.map((entry) => ({ value: entry.key, label: entry.label }))}
-          onChange={(value) =>
-            update({ state: PROJECT_STATES.find((state) => state === value) ?? '' })
-          }
-        />
+        <div>
+          <SelectField
+            label="State"
+            allLabel="Any state"
+            value={filters.state}
+            options={states}
+            onChange={(value) =>
+              update({ state: PROJECT_STATES.find((state) => state === value) ?? '' })
+            }
+          />
+          {config.isError ? (
+            <p role="alert" className="mt-1 text-sm">
+              The states could not be loaded. {describeError(config.error).message}
+            </p>
+          ) : null}
+        </div>
         <label className={filterLabelClass}>
           Status
           <select

@@ -752,7 +752,7 @@ for (const width of [1440, 768, 390]) {
 
       const button = page.getByRole('button', { name: 'Retire project' });
       await button.click();
-      await expect(dialog).toContainText('Its 1 asset stay in it');
+      await expect(dialog).toContainText('Its 1 asset stays in it');
       await shot(dialog, 'retire');
       await cancel();
       await expect(button).toBeFocused();

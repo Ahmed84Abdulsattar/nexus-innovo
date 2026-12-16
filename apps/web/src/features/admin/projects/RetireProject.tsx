@@ -12,9 +12,14 @@ import { useNotice } from './shared';
 const hasCreatedLink = (project: AdminProject) =>
   project.sources.some((link) => link.active && link.linkMethod === 'created');
 
-function SitesLink() {
+/** `list`: the view of the list "Back to projects" returns to. */
+function SitesLink({ list }: { list: string }) {
   return (
-    <Link to="?tab=sites" className="font-medium underline underline-offset-2">
+    <Link
+      to="?tab=sites"
+      state={{ list }}
+      className="inline-flex min-h-11 items-center font-medium underline underline-offset-2"
+    >
       DATOMS sites
     </Link>
   );
@@ -23,9 +28,17 @@ function SitesLink() {
 /**
  * Retire an active project, or restore a retired one. It is never a delete: the project, its links, equipment and
  * history stay (CLAUDE.md rule 8). Where the person or the project does not allow it, the reason stands there instead
- * of a button.
+ * of a button. `unsaved`: the Details tab holds changes that are not saved, which a retired project does not keep.
  */
-export function RetireProject({ project }: { project: AdminProject }) {
+export function RetireProject({
+  project,
+  unsaved,
+  list,
+}: {
+  project: AdminProject;
+  unsaved: boolean;
+  list: string;
+}) {
   const { allProjects } = useAccess();
   const update = useUpdateProject();
   const [open, setOpen] = useState(false);
@@ -82,7 +95,8 @@ export function RetireProject({ project }: { project: AdminProject }) {
         {created ? (
           <p>
             Nexus created this project from a DATOMS site that is still linked, so it cannot be{' '}
-            {retired ? 'restored' : 'retired'} here yet. Unlink that site first, under <SitesLink />
+            {retired ? 'restored' : 'retired'} here yet. Unlink that site first, under{' '}
+            <SitesLink list={list} />
             {retired
               ? '.'
               : ', or leave it to Nexus: it retires the project on its own after DATOMS stops listing the site and no equipment is left in it.'}
@@ -111,10 +125,17 @@ export function RetireProject({ project }: { project: AdminProject }) {
               <p className="mt-2">
                 Nothing is deleted.{' '}
                 {project.assetCount > 0
-                  ? `Its ${plural(project.assetCount, 'asset')} stay in it and are not shown either; move them first if another project needs them. `
+                  ? project.assetCount === 1
+                    ? 'Its 1 asset stays in it and is not shown either; move it first if another project needs it. '
+                    : `Its ${plural(project.assetCount, 'asset')} stay in it and are not shown either; move them first if another project needs them. `
                   : ''}
                 An administrator whose role covers all projects can restore it.
               </p>
+              {unsaved ? (
+                <p className="mt-2 font-medium text-fg">
+                  The changes to its fields that are not saved yet are dropped.
+                </p>
+              ) : null}
             </>
           ) : (
             <p>

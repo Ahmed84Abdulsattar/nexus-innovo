@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import type { QueryClient } from '@tanstack/react-query';
-import { delay, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { server } from '../src/test/server';
 import {
   A,
   ADMIN_KEYS,
@@ -90,6 +91,17 @@ describe('the list', () => {
     await waitFor(() =>
       expect(screen.getByRole('link', { name: 'Creek Yard' })).toBeInTheDocument(),
     );
+  });
+
+  it('the state names did not load: the filter in force stays, says why, and can still be cleared', async () => {
+    const { calls } = mockAdminProjects();
+    server.use(http.get('*/v1/config', () => problem(500)));
+    const { user } = openProjects(`${LIST}?state=active`);
+    await screen.findByRole('link', { name: 'Marina Tower' });
+    expect(screen.getByLabelText('State')).toHaveDisplayValue('active');
+    expect(await alertText()).toContain('The states could not be loaded.');
+    await user.selectOptions(screen.getByLabelText('State'), 'Any state');
+    await waitFor(() => expect(calls.at(-1)!.query.get('state')).toBeNull());
   });
 
   it('nothing found: the filters can be cleared, the search box too', async () => {
@@ -427,6 +439,8 @@ describe('the fields of a project', () => {
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByText(/cannot be changed until it is restored/)).toBeInTheDocument();
     expect(screen.getByLabelText('Address')).toBeDisabled();
+    expect(screen.getByLabelText('Address')).toHaveValue('');
+    expect(screen.getByText(/Your changes that were not saved were dropped/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
   });
 
@@ -598,7 +612,8 @@ describe('retire and restore', () => {
     await user.click(screen.getByRole('button', { name: 'Retire project' }));
     let dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('Nothing is deleted');
-    expect(dialog).toHaveTextContent('1 asset');
+    expect(dialog).toHaveTextContent('Its 1 asset stays in it and is not shown either');
+    expect(dialog).not.toHaveTextContent('not saved');
     await user.click(within(dialog).getByRole('button', { name: 'Retire project' }));
     expect(await screen.findByText(/Marina Tower is retired\./)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open the project page' })).toBeNull();
@@ -643,6 +658,35 @@ describe('retire and restore', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent(text);
     expect(alert).not.toHaveTextContent('RAW DETAIL');
+  });
+
+  it('says before retiring that unsaved changes are dropped, and then shows the stored fields', async () => {
+    const { sent } = mockAdminProjects({
+      assets: [asset(21, { projectId: A }), asset(22, { projectId: A })],
+    });
+    const { user } = openProjects(PAGE);
+    await heading('Marina Tower');
+    await user.type(screen.getByLabelText('Address'), 'Pier 7');
+    const press = async (name: string) => {
+      await user.click(screen.getByRole('button', { name }));
+      return screen.findByRole('alertdialog');
+    };
+    let dialog = await press('Retire project');
+    expect(dialog).toHaveTextContent('Its 2 assets stay in it and are not shown either');
+    expect(dialog).toHaveTextContent('changes to its fields that are not saved yet are dropped');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByLabelText('Address')).toHaveValue('Pier 7');
+    dialog = await press('Retire project');
+    await user.click(within(dialog).getByRole('button', { name: 'Retire project' }));
+    await screen.findByText(/Marina Tower is retired\./);
+    expect(screen.getByLabelText('Address')).toHaveValue('');
+    expect(screen.getByText(/Your changes that were not saved were dropped/)).toBeInTheDocument();
+    dialog = await press('Restore project');
+    await user.click(within(dialog).getByRole('button', { name: 'Restore project' }));
+    await screen.findByText(/Marina Tower is active again/);
+    expect(screen.getByLabelText('Address')).toHaveValue('');
+    expect(screen.queryByText(/were dropped|Not saved yet/)).toBeNull();
+    expect(sent('PATCH', `/projects/${A}`)).toEqual([{ retired: true }, { retired: false }]);
   });
 
   it('a scoped administrator can retire, but not restore', async () => {
