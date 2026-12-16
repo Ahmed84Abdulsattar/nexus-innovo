@@ -4,7 +4,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { type Query, withDb } from './db';
 
-// "Data issue reports" (DI-06) against the REAL local API (AUTH_MODE=dev) and this run's own database (see db.ts).
+// "Data issue reports" (DI-06) and their badge on the bell (DI-07) against the REAL local API (AUTH_MODE=dev) and this run's own database (see db.ts).
 // A viewer of sample project 01 sends a report; the project manager group holds project 01, so it receives it. The
 // demo site user (sample projects 02 and 05) is given the project_manager role for the run: a project manager of
 // another project, who must see nothing of it. No DATOMS call is made.
@@ -133,6 +133,10 @@ for (const run of [
       // The project manager of project 01 finds it unread, and reads it by opening it.
       await page.goto('/');
       await signInAs(page, 'Project manager');
+      const bell = page.getByRole('banner').getByRole('link', { name: /^Notifications/ });
+      await expect(bell).toHaveAccessibleName(/, 1 unread data issue report$/);
+      await expect(bell.locator('[data-badge=reports]')).toHaveText(/^1/);
+      await shot(page, `di-07-bell-${run.name}`);
       await page
         .getByRole('navigation', { name: 'Main' })
         .getByRole('link', { name: 'Notifications' })
@@ -149,6 +153,9 @@ for (const run of [
       await row.getByRole('button', { name: 'Details' }).click();
       await expect(row.getByText('Read', { exact: true })).toBeVisible();
       await expect(tabs.getByRole('link', { name: 'Data issue reports, no unread' })).toBeVisible();
+      // The badge goes with the report; the DATOMS events count is another number.
+      await expect(bell).toHaveAccessibleName(/, no unread data issue reports$/);
+      await expect(bell.locator('[data-badge=reports]')).toHaveCount(0);
 
       // No answer from the API: the note stays; the next try stores it.
       await row.getByRole('button', { name: 'Mark resolved' }).click();
@@ -211,6 +218,7 @@ for (const run of [
       await expect(tabs.getByRole('link', { name: 'Data issue reports, no unread' })).toBeVisible();
       await expect(page.getByText('No data issue reports')).toBeVisible();
       await expect(row).toHaveCount(0);
+      await expect(bell).toHaveAccessibleName(/, no unread data issue reports$/);
       await page.goto(`/notifications/data-issues?project=${PROJECT_01}`);
       await expect(
         page.getByRole('heading', { level: 1, name: 'Project not found' }),

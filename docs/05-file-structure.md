@@ -86,7 +86,8 @@ nexus/
 │   │       │   ├── router.tsx        # all routes (see table below)
 │   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme (LiveProvider deferred, ADR 0017)
 │   │       │   └── layout/           # AppShell, Header, MainNav, UserMenu, NotificationBell
-│   │       │                         # (the bell: unread count of DATOMS Customer Events, events.read, ADR 0015)
+│   │       │                         # (the bell: two counts, never added: DATOMS events, events.read, ADR 0015;
+│   │       │                         #  data issue reports, data_issue.read, ADR 0016, DI-07)
 │   │       ├── auth/                 # msal config, RequireAuth, usePermissions, Can component
 │   │       ├── api/
 │   │       │   ├── client.ts         # openapi-fetch instance + auth header + error mapping

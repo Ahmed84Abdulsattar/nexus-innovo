@@ -6,8 +6,8 @@ import { NotificationBell } from './NotificationBell';
 import { UserMenu } from './UserMenu';
 
 /**
- * Top bar from the mockup: logo, search, UAE label, the notification bell (only with `events.read`),
- * avatar.
+ * Top bar from the mockup: logo, search, UAE label, the notification bell (only with `events.read` or
+ * `data_issue.read`), avatar. On a phone the UAE label makes room for the bell's reports badge while there is one.
  * `searchLabel` names the search landmark; a second header on one page (the dev components page)
  * needs a different name so landmarks stay unique.
  */
@@ -19,7 +19,7 @@ export function Header({
   searchLabel?: string;
 }) {
   return (
-    <header className="surface-slate flex min-h-16 items-center gap-2 border-b border-border px-3 md:gap-4 md:px-6">
+    <header className="group/header surface-slate flex min-h-16 items-center gap-2 border-b border-border px-3 md:gap-4 md:px-6">
       <Link
         to="/"
         aria-label="Innovo Nexus, portfolio"
@@ -34,7 +34,7 @@ export function Header({
         </span>
       </Link>
       <GlobalSearch label={searchLabel} />
-      <span className="shrink-0 rounded-full border border-border-strong px-2.5 py-0.5 text-xs font-medium tracking-wide text-fg">
+      <span className="shrink-0 rounded-full border border-border-strong px-2.5 max-sm:group-has-data-[badge=reports]/header:hidden py-0.5 text-xs font-medium tracking-wide text-fg">
         UAE
       </span>
       <NotificationBell />

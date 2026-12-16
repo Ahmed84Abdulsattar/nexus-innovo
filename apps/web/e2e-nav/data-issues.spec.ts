@@ -7,7 +7,7 @@ import { createEventsFake } from '../src/test/events';
 import { configBody } from '../src/test/handlers';
 import { SAMPLE_PROJECTS, summarize } from '../src/test/sampleProjects';
 
-// The "Data issue reports" tab (DI-06) in a real browser, with the dev sign-in picker and the API answered by
+// The "Data issue reports" tab (DI-06) and its badge on the bell (DI-07) in a real browser, with the dev sign-in picker and the API answered by
 // page.route from the fakes of the component tests. The real-API variant is e2e-api/data-issues-received.spec.ts.
 // Run: `E2E_PORT=<free port> pnpm --filter @nexus/web test:e2e:nav`; NOTIFICATION_SHOTS=<dir> saves screenshots.
 
@@ -37,7 +37,7 @@ const shots = process.env['NOTIFICATION_SHOTS'];
 if (shots) mkdirSync(shots, { recursive: true });
 
 /** Returns the data issue requests seen. */
-async function mockApi(page: Page, received: ReceivedFake) {
+async function mockApi(page: Page, received: ReceivedFake, eventsCapped = false) {
   const events = createEventsFake();
   const seen: string[] = [];
   await page.route('**/v1/**', async (route) => {
@@ -73,6 +73,8 @@ async function mockApi(page: Page, received: ReceivedFake) {
     if (path === '/v1/config') return json(configBody(''));
     if (path.includes('/events')) {
       if (!holds('events.read')) return json({ status: 403 }, 403);
+      if (eventsCapped && path.endsWith('/unread-count'))
+        return json({ count: 100, capped: true, windowDays: 30 });
       const answer = events.handle({
         method,
         path,
@@ -216,6 +218,58 @@ for (const run of [
       await confirm.getByRole('button', { name: 'Reopen' }).click();
       await expect(confirm).toHaveCount(0);
       await expect(second.getByRole('button', { name: 'Mark resolved' })).toBeFocused();
+    });
+
+    test('the bell: two badges that fit, named in words, and its link', async ({ page }) => {
+      // 130 reports: the API counts up to 100 and says "capped".
+      const fake = createReceivedFake({
+        reports: Array.from({ length: 130 }, (_, i) => makeReceived(i + 1)),
+      });
+      await mockApi(page, fake, true);
+      await page.goto('/');
+      await signInAs(page, 'Project manager');
+      const banner = page.getByRole('banner');
+      const bell = banner.getByRole('link', {
+        name: 'Notifications, more than 99 unread DATOMS events, more than 99 unread data issue reports',
+      });
+      await expect(bell).toBeVisible();
+      await expect(bell.locator('[data-badge]')).toHaveText(['99+', /^99\+/]);
+      const box = (await bell.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      // Nothing in the header is pushed out, squeezed or covered, and the page does not scroll sideways.
+      const header = await banner.evaluate((el) => ({
+        scroll: el.scrollWidth - el.clientWidth,
+        boxes: [...el.children]
+          .map((child) => child.getBoundingClientRect())
+          .filter((r) => r.width > 0)
+          .map((r) => [r.left, r.right] as const),
+      }));
+      expect(header.scroll).toBeLessThanOrEqual(0);
+      for (const [index, [left, right]] of header.boxes.entries()) {
+        expect(right).toBeLessThanOrEqual(run.width);
+        if (index > 0) expect(left).toBeGreaterThanOrEqual(header.boxes[index - 1]![1]);
+      }
+      await checkPage(page, 'header');
+      if (shots) await banner.screenshot({ path: `${shots}/bell-${run.name}.png` });
+
+      // Nobody's events: the bell opens the unread reports, the ones its badge counts.
+      await signInAs(page, 'Leadership');
+      const reportsBell = banner.getByRole('link', {
+        name: 'Notifications, more than 99 unread data issue reports',
+      });
+      await reportsBell.click();
+      await expect(page).toHaveURL(/\/notifications\/data-issues\?unread=1$/);
+      await expect(page.getByRole('checkbox', { name: 'Unread only' })).toBeChecked();
+      await page.getByRole('button', { name: 'Mark all read' }).click();
+      await page
+        .getByRole('alertdialog', { name: 'Mark all read?' })
+        .getByRole('button', { name: 'Mark all read' })
+        .click();
+      // The badge follows the API's count.
+      await expect(
+        banner.getByRole('link', { name: 'Notifications, no unread data issue reports' }),
+      ).toBeVisible();
+      await expect(banner.locator('[data-badge]')).toHaveCount(0);
     });
 
     test('each person has the tabs of their own keys only', async ({ page }) => {

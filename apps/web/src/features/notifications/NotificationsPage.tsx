@@ -374,7 +374,7 @@ export function NotificationsPage() {
   // hours), so unseen events of 8 to 30 days ago stay unread.
   // The unread window is the one the bell's count used (`windowDays`, Q113); the same query as the header bell, so no
   // extra request in the app. Without an answer (a failed request) the shared default applies.
-  const bellCount = useUnreadEventCount(true);
+  const bellCount = useUnreadEventCount();
   const windowDays = unreadWindowDaysOf(
     bellCount.isSuccess ? bellCount.data.windowDays : undefined,
   );

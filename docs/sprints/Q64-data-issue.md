@@ -435,6 +435,12 @@ Build exactly the answer to Q95. The rules that hold in every option:
 - Accessible names say both numbers in words.
 - The DATOMS count is never changed by reports (Q88).
 
+**Built (DI-07, 2026-12-16; branch `DI-06-reports-tab`):**
+- `app/layout/NotificationBell.tsx`: one link with two badges and one name that says both numbers in words (Q95 (a)). The details are in `docs/11`, "Navigation and route guards".
+- With the DATOMS events only, the bell is as it was before. A count that failed or has not loaded has no badge, and with the reports the name says so.
+- Only the bell repeats the two counts every 60 s; before this the Notifications page had a second timer for the events count.
+- No API change. Tests: `test/notification-bell.test.tsx`, `e2e-nav/{nav,data-issues}.spec.ts`, `e2e-api/data-issues-received.spec.ts`.
+
 ### DI-08 · QA (qa, S)
 See §7.
 

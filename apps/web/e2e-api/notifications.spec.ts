@@ -217,7 +217,9 @@ for (const viewport of [
       await signInAs(page, 'Admin');
       const bell = page.getByRole('banner').getByRole('link', { name: /^Notifications/ });
       // Wait for the count: only a bell with a count opens the unread view.
-      await expect(bell).toHaveAttribute('aria-label', /unread$/);
+      await expect(bell).toHaveAccessibleName(
+        /\d+ unread DATOMS events?, .*unread data issue reports?$/,
+      );
       const before = (await bell.getAttribute('aria-label')) ?? '';
       await bell.click();
       // Q101: with a count the bell opens the unread events of the whole unread window.

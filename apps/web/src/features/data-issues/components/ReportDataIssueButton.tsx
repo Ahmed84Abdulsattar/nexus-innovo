@@ -3,25 +3,7 @@ import { Button } from '../../../components/ui';
 import { cn } from '../../../components/ui/cn';
 import { REPORT_LABEL } from '../labels';
 import { ReportContext, useCanReport, type ReportTarget } from '../report';
-
-/** A speech bubble with lines: a note from a person, not an alarm sign. */
-function NoteIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      className="size-5 shrink-0"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M4 5h16v11H11l-4 4v-4H4z" />
-      <path d="M8 9h8M8 12.5h5" />
-    </svg>
-  );
-}
+import { NoteIcon } from './NoteIcon';
 
 /**
  * Opens the "Report a data issue" dialog for what this part of the screen shows. Nothing is rendered without

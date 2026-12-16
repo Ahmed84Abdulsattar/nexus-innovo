@@ -16,7 +16,7 @@ import {
   type UnreadCount,
 } from '@nexus/shared';
 import { ApiError, api } from '../client';
-import { LIVE_REFRESH_MS } from './refresh';
+import { LIVE_REFRESH_MS, liveRefresh } from './refresh';
 
 /**
  * DATOMS Customer Events as Nexus stores them (ADR 0015; D21-04a/04b). Every call reads Nexus's own
@@ -199,17 +199,18 @@ export async function fetchUnreadCount(): Promise<BellCount> {
   return bellCountSchema.parse(data);
 }
 
-/** Polled every 60 s while the tab is visible, and again when the window gets focus. */
-export function useUnreadEventCount(enabled: boolean) {
+/**
+ * Asked again when the window gets focus. `refresh`: also every 60 s while the tab is visible, for one observer only
+ * (the header bell, which is on every page); the others read the same answer.
+ */
+export function useUnreadEventCount({ refresh = false }: { refresh?: boolean } = {}) {
   const retry = useEventReadRetry();
   return useQuery({
     ...retry,
     queryKey: [...eventsKey, 'unread-count'],
-    enabled,
     queryFn: fetchUnreadCount,
-    refetchInterval: EVENTS_REFRESH_MS,
-    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
+    ...liveRefresh(refresh),
   });
 }
 

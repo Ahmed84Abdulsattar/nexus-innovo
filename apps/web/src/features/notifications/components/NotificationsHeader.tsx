@@ -56,7 +56,7 @@ function TabLink({
 
 /** The reports tab with its own count, as the API gives it: no number at 0, "—" when it could not be read. */
 function ReportsTabLink() {
-  const unread = useUnreadDataIssueCount({ refresh: true });
+  const unread = useUnreadDataIssueCount();
   if (unread.isError)
     return <TabLink tab={DATA_ISSUES_TAB} badge="—" countText="unread count not available" />;
   if (!unread.isSuccess) return <TabLink tab={DATA_ISSUES_TAB} />;

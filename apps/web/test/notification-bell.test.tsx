@@ -7,14 +7,14 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eventsKey } from '../src/api/queries';
 import { Header } from '../src/app/layout';
-import { bellLabel } from '../src/app/layout/NotificationBell';
+import { bellLabel, type BellCount } from '../src/app/layout/NotificationBell';
 import { AccessProvider, type Access } from '../src/auth';
 import { badgeText } from '../src/components/data/unreadCount';
 import { createEventsFake, eventsHandlers } from '../src/test/events';
 import { server } from '../src/test/server';
 
 /**
- * D21-04c: the header bell. It shows the unread count exactly as `GET /v1/events/unread-count`
+ * D21-04c, DI-07: the header bell. It shows the unread count exactly as `GET /v1/events/unread-count`
  * returns it (the API decides which categories count), only with `events.read`, and makes no request
  * without it. MSW answers with the events fake (src/test/events.ts).
  */
@@ -35,7 +35,7 @@ function countRequests() {
   const seen: string[] = [];
   server.events.on('request:start', ({ request }) => {
     const path = new URL(request.url).pathname;
-    if (path.includes('/events')) seen.push(path);
+    if (path.includes('/events') || path.includes('/data-issues')) seen.push(path);
   });
   return seen;
 }
@@ -67,13 +67,34 @@ describe('badge and name', () => {
     [1, false, '1', 'Notifications, 1 unread'],
     [99, false, '99', 'Notifications, 99 unread'],
     [100, true, '99+', 'Notifications, more than 99 unread'],
-  ])('count %s, capped %s', (count, capped, badge, label) => {
+  ])('events only: count %s, capped %s', (count, capped, badge, label) => {
     expect(badgeText(count, capped)).toBe(badge);
-    expect(bellLabel(count, capped)).toBe(label);
+    expect(bellLabel({ count, capped }, null)).toBe(label);
   });
 
-  it('is "Notifications" while the count is not known', () => {
-    expect(bellLabel(undefined, false)).toBe('Notifications');
+  it('events only: "Notifications" while the count is not known', () => {
+    expect(bellLabel('loading', null)).toBe('Notifications');
+    expect(bellLabel('failed', null)).toBe('Notifications');
+  });
+
+  const n = (count: number, capped = false) => ({ count, capped });
+  it.each<[BellCount | null, BellCount, string]>([
+    [n(3), n(1), 'Notifications, 3 unread DATOMS events, 1 unread data issue report'],
+    [n(1), n(2), 'Notifications, 1 unread DATOMS event, 2 unread data issue reports'],
+    [n(0), n(0), 'Notifications, no unread DATOMS events, no unread data issue reports'],
+    [
+      n(100, true),
+      n(100, true),
+      'Notifications, more than 99 unread DATOMS events, more than 99 unread data issue reports',
+    ],
+    [
+      'loading',
+      'failed',
+      'Notifications, DATOMS events not counted yet, data issue reports count not available',
+    ],
+    [null, n(4), 'Notifications, 4 unread data issue reports'],
+  ])('with the reports, both in words: %j and %j', (events, reports, label) => {
+    expect(bellLabel(events, reports)).toBe(label);
   });
 });
 
@@ -150,7 +171,10 @@ describe('the bell in the header', () => {
   it('is a 44 px target', () => {
     unread({ count: 0, capped: false });
     renderHeader(signedIn(WITH_EVENTS));
-    expect(within(banner()).getByRole('link', { name: 'Notifications' })).toHaveClass('size-11');
+    expect(within(banner()).getByRole('link', { name: 'Notifications' })).toHaveClass(
+      'h-11',
+      'min-w-11',
+    );
   });
 
   it('has no axe violations', async () => {
@@ -232,5 +256,145 @@ describe('polling', () => {
     act(() => focusManager.setFocused(false));
     await act(() => vi.advanceTimersByTimeAsync(120_000));
     expect(seen).toHaveLength(2);
+  });
+});
+
+/** DI-07 (Q95): a second badge for data issue reports, with its own count and key. */
+describe('the reports badge', () => {
+  const WITH_BOTH: PermissionKey[] = [...WITH_EVENTS, 'data_issue.read'];
+  const EVENTS = '/v1/events/unread-count';
+  const REPORTS = '/v1/data-issues/unread-count';
+  const reports = (body: Record<string, unknown>, status = 200) =>
+    server.use(http.get(`*${REPORTS}`, () => HttpResponse.json(body, { status })));
+  const count = (value: number, capped = false) => ({ count: value, capped, windowDays: 30 });
+  const bell = (name: string) => within(banner()).findByRole('link', { name });
+  const badge = (kind: 'events' | 'reports') =>
+    banner().querySelector(`[data-badge="${kind}"]`)?.textContent ?? null;
+
+  it('two numbers, two badges, never one sum', async () => {
+    unread(count(3));
+    reports(count(1));
+    const { container } = renderHeader(signedIn(WITH_BOTH));
+    const link = await bell('Notifications, 3 unread DATOMS events, 1 unread data issue report');
+    expect(badge('events')).toBe('3');
+    expect(badge('reports')).toBe('1report');
+    expect(banner()).not.toHaveTextContent('4');
+    expect(link).toHaveAttribute('href', '/notifications?range=30d&unread=1');
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
+    });
+    expect(results.violations.map((v) => v.id)).toEqual([]);
+  });
+
+  it('only reports unread: no events badge, and the link opens the unread reports', async () => {
+    unread(count(0));
+    reports(count(2));
+    renderHeader(signedIn(WITH_BOTH));
+    const link = await bell('Notifications, no unread DATOMS events, 2 unread data issue reports');
+    expect(badge('events')).toBeNull();
+    expect(link).toHaveAttribute('href', '/notifications/data-issues?unread=1');
+  });
+
+  it('both capped: "99+" twice, as the API says', async () => {
+    unread(count(100, true));
+    reports(count(100, true));
+    renderHeader(signedIn(WITH_BOTH));
+    await bell(
+      'Notifications, more than 99 unread DATOMS events, more than 99 unread data issue reports',
+    );
+    expect(badge('events')).toBe('99+');
+    expect(badge('reports')).toBe('99+reports');
+  });
+
+  it.each([
+    [
+      'reports',
+      'Notifications, 3 unread DATOMS events, data issue reports count not available',
+      '3',
+      null,
+    ],
+    [
+      'events',
+      'Notifications, DATOMS events count not available, 2 unread data issue reports',
+      null,
+      '2reports',
+    ],
+  ])(
+    'the %s count fails: no badge for it, never 0, and the other one stays',
+    async (failed, name, events, shown) => {
+      const down = { title: 'Internal Server Error', status: 500, type: 'about:blank' };
+      if (failed === 'events') unread(down, 500);
+      else unread(count(3));
+      if (failed === 'reports') reports(down, 500);
+      else reports(count(2));
+      renderHeader(signedIn(WITH_BOTH));
+      await within(banner()).findByRole('link', { name }, { timeout: 10_000 });
+      expect(badge('events')).toBe(events);
+      expect(badge('reports')).toBe(shown);
+    },
+  );
+
+  it('is never 0 while loading', async () => {
+    unread(count(3));
+    reports(count(1));
+    renderHeader(signedIn(WITH_BOTH));
+    expect(within(banner()).getByRole('link', { name: /^Notifications/ })).toHaveAccessibleName(
+      'Notifications, DATOMS events not counted yet, data issue reports not counted yet',
+    );
+    expect(badge('events') ?? badge('reports')).toBeNull();
+    await bell('Notifications, 3 unread DATOMS events, 1 unread data issue report');
+  });
+
+  it.each([
+    ['events.read', EVENTS, 'Notifications, 3 unread', '/notifications?range=30d&unread=1'],
+    [
+      'data_issue.read',
+      REPORTS,
+      'Notifications, 2 unread data issue reports',
+      '/notifications/data-issues?unread=1',
+    ],
+  ] as [PermissionKey, string, string, string][])(
+    'with only %s, only %s is asked',
+    async (key, path, name, href) => {
+      const seen = countRequests();
+      unread(count(3));
+      reports(count(2));
+      renderHeader(signedIn(['portfolio.read', key]));
+      expect(await bell(name)).toHaveAttribute('href', href);
+      expect(new Set(seen)).toEqual(new Set([path]));
+    },
+  );
+
+  it('the number goes with the permission, and is not shown to the next person', async () => {
+    unread(count(0));
+    reports(count(2));
+    const as = (userId: string, permissions = WITH_BOTH): Access => ({
+      ...signedIn(permissions),
+      scopeKey: 'all',
+      userId,
+    });
+    const { setAccess } = renderHeader(as('u1'));
+    await bell('Notifications, no unread DATOMS events, 2 unread data issue reports');
+    reports(count(0));
+    setAccess(as('u2'));
+    expect(badge('reports')).toBeNull();
+    await bell('Notifications, no unread DATOMS events, no unread data issue reports');
+    setAccess(as('u2', WITH_EVENTS));
+    await bell('Notifications');
+  });
+
+  it('asks each count every 60 s while the tab is visible, once, and not while it is hidden', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const seen = countRequests();
+    const times = (path: string) => seen.filter((p) => p === path).length;
+    unread(count(1));
+    reports(count(1));
+    renderHeader(signedIn(WITH_BOTH));
+    await waitFor(() => expect([times(EVENTS), times(REPORTS)]).toEqual([1, 1]));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    await waitFor(() => expect([times(EVENTS), times(REPORTS)]).toEqual([2, 2]));
+    act(() => focusManager.setFocused(false));
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect([times(EVENTS), times(REPORTS)]).toEqual([2, 2]);
   });
 });
