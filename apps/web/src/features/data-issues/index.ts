@@ -11,6 +11,12 @@ export const dataIssueRoutes: RouteObject[] = [
   },
 ];
 
+/** The reports a recipient gets: a tab of the Notifications screen behind `data_issue.read` (DI-06). */
+export const dataIssuesTabRoute: RouteObject = {
+  path: 'notifications/data-issues',
+  lazy: async () => ({ Component: (await import('./DataIssuesTab')).DataIssuesTab }),
+};
+
 /** The dialog's host (app shell) and the button the other screens place. */
 export { DataIssueProvider } from './DataIssueProvider';
 export { ReportDataIssueButton } from './components/ReportDataIssueButton';

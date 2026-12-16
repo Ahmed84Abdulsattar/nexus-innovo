@@ -1,14 +1,9 @@
 import { Link } from 'react-router';
 import { eventsKey, useAccessCacheGuard, useUnreadEventCount } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
+import { badgeText } from '../../components/data/unreadCount';
 import { unreadNotificationsLink } from '../../features/notifications';
-import { NOTIFICATIONS } from '../navigation';
-
-/** The badge text: none at 0, the count up to 99, "99+" when the API says the count is capped. */
-export function badgeText(count: number, capped: boolean): string | null {
-  if (count <= 0 && !capped) return null;
-  return capped || count > 99 ? '99+' : String(count);
-}
+import { EVENTS_TAB } from '../navigation';
 
 /** "Notifications, 3 unread"; "Notifications" at 0 or when the count is not known. */
 export function bellLabel(count: number | undefined, capped: boolean): string {
@@ -54,7 +49,7 @@ function Bell() {
   const windowDays = unread.isSuccess ? unread.data.windowDays : undefined;
   return (
     <Link
-      to={badge ? unreadNotificationsLink(Date.now(), windowDays) : NOTIFICATIONS.to}
+      to={badge ? unreadNotificationsLink(Date.now(), windowDays) : EVENTS_TAB.to}
       aria-label={bellLabel(count, capped)}
       className="relative inline-flex size-11 shrink-0 items-center justify-center rounded-md text-fg hover:bg-surface"
     >

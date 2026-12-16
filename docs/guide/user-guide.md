@@ -38,6 +38,7 @@ Your role comes from your Microsoft group. A Nexus admin connects each group to 
 | Data explorer | Yes | Yes | Yes | No | No |
 | Download CSV from the data explorer | Yes | Yes | Yes | No | No |
 | Report a data issue, My reports | Yes | Yes | Yes | Yes | Yes |
+| Read and resolve the data issue reports of your projects | Yes | Yes | Yes | No | No |
 | Admin pages | Yes | No | No | No | No |
 
 - "Your projects" means the projects an admin gave to you or to your group.
@@ -235,13 +236,21 @@ If a value looks wrong, select **Report a data issue** next to it. It is a speec
 
 The window shows **what will be sent**: the project, the asset, the value's name and the time. The value itself is not sent. Describe what looks wrong, in up to 1,000 characters and 20 lines, and select **Send**. Do not include personal information.
 
-- The report goes to the Admins, to Leadership and to the Project managers of that project. It is an in-app message, not an email. The page where they read and resolve reports is coming soon.
+- The report goes to the Admins, to Leadership and to the Project managers of that project. It is an in-app message, not an email. They read and resolve it on the **Notifications** page, see below.
 - Nexus does not change DATOMS data. A report is a note from you, not a DATOMS event.
 - If sending fails, your text stays. If Nexus says it **may or may not** have been stored, check **My reports** before you send it again.
 - If Nexus says the time may be from before the asset joined the project, select **Send without the time** to send the same report without it.
 - There is a limit, normally 10 reports in an hour and 30 in a day. After that, Nexus tells you when you can try again.
 
 **My reports** lists the reports you sent in the last 90 days, with their status (Open or Resolved) and the note of whoever resolved them. Open it from the link in the report window. Reports on a project you can no longer see are not listed.
+
+**If you receive reports** (Admin, Leadership and Project manager), open **Notifications** and select the tab **Data issue reports**. It is a separate list from the DATOMS events, with its own number of unread reports.
+
+- The list starts with the **open** reports of the last 30 days. Change the project, the status or the dates to see others.
+- A report is marked read, for you only, when you select **Details** or **Mark read**. Scrolling past it does not.
+- **Mark resolved** closes the report for everyone who receives it. You can add a note: the person who sent the report sees the note, not your name. If somebody else resolved it first, Nexus shows you their note and tells you that yours was not saved.
+- **Reopen** opens it again and removes the resolution and its note.
+- Resolving a report changes no data.
 
 ## 12. Reading the data
 

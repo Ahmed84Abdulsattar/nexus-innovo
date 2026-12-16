@@ -6,13 +6,24 @@ import { cn } from '../../../components/ui/cn';
  * too (`plaintext`), so an Arabic first line does not reorder an English one below it; long words wrap, line breaks
  * stay, and the box clips anything that would spill out (plan DI-05, security review L3).
  */
-export function UserText({ text, className }: { text: string; className?: string }) {
+export function UserText({
+  text,
+  className,
+  clamp = false,
+}: {
+  text: string;
+  className?: string | undefined;
+  /** Only the first three lines; the whole text must be one press away. */
+  clamp?: boolean;
+}) {
   return (
     <bdi
       dir="auto"
       data-user-text=""
       className={cn(
-        'block max-w-full overflow-hidden py-0.5 [overflow-wrap:anywhere] whitespace-pre-line',
+        'max-w-full overflow-hidden py-0.5 [overflow-wrap:anywhere] whitespace-pre-line',
+        // Never both: `block` would undo the display that line-clamp needs.
+        clamp ? 'line-clamp-3' : 'block',
         className,
       )}
     >

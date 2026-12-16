@@ -1,5 +1,7 @@
+import { createContext } from 'react';
+
 /**
- * Texts typed for a report and not sent yet (Q150, Ahmed 2026-12-15). They belong to one person, named by the
+ * Texts typed for a report, or for its resolution, and not sent yet (Q150, Ahmed 2026-12-15). They belong to one person, named by the
  * `GET /v1/me` id, and are kept in memory only: never in storage, a URL or a log; closing the tab ends them.
  * - A session that only ended keeps them, for the same id.
  * - Another id deletes them before anything can be read, so nobody is ever offered another person's text.
@@ -43,3 +45,9 @@ export interface Draft {
   read: () => string;
   write: (text: string) => void;
 }
+
+/** The same store for resolution notes (DI-06): the app shell holds it, so a note survives the tab that shows it. */
+export const NoteDraftsContext = createContext<DraftStore>(new DraftStore());
+
+/** A resolution note's subject; never one of `subjectKey` in report.ts. */
+export const noteSubject = (reportId: string): string => JSON.stringify(['resolution', reportId]);

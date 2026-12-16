@@ -6,7 +6,7 @@ import {
   summarize,
   type SampleProject,
 } from './sampleProjects';
-import { dataIssueHandlers } from './dataIssues';
+import { dataIssueHandlers, receivedHandlers } from './dataIssues';
 import { energyHandlers } from './energy';
 import { equipmentHandlers } from './equipment';
 import { eventsHandlers } from './events';
@@ -91,6 +91,7 @@ export const handlers = [
   // Before the equipment fake: GET /v1/assets/{id}/events is the events fake's.
   ...eventsHandlers(),
   ...dataIssueHandlers(),
+  ...receivedHandlers(),
   ...projectLiveHandlers(),
   // The equipment fake answers GET /v1/assets/{id} first; the explorer tests put theirs in front.
   ...equipmentHandlers(),

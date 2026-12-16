@@ -13,6 +13,8 @@ export type ConfirmDialogProps = {
   pending?: boolean;
   /** Shown inside the dialog (for example a refused change), so it stays open until it is understood. */
   error?: ReactNode;
+  /** Where focus goes on closing. By default Radix gives it back to what had it before. */
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 /**
@@ -28,6 +30,7 @@ export function ConfirmDialog({
   onConfirm,
   pending = false,
   error,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
@@ -41,6 +44,7 @@ export function ConfirmDialog({
               ?.querySelector<HTMLElement>('[data-cancel]')
               ?.focus();
           }}
+          {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
           className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-5 text-fg shadow-overlay"
         >
           <Dialog.Title className="text-lg font-semibold tracking-tight">{title}</Dialog.Title>

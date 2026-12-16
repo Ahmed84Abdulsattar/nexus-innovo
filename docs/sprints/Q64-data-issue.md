@@ -422,6 +422,12 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 - `docs/11`: a new section "Data issue reports tab".
 - `docs/05`: the routes table.
 
+**Built (DI-06, 2026-12-16; branch `DI-06-reports-tab` on `orch-1215-combo`):**
+- Files: `features/data-issues/{DataIssuesTab,ResolveReportDialog}.tsx`, `filters.ts` and `components/`; `features/notifications/components/NotificationsHeader.tsx` (the tabs); `app/navigation.ts` (`NOTIFICATIONS`); `api/queries/useDataIssues.ts`. The details are in `docs/11`, "Data issue reports tab".
+- **Differences from the steps:** the any-of rule is a screen with tabs (`NavTabs`), each tab with its one key, instead of a `permissionAnyOf` on a destination, so the nav, the tabs and the guards read one list. Reports are cards at every size, not a table on wide screens, because the free text needs the width. "Mark these read" is added for views that do not hold every unread report (the Q100 rule).
+- Shared with the events page instead of copied: `components/ui/FilterFields.tsx`, `components/data/{ReadMark.tsx,unreadCount.ts}`, `lib/{dubai-days,useUrlFilters,return-focus}.ts`.
+- No API change. Tests: `test/data-issues-tab.test.tsx`, `test/nav-by-role.test.tsx`, `e2e-nav/data-issues.spec.ts`, `e2e-api/data-issues-received.spec.ts`.
+
 ### DI-07 · Header indicator (frontend, XS; waits for Q95)
 Build exactly the answer to Q95. The rules that hold in every option:
 - Two separate API counts (`/events/unread-count`, `/data-issues/unread-count`).

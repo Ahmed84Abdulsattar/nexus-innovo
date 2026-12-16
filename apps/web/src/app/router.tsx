@@ -6,18 +6,19 @@ import {
   adminPageRoute,
   adminUsersRoute,
 } from '../features/admin';
-import { dataIssueRoutes } from '../features/data-issues';
+import { dataIssueRoutes, dataIssuesTabRoute } from '../features/data-issues';
 import { devRoutes } from '../features/dev';
 import { energyRoutes } from '../features/energy';
 import { equipmentRoutes } from '../features/equipment';
 import { explorerRoutes } from '../features/explorer';
-import { notificationsRoutes } from '../features/notifications';
+import { notificationsRoute } from '../features/notifications';
 import { portfolioRoutes } from '../features/portfolio';
 import { projectRoutes } from '../features/project';
 import { AppShell } from './layout';
 import {
   ADMIN_DESTINATIONS,
   ADMIN_PERMISSIONS,
+  DATA_ISSUES_TAB,
   EXPLORER,
   NOTIFICATIONS,
   PORTFOLIO,
@@ -50,10 +51,11 @@ export const routes: RouteObject[] = [
             element: <RequirePermission anyOf={['asset.read']} allOf={['project.read']} />,
             children: [...equipmentRoutes, ...energyRoutes],
           },
-          {
-            element: <RequirePermission anyOf={[NOTIFICATIONS.permission]} />,
-            children: notificationsRoutes,
-          },
+          // Each tab behind its own key: the nav item opens with any of them (navigation.ts).
+          ...NOTIFICATIONS.tabs.map((tab): RouteObject => ({
+            element: <RequirePermission anyOf={[tab.permission]} />,
+            children: [tab === DATA_ISSUES_TAB ? dataIssuesTabRoute : notificationsRoute],
+          })),
           {
             // "My reports": no nav item (plan DI-05 step 3), reached from the report dialog.
             element: <RequirePermission anyOf={['data_issue.report']} />,

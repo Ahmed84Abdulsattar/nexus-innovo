@@ -51,7 +51,15 @@ const NAMES: Record<RoleCode, string> = {
   viewer: 'Demo Viewer',
 };
 
-function mockApi(options: { meDelayMs?: number; meStatus?: number; allProjects?: boolean } = {}) {
+function mockApi(
+  options: {
+    meDelayMs?: number;
+    meStatus?: number;
+    allProjects?: boolean;
+    /** Other keys than the role's seed. */
+    permissions?: PermissionKey[];
+  } = {},
+) {
   server.use(
     http.post('*/v1/dev/token', async ({ request }) => {
       const { user } = (await request.json()) as { user: RoleCode };
@@ -74,7 +82,7 @@ function mockApi(options: { meDelayMs?: number; meStatus?: number; allProjects?:
         name: NAMES[role],
         email: null,
         roles: [role],
-        permissions: SEEDED[role],
+        permissions: options.permissions ?? SEEDED[role],
         projectScope: { all: options.allProjects ?? true, projectIds: [] },
       });
     }),
@@ -169,6 +177,56 @@ describe('what each role sees in the main nav', () => {
   );
 });
 
+/** DI-06: one screen, a tab per key; the nav item and the routes read the same table (`NOTIFICATIONS`). */
+describe('the Notifications tabs', () => {
+  const tabs = async () =>
+    within(await screen.findByRole('navigation', { name: 'Notification lists' }))
+      .getAllByRole('link')
+      .map((a) => a.getAttribute('href'));
+
+  it.each([
+    ['admin', ['/notifications', '/notifications/data-issues']],
+    ['leadership', ['/notifications', '/notifications/data-issues']],
+    ['project_manager', ['/notifications', '/notifications/data-issues']],
+    ['site_user', ['/notifications']],
+  ] as [RoleCode, string[]][])('%s has %j', async (role, expected) => {
+    mockApi();
+    await renderApp('/notifications', role);
+    expect(await tabs()).toEqual(expected);
+  });
+
+  it.each([
+    [['events.read'], '/notifications'],
+    [['data_issue.read'], '/notifications/data-issues'],
+    [['events.read', 'data_issue.read'], '/notifications'],
+  ] as [PermissionKey[], string][])(
+    'with only %j the nav item opens %s, the first tab held',
+    async (keys, href) => {
+      mockApi({ permissions: ['portfolio.read', ...keys] });
+      const user = userEvent.setup();
+      await renderApp('/', 'viewer');
+      const nav = await screen.findByRole('navigation', { name: 'Main' });
+      const item = await within(nav).findByRole('link', { name: 'Notifications' });
+      expect(item).toHaveAttribute('href', href);
+      await user.click(item);
+      expect(await tabs()).toHaveLength(keys.length);
+      expect(item).toHaveAttribute('aria-current', 'page');
+    },
+  );
+
+  it('the nav item is the current one on either tab', async () => {
+    mockApi();
+    await renderApp('/notifications/data-issues', 'project_manager');
+    const nav = await screen.findByRole('navigation', { name: 'Main' });
+    await waitFor(() =>
+      expect(within(nav).getByRole('link', { name: 'Notifications' })).toHaveAttribute(
+        'aria-current',
+        'page',
+      ),
+    );
+  });
+});
+
 describe('project pages', () => {
   it('a viewer sees Project, Equipment and Energy on an open project', async () => {
     mockApi();
@@ -185,6 +243,8 @@ describe('route guards', () => {
     ['viewer', '/admin'],
     ['viewer', '/admin/users'],
     ['viewer', '/notifications'],
+    ['viewer', '/notifications/data-issues'],
+    ['site_user', '/notifications/data-issues'],
     ['viewer', '/explorer'],
     ['site_user', '/explorer'],
     ['leadership', '/admin/integrations'],
@@ -205,6 +265,7 @@ describe('route guards', () => {
     ['admin', '/admin/users/42/edit', 'Users and roles'],
     ['leadership', '/explorer', 'Data explorer'],
     ['site_user', '/notifications', 'Notifications'],
+    ['project_manager', '/notifications/data-issues', 'Notifications'],
     // A sample project of the MSW mock: an unknown id is the API's 404, so the not-found page.
     ['viewer', '/projects/00000000-0000-4000-8000-00000000e001/equipment', 'Equipment'],
     ['viewer', '/assets/a0000000-0000-4000-8000-00e001000001', 'Tower crane TC-01'],

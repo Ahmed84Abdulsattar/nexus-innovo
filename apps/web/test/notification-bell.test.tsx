@@ -7,8 +7,9 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eventsKey } from '../src/api/queries';
 import { Header } from '../src/app/layout';
-import { badgeText, bellLabel } from '../src/app/layout/NotificationBell';
+import { bellLabel } from '../src/app/layout/NotificationBell';
 import { AccessProvider, type Access } from '../src/auth';
+import { badgeText } from '../src/components/data/unreadCount';
 import { createEventsFake, eventsHandlers } from '../src/test/events';
 import { server } from '../src/test/server';
 

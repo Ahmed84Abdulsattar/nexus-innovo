@@ -30,4 +30,8 @@ export const STATUS_LABELS: Record<DataIssueStatus, string> = {
   resolved: 'Resolved',
 };
 
+/** Above the recipients' list (plan DI-06 step 4). Fixed text. */
+export const RECEIVED_NOTE =
+  'Reports sent by Nexus users about data they saw. They are not DATOMS events and do not change any data.';
+
 export const MY_REPORTS_PATH = '/data-issues/mine';
