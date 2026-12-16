@@ -1850,6 +1850,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         `SELECT project_id, valid_from, valid_to FROM core.asset_project_period WHERE asset_id = $1 ORDER BY valid_from, valid_to NULLS LAST`,
         assetId,
       )) as Period[];
+    /** `now` is the database's own clock: Node's can be a millisecond behind the period that just opened. */
     const at = async (assetId: string, ts: string): Promise<string | null> =>
       (
         (await q(`SELECT core.asset_project_at($1, $2::timestamptz) AS p`, assetId, ts))[0] as {
@@ -1893,9 +1894,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         )
       )[0];
       expect(edge).toEqual({ p: b.id, before: a.id });
-      expect(await at(asset, new Date().toISOString())).toBe(b.id);
+      expect(await at(asset, 'now')).toBe(b.id);
       // The unassigned and unknown cases.
-      expect(await at(NOBODY, new Date().toISOString())).toBeNull();
+      expect(await at(NOBODY, 'now')).toBeNull();
     });
 
     it('unassign closes the open period and opens none; assigning again opens a new one', async () => {
@@ -1912,7 +1913,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       const closed = await periods(asset);
       expect(closed).toHaveLength(1);
       expect(closed[0]!.valid_to).not.toBeNull();
-      expect(await at(asset, new Date().toISOString())).toBeNull();
+      expect(await at(asset, 'now')).toBeNull();
       expect((await move(a.id, [asset])).statusCode).toBe(200);
       const again = await periods(asset);
       expect(again.map((r) => r.valid_to === null)).toEqual([false, true]);
