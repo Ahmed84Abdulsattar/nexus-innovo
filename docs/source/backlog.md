@@ -1531,6 +1531,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Brief mockups
 - **Depends on:** S1-05
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q253)
 - **Acceptance check:** The header shows no control that does nothing
 
 ### S3-07b · `/admin` landing page

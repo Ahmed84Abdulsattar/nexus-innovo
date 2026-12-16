@@ -93,7 +93,7 @@ When many projects are close together, the map groups them into one round **clus
 
 **On a phone.** The map and the list are two tabs: **Map** and **List**. The summary tiles fold into one line; tap it to open them. When you pick a project in the List tab, Nexus moves you to the Map tab with the project card. Closing the card takes you back to the list.
 
-The search box in the top header is not active yet. Use the search above the project list.
+**Search projects** in the top header works from every page: type part of a name or code and press Enter. Nexus opens the portfolio with the matching projects. On a phone, tap the magnifying glass first, then **Search**. It searches projects only; to find equipment, open its project and search in the equipment table.
 
 The map, the list and the tiles update by themselves every minute while the page is open.
 
