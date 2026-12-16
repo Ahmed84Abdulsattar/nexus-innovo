@@ -138,14 +138,17 @@ async function checkPage(page: Page) {
     true,
   );
   // Every button and link in the main area is at least 44 px high.
-  const small = await page
-    .locator('main button:visible, main a:visible, main select:visible')
-    .evaluateAll((elements) =>
-      elements
-        .map((el) => ({ text: el.textContent?.trim(), h: el.getBoundingClientRect().height }))
-        .filter((e) => e.h < 44),
-    );
-  expect(small).toEqual([]);
+  // Asked again for a moment: a button that React takes away while it is measured ("Clear filters") is 0 px high.
+  await expect(async () => {
+    const small = await page
+      .locator('main button:visible, main a:visible, main select:visible')
+      .evaluateAll((elements) =>
+        elements
+          .map((el) => ({ text: el.textContent?.trim(), h: el.getBoundingClientRect().height }))
+          .filter((e) => e.h < 44),
+      );
+    expect(small).toEqual([]);
+  }).toPass({ timeout: 5000 });
   const axe = await new AxeBuilder({ page }).include('main').analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(', ')}`)).toEqual(
     [],

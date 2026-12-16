@@ -453,7 +453,9 @@ test.describe('sending, against the real API', () => {
       await expect(page.getByRole('button', { name: /^Report a data issue/ })).toHaveCount(0);
       await page.goto('/data-issues/mine');
       await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
-      expect(asked.filter((url) => url.includes('/v1/data-issues'))).toEqual([]);
+      // Project managers still receive reports (`data_issue.read`), so the bell asks its count (DI-07); nothing else.
+      const reports = asked.filter((url) => url.includes('/v1/data-issues'));
+      expect(reports.filter((url) => !url.endsWith('/v1/data-issues/unread-count'))).toEqual([]);
     } finally {
       await withDb((q) =>
         q(
