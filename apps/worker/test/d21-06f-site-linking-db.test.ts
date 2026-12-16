@@ -4,7 +4,7 @@ import {
   type SourceSite,
   type SourceSiteCatalogue,
 } from '@nexus/connectors-core';
-import { createDatabase, type Database } from '@nexus/db';
+import { createDatabase, loadSiteRetireBaseline, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import {
   DEFAULT_LINKING_SETTINGS,
@@ -1378,6 +1378,103 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
       expect(await recordRetired('OLD')).toBe(false);
       expect((await projectOf('OLD')).retired).toBe(false);
+    });
+
+    // ---- D21-06j: the admin action "retire this site" (Q123) ----
+
+    /** `missing` as the API reads it after the last run: catalogue.retire_after_misses (2) complete lists without it. */
+    async function missing(siteId: string): Promise<boolean> {
+      const before = await loadSiteRetireBaseline(db, 'datoms', 2);
+      const [row] = await q<{ last_seen_at: Date }>(
+        `SELECT last_seen_at FROM core.source_site WHERE external_id = $1`,
+        [siteId],
+      );
+      return before !== undefined && row!.last_seen_at < before;
+    }
+    /** `POST /admin/source-sites/{id}/retire`: the identity lock, the record, its link in force. */
+    async function adminRetire(siteId: string): Promise<void> {
+      expect(await missing(siteId)).toBe(true);
+      await asApi(async (c) => {
+        await lockIdentity(c);
+        await c.query(`SELECT 1 FROM core.source_site WHERE external_id = $1 FOR UPDATE`, [siteId]);
+        await c.query(`UPDATE core.source_site SET retired_at = now() WHERE external_id = $1`, [
+          siteId,
+        ]);
+        await c.query(
+          `UPDATE core.project_source SET retired_at = now()
+            WHERE external_id = $1 AND unlinked_at IS NULL AND retired_at IS NULL`,
+          [siteId],
+        );
+      });
+    }
+    const blockedBy = (warnings: CatalogueWarning[]) =>
+      warnings.flatMap((w) => (w.code === 'site_retire_blocked' ? [w.reason] : []));
+
+    it('an admin retire of a replaced site id unblocks the next run, which retires another site by itself', async () => {
+      await createFrom('OLD');
+      // DATOMS replaces the id: only new ids are listed.
+      const first = await sync(complete('NEW', 'X'));
+      expect(blockedBy(first.warnings)).toEqual([]);
+      expect(await missing('OLD')).toBe(false); // missing from one list only, as for the worker
+      expect(blockedBy((await sync(complete('NEW', 'X'))).warnings)).toEqual(['no_overlap']);
+      expect(await missing('OLD')).toBe(true);
+      expect(await missing('NEW')).toBe(false);
+      // X goes too. OLD, still due, keeps X from retiring.
+      expect(blockedBy((await sync(complete('NEW'))).warnings)).toEqual(['no_overlap']);
+      const stuck = await sync(complete('NEW'));
+      expect(blockedBy(stuck.warnings)).toEqual(['over_cap']);
+      expect((await lastRun()).status).toBe('partial');
+      expect(await recordRetired('X')).toBe(false);
+
+      await adminRetire('OLD');
+      const next = await sync(complete('NEW'));
+      expect(blockedBy(next.warnings)).toEqual([]);
+      expect(next.details.sites?.retired).toBe(1);
+      expect(await recordRetired('X')).toBe(true);
+      expect((await lastRun()).status).toBe('ok');
+      expect(await recordRetired('OLD')).toBe(true);
+    });
+
+    it('after an admin retire the project follows the 24-hour rule, not before', async () => {
+      await createFrom('OLD');
+      await sync(complete('NEW'));
+      await sync(complete('NEW'));
+      await adminRetire('OLD');
+      await sync(complete('NEW'));
+      expect(await linksOf('OLD')).toMatchObject([{ retired: true, unlinked: false }]);
+      expect((await projectOf('OLD')).retired).toBe(false);
+      await age('OLD', '23 hours');
+      await sync(complete('NEW'));
+      expect((await projectOf('OLD')).retired).toBe(false);
+      await age('OLD', '25 hours');
+      const { linking } = await sync(complete('NEW'));
+      expect(linking.projectsRetired).toBe(1);
+      expect((await projectOf('OLD')).retired).toBe(true);
+    });
+
+    it('the next run writes the to-do of an admin-retired site an asset still names; a listed site comes back', async () => {
+      const assets = [asset('f-a1', 'OLD')];
+      await createFrom('OLD');
+      await sync(complete('NEW'), { assets });
+      await sync(complete('NEW'), { assets });
+      expect(await todosOf('OLD')).toMatchObject([{ status: 'linked' }]);
+      await adminRetire('OLD');
+      expect(await todosOf('OLD')).toMatchObject([{ status: 'linked' }]);
+      await sync(complete('NEW'), { assets });
+      expect(await todosOf('OLD')).toMatchObject([
+        { status: 'open', payload: { reason: 'site_retired', recordRetired: true } },
+      ]);
+      expect((await linksOf('OLD'))[0]!.retired).toBe(true);
+
+      // The source lists it again: the normal reappear rule.
+      const { details, linking } = await sync(complete('OLD', 'NEW'), { assets });
+      expect(details.sites?.reappeared).toBe(1);
+      expect(linking.reappeared).toBe(1);
+      expect(await recordRetired('OLD')).toBe(false);
+      expect((await linksOf('OLD'))[0]!.retired).toBe(false);
+      expect(await todosOf('OLD')).toMatchObject([{ status: 'linked' }]);
+      expect((await projectOf('OLD')).retired).toBe(false);
+      expect(await missing('OLD')).toBe(false);
     });
   },
 );

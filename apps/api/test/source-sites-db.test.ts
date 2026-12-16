@@ -280,6 +280,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
           retiredAt: null,
         },
         assetCount: 0,
+        retirable: false,
       });
     });
 

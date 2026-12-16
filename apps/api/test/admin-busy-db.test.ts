@@ -71,6 +71,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     const tokens = new Map<NestFastifyApplication, Record<string, string>>();
     let project = '';
     let todo = '';
+    let site = '';
     let viewerId = '';
 
     const q = async (text: string, ...args: unknown[]) => (await admin.query(text, args)).rows;
@@ -188,6 +189,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           )
         )[0] as { id: string }
       ).id;
+      site = (
+        (
+          await q(
+            `INSERT INTO core.source_site (source_system, external_id, first_seen_at, last_seen_at)
+             VALUES ('datoms', 'busy-record', now(), now()) RETURNING id`,
+          )
+        )[0] as { id: string }
+      ).id;
     }, 180_000);
     afterAll(async () => {
       for (const { app, db } of apps) {
@@ -248,6 +257,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           });
           expect(await q(`SELECT status FROM integration.link_todo WHERE id = $1`, todo)).toEqual([
             { status: 'open' },
+          ]);
+          expect(await auditCount()).toBe(before);
+        });
+
+        it('retire a source site (the identity lock, then the record itself)', async () => {
+          const before = await auditCount();
+          const url = `/admin/source-sites/${site}/retire`;
+          await whileHeld(advisory, [IDENTITY_LOCK], async () => {
+            expectBusy(await call(pick(), 'POST', url, {}), detail);
+          });
+          await whileHeld(
+            'SELECT 1 FROM core.source_site WHERE id = $1 FOR UPDATE',
+            [site],
+            async () => {
+              expectBusy(await call(pick(), 'POST', url, {}), detail);
+            },
+          );
+          expect(await q(`SELECT retired_at FROM core.source_site WHERE id = $1`, site)).toEqual([
+            { retired_at: null },
           ]);
           expect(await auditCount()).toBe(before);
         });

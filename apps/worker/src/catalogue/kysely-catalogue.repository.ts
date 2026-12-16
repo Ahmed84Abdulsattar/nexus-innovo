@@ -15,7 +15,7 @@ import type {
   StoredSiteRecord,
   SyncRunRecord,
 } from '@nexus/connectors-core';
-import type { Database, DB } from '@nexus/db';
+import { loadSiteRetireBaseline, type Database, type DB } from '@nexus/db';
 import type { LinkingSettings } from '@nexus/shared';
 import { sql, type Transaction } from 'kysely';
 import { SiteLinker } from '../linking/site-linker.js';
@@ -421,24 +421,9 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     return result;
   }
 
-  async loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined> {
-    if (count < 1) return undefined;
-    // Same as loadRetireBaseline, on the SITE walk's completeness (details.sites.complete). An empty list counts for
-    // nothing (Q131, Ahmed 2026-12-15): that run is skipped, so it is no miss and does not reset the count either.
-    const rows = await this.db
-      .selectFrom('integration.sync_run')
-      .select('started_at')
-      .where('source_system', '=', sourceSystem)
-      .where('job', '=', 'catalogue_sync')
-      .where('status', 'in', ['ok', 'partial'])
-      .where(sql<boolean>`details->'sites'->>'complete' = 'true'`)
-      .where(sql<boolean>`details->'sites'->>'listed' <> '0'`)
-      .orderBy('started_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(count)
-      .execute();
-    if (rows.length < count) return undefined;
-    return rows[rows.length - 1]!.started_at;
+  /** The rule is shared with the admin action "retire this site" (D21-06j), so both mean the same by "due". */
+  loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined> {
+    return loadSiteRetireBaseline(this.db, sourceSystem, count);
   }
 
   /**

@@ -790,7 +790,7 @@ CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source
 -- Site records (migration 0020, D21-06; ADR 0012 as amended): one row per source site (DATOMS List Sites), exactly as
 -- last reported, including sites with no link and no assets. The record behind the links, not a replacement for them:
 -- identity and links stay in core.project_source, and this table holds no project link. Never deleted: retired_at is
--- set by the safe-retire rule of the catalogue sync and cleared when the site comes back. A position is both
+-- set by the safe-retire rule of the catalogue sync (or by an admin, migration 0023) and cleared when the site comes back. A position is both
 -- coordinates or neither. No index beyond the unique one (design target 500 sites, docs/06 section 7).
 CREATE TABLE core.source_site (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -817,6 +817,52 @@ CREATE TABLE core.source_site (
 );
 CREATE TRIGGER source_site_touch BEFORE UPDATE ON core.source_site
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- Admin action "retire this site" (migration 0023, D21-06j, Q123): an API session (role membership, the 0011 pattern)
+-- may only set retired_at, never clear or move it (the catalogue sync brings a site back), and on a link only while it is
+-- in force and its site record is retired. The value is stamped now(). SQLSTATE 42501 otherwise.
+CREATE FUNCTION core.api_site_retire_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.retired_at IS NOT NULL THEN
+    RAISE EXCEPTION '%.% %: the API never clears or moves retired_at; the catalogue sync brings a site back (docs/07 section 6)',
+      TG_TABLE_SCHEMA, TG_TABLE_NAME, OLD.id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Nested IF: unlinked_at exists only on core.project_source.
+  IF TG_TABLE_NAME = 'project_source' THEN
+    IF OLD.unlinked_at IS NOT NULL
+       OR NOT EXISTS (SELECT 1 FROM core.source_site r
+                       WHERE r.source_system = OLD.source_system AND r.external_id = OLD.external_id
+                         AND r.retired_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'core.project_source %: the API retires only the link in force of a retired site record (docs/07 section 6)', OLD.id
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+  NEW.retired_at := now();
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER source_site_api_retire BEFORE UPDATE ON core.source_site
+  FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+  EXECUTE FUNCTION core.api_site_retire_guard();
+CREATE TRIGGER project_source_api_retire BEFORE UPDATE ON core.project_source
+  FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+  EXECUTE FUNCTION core.api_site_retire_guard();
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer

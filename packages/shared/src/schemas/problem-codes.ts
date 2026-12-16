@@ -14,6 +14,8 @@ export const PROBLEM_CODES = [
   'link_todo_suggestion_stale',
   'link_todo_already_linked',
   'link_todo_not_site', // 422
+  // /admin/source-sites/{id}/retire: the site is not missing by the worker's own miss rule (D21-06j)
+  'source_site_not_missing',
   // /admin/projects/{id}/sources (and link-todo confirm, which links through the same code)
   'source_system_unavailable', // 422
   'source_already_linked',

@@ -577,7 +577,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA D21-06d: 0020 under the 
             ),
           ),
         ).toBe('42501');
-        expect(await sqlState(c.query(`UPDATE core.source_site SET retired_at = now() WHERE external_id = $1`, [id]))).toBe('42501');
+        // retired_at is the API's since migration 0023 (source-site-admin-retire.test.ts).
+        expect(await sqlState(c.query(`UPDATE core.source_site SET last_seen_at = now() WHERE external_id = $1`, [id]))).toBe('42501');
         expect(await sqlState(c.query(`DELETE FROM core.source_site WHERE external_id = $1`, [id]))).toBe('42501');
         expect(await sqlState(c.query(`TRUNCATE core.source_site`))).toBe('42501');
       });

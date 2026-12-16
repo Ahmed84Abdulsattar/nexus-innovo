@@ -134,13 +134,15 @@ export type AuditEvent =
       target: AuditTarget;
       details: DataIssueStatusChangedAuditDetails;
     }
-  /** An admin edit of catalogue mappings: status labels, asset types, parameters, linking items (R-61, R-62). */
+  /** An admin edit of catalogue mappings: status labels, asset types, parameters, linking items (R-61, R-62), and a retired site record (D21-06j). */
   | {
       action: 'admin.catalogue_changed';
       target: AuditTarget;
       details: Change & {
-        kind: 'status_map' | 'asset_type' | 'parameter' | 'link_todo';
-        change: 'created' | 'updated' | 'resolved' | 'ignored';
+        kind: 'status_map' | 'asset_type' | 'parameter' | 'link_todo' | 'source_site';
+        change: 'created' | 'updated' | 'resolved' | 'ignored' | 'retired';
+        /** `source_site`: the project the site is linked to, when it is. */
+        projectId?: string;
       };
     };
 

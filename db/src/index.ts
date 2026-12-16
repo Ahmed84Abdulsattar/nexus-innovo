@@ -19,6 +19,7 @@ export {
   type RuntimeDatabaseFacts,
 } from './runtime-guard.js';
 export { createDatabase, type CreateDatabaseOptions, type Database } from './kysely.js';
+export { loadSiteRetireBaseline } from './site-retire.js';
 // The lock key shared by test-template builds and the real-API e2e set-up (apps/web/e2e-api).
 export { SERVER_ROLE_LOCK } from './locks.js';
 export type * from './types.js';
