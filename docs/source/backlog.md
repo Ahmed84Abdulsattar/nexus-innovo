@@ -9,6 +9,7 @@
 > Changed on 2026-10-22 (decisions by Ahmed, branch `S3-03-decisions-docs`): new task S1-11; new steps in S3-03 (DATOMS key file), S4-01 (rollups and retention, I6; replaces a hand-written note) and S7-02 (ArcGIS asset self-hosting, L6). Made in the spreadsheet, then regenerated with `scripts/gen-backlog.py`.
 > Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Same day, security re-check: S7-02 step 3 also checks the NSGs, the NAT gateway and the Key Vault grants. Final pass: S0-03 step 5 (deploy fails if `NEXUS_VAULT_PLACEHOLDERS` is set). Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 > Changed on 2026-12-14 (S0-02 security review M2/M3, Q104 answered by Ahmed; branch `S0-02-azure-dev-bicep`): S7-02 rewritten (private network built in S0-02 and checked on dev, merged before S7-05, new acceptance check); S7-05 step 3 and dependency on S7-02. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-12-16 (docs refresh against the code; branch `DOCS-1216-refresh`): a state note in S0-08 and the new section "Open gaps found on 2026-12-16" at the end. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 
 ## Sprints
 
@@ -143,6 +144,7 @@
   3. Sign-in button redirects to Microsoft; after sign-in show the user's name.
   4. Test with a user outside the Nexus groups: they must be refused.
   5. On sign-out: `queryClient.clear()` (drops the previous user's cached data) and `esriConfig.apiKey = undefined` through the map adapter (security review of S0-09, item I3, 2026-10-14).
+  **State 2026-12-16:** not started. The web app has no MSAL package or code, only the local demo sign-in (`AUTH_MODE=dev`). Steps 1, 3 and 5 can be built and tested with a mocked MSAL before S0-04; steps 2 and 4 need the real app registration.
 - **Output when done:** Users sign in with their Innovo Microsoft account
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Innovo: permissions
@@ -1492,3 +1494,90 @@
 - **Depends on:** DI-03 to DI-07
 - **Estimate (days):** 1.5
 - **Acceptance check:** Section 7 QA plan of `docs/sprints/Q64-data-issue.md` passes; results pasted in the PR
+
+## Open gaps found on 2026-12-16
+
+> Added 2026-12-16 (docs refresh; each gap checked in the code). `Nexus_Phase1_Sprint_Plan.xlsx` needs the same rows added by hand. No estimates yet. The MSAL gap is a note in S0-08.
+
+### S4-07b · Asset side panel: values for every asset, and today's timeline
+- **Sprint:** S4
+- **Work package:** Project page
+- **Steps (how to do it):** 1. Today the panel takes its values from `energy/summary`: energy assets show only the approved energy values, and any other asset says to open the device card. Read them from `GET /v1/assets/{id}` instead, which returns every value for every asset.
+  2. Show today's status timeline from the same answer, labelled "observed by Nexus".
+  3. Keep the 60 s refresh of the panel (ADR 0017).
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-23
+- **Depends on:** S4-07, S6-02
+- **Acceptance check:** The panel lists every parameter DATOMS returns for a crane and for a generator, and shows today's timeline
+
+### S4-06b · 60 s refresh on the device card and the equipment table
+- **Sprint:** S4
+- **Work package:** Project page
+- **Steps (how to do it):** 1. Add the shared refresh (`LIVE_REFRESH`, `api/queries/refresh.ts`) to the device card and to the equipment table; neither has it today.
+  2. A failed refresh keeps the data and shows the shared "Could not refresh" note; a 403 or 404 stops showing the cached data (`docs/11` "Live updates").
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-22, R-30, R-33
+- **Depends on:** S4-06
+- **Acceptance check:** A status change in the database shows on both screens within about two minutes without a reload; refreshing stops while the tab is hidden
+
+### S1-05b · Header search box: make it work or remove it
+- **Sprint:** S1
+- **Work package:** Foundation
+- **Steps (how to do it):** 1. The box in the header (an icon on a phone) is disabled and says "Search projects and assets (coming later)" (`GlobalSearch.tsx`). Build the search, or take the box out until it is built.
+  2. Results only from the caller's project scope.
+- **Now done by:** Colleague (frontend)
+- **Requirement:** Brief mockups
+- **Depends on:** S1-05
+- **Acceptance check:** The header shows no control that does nothing
+
+### S3-07b · `/admin` landing page
+- **Sprint:** S3
+- **Work package:** Admin console
+- **Steps (how to do it):** 1. `/admin` still says "Admin placeholder. Admin screens arrive in S8." beside the list of sections, although the screens are built (`AdminPage.tsx`). Replace it with a real landing page, or open the first section the user may see.
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-60 to R-63
+- **Depends on:** S3-05, S3-06, S3-07, S3-09
+- **Acceptance check:** `/admin` shows no placeholder text, and lists only the sections the role allows
+
+### S7-03b · Explorer chart of `unix_seconds` parameters: the last value, not the average (Q91)
+- **Sprint:** S7
+- **Work package:** DATOMS explorer
+- **Steps (how to do it):** 1. The explorer draws the average of each time slot, with a band from lowest to highest, also for parameters whose value is a date and time (for example `fuel_filling_start_time`). An average of two times is a time nobody reported.
+  2. For `displayFormat = unix_seconds`, plot `last` of each slot, with no average and no band (Q91, Ahmed 2026-12-07).
+  3. Never plot a reported `0` as a date in 1970; tables show the value as reported.
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-50
+- **Depends on:** S7-03
+- **Acceptance check:** The chart of a `unix_seconds` parameter shows only times DATOMS reported
+
+### S2-04b · Client, consultant and project manager on a user screen (Q62)
+- **Sprint:** S2
+- **Work package:** Portfolio map
+- **Steps (how to do it):** 1. Admins enter the three fields (S3-09) and `GET /v1/projects/{id}` returns them, but no user screen shows them. Show them on the project page, "—" when not set.
+  2. The project list item does not return them; add them there only if the list or the project card should show them.
+- **Now done by:** Colleague (frontend)
+- **Requirement:** R-13, R-63
+- **Depends on:** S2-04, S3-09
+- **Acceptance check:** A value an admin enters shows to a user who can open the project
+
+### S1-09b · `/health/ready` with a database check
+- **Sprint:** S1
+- **Work package:** Foundation
+- **Steps (how to do it):** 1. The API has only `/health/live`. Add `/health/ready` (`@Public`), which answers 200 only when the database answers, and 503 otherwise, with no detail in the body.
+  2. Add a readiness probe on it in `infra/modules/containerApps.bicep` (today there are only startup and liveness probes, on `/health/live`). Update `docs/10` and the runbooks.
+- **Now done by:** You (backend)
+- **Requirement:** Foundation
+- **Depends on:** S1-09
+- **Acceptance check:** With the database stopped, `/health/live` is 200 and `/health/ready` is 503
+
+### S5-04b · Bring the k6 load test in line with the API
+- **Sprint:** S5
+- **Work package:** Scale
+- **Steps (how to do it):** 1. `tests/load/api-1000-users.js` calls two routes that do not exist: `/v1/assets/{id}/history` and `/v1/projects/{id}/energy/trends`. Use `/v1/assets/{id}/trend` and `POST /v1/explorer/query`.
+  2. Turn on the calls that are still `enabled: false` (every one except `/health/live`).
+  3. Add the missing ones: the equipment table, the events and their unread count, the data issue reports and their unread count, and the 60 s refresh of open screens (`docs/12` section 3).
+  4. Update `tests/load/README.md`.
+- **Now done by:** You (backend)
+- **Requirement:** N-04
+- **Depends on:** S5-04
+- **Acceptance check:** A smoke run against the local API has every call on and no 404; needed before S8-01

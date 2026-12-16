@@ -1,7 +1,7 @@
 # Nexus runbook
 
 - **For:** the people who run Nexus: backend, DevOps, on-call (backlog S9-01).
-- **State:** written 2026-12-04 against local `main` at `aa8878b`. **Nexus is not deployed yet.** There is no Azure environment and no Entra app; the Bicep templates in `infra/` (S0-02, 2026-12-14) have not been deployed yet. Sections that depend on them are marked **[waiting for Azure]** or **[waiting for Entra]**. Everything else can be done on a developer machine today.
+- **State:** written 2026-12-04, checked against the code on 2026-12-16. **Nexus is not deployed yet.** There is no Azure environment and no Entra app; the Bicep templates in `infra/` (S0-02, 2026-12-14) have not been deployed yet. Sections that depend on them are marked **[waiting for Azure]** or **[waiting for Entra]**. Everything else can be done on a developer machine today.
 - **Rules that win over this file:** `CLAUDE.md` and `docs/`. If this runbook disagrees with them, they are right; fix this file.
 - **Secrets:** this file holds no secret. Never paste a key, token or database URL into a chat, a log, a ticket or this file. Never open `.env` with an agent.
 
@@ -16,31 +16,32 @@ flowchart LR
   U[Innovo staff] -->|HTTPS| WEB[apps/web<br/>React SPA]
   WEB -->|REST /v1 + Entra JWT| API[apps/api<br/>NestJS]
   WEB -->|tiles, 3D| ESRI[ArcGIS]
-  WEB -. live push, not built yet .-> PUB[Azure Web PubSub]
+  WEB -. live push, deferred ADR 0017 .-> PUB[Azure Web PubSub]
   API --> DB[(PostgreSQL 16)]
   WK[apps/worker<br/>the only DATOMS caller] --> DB
   WK -->|read-only REST v4| DATOMS[DATOMS API]
-  WK -. publish, not built yet .-> PUB
+  WK -. publish, deferred .-> PUB
 ```
 
 - **Three apps, one database.** `apps/web` (static files), `apps/api` (stateless, scales out), `apps/worker` (exactly one replica runs the jobs, through a leader lock). One PostgreSQL 16 with native partitions and Nexus rollup tables. No TimescaleDB, Kafka, Redis or Kubernetes (ADRs 0001, 0003, 0004).
 - **Only the worker calls DATOMS** (hard rules 2 and 4). The API and the browser read Nexus's database only. So 5 users and 5,000 users cause the same DATOMS traffic.
-- **Telemetry comes only from the DATOMS bulk endpoint** (`POST /assets/telemetry/latest/query`, ADR 0010). **Status, position and the asset's site come from the Asset List** (`GET /assets`) every 60 s (`docs/07` §3.6). **Notifications will come from DATOMS Customer Events** (`GET /events`, ADR 0015, being built).
+- **Telemetry comes only from the DATOMS bulk endpoint** (`POST /assets/telemetry/latest/query`, ADR 0010). **Status, position and the asset's site come from the Asset List** (`GET /assets`) every 60 s (`docs/07` §3.6). **Notifications come from DATOMS Customer Events** (`GET /events`, ADR 0015).
 - **All DATOMS knowledge is in `packages/datoms-client`**, and every field name is in `packages/datoms-client/src/mapping.ts`. `packages/connectors/*` turns it into a source-neutral connector.
 - **Data shown as reported.** Nexus stores DATOMS values and labels unchanged. Colours come from `telemetry.status_map` (data). "Stale" and "No data for 24 h" are freshness labels, never statuses (ADR 0013).
 - **Access.** Every API endpoint has a permission check, and every project read is scoped (`withProjectScope`). An out-of-scope project answers 404 (`docs/08`).
 - **Cloud plan (Azure UAE North) [waiting for Azure]:** Container Apps (api, worker), Static Web Apps (web), Flexible Server for PostgreSQL 16, Web PubSub, Key Vault, Application Insights, Container Registry. All defined in Bicep under `infra/`, deployed by GitHub Actions with OIDC (`docs/03` §6, `docs/04`).
 
-**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, and the admin screens for users, projects, linking and integration health. The worker has five jobs (section 4).
+**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, Notifications (DATOMS events, with the bell), "Report a data issue" with the recipients' list, and the admin screens for users, projects, linking and integration health. Open screens ask the API again every 60 s (ADR 0017); the device card and the equipment table do not yet. The worker has six jobs (section 4).
 
 **Not built yet:**
 
-- live push (S4-02, S4-06);
-- notifications (D21, in progress);
-- "Report a data issue" (Q64);
-- a settings screen;
-- Entra sign-in in a deployed app (S0-04, S0-08);
-- all of Azure (S0-02, S0-03, S0-07, S7-02, S7-05, S8-02).
+- live push (S4-02, deferred by ADR 0017; the 60 s refresh of S4-06 replaces it in phase 1);
+- a settings screen and its API route (section 10);
+- `/health/ready` (the API has only `/health/live`; a later task builds it);
+- Entra sign-in: the app registrations (S0-04) and the MSAL code in the web app (S0-08);
+- anything in Azure: the Bicep is written (S0-02) but not deployed; S0-03 (deploy), S0-07, S7-02, S7-05 and S8-02 are to do.
+
+Smaller gaps are in `docs/source/backlog.md`, "Open gaps found on 2026-12-16".
 
 ## 2. Environments
 
@@ -54,7 +55,7 @@ There are only two cloud environments, dev and prod. There is no test or staging
 | `budget.max_share` / `DATOMS_MAX_SHARE_CEILING` | 0.1 / 0.1 | 0.1 / 0.1 | 1.0 / 1 (set explicitly) |
 | `poll.subset_external_ids` | Seeded list of fixture ids | A short list | `null` (full fleet) |
 | Sign-in | `AUTH_MODE=dev` demo users (local only) | Entra, dev app registration | Entra, prod app registration |
-| Live push | `LIVE_MODE=poll` | Web PubSub | Web PubSub |
+| Live updates | 60 s refresh from the API | The same; no Web PubSub in phase 1 (ADR 0017) | The same |
 | Database | Local PostgreSQL 16, marker `local` | Own Flexible Server, marker `dev` | Own Flexible Server, zone-redundant HA, marker `prod` |
 
 - dev and prod must be **different PostgreSQL servers**, because database roles are server-wide (`docs/06` §9).
@@ -128,12 +129,12 @@ All jobs run in `apps/worker`, **on the leader only**, and never overlap themsel
 
 | Job (`sync_run.job`) | Cadence | What it does | Calls DATOMS? |
 |---|---|---|---|
-| `catalogue_sync` | On start, then every `catalogue.interval_minutes` (60). An early run when the poll sees unknown ids, at most once per 5 min | Walks `GET /assets?lifecycle_status=all`. Upserts names, nameplate, category, reported site and lifecycle label. Links sites and assets to projects (ADR 0012), writes linking to-dos, and retires assets safely (never deletes) | Yes, Asset List: 1 request per 1,000 assets. No bulk credits |
+| `catalogue_sync` | On start, then every `catalogue.interval_minutes` (60). An early run when the poll sees unknown ids, at most once per 5 min | Walks List Sites first (D21-06; only when `catalogue.sites_enabled` is on), then `GET /assets?lifecycle_status=all`. Upserts names, nameplate, category, reported site and lifecycle label. Links sites and assets to projects (ADR 0012), writes linking to-dos, and retires assets safely (never deletes) | Yes, Asset List and List Sites: 1 request per 1,000 assets or sites. No bulk credits |
 | `asset_state` | Every `poll.asset_list_interval_seconds` (**60 s**), and an early run after each catalogue sync | Walks the Asset List again. Writes status and position **on change only**. A new status label creates a `status_value` to-do | Yes, Asset List |
 | `live_poll` | Every `poll.interval_seconds` (**60 s**), times the budget slow-down; per asset type if `asset_type.poll_interval_seconds` is set (ADR 0006) | Bulk endpoint: fleet mode when every asset is due, else id mode (or the subset). Writes `telemetry.packet` and `latest_packet` only for newer `data.time`. Unknown ids request an early catalogue sync | Yes, bulk credits |
 | `rollup` | On start (catch-up), then every poll interval | SQL rollups once per **closed** 5-minute bucket (ADR 0007), then the hour, then the Dubai day. Re-runs closed buckets that got late packets. Catches up over several ticks after an outage. An idle tick writes no row | No |
 | `maintenance` | On start, then daily at 02:00 Dubai | Creates partitions ahead (daily 7 days, monthly 2 months). Drops partitions past retention (clamped to safe minimums). Prunes `sync_run`. Warns when tomorrow's partition is missing | No |
-| `events_sync` (**coming**, D21-03f) | Every 60 s for the recent window, plus an hourly 24 h sweep (ADR 0015) | Reads DATOMS Customer Events into `events.event`, as reported | Yes, events quota |
+| `events_sync` (D21-03f) | Every `events.poll_interval_seconds` (60 s) for the recent window, plus an hourly 24 h sweep (ADR 0015) | Reads DATOMS Customer Events into `events.event`, as reported. A live worker outside prod reads them only with `DATOMS_EVENTS_NONPROD=true` | Yes, events quota |
 
 - Retention defaults: raw packets 90 days, 5-minute rollups 60 days, hourly 5 years, daily forever, audit log and events 730 days, `sync_run` 90 days (`docs/02` N-10, `docs/06` §4). **Q15 must be answered before prod day 90**, when the first raw partition is dropped for good.
 - A status change reaches the database within about 60 s (the `asset_state` cadence). A value reaches it within about one poll interval.
@@ -159,8 +160,8 @@ There is no 30-day cap. A **monthly allowance** from Innovo's contract can be se
 |---|---|
 | Bulk | 240 per minute |
 | Asset List | 60 per minute |
-| List Sites (not called yet) | 60 per minute |
-| Customer Events (coming) | 30 per 5 min, 300 per hour, 4,000 per 24 h, at most 2 at once (Nexus uses 1) |
+| List Sites | 60 per minute |
+| Customer Events | 30 per 5 min, 300 per hour, 4,000 per 24 h, at most 2 at once (Nexus uses 1) |
 | `data/latest` (CLI only) | 8 per 5 min, 80 per hour and 1,500 per 24 h, per asset |
 
 **What the budget tracker does** (`packages/datoms-client/src/budget.ts`):
@@ -203,6 +204,7 @@ A **warning** makes a run `partial`. It is also logged as the event `nexus.sync.
 | live poll | `history_skipped` | A packet older than the oldest partition: the latest value was written, the history row was not | Normal for "frozen" assets (Q49) |
 | live poll | `invalid_rows` | Bulk rows that failed validation | Report it to DATOMS with the time |
 | live poll | `parameter_flood` | Too many new parameter keys in one tick; some were skipped | Check what DATOMS started sending |
+| live poll | `late_truncated` | More than 100 closed buckets got late packets in one tick. Only the oldest 100 are recorded, so the rollups miss the late packets of the others (Q57) | Note the time. The raw packets are stored, but nothing repairs those buckets by itself yet |
 | live poll | `slow_poll` | The poll took longer than its interval, so the next tick was skipped | Check DATOMS latency (`duration_ms` in `api_call`) and database load |
 | any DATOMS job | `budget_share_clamped` | `budget.max_share` is above the worker's ceiling; the ceiling was used | Fix the setting or the environment, whichever is wrong |
 | any DATOMS job | `datoms_retry_after` | DATOMS asked for a pause longer than 120 s | See incident 7.2 |
@@ -212,8 +214,8 @@ A **warning** makes a run `partial`. It is also logged as the event `nexus.sync.
 | rollup | `retention_skipped`, `late_overflow`, `retry_overflow`, `cursor_invalid`, `step_failed` | Retention already dropped the source data, too many late buckets, too many retries, a damaged cursor (replaced), or a failed step | Read the run details. These are rare; investigate each one |
 | maintenance | `partition_missing` | Tomorrow's (or next month's) partition does not exist. **Inserts will fail when the day starts** | **Urgent.** Check that the worker runs and is the leader, and read the maintenance error. Restart the worker to run maintenance at start |
 | maintenance | `step_failed` | Creating, dropping, pruning or reading settings failed | Read the message (error name and SQLSTATE only) |
-| events (coming) | `events_forbidden`, `events_disabled` | The key lacks `events_read`, or events are switched off. Only notifications stop | Get the key permission (Q77) |
-| events (coming) | `unresolved_entities`, `total_capped`, `window_shrunk`, `invalid_events`, `event_time_changed`, `backfill_limited` | Event details (ADR 0015) | See `docs/sprints/D21-events.md` |
+| events | `events_forbidden`, `events_disabled` | The key lacks `events_read`, or events are switched off. Only notifications stop | Get the key permission (Q77) |
+| events | `unresolved_entities`, `total_capped`, `window_shrunk`, `invalid_events`, `event_time_changed`, `backfill_limited` | Event details (ADR 0015) | See `docs/sprints/D21-events.md` |
 
 ## 7. Common incidents
 
@@ -270,7 +272,7 @@ Users keep seeing the last values with their times while this is going on.
   2. **Is DATOMS up?** Look at `api_call` (5xx, timeouts, `http_status` 0). If DATOMS is down, the screens keep the last values with their times. Nothing to fix in Nexus. Tell users if it lasts.
   3. **Are only some assets stale?** That is usually the device or DATOMS. Some assets have been "frozen" since September or October 2026 (Q49). Nexus shows them as old and never hides them. Report new ones to DATOMS with the asset ids.
   4. **Is the poll being skipped?** Look for `skipped` runs (budget, see 7.2), `slow_poll`, or failures.
-  5. A status change shows within about 60 s (the `asset_state` job). Values follow the 60 s poll. The project page does not refresh by itself yet (no live push), so users must reload it.
+  5. A status change shows within about 60 s (the `asset_state` job). Values follow the 60 s poll. Open screens ask the API again every 60 s (ADR 0017), so a change shows within about two minutes. The device card and the equipment table do not refresh by themselves yet (S4-06b): users must reload those.
 
 **After an outage there is no history backfill** (ADR 0010; S3-04 is on hold). The gap stays a gap in charts, and coverage shows it. That is correct.
 
@@ -331,7 +333,7 @@ Key Vault has no public endpoint, so the portal and a laptop cannot reach its se
 3. Check that it works:
    - DATOMS: `ok` runs on the health page.
    - ArcGIS: the maps load in 2D, Satellite and 3D.
-   - Database: `/health/ready`.
+   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `/health/ready` does not exist yet; a later task builds it.
 4. Disable the old version (from the ops container: `az keyvault secret set-attributes --vault-name $KV -n <name> --version <old version> --enabled false`), and revoke it at the issuer.
 5. Write the date (never the value) in the team log.
 
@@ -352,7 +354,7 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
    - the worker takes the leader lock;
    - `maintenance` creates any missing partitions;
    - `rollup` catches up.
-6. **Expect a data gap** from the restore point to the restore time. Only the latest DATOMS value is fetched again; there is no history backfill (ADR 0010). Events re-read the last 24 h (sweep) and up to `events.backfill_days` once the events job exists.
+6. **Expect a data gap** from the restore point to the restore time. Only the latest DATOMS value is fetched again; there is no history backfill (ADR 0010). Events re-read the last 24 h (sweep) and up to `events.backfill_days`.
 7. Audit rows, user grants and admin changes made after the restore point are lost. Tell the admins what to redo.
 
 **Locally**, use `pg_dump` / `pg_restore` of the `nexus` database. The marker in a local copy says `local`.
@@ -419,7 +421,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 
 ## 9. Logs and metrics
 
-- **Locally:** the console output of `pnpm dev:local` (pino JSON).
+- **Locally:** the console output of `pnpm dev:local`. The API and the worker use Nest's default logger (plain text lines, not JSON). Some of the named events below are JSON text inside such a line.
 - **Database records** (all environments, the most useful place to look first):
 
   | Table | What it holds |
@@ -435,7 +437,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
   - `nexus.datoms.budget_share_clamped`;
   - `event=audit.write_failed` (a failed audit write, for example a missing partition);
   - `nexus.linking.settings_invalid`.
-- **Application Insights [waiting for Azure].** Planned: pino logs and OpenTelemetry to Azure Monitor, with correlation ids on every request and DATOMS call (`docs/03` §7, N-11). **Not wired in code yet.** S8-02 adds the alerts:
+- **Application Insights [waiting for Azure].** Planned: pino JSON logs and OpenTelemetry to Azure Monitor, with correlation ids on every request and DATOMS call (`docs/03` §7, N-11). **Neither is in the code yet.** S8-02 adds the alerts:
   - sync stopped (no `ok` or `partial` live poll for 5 min);
   - error spike;
   - slow responses;
@@ -449,7 +451,8 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 
 Settings are rows in `core.setting` (`docs/06` §8).
 
-- **Editable through the API** (no screen yet; the S9 settings admin is not built): `display.stale_after_seconds`, `display.offline_after_seconds`, `catalogue.interval_minutes`, `audit.sign_in_gap_minutes`. Each must be a whole number within bounds.
+- **Meant for a settings screen:** `display.stale_after_seconds`, `display.offline_after_seconds`, `catalogue.interval_minutes`, `audit.sign_in_gap_minutes`. Each must be a whole number within bounds (`packages/shared/src/settings.ts`). The database lets the API role write these four, but **no API route or screen exists yet**. Until then, change them like the deploy-only keys below.
+- **If `display.offline_after_seconds` changes,** change the fixed label "No data for 24 h" in `apps/web/src/components/data/labels.ts` and the user guide in the same change (Q98).
 - **Deploy-only** (everything else): `budget.*`, `poll.*`, `retention.*`, `catalogue.retire_*`, `privacy.*`, `linking.*`, `events.*`, `display.energy_parameter_category`, `access.admin_check_recent_days`. The trigger `core.guard_setting_write` refuses them to the API role. **Change them with a new migration**, so every environment gets the same change and review. In an emergency, the database administrator can run an `UPDATE` with a second person watching, and then a migration must follow.
 - `poll.subset_external_ids` and `budget.max_share` per environment come from `db/seeds/`, never code (ADR 0005).
 
@@ -487,7 +490,7 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 4. Check the health page:
    - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
    - `api_call` shows 200s;
-   - no `events_forbidden` (once events exist).
+   - no `events_forbidden` or `sites_forbidden`.
 5. Ask DATOMS to revoke the old key. Write the rotation date (never the key) in the team log.
 6. **Locally:** the key is `DATOMS_TOKEN` in your git-ignored `.env`. Edit it yourself, never through an agent.
 

@@ -140,7 +140,7 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    bash /mnt/ops/app-logins.sh $ENV create
    ```
    It is safe to run again (existing logins are kept and get a new password). With a `uniqueSuffix`, set `KV` and `PGFQDN` first.
-   Check: `psql "$ADMIN" -c "SELECT rolname, left(rolpassword, 14) FROM pg_authid WHERE rolname LIKE 'nexus_%_login'"` shows `SCRAM-SHA-256$` for both (only the prefix; never select the whole column). If `pg_authid` is not readable on Flexible Server, skip this check: the api and worker reaching `/health/ready` proves it.
+   Check: `psql "$ADMIN" -c "SELECT rolname, left(rolpassword, 14) FROM pg_authid WHERE rolname LIKE 'nexus_%_login'"` shows `SCRAM-SHA-256$` for both (only the prefix; never select the whole column). If `pg_authid` is not readable on Flexible Server, skip this check: the api and worker starting proves it (both check their database login at boot; `/health/ready` does not exist yet, a later task builds it).
 5. **Other hand-made secrets** (section 5; dev has none until Q23 gives an ArcGIS key, so `arcgis-api-key` keeps its placeholder and `arcgisKeyConfigured` stays `false`). Type or paste the value into a silent prompt, never into a file or a command line:
    ```
    read -rs VALUE && [ -n "$VALUE" ] && printf '%s' "$VALUE" | az keyvault secret set --vault-name $KV -n arcgis-api-key --file /dev/stdin --query name -o tsv; unset VALUE
