@@ -5,6 +5,7 @@ import type {
   AdminAsset,
   AdminAssetListQuery,
   AdminDistrict,
+  AdminProjectAssetsAssign,
   AdminProjectAssetsResult,
 } from '@nexus/shared';
 import { sql } from 'kysely';
@@ -135,11 +136,14 @@ export class AdminProjectAssetsRepository {
   /**
    * Assign assets to the project. All or nothing: 404 when any id is unknown or out of scope, 409 for a retired
    * project or a retired asset. Assets already in the project are reported as unchanged and not audited.
+   *
+   * `expectedProjects` is compared with the locked rows, so a move that commits while this call waits for the lock is
+   * seen. It comes after the 404, and the 409 names nothing, so it tells only about assets the caller can see.
    */
   async assign(
     access: AccessContext,
     projectId: string,
-    assetIds: string[],
+    { assetIds, expectedProjects = [] }: AdminProjectAssetsAssign,
     actorUserId: string,
     ctx: AuditContext,
   ): Promise<AdminProjectAssetsResult> {
@@ -149,6 +153,13 @@ export class AdminProjectAssetsRepository {
       const toChange = rows.filter((r) => r.project_id !== projectId);
       if (toChange.some((r) => r.retired)) {
         throw conflict('asset_retired', 'A retired asset cannot be assigned to a project.');
+      }
+      const expected = new Map(expectedProjects.map((e) => [e.assetId, e.projectId]));
+      if (toChange.some((r) => expected.has(r.id) && expected.get(r.id) !== r.project_id)) {
+        throw conflict(
+          'asset_project_changed',
+          'At least one asset is no longer in the expected project. Nothing was changed.',
+        );
       }
       const changed = toChange.map((r) => r.id);
       const unchanged = rows.filter((r) => r.project_id === projectId).map((r) => r.id);

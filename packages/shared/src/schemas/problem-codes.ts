@@ -25,6 +25,7 @@ export const PROBLEM_CODES = [
   'project_code_taken',
   'project_has_created_link',
   'asset_retired',
+  'asset_project_changed',
   'unknown_district', // 422
   'unknown_time_zone', // 422
   // /admin/users, /admin/group-roles, /admin/project-access

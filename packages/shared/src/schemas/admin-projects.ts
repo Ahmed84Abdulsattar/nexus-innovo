@@ -328,7 +328,7 @@ export type AdminProjectSourceUnlink = z.infer<typeof adminProjectSourceUnlinkSc
 /** Largest id list of one assign or unassign call. */
 export const MAX_ASSET_IDS_PER_CALL = 500;
 
-/** POST /v1/admin/projects/{projectId}/assets and /assets/remove. */
+/** POST /v1/admin/projects/{projectId}/assets/remove, and the ids of an assign call. */
 export const adminProjectAssetIdsSchema = z.object({
   assetIds: z
     .array(lowerUuid)
@@ -339,6 +339,31 @@ export const adminProjectAssetIdsSchema = z.object({
     }),
 });
 export type AdminProjectAssetIds = z.infer<typeof adminProjectAssetIdsSchema>;
+
+/**
+ * POST /v1/admin/projects/{projectId}/assets. `expectedProjects` is optional, also per asset: the project the caller
+ * believes an asset is in (null: in none). When one is somewhere else by now, the call is a 409
+ * `asset_project_changed` and nothing changes, so nobody moves an asset out of a project they did not know about.
+ */
+export const adminProjectAssetsAssignSchema = adminProjectAssetIdsSchema
+  .extend({
+    expectedProjects: z
+      .array(z.strictObject({ assetId: lowerUuid, projectId: orNull(lowerUuid) }))
+      .max(MAX_ASSET_IDS_PER_CALL)
+      .optional(),
+  })
+  .superRefine(({ assetIds, expectedProjects = [] }, ctx) => {
+    const asked = new Set(assetIds);
+    const seen = new Set<string>();
+    expectedProjects.forEach(({ assetId }, index) => {
+      const refuse = (message: string) =>
+        ctx.addIssue({ code: 'custom', path: ['expectedProjects', index, 'assetId'], message });
+      if (seen.has(assetId)) refuse('Each asset id may appear once.');
+      else if (!asked.has(assetId)) refuse('The asset must also be in assetIds.');
+      seen.add(assetId);
+    });
+  });
+export type AdminProjectAssetsAssign = z.infer<typeof adminProjectAssetsAssignSchema>;
 
 /** Which assets the call changed and which were already as asked. */
 export const adminProjectAssetsResultSchema = z.object({

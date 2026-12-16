@@ -13,6 +13,7 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import {
   adminProjectAssetIdsSchema,
+  adminProjectAssetsAssignSchema,
   adminProjectAssetsResultSchema,
   adminProjectCreateSchema,
   adminProjectListQuerySchema,
@@ -46,6 +47,7 @@ class AdminSourceCreateDto extends createZodDto(adminProjectSourceCreateSchema) 
 class AdminSourceUpdateDto extends createZodDto(adminProjectSourceUpdateSchema) {}
 class AdminSourceUnlinkDto extends createZodDto(adminProjectSourceUnlinkSchema) {}
 class AdminAssetIdsDto extends createZodDto(adminProjectAssetIdsSchema) {}
+class AdminAssetsAssignDto extends createZodDto(adminProjectAssetsAssignSchema) {}
 class AdminProjectPageDto extends createDto(adminProjectPageSchema) {}
 class AdminProjectDto extends createDto(adminProjectSchema) {}
 class AdminSourceDto extends createDto(adminProjectSourceSchema) {}
@@ -218,20 +220,24 @@ export class AdminProjectsController {
 
   /**
    * Assign assets to the project (all or nothing). Clears their building, level and zone. 404 when an asset id
-   * is unknown; 409 for a retired project or asset.
+   * is unknown; 409 for a retired project or asset, or when an asset is no longer in the project that
+   * `expectedProjects` says.
    */
   @RequirePermission('admin.projects.manage')
   @Post(':projectId/assets')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'Which assets changed.', type: AdminAssetsResultDto })
-  @ApiConflictCodes(['project_retired', 'asset_retired'], 'A retired project or asset.')
+  @ApiConflictCodes(
+    ['project_retired', 'asset_retired', 'asset_project_changed'],
+    'A retired project or asset, or an asset is no longer in the project `expectedProjects` says. Nothing was changed.',
+  )
   async assignAssets(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,
     @Param() params: AdminProjectParamsDto,
-    @Body() body: AdminAssetIdsDto,
+    @Body() body: AdminAssetsAssignDto,
   ): Promise<AdminAssetsResultDto> {
-    return this.assets.assign(auth.access, params.projectId, body.assetIds, auth.userId, audit);
+    return this.assets.assign(auth.access, params.projectId, body, auth.userId, audit);
   }
 
   /** Take assets out of the project (their project becomes null; nothing is deleted). */
