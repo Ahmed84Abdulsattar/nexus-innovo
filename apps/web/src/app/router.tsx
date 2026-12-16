@@ -4,6 +4,7 @@ import {
   adminIntegrationsRoute,
   adminLinkingRoute,
   adminPageRoute,
+  adminProjectsRoute,
   adminUsersRoute,
 } from '../features/admin';
 import { dataIssueRoutes, dataIssuesTabRoute } from '../features/data-issues';
@@ -83,7 +84,9 @@ export const routes: RouteObject[] = [
                   ? adminIntegrationsRoute
                   : item.to === '/admin/linking'
                     ? adminLinkingRoute
-                    : adminPageRoute(item.to.slice(1)),
+                    : item.to === '/admin/projects'
+                      ? adminProjectsRoute
+                      : adminPageRoute(item.to.slice(1)),
             ],
           })),
           ...(import.meta.env.DEV ? devRoutes : []),

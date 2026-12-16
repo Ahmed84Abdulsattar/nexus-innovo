@@ -27,6 +27,21 @@ export const adminLinkingRoute: RouteObject = {
   }),
 };
 
+/** The admin Projects screen (S3-09): the list, a new project, and one project with its sites and equipment. */
+const projectsPage = (
+  name: 'ProjectsListPage' | 'NewProjectPage' | 'ProjectDetailPage',
+): Pick<RouteObject, 'lazy'> => ({
+  lazy: async () => ({ Component: (await import('./projects'))[name] }),
+});
+export const adminProjectsRoute: RouteObject = {
+  path: 'admin/projects',
+  children: [
+    { index: true, ...projectsPage('ProjectsListPage') },
+    { path: 'new', ...projectsPage('NewProjectPage') },
+    { path: ':projectId', ...projectsPage('ProjectDetailPage') },
+  ],
+};
+
 /** The users and roles screen (S3-07), at `/admin/users`. */
 export const adminUsersRoute: RouteObject = {
   path: 'admin/users/*',

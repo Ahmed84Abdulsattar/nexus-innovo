@@ -17,11 +17,13 @@ import {
 import { Button, ConfirmDialog } from '../../../components/ui';
 import { SEARCH_DEBOUNCE_MS, useUrlFilters } from '../../../lib/useUrlFilters';
 import { inputClass } from '../users/shared';
+import { AdminProjectsLink } from './fields';
 import { LinkTodoCard } from './LinkTodoCard';
 import {
   describeLinkProblem,
   entityLabel,
   IN_PROJECTS,
+  needsProjects,
   UNLISTED_CONFIRM,
   UNLISTED_SITE,
   type LinkProblem,
@@ -81,6 +83,7 @@ function Refused({ problem }: { problem: LinkProblem }) {
     >
       <p className="font-semibold">{problem.title}</p>
       <p className="mt-1">{problem.message}</p>
+      {needsProjects(problem.message) ? <AdminProjectsLink /> : null}
       {problem.detail ? <p className="mt-1 text-fg-muted">{problem.detail}</p> : null}
     </div>
   );

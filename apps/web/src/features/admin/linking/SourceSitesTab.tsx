@@ -15,7 +15,7 @@ import { Button, Table, Tag, TBody, Td, Th, THead, Tr } from '../../../component
 import { SEARCH_DEBOUNCE_MS, useUrlFilters } from '../../../lib/useUrlFilters';
 import { Row, When } from '../integrations/format';
 import { inputClass } from '../users/shared';
-import { ProjectLink, SitePosition, SourceText } from './fields';
+import { AdminProjectsLink, LINK_METHODS, ProjectLink, SitePosition, SourceText } from './fields';
 
 const STATUS_LABELS: Record<SourceSiteFilters['status'], string> = {
   active: 'Listed by DATOMS',
@@ -43,13 +43,6 @@ function paramsFromFilters(f: SourceSiteFilters): URLSearchParams {
     ...(f.q ? { q: f.q } : {}),
   });
 }
-
-/** How the link was made, in words (ADR 0012 section 4). */
-const LINK_METHODS: Record<AdminSourceSiteLink['linkMethod'], string> = {
-  created: 'Nexus created the project from this site',
-  auto_name: 'Nexus linked them by the same name',
-  admin: 'Linked by an administrator',
-};
 
 const NO_TYPE = 'The source gave no site type';
 
@@ -102,6 +95,7 @@ function SiteProject({ link }: { link: AdminSourceSiteLink | null }) {
           Link retired <When iso={link.retiredAt} />
         </span>
       ) : null}
+      <AdminProjectsLink project={{ id: link.projectId, name: link.projectName }} />
     </>
   );
 }

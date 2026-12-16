@@ -548,6 +548,7 @@
   2. `/v1/admin/projects`: create, edit and retire projects with the admin-held fields (name, location, district, state, type, client / consultant / PM); never delete (hard rule 8).
   3. Assign DATOMS assets to projects from the linking to-do; every change goes to the audit log.
   4. Web (admin Projects screen): show `locationOrigin` / `typeOrigin` and the sources' `sourceSite` fields (D21-06h step 4). Replace the advice `IN_PROJECTS` in `features/admin/linking/reasons.ts` (Q171).
+     **Built 2026-12-16:** `features/admin/projects/` (`docs/11` "Admin projects screen"); open points Q220 to Q223.
   (Added 2026-10-14 (architect S2 plan, decisions D2 and D10).)
 - **Output when done:** Admins can build the portfolio until DATOMS sends site data (Q21, Q22, Q43)
 - **Now done by:** You (backend)

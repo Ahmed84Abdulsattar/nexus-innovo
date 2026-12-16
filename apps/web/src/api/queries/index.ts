@@ -14,6 +14,22 @@ export {
   useSetUserActive,
   type AdminUserFilters,
 } from './useAdminAccess';
+export {
+  adminProjectsKey,
+  useAdminAssets,
+  useAdminDistricts,
+  useAdminProject,
+  useAdminProjects,
+  useAssignAssets,
+  useCreateProject,
+  useLinkSource,
+  useRemoveAssets,
+  useSetFeedsFields,
+  useUnlinkSource,
+  useUpdateProject,
+  type AdminAssetFilters,
+  type AdminProjectFilters,
+} from './useAdminProjects';
 export { useAccessCacheGuard } from './useAccessCacheGuard';
 export {
   dataIssuesKey,

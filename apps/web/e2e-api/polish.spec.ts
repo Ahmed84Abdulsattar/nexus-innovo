@@ -125,7 +125,7 @@ const routes = () =>
     { name: 'admin-users', path: '/admin/users', ready: 'Users and roles' },
     { name: 'admin-linking', path: '/admin/linking', ready: 'Device linking' },
     { name: 'admin-integrations', path: '/admin/integrations', ready: 'Integration health' },
-    { name: 'admin-projects', path: '/admin/projects', ready: 'Admin' },
+    { name: 'admin-projects', path: '/admin/projects', ready: 'Projects' },
     { name: 'not-found', path: '/no-such-page', ready: /not found/i },
   ] as const;
 

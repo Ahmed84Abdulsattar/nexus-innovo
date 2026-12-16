@@ -307,7 +307,7 @@ for (const { width, height, scheme } of [
       await page.goto(`/admin/linking?tab=sites&status=retired&q=${GONE}`, {
         waitUntil: 'domcontentloaded',
       });
-      const project = page.getByRole('link', { name: GONE_PROJECT });
+      const project = page.getByRole('link', { name: GONE_PROJECT, exact: true });
       await expect(page.getByText('Linked by an administrator')).toBeVisible();
       await project.click();
       await expect(page.getByRole('heading', { level: 1, name: GONE_PROJECT })).toBeVisible();
@@ -407,7 +407,7 @@ test.describe('keyboard only, 1440 px', () => {
     await page.keyboard.type(`${TAG}-one`);
     await expect(page).toHaveURL(new RegExp(`status=all&q=${TAG}-one$`));
     await expect(page.getByRole('row')).toHaveCount(2);
-    await tabTo(page, page.getByRole('table').getByRole('link'));
+    await tabTo(page, page.getByRole('table').getByRole('link').first());
     await page.keyboard.press('Enter');
     await expect(page.getByText(`${TAG} single site`)).toBeVisible();
   });

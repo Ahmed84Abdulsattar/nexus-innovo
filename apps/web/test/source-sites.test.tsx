@@ -471,7 +471,7 @@ describe('site type and position on the to-do items', () => {
     setup('/admin/linking');
     const why = valueOf(await itemOf('T-7'), 'Why it is here');
     expect(why).toHaveTextContent(action);
-    expect(why).toHaveTextContent('not available yet; until it is, ask the Nexus team');
+    expect(why).not.toHaveTextContent(/not available yet|ask the Nexus team/);
     expect(why).not.toHaveTextContent(/project page|from the project/);
   });
 
@@ -510,7 +510,7 @@ describe('site type and position on the to-do items', () => {
         await user.click(within(card).getByRole('button', { name: /Confirm link/ }));
         const dialog = await screen.findByRole('alertdialog');
         expect(dialog).toHaveTextContent(UNLISTED);
-        expect(dialog).toHaveTextContent('removed later in Admin, Projects (that screen is not');
+        expect(dialog).toHaveTextContent('removed later in Admin, Projects.');
         await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
         await waitFor(() => expect(confirmed).toBe(1));
       });

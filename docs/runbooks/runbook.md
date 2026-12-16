@@ -31,14 +31,13 @@ flowchart LR
 - **Access.** Every API endpoint has a permission check, and every project read is scoped (`withProjectScope`). An out-of-scope project answers 404 (`docs/08`).
 - **Cloud plan (Azure UAE North) [waiting for Azure]:** Container Apps (api, worker), Static Web Apps (web), Flexible Server for PostgreSQL 16, Web PubSub, Key Vault, Application Insights, Container Registry. All defined in Bicep under `infra/`, deployed by GitHub Actions with OIDC (`docs/03` §6, `docs/04`).
 
-**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, and the admin screens for users, linking and integration health. The worker has five jobs (section 4).
+**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, and the admin screens for users, projects, linking and integration health. The worker has five jobs (section 4).
 
 **Not built yet:**
 
 - live push (S4-02, S4-06);
 - notifications (D21, in progress);
 - "Report a data issue" (Q64);
-- the admin Projects screen (the API exists);
 - a settings screen;
 - Entra sign-in in a deployed app (S0-04, S0-08);
 - all of Azure (S0-02, S0-03, S0-07, S7-02, S7-05, S8-02).
