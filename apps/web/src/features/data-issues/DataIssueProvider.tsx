@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router';
-import { myDataIssuesKey, useAccessCacheGuard } from '../../api/queries';
+import { myDataIssuesKey, receivedDataIssuesKey, useAccessCacheGuard } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
-import { DraftStore } from './drafts';
+import { DraftStore, NoteDraftsContext } from './drafts';
 import { ReportContext, subjectKey, type OpenReport, type ReportTarget } from './report';
 import { ReportDataIssueDialog } from './ReportDataIssueDialog';
 
@@ -45,6 +45,11 @@ export function DataIssueProvider({ children }: { children: ReactNode }) {
     if (userId !== undefined) drafts.keepOnly(userId);
   }, [drafts, userId, signOuts]);
   useAccessCacheGuard(myDataIssuesKey, canReport, access.scopeKey);
+  useAccessCacheGuard(
+    receivedDataIssuesKey,
+    hasPermission(access, 'data_issue.read'),
+    access.scopeKey,
+  );
 
   const draft = useMemo(
     () => (shown ? drafts.draftOf(shown.userId, subjectKey(shown.target)) : null),
@@ -53,7 +58,7 @@ export function DataIssueProvider({ children }: { children: ReactNode }) {
 
   return (
     <ReportContext.Provider value={open}>
-      {children}
+      <NoteDraftsContext.Provider value={drafts}>{children}</NoteDraftsContext.Provider>
       {shown && draft && stays ? (
         <ReportDataIssueDialog
           key={shown.id}

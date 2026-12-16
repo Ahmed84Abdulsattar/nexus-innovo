@@ -1,5 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { describeError } from '../../api/errors';
 import {
   readItem,
@@ -25,7 +24,10 @@ import {
 import {
   Button,
   ConfirmDialog,
-  PageHeading,
+  DubaiDatesFields,
+  filterInputClass,
+  filterLabelClass,
+  SelectField,
   Table,
   TBody,
   Td,
@@ -33,6 +35,8 @@ import {
   THead,
   Tr,
 } from '../../components/ui';
+import { ReadMark } from '../../components/data/ReadMark';
+import { useUrlFilters } from '../../lib/useUrlFilters';
 import { EventDetails, EventItem } from './components/EventItem';
 import {
   EventMessage,
@@ -41,9 +45,9 @@ import {
   EventTags,
   EventTime,
   PositionWithheld,
-  ReadMark,
   RuleName,
 } from './components/EventParts';
+import { NotificationsHeader } from './components/NotificationsHeader';
 import { RuleParamsTable } from './components/RuleParamsTable';
 import {
   coversUnreadWindow,
@@ -64,50 +68,6 @@ import { dubaiToday, MAX_RANGE_DAYS } from './time';
 /** Where the events come from and what may be missing (ADR 0015 section 6). Fixed copy. */
 export const COMPLETENESS_NOTE =
   'Events as DATOMS records them, read every minute. An event DATOMS records more than a day late may be missing.';
-
-const selectClass =
-  'mt-1 block min-h-11 w-full rounded-md border border-border-strong bg-surface-raised px-2 text-sm text-fg disabled:opacity-60';
-const labelClass = 'min-w-0 text-xs font-medium text-fg-muted';
-
-interface Option {
-  value: string;
-  label: string;
-}
-
-function Select({
-  label,
-  allLabel,
-  value,
-  options,
-  onChange,
-  disabled = false,
-}: {
-  label: string;
-  allLabel: string;
-  value: string;
-  options: readonly Option[];
-  onChange: (value: string) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <label className={labelClass}>
-      {label}
-      <select
-        className={selectClass}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">{allLabel}</option>
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 /** The trigger values the DATOMS reference documents; anything else is shown as it comes. */
 function TriggerHelp() {
@@ -177,14 +137,14 @@ function Filters({
   return (
     <section aria-label="Filters" className="mt-4 rounded-lg border border-border bg-surface p-3">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Select
+        <SelectField
           label="Project"
           allLabel={projects.loading ? 'All projects (loading names)' : 'All projects'}
           value={filters.project ?? ''}
           options={projectOptions}
           onChange={(value) => onChange({ project: value || undefined, asset: undefined })}
         />
-        <Select
+        <SelectField
           label="Asset"
           allLabel={
             !assetsAllowed
@@ -198,17 +158,17 @@ function Filters({
           disabled={!assetsAllowed || (!filters.project && !filters.asset)}
           onChange={(value) => onChange({ asset: value || undefined })}
         />
-        <Select
+        <SelectField
           label="Category"
           allLabel="All categories"
           value={filters.category ?? ''}
           options={categoryOptions}
           onChange={(value) => onChange({ category: value || undefined })}
         />
-        <label className={labelClass}>
+        <label className={filterLabelClass}>
           Time
           <select
-            className={selectClass}
+            className={filterInputClass}
             value={filters.range}
             onChange={(event) => {
               const range = event.target.value as RangeKey;
@@ -237,31 +197,12 @@ function Filters({
         </label>
       </div>
       {filters.range === 'custom' ? (
-        <fieldset className="mt-3 flex flex-wrap items-end gap-3">
-          <legend className="text-xs font-medium text-fg-muted">
-            Custom dates (Dubai days, at most {MAX_RANGE_DAYS} days)
-          </legend>
-          <label className={labelClass}>
-            From
-            <input
-              type="date"
-              className={selectClass}
-              value={filters.from ?? ''}
-              min="2000-01-02"
-              onChange={(event) => onChange({ from: event.target.value || undefined })}
-            />
-          </label>
-          <label className={labelClass}>
-            To
-            <input
-              type="date"
-              className={selectClass}
-              value={filters.to ?? ''}
-              min="2000-01-02"
-              onChange={(event) => onChange({ to: event.target.value || undefined })}
-            />
-          </label>
-        </fieldset>
+        <DubaiDatesFields
+          from={filters.from}
+          to={filters.to}
+          maxDays={MAX_RANGE_DAYS}
+          onChange={onChange}
+        />
       ) : null}
       {hasFilters(filters) ? (
         <div className="mt-3">
@@ -411,8 +352,7 @@ function EventTable({
  * user's own (`POST /v1/events/read`); the list and the bell are asked again afterwards.
  */
 export function NotificationsPage() {
-  const [params, setParams] = useSearchParams();
-  const filters = useMemo(() => parseFilters(params), [params]);
+  const { filters, update, replace } = useUrlFilters(parseFilters, toSearchParams);
   const listFilters = useMemo(() => toListFilters(filters), [filters]);
   const list = useEventList(listFilters, true);
   const mark = useMarkEventsRead();
@@ -434,7 +374,7 @@ export function NotificationsPage() {
   // hours), so unseen events of 8 to 30 days ago stay unread.
   // The unread window is the one the bell's count used (`windowDays`, Q113); the same query as the header bell, so no
   // extra request in the app. Without an answer (a failed request) the shared default applies.
-  const bellCount = useUnreadEventCount(true);
+  const bellCount = useUnreadEventCount();
   const windowDays = unreadWindowDaysOf(
     bellCount.isSuccess ? bellCount.data.windowDays : undefined,
   );
@@ -456,21 +396,7 @@ export function NotificationsPage() {
     return [...all].sort((a, b) => a.localeCompare(b));
   }, [seen, filters.category]);
 
-  // D21-04h QA M1: every filter change starts from the newest URL, not from this render's `filters`, so two changes
-  // before a re-render (clear the category, then pick "Last 30 days") both stay. react-router's functional
-  // `setParams(prev => ...)` would not help: its `prev` is this render's params too.
-  // Synced in the commit (a layout effect), so no user event can fall between a render and the sync.
-  const latestParams = useRef(params);
-  useLayoutEffect(() => {
-    latestParams.current = params;
-  }, [params]);
-  const replaceParams = (next: URLSearchParams) => {
-    latestParams.current = next;
-    setParams(next, { replace: true });
-  };
-  const update = (patch: Partial<NotificationFilters>) =>
-    replaceParams(toSearchParams({ ...parseFilters(latestParams.current), ...patch }));
-  const clear = () => replaceParams(toSearchParams(NO_FILTERS));
+  const clear = () => replace(NO_FILTERS);
 
   const markRead = (event: EventData) => {
     if (!event.read) mark.mutate({ items: [readItem(event)] });
@@ -517,9 +443,7 @@ export function NotificationsPage() {
 
   return (
     <main className="mx-auto w-full max-w-[110rem] min-w-0 p-4 md:p-6">
-      <PageHeading
-        eyebrow="Innovo Nexus"
-        title="Notifications"
+      <NotificationsHeader
         description={COMPLETENESS_NOTE}
         actions={
           <Button variant="secondary" onClick={() => setConfirmAll(true)} disabled={markDisabled}>

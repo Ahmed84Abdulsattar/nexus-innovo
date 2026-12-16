@@ -156,6 +156,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('mark read with every id marks only the visible ones, for the caller only', async () => {
+        // The PATCH test above changed these reports, which marked them read for whoever changed them (Q210).
+        await f.admin.query('DELETE FROM events.data_issue_read');
         const all = Object.values(r);
         for (const [user, expected] of Object.entries(EXPECTED)) {
           const res = await f.req('POST', '/v1/data-issues/read', user as UserKey, { ids: all });

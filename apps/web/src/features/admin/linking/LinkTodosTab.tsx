@@ -15,6 +15,7 @@ import {
   useLoadMoreFocus,
 } from '../../../components/feedback';
 import { Button, ConfirmDialog } from '../../../components/ui';
+import { SEARCH_DEBOUNCE_MS, useUrlFilters } from '../../../lib/useUrlFilters';
 import { inputClass } from '../users/shared';
 import { LinkTodoCard } from './LinkTodoCard';
 import {
@@ -25,7 +26,6 @@ import {
   UNLISTED_SITE,
   type LinkProblem,
 } from './reasons';
-import { SEARCH_DEBOUNCE_MS, useUrlFilters } from './useUrlFilters';
 
 type Action = { kind: 'confirm' | 'dismiss'; item: AdminLinkTodo };
 
@@ -50,14 +50,14 @@ export function todoFiltersFromParams(params: URLSearchParams): LinkTodoFilters 
   };
 }
 
-function paramsFromFilters(f: LinkTodoFilters): Record<string, string> {
-  return {
+function paramsFromFilters(f: LinkTodoFilters): URLSearchParams {
+  return new URLSearchParams({
     ...(f.status !== 'open' ? { status: f.status } : {}),
     ...(f.entityType ? { kind: f.entityType } : {}),
     ...(f.sourceSystem ? { source: f.sourceSystem } : {}),
     ...(f.hasSuggestion ? { suggestion: f.hasSuggestion } : {}),
     ...(f.q ? { q: f.q } : {}),
-  };
+  });
 }
 
 /**
@@ -107,7 +107,7 @@ export function LinkTodosTab({
   const noticeRef = useRef<HTMLParagraphElement>(null);
   /** The last action went through: its item leaves the list with its button, so the focus goes to the notice. */
   const done = useRef(false);
-  const setFilters = useUrlFilters(filters, paramsFromFilters);
+  const { update: setFilters } = useUrlFilters(todoFiltersFromParams, paramsFromFilters);
 
   // Typing is debounced into the URL. The effect depends on the typed text and the URL value only.
   useEffect(() => {

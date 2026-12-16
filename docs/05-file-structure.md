@@ -86,7 +86,8 @@ nexus/
 │   │       │   ├── router.tsx        # all routes (see table below)
 │   │       │   ├── providers.tsx     # MSAL, QueryClient, Theme (LiveProvider deferred, ADR 0017)
 │   │       │   └── layout/           # AppShell, Header, MainNav, UserMenu, NotificationBell
-│   │       │                         # (the bell: unread count of DATOMS Customer Events, events.read, ADR 0015)
+│   │       │                         # (the bell: two counts, never added: DATOMS events, events.read, ADR 0015;
+│   │       │                         #  data issue reports, data_issue.read, ADR 0016, DI-07)
 │   │       ├── auth/                 # msal config, RequireAuth, usePermissions, Can component
 │   │       ├── api/
 │   │       │   ├── client.ts         # openapi-fetch instance + auth header + error mapping
@@ -101,7 +102,7 @@ nexus/
 │   │       │   │   ├── arcgis/               # the ONLY place @arcgis/* is imported: view setup, layers, renderers, clustering
 │   │       │   │   └── legend/
 │   │       │   ├── charts/           # TrendChart, Timeline, Gauge (ECharts wrappers)
-│   │       │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ClockIcon; labels.ts (freshness words, one place)
+│   │       │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ReadMark, unreadCount, ClockIcon; labels.ts (freshness words, one place)
 │   │       │   └── feedback/         # Loading, Empty, Error, ComingSoon
 │   │       ├── features/             # one folder per screen area; each has components/, hooks/, routes
 │   │       │   ├── portfolio/        # top-level map, project list, summary tiles, filters
@@ -109,14 +110,14 @@ nexus/
 │   │       │   ├── equipment/        # equipment detail table, device card
 │   │       │   ├── energy/           # energy ribbon, table, charts
 │   │       │   ├── notifications/    # Notifications list, EventItem, RuleParamsTable, RecentEvents (DATOMS Customer Events, ADR 0015; D21-04c to 04e)
-│   │       │   ├── data-issues/      # "Report a data issue" dialog and button, My reports (people's notes, not DATOMS events, ADR 0016; DI-05)
+│   │       │   ├── data-issues/      # "Report a data issue" dialog and button, My reports, and the recipients' tab (people's notes, not DATOMS events, ADR 0016; DI-05, DI-06)
 │   │       │   ├── explorer/         # data explorer
 │   │       │   ├── admin/            # users and roles, project access, integration health, linking to-do
 │   │       │   └── dev/              # components page (dev builds only, S0-06); never in the production bundle
 │   │       ├── assets/icons/asset-types/  # one per asset_type.icon: tower-crane.svg, hoist.svg, generator.svg,
 │   │       │                              # fuel-tank.svg, solar.svg, mains.svg, generic.svg … (missing icon → generic)
 │   │       ├── styles/               # tailwind.css, tokens.css (colours incl. status/state colours)
-│   │       ├── lib/                  # format (numbers, units, dates in Asia/Dubai), featureFlags
+│   │       ├── lib/                  # format (numbers, units, dates in Asia/Dubai), dubai-days, useUrlFilters, return-focus, featureFlags
 │   │       └── test/                 # MSW handlers, test utils
 │   │   ├── e2e/                      # Playwright specs with mocked APIs (playwright.config.ts)
 │   │   └── e2e-api/                  # Playwright specs against the real local API (playwright.api.config.ts, docs/14):
@@ -270,6 +271,7 @@ nexus/
 | `/projects/:projectId/equipment` | Equipment detail | R-30 |
 | `/projects/:projectId/energy` | Energy detail | R-31, R-32 |
 | `/notifications` | Notifications: DATOMS Customer Events as reported, behind `events.read` (ADR 0015, D21-04c/04d) | R-40, R-41 |
+| `/notifications/data-issues` | Data issue reports: the second tab of Notifications, the reports a recipient gets, behind `data_issue.read` (ADR 0016, DI-06) | S8-04 |
 | `/data-issues/mine` | My reports: the data issue reports the user sent, behind `data_issue.report` (ADR 0016, DI-05); no nav item | S8-04 |
 | `/explorer` | Data explorer | R-50 |
 | `/admin/users` · `/admin/access` · `/admin/integrations` · `/admin/linking` | Admin | R-60–R-62 |

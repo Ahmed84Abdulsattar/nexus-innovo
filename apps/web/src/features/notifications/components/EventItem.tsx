@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { EventItem as EventData } from '../../../api/queries';
+import { ReadMark } from '../../../components/data/ReadMark';
 import { formatEventTime, formatEventTimeExact } from '../time';
 import {
   EventMessage,
@@ -10,7 +11,6 @@ import {
   Missing,
   Pair,
   PositionWithheld,
-  ReadMark,
   RuleName,
 } from './EventParts';
 import { RuleParamsTable } from './RuleParamsTable';

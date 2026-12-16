@@ -248,7 +248,8 @@ describe('in the whole app', () => {
     const { requests } = await openApp('/data-issues/mine', permissions);
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
     expect(screen.queryByText('My reports')).toBeNull();
-    expect(requests.filter((r) => r.includes('data-issues'))).toEqual([]);
+    // The person's own reports; the bell may ask for the recipients' unread count (DI-07).
+    expect(requests.filter((r) => r.includes('data-issues/mine'))).toEqual([]);
   });
 
   it('sending a report asks for nothing but the report: no event, count, status or value changes', async () => {

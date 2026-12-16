@@ -128,11 +128,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
         expect(await agree('resolve')).toEqual({ admin: 28, leadership: 23, project_manager: 11 });
 
-        // Reopen both. As built: who had read it keeps it read, for everyone else it is unread again (Q122).
+        // Reopen both. Who had read it keeps it read, for everyone else it is unread again (Q122). The admin, who
+        // resolved and reopened them, has read both (Q210).
         for (const id of [first(A), first(D)]) {
           expect((await patchStatus(f, 'admin', id, { status: 'open' })).statusCode).toBe(200);
         }
-        expect(await agree('reopen')).toEqual({ admin: 30, leadership: 24, project_manager: 12 });
+        expect(await agree('reopen')).toEqual({ admin: 28, leadership: 24, project_manager: 12 });
 
         // The project manager loses C and gets B.
         try {
@@ -162,7 +163,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await f.admin.query('UPDATE core.project SET retired_at = now() WHERE id = $1', [D]);
         try {
           expect(await agree('D retired')).toEqual({
-            admin: 30,
+            admin: 28,
             leadership: 19,
             project_manager: 7,
           });

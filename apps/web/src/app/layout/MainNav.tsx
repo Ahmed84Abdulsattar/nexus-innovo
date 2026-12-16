@@ -7,6 +7,7 @@ import {
   NOTIFICATIONS,
   PORTFOLIO,
   canOpenAdmin,
+  firstTab,
   projectDestinations,
   visible,
   type NavDestination,
@@ -17,9 +18,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const linkClass =
   'inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-sm md:px-3 font-medium whitespace-nowrap text-fg hover:bg-surface aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-8';
 
-function Link({ item }: { item: NavDestination }) {
+type NavItem = Pick<NavDestination, 'to' | 'label'> & {
+  /** Also the current item on the routes below `to` (the tabs of one screen). */
+  withTabs?: boolean;
+};
+
+function Link({ item }: { item: NavItem }) {
   return (
-    <NavLink to={item.to} end className={linkClass}>
+    <NavLink to={item.to} end={!item.withTabs} className={linkClass}>
       {item.label}
     </NavLink>
   );
@@ -46,10 +52,17 @@ export function MainNav() {
     (typeof cardProject === 'string' && UUID.test(cardProject) ? cardProject : undefined);
   if (access.status === 'loading') return null;
 
-  const main =
+  const notifications = firstTab(access, NOTIFICATIONS);
+  const main: NavItem[] =
     access.status === 'signed-out'
       ? [PORTFOLIO]
-      : visible(access, [PORTFOLIO, NOTIFICATIONS, EXPLORER]);
+      : [
+          ...visible(access, [PORTFOLIO]),
+          ...(notifications
+            ? [{ to: notifications.to, label: NOTIFICATIONS.label, withTabs: true }]
+            : []),
+          ...visible(access, [EXPLORER]),
+        ];
   const projectItems = projectId ? visible(access, projectDestinations(projectId)) : [];
   const admin = visible(access, ADMIN_DESTINATIONS);
   const inAdmin = pathname === '/admin' || pathname.startsWith('/admin/');

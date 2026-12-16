@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   adminLinkTodoConfirmResultSchema,
@@ -137,5 +137,15 @@ export function useProjectNames(wanted: boolean) {
       new Map((list.data?.pages ?? []).flatMap((p) => p.items.map((i) => [i.id, i.name] as const))),
     [list.data],
   );
-  return { names, loading: enabled && (list.isPending || hasNextPage), error: list.isError };
+  const { refetch } = list;
+  /** Reads every loaded page again (a project that was taken away is then gone). Nothing without `portfolio.read`. */
+  const refresh = useCallback(() => {
+    if (enabled) void refetch({ cancelRefetch: false });
+  }, [enabled, refetch]);
+  return {
+    names,
+    loading: enabled && (list.isPending || hasNextPage),
+    error: list.isError,
+    refresh,
+  };
 }

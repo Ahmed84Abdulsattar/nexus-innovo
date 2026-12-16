@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 import { useMyDataIssues, type MyDataIssueItem } from '../../api/queries';
-import { Missing } from '../../components/data/Missing';
 import {
   EmptyState,
   ErrorState,
@@ -15,26 +14,9 @@ import {
 } from '../../components/feedback';
 import { Button, PageHeading, Tag } from '../../components/ui';
 import { formatDubaiFull } from '../../lib/format-dubai';
+import { ReportSubject, Resolution, When } from './components/ReportParts';
 import { UserText } from './components/UserText';
-import { contextLabel, STATUS_LABELS } from './labels';
-
-const when = (iso: string | null) => {
-  const text = formatDubaiFull(iso);
-  return text === null || iso === null ? (
-    <Missing srLabel="Not recorded" />
-  ) : (
-    <time dateTime={iso}>{text}</time>
-  );
-};
-
-function Pair({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-fg-muted">{label}</dt>
-      <dd className="text-sm [overflow-wrap:anywhere]">{children}</dd>
-    </div>
-  );
-}
+import { STATUS_LABELS } from './labels';
 
 /** One report exactly as stored. Neutral tags only: the status is of the report, never of the data. */
 function Report({ item }: { item: MyDataIssueItem }) {
@@ -46,51 +28,18 @@ function Report({ item }: { item: MyDataIssueItem }) {
       className={`min-w-0 overflow-hidden rounded-lg border border-border bg-surface-raised p-4 shadow-card ${FOCUS_RING}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium">Reported {when(item.reportedAt)}</p>
+        <p className="text-sm font-medium">
+          Reported <When iso={item.reportedAt} />
+        </p>
         <Tag label={STATUS_LABELS[item.status]} hollow={!resolved} />
       </div>
       <dl className="mt-3 grid gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-5">
-        <Pair label="Project">
-          <bdi>{item.project.name}</bdi>
-        </Pair>
-        <Pair label="Asset">
-          {item.asset ? <bdi>{item.asset.name}</bdi> : <Missing srLabel="None named" />}
-        </Pair>
-        <Pair label="Parameter">
-          {item.parameter ? (
-            <bdi>
-              {item.parameter.displayName ?? (
-                <code className="font-mono text-xs">{item.parameter.key}</code>
-              )}
-            </bdi>
-          ) : (
-            <Missing srLabel="None named" />
-          )}
-        </Pair>
-        <Pair label="Time of the data">
-          {item.dataFrom ? (
-            <>
-              {when(item.dataFrom)}
-              {item.dataTo ? <> to {when(item.dataTo)}</> : null}
-            </>
-          ) : (
-            <Missing srLabel="None named" />
-          )}
-        </Pair>
-        <Pair label="Sent from">{contextLabel(item.context)}</Pair>
+        <ReportSubject item={item} />
       </dl>
       <p className="mt-3 text-xs text-fg-muted">Your description</p>
       <UserText text={item.description} className="text-sm" />
       {resolved ? (
-        <div className="mt-3 border-l-4 border-border pl-3">
-          <p className="text-sm font-medium">Resolved {when(item.resolvedAt)}</p>
-          <p className="mt-1 text-xs text-fg-muted">Note</p>
-          {item.resolutionNote ? (
-            <UserText text={item.resolutionNote} className="text-sm" />
-          ) : (
-            <Missing srLabel="No note" className="text-sm" />
-          )}
-        </div>
+        <Resolution at={item.resolvedAt} note={item.resolutionNote} className="mt-3" />
       ) : null}
     </article>
   );

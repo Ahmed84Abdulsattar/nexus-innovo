@@ -11,6 +11,16 @@ export const dataIssueRoutes: RouteObject[] = [
   },
 ];
 
+/** The reports a recipient gets: a tab of the Notifications screen behind `data_issue.read` (DI-06). */
+export const dataIssuesTabRoute: RouteObject = {
+  path: 'notifications/data-issues',
+  lazy: async () => ({ Component: (await import('./DataIssuesTab')).DataIssuesTab }),
+};
+
+/** What the header bell needs for its own reports badge (DI-07). */
+export { NoteIcon } from './components/NoteIcon';
+export { UNREAD_REPORTS_LINK } from './filters';
+
 /** The dialog's host (app shell) and the button the other screens place. */
 export { DataIssueProvider } from './DataIssueProvider';
 export { ReportDataIssueButton } from './components/ReportDataIssueButton';

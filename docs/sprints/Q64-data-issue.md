@@ -422,6 +422,12 @@ Response: **201** `{ id, reportedAt, status }`. `Cache-Control: no-store`.
 - `docs/11`: a new section "Data issue reports tab".
 - `docs/05`: the routes table.
 
+**Built (DI-06, 2026-12-16; branch `DI-06-reports-tab` on `orch-1215-combo`):**
+- Files: `features/data-issues/{DataIssuesTab,ResolveReportDialog}.tsx`, `filters.ts` and `components/`; `features/notifications/components/NotificationsHeader.tsx` (the tabs); `app/navigation.ts` (`NOTIFICATIONS`); `api/queries/useDataIssues.ts`. The details are in `docs/11`, "Data issue reports tab".
+- **Differences from the steps:** the any-of rule is a screen with tabs (`NavTabs`), each tab with its one key, instead of a `permissionAnyOf` on a destination, so the nav, the tabs and the guards read one list. Reports are cards at every size, not a table on wide screens, because the free text needs the width. "Mark these read" is added for views that do not hold every unread report (the Q100 rule).
+- Shared with the events page instead of copied: `components/ui/FilterFields.tsx`, `components/data/{ReadMark.tsx,unreadCount.ts}`, `lib/{dubai-days,useUrlFilters,return-focus}.ts`.
+- No API change. Tests: `test/data-issues-tab.test.tsx`, `test/nav-by-role.test.tsx`, `e2e-nav/data-issues.spec.ts`, `e2e-api/data-issues-received.spec.ts`.
+
 ### DI-07 · Header indicator (frontend, XS; waits for Q95)
 Build exactly the answer to Q95. The rules that hold in every option:
 - Two separate API counts (`/events/unread-count`, `/data-issues/unread-count`).
@@ -429,8 +435,22 @@ Build exactly the answer to Q95. The rules that hold in every option:
 - Accessible names say both numbers in words.
 - The DATOMS count is never changed by reports (Q88).
 
+**Built (DI-07, 2026-12-16; branch `DI-06-reports-tab`):**
+- `app/layout/NotificationBell.tsx`: one link with two badges and one name that says both numbers in words (Q95 (a)). The details are in `docs/11`, "Navigation and route guards".
+- With the DATOMS events only, the bell is as it was before. A count that failed or has not loaded has no badge, and with the reports the name says so.
+- Only the bell repeats the two counts every 60 s; before this the Notifications page had a second timer for the events count.
+- No API change. Tests: `test/notification-bell.test.tsx`, `e2e-nav/{nav,data-issues}.spec.ts`, `e2e-api/data-issues-received.spec.ts`.
+
 ### DI-08 · QA (qa, S)
 See §7.
+
+**QA (DI-06, DI-07, DI-08, 2026-12-16; branch `DI-06-qa`):** tests in `apps/web/test/qa-di-06-*.test.tsx` and `apps/web/e2e-api/qa-di-06.spec.ts`. Five bugs, each held by a test named `BUG B<n>`; all fixed on `DI-06-reports-tab` (2026-12-16; how the rows now behave: `docs/11`, "Data issue reports tab"):
+- **B1**, **B2** (`DataIssuesTab.tsx`): a report resolved here without being read keeps "Unread" after "Mark these read", and keeps "Mark all read" offered although it can never mark it (see Q210).
+- **B3** (`DataIssuesTab.tsx`): when the list is read again while a change is on its way and the next read fails, the row shows the old status next to "The report is resolved.".
+- **B4** (`ConfirmDialog.tsx`, `lib/return-focus.ts`): after a role or project access is revoked in the user drawer, the focus goes to the page behind the open drawer. In the browser this came with this branch.
+- **B5** (`DataIssuesTab.tsx`): when a project is taken away, reports marked read or resolved here stay on the screen after the list refresh.
+
+Not done: the load test of §7 item 6 (it needs a deployed environment, `docs/14`). Questions raised: Q210 to Q212, all answered 2026-12-16. Q210 changed the API: the PATCH also writes the read row of whoever changed the status.
 
 ## 4. Order of work
 

@@ -202,6 +202,19 @@ export class DataIssueRecipientsRepository {
     return shortWrite(this.db, (trx) => this.insertIds(trx, access, userId, ids));
   }
 
+  /**
+   * Inside the PATCH transaction, after `setStatus` changed this report: the caller's own read row (Q210: whoever
+   * changes the status has read the report). Nothing when they had read it already; nobody else's row is touched.
+   */
+  async markChangedRead(
+    trx: Database,
+    access: AccessContext,
+    userId: string,
+    id: string,
+  ): Promise<void> {
+    await this.insertIds(trx, access, userId, [id]);
+  }
+
   private async insertIds(
     db: Database,
     access: AccessContext,

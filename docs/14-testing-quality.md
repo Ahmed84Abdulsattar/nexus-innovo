@@ -97,6 +97,11 @@ E2E_PORT=5402 E2E_API_PORT=3402 pnpm --filter @nexus/web test:e2e:api
 
 PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/web test:e2e:api`. To see which run databases exist: `SELECT datname FROM pg_database WHERE datname LIKE 'nexus_e2e_api%';`. The old shared database `nexus_e2e_api` (no suffix) is no longer used. Once no worktree runs an older branch, drop it with `DROP DATABASE nexus_e2e_api;`.
 
+## Data issue reports (DI-08)
+- **End to end:** `apps/web/e2e-api/{data-issues-report,data-issues-received,qa-di-05,qa-di-06}.spec.ts`, on the real API. `qa-di-06` holds the whole story (a viewer reports from the device card; who receives it and who does not; read, resolved, followed in "My reports", reopened) and checks that the assets, their values and the DATOMS events with their counts are unchanged.
+- **Count polling, small local check only** (`qa-di-06.spec.ts`, "DI-08", 2026-12-16). One visible tab asks, per minute: `events/unread-count` once, `data-issues/unread-count` once, plus its own list: once for "My reports", once **per loaded page** on the reports tab (3 with three pages loaded). A hidden tab asks nothing; shown again, it asks for the two counts at once. Tabs share nothing, so N open tabs ask N times as much. All of it reads Nexus's database; none of it reaches DATOMS.
+- **Not done:** the load test of plan §7 item 6 (k6, 1,000 users polling `/v1/data-issues/unread-count` every 60 s, p95 under 300 ms). It needs a deployed environment; run it with S8-01 and record it in `12-scalability.md` section 3. Until then the only figures are the single-user ones of `apps/api/test/data-issues-perf.test.ts` (100,000 reports).
+
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
 - `packages/testing` has generators to scale fixtures to N sites / M assets with realistic timing (1 packet per minute, some offline, some status changes).
@@ -112,6 +117,7 @@ PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/we
 - [ ] No hard-coded sites, asset types, parameters or statuses.
 - [ ] Every endpoint has `@RequirePermission`, and project data goes through `withProjectScope`.
 - [ ] Event endpoints scope asset events by `asset_project_period` at `occurred_at`, site events by their project, and never return unresolved events; event text and positions go through `redactEventPositions` on write and on read (ADR 0015 §5, §7).
+- [ ] Data issue reports never touch `events.event` or its count; recipients are the holders of `data_issue.read` whose scope has the report's project, never a role name (ADR 0016).
 - [ ] No status, threshold or alert invented by Nexus.
 - [ ] Time handled as UTC in storage, Asia/Dubai in display.
 - [ ] Queries on partitioned tables have a time filter.

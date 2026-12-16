@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useRef, type ReactNode } from 'react';
+import { returnFocus } from '../../lib/return-focus';
 import { Button } from './Button';
 
 export type ConfirmDialogProps = {
@@ -20,7 +21,8 @@ export type ConfirmDialogProps = {
 /**
  * Confirmation for a destructive change. Focus starts on Cancel (the safe choice), Esc closes,
  * and a failure is shown in the dialog instead of closing it. After closing, the focus goes back to what had it when
- * the dialog opened: Radix only does that for its own Trigger, which a dialog opened by state does not have.
+ * the dialog opened (Radix only does that for its own Trigger, which a dialog opened by state does not have). When that
+ * is gone, it goes to the dialog or drawer still open behind this one, else to the page; never to `<body>`.
  */
 export function ConfirmDialog({
   open,
@@ -51,8 +53,7 @@ export function ConfirmDialog({
             onCloseAutoFocus?.(event);
             if (event.defaultPrevented) return;
             event.preventDefault();
-            if (opener.current instanceof HTMLElement)
-              opener.current.focus({ preventScroll: true });
+            returnFocus(opener.current);
           }}
           className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised p-5 text-fg shadow-overlay [overflow-wrap:anywhere]"
         >

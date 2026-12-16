@@ -60,15 +60,16 @@ async function mockApi(page: Page) {
       });
     }
     if (url.pathname.endsWith('/projects')) return json({ items: [], nextCursor: null });
-    if (url.pathname.endsWith('/events/unread-count')) {
-      // Only a caller with events.read asks (the bell); the viewer must never reach this.
+    const reports = url.pathname.endsWith('/data-issues/unread-count');
+    if (reports || url.pathname.endsWith('/events/unread-count')) {
+      // Only a caller with the count's key asks (the bell); the viewer must never reach this.
       const user = (route.request().headers()['authorization'] ?? '').replace(
         'Bearer token-for-',
         '',
       );
-      if (!SETS[user]?.permissions.includes('events.read'))
+      if (!SETS[user]?.permissions.includes(reports ? 'data_issue.read' : 'events.read'))
         return json({ title: 'Forbidden' }, 403);
-      return json({ count: 3, capped: false, windowDays: 30 });
+      return json({ count: reports ? 1 : 3, capped: false, windowDays: 30 });
     }
     return json({ title: 'Not Found' }, 404);
   });
@@ -104,7 +105,10 @@ for (const [name, viewport] of Object.entries(viewports)) {
       const item = nav.getByRole('link', { name: 'Notifications' });
       await expect(item).toBeVisible();
       expect((await item.boundingBox())?.height).toBeGreaterThanOrEqual(44);
-      const bell = page.getByRole('banner').getByRole('link', { name: 'Notifications, 3 unread' });
+      // Q95 (DI-07): the unread reports have their own badge and words, never one sum.
+      const bell = page.getByRole('banner').getByRole('link', {
+        name: 'Notifications, 3 unread DATOMS events, 1 unread data issue report',
+      });
       await expect(bell).toBeVisible();
       const bellBox = await bell.boundingBox();
       expect(bellBox?.height).toBeGreaterThanOrEqual(44);

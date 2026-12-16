@@ -12,10 +12,10 @@ import {
   useLoadMoreFocus,
 } from '../../../components/feedback';
 import { Button, Table, Tag, TBody, Td, Th, THead, Tr } from '../../../components/ui';
+import { SEARCH_DEBOUNCE_MS, useUrlFilters } from '../../../lib/useUrlFilters';
 import { Row, When } from '../integrations/format';
 import { inputClass } from '../users/shared';
 import { ProjectLink, SitePosition, SourceText } from './fields';
-import { SEARCH_DEBOUNCE_MS, useUrlFilters } from './useUrlFilters';
 
 const STATUS_LABELS: Record<SourceSiteFilters['status'], string> = {
   active: 'Listed by DATOMS',
@@ -35,13 +35,13 @@ export function siteFiltersFromParams(params: URLSearchParams): SourceSiteFilter
   };
 }
 
-function paramsFromFilters(f: SourceSiteFilters): Record<string, string> {
-  return {
+function paramsFromFilters(f: SourceSiteFilters): URLSearchParams {
+  return new URLSearchParams({
     tab: 'sites',
     ...(f.status !== 'active' ? { status: f.status } : {}),
     ...(f.linked ? { linked: f.linked } : {}),
     ...(f.q ? { q: f.q } : {}),
-  };
+  });
 }
 
 /** How the link was made, in words (ADR 0012 section 4). */
@@ -201,7 +201,7 @@ export function SourceSitesTab({
   const desktop = useLayoutMode() === 'desktop';
   const [search, setSearch] = useState(filters.q);
 
-  const setFilters = useUrlFilters(filters, paramsFromFilters);
+  const { update: setFilters } = useUrlFilters(siteFiltersFromParams, paramsFromFilters);
 
   // Typing is debounced into the URL, as on the to-do tab.
   useEffect(() => {

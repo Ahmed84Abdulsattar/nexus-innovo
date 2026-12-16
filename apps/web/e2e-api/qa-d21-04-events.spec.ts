@@ -155,7 +155,9 @@ for (const viewport of [
       await signInAs(page, 'Admin');
       await page.goto(`/notifications?project=${PROJECT_01}&unread=1`);
       const bell = page.getByRole('banner').getByRole('link', { name: /^Notifications/ });
-      await expect(bell).toHaveAttribute('aria-label', /unread/);
+      await expect(bell).toHaveAccessibleName(
+        /\d+ unread DATOMS events?, .*unread data issue reports?$/,
+      );
       const before = (await bell.getAttribute('aria-label')) ?? '';
       const item = page
         .locator('main tr:visible, main article:visible')
