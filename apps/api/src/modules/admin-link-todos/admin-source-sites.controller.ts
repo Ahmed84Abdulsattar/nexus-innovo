@@ -47,7 +47,7 @@ export class AdminSourceSitesController {
   @ApiOperation({
     summary: 'List the source sites (DATOMS List Sites)',
     description:
-      'Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, retired, all; default active), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. retirable is true when the site can be retired by hand now (POST /admin/source-sites/{id}/retire). 403 "Needs a role with all projects." for a role that does not cover all projects.',
+      'Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, missing, retired, all; default active; missing = the active sites with retirable true, none while no complete site list is known), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. retirable is true when the site can be retired by hand now (POST /admin/source-sites/{id}/retire). 403 "Needs a role with all projects." for a role that does not cover all projects.',
   })
   @Get()
   @Header('Cache-Control', 'no-store')

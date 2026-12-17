@@ -145,8 +145,11 @@ export type AdminSourceSitePage = z.infer<typeof adminSourceSitePageSchema>;
 /** Query of GET /v1/admin/source-sites, sorted by name (sites without a name last), then id. */
 export const adminSourceSiteListQuerySchema = cursorPageQuerySchema.extend({
   cursor: sourceNameCursorSchema,
-  /** `active` (default): not retired; `retired`: only retired; `all`. */
-  status: z.enum(['active', 'retired', 'all']).default('active'),
+  /**
+   * `active` (default): not retired; `missing`: the active ones the source no longer lists, exactly those with
+   * `retirable: true` (Q300); `retired`: only retired; `all`.
+   */
+  status: z.enum(['active', 'missing', 'retired', 'all']).default('active'),
   /** `true`: only sites with a link in force; `false`: only those without. */
   linked: z.enum(['true', 'false']).optional(),
   /** Name or site id, case-insensitive, anywhere in the text (`%` and `_` are literal). */

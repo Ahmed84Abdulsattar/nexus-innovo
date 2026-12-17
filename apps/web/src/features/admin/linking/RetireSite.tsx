@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import type { AdminSourceSite, AdminSourceSiteLink } from '@nexus/shared';
 import { useRetireSourceSite } from '../../../api/queries';
-import { hasPermission, useAccess } from '../../../auth';
+import { canManageLinking, useAccess } from '../../../auth';
 import { ConfirmDialog } from '../../../components/ui';
 import { When } from '../integrations/format';
 import { useNotice } from '../projects/shared';
@@ -69,9 +69,11 @@ function Consequences({ site }: { site: AdminSourceSite }) {
           ? ` Its link comes back too, but only while the project has not retired. A retired project does not come back on its own: unlink the site, restore the project, then link the site again, ${IN_PROJECTS}.`
           : ''}
       </p>
-      <p className="mt-2">
-        If DATOMS gave this site a new id, link the new id to the project afterwards.
-      </p>
+      {site.link ? (
+        <p className="mt-2">
+          If DATOMS gave this site a new id, link the new id to the project afterwards.
+        </p>
+      ) : null}
       <p className="mt-2">
         Other missing sites: once this one is retired, the next catalogue run may retire them on its
         own, and their projects can follow at least 24 hours later.
@@ -86,8 +88,7 @@ function Consequences({ site }: { site: AdminSourceSite }) {
  * The notice and the dialog stand outside the list, because the row leaves it with the change.
  */
 export function useRetireSite() {
-  const access = useAccess();
-  const allowed = access.allProjects && hasPermission(access, 'admin.integrations');
+  const allowed = canManageLinking(useAccess());
   const retire = useRetireSourceSite();
   const [site, setSite] = useState<AdminSourceSite | null>(null);
   const [reason, setReason] = useState('');

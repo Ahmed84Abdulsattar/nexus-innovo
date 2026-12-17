@@ -3,6 +3,7 @@ export {
   AccessProvider,
   accessOf,
   hasAnyPermission,
+  canManageLinking,
   hasPermission,
   useAccess,
   type Access,

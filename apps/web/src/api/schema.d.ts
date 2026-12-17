@@ -577,7 +577,7 @@ export interface paths {
         };
         /**
          * List the source sites (DATOMS List Sites)
-         * @description Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, retired, all; default active), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. retirable is true when the site can be retired by hand now (POST /admin/source-sites/{id}/retire). 403 "Needs a role with all projects." for a role that does not cover all projects.
+         * @description Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, missing, retired, all; default active; missing = the active sites with retirable true, none while no complete site list is known), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. retirable is true when the site can be retired by hand now (POST /admin/source-sites/{id}/retire). 403 "Needs a role with all projects." for a role that does not cover all projects.
          */
         get: operations["AdminSourceSitesController_list"];
         put?: never;
@@ -4862,7 +4862,7 @@ export interface operations {
                 limit?: number;
                 /** @description Opaque; copy `nextCursor` from the last page. */
                 cursor?: string;
-                status?: "active" | "retired" | "all";
+                status?: "active" | "missing" | "retired" | "all";
                 linked?: "true" | "false";
                 q?: string;
             };

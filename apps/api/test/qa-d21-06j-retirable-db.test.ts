@@ -54,6 +54,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     /** The rows of the list, and the POST for each: the answer must be what `retirable` said. */
     async function compare(label: string, expected: (system: string, id: string) => boolean) {
       const items = await rig.list('&status=all');
+      // Q300: the filter `status=missing` is the same rule, in the same order.
+      expect(await rig.list('&status=missing'), `${label}: status=missing`).toEqual(
+        items.filter((item) => item.retirable),
+      );
       const seen = { yes: 0, no: 0, retired: 0 };
       for (const item of items) {
         const where = `${label}: ${item.sourceSystem} ${item.externalId}`;

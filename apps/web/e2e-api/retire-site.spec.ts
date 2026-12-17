@@ -52,11 +52,39 @@ async function seed() {
        VALUES ($1, 'datoms', $2, 'created', true)`,
       [projectId, OLD],
     );
+    // The run's own words for it: two sites are due, more than one run may retire.
+    const details = {
+      e2eTag: TAG,
+      job: 'catalogue_sync',
+      seen: 1,
+      total: 1,
+      complete: true,
+      inserted: 0,
+      updated: 0,
+      unchanged: 1,
+      reappeared: 0,
+      missed: 0,
+      retired: 0,
+      linkTodos: 0,
+      sites: {
+        state: 'read',
+        listed: 1,
+        total: 1,
+        complete: true,
+        inserted: 0,
+        updated: 0,
+        unchanged: 1,
+        reappeared: 0,
+        retired: 0,
+        invalid: 0,
+      },
+      warnings: [{ code: 'site_retire_blocked', wouldRetire: 2, maxPerRun: 1, reason: 'over_cap' }],
+    };
     for (const ago of ['2 hours', '1 hour']) {
       await q(
         `INSERT INTO integration.sync_run (source_system, job, started_at, finished_at, status, details)
          VALUES ('datoms', 'catalogue_sync', now() - $1::interval, now() - $1::interval, 'partial', $2::jsonb)`,
-        [ago, JSON.stringify({ e2eTag: TAG, sites: { complete: true, listed: 1 } })],
+        [ago, JSON.stringify(details)],
       );
     }
   });
@@ -125,7 +153,7 @@ for (const viewport of [
     test('the admin retires a missing site; one that is listed again is refused', async ({
       page,
     }) => {
-      await page.goto(`/admin/linking?tab=sites&q=${TAG}`, { waitUntil: 'domcontentloaded' });
+      await page.goto('/admin/integrations', { waitUntil: 'domcontentloaded' });
       await signInAs(page, 'Admin');
       const site = (externalId: string) =>
         page
@@ -134,6 +162,24 @@ for (const viewport of [
       const retire = (externalId: string) =>
         site(externalId).getByRole('button', { name: /^Retire this site/ });
       const dialog = page.getByRole('alertdialog', { name: 'Retire this site?' });
+
+      // The way from the warning. The API shares one health answer for 20 s, so a spec before this one may have left
+      // an older answer: read it again until the warning is there.
+      const missing = page.getByRole('link', { name: 'See the missing sites' });
+      await expect(async () => {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(missing).toBeVisible({ timeout: 15_000 });
+      }).toPass({ timeout: 90_000 });
+      await missing.scrollIntoViewIfNeeded();
+      await shot(page, `retire-${viewport.name}-warning`);
+      await missing.click();
+      await expect(page).toHaveURL(/\/admin\/linking\?tab=sites&status=missing$/);
+      await expect(page.getByLabel('In the DATOMS list')).toHaveValue('missing');
+      await expect(retire(OLD)).toBeVisible();
+      await expect(retire(BACK)).toBeVisible();
+      await expect(site(HERE)).toHaveCount(0);
+      await page.getByLabel('In the DATOMS list').selectOption('active');
+      await page.getByLabel('Search id or name').fill(TAG);
 
       // Only the two sites that both complete lists left out.
       await expect(retire(OLD)).toBeVisible();
@@ -185,6 +231,11 @@ for (const viewport of [
       await dialog.getByRole('button', { name: 'Cancel' }).click();
       await expect(site(BACK)).toContainText('Listed');
       await expect(retire(BACK)).toHaveCount(0);
+
+      // Both are dealt with, so none is missing.
+      await page.getByLabel('Search id or name').fill('');
+      await page.getByLabel('In the DATOMS list').selectOption('missing');
+      await expect(page.getByText('No missing sites')).toBeVisible();
 
       await page.getByLabel('In the DATOMS list').selectOption('retired');
       await expect(site(OLD)).toContainText('Retired in Nexus');

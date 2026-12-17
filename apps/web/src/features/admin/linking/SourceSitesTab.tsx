@@ -19,11 +19,13 @@ import { AdminProjectsLink, LINK_METHODS, ProjectLink, SitePosition, SourceText 
 import { useRetireSite } from './RetireSite';
 
 const STATUS_LABELS: Record<SourceSiteFilters['status'], string> = {
-  active: 'Listed by DATOMS',
+  // Not "listed": a site missing from the list stays active until it is retired.
+  active: 'Active (not retired)',
+  missing: 'Missing from the list',
   retired: 'No longer listed',
   all: 'All',
 };
-const STATUSES = ['active', 'retired', 'all'] as const;
+const STATUSES = ['active', 'missing', 'retired', 'all'] as const;
 
 /** Filters live in the URL (`?tab=sites&status=retired&linked=false&q=...`), so a link reproduces the view. */
 export function siteFiltersFromParams(params: URLSearchParams): SourceSiteFilters {
@@ -308,7 +310,12 @@ export function SourceSitesTab({
           />
         ) : null}
         {query.isSuccess && sites.length === 0 ? (
-          filtered ? (
+          filters.status === 'missing' && filters.linked === '' && filters.q === '' ? (
+            <EmptyState
+              title="No missing sites"
+              message="A site is here when the last complete site lists of DATOMS left it out. None is missing now, or Nexus read no complete list in the last 24 hours."
+            />
+          ) : filtered ? (
             <EmptyState title="No sites match" message="Change or clear the filters." />
           ) : (
             <EmptyState

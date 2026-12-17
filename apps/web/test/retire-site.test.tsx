@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminSourceSite } from '@nexus/shared';
 import {
@@ -84,6 +84,12 @@ function Others() {
   return null;
 }
 
+function Url() {
+  const { pathname, search } = useLocation();
+  return <span data-testid="url">{pathname + search}</span>;
+}
+const url = () => screen.getByTestId('url').textContent;
+
 function setup(
   sites: AdminSourceSite[],
   { access = ADMIN, query = '' }: { access?: Access; query?: string } = {},
@@ -102,6 +108,7 @@ function setup(
     return (
       <AccessProvider access={value}>
         <LinkingPage />
+        <Url />
         <Others />
       </AccessProvider>
     );
@@ -212,6 +219,47 @@ describe.each([390, 1440])('the action at %i px', (width) => {
   });
 });
 
+describe.each([390, 1440])('the filter "Missing from the list" at %i px', (width) => {
+  beforeEach(() => setWidth(width));
+  const filter = () => screen.getByLabelText('In the DATOMS list');
+
+  it('asks the API for status=missing, keeps it in the URL, and drops it for the default', async () => {
+    const { user, lists } = setup([MISSING, LISTED]);
+    await screen.findByText('S-2');
+    expect(
+      within(filter())
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Active (not retired)', 'Missing from the list', 'No longer listed', 'All']);
+    await user.selectOptions(filter(), 'Missing from the list');
+    await waitFor(() => expect(screen.queryByText('S-2')).toBeNull());
+    expect(await screen.findByText('S-1')).toBeInTheDocument();
+    expect(lists.at(-1)!.get('status')).toBe('missing');
+    expect(url()).toBe('/admin/linking?tab=sites&status=missing');
+    await user.selectOptions(filter(), 'active');
+    expect(url()).toBe('/admin/linking?tab=sites');
+  });
+
+  it('opened by its link; after the last one is retired it says that none is missing', async () => {
+    const { user, lists, container } = setup([MISSING, LISTED], { query: '&status=missing' });
+    await user.click(await retireButton());
+    expect(filter()).toHaveValue('missing');
+    expect(lists.every((l) => ['missing', 'all'].includes(l.get('status')!))).toBe(true);
+    await user.click(confirmButton(await screen.findByRole('alertdialog')));
+    expect(await screen.findByText('No missing sites')).toBeInTheDocument();
+    expect(container).toHaveTextContent('None is missing now, or Nexus read no complete list');
+    expect(screen.queryByText('No DATOMS sites')).toBeNull();
+    await waitFor(() => expect(screen.getByRole('status')).toHaveFocus());
+    expect(await violations(container)).toEqual([]);
+  });
+
+  it('with another filter that leaves nothing, the filters are named instead', async () => {
+    setup([MISSING], { query: '&status=missing&q=nothing' });
+    expect(await screen.findByText('No sites match')).toBeInTheDocument();
+    expect(screen.queryByText('No missing sites')).toBeNull();
+  });
+});
+
 describe('who gets it', () => {
   it.each([
     ['a role without all projects', { ...ADMIN, allProjects: false }],
@@ -258,6 +306,7 @@ describe('the confirm', () => {
       'Its link to project Marina Tower was already retired 11 Dec 2026, 00:30:00 (Dubai). The project itself does not change now.',
     );
     expect(textOf(dialog)).toContain('retires it on its own if it is still active, so');
+    expect(textOf(dialog)).toContain(NEW_ID);
   });
 
   it('a site without a link or a name: no project is named, and the id stands for the name', async () => {
@@ -268,7 +317,8 @@ describe('the confirm', () => {
     expect(textOf(dialog)).toContain(
       'No history is deleted: the site, the equipment and all past readings are kept.',
     );
-    expect(textOf(dialog)).toContain(NEW_ID);
+    // "The project" of Q261 would be no project here.
+    expect(textOf(dialog)).not.toContain('new id');
     await user.click(confirmButton(dialog));
     await waitFor(() =>
       expect(textOf(screen.getByRole('status'))).toBe(

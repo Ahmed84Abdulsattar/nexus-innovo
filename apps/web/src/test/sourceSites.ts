@@ -39,6 +39,7 @@ export function sourceSitesFake(seed: readonly AdminSourceSite[]) {
       const all = sites.filter(
         (s) =>
           (status === 'all' || (status === 'retired') === (s.retiredAt !== null)) &&
+          (status !== 'missing' || s.retirable === true) &&
           (!linked || (linked === 'true') === (s.link !== null)) &&
           (!q || `${s.externalId} ${s.name ?? ''}`.toLowerCase().includes(q)),
       );
