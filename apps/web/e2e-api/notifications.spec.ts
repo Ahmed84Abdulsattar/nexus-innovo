@@ -256,6 +256,8 @@ for (const viewport of [
       await expect(page).toHaveURL(/category=violation/);
       await expect(page.getByText('E2E fuel below 20 %')).toBeVisible();
       await expect(page.getByText('E2E fuel back above 20 %')).toBeVisible();
+      // The list before the filter stays until the new one is there; its first event is not one the bell counts.
+      await expect(page.getByText(/E2E crane activity/)).toHaveCount(0);
       await page.getByRole('button', { name: 'Mark read' }).first().click();
       await expect(bell).not.toHaveAttribute('aria-label', before);
 

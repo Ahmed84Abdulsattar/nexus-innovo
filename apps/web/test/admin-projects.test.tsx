@@ -413,8 +413,11 @@ describe('the fields of a project', () => {
 
   it('keeps what was typed while a save was running', async () => {
     const { refuse, projects } = mockAdminProjects();
+    // The save ends only after the typing: typing after it would clear "Saved.".
+    let finishSave = () => {};
+    const typed = new Promise<void>((resolve) => (finishSave = resolve));
     refuse.set('PATCH', async () => {
-      await delay(200);
+      await typed;
       return HttpResponse.json(Object.assign(projects[0]!, { address: 'Pier 7' }));
     });
     const { user } = openProjects(PAGE);
@@ -422,6 +425,8 @@ describe('the fields of a project', () => {
     await user.type(screen.getByLabelText('Address'), 'Pier 7');
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await user.type(screen.getByLabelText('Project manager'), 'Sara');
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeInTheDocument();
+    finishSave();
     await screen.findByText('Saved.');
     expect(screen.getByLabelText('Project manager')).toHaveValue('Sara');
     expect(screen.getByText('Not saved yet')).toBeInTheDocument();

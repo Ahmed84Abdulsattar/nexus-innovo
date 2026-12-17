@@ -1010,6 +1010,14 @@ export const SCOPE_CASES: ScopeCase[] = [
     request: (t) => g(`/v1/admin/assets?projectId=${t.project}`),
   },
   {
+    name: 'admin asset list ?ids=',
+    route: 'GET /admin/assets',
+    probes: ['query:ids'],
+    status: 200,
+    check: emptyItems,
+    request: (t) => g(`/v1/admin/assets?ids=${t.asset}`),
+  },
+  {
     name: 'admin project',
     route: 'GET /admin/projects/:projectId',
     probes: ['path:projectId'],
@@ -1077,6 +1085,30 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['body:assetIds'],
     status: 404,
     request: (t) => post(`/v1/admin/projects/${t.ownProject}/assets`, { assetIds: [t.asset] }),
+  },
+  {
+    // The 404 comes before the comparison, so a wrong guess about a foreign asset is no 409.
+    name: 'admin assign: the expected project of a foreign asset',
+    route: 'POST /admin/projects/:projectId/assets',
+    probes: ['body:assetId'],
+    status: 404,
+    request: (t) =>
+      post(`/v1/admin/projects/${t.ownProject}/assets`, {
+        assetIds: [t.asset],
+        expectedProjects: [{ assetId: t.asset, projectId: null }],
+      }),
+  },
+  {
+    // An own asset really moving to another own project: a foreign project and an unknown one are the same 409.
+    name: 'admin assign: a foreign project as the expected one',
+    route: 'POST /admin/projects/:projectId/assets',
+    probes: ['body:projectId'],
+    status: 409,
+    request: (t, c) =>
+      post(`/v1/admin/projects/${c.scratchProjectId}/assets`, {
+        assetIds: [t.ownAsset],
+        expectedProjects: [{ assetId: t.ownAsset, projectId: t.project }],
+      }),
   },
   {
     name: 'admin remove from a foreign project',
