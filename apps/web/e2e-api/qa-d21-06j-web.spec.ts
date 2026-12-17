@@ -15,7 +15,7 @@ const LONG = `${TAG} ${'UNBROKEN_'.repeat(50)}END`;
 const RTL = `${TAG} مشروع واحة الخليج (DXB-01) المرحلة ٢ ${'طويل'.repeat(30)}`;
 const SITES = [
   { id: `${TAG}-html`, name: HTML, project: HTML, method: 'created' },
-  { id: `${TAG}-long`, name: LONG, project: LONG.slice(0, 190), method: 'admin' },
+  { id: `${TAG}-long`, name: LONG, project: LONG.slice(0, 190), method: 'auto_name' },
   { id: `${TAG}-rtl`, name: RTL, project: null, method: null },
   { id: `${TAG}-${'i'.repeat(117)}`, name: null, project: null, method: null },
   { id: `${TAG}-a`, name: `${TAG} Alpha`, project: null, method: null },

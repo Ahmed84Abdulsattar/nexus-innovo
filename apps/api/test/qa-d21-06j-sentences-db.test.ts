@@ -339,11 +339,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await missing()).toBe(0);
         expect(would(await sync(complete('HERE')))).toEqual([['over_cap', 2]]);
         expect(await missing()).toBe(2);
-        // Only ids that appeared later: all three are due.
-        expect(would(await sync(complete('NEW')))).toEqual([['no_overlap', 2]]);
-        expect(await missing()).toBe(2);
-        expect(would(await sync(complete('NEW')))).toEqual([['no_overlap', 3]]);
-        expect(await missing()).toBe(3);
+
+        // `last_site` is a belt-and-braces stop: `no_overlap` always comes first.
+        await rig.reset();
+        await syncs(2, complete('A'));
+        await sync(complete('NEW'));
+        expect(would(await sync(complete('NEW')))).toEqual([['no_overlap', 1]]);
+        expect((await rig.list('&status=missing')).map((s) => s.externalId)).toEqual(['A']);
 
         await rig.reset();
         await syncs(2, complete('A', 'B'));

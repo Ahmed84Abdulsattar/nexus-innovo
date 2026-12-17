@@ -135,7 +135,7 @@ describe('never the wrong site', () => {
     const dialog = await open(view, 'Yard 06');
     view.sites.splice(1, 1);
     await view.refresh();
-    await waitFor(() => expect(screen.queryByText('S-6')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('S-6', { selector: 'td code' })).toBeNull());
     await view.user.click(confirm(dialog));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('No longer there');
     expect(view.retires.map((r) => r.id)).toEqual([ID(6)]);
@@ -231,7 +231,7 @@ describe('two tabs', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent('may or may not have been retired');
     expect(alert).not.toHaveTextContent('Nothing was retired');
-    await waitFor(() => expect(screen.queryByText('Missing from the list')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('S-1', { selector: 'td code' })).toBeNull());
     view.answer.retire = null;
     await view.user.click(confirm(dialog));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
@@ -270,6 +270,7 @@ describe('answers', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(/not found/i);
     expect(document.body.style.pointerEvents).not.toBe('none');
+    await waitFor(() => expect(screen.getByRole('main')).toHaveFocus());
   });
 
   it('the change worked but the lists cannot be read: the dialog closes, the message and the error are shown', async () => {

@@ -82,7 +82,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined || process.env['NEXUS_MEASURE
         `WITH p AS (INSERT INTO core.project (name, state, state_origin)
                     SELECT 'M ' || $1::int || ' ' || n, 'unknown', 'admin' FROM generate_series(1, 500) n RETURNING id)
          INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
-         SELECT id, 'datoms', 'M' || (row_number() OVER () - 1), 'admin' FROM p`,
+         SELECT id, 'datoms', 'M' || (row_number() OVER () - 1), 'auto_name' FROM p`,
         count,
       );
       await rig.q(
