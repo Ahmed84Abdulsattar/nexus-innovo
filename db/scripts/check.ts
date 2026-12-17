@@ -1,4 +1,5 @@
 // pnpm db:check
+// Refuses server-wide statements (roles, databases, settings) that are not on the allow-list, before it runs anything.
 // Applies every migration to an empty database, loads db/schema.sql into another, and fails if they
 // differ (structure, reference data) or if db/src/types.ts is stale. Both databases are dropped after.
 import { checkSchema } from '../src/admin/check.js';

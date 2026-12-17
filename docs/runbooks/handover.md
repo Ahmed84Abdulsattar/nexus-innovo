@@ -49,7 +49,7 @@ packages/
   config/                shared tsconfig, ESLint and Vitest presets; import-boundary rules
 db/
   schema.sql             the target schema (kept equal to the migrations by pnpm db:check)
-  migrations/            0001_init.sql (frozen) … 0022_admin_wide_roles (Q115); one new file per change
+  migrations/            0001_init.sql (frozen) … 0025_packet_late_index (Q57); one new file per change
   roles.sql              database roles and grants
   seeds/                 dev seeds (local/dev only) and the DATOMS parameter seed (every env)
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks
@@ -171,7 +171,7 @@ These are the main ones on 2026-12-04. The full list and details are in `docs/op
 - Q52: brand colours.
 - Q18 and Q37: project metadata and the portfolio layout.
 
-**Waiting on Ahmed (internal):** Q56, Q57, Q58, Q59, Q61, Q69, Q70, Q73.
+**Waiting on Ahmed (internal):** Q56, Q58, Q59, Q61, Q69.
 
 ## 7. What is left in phase 1
 
