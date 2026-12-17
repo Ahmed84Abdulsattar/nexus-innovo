@@ -1,12 +1,12 @@
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
-import type { DisplayFormat } from '../../../lib/format-reported';
+import type { SeriesFormat } from '../../../lib/format-reported';
 import { drawsLast, notDrawnText } from '../../../lib/bucket-line';
 import { formatCount } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Missing } from '../../../components/data/Missing';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 import { seriesColorVar } from '../chart/palette';
-import { SERIES_SYMBOLS } from '../chart/option';
+import { hintOf, SERIES_SYMBOLS } from '../chart/option';
 
 export interface Extremes {
   /** The bucket with the lowest stored min, and the bucket with the highest stored max. */
@@ -45,7 +45,7 @@ function Pick({
   field: 'min' | 'max';
   unit: string | null;
   /** The display hint of the series (Q84): the value reads as a time or a duration. */
-  format: DisplayFormat | null;
+  format: SeriesFormat | null;
   daily: boolean;
 }) {
   if (!point) return <Missing />;
@@ -81,7 +81,7 @@ export function WindowSummary({
       index,
       label: labels[index]!,
       unit: s.unit,
-      format: s.displayFormat ?? null,
+      format: hintOf(s),
       points: s.points,
     };
     return compare && s.compare

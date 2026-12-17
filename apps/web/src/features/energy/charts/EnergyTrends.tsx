@@ -11,8 +11,8 @@ import { hasPermission, useAccess } from '../../../auth';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Button } from '../../../components/ui';
-import { drawsLast, notDrawnText } from '../../../lib/bucket-line';
-import { formatReportedNumber, unitForHint } from '../../../lib/format-reported';
+import { drawsLast, notDrawnText, seriesFormat } from '../../../lib/bucket-line';
+import { formatReportedNumber, unitForHint, type SeriesFormat } from '../../../lib/format-reported';
 import { cn } from '../../../components/ui/cn';
 import { formatCount } from '../format';
 import {
@@ -221,11 +221,17 @@ function TrendCard({
   // Name and unit per series: the trend response's (the asset's own source type, ADR 0011), else the
   // ones its latest values carried, else the raw key.
   const series = useMemo<ChartSeries[]>(
-    () =>
-      trends.data?.map((trend, i) => {
+    () => {
+      const read = (trends.data ?? []).map((trend, i) => {
         const asset = assets[i]!;
         const meta = seriesMeta(asset, trend.parameter);
-        const displayFormat = trend.displayFormat ?? meta.displayFormat;
+        const hint: SeriesFormat | null = trend.displayFormat ?? meta.displayFormat;
+        return { trend, asset, meta, hint };
+      });
+      // The assets share one axis, so one time after the year 9999 makes every time a plain number (Q320).
+      const plain = read.some((r) => seriesFormat(r.trend.points, r.hint) === 'unix_number');
+      return read.map(({ trend, asset, meta, hint }) => {
+        const displayFormat = plain && hint === 'unix_seconds' ? 'unix_number' : hint;
         return {
           name: asset.name,
           parameterName: trend.displayName ?? meta.name,
@@ -234,7 +240,8 @@ function TrendCard({
           displayFormat,
           trend,
         };
-      }) ?? [],
+      });
+    },
     // `assets` follows `trends.data`: both come from the same selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [trends.data],

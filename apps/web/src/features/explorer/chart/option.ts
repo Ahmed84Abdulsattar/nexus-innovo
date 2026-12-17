@@ -7,9 +7,9 @@ import {
   hintAxisLabel,
   hintAxisScale,
   unitForHint,
-  type DisplayFormat,
+  type SeriesFormat,
 } from '../../../lib/format-reported';
-import { bucketLine, drawnRange, drawsLast } from '../../../lib/bucket-line';
+import { bucketLine, drawnRange, drawsLast, seriesFormat } from '../../../lib/bucket-line';
 import { formatCount, unitSuffix } from '../format';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
@@ -58,13 +58,17 @@ export interface ChartPalette {
 export interface ChartGroup {
   units: (string | null)[];
   /** Absent = no axis has a hint. */
-  formats?: (DisplayFormat | null)[];
+  formats?: (SeriesFormat | null)[];
   /** Positions in `response.series`. */
   members: number[];
 }
 
-const hintOf = (s: ExplorerSeries): DisplayFormat | null => s.displayFormat ?? null;
-const axisKey = (unit: string | null, format: DisplayFormat | null) =>
+/** How a series and its previous period read: the API's display hint, or plain numbers (Q320). */
+export function hintOf(s: ExplorerSeries): SeriesFormat | null {
+  const format = seriesFormat(s.points, s.displayFormat ?? null);
+  return s.compare ? seriesFormat(s.compare.points, format) : format;
+}
+const axisKey = (unit: string | null, format: SeriesFormat | null) =>
   `${format ?? ''}\u0000${unit ?? ''}`;
 
 /** The position of a series' axis in its chart (0 left, 1 right). */
@@ -77,7 +81,7 @@ export function axisIndexOf(group: ChartGroup, s: ExplorerSeries): number {
 }
 
 /** The name of an axis: the unit, or what a display hint shows instead of the unit "Sec". */
-export function axisName(unit: string | null, format: DisplayFormat | null): string {
+export function axisName(unit: string | null, format: SeriesFormat | null): string {
   if (format === 'unix_seconds') return 'date-time (Dubai)';
   if (format === 'duration_seconds') return 'duration (h, min)';
   return unit ?? 'no unit';
@@ -89,7 +93,7 @@ export function axisName(unit: string | null, format: DisplayFormat | null): str
  * different units (or display hints) never share an axis. Withheld series are left out (no points).
  */
 export function groupByUnit(series: readonly ExplorerSeries[]): ChartGroup[] {
-  const axes: { unit: string | null; format: DisplayFormat | null; key: string }[] = [];
+  const axes: { unit: string | null; format: SeriesFormat | null; key: string }[] = [];
   series.forEach((s) => {
     const key = axisKey(s.unit, hintOf(s));
     if (!s.withheld && !axes.some((axis) => axis.key === key)) {
@@ -116,7 +120,7 @@ export function seriesLabels(series: readonly ExplorerSeries[]): string[] {
   const seen = new Map<string, number>();
   return series.map((s) => {
     // A hinted series reads as a time or a duration, so its unit ("Sec") is not repeated here.
-    const unit = unitForHint(s.unit, s.displayFormat);
+    const unit = unitForHint(s.unit, hintOf(s));
     const base = `${s.assetName} · ${s.displayName ?? s.parameter}${unit ? ` (${unit})` : ''}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
@@ -198,7 +202,7 @@ export function bucketText(
   p: HistoryPoint,
   unit: string | null,
   raw: boolean,
-  format: DisplayFormat | null = null,
+  format: SeriesFormat | null = null,
 ): string {
   const n = (value: number) => formatHintedNumber(value, format);
   const withUnit = (value: number) =>
@@ -215,7 +219,7 @@ function valueRange(series: readonly ExplorerSeries[], compare: boolean): [numbe
   let high = -Infinity;
   for (const s of series) {
     const points = compare && s.compare ? [...s.points, ...s.compare.points] : s.points;
-    const [from, to] = drawnRange(points, s.displayFormat);
+    const [from, to] = drawnRange(points, hintOf(s));
     low = Math.min(low, from);
     high = Math.max(high, to);
   }
@@ -225,7 +229,7 @@ function valueRange(series: readonly ExplorerSeries[], compare: boolean): [numbe
 interface Meta {
   label: string;
   unit: string | null;
-  format: DisplayFormat | null;
+  format: SeriesFormat | null;
   source: (HistoryPoint | null)[];
   previous: boolean;
 }

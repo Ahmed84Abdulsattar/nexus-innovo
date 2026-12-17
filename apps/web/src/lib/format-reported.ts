@@ -47,7 +47,7 @@ export function formatReported(value: string | number | boolean): string {
 // as reported.
 //
 // The one rule: a hint turns a POSITIVE finite number into readable text. Every other value (0, a
-// negative number, text, true / false, a number too large for a date) is shown exactly as without a
+// negative number, text, true / false, a time after the year 9999) is shown exactly as without a
 // hint: the number by the rules above, with the API's unit. So a reported 0 always reads "0" (a 0 time
 // never becomes 1970-01-01, a 0 duration never becomes "0 min"), and nothing is guessed.
 // - `unix_seconds`: an Asia/Dubai date-time, "09 Oct 2025, 12:53:20".
@@ -58,10 +58,18 @@ export function formatReported(value: string | number | boolean): string {
 
 /** The display hints the API can send (`displayFormat`); null or absent = show the value as reported. */
 export type DisplayFormat = 'unix_seconds' | 'duration_seconds';
-type Hint = DisplayFormat | null | undefined;
+/**
+ * How a chart series reads: its display hint, or `unix_number` for a `unix_seconds` series that holds a value after
+ * the year 9999 (Q320, `seriesFormat` in `lib/bucket-line`): plain numbers with the API's unit. The API never sends it.
+ */
+export type SeriesFormat = DisplayFormat | 'unix_number';
+type Hint = SeriesFormat | null | undefined;
 
-/** The largest Unix time in seconds a JavaScript date can hold (8.64e15 ms). */
-const MAX_UNIX_SECONDS = 8.64e12;
+/**
+ * The last Unix time in seconds that reads as a date-time: 9999-12-31T23:59:59Z (Q320). A larger number, for example
+ * one in milliseconds, is shown as reported. Nexus never divides it: that would be a guess.
+ */
+export const MAX_UNIX_SECONDS = 253_402_300_799;
 
 const dubaiDateTime = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit',
@@ -123,7 +131,7 @@ export function hintInstant(value: unknown, format: Hint): string | null {
  * hint gives the values their own (a date-time, "h min"), so "Sec" is never shown twice.
  */
 export function unitForHint(unit: string | null | undefined, format: Hint): string | null {
-  return format ? null : (unit ?? null);
+  return format && format !== 'unix_number' ? null : (unit ?? null);
 }
 
 /** A number in a chart tooltip or table: the readable text when the hint applies, else the number. */
@@ -169,7 +177,8 @@ export function hintAxisScale(
   high: number,
   format: Hint,
 ): { interval: number; min: number; max: number } | null {
-  if (!format || !Number.isFinite(low) || !Number.isFinite(high) || high < low) return null;
+  if (!format || format === 'unix_number') return null;
+  if (!Number.isFinite(low) || !Number.isFinite(high) || high < low) return null;
   const target = Math.max(high - low, 60) / 5;
   const interval = HINT_STEPS.find((step) => step >= target) ?? Math.ceil(target / YEAR) * YEAR;
   const offset =

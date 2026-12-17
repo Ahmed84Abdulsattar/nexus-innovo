@@ -1,7 +1,14 @@
 import { lazy, Suspense, useMemo } from 'react';
 import type { ExplorerResponse } from '@nexus/shared';
 import { LoadingState } from '../../../components/feedback';
-import { axisName, buildOption, groupByUnit, seriesLabels, type ChartGroup } from '../chart/option';
+import {
+  axisName,
+  buildOption,
+  groupByUnit,
+  hintOf,
+  seriesLabels,
+  type ChartGroup,
+} from '../chart/option';
 import { readPalette, useThemeName } from '../chart/palette';
 import { drawsLast } from '../../../lib/bucket-line';
 import { RESOLUTION_LABELS } from '../selection';
@@ -26,10 +33,10 @@ function drawnText(response: ExplorerResponse): string {
   const shown = response.series.filter((s) => !s.withheld);
   const average = 'Line: average per bucket; band: minimum to maximum per bucket.';
   const last = 'the last value per bucket, with no average and no band.';
-  if (response.resolution === 'packet' || !shown.some((s) => drawsLast(s.displayFormat))) {
+  if (response.resolution === 'packet' || !shown.some((s) => drawsLast(hintOf(s)))) {
     return average;
   }
-  return shown.every((s) => drawsLast(s.displayFormat))
+  return shown.every((s) => drawsLast(hintOf(s)))
     ? `Line: ${last}`
     : `${average} Dates and times: ${last}`;
 }

@@ -51,12 +51,20 @@ describe('formatByHint: the one rule', () => {
     ['-0', -0, 'duration_seconds'],
     ['a negative time', -5, 'unix_seconds'],
     ['a negative duration', -5, 'duration_seconds'],
-    ['a time beyond what a date can hold', 9e12, 'unix_seconds'],
+    ['a time after the year 9999 (Q320)', 253_402_300_800, 'unix_seconds'],
+    ['a time in milliseconds (never divided)', UNIX * 1000, 'unix_seconds'],
     ['an infinite duration', Infinity, 'duration_seconds'],
     ['text', '1760000000', 'unix_seconds'],
     ['a boolean', true, 'duration_seconds'],
   ] as const)('leaves %s as reported', (_, value, format) => {
     expect(formatByHint(value, format)).toBeNull();
+  });
+
+  it('a time in milliseconds is the reported number with its unit, in the card and the tables (Q320)', () => {
+    render(<ReportedValue value={1_760_000_000_000} unit="Sec" displayFormat="unix_seconds" />);
+    expect(screen.getByText('1,760,000,000,000 Sec').tagName).toBe('SPAN');
+    // The last second the hint covers: the last one of 9999 in UTC.
+    expect(formatByHint(253_402_300_799, 'unix_seconds')).not.toBeNull();
   });
 
   it('changes nothing without a hint', () => {

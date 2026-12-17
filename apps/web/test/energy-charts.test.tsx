@@ -245,6 +245,48 @@ describe('energy trends (S5-08)', () => {
     );
   });
 
+  it('one asset with a time after the year 9999: every time on the shared axis is a plain number (Q320)', async () => {
+    const user = userEvent.setup();
+    serveEnergyData(MIXED);
+    const T = 1_760_000_000;
+    server.use(
+      http.get('*/v1/assets/:assetId/trend', ({ params, request }) => {
+        const query = new URL(request.url).searchParams;
+        const id = String(params['assetId']);
+        const value = id === MIXED[1]!.assetId ? T * 1000 : T;
+        return HttpResponse.json({
+          ...trend(id, query.get('parameter') ?? '', query.get('range') ?? ''),
+          unit: 'Sec',
+          displayFormat: 'unix_seconds',
+          points: [point(START, value), point(START + HOUR, value + 60)],
+        });
+      }),
+    );
+    renderEnergy();
+    const load = await screen.findByRole('region', { name: 'Load' });
+    await within(load).findByRole('img');
+    const tick = (value: number) => {
+      const axis = (
+        drawnIn(load)!.yAxis as { axisLabel: { formatter: (v: number) => string } }[]
+      )[0]!;
+      return axis.axisLabel.formatter(value);
+    };
+    expect(tick(T)).toMatch(/Oct 2025/);
+    await user.click(within(load).getByRole('checkbox', { name: 'DG-2709' }));
+    await waitFor(() => expect(seriesById(drawnIn(load)!, 'avg-1')).toBeDefined());
+    expect(tick(T)).not.toMatch(/Oct/);
+    expect(drawnIn(load)!.yAxis).toMatchObject([{ name: 'Sec' }, {}]);
+    // Still the last values as reported, without a band.
+    expect(seriesById(drawnIn(load)!, 'avg-0')!.data).toEqual([
+      [START, T],
+      [START + HOUR, T + 60],
+    ]);
+    expect(seriesById(drawnIn(load)!, 'min-0')).toBeUndefined();
+    await user.click(within(load).getByRole('button', { name: /as a table/ }));
+    expect(within(load).getAllByText('1,760,000,000,000')[0]).toBeVisible();
+    expect(load).not.toHaveTextContent(/Oct 2025,? 12:5|57742/);
+  });
+
   it('overlays a second asset as its own series, never a sum', async () => {
     const user = userEvent.setup();
     serveEnergyData(MIXED);

@@ -84,7 +84,7 @@ const explorer = (data: ExplorerResponse, group = 0) =>
   });
 const trendSeries = (
   points: HistoryPoint[],
-  displayFormat: ChartSeries['displayFormat'] = 'unix_seconds',
+  displayFormat: ExplorerSeries['displayFormat'] = 'unix_seconds',
   name = 'DG',
 ): ChartSeries => ({
   name,
@@ -187,13 +187,25 @@ describe('the axes as drawn by ECharts', () => {
     }
   });
 
-  it('a time in milliseconds is not changed to seconds (nothing is guessed)', () => {
+  it('a time in milliseconds is a plain number, never changed to seconds (nothing is guessed)', () => {
     const ms = T * 1000;
-    expect(bucketLine(bucket(0, ms), 'unix_seconds')).toBe(ms);
-    const words = drawnText(explorer(response([series([bucket(0, ms)])]))).join(' | ');
-    expect(words).not.toMatch(/2025/);
-    // Reads as the year 57742, as on every other screen (Q320).
-    expect(words).toMatch(/57742/);
+    const option = explorer(response([series([bucket(0, ms), bucket(1, T)])]));
+    // The whole series reads as numbers, still the last values (Q91, Q320).
+    expect(ys(option, 'avg:0')).toEqual([ms, T]);
+    const words = drawnText(option).join(' | ');
+    expect(words).not.toMatch(/Oct|Dubai|57742/);
+    expect(words).toMatch(/Sec/);
+    expect(words).toMatch(/1,?[5-9]\d\d,\d{3},\d{3},\d{3}/);
+  });
+
+  it('a time in milliseconds in the previous period, or beside a date series: never one mixed axis', () => {
+    const shifted = series([bucket(0, T)], {
+      compare: { shiftSeconds: 86_400, points: [bucket(0, T * 1000)] } as ExplorerSeries['compare'],
+    });
+    const dates = series([bucket(0, T)], { parameter: 'p_other' });
+    const groups = groupByUnit([shifted, dates]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.formats).toEqual(['unix_number', 'unix_seconds']);
   });
 });
 
@@ -237,18 +249,32 @@ describe('tables and summary beside the chart', () => {
   const draw = (list: ExplorerSeries[]) =>
     render(<ExplorerChart response={response(list)} compare={false} resolutionChosen={false} />);
 
-  it('shows 0, negative and too large values as reported, and gaps as gaps', async () => {
-    draw([series([bucket(0, 0), bucket(1, -5), bucket(2, 1e14), bucket(9, T)])]);
-    await userEvent.setup().click(screen.getByText(/^DG · Fill start \(4 buckets\)/));
+  it('shows 0 and negative values as reported, and gaps as gaps', async () => {
+    draw([series([bucket(0, 0), bucket(1, -5), bucket(9, T)])]);
+    await userEvent.setup().click(screen.getByText(/^DG · Fill start \(3 buckets\)/));
     const table = await screen.findByRole('region', { name: /table$/ });
     const last = within(table)
       .getAllByRole('row')
       .flatMap((r) => within(r).queryAllByRole('cell').slice(3, 4))
       .map((c) => c.textContent);
-    expect(last).toEqual(['0', '-5', '100,000,000,000,000', expect.stringMatching(/09 Oct 2025/)]);
+    expect(last).toEqual(['0', '-5', expect.stringMatching(/09 Oct 2025/)]);
     expect(table).toHaveTextContent('a gap, not a zero');
-    expect(screen.getByText(/^3 not drawn/)).toBeInTheDocument();
+    expect(screen.getByText(/^2 not drawn/)).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/19[67]\d/);
+  });
+
+  it('one value after the year 9999: the whole series is plain numbers with its unit, still no average', async () => {
+    draw([series([bucket(0, 0), bucket(2, 1e14), bucket(9, T)])]);
+    await userEvent.setup().click(screen.getByText(/^DG · Fill start \(Sec\) \(3 buckets\)/));
+    const table = await screen.findByRole('region', { name: /table$/ });
+    const last = within(table)
+      .getAllByRole('row')
+      .flatMap((r) => within(r).queryAllByRole('cell').slice(3, 4))
+      .map((c) => c.textContent);
+    expect(last).toEqual(['0', '100,000,000,000,000', '1,760,000,000']);
+    expect(within(table).queryByRole('columnheader', { name: 'Avg' })).toBeNull();
+    expect(screen.queryByText(/not drawn/)).toBeNull();
+    expect(table).not.toHaveTextContent(/Oct 2025 *,? *12:53/);
   });
 
   it('a series with no data says so, with no count of values not drawn', () => {

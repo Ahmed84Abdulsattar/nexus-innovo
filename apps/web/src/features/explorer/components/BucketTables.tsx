@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { ExplorerResponse, HistoryPoint } from '@nexus/shared';
-import type { DisplayFormat } from '../../../lib/format-reported';
+import type { SeriesFormat } from '../../../lib/format-reported';
 import { drawsLast } from '../../../lib/bucket-line';
+import { hintOf } from '../chart/option';
 import { formatCount } from '../format';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
@@ -40,7 +41,7 @@ function Table({
   raw: boolean;
   caption: string;
   /** The series' display hint (Q84): values read as a time or a duration; the reported number is in the title. */
-  format: DisplayFormat | null;
+  format: SeriesFormat | null;
 }) {
   const when = (t: string | number) => (daily ? formatDubaiDay(t) : formatDubaiDateTime(t));
   const rows = bucketRows(points, bucketSeconds);
@@ -164,7 +165,7 @@ export function BucketTables({
     const main = {
       key: `${index}`,
       label: labels[index]!,
-      format: s.displayFormat ?? null,
+      format: hintOf(s),
       points: s.points,
     };
     return compare && s.compare

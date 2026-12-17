@@ -5,7 +5,7 @@ import {
   formatReportedNumber,
   hintAxisLabel,
   hintAxisScale,
-  type DisplayFormat,
+  type SeriesFormat,
 } from '../../../lib/format-reported';
 import { bucketLine, drawnRange, drawsLast } from '../../../lib/bucket-line';
 import { DUBAI } from '../format';
@@ -66,8 +66,11 @@ export interface ChartSeries {
   parameterName: string;
   /** The unit to print: none when a display hint gives the values their own (Q84). */
   unit: string | null;
-  /** The API's display hint (Q84): values read as a Dubai date-time or hours and minutes. */
-  displayFormat?: DisplayFormat | null;
+  /**
+   * The API's display hint (Q84): values read as a Dubai date-time or hours and minutes. `unix_number` (Q320) when
+   * a time in the chart is after the year 9999: plain numbers.
+   */
+  displayFormat?: SeriesFormat | null;
   trend: TrendResponse;
 }
 
@@ -291,7 +294,8 @@ export function buildTrendOption({
   const unit = series.find((entry) => entry.unit)?.unit ?? '';
   // A chart shows one parameter, so its series share one display hint (Q84). The axis stays numeric
   // (seconds); its labels read as a Dubai date-time or a duration, on whole minutes, hours or days.
-  const hint = series.find((entry) => entry.displayFormat)?.displayFormat ?? null;
+  const format = series.find((entry) => entry.displayFormat)?.displayFormat ?? null;
+  const hint = format === 'unix_number' ? null : format;
   const [low, high] = valueRange(series);
   const hintScale = hintAxisScale(low, high, hint);
   // A date-time tick is wider than a number: the plot starts further right so it is not cut.
