@@ -2,7 +2,7 @@
 
 - **For:** whoever receives an alert, also on their first day.
 - **State (2026-12-17):** the rules are written and compile. **They were never deployed and never fired.** S8-02 proves them: stop the dev worker and wait for "Sync stopped".
-- **Rules:** `infra/modules/alerts.bicep`. A test (`infra/scripts/alert-signals.test.mjs`) fails when the code no longer writes a text that an alert searches for.
+- **Rules:** `infra/modules/alerts.bicep`. A test (`infra/scripts/alert-signals.test.mjs`) fails when the code no longer writes a text that an alert searches for. Each log rule reads the lines of one app or job only (`ContainerAppName`, `JobName`), so another container cannot raise or hide an alert. If an app is ever renamed, the rule needs the template run that renames it.
 - **Privacy:** an alert holds counts and names of jobs only. Never copy a log line with a user id, a token or a key into a chat or a ticket.
 
 ## 1. First steps for any alert
@@ -28,7 +28,7 @@ Set it on **every** template run, or the receivers are removed and the alerts sh
 ## 3. What each alert means
 
 ### 3.1 Sync stopped (severity 1)
-No live poll succeeded for 10 minutes. Users see old values. Check in this order: is the worker running (`az containerapp replica list`); did a release leave it stopped (`release.md` section 5); does the log say `DATOMS refused the credentials` (`runbook.md` 7.1); is DATOMS down (`runbook.md` section 14); does another worker hold the lock (`runbook.md` 7.4). **False alarm in dev:** the log limit of 1 GB a day was reached, so no line arrives until the next day.
+No live poll succeeded for 10 minutes. Users see old values. Check in this order: is the worker running (`az containerapp replica list`); did a release leave it stopped (`release.md` section 5; after a failed migrate job that is intended, section 5.1); does the log say `DATOMS refused the credentials` (`runbook.md` 7.1); is DATOMS down (`runbook.md` section 14); does another worker hold the lock (`runbook.md` 7.4). **False alarm in dev:** the log limit of 1 GB a day was reached, so no line arrives until the next day.
 
 ### 3.2 Live poll fails (severity 2)
 Three failed polls in 15 minutes. The log line `live-poll: run failed:` names the reason. If "Sync stopped" follows, treat it as 3.1.
@@ -60,7 +60,7 @@ The field `Code` names it:
 `audit_write_failed`: a sign-in is missing in the audit log, often because of a missing partition (3.6). `group_overage`: a user is in too many groups, so Microsoft sends no list and Nexus refuses with 403; assign fewer groups to the app (ADR 0008). `sign_in_keys`: the api cannot read the keys of Microsoft, so nobody can sign in; check the outgoing network.
 
 ### 3.8 Migrate job failed (severity 1)
-The release stopped. See `release.md` section 5. If nobody is releasing, ask who started the job.
+The release stopped, and the **worker is stopped on purpose**: users see old values, and "Sync stopped" (3.1) follows. The database may already be changed, so do not just switch the worker on: follow `release.md` section 5.1. If nobody is releasing, ask who started the job.
 
 ### 3.9 API error spike (severity 1)
 More than 10 answers with a 5xx status in 5 minutes. Search the api log for `status=5`. Each line has a `correlationId`. Check the database (3.12 to 3.14) and the last release.

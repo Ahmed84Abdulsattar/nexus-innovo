@@ -74,7 +74,7 @@
 - **Depends on:** S0-02
 - **Estimate (days):** 2
 - **Acceptance check:** Merge to main deploys to dev automatically
-- **State (2026-12-17, branch `OPS-1217-deploy-files`):** files written, nothing deployed: three Dockerfiles, `deploy-dev.yml`, `deploy-prod.yml`, `release.yml`, `infra/scripts/release.mjs`. Started by hand until Azure exists (Q290). Still to do: build the images once, the first run on dev (Q25, Q26), then the trigger on merge. The acceptance check is open.
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** files written, nothing deployed: three Dockerfiles, `deploy-dev.yml`, `deploy-prod.yml`, `release.yml`, `infra/scripts/release.mjs`. Started by hand until Azure exists (Q290). **Paused by Ahmed on 2026-12-17 until the last stage**; what is open: `docs/runbooks/release.md` section 7. Still to do: build the images once, the first run on dev (Q25, Q26), then the trigger on merge. The acceptance check is open.
 
 ### S0-04 · Entra ID app registrations (API + web app), Nexus security groups, app-assigned groups claim
 - **Sprint:** S0

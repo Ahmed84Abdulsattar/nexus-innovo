@@ -311,7 +311,7 @@ Users keep seeing the last values with their times while this is going on.
   - A first migration of an existing dev or prod database with no marker needs `--confirm-database=<name>` once.
 - **If a migration fails in an environment [waiting for Azure]:**
   1. Stop. Do not edit the migration.
-  2. Read the error.
+  2. Read the error. **A failed run can still have changed the database:** the migrations are committed before the environment marker and the grants are written. `docs/runbooks/release.md` section 5.1 shows how to find out. Until then the old worker stays stopped.
   3. Fix it forward with a new migration, or restore (7.7).
   4. Never "fix" `pgmigrations` by hand.
 
@@ -397,11 +397,11 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
    1. Build the images (`pnpm --filter @nexus/api build` and the worker build). The API build fails if `dist/dev` exists.
    2. Push the images to the registry.
    3. **Stop the old worker first:** scale the worker Container App to 0 replicas (or deactivate its active revision) and wait until no replica runs. A worker built before a migration keeps writing in the old shape while the migration runs and after it, until its revision is replaced (for example migration 0019: an old worker writes `latest_packet.values` without `values_ts`, which leaves a wrong values time until the asset's next real reading, Q93). The worker is the only process that calls DATOMS, so a stop of a minute or two only delays the live poll; the catch-up on start covers the rollups.
-   4. Run the migrate job: `migrate`, then `seed` (`db/docker/migrate-job.mjs`).
+   4. Run the migrate job: `migrate`, then `seed` (`db/docker/migrate-job.mjs`). If it does not succeed, the old worker stays stopped (`release.md` section 5.1).
    5. Deploy new revisions of the Container Apps (the worker back to 1 replica on its new revision).
    6. Build the web app with `pnpm --filter @nexus/web build` and deploy it to Static Web Apps.
 5. **Deploy prod (S7-05).** `deploy-prod.yml` runs the same steps after a **manual approval**, with the image digests that ran in dev.
-6. **Settings the pipeline must assert** (`docs/12` §6). `infra/scripts/release.mjs` checks the first five, that the database URLs come from Key Vault, and that dev is on recorded answers; it cannot see the last three rows, so check those by hand:
+6. **Settings the pipeline must assert** (`docs/12` §6). `infra/scripts/release.mjs` checks the first five, that secrets come from Key Vault, that dev is on recorded answers, and that no setting is there that the templates do not write. It cannot see the last three rows, so check those by hand:
 
    | Setting | Value |
    |---|---|

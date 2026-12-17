@@ -252,7 +252,8 @@ nexus/
 │   ├── roles.bicep                   # custom role Nexus Secret Writer (subscription scope, once per tenant)
 │   ├── bicepconfig.json              # linter levels (CI job `bicep` builds and lints, never deploys)
 │   ├── scripts/                      # deploy-with-placeholders.sh (Cloud Shell), app-logins.sh (ops container),
-│   │                                 # release.mjs (the release order), fill-web-config.mjs (addresses in the web
+│   │                                 # release.mjs (the release order), release-checks.mjs
+│   │                                 # (checks around a release), fill-web-config.mjs (addresses in the web
 │   │                                 # headers), *.test.mjs (CI job `bicep`)
 │   ├── modules/                      # network (VNet, NSGs, NAT gateway, private DNS), privateEndpoint,
 │   │                                 # appInsights (+ Log Analytics), identities (api, worker, migrate,
