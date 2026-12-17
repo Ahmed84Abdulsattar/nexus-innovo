@@ -230,6 +230,54 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(state).toMatchObject({ late: [], lateHours: [], lateDays: [], cursor: null });
     });
 
+    it('a due normal bucket goes before waiting late buckets, and before one that is stopped half way', async () => {
+      const assets = (
+        await q<{ id: string }>(
+          `SELECT id FROM core.asset WHERE external_id LIKE 'rollup-%' ORDER BY id`,
+        )
+      ).map((x) => x.id);
+      const all = async (time: string, x: number) => {
+        for (const id of assets) await insertPackets(id, [[at(time), { x }]]);
+      };
+      await all('10:01:00', 1);
+      await all('10:06:00', 1);
+      clock.t = Date.parse(at('10:20:00'));
+      await drain();
+      // Two closed buckets get late packets; then a new bucket closes while the first one is half done.
+      await all('10:02:00', 2);
+      await all('10:07:00', 2);
+      await lateRun([iso0(Date.parse(at('10:00:00'))), iso0(Date.parse(at('10:05:00')))]);
+      const order: string[] = [];
+      class Watched extends RollupStore {
+        override refresh(...args: Parameters<RollupStore['refresh']>) {
+          order.push(`${args[0]} ${iso0(args[1]).slice(11, 16)} x${args[3].length}`);
+          return super.refresh(...args);
+        }
+      }
+      const step = () => tick({ store: new Watched(rig.db), budgetMs: 0, batchSize: 2 });
+      await step();
+      expect(order).toEqual(['5m 10:00 x2']);
+      expect((await load()).cursor).toMatchObject({ kind: 'late' });
+      await all('10:21:00', 3);
+      clock.t = Date.parse(at('10:28:00'));
+      await step(); // the normal bucket is stopped half way too: the late one keeps its place
+      const st = await load();
+      expect(st.cursor).toMatchObject({ kind: 'normal', from: iso0(Date.parse(at('10:20:00'))) });
+      expect(st.paused).toMatchObject({ kind: 'late', from: iso0(Date.parse(at('10:00:00'))) });
+      for (let i = 0; i < 20; i++) if ((await step()).idle) break;
+      // The late bucket goes on after its first batch (it does not start again), then the other one gets its turn.
+      expect(order).toEqual([
+        '5m 10:00 x2',
+        ...['x2', 'x2', 'x1'].map((n) => `5m 10:20 ${n}`),
+        ...['x2', 'x1'].map((n) => `5m 10:00 ${n}`),
+        ...['x2', 'x2', 'x1'].map((n) => `5m 10:05 ${n}`),
+      ]);
+      expect(await load()).toMatchObject({ late: [], cursor: null, paused: null });
+      for (const id of assets) {
+        expect((await stats('rollup_5m', id)).map((x) => x.stats['x']!['n'])).toEqual([2, 2, 1]);
+      }
+    });
+
     it('hours are UTC hours and days are Dubai days: midnight Dubai (20:00 UTC) starts a new day', async () => {
       await insertPackets(a, [
         [at('19:59:00'), { x: 1 }], // 23:59 Dubai on 10 March
@@ -292,6 +340,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           retry: [],
           parked: [],
           cursor: null,
+          paused: null,
         },
         undefined,
       );
@@ -336,6 +385,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           retry: [],
           parked: [],
           cursor: null,
+          paused: null,
         },
         undefined,
       );
@@ -554,6 +604,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           retry: [],
           parked: [],
           cursor: null,
+          paused: null,
         },
         undefined,
       );

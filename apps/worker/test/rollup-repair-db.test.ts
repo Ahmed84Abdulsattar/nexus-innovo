@@ -1,7 +1,7 @@
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { REPAIR_MAX_BUCKETS } from '../src/rollup/rollup-state.js';
+import { REPAIR_MAX_BUCKETS, REPAIR_SLICE_MS } from '../src/rollup/rollup-state.js';
 import { runRollupTick, type RollupDeps } from '../src/rollup/rollup-runner.js';
 import { RollupStore } from '../src/rollup/rollup-store.js';
 import { DAY_MS, dayStartMs, FIVE_MIN_MS, floorTo, HOUR_MS } from '../src/rollup/rollup-time.js';
@@ -215,16 +215,79 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('a failed search is a warning and does not stop the normal work', async () => {
-      class Broken extends RollupStore {
-        override bucketsToRepair(): Promise<number[]> {
-          return Promise.reject(Object.assign(new Error('x'), { code: '57014' }));
+    it('searches the arrivals in slices: a run the budget stops goes on in the next tick, a failed slice is kept', async () => {
+      const bucket = floorTo(base - 5 * HOUR_MS, HOUR_MS);
+      await packet(other, bucket, { x: 1 }, bucket + MIN);
+      await drain();
+      await rig.admin.query(`UPDATE telemetry.rollup_5m SET refreshed_at = $1`, [iso(bucket)]);
+      // Four bursts, 20 minutes apart, in four buckets. The last complete search was before all of them.
+      const arrived = [0, 1, 2, 3].map((i) => base - 90 * MIN + i * 20 * MIN);
+      for (const [i, t] of arrived.entries())
+        await packet(dg, bucket + i * FIVE_MIN_MS + MIN, { x: i }, t);
+      const store = new RollupStore(rig.db);
+      const load = async () => {
+        const st = await store.loadState();
+        if (st === null || st === 'invalid') throw new Error('no state');
+        return st;
+      };
+      const st = await load();
+      await store.saveState(
+        { ...st, repair: { ...st.repair!, since: iso(arrived[0]!) } },
+        undefined,
+      );
+      const slices: [number, number][] = [];
+      let failAt = -1;
+      class Watched extends RollupStore {
+        override lateBuckets(q: Parameters<RollupStore['lateBuckets']>[0]): Promise<number[]> {
+          slices.push([q.since, q.until - q.since]);
+          if (slices.length === failAt)
+            return Promise.reject(Object.assign(new Error('x'), { code: '57014' }));
+          return super.lateBuckets(q);
         }
+      }
+      const watched = new Watched(rig.db);
+      clock.t += HOUR_MS;
+      // No budget: one slice in this tick, and the job says it is not finished.
+      const step = () => tick({ store: watched, budgetMs: 0 });
+      let first = await step();
+      while (slices.length === 0) first = await step(); // the hour that closed meanwhile comes first
+      expect(first.details).toMatchObject({ repairBuckets: 1, budgetReached: true });
+      expect(slices).toEqual([[arrived[0], REPAIR_SLICE_MS]]);
+      expect((await load()).repair).toMatchObject({
+        more: true,
+        since: iso(arrived[0]! + REPAIR_SLICE_MS),
+      });
+      // The next ticks go on (not an hour later); the time with no arrivals is skipped; the third slice fails.
+      failAt = 3;
+      const failed = await drain({ store: watched });
+      expect(slices.slice(1)).toEqual([
+        [arrived[1], REPAIR_SLICE_MS],
+        [arrived[2], REPAIR_SLICE_MS],
+      ]);
+      expect(failed).toMatchObject({ repairBuckets: 1, warnings: ['step_failed'] });
+      expect((await load()).repair).toMatchObject({
+        more: false,
+        since: iso(arrived[1]! + REPAIR_SLICE_MS),
+      });
+      // An hour later it starts at the slice that failed, not at the beginning.
+      clock.t += HOUR_MS;
+      slices.length = 0;
+      failAt = -1;
+      expect(await drain({ store: watched })).toMatchObject({ repairBuckets: 2, warnings: [] });
+      expect(slices.map(([t]) => t)).toEqual(arrived.slice(2));
+      expect(await count('rollup_5m', dg)).toBe(4);
+    });
+
+    it('a failed search is a warning and does not stop the normal work', async () => {
+      const broken57014 = () => Promise.reject(Object.assign(new Error('x'), { code: '57014' }));
+      class Broken extends RollupStore {
+        override missingBuckets = broken57014;
+        override firstLateArrival = broken57014;
       }
       const bucket = floorTo(base - HOUR_MS, FIVE_MIN_MS);
       await packet(dg, bucket, { x: 1 }, bucket + MIN);
       const broken = await drain({ store: new Broken(rig.db) });
-      expect(broken.warnings).toEqual(['step_failed']);
+      expect(broken.warnings).toEqual(['step_failed', 'step_failed']); // the two searches
       expect(await readings('rollup_5m', dg, bucket)).toBe(1);
       // The next run looks at everything the failed one did not.
       await packet(dg, bucket + MIN, { x: 1 });
@@ -233,7 +296,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await readings('rollup_5m', dg, bucket)).toBe(2);
     });
 
-    it('the search reads late packets through packet_late_idx and only the partitions it needs', async () => {
+    it('the searches read late packets through packet_late_idx and only the partitions it needs', async () => {
       // Two days of packets that arrived in time and one that did not: the planner's own choice, nothing switched off.
       await rig.admin.query(
         `INSERT INTO telemetry.packet (asset_id, ts, values, received_at)
@@ -243,19 +306,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       await packet(dg, base - DAY_MS, { x: 1 });
       await rig.admin.query('ANALYZE telemetry.packet');
-      const query = new RollupStore(rig.db).repairQuery({
-        since: base - HOUR_MS,
-        missingFrom: base - HOUR_MS,
-        floor: base - 2 * DAY_MS,
-        done: base,
-        skip: [],
-        limit: REPAIR_MAX_BUCKETS,
-      });
-      const { rows } = await sql<{ 'QUERY PLAN': string }>`EXPLAIN ${query}`.execute(rig.db);
-      const plan = rows.map((r) => r['QUERY PLAN']).join('\n');
+      const store = new RollupStore(rig.db);
+      const range = { since: base - HOUR_MS, floor: base - 2 * DAY_MS, done: base, skip: [] };
+      const planOf = async (query: RawBuilder<unknown>) => {
+        const { rows } = await sql<{ 'QUERY PLAN': string }>`EXPLAIN ${query}`.execute(rig.db);
+        return rows.map((r) => r['QUERY PLAN']).join('\n');
+      };
+      const limit = REPAIR_MAX_BUCKETS;
+      const plan = await planOf(store.lateQuery({ ...range, until: base + HOUR_MS, limit }));
       // A partial index is usable only when the query repeats its condition.
       expect(plan).toMatch(/packet_p\d{8}_received_at_idx/);
       expect(new Set(plan.match(/packet_p\d{8}/g)).size, plan).toBeLessThanOrEqual(3);
+      const missing = await planOf(store.missingQuery({ ...range, limit }));
+      expect(new Set(missing.match(/packet_p\d{8}/g)).size, missing).toBeLessThanOrEqual(2);
+      expect(await store.firstLateArrival({ ...range, since: base - 2 * DAY_MS })).toBeGreaterThan(
+        base - MIN,
+      );
     });
   },
 );

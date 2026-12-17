@@ -12,6 +12,7 @@ import {
   REPAIR_MAX_AGE_MS,
   REPAIR_MAX_BUCKETS,
   REPAIR_MISSING_MS,
+  REPAIR_SLICE_MS,
   RETRY_EVERY_MS,
   TRANSIENT_LIMIT_MS,
   type RollupLevel,
@@ -127,6 +128,8 @@ const iso = (t: number): string => new Date(t).toISOString();
  *     again only for closed buckets a poll recorded as having received a late packet.
  *   - Repair (Q57): about once an hour, when nothing else is waiting, the job looks for closed buckets with packets
  *     their rollup rows miss (a poll records at most 100 late buckets) and queues them as late ones.
+ *   - Order: a due normal 5-minute bucket goes first, also before a late or repaired bucket, an hour or a day that was
+ *     stopped half way (it goes on right after), so new chart data never waits for a backlog.
  *   - 1 hour: once the hour's last 5-minute bucket is done (and again after a late bucket).
  *   - 1 day (Asia/Dubai): once the day's last hour is done (and again after a late hour).
  *   - Retention (I6): a period whose source rows may have been dropped is skipped, never recomputed.
@@ -248,6 +251,7 @@ export async function runRollupTick(
       retry: [],
       parked: [],
       cursor: null,
+      paused: null,
     };
     dirty = true;
   }
@@ -399,40 +403,103 @@ export async function runRollupTick(
   /**
    * The hourly repair (Q57): queues the closed buckets whose rollup rows miss a packet as late ones, so they, their
    * hours and their days go the normal way (retention floors, batches, retries). Called when nothing else is waiting:
-   * the late queue is empty. A run that finds its maximum, or fails, looks at the same packets again next time.
+   * the late queue is empty. Two searches: buckets with no row in the last hours, then the late packets in slices of
+   * their arrival time. `since` moves on after each complete slice, so a slice is never searched twice for nothing; a
+   * slice that fills the run or fails is searched again an hour later, and a run the time budget stops goes on in the
+   * next tick.
    */
   const repair = async (): Promise<void> => {
     const last = st.repair ? ms(st.repair.lastRun) : -Infinity;
-    if (startedMs >= last && startedMs - last < REPAIR_EVERY_MS) return;
-    const since = st.repair?.since ?? null;
-    st.repair = { lastRun: iso(startedMs), since };
+    const due = !(startedMs >= last && startedMs - last < REPAIR_EVERY_MS);
+    if (!due && !st.repair?.more) return;
+    const job = {
+      lastRun: due ? iso(startedMs) : st.repair!.lastRun,
+      since: st.repair?.since ?? null,
+      more: false,
+    };
+    st.repair = job;
     dirty = true;
     const done = ms(st.fiveMin);
-    const from = Math.max(since === null ? 0 : ms(since), startedMs - REPAIR_MAX_AGE_MS);
-    let found: number[];
-    try {
-      found = await store.bucketsToRepair({
-        since: from,
-        missingFrom: Math.max(done - REPAIR_MISSING_MS, floor5),
-        floor: floor5,
-        done,
-        // Parked buckets are tried again by their own list.
-        skip: st.retry.filter((r) => r.level === '5m').map((r) => r.from),
-        limit: REPAIR_MAX_BUCKETS,
-      });
-    } catch (error) {
-      // Never in the way of the normal work: reported, and tried again in an hour.
-      if (signal.aborted) throw error;
-      warnings.push({ code: 'step_failed', level: '5m', message: safeRollupError(error) });
-      return;
+    const found: string[] = [];
+    const limit = (): number => REPAIR_MAX_BUCKETS - found.length;
+    // Parked buckets are tried again by their own list.
+    const parked = st.retry.filter((r) => r.level === '5m').map((r) => r.from);
+    const range = () => ({ floor: floor5, done, skip: [...parked, ...found], limit: limit() });
+    /** Runs one search. A failure is reported, never in the way of the normal work: null. */
+    const search = async <T>(run: () => Promise<T>): Promise<T | null> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (signal.aborted) throw error;
+        warnings.push({ code: 'step_failed', level: '5m', message: safeRollupError(error) });
+        return null;
+      }
+    };
+    if (due) {
+      const missing = () => store.missingBuckets({ since: done - REPAIR_MISSING_MS, ...range() });
+      found.push(...((await search(missing)) ?? []).map(iso));
     }
-    for (const b of found) enqueue(st.late, iso(b));
-    details.repairBuckets = found.length;
-    if (found.length < REPAIR_MAX_BUCKETS) st.repair.since = iso(done);
+    let from = Math.max(job.since === null ? 0 : ms(job.since), startedMs - REPAIR_MAX_AGE_MS);
+    for (let slices = 0; limit() > 0; slices++) {
+      if (slices > 0 && !canStart()) {
+        job.more = true;
+        details.budgetReached = true;
+        break;
+      }
+      const slice = await search(async () => {
+        const since = await store.firstLateArrival({ since: from, floor: floor5, done });
+        if (since === null) return { until: Infinity, buckets: [] };
+        const until = since + REPAIR_SLICE_MS;
+        return { until, buckets: await store.lateBuckets({ since, until, ...range() }) };
+      });
+      if (slice === null) break;
+      const full = slice.buckets.length >= limit();
+      found.push(...slice.buckets.map(iso));
+      if (full) break; // there may be more in this slice
+      // Never past the watermark: what arrives while the search runs is looked at next time.
+      job.since = iso(Math.min(slice.until, done));
+      if (slice.until === Infinity) break;
+      from = slice.until;
+    }
+    for (const b of found) enqueue(st.late, b);
+    details.repairBuckets = (details.repairBuckets ?? 0) + found.length;
+  };
+
+  /** The next closed 5-minute bucket with packets, or null. Moves the watermark over gaps and expired periods. */
+  const nextNormal = async (): Promise<Unit | null> => {
+    if (ms(st.fiveMin) < floor5) {
+      skipped['5m'] += Math.floor((floor5 - ms(st.fiveMin)) / FIVE_MIN_MS);
+      st.fiveMin = iso(floor5);
+      dirty = true;
+    }
+    if (ms(st.fiveMin) >= closedEnd5) return null;
+    const first = await store.firstPacketIn(ms(st.fiveMin), closedEnd5);
+    st.fiveMin = iso(first === null ? closedEnd5 : floorTo(first, FIVE_MIN_MS));
+    dirty = true;
+    return first === null
+      ? null
+      : { level: '5m', kind: 'normal', from: ms(st.fiveMin), after: null };
   };
 
   /** What to do next, or null. Moves watermarks over gaps and over retention-expired periods. */
   const nextUnit = async (): Promise<Unit | null> => {
+    // A stopped normal bucket goes on below; otherwise a due one goes before everything else. The place of any other
+    // stopped unit is set aside meanwhile: only these buckets run before it, so its own rules still hold.
+    if (!(st.cursor?.level === '5m' && st.cursor.kind === 'normal')) {
+      const normal = await nextNormal();
+      if (normal) {
+        if (st.cursor) {
+          st.paused = st.cursor;
+          st.cursor = null;
+        }
+        return normal;
+      }
+      if (st.paused) {
+        st.cursor ??= st.paused;
+        st.paused = null;
+        dirty = true;
+      }
+    }
     if (st.cursor) {
       const c = st.cursor;
       const from = ms(c.from);
@@ -452,8 +519,9 @@ export async function runRollupTick(
         st.cursor = null; // stale: the watermark moved on
         dirty = true;
       }
+      return nextUnit(); // the place was dropped: choose again
     }
-    // --- 5 minutes
+    // --- 5 minutes again: late packets, also the ones the repair found
     while (st.late.length > 0) {
       const t = ms(st.late[0]!);
       if (t < floor5 || t >= ms(st.fiveMin) || retryIndex('5m', st.late[0]!) >= 0) {
@@ -463,23 +531,6 @@ export async function runRollupTick(
         continue;
       }
       return { level: '5m', kind: 'late', from: t, after: null };
-    }
-    if (ms(st.fiveMin) < floor5) {
-      skipped['5m'] += Math.floor((floor5 - ms(st.fiveMin)) / FIVE_MIN_MS);
-      st.fiveMin = iso(floor5);
-      dirty = true;
-    }
-    if (ms(st.fiveMin) < closedEnd5) {
-      const first = await store.firstPacketIn(ms(st.fiveMin), closedEnd5);
-      if (first === null) {
-        st.fiveMin = iso(closedEnd5);
-        dirty = true;
-      } else {
-        const b = floorTo(first, FIVE_MIN_MS);
-        st.fiveMin = iso(b);
-        dirty = true;
-        return { level: '5m', kind: 'normal', from: b, after: null };
-      }
     }
     // --- 1 hour (an hour is complete when the 5-minute watermark has passed its end)
     while (st.lateHours.length > 0) {
