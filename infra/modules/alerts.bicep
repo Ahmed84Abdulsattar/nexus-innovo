@@ -1,0 +1,380 @@
+// Alert rules and the action group (S8-02). What each alert means and what to do: docs/runbooks/alerts.md.
+//
+// Every rule uses a signal that exists today: a line the api, the worker or the migrate job writes to
+// the console (Container Apps sends it to Log Analytics), or an Azure platform metric. The searched
+// texts are checked against the source code by infra/scripts/alert-signals.test.mjs, so a renamed log
+// line fails CI instead of silencing an alert. Signals that are missing are listed in
+// docs/runbooks/alerts.md section 4; nothing is invented here.
+//
+// Privacy: the log queries return counts and names of jobs or events only. No log line, user id,
+// address, token or key is put in an alert.
+// Cost: a log rule costs a little every month, more when it runs more often; metric rules cost almost
+// nothing (docs/runbooks/azure-environment.md section 8).
+param location string
+param tags object
+param baseName string
+param logAnalyticsWorkspaceId string
+param postgresId string
+param apiAppId string
+param workerAppId string
+
+@description('Who gets the alerts: [{ name: string, emailAddress: string }]. Empty = alerts show in the Azure portal only. Never put a real address in a file of the repository (runbook alerts.md section 2).')
+param emailReceivers array
+
+@description('No successful live poll in this many minutes raises "sync stopped". Not below 10: logs arrive a few minutes late, and the budget slow-down may stretch the poll interval to 5 minutes.')
+@minValue(10)
+param syncStoppedMinutes int = 10
+
+@description('Open database connections that raise an alert. About 80 % of max_connections of the chosen size.')
+param databaseConnectionsThreshold int
+
+@description('Average API response time in milliseconds that raises an alert. N-04 asks for a p95 under 300 ms; the platform offers only the average (runbook alerts.md section 4).')
+param apiResponseTimeMs int = 300
+
+resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: 'ag-${baseName}'
+  location: 'global'
+  tags: tags
+  properties: {
+    groupShortName: 'nexus'
+    enabled: true
+    emailReceivers: [
+      for receiver in emailReceivers: {
+        name: receiver.name
+        emailAddress: receiver.emailAddress
+        useCommonAlertSchema: true
+      }
+    ]
+  }
+}
+
+// ---------------------------------------------------------------------
+// Log rules. Each query returns the column Hits (and at most one dimension column).
+// `contains`, not `has`: the texts hold punctuation, which `has` treats as a word border.
+// ---------------------------------------------------------------------
+var logRules = [
+  {
+    key: 'sync-stopped'
+    title: 'Sync stopped'
+    description: 'No live poll of DATOMS succeeded in the last ${syncStoppedMinutes} minutes. Users see old values. Runbook: alerts.md 3.1.'
+    severity: 1
+    // Counting without a group always returns one row, also when there is no log line at all.
+    query: '''
+ContainerAppConsoleLogs
+| where Log contains "poll ok:" or Log contains "poll partial:"
+| summarize Hits = count()
+'''
+    dimension: ''
+    operator: 'LessThan'
+    threshold: 1
+    windowMinutes: syncStoppedMinutes
+    everyMinutes: 5
+  }
+  {
+    key: 'poll-failures'
+    title: 'Live poll fails'
+    description: 'The live poll failed three times or more in 15 minutes. Runbook: alerts.md 3.2.'
+    severity: 2
+    query: '''
+ContainerAppConsoleLogs
+| where Log contains "live-poll: run failed:" or Log contains "poll failed:"
+| summarize Hits = count()
+'''
+    dimension: ''
+    operator: 'GreaterThanOrEqual'
+    threshold: 3
+    windowMinutes: 15
+    everyMinutes: 5
+  }
+  {
+    key: 'datoms-errors'
+    title: 'DATOMS answers with errors'
+    description: 'Five or more failed DATOMS calls in 15 minutes. Runbook: alerts.md 3.3.'
+    severity: 2
+    query: '''
+ContainerAppConsoleLogs
+| where Log matches regex @"DATOMS \S.* failed: HTTP \d+"
+| summarize Hits = count()
+'''
+    dimension: ''
+    operator: 'GreaterThanOrEqual'
+    threshold: 5
+    windowMinutes: 15
+    everyMinutes: 15
+  }
+  {
+    key: 'datoms-budget'
+    title: 'DATOMS budget near its limit'
+    description: 'More than 80 % of a DATOMS credit or request window, or of the monthly allowance, is used: polling slows down by itself. Runbook: alerts.md 3.4.'
+    severity: 2
+    query: '''
+ContainerAppConsoleLogs
+| where Log contains "DATOMS budget high: slowing polls down" or Log contains "DATOMS monthly credit allowance past 80%"
+| summarize Hits = count()
+'''
+    dimension: ''
+    operator: 'GreaterThanOrEqual'
+    threshold: 1
+    windowMinutes: 15
+    everyMinutes: 15
+  }
+  {
+    key: 'slow-jobs'
+    title: 'Poll or rollup takes over 30 seconds'
+    description: 'A live poll or a rollup run took more than 30 s, three times or more in 15 minutes (docs/12 section 2: a trigger to scale). Runbook: alerts.md 3.5.'
+    severity: 3
+    query: '''
+ContainerAppConsoleLogs
+| where Log matches regex @"(poll|rollup) (ok|partial): .*, \d+ ms"
+| extend Job = extract(@"(poll|rollup) (ok|partial): ", 1, Log), DurationMs = tolong(extract(@", (\d+) ms", 1, Log))
+| where DurationMs > 30000
+| summarize Hits = count() by Job
+'''
+    dimension: 'Job'
+    operator: 'GreaterThanOrEqual'
+    threshold: 3
+    windowMinutes: 15
+    everyMinutes: 15
+  }
+  {
+    key: 'worker-warnings'
+    title: 'Worker warning that needs a person'
+    description: 'The worker reported a warning that does not solve itself; the dimension Code names it. Runbook: alerts.md 3.6.'
+    severity: 2
+    query: '''
+ContainerAppConsoleLogs
+| where Log contains "nexus.sync.warning"
+| extend Code = extract(@'"code":"([a-z_]+)"', 1, Log)
+| where Code in ("partition_missing", "maintenance_retry_exhausted", "retire_blocked", "site_retire_blocked", "datoms_auth", "datoms_retry_after", "budget_share_clamped", "unit_parked", "late_truncated")
+| summarize Hits = count() by Code
+'''
+    dimension: 'Code'
+    operator: 'GreaterThanOrEqual'
+    threshold: 1
+    windowMinutes: 15
+    everyMinutes: 15
+  }
+  {
+    key: 'api-warnings'
+    title: 'API problem that needs a person'
+    description: 'A sign-in could not be written to the audit log, a token was refused for too many groups, or the Microsoft sign-in keys could not be read; the dimension Problem names it. Runbook: alerts.md 3.7.'
+    severity: 2
+    query: '''
+ContainerAppConsoleLogs
+| extend Problem = case(Log contains "audit.write_failed", "audit_write_failed", Log contains "Group overage in token", "group_overage", Log contains "JWKS unavailable", "sign_in_keys", "")
+| where isnotempty(Problem)
+| summarize Hits = count() by Problem
+'''
+    dimension: 'Problem'
+    operator: 'GreaterThanOrEqual'
+    threshold: 1
+    windowMinutes: 15
+    everyMinutes: 15
+  }
+  {
+    key: 'migrate-failed'
+    title: 'Migrate job failed'
+    description: 'The migrate job stopped with an error, so the release did not go on. Runbook: alerts.md 3.8.'
+    severity: 1
+    query: '''
+ContainerAppConsoleLogs
+| where Log contains "nexus.migrate.failed"
+| summarize Hits = count()
+'''
+    dimension: ''
+    operator: 'GreaterThanOrEqual'
+    threshold: 1
+    windowMinutes: 15
+    everyMinutes: 5
+  }
+]
+
+resource logAlerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [
+  for rule in logRules: {
+    name: 'alert-${baseName}-${rule.key}'
+    location: location
+    tags: tags
+    kind: 'LogAlert'
+    properties: {
+      displayName: 'Nexus ${baseName}: ${rule.title}'
+      description: rule.description
+      severity: rule.severity
+      enabled: true
+      scopes: [logAnalyticsWorkspaceId]
+      evaluationFrequency: 'PT${rule.everyMinutes}M'
+      windowSize: 'PT${rule.windowMinutes}M'
+      criteria: {
+        allOf: [
+          {
+            query: rule.query
+            timeAggregation: 'Total'
+            metricMeasureColumn: 'Hits'
+            dimensions: empty(rule.dimension)
+              ? []
+              : [
+                  {
+                    name: rule.dimension
+                    operator: 'Include'
+                    values: ['*']
+                  }
+                ]
+            operator: rule.operator
+            threshold: rule.threshold
+            failingPeriods: {
+              numberOfEvaluationPeriods: 1
+              minFailingPeriodsToAlert: 1
+            }
+          }
+        ]
+      }
+      autoMitigate: true
+      // A new workspace has no ContainerAppConsoleLogs table until the first log line arrives.
+      skipQueryValidation: true
+      actions: {
+        actionGroups: [actionGroup.id]
+      }
+    }
+  }
+]
+
+// ---------------------------------------------------------------------
+// Metric rules (platform metrics of Container Apps and PostgreSQL).
+// ---------------------------------------------------------------------
+var metricRules = [
+  {
+    key: 'api-errors'
+    title: 'API error spike'
+    description: 'More than 10 answers with a 5xx status in 5 minutes. Runbook: alerts.md 3.9.'
+    severity: 1
+    scope: apiAppId
+    metricNamespace: 'Microsoft.App/containerApps'
+    metric: 'Requests'
+    aggregation: 'Total'
+    threshold: 10
+    windowMinutes: 5
+    dimensions: [
+      {
+        name: 'statusCodeCategory'
+        operator: 'Include'
+        values: ['5xx']
+      }
+    ]
+  }
+  {
+    key: 'api-slow'
+    title: 'API answers slowly'
+    description: 'The average response time was above ${apiResponseTimeMs} ms for 15 minutes. Runbook: alerts.md 3.10.'
+    severity: 2
+    scope: apiAppId
+    metricNamespace: 'Microsoft.App/containerApps'
+    metric: 'ResponseTime'
+    aggregation: 'Average'
+    threshold: apiResponseTimeMs
+    windowMinutes: 15
+    dimensions: []
+  }
+  {
+    key: 'api-restarts'
+    title: 'API container restarts'
+    description: 'An API container restarted more than twice. Runbook: alerts.md 3.11.'
+    severity: 2
+    scope: apiAppId
+    metricNamespace: 'Microsoft.App/containerApps'
+    metric: 'RestartCount'
+    aggregation: 'Maximum'
+    threshold: 2
+    windowMinutes: 15
+    dimensions: []
+  }
+  {
+    key: 'worker-restarts'
+    title: 'Worker container restarts'
+    description: 'The worker container restarted more than twice. Runbook: alerts.md 3.11.'
+    severity: 2
+    scope: workerAppId
+    metricNamespace: 'Microsoft.App/containerApps'
+    metric: 'RestartCount'
+    aggregation: 'Maximum'
+    threshold: 2
+    windowMinutes: 15
+    dimensions: []
+  }
+  {
+    key: 'db-cpu'
+    title: 'Database CPU high'
+    description: 'The database CPU was above 80 % for 15 minutes. Runbook: alerts.md 3.12.'
+    severity: 2
+    scope: postgresId
+    metricNamespace: 'Microsoft.DBforPostgreSQL/flexibleServers'
+    metric: 'cpu_percent'
+    aggregation: 'Average'
+    threshold: 80
+    windowMinutes: 15
+    dimensions: []
+  }
+  {
+    key: 'db-storage'
+    title: 'Database storage nearly full'
+    description: 'More than 80 % of the database storage is used. Runbook: alerts.md 3.13.'
+    severity: 1
+    scope: postgresId
+    metricNamespace: 'Microsoft.DBforPostgreSQL/flexibleServers'
+    metric: 'storage_percent'
+    aggregation: 'Average'
+    threshold: 80
+    windowMinutes: 15
+    dimensions: []
+  }
+  {
+    key: 'db-connections'
+    title: 'Database connections high'
+    description: 'More than ${databaseConnectionsThreshold} open database connections for 15 minutes. Runbook: alerts.md 3.14.'
+    severity: 2
+    scope: postgresId
+    metricNamespace: 'Microsoft.DBforPostgreSQL/flexibleServers'
+    metric: 'active_connections'
+    aggregation: 'Average'
+    threshold: databaseConnectionsThreshold
+    windowMinutes: 15
+    dimensions: []
+  }
+]
+
+resource metricAlerts 'Microsoft.Insights/metricAlerts@2018-03-01' = [
+  for rule in metricRules: {
+    name: 'alert-${baseName}-${rule.key}'
+    location: 'global'
+    tags: tags
+    properties: {
+      description: '${rule.title}. ${rule.description}'
+      severity: rule.severity
+      enabled: true
+      scopes: [rule.scope]
+      evaluationFrequency: 'PT5M'
+      windowSize: 'PT${rule.windowMinutes}M'
+      criteria: {
+        'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+        allOf: [
+          {
+            name: rule.key
+            criterionType: 'StaticThresholdCriterion'
+            metricNamespace: rule.metricNamespace
+            metricName: rule.metric
+            timeAggregation: rule.aggregation
+            operator: 'GreaterThan'
+            threshold: rule.threshold
+            dimensions: rule.dimensions
+          }
+        ]
+      }
+      autoMitigate: true
+      actions: [
+        {
+          actionGroupId: actionGroup.id
+        }
+      ]
+    }
+  }
+]
+
+output actionGroupName string = actionGroup.name

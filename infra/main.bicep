@@ -56,6 +56,15 @@ param logRetentionDays int = 30
 @description('Daily Log Analytics ingestion cap in GB; -1 means no cap (Q106).')
 param logDailyCapGb int = -1
 
+@description('Create the alert rules and the action group (S8-02). Off by default because the log rules add a small monthly cost (Q294). Needs deployApps.')
+param alertsEnabled bool = false
+
+@description('Alert receivers: [{ name: string, emailAddress: string }]. Read from the environment variable NEXUS_ALERT_EMAILS at deploy time; never write an address in a file (Q294).')
+param alertEmailReceivers array = []
+
+@description('Open database connections that raise an alert: about 80 % of max_connections of the chosen PostgreSQL size.')
+param alertDatabaseConnections int = 340
+
 // ---------------------------------------------------------------------
 // PostgreSQL Flexible Server 16 (ADR 0003: no TimescaleDB)
 // ---------------------------------------------------------------------
@@ -130,7 +139,7 @@ param apiImage string = ''
 param workerImage string = ''
 param migrateImage string = ''
 
-@description('Command of the migration job (S0-03 sets it with the image). Empty = the image entrypoint.')
+@description('Command of the migration job. Empty = the entrypoint of db/Dockerfile: migrate, then seed.')
 param migrateCommand array = []
 
 param apiCpu string = '0.5'
@@ -557,6 +566,25 @@ module containerApps 'modules/containerApps.bicep' = if (deployApps) {
     datomsOrgId: datomsOrgId
     datomsMonthlyCreditAllowance: datomsMonthlyCreditAllowance
     arcgisKeyConfigured: arcgisKeyConfigured
+  }
+}
+
+// ---------------------------------------------------------------------
+// Alerts (S8-02; docs/runbooks/alerts.md). They watch the apps, so they need a run that deploys them.
+// ---------------------------------------------------------------------
+module alerts 'modules/alerts.bicep' = if (deployApps && alertsEnabled) {
+  name: 'alerts'
+  dependsOn: [containerApps]
+  params: {
+    location: location
+    tags: tags
+    baseName: baseName
+    logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+    postgresId: postgres.outputs.id
+    apiAppId: resourceId('Microsoft.App/containerApps', names.apiApp)
+    workerAppId: resourceId('Microsoft.App/containerApps', names.workerApp)
+    emailReceivers: alertEmailReceivers
+    databaseConnectionsThreshold: alertDatabaseConnections
   }
 }
 
