@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import type { AdminProject } from '@nexus/shared';
 import { useUpdateProject } from '../../../api/queries';
 import { useAccess } from '../../../auth';
@@ -27,15 +27,34 @@ function takenOver(project: AdminProject, changed: readonly (keyof Draft)[]): st
   ];
 }
 
+/** What the person typed and did not save: only the fields they touched. */
+export type DetailsEdits = Partial<Draft>;
+
+export function hasUnsavedEdits(project: AdminProject, edits: DetailsEdits): boolean {
+  const stored = draftOf(project);
+  return changedFields({ ...stored, ...edits }, stored).length > 0;
+}
+
 /**
- * The fields of one project. Only the person's own edits are kept in state, over the stored values, so a refresh shows
- * new stored values and only what was really changed is sent.
+ * The fields of one project. Only the person's own edits are kept in state (by the page, which drops them when the
+ * project is retired), over the stored values, so a refresh shows new stored values and only what was really changed is
+ * sent.
  */
-export function DetailsTab({ project }: { project: AdminProject }) {
+export function DetailsTab({
+  project,
+  edits,
+  setEdits,
+  dropped,
+}: {
+  project: AdminProject;
+  edits: DetailsEdits;
+  setEdits: Dispatch<SetStateAction<DetailsEdits>>;
+  /** The project was retired while there were edits that were not saved. */
+  dropped: boolean;
+}) {
   const { allProjects } = useAccess();
   const update = useUpdateProject();
   const stored = useMemo(() => draftOf(project), [project]);
-  const [edits, setEdits] = useState<Partial<Draft>>({});
   const [errors, setErrors] = useState<FieldErrors>({});
   const [problem, setProblem] = useState<ProjectProblem | null>(null);
   const notice = useNotice();
@@ -44,6 +63,11 @@ export function DetailsTab({ project }: { project: AdminProject }) {
   const draft: Draft = { ...stored, ...edits };
   const changed = changedFields(draft, stored);
   const retired = project.retiredAt !== null;
+  // What was said about the dropped edits goes with them.
+  if (retired && (problem !== null || Object.keys(errors).length > 0)) {
+    setProblem(null);
+    setErrors({});
+  }
 
   const save = (body: ProjectFieldsBody) => {
     const sent = edits;
@@ -58,7 +82,7 @@ export function DetailsTab({ project }: { project: AdminProject }) {
                 Object.entries(now).filter(
                   ([field, value]) => sent[field as keyof Draft] !== value,
                 ),
-              ) as Partial<Draft>,
+              ) as DetailsEdits,
           );
           notice.say('Saved.');
         },
@@ -105,6 +129,7 @@ export function DetailsTab({ project }: { project: AdminProject }) {
         {retired ? (
           <p className="mb-4 text-sm font-medium">
             The project is retired, so its fields cannot be changed until it is restored.
+            {dropped ? ' Your changes that were not saved were dropped.' : ''}
           </p>
         ) : null}
         <fieldset disabled={retired} className="min-w-0">

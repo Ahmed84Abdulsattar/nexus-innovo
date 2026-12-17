@@ -7,6 +7,7 @@ import {
   type QueryKey,
 } from '@tanstack/react-query';
 import {
+  ADMIN_ASSET_IDS_MAX,
   adminAssetPageSchema,
   adminDistrictListSchema,
   adminProjectAssetsResultSchema,
@@ -298,27 +299,21 @@ export function useAssignAssets() {
 }
 
 /**
- * Where the given assets are now, after a refusal. The API has no read by id, so this reads the list by name in its
- * largest pages until it has them all. One that is missing from the answer is retired or no longer visible.
+ * Where the given assets are now, after a refusal: read by id, as many at a time as the API takes. One that is missing
+ * from the answer is retired or no longer visible.
  */
 export function useReadAssetsAgain() {
   return useMutation({
     mutationFn: async (assets: readonly AdminAsset[]) => {
-      const missing = new Set(assets.map((asset) => asset.id));
       const found = new Map<string, AdminAsset>();
-      // One asset: its name finds it at once (the search takes at most 100 characters).
-      const q = assets.length === 1 ? assets[0]?.name.slice(0, 100).trim() : undefined;
-      let cursor: string | undefined;
-      do {
+      for (let from = 0; from < assets.length; from += ADMIN_ASSET_IDS_MAX) {
+        const ids = assets.slice(from, from + ADMIN_ASSET_IDS_MAX).map((asset) => asset.id);
         const { data } = await api.GET('/v1/admin/assets', {
-          params: { query: { limit: 500, ...(q ? { q } : {}), ...(cursor ? { cursor } : {}) } },
+          params: { query: { ids: ids.join(','), limit: ADMIN_ASSET_IDS_MAX } },
         });
         const page = adminAssetPageSchema.parse(required(data, 'GET /v1/admin/assets'));
-        for (const asset of page.items) {
-          if (missing.delete(asset.id)) found.set(asset.id, asset);
-        }
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor && missing.size > 0);
+        for (const asset of page.items) found.set(asset.id, asset);
+      }
       return found;
     },
   });

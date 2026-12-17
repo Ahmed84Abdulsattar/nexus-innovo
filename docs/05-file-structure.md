@@ -127,7 +127,7 @@ nexus/
 │   │
 │   ├── api/                          # NestJS REST API (backend developer owns this)
 │   │   ├── src/
-│   │   │   ├── main.ts               # Fastify adapter, helmet, CORS, swagger (/docs, not in prod), pino
+│   │   │   ├── main.ts               # Fastify adapter, helmet, CORS, swagger (/docs, not in prod); Nest's default logger (pino: S8-02)
 │   │   │   ├── openapi/              # setup.ts (document + /docs mount), generate.ts (writes openapi.json on build)
 │   │   │   ├── app.module.ts
 │   │   │   ├── config/               # zod env schema, Key Vault loader
@@ -156,7 +156,7 @@ nexus/
 │   │   │       ├── telemetry/        # latest, history (rollups), parameters
 │   │   │       ├── equipment/        # equipment list + counts (views over assets/telemetry)
 │   │   │       ├── energy/           # energy summary, table, trends
-│   │   │       ├── events/           # alerts/notifications + read state: NOT BUILT in phase 1 (ADR 0014)
+│   │   │       ├── events/           # DATOMS Customer Events (ADR 0015, D21-04a/b): GET /v1/events, /events/unread-count, POST /events/read, GET /assets/{id}/events
 │   │   │       ├── data-issues/      # "Report a data issue" (ADR 0016): POST /v1/data-issues, GET /v1/data-issues/mine (DI-03);
 │   │   │       │                     #   recipients (DI-04, data-issue-recipients.*): GET /v1/data-issues, /unread-count,
 │   │   │       │                     #   POST /read, PATCH /{id}; data-issue-paging.ts (cursor, window);
@@ -167,7 +167,7 @@ nexus/
 │   │   │       ├── live/             # DEFERRED (ADR 0017): Web PubSub client token
 │   │   │       ├── config/           # /v1/config: feature flags, ArcGIS settings, enums
 │   │   │       ├── admin/            # /v1/admin/projects, settings, feature flags (combines other modules' services)
-│   │   │       └── health/           # /health/live, /health/ready
+│   │   │       └── health/           # /health/live (/health/ready is not built yet)
 │   │   │       # each module: <name>.module.ts, <name>.controller.ts, <name>.service.ts,
 │   │   │       #              <name>.repository.ts (Kysely), dto/, <name>.spec.ts
 │   │   ├── test/                     # integration tests (Testcontainers Postgres)
@@ -199,7 +199,7 @@ nexus/
 │           │   ├── scoped-connector.ts     # non-prod live runs: the asset and site walks limited to poll.subset_external_ids
 │           │   ├── live-poll.job.ts        # 60 s default, per asset type: BULK endpoint only (ADR 0010) →
 │           │   │                           #   packets, latest values, parameters (events: events-sync)
-│           │   ├── asset-state.job.ts      # 300 s + after each catalogue sync: status and location from the Asset List
+│           │   ├── asset-state.job.ts      # 60 s + after each catalogue sync: status and location from the Asset List
 │           │   ├── events-sync.job.ts      # 60 s x the events slow-down: Customer Events (ADR 0015), own 403 switch-off
 │           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401, or a 403 of the Asset List / bulk
 │           │   │                           #   (an events 403 stops only events-sync)

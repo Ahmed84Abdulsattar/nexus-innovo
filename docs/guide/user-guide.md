@@ -1,7 +1,7 @@
 # Nexus user guide
 
 - **For:** Innovo staff who use Nexus (backlog S8-06).
-- **State:** written 2026-12-04 against the app on `main`. Parts marked **coming soon** are not in the app yet.
+- **State:** written 2026-12-04, checked against the app on 2026-12-16. Parts marked **coming soon** are not in the app yet.
 - **Owner:** Innovo Labs. Send corrections to your Nexus admin.
 
 ## 1. What Nexus is
@@ -34,7 +34,7 @@ Your role comes from your Microsoft group. A Nexus admin connects each group to 
 | Which projects you see | All | All | Your projects | Your projects | Your projects |
 | Portfolio map, project page, equipment, energy, device card | Yes | Yes | Yes | Yes | Yes |
 | History: trend charts, past days on the status timeline | Yes | Yes | Yes | Yes | No (today only) |
-| Notifications (coming soon) | Yes | Yes | Yes | Yes | No |
+| Notifications: DATOMS events and the bell | Yes | Yes | Yes | Yes | No |
 | Data explorer | Yes | Yes | Yes | No | No |
 | Download CSV from the data explorer | Yes | Yes | Yes | No | No |
 | Report a data issue, My reports | Yes | Yes | Yes | Yes | Yes |
@@ -71,7 +71,7 @@ The start page has a list of projects and a map of the UAE.
 | Yellow / sand | In bid |
 | Outline only (hollow) | State not set yet |
 
-The project state, district, type, client, consultant and project manager are **entered by Nexus admins**. They are Innovo's own facts, not DATOMS data.
+The project state and district are **entered by Nexus admins**. They are Innovo's own facts, not DATOMS data. The type and the position come from DATOMS or from an admin (section 14). Admins also enter the client, consultant and project manager, but only the admin pages show them today.
 
 When many projects are close together, the map groups them into one round **cluster** with a number. Click the cluster to zoom in.
 
@@ -95,9 +95,11 @@ When many projects are close together, the map groups them into one round **clus
 
 The search box in the top header is not active yet. Use the search above the project list.
 
+The map, the list and the tiles update by themselves every minute while the page is open.
+
 ## 5. The project page
 
-On a computer the site map is on the left. On the right are, from the top: the panel of the selected asset, the **Equipment** box, the **Energy** box and the **asset list**. On a phone the page has three tabs: **Map**, **List** and **Boxes**.
+On a computer the site map is on the left. On the right are, from the top: the panel of the selected asset, the **Equipment** box, the **Energy** box, the project's **Recent events** (not for Viewers) and the **asset list**. On a phone the page has three tabs: **Map**, **List** and **Boxes**.
 
 ### The site map
 
@@ -145,11 +147,16 @@ The side panel shows the selected asset:
 - DATOMS status and **"Status since"** (labelled "observed by Nexus", see section 12);
 - the time of its last data, with Stale or No data for 24 h if the data is old;
 - its position and when it was read (if Nexus may show it, see section 13);
-- the latest energy values, for energy assets.
+- the latest energy values, for energy assets. For other assets, open the device card to see the values;
+- the asset's recent DATOMS events (not for Viewers).
 
 Click **Open device card** for all values, or the link to the equipment page.
 
-> **Coming soon:** pins and boxes that change colour by themselves while the page is open. Today the project page shows the data from the moment you opened it. **Reload the page** to see newer values.
+### Automatic updates
+
+While the page is open, the pins, the boxes, the asset list and the side panel update by themselves every minute. The map keeps its view and your selected asset. A change in DATOMS shows within about two minutes. Updates pause while the browser tab is hidden.
+
+If an update fails, the page keeps the last data and says **"Could not refresh; showing data as of ..."**. Nexus tries again at the next minute, or select **Try again**.
 
 ## 6. The equipment table
 
@@ -162,6 +169,7 @@ Open it with **Equipment** in the menu while a project is open.
 - An empty value is "—". Many assets have no make or model in DATOMS yet, so they show "—".
 - A deactivated asset stays in the list and shows DATOMS's word **inactive**.
 - On a phone the table becomes a list of cards.
+- The table does not update by itself yet. Reload the page to see newer values.
 
 Click a name to open its device card.
 
@@ -178,6 +186,10 @@ The device card shows one asset. Open it from the equipment table or from the si
   - With the history permission (all roles except Viewer), use the **Day** picker to look at earlier days.
   - The timeline is "observed by Nexus": Nexus reads the status about once a minute, so a change that lasts less than a minute may not show.
 
+- **Recent DATOMS events** (not for Viewers): the newest events of the last 7 days, with a link to all of them.
+
+The status, the values and the timeline do not update by themselves yet. Reload the page to see newer ones.
+
 **Back to equipment** returns you to the table with your filters. **Show on project page** opens the project with this asset selected.
 
 ## 8. The energy page
@@ -188,7 +200,7 @@ Open it with **Energy** in the menu while a project is open. It updates by itsel
 - **Energy equipment table:** grouped by asset type (generators, solar, mains, fuel tanks). Each row shows the name, DATOMS status, status since, last data and one column per energy value that DATOMS reports for that type. Search, filter and sort as in the equipment table.
 - **Trends:** a **Load** chart and a **Solar generation** chart. Choose **Day**, **Week**, **Month** or **Year**. You can tick up to 4 assets; each is drawn as its own line, never added together.
   - The line is the average of each time slot, and the shaded band shows the lowest to highest value in that slot.
-  - A **gap** in the line means Nexus has no data for that time. It is never drawn as zero.
+  - A **gap** in the line means Nexus has no data to show for that time. It is never drawn as zero.
   - Under the chart, "n of m buckets with data" tells you how complete the data is.
   - **Show the numbers as a table** gives the same data as a table.
   - Viewers see "Your role can't see history".
@@ -214,14 +226,16 @@ Open it with **Data explorer** in the menu (Admin, Leadership, Project manager).
 
 The page address keeps your choices, so you can share the view as a link.
 
-## 10. Notifications (coming soon)
+## 10. Notifications
 
-Notifications will show the **events DATOMS records**: faults, threshold violations, maintenance and activities (for example a generator turning on or off, or an asset going offline).
+**Notifications** shows the **events DATOMS records**: faults, threshold violations, maintenance and activities (for example a generator turning on or off, or an asset going offline). They are in the tab **DATOMS events**.
 
-- A **bell** in the header will show how many unread items you have. It counts faults, violations and maintenance. The **Notifications** page will list every category, with filters for project, asset, category and time.
+- The **bell** in the header shows how many unread events you have in the last 30 days. It counts faults, violations and maintenance. The page lists every category, with filters for project, asset, category and time, and **Unread only**. It starts with the last 7 days.
 - Each event is shown **exactly as DATOMS records it**: its category, start or clear, times, rule name, message and rule values. Nexus adds no severity. A condition that starts and later clears gives **two** items.
-- Read and unread are per person. **Mark all read** clears your count.
-- Recent events will also appear on the device card and in the project page's side panel.
+- The list and the bell update by themselves every minute. An event that DATOMS records more than a day late may be missing.
+- Read and unread are per person. Select **Details** or **Mark read** to mark one event. **Mark all read** marks everything Nexus had when the list was loaded. When the list is filtered by asset or category, or shows a shorter time than the bell counts, the button is **Mark these read** and marks only the events loaded in the list.
+- Recent events also appear on the device card, on the project page and in its side panel.
+- For equipment whose position is hidden (section 13), Nexus also hides positions in the events, and for some types the message and the rule name.
 - You see events only for your projects. Viewers do not get notifications.
 
 ## 11. Report a data issue
@@ -259,7 +273,7 @@ The window shows **what will be sent**: the project, the asset, the value's name
 | **—** | DATOMS has no value for this field. Nexus never shows a guess or a zero in its place. When it applies, the time of the last reading is shown next to it. |
 | **No data yet** | The asset has never sent a reading to Nexus. |
 | **Stale** (greyed, with a clock) | The newest reading is older than 5 minutes. The value is still the real DATOMS value, with its time. |
-| **No data for 24 h** | Nexus has had no new reading from this asset for 24 hours. The last values and their time are still shown. Some screens may still say **"Offline"** here; this label is being renamed. |
+| **No data for 24 h** | Nexus has had no new reading from this asset for 24 hours. The last values and their time are still shown. |
 | **offline** (a DATOMS status) | This is different: it is DATOMS's own status, shown on the status chip and as a grey pin. DATOMS uses it when there has been no recent reading (about 5 minutes) and all the asset's devices are offline. |
 | **No status yet** | DATOMS sends no status for this asset. |
 | **observed by Nexus** | Nexus saw this status when it read DATOMS (about once a minute). It is accurate to about a minute. |
@@ -284,7 +298,7 @@ Ask your Nexus admin if you think a type should show its position. The decision 
 
 ## 14. Admin pages (Admin only)
 
-Open **Admin** in the menu. You see only the sections your role allows.
+Open **Admin** in the menu and choose a section from the list. You see only the sections your role allows.
 
 **Users.** Three tabs:
 
@@ -310,7 +324,7 @@ Open **Admin** in the menu. You see only the sections your role allows.
 
 **Integration health.** Is DATOMS data flowing?
 
-- One card per background job: the catalogue (asset list), the status reader, the live poll, the chart summaries, maintenance, and events (coming soon).
+- One card per background job: the catalogue (asset list), the status reader, the live poll, the chart summaries, maintenance, and the DATOMS events.
 - Each card shows the last run, how long it took, the last success, problems in the last 24 hours and the warnings.
 - A **red alert** means no successful live poll in the last 5 minutes. Tell the Nexus team.
 - The budget panel shows how many DATOMS calls and credits Nexus used.
@@ -334,13 +348,13 @@ DATOMS sends no status for that type of asset yet (today: tower cranes, construc
 DATOMS does not report one, and Nexus never calculates its own totals. Look at each asset's value instead.
 
 **Why are there gaps in a chart?**
-Nexus had no reading for that time, for example while a device or DATOMS was down. Nexus shows the gap and never fills it.
+Nexus had no reading for that time, for example while a device or DATOMS was down. If the asset moved to another project, the time slot of the move is also empty. Nexus shows the gap and never fills it.
 
 **Why does an asset have no pin?**
 DATOMS sent no position, or the type's position is hidden for privacy (section 13). Find the asset in the asset list.
 
-**The values on the project page do not change.**
-Reload the page. Automatic updates on this page are coming soon. The energy page refreshes every minute.
+**The values on a page do not change.**
+The portfolio map, the project page, the energy page, the latest values in the data explorer and Notifications update by themselves every minute. The equipment table and the device card do not yet: reload the page. If the time next to a value is old, DATOMS has sent nothing newer.
 
 **An asset moved to my project, but I cannot see its older history.**
 History stays with the project the asset belonged to at that time. You see the readings from after the move.
