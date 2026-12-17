@@ -199,6 +199,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await reports(asset['A_withheld'], [carHz, carLat]);
       await reports(asset['A_site'], [dgHz]);
       await reports(asset['moved'], [dgHz]);
+      // First seen before A's period and last seen after it: A's own history shows that it was reported there (Q70).
+      await admin.query(
+        `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
+         VALUES ($1, date_trunc('day', $2::timestamptz AT TIME ZONE 'Asia/Dubai') AT TIME ZONE 'Asia/Dubai',
+                 '{"di_hz": {"min": 50, "max": 50, "avg": 50, "last": 50, "n": 1}}', 1)`,
+        [asset['moved'], new Date(moveAt.getTime() - 3 * DAY).toISOString()],
+      );
       const dgOld = await param('DG Set', 'di_old');
       await admin.query(
         `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at, first_seen_at)
@@ -463,7 +470,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             context: 'explorer',
             description: text('Past key'),
           });
-        created(await send('di_hz')); // seen since (last_seen_at is recent)
+        created(await send('di_hz')); // in the daily rollups of A's period
         const old = await send('di_old'); // last seen 20 days before the move, before A's period began
         expect(old.statusCode).toBe(422);
         expect(old.json()).toMatchObject({

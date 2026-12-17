@@ -135,6 +135,7 @@ export class DataIssuesService {
         // 2. The asset (Q110): no time, in this project now; a time, inside a period of this project (a past one
         // only for holders of telemetry.history) or before the first one while the asset is still in it (Q143). Never retired, never without a project.
         let assetTypeId: string | null = null;
+        let periodId: string | null = null;
         if (assetId !== null) {
           const range = dataFrom !== null ? { from: dataFrom, to: dataTo } : null;
           const asset = await this.repo.reportableAsset(
@@ -147,6 +148,7 @@ export class DataIssuesService {
           );
           if (asset === null) throw new NotFoundException(NOT_FOUND_TEXT);
           assetTypeId = asset.source_type_id;
+          periodId = asset.period_id;
         }
         // 3. The parameter: one the asset reported while it was in this project (Q70), not hidden; a position key only
         // where positions are shown. The settings are read for every request with a key, so the answer takes the same
@@ -154,7 +156,13 @@ export class DataIssuesService {
         if (parameterKey !== null) {
           if (assetId === null) throw parameterNotAvailable(); // the DTO refuses this first
           const live = await loadLiveSettings(db);
-          const reported = await this.repo.parameterReported(db, projectId, assetId, parameterKey);
+          const reported = await this.repo.parameterReported(
+            db,
+            projectId,
+            assetId,
+            periodId,
+            parameterKey,
+          );
           const shown =
             !isLocationKey(parameterKey) ||
             isLocationShown(live.reviewedCategoryIds, live.withheldCategoryIds, assetTypeId);

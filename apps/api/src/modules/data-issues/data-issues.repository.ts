@@ -33,6 +33,8 @@ export interface StoredReport {
 export interface ReportableAsset {
   id: string;
   source_type_id: string | null;
+  /** The `core.asset_project_period` the reported time lies in; null when the report has no time. */
+  period_id: string | null;
 }
 
 /** The time the reporter looked at: one reading (`to` null) or a chart range `[from, to)`. */
@@ -174,7 +176,7 @@ export class DataIssuesRepository {
         .select(['a.id', 'a.source_type_id'])
         .where(sql<SqlBool>`a.project_id = pr.id`)
         .executeTakeFirst();
-      return row ?? null;
+      return row ? { ...row, period_id: null } : null;
     }
     const from = sql`${range.from}::timestamptz`;
     const end =
@@ -188,7 +190,7 @@ export class DataIssuesRepository {
       .$if(!pastPeriods, (q) =>
         q.where(sql<SqlBool>`a.project_id = pr.id`).where('pp.valid_to', 'is', null),
       )
-      .select(['a.id', 'a.source_type_id'])
+      .select(['a.id', 'a.source_type_id', 'pp.id as period_id'])
       .where(
         sql<SqlBool>`CASE WHEN pp.valid_to IS NULL THEN ${openPeriodOwnsSql('pp', from)}
           ELSE pp.valid_to > pp.valid_from AND pp.valid_from <= ${from} AND ${end} END`,
@@ -203,12 +205,14 @@ export class DataIssuesRepository {
    * Step 3: does the asset report this key (a `telemetry.asset_parameter` row, never a hard-coded list) whose
    * dictionary row is not hidden? The key is matched exactly as stored. It must have been reported while the asset was
    * in the project the report is about (`parameterInPeriodSql`, the rule of the explorer's parameter list; security
-   * review L2, Q70), so a key the asset reported only in another project is refused like an unknown one.
+   * review L2, Q70), so a key the asset reported only in another project is refused like an unknown one. `periodId` is
+   * the period the reported time lies in (`reportableAsset`); null (no time) means any period of the project.
    */
   async parameterReported(
     trx: Database,
     projectId: string,
     assetId: string,
+    periodId: string | null,
     key: string,
   ): Promise<boolean> {
     const row = await trx
@@ -221,6 +225,7 @@ export class DataIssuesRepository {
       .where('p.key', '=', key)
       .where('p.is_hidden', '=', false)
       .where(parameterInPeriodSql())
+      .$if(periodId !== null, (q) => q.where('pp.id', '=', periodId))
       .limit(1)
       .executeTakeFirst();
     return row !== undefined;

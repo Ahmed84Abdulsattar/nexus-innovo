@@ -119,13 +119,29 @@ export function openPeriodOwnsSql(period: string, at: RawBuilder<unknown>) {
  * (Q70, docs/08 section 4): the asset reported it at some time from the period's start to its end. `ap` is the
  * `telemetry.asset_parameter` row and `p` its `telemetry.parameter` row. The ONE place of that rule: the parameter list
  * and the parameter check of a data issue report.
- *   - A closed period: not empty, first seen before its end, last seen from its start on.
+ *   - A closed period: not empty, first seen before its end, last seen from its start on. When neither of the two
+ *     sightings lies inside it (first seen before it, last seen after it), they prove nothing about the time between,
+ *     so the history must: a rollup with the key whose whole bucket lies inside the period. Without one the name is
+ *     hidden; that includes every key that is never a number, because rollups hold numbers only. The Dubai days of the
+ *     period are read from `rollup_1d` (built from the hours, so it has the same keys) and the hours of `rollup_1h`
+ *     only near its two ends, where no whole day lies inside it or the day may not be combined yet: a name that was
+ *     not reported needs every row, and the hours of 90 days took a second.
  *   - The open period: last seen since its start, or the asset's first period (`openPeriodOwnsSql`). `last_seen_at` is
  *     refreshed only daily, so right after a move the latest values decide: a key in them, read since the start, counts.
  */
 export function parameterInPeriodSql() {
+  // Two index ranges, not one with OR: as a filter it would run after the costly test of `stats`.
+  const hourly = (nearAnEnd: RawBuilder<unknown>) => sql`EXISTS (SELECT 1 FROM telemetry.rollup_1h h
+                    WHERE h.asset_id = ap.asset_id AND h.bucket >= pp.valid_from
+                      AND h.bucket <= pp.valid_to - interval '1 hour' AND ${nearAnEnd} AND h.stats ? p.key)`;
   return sql<boolean>`(CASE WHEN pp.valid_to IS NOT NULL
     THEN pp.valid_to > pp.valid_from AND ap.first_seen_at < pp.valid_to AND ap.last_seen_at >= pp.valid_from
+      AND (ap.first_seen_at >= pp.valid_from OR ap.last_seen_at < pp.valid_to
+        OR EXISTS (SELECT 1 FROM telemetry.rollup_1d d
+                    WHERE d.asset_id = ap.asset_id AND d.bucket >= pp.valid_from
+                      AND d.bucket <= pp.valid_to - interval '1 day' AND d.stats ? p.key)
+        OR ${hourly(sql`h.bucket < pp.valid_from + interval '1 day'`)}
+        OR ${hourly(sql`h.bucket >= pp.valid_to - interval '2 days'`)})
     ELSE ${openPeriodOwnsSql('pp', sql`ap.last_seen_at`)}
       OR EXISTS (SELECT 1 FROM telemetry.latest_packet lp
                   WHERE lp.asset_id = ap.asset_id AND coalesce(lp.values_ts, lp.ts) >= pp.valid_from

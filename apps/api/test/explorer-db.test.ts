@@ -939,6 +939,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
              SELECT $1, id, $3, $4 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
             [id, key, at(daysAgo), at(40)], // first seen before every period: these cases are about the last time
           );
+          // Also reported 25 days ago, so a period around that day names the key whatever its last time is (Q70).
+          if (daysAgo < 25) await rollup1d(id, [25], key);
         }
         return id;
       }

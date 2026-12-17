@@ -99,5 +99,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await run(r); // zz_a was last reported by the second poll
       expect(await seen()).toEqual({ zz_a: [at(59), at(58)], zz_b: [at(57), at(57)] });
     });
+
+    it('a worker that restarts more often than daily refreshes what is a day behind, and only that', async () => {
+      const DAY = 24 * 60;
+      const c = fakeConnector((call) =>
+        call === 1
+          ? [batch([reading(DG, at(5), { zz_a: 1 })])]
+          : [batch([reading(DG, at(5 - DAY - call), { zz_a: 1, zz_b: 1 })])],
+      );
+      await run(makePoller(rig.db, c, {}, { t: base }));
+      // The next process starts a day later. Its own daily refresh would be another day away.
+      await run(makePoller(rig.db, c, {}, { t: base + (DAY + 10) * MIN }));
+      const second = at(5 - DAY - 2);
+      expect(await seen()).toEqual({ zz_a: [at(5), second], zz_b: [second, second] });
+      // And once more: nothing is a day behind, so nothing is written.
+      await run(makePoller(rig.db, c, {}, { t: base + (DAY + 11) * MIN }));
+      expect(await seen()).toEqual({ zz_a: [at(5), second], zz_b: [second, second] });
+    });
   },
 );

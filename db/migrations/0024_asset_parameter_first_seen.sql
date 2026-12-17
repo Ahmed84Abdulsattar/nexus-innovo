@@ -5,9 +5,11 @@
 --     the asset reported while it was in that project (docs/08 section 4).
 --   * NOT NULL with DEFAULT now(): a writer that does not set it stores the latest possible time, which can only hide a
 --     name from a past project, never show one too many. A constant default does not rewrite the table.
---   * Backfill: first_seen_at = last_seen_at. The true first time is not known for stored rows and is never later than
---     the last one, so a past project may miss a name (until production data arrives there is none) but never gets one
---     it must not see. Packets are not searched for a better value: production starts empty.
+--   * Backfill: first_seen_at = last_seen_at. The true first time is not known for stored rows, so a past project may
+--     miss a name. The stored last_seen_at values are the times of the WRITE (first poll, daily refresh), not of the
+--     reading, so for an asset that moved before this migration they can lie after the move although the last reading
+--     with the key was before it: its new project can then be shown an old name. Nothing is corrected here: only
+--     throwaway local data has such rows, production starts empty.
 -- Grants: none needed. nexus_worker has table-level INSERT and UPDATE and both service roles table-level SELECT
 -- (db/roles.sql), which cover a new column.
 
