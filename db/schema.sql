@@ -1145,11 +1145,13 @@ CREATE TABLE telemetry.parameter (
 -- Which parameters each asset reports (filled automatically, used by explorer pickers).
 -- parameter_id points at the dictionary row for the asset's own source type (docs/adr/0011).
 -- Write rule (docs/06 section 4): INSERT only new (asset, parameter) pairs (the worker keeps the known
--- pairs in memory); refresh last_seen_at at most once a day. Never update it on every poll.
+-- pairs in memory); refresh last_seen_at at most once a day. Never update it on every poll. Both times are device
+-- times (DATOMS data.time) and only widen: a project sees a name only when the two reach into its time (Q70, docs/08).
 CREATE TABLE telemetry.asset_parameter (
   asset_id      uuid NOT NULL REFERENCES core.asset(id) ON DELETE CASCADE,
   parameter_id  int  NOT NULL REFERENCES telemetry.parameter(id),
   last_seen_at  timestamptz NOT NULL DEFAULT now(),
+  first_seen_at timestamptz NOT NULL DEFAULT now(),  -- earliest reading with this key (migration 0024)
   PRIMARY KEY (asset_id, parameter_id)
 );
 

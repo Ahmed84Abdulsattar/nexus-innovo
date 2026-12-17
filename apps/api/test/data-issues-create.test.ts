@@ -183,7 +183,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const reports = async (assetId: string | undefined, ids: number[]): Promise<void> => {
         for (const id of ids) {
           await admin.query(
-            'INSERT INTO telemetry.asset_parameter (asset_id, parameter_id) VALUES ($1, $2)',
+            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, first_seen_at)
+         VALUES ($1, $2, now() - interval '400 days')`,
             [assetId, id],
           );
         }
@@ -200,7 +201,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await reports(asset['moved'], [dgHz]);
       const dgOld = await param('DG Set', 'di_old');
       await admin.query(
-        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at) VALUES ($1, $2, $3)`,
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at, first_seen_at)
+         VALUES ($1, $2, $3, $3)`,
         [asset['moved'], dgOld, new Date(moveAt.getTime() - 20 * DAY).toISOString()],
       );
 

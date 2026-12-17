@@ -114,6 +114,24 @@ export function openPeriodOwnsSql(period: string, at: RawBuilder<unknown>) {
                     WHERE old.asset_id = ${p('asset_id')} AND old.valid_to IS NOT NULL))`;
 }
 
+/**
+ * Whether the period `pp` (an alias of `core.asset_project_period`) may see the NAME of a parameter the asset reports
+ * (Q70, docs/08 section 4): the asset reported it at some time from the period's start to its end. `ap` is the
+ * `telemetry.asset_parameter` row and `p` its `telemetry.parameter` row. The ONE place of that rule: the parameter list
+ * and the parameter check of a data issue report.
+ *   - A closed period: not empty, first seen before its end, last seen from its start on.
+ *   - The open period: last seen since its start, or the asset's first period (`openPeriodOwnsSql`). `last_seen_at` is
+ *     refreshed only daily, so right after a move the latest values decide: a key in them, read since the start, counts.
+ */
+export function parameterInPeriodSql() {
+  return sql<boolean>`(CASE WHEN pp.valid_to IS NOT NULL
+    THEN pp.valid_to > pp.valid_from AND ap.first_seen_at < pp.valid_to AND ap.last_seen_at >= pp.valid_from
+    ELSE ${openPeriodOwnsSql('pp', sql`ap.last_seen_at`)}
+      OR EXISTS (SELECT 1 FROM telemetry.latest_packet lp
+                  WHERE lp.asset_id = ap.asset_id AND coalesce(lp.values_ts, lp.ts) >= pp.valid_from
+                    AND lp.values ? p.key) END)`;
+}
+
 /** Raw SQL fragments of the ADR 0013 freshness labels. `lp` = latest_packet, `t` = asset_type. */
 export function freshnessSql(s: LiveSettings) {
   const secs = (n: number) => sql`${n}::double precision`;
