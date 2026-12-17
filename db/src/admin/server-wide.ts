@@ -3,8 +3,8 @@ import { MIGRATIONS_DIR, readSql, ROLES_FILE, SCHEMA_FILE, SEEDS_DIR } from './p
 import { SERVER_WIDE_ALLOW_LIST, type AllowedStatement } from './server-wide-allow-list.js';
 
 /**
- * Finds SQL that changes the whole PostgreSQL server, not one database (Q73): roles and role memberships, default
- * privileges of another role, server settings, databases and tablespaces. Every e2e run and every test database applies
+ * Finds SQL that changes the whole PostgreSQL server, not one database (Q73): roles and role memberships, everything a
+ * role owns, default privileges of another role, server settings, databases and tablespaces and the rights on them. Every e2e run and every test database applies
  * these files to the developer's server, so such a statement would reach `nexus` before anyone reviewed it.
  *
  * It reads words, not text: comments and strings are skipped, so case, line breaks and comments between two words make
@@ -26,7 +26,7 @@ interface Token {
 }
 
 const TOKEN =
-  /(?<comment>--[^\n]*)|(?<block>\/\*)|[eE]'(?<escaped>(?:\\[\s\S]|''|[^'\\])*)'|'(?<plain>(?:''|[^'])*)'|(?<tag>\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$)|(?<ident>"(?:""|[^"])*")|(?<word>%?[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)|(?<space>\s+)|(?<symbol>[\s\S])/y;
+  /(?<comment>--[^\r\n]*)|(?<block>\/\*)|[eE]'(?<escaped>(?:\\[\s\S]|''|[^'\\])*)'|'(?<plain>(?:''|[^'])*)'|(?<tag>\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$)|(?<ident>"(?:""|[^"])*")|(?<word>(?:%(?:\d+\$)?)?[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)|(?<space>\s+)|(?<symbol>[\s\S])/y;
 
 function tokenize(sql: string, firstLine: number): Token[] {
   const out: Token[] = [];
@@ -79,27 +79,58 @@ const OBJECTS: Record<string, readonly string[]> = {
   ALTER: ['ROLE', 'USER', 'GROUP', 'DATABASE', 'TABLESPACE', 'SYSTEM'],
   DROP: ['ROLE', 'USER', 'GROUP', 'DATABASE', 'TABLESPACE'],
 };
+/** What a GRANT can name that is not inside one database. */
+const SERVER_OBJECTS = ['DATABASE', 'TABLESPACE', 'PARAMETER'];
+/** A statement starts after nothing, or after one of these in a body. */
+const BEFORE_STATEMENT = ['BEGIN', 'THEN', 'ELSE', 'LOOP'];
 
-const STARTS = new Set([...Object.keys(OBJECTS), 'GRANT', 'REVOKE']);
+const STARTS = new Set([...Object.keys(OBJECTS), 'REASSIGN', 'GRANT', 'REVOKE']);
 
 /** Is the statement that starts at `t[0]` one of the server-wide ones? */
 function isServerWide(t: Token[]): boolean {
   const word = (i: number): string => (t[i]?.kind === 'word' ? t[i].text : '');
   // `DROP %s x` in a format(): what it drops is not known, so it counts.
   if (word(0) in OBJECTS && word(1).startsWith('%')) return true;
-  if (OBJECTS[word(0)]?.includes(word(1))) return !(word(1) === 'USER' && word(2) === 'MAPPING'); // a foreign server
+  if (OBJECTS[word(0)]?.includes(word(1))) {
+    // A user mapping belongs to a foreign server, but `CREATE USER mapping` makes a user with that name.
+    return !(word(1) === 'USER' && word(2) === 'MAPPING' && ['FOR', 'IF'].includes(word(3)));
+  }
+  // Everything a role owns or was granted, shared objects too. `ALTER TABLE t DROP owned` has no BY.
+  if ((word(0) === 'DROP' || word(0) === 'REASSIGN') && word(1) === 'OWNED') return word(2) === 'BY';
   if (word(0) === 'ALTER' && word(1) === 'DEFAULT' && word(2) === 'PRIVILEGES') {
     return word(3) === 'FOR' && (word(4) === 'ROLE' || word(4) === 'USER');
   }
   if ((word(0) === 'GRANT' || word(0) === 'REVOKE') && word(1) !== 'OPTION') {
     // A grant on an object always has ON before TO or FROM; a role membership never has it.
-    const next = t.find((x) => x.kind === 'word' && ['ON', 'TO', 'FROM'].includes(x.text));
-    return next !== undefined && next.text !== 'ON';
+    const next = t.findIndex((x) => x.kind === 'word' && ['ON', 'TO', 'FROM'].includes(x.text));
+    if (next < 0) return false;
+    return t[next]!.text !== 'ON' || SERVER_OBJECTS.includes(word(next + 1));
   }
   return false;
 }
 
-function scan(tokens: Token[], found: ServerWideStatement[], inBody: boolean): void {
+/**
+ * Does the statement at `i` change the role the rest of the file runs as? Migrations and roles.sql run as
+ * nexus_migrator on an administrator's connection, so RESET ROLE (or any SET ROLE, also NONE) gives them its rights.
+ */
+function changesSessionRole(t: Token[], i: number): boolean {
+  const before = t[i - 1];
+  if (before && !(before.kind === 'word' && BEFORE_STATEMENT.includes(before.text))) return false;
+  const words = t.slice(i, i + 4).map((x) => (x.kind === 'word' ? x.text : ''));
+  if (words[0] !== 'SET' && words[0] !== 'RESET') return false;
+  if (words[0] === 'SET' && (words[1] === 'LOCAL' || (words[1] === 'SESSION' && words[2] !== 'AUTHORIZATION'))) {
+    words.splice(1, 1);
+  }
+  return words[1] === 'ROLE' || (words[1] === 'SESSION' && words[2] === 'AUTHORIZATION');
+}
+
+interface Found {
+  statements: ServerWideStatement[];
+  /** Whether statements that change the session's role count too. */
+  sessionRole: boolean;
+}
+
+function scan(tokens: Token[], found: Found, inBody: boolean): void {
   const dynamic = inBody && tokens.some((t) => t.kind === 'word' && t.text === 'EXECUTE');
   let start = 0;
   for (let end = 0; end <= tokens.length; end++) {
@@ -107,16 +138,20 @@ function scan(tokens: Token[], found: ServerWideStatement[], inBody: boolean): v
     const statement = tokens.slice(start, end);
     start = end + 1;
     // Anywhere in the statement: in a body it can follow THEN, ELSE, BEGIN or LOOP. The rest belongs to it.
-    const at = statement.findIndex((t, i) => STARTS.has(t.text) && isServerWide(statement.slice(i)));
+    const at = statement.findIndex(
+      (t, i) =>
+        (STARTS.has(t.text) && isServerWide(statement.slice(i))) ||
+        (found.sessionRole && changesSessionRole(statement, i)),
+    );
     if (at >= 0) {
-      found.push({ line: statement[at]!.line, text: statement.slice(at).map(show).join(' ') });
+      found.statements.push({ line: statement[at]!.line, text: statement.slice(at).map(show).join(' ') });
     }
     scanStrings(statement, found, dynamic);
   }
 }
 
 /** Strings PostgreSQL runs as SQL: a DO body, a function body (after AS), and the strings a body may EXECUTE. */
-function scanStrings(statement: Token[], found: ServerWideStatement[], dynamic: boolean): void {
+function scanStrings(statement: Token[], found: Found, dynamic: boolean): void {
   const words = statement.filter((t) => t.kind === 'word').map((t) => t.text);
   const isDo = words[0] === 'DO';
   const isFunction = words[0] === 'CREATE' && words.some((w) => w === 'FUNCTION' || w === 'PROCEDURE');
@@ -130,9 +165,9 @@ function scanStrings(statement: Token[], found: ServerWideStatement[], dynamic: 
     });
   } else if (dynamic && strings.length > 0 && !words.includes('RAISE')) {
     // Joined without and with a space: 'CREATE RO' || 'LE x', and format('%s %s', 'DROP', 'ROLE x').
-    const before = found.length;
+    const before = found.statements.length;
     for (const glue of ['', ' ']) {
-      if (found.length === before) {
+      if (found.statements.length === before) {
         scan(tokenize(strings.map((s) => s.text).join(glue), strings[0]!.line), found, true);
       }
     }
@@ -142,17 +177,17 @@ function scanStrings(statement: Token[], found: ServerWideStatement[], dynamic: 
 const show = (t: Token): string =>
   t.kind === 'word' ? t.text.toLowerCase() : t.kind === 'string' ? `'${t.text}'` : t.text;
 
-/** The server-wide statements of one SQL text, in order. */
-export function findServerWide(sql: string): ServerWideStatement[] {
-  const found: ServerWideStatement[] = [];
+/** The server-wide statements of one SQL text, in order; with `sessionRole` also those that change the session's role. */
+export function findServerWide(sql: string, sessionRole = false): ServerWideStatement[] {
+  const found: Found = { statements: [], sessionRole };
   scan(tokenize(sql, 1), found, false);
-  return found;
+  return found.statements;
 }
 
 /** The string and template literals of a TypeScript seed, each read as SQL. */
 export function findServerWideInTypeScript(source: string): ServerWideStatement[] {
   const found: ServerWideStatement[] = [];
-  const literal = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`((?:\\[\s\S]|[^`\\])*)`|'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"/g;
+  const literal = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|`((?:\\[\s\S]|[^`\\])*)`|'((?:\\.|[^'\\\n])*)'|"((?:\\.|[^"\\\n])*)"/g;
   for (const m of source.matchAll(literal)) {
     const text = m[1] ?? m[2] ?? m[3];
     if (text === undefined) continue; // a comment
@@ -162,7 +197,12 @@ export function findServerWideInTypeScript(source: string): ServerWideStatement[
   return found;
 }
 
-/** Every file a test run or a deploy applies to a server: `db/`-relative name and text. */
+/** What a folder may hold: anything else could run (node-pg-migrate also runs .js and .ts) and would not be read here. */
+const EXTENSIONS: Record<string, readonly string[]> = { migrations: ['.sql'], seeds: ['.sql', '.ts'] };
+const isReadable = (file: string): boolean =>
+  EXTENSIONS[file.split('/')[0]!]?.some((end) => file.endsWith(end)) ?? true;
+
+/** Every file a test run or a deploy applies to a server: `db/`-relative name and text (empty when it is refused). */
 function readFiles(): Record<string, string> {
   const files: Record<string, string> = {
     'roles.sql': readSql(ROLES_FILE),
@@ -172,14 +212,17 @@ function readFiles(): Record<string, string> {
     ['migrations', MIGRATIONS_DIR],
     ['seeds', SEEDS_DIR],
   ] as const) {
-    for (const f of readdirSync(dir).sort()) files[`${name}/${f}`] = readSql(`${dir}/${f}`);
+    for (const f of readdirSync(dir).sort()) {
+      files[`${name}/${f}`] = isReadable(`${name}/${f}`) ? readSql(`${dir}/${f}`) : '';
+    }
   }
   return files;
 }
 
 /**
- * The check `pnpm db:check` runs before it applies anything: one problem for each server-wide statement that is not on
- * the allow-list, and for each allow-list entry that no longer matches a statement. Empty when all is well.
+ * The check that runs before anything is applied (`pnpm db:check`, `migrate()` up, a new test template): one problem for
+ * each server-wide statement that is not on the allow-list, for each file of another type than the folder may hold, and
+ * for each allow-list entry that no longer matches a statement. Empty when all is well.
  */
 export function serverWideProblems(
   files: Record<string, string> = readFiles(),
@@ -188,7 +231,9 @@ export function serverWideProblems(
   const problems: string[] = [];
   const unused = new Set(allowed);
   for (const [file, text] of Object.entries(files)) {
-    const statements = file.endsWith('.ts') ? findServerWideInTypeScript(text) : findServerWide(text);
+    const statements = file.endsWith('.ts')
+      ? findServerWideInTypeScript(text)
+      : findServerWide(text, !file.startsWith('seeds/'));
     for (const s of statements) {
       const entry = allowed.find((a) => a.file === file && a.statement === s.text);
       if (entry) unused.delete(entry);
@@ -201,8 +246,18 @@ export function serverWideProblems(
       'Remove the statement, or add it with its reason to db/src/admin/server-wide-allow-list.ts (the reviewer decides).',
     );
   }
+  for (const file of Object.keys(files).filter((f) => !isReadable(f))) {
+    const allowedEnds = EXTENSIONS[file.split('/')[0]!]!.join(' or ');
+    problems.push(`db/${file}: not a ${allowedEnds} file, so it is not checked. Remove it or move it out of this folder.`);
+  }
   for (const a of unused) {
     problems.push(`db/src/admin/server-wide-allow-list.ts: no longer in db/${a.file}, remove the entry: ${a.statement}`);
   }
   return problems;
+}
+
+/** Throws when `serverWideProblems` finds something. Called before SQL of `db/` is applied to a server. */
+export function assertNoServerWide(): void {
+  const problems = serverWideProblems();
+  if (problems.length > 0) throw new Error(problems.join('\n'));
 }
