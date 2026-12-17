@@ -57,6 +57,8 @@ test('no query puts a log line, a user or an address in an alert', () => {
   const queries = [...alerts.matchAll(/query: '''\n([\s\S]*?)'''/g)].map((m) => m[1]);
   assert.equal(queries.length, 8);
   for (const query of queries) {
+    // L9: each rule reads one app or job, whatever other containers write.
+    assert.match(query, /^ContainerAppConsoleLogs\n\| where __SOURCE__\n/);
     const last = query.trim().split('\n').at(-1);
     assert.match(last, /^\| summarize Hits = count\(\)( by (Job|Code|Problem))?$/);
   }
@@ -64,9 +66,9 @@ test('no query puts a log line, a user or an address in an alert', () => {
 
 test('the web config takes plain https origins only', () => {
   const template = read('apps/web/public/staticwebapp.config.json');
-  const good = { apiOrigin: 'https://api.example', signInOrigin: 'https://sign-in.example' };
+  const good = { apiOrigin: 'https://api.example', signInOrigin: 'https://login.microsoftonline.com' };
   const filled = fillConfig(template, good);
-  assert.ok(filled.includes("connect-src 'self' https://api.example https://sign-in.example "));
+  assert.ok(filled.includes("connect-src 'self' https://api.example https://login.microsoftonline.com "));
   for (const apiOrigin of [
     undefined,
     '',
@@ -76,5 +78,8 @@ test('the web config takes plain https origins only', () => {
     'https://*.example',
   ]) {
     assert.throws(() => fillConfig(template, { ...good, apiOrigin }));
+  }
+  for (const signInOrigin of [undefined, '', 'https://login.example', 'http://login.microsoftonline.com']) {
+    assert.throws(() => fillConfig(template, { ...good, signInOrigin }), /SIGN_IN_ORIGIN/);
   }
 });

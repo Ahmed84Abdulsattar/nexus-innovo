@@ -27,21 +27,17 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Only main, and only a commit that passed CI
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_REF" != 'refs/heads/main' ]; then
-            echo '::error::start this workflow from main'
-            exit 1
-          fi
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=success" --jq '.total_count')
-          if [ "$passed" -lt 1 ]; then
-            echo '::error::ci.yml has not passed for this commit on main'
-            exit 1
-          fi
+        run: node infra/scripts/release-checks.mjs dev-commit
+      - name: The GitHub environment is protected
+        run: node infra/scripts/release-checks.mjs environment dev
 
   # Build and scan. This job runs code of the repository and its packages, so it has no Azure rights.
   images:
@@ -50,6 +46,11 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    # Every app writes only its own line; the release job compares the files with these checksums (M3).
+    outputs:
+      api: ${{ steps.save.outputs.api }}
+      worker: ${{ steps.save.outputs.worker }}
+      migrate: ${{ steps.save.outputs.migrate }}
     strategy:
       matrix:
         include:
@@ -71,9 +72,13 @@ jobs:
       - name: The image does not run as root
         run: test "$(docker image inspect --format '{{.Config.User}}' "nexus-$APP:$GITHUB_SHA")" = '65532:65532'
       - name: Save
+        id: save
         run: |
+          set -euo pipefail
           mkdir out
           docker save "nexus-$APP:$GITHUB_SHA" --output "out/$APP.tar"
+          sum=$(sha256sum "out/$APP.tar" | cut -d ' ' -f 1)
+          echo "$APP=$sum" >> "$GITHUB_OUTPUT"
       # Fails on a known high or critical problem that has a fix, and on any secret in a layer or setting.
       - name: Scan
         run: >-
@@ -110,5 +115,6 @@ jobs:
     with:
       environment: dev
       sha: ${{ github.sha }}
+      image_sums: ${{ toJSON(needs.images.outputs) }}
       push_only: ${{ inputs.push_only }}
       confirm_database: ${{ inputs.confirm_database }}

@@ -2,7 +2,11 @@
 # Sign-in is OIDC: GitHub proves "this repository, this environment" and Azure gives a short-lived token. There is
 # no stored Azure credential. AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID are variables of the
 # GitHub environment; they are ids, not secrets.
-# This job installs no package and builds nothing: it only moves finished artifacts.
+# This job installs no package and builds nothing: it checks finished artifacts, then moves them. Everything that
+# can be checked without Azure is checked before the sign-in (L1).
+# Further variables of the GitHub environment: REGISTRY_NAME, EXPECTED_API_ORIGIN, EXPECTED_SIGN_IN_ORIGIN,
+# EXPECTED_ENTRA_TENANT_ID, EXPECTED_ENTRA_WEB_CLIENT_ID, EXPECTED_ENTRA_API_SCOPE; prod only:
+# SOURCE_REGISTRY_NAME, the one registry prod may copy from (docs/runbooks/release.md section 2).
 name: release
 
 on:
@@ -16,6 +20,10 @@ on:
         required: true
       dev_run_id:
         description: Prod only. The deploy-dev run whose images are promoted
+        type: string
+        default: ''
+      image_sums:
+        description: Dev only. JSON with the SHA-256 of each image file, from the job that built it
         type: string
         default: ''
       push_only:
@@ -43,25 +51,54 @@ jobs:
     env:
       ENVIRONMENT: ${{ inputs.environment }}
       SHA: ${{ inputs.sha }}
+      REGISTRY_NAME: ${{ vars.REGISTRY_NAME }}
+      SKIP_MIGRATIONS: ${{ inputs.skip_migrations }}
     steps:
       # Placeholder runs overwrite secrets if misused; an Owner does them by hand (azure-environment.md 4.2).
       - name: No placeholder run
         run: test -z "${NEXUS_VAULT_PLACEHOLDERS:-}"
+      # The scripts come from today's main, also on a way back: an old release must not bring old checks.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - name: The header file of the released commit, to compare with
+        if: ${{ !inputs.push_only }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
           ref: ${{ inputs.sha }}
+          path: released
+          sparse-checkout: apps/web/public/staticwebapp.config.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
 
-      - name: Download the scanned images (dev)
+      # By exact name, each into its own folder: one file can never replace another (M3).
+      - name: Download the api image (dev)
         if: ${{ inputs.environment == 'dev' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: image-*
-          path: images
-          merge-multiple: true
+          name: image-api
+          path: images/api
+      - name: Download the worker image (dev)
+        if: ${{ inputs.environment == 'dev' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-worker
+          path: images/worker
+      - name: Download the migrate image (dev)
+        if: ${{ inputs.environment == 'dev' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-migrate
+          path: images/migrate
+      - name: The image files are the scanned ones (dev)
+        if: ${{ inputs.environment == 'dev' }}
+        env:
+          IMAGE_SUMS: ${{ inputs.image_sums }}
+        run: node infra/scripts/release-checks.mjs images images
+
       - name: Download the image digests of the dev release (prod)
         if: ${{ inputs.environment == 'prod' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -70,6 +107,27 @@ jobs:
           path: dev-release
           run-id: ${{ inputs.dev_run_id }}
           github-token: ${{ github.token }}
+      - name: The digests belong to this commit and to the dev registry (prod)
+        if: ${{ inputs.environment == 'prod' }}
+        env:
+          SOURCE_REGISTRY_NAME: ${{ vars.SOURCE_REGISTRY_NAME }}
+        run: node infra/scripts/release-checks.mjs sources dev-release/release.json > sources.txt
+
+      - name: Download the web app
+        if: ${{ !inputs.push_only }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: web-${{ inputs.environment }}
+          path: web
+      - name: The web app was built for this environment
+        if: ${{ !inputs.push_only }}
+        env:
+          API_ORIGIN: ${{ vars.EXPECTED_API_ORIGIN }}
+          SIGN_IN_ORIGIN: ${{ vars.EXPECTED_SIGN_IN_ORIGIN }}
+          ENTRA_TENANT_ID: ${{ vars.EXPECTED_ENTRA_TENANT_ID }}
+          ENTRA_WEB_CLIENT_ID: ${{ vars.EXPECTED_ENTRA_WEB_CLIENT_ID }}
+          ENTRA_API_SCOPE: ${{ vars.EXPECTED_ENTRA_API_SCOPE }}
+        run: node infra/scripts/release-checks.mjs web web released/apps/web/public/staticwebapp.config.json
 
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -77,16 +135,21 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      # A way back never runs migrations, and a newer release never skips them (L2).
+      - name: Forward, or a way back
+        if: ${{ !inputs.push_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node infra/scripts/release-checks.mjs direction
+
       - name: Push the images (dev)
         if: ${{ inputs.environment == 'dev' }}
-        env:
-          REGISTRY: ${{ vars.REGISTRY_NAME }}
         run: |
           set -euo pipefail
-          az acr login --name "$REGISTRY"
+          az acr login --name "$REGISTRY_NAME"
           for app in api worker migrate; do
-            docker load --input "images/$app.tar"
-            target="$REGISTRY.azurecr.io/nexus-$app"
+            docker load --input "images/$app/$app.tar"
+            target="$REGISTRY_NAME.azurecr.io/nexus-$app"
             docker tag "nexus-$app:$SHA" "$target:$SHA"
             docker push --quiet "$target:$SHA"
             image=$(docker image inspect --format '{{json .RepoDigests}}' "$target:$SHA" | jq -er --arg t "$target@" '.[] | select(startswith($t))')
@@ -96,22 +159,15 @@ jobs:
       # A copy inside Azure by digest: prod runs exactly the bytes that ran in dev.
       - name: Copy the images from the dev registry (prod)
         if: ${{ inputs.environment == 'prod' }}
-        env:
-          REGISTRY: ${{ vars.REGISTRY_NAME }}
         run: |
           set -euo pipefail
-          test "$(jq -er .sha dev-release/release.json)" = "$SHA"
-          for app in api worker migrate; do
-            source=$(jq -er --arg app "$app" '.images[$app]' dev-release/release.json)
-            if ! [[ "$source" =~ ^crnexus[a-z0-9]+\.azurecr\.io/nexus-$app@sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::release.json holds no valid $app image"
-              exit 1
-            fi
-            az acr import --name "$REGISTRY" --source "$source" --image "nexus-$app:$SHA" --force --output none
-            digest=$(az acr repository show --name "$REGISTRY" --image "nexus-$app:$SHA" --query digest --output tsv)
+          test "$(wc -l < sources.txt)" -eq 3
+          while read -r app source; do
+            az acr import --name "$REGISTRY_NAME" --source "$source" --image "nexus-$app:$SHA" --force --output none < /dev/null
+            digest=$(az acr repository show --name "$REGISTRY_NAME" --image "nexus-$app:$SHA" --query digest --output tsv < /dev/null)
             test "$digest" = "${source#*@}"
-            echo "${app^^}_IMAGE=$REGISTRY.azurecr.io/nexus-$app@$digest" >> "$GITHUB_ENV"
-          done
+            echo "${app^^}_IMAGE=$REGISTRY_NAME.azurecr.io/nexus-$app@$digest" >> "$GITHUB_ENV"
+          done < sources.txt
 
       - name: Write down what is released
         run: |
@@ -132,39 +188,38 @@ jobs:
         env:
           RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           CONFIRM_DATABASE: ${{ inputs.confirm_database }}
-          SKIP_MIGRATIONS: ${{ inputs.skip_migrations }}
-          WEB_API_ORIGIN: ${{ vars[format('{0}_API_ORIGIN', inputs.environment == 'prod' && 'PROD' || 'DEV')] }}
+          WEB_API_ORIGIN: ${{ vars.EXPECTED_API_ORIGIN }}
         run: node infra/scripts/release.mjs deploy "$ENVIRONMENT"
 
-      - name: Download the web app
-        if: ${{ !inputs.push_only }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: web-${{ inputs.environment }}
-          path: web
-      # Read when needed, hidden in the log, never stored.
-      - name: Read the deployment token of the web app
-        if: ${{ !inputs.push_only }}
-        id: web
-        run: |
-          set -euo pipefail
-          token=$(az staticwebapp secrets list --resource-group "rg-nexus-$ENVIRONMENT" --name "stapp-nexus-$ENVIRONMENT" --query properties.apiKey --output tsv)
-          test -n "$token"
-          echo "::add-mask::$token"
-          echo "token=$token" >> "$GITHUB_OUTPUT"
+      # Microsoft's upload client, pinned by digest (M2). The public action would start the same image without a
+      # fixed version, next to a job that can sign in to Azure. The container gets the deployment token and a
+      # read-only copy of the web app, nothing else: no GitHub token, no Azure sign-in.
+      # The token is read when needed, hidden in the log and never stored.
       - name: Deploy the web app
         if: ${{ !inputs.push_only }}
-        uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
-        with:
-          azure_static_web_apps_api_token: ${{ steps.web.outputs.token }}
-          action: upload
-          app_location: web
-          skip_app_build: true
-          skip_api_build: true
+        run: |
+          set -euo pipefail
+          DEPLOYMENT_TOKEN=$(az staticwebapp secrets list --resource-group "rg-nexus-$ENVIRONMENT" --name "stapp-nexus-$ENVIRONMENT" --query properties.apiKey --output tsv)
+          test -n "$DEPLOYMENT_TOKEN"
+          echo "::add-mask::$DEPLOYMENT_TOKEN"
+          export DEPLOYMENT_TOKEN
+          docker run --rm \
+            --mount "type=bind,source=$PWD/web/site,target=/work/site,readonly" \
+            --env DEPLOYMENT_TOKEN \
+            --env DEPLOYMENT_ACTION=upload \
+            --env DEPLOYMENT_PROVIDER=SwaCli \
+            --env REPOSITORY_BASE=/work \
+            --env APP_LOCATION=/work/site \
+            --env CONFIG_FILE_LOCATION=/work/site \
+            --env SKIP_APP_BUILD=true \
+            --env SKIP_API_BUILD=true \
+            --workdir /bin/staticsites \
+            --entrypoint /bin/staticsites/StaticSitesClient \
+            mcr.microsoft.com/appsvc/staticappsclient@sha256:c54976d8ae2afd77b24cb0bef15e7a24fc01ccc0b6ee2e2cfa0691e4a24518fd
       - name: The web app answers with its security headers
         if: ${{ !inputs.push_only }}
         env:
-          API_ORIGIN: ${{ vars[format('{0}_API_ORIGIN', inputs.environment == 'prod' && 'PROD' || 'DEV')] }}
+          API_ORIGIN: ${{ vars.EXPECTED_API_ORIGIN }}
         run: |
           set -euo pipefail
           host=$(az staticwebapp show --resource-group "rg-nexus-$ENVIRONMENT" --name "stapp-nexus-$ENVIRONMENT" --query defaultHostname --output tsv)
