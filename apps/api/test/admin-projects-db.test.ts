@@ -35,6 +35,13 @@ import { assertTimeZoneKnown, knownTimeZones } from '../src/modules/admin-projec
 const SAMPLE = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
 const NOBODY = '99999999-0000-4000-8000-000000000001';
+/** An id with letters in it, and `n` different unknown ids as a comma list. */
+const HEX_ID = 'abcdef00-0000-4000-8000-00000000000a';
+const manyIds = (n: number) =>
+  Array.from(
+    { length: n },
+    (_, i) => `abcdef00-0000-4000-8000-${String(i).padStart(12, '0')}`,
+  ).join(',');
 const NON_ADMINS = ['leadership', 'project_manager', 'site_user', 'viewer'] as const;
 const SQUARE = {
   type: 'Polygon',
@@ -356,6 +363,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect(ids).toContain(mine);
       expect(ids).not.toContain(theirs);
       expect(ids).not.toContain(loose);
+      // By id too: out of scope, in no project and unknown are all just not in the answer.
+      const byId = await call(
+        'GET',
+        `/admin/assets?ids=${[theirs, loose, mine, NOBODY].join(',')}`,
+        'project_manager',
+      );
+      expect(byId.statusCode, byId.body).toBe(200);
+      expect(adminAssetPageSchema.parse(byId.json()).items.map((a) => a.id)).toEqual([mine]);
+      for (const id of [theirs, loose, NOBODY]) {
+        const alone = await call('GET', `/admin/assets?ids=${id}`, 'project_manager');
+        expect(alone.statusCode).toBe(200);
+        expect(alone.json()).toEqual({ items: [], nextCursor: null });
+      }
       for (const asset of [theirs, loose]) {
         const res = await call('POST', `/admin/projects/${SAMPLE(1)}/assets`, 'project_manager', {
           assetIds: [asset],
@@ -605,6 +625,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       '/admin/assets?projectId=not-a-uuid',
       '/admin/assets?kind=widget',
       '/admin/assets?cursor=zzz',
+      '/admin/assets?ids=',
+      '/admin/assets?ids=not-a-uuid',
+      `/admin/assets?ids=${NOBODY},`,
+      `/admin/assets?ids=${NOBODY},%20${SAMPLE(1)}`,
+      // Twice, also in another case or as a repeated parameter.
+      `/admin/assets?ids=${NOBODY},${NOBODY}`,
+      `/admin/assets?ids=${HEX_ID},${HEX_ID.toUpperCase()}`,
+      `/admin/assets?ids=${NOBODY}&ids=${SAMPLE(1)}`,
+      `/admin/assets?ids=${manyIds(101)}`,
       '/admin/projects/not-a-uuid/sources',
     ])('GET %s', async (url) => {
       const res = await call('GET', url, 'admin');
@@ -1816,6 +1845,42 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect((await list('q=Asset')).items.length).toBeGreaterThan(0);
     });
 
+    it('GET /admin/assets?ids= reads exactly those assets, with the other filters and the paging', async () => {
+      const p = await makeProject({ name: 'Read by id' });
+      const inP = await makeAsset({ projectId: p.id });
+      const loose = await makeAsset();
+      const retired = await makeAsset({ projectId: p.id, retired: true });
+      await makeAsset({ projectId: p.id });
+      // A name no search finds by typing it, and one that cannot be cut at 100 characters.
+      await q(`UPDATE core.asset SET name = $2 WHERE id = $1`, inP, 'Unit\u00a077');
+      await q(
+        `UPDATE core.asset SET name = $2 WHERE id = $1`,
+        loose,
+        `${'x'.repeat(99)}\u{1F3D7} end`,
+      );
+      const list = async (query: string) => {
+        const res = await call('GET', `/admin/assets?${query}`, 'admin');
+        expect(res.statusCode, res.body).toBe(200);
+        return adminAssetPageSchema.parse(res.json());
+      };
+      const idsOf = async (query: string) => (await list(query)).items.map((a) => a.id);
+      const all = `ids=${[loose, retired, inP, NOBODY].join(',')}`;
+      expect((await list(all)).items).toMatchObject([
+        { id: inP, name: 'Unit\u00a077', projectId: p.id, projectName: 'Read by id' },
+        { id: loose, projectId: null, projectName: null },
+      ]);
+      expect((await idsOf(`${all}&includeRetired=true`)).sort()).toEqual(
+        [inP, loose, retired].sort(),
+      );
+      expect(await idsOf(`${all}&projectId=${p.id}`)).toEqual([inP]);
+      expect(await idsOf(`${all}&unassigned=true`)).toEqual([loose]);
+      expect(await idsOf(`ids=${inP.toUpperCase()}`)).toEqual([inP]);
+      const first = await list(`${all}&limit=1`);
+      expect(first.items.map((a) => a.id)).toEqual([inP]);
+      expect(await idsOf(`${all}&limit=1&cursor=${first.nextCursor}`)).toEqual([loose]);
+      expect(await idsOf(`ids=${manyIds(99)},${inP}&limit=100`)).toEqual([inP]);
+    });
+
     it('GET /admin/assets pages on from the longest asset name the worker stores, in a 3-byte script', async () => {
       const p = await makeProject({ name: 'Long asset names' });
       const ids = [await makeAsset({ projectId: p.id }), await makeAsset({ projectId: p.id })];
@@ -1850,6 +1915,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         `SELECT project_id, valid_from, valid_to FROM core.asset_project_period WHERE asset_id = $1 ORDER BY valid_from, valid_to NULLS LAST`,
         assetId,
       )) as Period[];
+    /** `now` is the database's own clock: Node's can be a millisecond behind the period that just opened. */
     const at = async (assetId: string, ts: string): Promise<string | null> =>
       (
         (await q(`SELECT core.asset_project_at($1, $2::timestamptz) AS p`, assetId, ts))[0] as {
@@ -1893,9 +1959,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
         )
       )[0];
       expect(edge).toEqual({ p: b.id, before: a.id });
-      expect(await at(asset, new Date().toISOString())).toBe(b.id);
+      expect(await at(asset, 'now')).toBe(b.id);
       // The unassigned and unknown cases.
-      expect(await at(NOBODY, new Date().toISOString())).toBeNull();
+      expect(await at(NOBODY, 'now')).toBeNull();
     });
 
     it('unassign closes the open period and opens none; assigning again opens a new one', async () => {
@@ -1912,7 +1978,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       const closed = await periods(asset);
       expect(closed).toHaveLength(1);
       expect(closed[0]!.valid_to).not.toBeNull();
-      expect(await at(asset, new Date().toISOString())).toBeNull();
+      expect(await at(asset, 'now')).toBeNull();
       expect((await move(a.id, [asset])).statusCode).toBe(200);
       const again = await periods(asset);
       expect(again.map((r) => r.valid_to === null)).toEqual([false, true]);

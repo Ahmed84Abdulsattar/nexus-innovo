@@ -23,7 +23,8 @@ export class AdminLookupsController {
 
   /**
    * Assets for the assignment screen, sorted by name. `unassigned=true` lists the assets no project has yet (the
-   * assets of the linking to-do); `projectId` lists one project's assets. Retired assets only with `includeRetired`.
+   * assets of the linking to-do); `projectId` lists one project's assets; `ids` reads up to 100 known assets
+   * again. Retired assets only with `includeRetired`.
    */
   @RequirePermission('admin.projects.manage')
   @Get('assets')

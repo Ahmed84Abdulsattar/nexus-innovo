@@ -4503,6 +4503,8 @@ export interface operations {
                 limit?: number;
                 /** @description Opaque; copy `nextCursor` from the last page. */
                 cursor?: string;
+                /** @description Comma list of 1 to 100 asset ids, each once. An id that does not exist or is outside the caller's projects is not in the answer. */
+                ids?: string;
                 projectId?: string;
                 unassigned?: "true" | "false";
                 q?: string;

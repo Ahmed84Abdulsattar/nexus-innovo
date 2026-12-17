@@ -1,12 +1,13 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import { conflict } from '../../common/http/problem-code.js';
-import type {
-  AdminAsset,
-  AdminAssetListQuery,
-  AdminDistrict,
-  AdminProjectAssetsAssign,
-  AdminProjectAssetsResult,
+import {
+  parseAssetIdsFilter,
+  type AdminAsset,
+  type AdminAssetListQuery,
+  type AdminDistrict,
+  type AdminProjectAssetsAssign,
+  type AdminProjectAssetsResult,
 } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AuditContext } from '../../common/audit/audit-context.js';
@@ -62,6 +63,7 @@ export class AdminProjectAssetsRepository {
       'a.project_id',
       { includeUnlinked: true },
     );
+    if (query.ids) qb = qb.where('a.id', 'in', parseAssetIdsFilter(query.ids) ?? []);
     if (query.projectId) qb = qb.where('a.project_id', '=', query.projectId);
     if (query.unassigned === 'true') qb = qb.where('a.project_id', 'is', null);
     if (query.unassigned === 'false') qb = qb.where('a.project_id', 'is not', null);

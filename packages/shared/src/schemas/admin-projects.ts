@@ -391,9 +391,41 @@ export const adminAssetSchema = z.object({
 });
 export type AdminAsset = z.infer<typeof adminAssetSchema>;
 
+/** Most asset ids one GET /v1/admin/assets takes. */
+export const ADMIN_ASSET_IDS_MAX = 100;
+
+/**
+ * Splits the `ids` query value (a comma list) into lower-case UUIDs. Returns null when the list is invalid: empty, more
+ * than ADMIN_ASSET_IDS_MAX, anything but UUIDs (no trimming), or an id given twice, in any case.
+ */
+export function parseAssetIdsFilter(value: string): string[] | null {
+  const parts = value.split(',');
+  if (parts.length > ADMIN_ASSET_IDS_MAX) return null;
+  const ids: string[] = [];
+  for (const part of parts) {
+    const id = lowerUuid.safeParse(part);
+    if (!id.success) return null;
+    ids.push(id.data);
+  }
+  return new Set(ids).size === ids.length ? ids : null;
+}
+
+const assetIdsFilterSchema = z
+  .string()
+  .min(1)
+  .max(ADMIN_ASSET_IDS_MAX * 37)
+  .refine((v) => parseAssetIdsFilter(v) !== null, {
+    message: `A comma list of 1 to ${ADMIN_ASSET_IDS_MAX} asset ids (UUIDs), each once.`,
+  })
+  .describe(
+    `Comma list of 1 to ${ADMIN_ASSET_IDS_MAX} asset ids, each once. An id that does not exist or is outside the caller's projects is not in the answer.`,
+  );
+
 /** Query of GET /v1/admin/assets, sorted by name then id. */
 export const adminAssetListQuerySchema = cursorPageQuerySchema.extend({
   cursor: sourceNameCursorSchema,
+  /** Only these assets. It narrows the list like any other filter; `limit` still sets the page size. */
+  ids: assetIdsFilterSchema.optional(),
   /** Only the assets of this project. */
   projectId: lowerUuid.optional(),
   /** `true`: only assets with no project; `false`: only assigned ones. */

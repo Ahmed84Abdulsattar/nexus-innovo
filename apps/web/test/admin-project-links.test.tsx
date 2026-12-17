@@ -244,6 +244,30 @@ describe('the DATOMS sites of a project', () => {
     expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
   });
 
+  it('a typed id that breaks the rule takes the focus and is read with its rule; nothing is asked', async () => {
+    const { calls } = mockAdminProjects();
+    const { user } = openProjects(SITES);
+    await user.click(await screen.findByRole('button', { name: 'Link a site' }));
+    await user.click(screen.getByRole('radio', { name: 'Type a site id' }));
+    const id = screen.getByLabelText('Site id');
+    const system = screen.getByLabelText('Source system');
+    const submit = screen.getByRole('button', { name: 'Link this site' });
+    await user.type(id, 'not an id');
+    await user.type(system, 'DATOMS');
+    await user.click(submit);
+    expect(id).toHaveFocus();
+    expect(id).toBeInvalid();
+    expect(id).toHaveAccessibleDescription(/letters, digits and \. _ : - only/);
+    await user.clear(id);
+    await user.type(id, '4127');
+    await user.click(submit);
+    expect(system).toHaveFocus();
+    expect(system).toBeInvalid();
+    expect(system).toHaveAccessibleDescription(/in small letters/);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+  });
+
   it('a scoped administrator is told that an unlink cannot be undone by them (L4)', async () => {
     const UNDO = /only an administrator whose role covers all projects can link the site again/;
     mockAdminProjects({ projects: [project({ sources: [source(11)] })] });
@@ -447,6 +471,27 @@ describe('the equipment of a project', () => {
         from([24, B], [25, null]),
       ]);
       expect(screen.queryByText(/^[1-9]\d* chosen/)).toBeNull();
+    });
+
+    it('many are read again by id, 100 at a time, never by name', async () => {
+      const many = Array.from({ length: 250 }, (_, n) => asset(1000 + n));
+      const { assets, calls } = mockAdminProjects({ ...seed(), assets: many });
+      const { user } = openProjects(EQUIPMENT);
+      const list = await openAdd(user);
+      const panel = screen.getByRole('region', { name: 'Add equipment' });
+      for (let shown = 50; shown < 250; shown += 50) {
+        await user.click(within(panel).getByRole('button', { name: 'Load more assets' }));
+        await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(shown + 50));
+      }
+      await user.click(within(panel).getByRole('button', { name: 'Choose all shown' }));
+      Object.assign(assets[249]!, inB);
+      await user.click(screen.getByRole('button', { name: 'Add to this project' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent(/1 asset leaves Creek Yard:\s*Generator 1249/);
+      expect(dialog).toHaveTextContent('249 assets in no project yet are added too.');
+      const reads = calls.filter((c) => c.path === '/assets' && c.query.has('ids'));
+      expect(reads.map((c) => c.query.get('ids')!.split(',').length)).toEqual([100, 100, 50]);
+      expect(reads.every((c) => c.query.get('limit') === '100' && !c.query.has('q'))).toBe(true);
     });
 
     it('moved on while the question was open: it is asked again with the new project', async () => {
