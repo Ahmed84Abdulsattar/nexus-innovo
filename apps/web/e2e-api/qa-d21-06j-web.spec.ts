@@ -20,6 +20,7 @@ const SITES = [
   { id: `${TAG}-${'i'.repeat(117)}`, name: null, project: null, method: null },
   { id: `${TAG}-a`, name: `${TAG} Alpha`, project: null, method: null },
   { id: `${TAG}-b`, name: `${TAG} Beta`, project: null, method: null },
+  { id: `${TAG}-c`, name: 'Creek Yard', project: `${TAG} Creek`, method: 'created' },
 ] as const;
 
 const shotsDir = process.env['E2E_SHOTS_DIR'];
@@ -158,7 +159,7 @@ for (const width of [1440, 390] as const) {
       await openTab(page);
       await check(page, 'main');
       await shot(page, `${width}-${scheme}-list`);
-      const names = SITES.filter((s) => !/-[ab]$/.test(s.id));
+      const names = SITES.filter((s) => !/-[abc]$/.test(s.id));
       for (const [index, { id, name }] of names.entries()) {
         await retire(page, id).scrollIntoViewIfNeeded();
         await retire(page, id).click();
@@ -207,6 +208,35 @@ test('a short screen: every part of the confirm can be reached', async ({ page }
   await dialogOf(page).getByText('Retire this site?').scrollIntoViewIfNeeded();
   await expect(dialogOf(page).getByText('Retire this site?')).toBeInViewport({ ratio: 1 });
 });
+
+for (const [width, height] of [
+  [390, 844],
+  [390, 664],
+  [360, 640],
+] as const) {
+  // FINDING (Q331): the focus on Cancel scrolls a long confirm to its end. On a phone the site name is then out of view.
+  test(`what is in view when the confirm opens at ${width} x ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openTab(page);
+    await retire(page, `${TAG}-c`).click();
+    const dialog = dialogOf(page);
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    const view = await dialog.evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      const seen = (node: Element | null | undefined) =>
+        node != null && node.getBoundingClientRect().top >= top;
+      return {
+        title: seen(el.querySelector('h2')),
+        name: seen([...el.querySelectorAll('bdi')].find((n) => n.textContent === 'Creek Yard')),
+        scrolled: el.scrollTop,
+      };
+    });
+    console.log(`[qa] confirm opened at ${width} x ${height}: ${JSON.stringify(view)}`);
+    await shot(page, `opened-${width}x${height}`);
+    await dialog.getByText('Creek Yard', { exact: true }).scrollIntoViewIfNeeded();
+    await expect(dialog.getByText('Creek Yard', { exact: true })).toBeInViewport();
+  });
+}
 
 test('a double click sends one request; a lost answer after a change that worked; two tabs', async ({
   page,

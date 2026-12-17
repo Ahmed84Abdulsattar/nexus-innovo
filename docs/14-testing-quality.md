@@ -111,6 +111,8 @@ PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/we
   - `users`: every screen per role before and after; input, reason, audit, `data_busy`.
 - **Web:** `apps/web/test/retire-site.test.tsx` (on the stateful fake `src/test/sourceSites.ts`) and `apps/web/e2e-api/retire-site.spec.ts` (real API, 1440 and 390 px; the sites and the two complete catalogue runs are seeded).
 - **Direct SQL as the API:** `db/test/qa-d21-06j-retire-grant.test.ts` (as the role and as a login that is a member of it), and migration 0023 down and up on a database with data.
+- **The web action:** `apps/api/test/qa-d21-06j-sentences-db.test.ts` checks each sentence of the confirm against the real API and worker, so change it together with `RetireSite.tsx`. `apps/web/test/qa-d21-06j-web.test.tsx` and `apps/web/e2e-api/qa-d21-06j-web.spec.ts` cover the wrong site, two tabs, a lost answer, hostile names and phones. `it.fails` marks an open finding; it turns red once the finding is fixed.
+- **Times of the site list:** `NEXUS_MEASURE=1` runs `apps/api/test/qa-d21-06j-measure-db.test.ts` (500 and 5,000 sites, 20,000 assets, 90 days of runs). On 2026-12-17 the largest p95 was 58 ms, on a laptop 65 to 87% busy.
 
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.

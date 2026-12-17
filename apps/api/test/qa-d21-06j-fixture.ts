@@ -65,7 +65,9 @@ export interface Rig {
   close: () => Promise<void>;
 }
 
-export async function createRig(env: { apiOptions?: string } = {}): Promise<Rig> {
+export async function createRig(
+  env: { apiOptions?: string; config?: Record<string, string> } = {},
+): Promise<Rig> {
   const testDb = await createTestDatabase({ seed: true });
   const admin = new pg.Client({ connectionString: testDb.adminUrl });
   await admin.connect();
@@ -87,6 +89,7 @@ export async function createRig(env: { apiOptions?: string } = {}): Promise<Rig>
     APP_ENV: 'local',
     AUTH_MODE: 'dev',
     DATABASE_URL: testDb.adminUrl,
+    ...env.config,
   });
   const moduleRef = await Test.createTestingModule({ imports: [await createAppModule(config)] })
     .overrideProvider(APP_CONFIG)

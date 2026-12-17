@@ -209,6 +209,21 @@ describe('never the wrong site', () => {
   });
 });
 
+describe('who gets it, once the rows are there', () => {
+  // The filter has an option with the words of the tag, so wait for the row itself and not for "Missing from the list".
+  it.each([
+    ['a role without all projects', { ...ADMIN, allProjects: false }],
+    ['a role without admin.integrations', { ...ADMIN, permissions: ['admin.projects.manage'] }],
+  ] as [string, Access][])('%s: the tag, no button', async (_, access) => {
+    const view = setup([site(1)]);
+    expect(await retireButton('Yard 01')).toBeInTheDocument();
+    view.changeAccess(access);
+    const row = (await screen.findByText('S-1')).closest('tr')!;
+    expect(within(row).getByText('Missing from the list')).toBeInTheDocument();
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+});
+
 describe('two tabs', () => {
   it('the other tab retired it already: the answer is the retired site, and the list is read again', async () => {
     const view = setup([site(1, { link: link() })]);

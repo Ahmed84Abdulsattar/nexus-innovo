@@ -38,7 +38,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined || process.env['NEXUS_MEASURE
   () => {
     let rig: Rig;
     beforeAll(async () => {
-      rig = await createRig();
+      rig = await createRig({
+        config: { RATE_LIMIT_USER_PER_MINUTE: '100000', RATE_LIMIT_IP_PER_MINUTE: '100000' },
+      });
       await rig.reset();
       const details = (listed: number) =>
         JSON.stringify({
