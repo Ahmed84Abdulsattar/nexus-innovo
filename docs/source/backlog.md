@@ -10,6 +10,7 @@
 > Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Same day, security re-check: S7-02 step 3 also checks the NSGs, the NAT gateway and the Key Vault grants. Final pass: S0-03 step 5 (deploy fails if `NEXUS_VAULT_PLACEHOLDERS` is set). Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 > Changed on 2026-12-14 (S0-02 security review M2/M3, Q104 answered by Ahmed; branch `S0-02-azure-dev-bicep`): S7-02 rewritten (private network built in S0-02 and checked on dev, merged before S7-05, new acceptance check); S7-05 step 3 and dependency on S7-02. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 > Changed on 2026-12-16 (docs refresh against the code; branch `DOCS-1216-refresh`): a state note in S0-08 and the new section "Open gaps found on 2026-12-16" at the end. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-12-17 (deployment files; branch `OPS-1217-deploy-files`): state notes in S0-03, S0-07, S7-02, S8-02 and S10-02. The spreadsheet needs the same notes by hand.
 
 ## Sprints
 
@@ -73,6 +74,7 @@
 - **Depends on:** S0-02
 - **Estimate (days):** 2
 - **Acceptance check:** Merge to main deploys to dev automatically
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** files written, nothing deployed: three Dockerfiles, `deploy-dev.yml`, `deploy-prod.yml`, `release.yml`, `infra/scripts/release.mjs`. Started by hand until Azure exists (Q290). Still to do: build the images once, the first run on dev (Q25, Q26), then the trigger on merge. The acceptance check is open.
 
 ### S0-04 · Entra ID app registrations (API + web app), Nexus security groups, app-assigned groups claim
 - **Sprint:** S0
@@ -134,6 +136,7 @@
 - **Depends on:** S0-05
 - **Estimate (days):** 1
 - **Acceptance check:** Merge to main deploys web app to dev
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** files written, nothing deployed: `build-web.yml`, `apps/web/public/staticwebapp.config.json` with the cache rules of step 5. The acceptance check is open. A deployed web app has no sign-in before S0-08.
 
 ### S0-08 · Microsoft sign-in skeleton (MSAL)
 - **Sprint:** S0
@@ -925,6 +928,7 @@
 - **Requirement:** Innovo: security
 - **Estimate (days):** 2
 - **Acceptance check:** On dev: `az postgres flexible-server firewall-rule list` is empty; `az postgres flexible-server show --query network.publicNetworkAccess` and `az keyvault show --query properties.publicNetworkAccess` both say `Disabled`; the database does not answer from the internet; the apps reach the database and Key Vault through the private endpoints. A header scan of the web URL shows the CSP and security headers, and sign-in and the map still work with the CSP on
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** step 4 is written (headers and CSP in `staticwebapp.config.json`). The CSP still allows `https://js.arcgis.com` in `script-src`, `style-src` and `font-src`: remove it when step 6 (self-hosting) is done. Not yet scanned on a real host, and sign-in under the CSP is untested.
 
 ### S7-03 · Explorer screens: site and device picker, parameter tiles, chart with ranges and compare
 - **Sprint:** S7
@@ -1018,6 +1022,7 @@
 - **Requirement:** Risks
 - **Estimate (days):** 2
 - **Acceptance check:** Restore proven; alert fires on stopped sync
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** step 2 is written as Bicep (`infra/modules/alerts.bicep`, off in dev) on log lines and platform metrics, because the apps send nothing to Application Insights yet. Missing signals: `docs/runbooks/alerts.md` section 4. The restore test is described there (section 5), not done. The acceptance check is open.
 
 ### S8-03 · Accessibility and performance pass
 - **Sprint:** S8
@@ -1143,6 +1148,7 @@
 - **Requirement:** Risks: cost
 - **Estimate (days):** 2
 - **Acceptance check:** Cost alerts set; first monthly review done
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** nothing built: the alert rules of S8-02 hold no cost alert.
 
 ### S10-03 · Onboarding sessions with site teams
 - **Sprint:** S10

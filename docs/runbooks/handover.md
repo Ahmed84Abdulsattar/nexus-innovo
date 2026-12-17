@@ -31,7 +31,7 @@ docs/                    the source of truth
                          DATOMS parameter list, backlog.md (copy of the sprint spreadsheet)
   proposals/             proposals with or without a decision (energy parameters, live push)
   runbooks/              runbook.md (operations), handover.md (this file), arcgis-key.md,
-                         azure-environment.md
+                         azure-environment.md, release.md, alerts.md
   guide/                 user-guide.md (for Innovo staff)
 apps/
   web/                   React 19 + Vite SPA. features/ per screen, components/map/ wraps ArcGIS
@@ -65,7 +65,7 @@ infra/                   Bicep for Azure dev and prod (runbooks/azure-environmen
 
 `docs/05-file-structure.md` says where every new file goes. If something has no place, ask the architect. Do not invent a new top-level folder.
 
-**Not there yet:** the deploy workflows and the Dockerfiles (S0-03, S0-07). The first deploy waits for Azure access (Q25).
+**Written, never run:** the Dockerfiles, the release workflows and the alert rules (S0-03, S0-07, S8-02; `docs/runbooks/release.md`). The first deploy waits for Azure access (Q25).
 
 ## 3. How agents and humans work
 
