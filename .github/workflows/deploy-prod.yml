@@ -1,0 +1,100 @@
+# Promote a release that ran in dev to prod (S0-03, S7-05). How to use it: docs/runbooks/release.md.
+# The api, worker and migrate images are not built again: prod gets the same digests that ran in dev.
+# Not usable before S7-05: the templates cannot create prod yet (security review M2).
+name: deploy-prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      dev_run_id:
+        description: The number in the address of the successful deploy-dev run to promote
+        type: string
+        required: true
+      push_only:
+        description: First deploy only. Copy the images and stop (release.md section 3)
+        type: boolean
+        default: false
+      skip_migrations:
+        description: Way back only. Older images on the newer database (release.md section 4)
+        type: boolean
+        default: false
+      confirm_database:
+        description: Normally empty. Database name, only for an existing database without a marker (docs/12 section 6)
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      sha: ${{ steps.run.outputs.sha }}
+    steps:
+      # GitHub creates a missing environment by itself, without any protection. So look first.
+      - name: The prod environment asks for an approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/prod" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]] | length')
+          if [ "$reviewers" -lt 1 ]; then
+            echo '::error::the GitHub environment prod has no required reviewers'
+            exit 1
+          fi
+      - name: The release ran in dev
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_RUN_ID: ${{ inputs.dev_run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+            echo '::error::start this workflow from main'
+            exit 1
+          fi
+          if ! [[ "$DEV_RUN_ID" =~ ^[0-9]{1,20}$ ]]; then
+            echo '::error::dev_run_id must be a number'
+            exit 1
+          fi
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEV_RUN_ID" --jq '[.path, .conclusion, .head_branch, .head_sha] | join(" ")')
+          read -r path conclusion branch sha <<< "$run"
+          if [ "${path%%@*} $conclusion $branch" != '.github/workflows/deploy-dev.yml success main' ]; then
+            echo '::error::that run is not a successful deploy-dev run of main'
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  # The web app holds the addresses of its environment, so it is built again, from the same commit.
+  web:
+    needs: verify
+    if: ${{ !inputs.push_only }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-web.yml
+    with:
+      environment: prod
+      sha: ${{ needs.verify.outputs.sha }}
+
+  release:
+    needs: [verify, web]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.web.result == 'success' || inputs.push_only) }}
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      environment: prod
+      sha: ${{ needs.verify.outputs.sha }}
+      dev_run_id: ${{ inputs.dev_run_id }}
+      push_only: ${{ inputs.push_only }}
+      skip_migrations: ${{ inputs.skip_migrations }}
+      confirm_database: ${{ inputs.confirm_database }}

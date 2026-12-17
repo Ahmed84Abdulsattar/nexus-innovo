@@ -1,0 +1,53 @@
+# Builds apps/web for one environment (S0-07). Called by deploy-dev.yml and deploy-prod.yml.
+# It runs code of the repository and its packages, so it has no Azure rights and no secret. Every value below
+# is public (it ends up in the browser) and comes from a repository variable, never from this file:
+# DEV_API_ORIGIN, DEV_ENTRA_TENANT_ID, DEV_ENTRA_API_SCOPE, DEV_ENTRA_WEB_CLIENT_ID, the same four with PROD_,
+# and SIGN_IN_ORIGIN (docs/runbooks/release.md section 2).
+name: build-web
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      API_ORIGIN: ${{ vars[format('{0}_API_ORIGIN', inputs.environment == 'prod' && 'PROD' || 'DEV')] }}
+      SIGN_IN_ORIGIN: ${{ vars.SIGN_IN_ORIGIN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@nexus/web^..." build
+      # This build has the guards: no mocks, no sample data and no dev key in dist/ (S0-09, L2).
+      - run: pnpm --filter @nexus/web build
+        env:
+          VITE_API_BASE_URL: ${{ env.API_ORIGIN }}
+          VITE_ENTRA_TENANT_ID: ${{ vars[format('{0}_ENTRA_TENANT_ID', inputs.environment == 'prod' && 'PROD' || 'DEV')] }}
+          VITE_ENTRA_API_SCOPE: ${{ vars[format('{0}_ENTRA_API_SCOPE', inputs.environment == 'prod' && 'PROD' || 'DEV')] }}
+          VITE_ENTRA_WEB_CLIENT_ID: ${{ vars[format('{0}_ENTRA_WEB_CLIENT_ID', inputs.environment == 'prod' && 'PROD' || 'DEV')] }}
+      # Fails if an address is missing, so a web app without an API address is never released.
+      - run: node infra/scripts/fill-web-config.mjs apps/web/dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: web-${{ inputs.environment }}
+          path: apps/web/dist
+          if-no-files-found: error
+          retention-days: 3
