@@ -60,7 +60,8 @@ function Consequences({ site }: { site: AdminSourceSite }) {
       </p>
       <ProjectEffect link={site.link} />
       <p className="mt-2 font-medium text-fg">
-        No history is deleted: the site, its link, the equipment and all past readings are kept.
+        No history is deleted: the site, {site.link ? 'its link, ' : ''}the equipment and all past
+        readings are kept.
       </p>
       <p className="mt-2">
         If DATOMS lists the site again, the next catalogue run brings the site back.

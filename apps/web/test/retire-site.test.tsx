@@ -265,6 +265,9 @@ describe('the confirm', () => {
     expect(textOf(dialog)).toContain('Retire the DATOMS site without a name, id S-1.');
     expect(textOf(dialog)).toContain('It is not linked to a project, so no project changes.');
     expect(textOf(dialog)).not.toContain('Its link comes back too');
+    expect(textOf(dialog)).toContain(
+      'No history is deleted: the site, the equipment and all past readings are kept.',
+    );
     expect(textOf(dialog)).toContain(NEW_ID);
     await user.click(confirmButton(dialog));
     await waitFor(() =>
