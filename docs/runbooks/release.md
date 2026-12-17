@@ -156,7 +156,13 @@ The security review of 2026-12-17 accepted the files for `main`. This list must 
 
 **Findings that are still open**
 
-- [ ] **L4, L5, L7, L8, L10, L11:** left for later by decision. The text of these findings is **not in the repository**: the orchestrator holds the review and adds one line for each number here.
+- [ ] **L4, `.dockerignore`** (Q295): it keeps out only the top-level `.env`. Add `**/.env`, `**/.env.*` (not `.env.example`), `**/*.pem`, `**/*.pfx`, `**/.npmrc` and `.claude`. After a build that a Dockerfile stopped because of an `.env`, run `docker builder prune`.
+- [ ] **L5, secret scan:** Trivy filters secrets by severity too and has no rule for a DATOMS token. Scan for secrets in a step of its own, without the severity filter and with a rule for that token.
+- [ ] **L7, CSP:** `*.arcgis.com` also covers services of other ArcGIS customers. List only the hosts seen in a run of the 2D, Satellite and 3D maps.
+- [ ] **L8, sign-in (S0-08):** `frame-ancestors 'none'` blocks a silent MSAL renewal that returns to our own page. Give one empty redirect page its own `frame-ancestors 'self'`; do not loosen the general rule.
+- [ ] **L10, alert receivers:** their addresses stay readable in the deployment history of the resource group. Use a shared mailbox, not personal addresses.
+- [ ] **L11, packages:** docs/08 section 6 names Renovate and `pnpm audit` in CI, and neither exists. Trivy does not see the packages inside the web bundle. Add both, and a scheduled scan of released images.
+- [ ] **L3, the rest:** the settings check reads only the first container of an app or job, and it accepts a dev web address in the CORS list of prod. Refuse a second container and any origin that is not the one of the environment.
 - [ ] **Info, emergency path** ("Without GitHub", section 4): whoever has the Azure rights can release without an approval and without the checks of the workflows. Decide who has these rights, and whether an alert on changes outside the pipeline is wanted.
 - [ ] **Info, deployment token of the Static Web App:** it does not expire, and whoever can read it can replace the whole web app. The pipeline reads it for each release and stores it nowhere. Decide who may read it. Renew it after any suspicion: `az staticwebapp secrets reset-api-key`.
 
@@ -168,7 +174,7 @@ The security review of 2026-12-17 accepted the files for `main`. This list must 
 - [ ] **M4:** stop a migrate job on dev: the old worker stays stopped and the `WORKER:` line is right.
 - [ ] **M5, L1:** a wrong `EXPECTED_API_ORIGIN` stops the release before the Azure sign-in.
 - [ ] **L2:** a way back in prod without `skip_migrations` is refused.
-- [ ] **L3:** the settings check accepts the apps as the template creates them. The known names are in `release.mjs`; the check was written from the templates, not from the list in the review: compare the two.
+- [ ] **L3:** the settings check accepts the apps as the template creates them. The known names are in `release.mjs`; compared with the review on 2026-12-17 (what is missing is listed above).
 - [ ] **L9:** the columns `ContainerAppName` and `JobName` are filled in the real log, or "Sync stopped" fires all the time and the other log alerts never do.
 
 **Never tested by anyone**
