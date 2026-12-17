@@ -83,3 +83,6 @@ jobs:
           az bicep build --file infra/roles.bicep --outdir "$RUNNER_TEMP/bicep"
       - name: Ops scripts parse (bash -n)
         run: for f in infra/scripts/*.sh; do bash -n "$f"; done
+      # The release order, the alert texts and the web config (S0-03, S8-02); no Azure needed.
+      - name: Ops script tests
+        run: node --test infra/scripts/*.test.mjs

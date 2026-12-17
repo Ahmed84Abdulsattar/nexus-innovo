@@ -1,0 +1,120 @@
+# Release the newest commit of main to dev (S0-03, S0-07). How to use it: docs/runbooks/release.md.
+# Started by hand for now. "On every merge to main" is one more trigger here, once Azure exists (Q290).
+name: deploy-dev
+
+on:
+  workflow_dispatch:
+    inputs:
+      push_only:
+        description: First deploy only. Push the images and stop (release.md section 3)
+        type: boolean
+        default: false
+      confirm_database:
+        description: Normally empty. Database name, only for an existing database without a marker (docs/12 section 6)
+        type: string
+        default: ''
+
+permissions: {}
+
+# One release of dev at a time. A running release is never cancelled: it may be in the middle of a migration.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Only main, and only a commit that passed CI
+        run: node infra/scripts/release-checks.mjs dev-commit
+      - name: The GitHub environment is protected
+        run: node infra/scripts/release-checks.mjs environment dev
+
+  # Build and scan. This job runs code of the repository and its packages, so it has no Azure rights.
+  images:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    # Every app writes only its own line; the release job compares the files with these checksums (M3).
+    outputs:
+      api: ${{ steps.save.outputs.api }}
+      worker: ${{ steps.save.outputs.worker }}
+      migrate: ${{ steps.save.outputs.migrate }}
+    strategy:
+      matrix:
+        include:
+          - app: api
+            dockerfile: apps/api/Dockerfile
+          - app: worker
+            dockerfile: apps/worker/Dockerfile
+          - app: migrate
+            dockerfile: db/Dockerfile
+    env:
+      APP: ${{ matrix.app }}
+      DOCKERFILE: ${{ matrix.dockerfile }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --file "$DOCKERFILE" --tag "nexus-$APP:$GITHUB_SHA" .
+      - name: The image does not run as root
+        run: test "$(docker image inspect --format '{{.Config.User}}' "nexus-$APP:$GITHUB_SHA")" = '65532:65532'
+      - name: Save
+        id: save
+        run: |
+          set -euo pipefail
+          mkdir out
+          docker save "nexus-$APP:$GITHUB_SHA" --output "out/$APP.tar"
+          sum=$(sha256sum "out/$APP.tar" | cut -d ' ' -f 1)
+          echo "$APP=$sum" >> "$GITHUB_OUTPUT"
+      # Fails on a known high or critical problem that has a fix, and on any secret in a layer or setting.
+      - name: Scan
+        run: >-
+          docker run --rm --volume "$PWD/out:/in:ro"
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --input "/in/$APP.tar" --scanners vuln,secret --image-config-scanners secret
+          --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-${{ matrix.app }}
+          path: out/${{ matrix.app }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  web:
+    needs: verify
+    if: ${{ !inputs.push_only }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-web.yml
+    with:
+      environment: dev
+      sha: ${{ github.sha }}
+
+  release:
+    needs: [images, web]
+    # `web` is skipped on a push-only run; every other skip or failure stops the release.
+    if: ${{ !cancelled() && needs.images.result == 'success' && (needs.web.result == 'success' || inputs.push_only) }}
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      environment: dev
+      sha: ${{ github.sha }}
+      image_sums: ${{ toJSON(needs.images.outputs) }}
+      push_only: ${{ inputs.push_only }}
+      confirm_database: ${{ inputs.confirm_database }}

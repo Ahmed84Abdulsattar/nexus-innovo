@@ -34,7 +34,8 @@ Everything is in one resource group per environment, in **UAE North**, except th
 | Container Apps environment | `cae-nexus-dev` | `containerAppsEnvironment.bicep` | VNet-integrated (`snet-aca`), external ingress for the api only |
 | Container App `api` | `ca-nexus-dev-api` | `containerApps.bicep` | External HTTPS ingress, port 3000, 1 to N replicas |
 | Container App `worker` | `ca-nexus-dev-worker` | `containerApps.bicep` | No ingress, exactly 1 replica |
-| Container Apps job `migrate` | `caj-nexus-dev-migrate` | `migrateJob.bicep` | Manual job: `pnpm db:migrate` before each rollout, from inside the VNet (image and command from S0-03) |
+| Container Apps job `migrate` | `caj-nexus-dev-migrate` | `migrateJob.bicep` | Manual job: migrations and seeds before each rollout, from inside the VNet (`db/Dockerfile`) |
+| Alert rules and action group | `alert-nexus-dev-*`, `ag-nexus-dev` | `alerts.bicep` | Only with `alertsEnabled` (off in dev). `alerts.md` |
 
 Every resource that supports it sends its logs and metrics to the Log Analytics workspace through a diagnostic setting. Web PubSub sends only `ConnectivityLogs` and `MessagingLogs`, because request URIs can carry client access tokens.
 
@@ -56,7 +57,7 @@ Every resource that supports it sends its logs and metrics to the Log Analytics 
 4. **Azure CLI** 2.60 or newer, signed in to the right tenant and subscription. **Azure Cloud Shell (bash) is the simplest place** to run everything in this runbook: nothing is installed on a laptop and no secret touches a laptop disk.
 5. **The Entra app registrations from S0-04** (`nexus-api`, `nexus-web`; Q16, Q24). Put their public ids in the parameter file (`entraApiClientId`, `entraApiAudience`, `entraWebClientId`). You can deploy before S0-04: everything is created, but the API refuses to start until the ids are set.
 6. **Who operates the environment (Q107, answer before the first deploy):** who holds Contributor (and so runs the ops container of section 4.1), who may be Owner for the placeholder runs, who is in the **break-glass group** (section 6), and, optionally, the **Entra administrator group of the database** (`postgresEntraAdmin`). No person or group gets a standing Key Vault grant: the hand-made secrets are written by the `ops` identity from the ops container.
-7. **The migrate image from S0-03.** A new database can only be migrated from inside the VNet, which is what the migrate job does. Until S0-03 pushes the image, the first deploy stops after section 4.1 step 1.
+7. **The migrate image** (`db/Dockerfile`, pushed by `deploy-dev` with `push_only`; order: `release.md` section 3). A new database can only be migrated from inside the VNet, which is what the migrate job does. Until the image is pushed, the first deploy stops after section 4.1 step 1.
 8. **The custom role "Nexus Secret Writer"** (security re-check P3), once per tenant, before the first environment. An Owner of the subscription runs:
    ```
    az deployment sub create --location uaenorth --template-file infra/roles.bicep
@@ -81,7 +82,8 @@ The parameter files hold sizes and public settings. Three kinds of input come fr
 | `NEXUS_PG_ADMIN_PASSWORD` | **only** the first run, and to rotate the password | A new random administrator password. The template sets it on the server and stores it in Key Vault (`postgres-admin-password`). Unset (the normal case), the password is left as it is. **`unset` it straight after the deploy.** |
 | `NEXUS_VAULT_PLACEHOLDERS` | **never set by hand** | Set only inside `infra/scripts/deploy-with-placeholders.sh` (first run; adding a hand-made secret later). Comma-separated names of hand-made secrets to **create** with a random placeholder, so the `ops` identity can be given write access to exactly them (a role cannot be scoped to a missing secret). Azure Resource Manager would **overwrite** a listed secret that exists, so the script first checks that every name is not found and aborts otherwise; `main.bicep` ignores the list on any run that deploys the apps. |
 | `NEXUS_DEPLOY_APPS` | set by the placeholder script | `false` builds the platform and the migrate job without the api and worker (section 4.1, step 1). Default `true`. |
-| `NEXUS_API_IMAGE`, `NEXUS_WORKER_IMAGE`, `NEXUS_MIGRATE_IMAGE` | after S0-03 | Full image names, e.g. `crnexusdev.azurecr.io/nexus-api:<git sha>`. Empty = the pinned public placeholder image (dev only; prod fails without real images). **Always pass the currently deployed images** when you redeploy the infra, or the apps go back to the placeholder. |
+| `NEXUS_ALERT_EMAILS` | every run, once alerts are on | Alert receivers as `name=address` pairs with commas between them (`alerts.md` section 2). Unset = the receivers are removed |
+| `NEXUS_API_IMAGE`, `NEXUS_WORKER_IMAGE`, `NEXUS_MIGRATE_IMAGE` | after S0-03 | Full image names, e.g. `crnexusdev.azurecr.io/nexus-api@sha256:<digest>`; `node infra/scripts/release.mjs current <env>` prints the running ones. Empty = the pinned public placeholder image (dev only; prod fails without real images). **Always pass the currently deployed images** when you redeploy the infra, or the apps go back to the placeholder. |
 
 Settings the templates fix (`docs/12` section 6): `APP_ENV` = `dev`; `AUTH_MODE` unset; `TRUST_PROXY=1`; `CORS_ALLOWED_ORIGINS` = the Static Web App origin (plus `extraCorsOrigins`); `DATOMS_MAX_SHARE_CEILING` explicit, and never above `0.1` in dev (the template clamps it); `DATOMS_LIVE=false` in dev.
 
@@ -106,7 +108,7 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    The script checks through the control plane that none of the three secrets exists (it aborts otherwise), then deploys with `NEXUS_DEPLOY_APPS=false` and shows a what-if to confirm. With a `uniqueSuffix`, set `RG` and `KV` to the real names first.
    This creates every resource in section 1 except the api and worker, writes `postgres-admin-password` into Key Vault, creates the three hand-made secrets with a random placeholder (not a credential; replaced in steps 4 and 5) and gives the `ops` identity write access to exactly those three.
    **This run assigns Nexus Secret Writer, so an Owner runs it** (section 2, items 2 and 8). Read the outputs (`az deployment group show -g $RG -n <name> --query properties.outputs`): they are names and URLs only.
-2. **Migrate the empty database with the migrate job** (it runs inside the VNet; S0-03 sets its command to `pnpm db:migrate`, then `pnpm db:seed` for dev):
+2. **Migrate the empty database with the migrate job** (it runs inside the VNet; without arguments its image runs the migrations, then the seeds of this environment):
    ```
    az containerapp job start -g $RG -n caj-nexus-$ENV-migrate
    az containerapp job execution list -g $RG -n caj-nexus-$ENV-migrate -o table
@@ -260,6 +262,7 @@ Check prices for UAE North in the Azure pricing calculator before the first depl
 | Web PubSub | `Free_F1` (20 connections, no SLA) | `Standard_S1`, 1 unit (1,000 connections) | units (unused until push is built, ADR 0017) |
 | Static Web Apps | Free | Standard | flat per app |
 | Container Registry | Basic | Standard | SKU, storage |
+| Alert rules | off | 8 log rules, 7 metric rules | per rule a month, more for the rules that run every 5 minutes. Metric rules cost very little |
 | Ops container | only while 4.1 steps 3 to 6 run | the same | per second; delete it after use |
 | VNet, Key Vault, Storage, managed identities | free / standard / LRS | free / standard / ZRS | almost nothing at Nexus volumes |
 

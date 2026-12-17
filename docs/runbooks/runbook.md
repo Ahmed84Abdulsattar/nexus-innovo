@@ -311,7 +311,7 @@ Users keep seeing the last values with their times while this is going on.
   - A first migration of an existing dev or prod database with no marker needs `--confirm-database=<name>` once.
 - **If a migration fails in an environment [waiting for Azure]:**
   1. Stop. Do not edit the migration.
-  2. Read the error.
+  2. Read the error. **A failed run can still have changed the database:** the migrations are committed before the environment marker and the grants are written. `docs/runbooks/release.md` section 5.1 shows how to find out. Until then the old worker stays stopped.
   3. Fix it forward with a new migration, or restore (7.7).
   4. Never "fix" `pgmigrations` by hand.
 
@@ -341,7 +341,7 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
 
 ### 7.7 Restoring a backup [waiting for Azure; to be proven by S8-02]
 
-**Plan** (`docs/06` §9): prod uses point-in-time restore (PITR) with 35 days of backups, and a restore test every quarter. S8-02 sets this up and does the first restore test. Until then, these steps are a plan, not a tested procedure.
+**Plan** (`docs/06` §9): prod uses point-in-time restore (PITR) with 35 days of backups, and a restore test every quarter (steps that touch nothing live: `docs/runbooks/alerts.md` section 5). S8-02 sets this up and does the first restore test. Until then, these steps are a plan, not a tested procedure.
 
 1. Restore the Flexible Server to a **new server** at the chosen time (Azure portal or CLI). **Private network** (`docs/runbooks/azure-environment.md`; to be proven by S8-02):
    - Keep public network access **Disabled** on the new server and add no firewall rule, not even for the restore. Never enable public access to get in.
@@ -376,7 +376,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 
 ## 8. Deploy (high level) [waiting for Azure and Entra]
 
-**Today** the Bicep templates exist (`infra/`, S0-02; how to deploy them: `docs/runbooks/azure-environment.md`) but have never been deployed, and there is no Dockerfile and no deploy workflow. `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
+**Today** the Bicep templates exist (`infra/`, S0-02; how to deploy them: `docs/runbooks/azure-environment.md`) but have never been deployed. The Dockerfiles and the release workflows exist since 2026-12-17 and have never run. **How to release, the first deploy and the way back: `docs/runbooks/release.md`.** `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
 
 **Planned** (`docs/03` §6, `docs/04`, `docs/12` §6, backlog S0-02, S0-03, S0-07, S7-05):
 
@@ -393,15 +393,15 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
    - The Nexus security groups, assigned to the enterprise apps, with assignment required.
    - Needs Q16, Q17 and Q24.
 3. **CI (S0-03).** On every PR: the checks above, plus `pnpm audit --prod`.
-4. **Deploy dev (S0-03, S0-07).** On merge to `main`, `deploy-dev.yml` (planned):
+4. **Deploy dev (S0-03, S0-07).** `deploy-dev.yml`, started by hand for now (on merge to `main` later, Q290):
    1. Build the images (`pnpm --filter @nexus/api build` and the worker build). The API build fails if `dist/dev` exists.
    2. Push the images to the registry.
    3. **Stop the old worker first:** scale the worker Container App to 0 replicas (or deactivate its active revision) and wait until no replica runs. A worker built before a migration keeps writing in the old shape while the migration runs and after it, until its revision is replaced (for example migration 0019: an old worker writes `latest_packet.values` without `values_ts`, which leaves a wrong values time until the asset's next real reading, Q93). The worker is the only process that calls DATOMS, so a stop of a minute or two only delays the live poll; the catch-up on start covers the rollups.
-   4. Run `pnpm db:migrate` with `APP_ENV=dev` and `DATABASE_ADMIN_URL`.
+   4. Run the migrate job: `migrate`, then `seed` (`db/docker/migrate-job.mjs`). If it does not succeed, the old worker stays stopped (`release.md` section 5.1).
    5. Deploy new revisions of the Container Apps (the worker back to 1 replica on its new revision).
    6. Build the web app with `pnpm --filter @nexus/web build` and deploy it to Static Web Apps.
-5. **Deploy prod (S7-05).** `deploy-prod.yml` (planned) runs the same steps after a **manual approval**.
-6. **Settings the pipeline must assert** (`docs/12` §6):
+5. **Deploy prod (S7-05).** `deploy-prod.yml` runs the same steps after a **manual approval**, with the image digests that ran in dev.
+6. **Settings the pipeline must assert** (`docs/12` §6). `infra/scripts/release.mjs` checks the first five, that secrets come from Key Vault, that dev is on recorded answers, and that no setting is there that the templates do not write. It cannot see the last three rows, so check those by hand:
 
    | Setting | Value |
    |---|---|
@@ -437,7 +437,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
   - `nexus.datoms.budget_share_clamped`;
   - `event=audit.write_failed` (a failed audit write, for example a missing partition);
   - `nexus.linking.settings_invalid`.
-- **Application Insights [waiting for Azure].** Planned: pino JSON logs and OpenTelemetry to Azure Monitor, with correlation ids on every request and DATOMS call (`docs/03` §7, N-11). **Neither is in the code yet.** S8-02 adds the alerts:
+- **Application Insights [waiting for Azure].** Planned: pino JSON logs and OpenTelemetry to Azure Monitor, with correlation ids on every request and DATOMS call (`docs/03` §7, N-11). **Neither is in the code yet.** The alert rules of S8-02 therefore read the console lines in Log Analytics and the platform metrics. They are written, not deployed: `docs/runbooks/alerts.md` (meaning of each alert, and the missing signals). They cover:
   - sync stopped (no `ok` or `partial` live poll for 5 min);
   - error spike;
   - slow responses;

@@ -29,8 +29,10 @@ nexus/
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml                    # lint, typecheck, test, build, contract tests on every PR
-│   │   ├── deploy-dev.yml            # on merge to main
-│   │   └── deploy-prod.yml           # manual approval (no test environment, ADR 0008)
+│   │   ├── deploy-dev.yml            # build, scan and release to dev (by hand for now, Q290)
+│   │   ├── deploy-prod.yml           # promotes the digests of a dev release; manual approval (ADR 0008)
+│   │   ├── build-web.yml             # reusable: web build for one environment, no Azure rights
+│   │   └── release.yml               # reusable: the only job that signs in to Azure (OIDC)
 │   ├── pull_request_template.md
 │   └── CODEOWNERS                    # apps/web → frontend dev; apps/api, apps/worker, db → backend dev
 │
@@ -40,7 +42,8 @@ nexus/
 │   ├── sprints/                      # S0.md, S1.md … (task breakdowns by the architect agent)
 │   ├── scope/                        # api-availability.md: what the DATOMS API can supply, per requirement
 │   │                                 # and backlog task (Build / Build partly / Do not build / Ask; ADR 0014)
-│   ├── runbooks/                     # on-call: DATOMS down, poll lag, DB full, key rotation; runbook.md (operations), handover.md (first day, S9-01)
+│   ├── runbooks/                     # on-call: DATOMS down, poll lag, DB full, key rotation; runbook.md (operations), handover.md (first day, S9-01),
+│   │                                 # release.md (deploy and way back), alerts.md (what each alert means, restore test)
 │   │                                 # setup: entra-setup.md, ArcGIS key, Azure deploy (no secret values)
 │   ├── guide/                        # user-guide.md: plain-English guide for Innovo staff (S8-06)
 │   └── source/                       # client docs, DATOMS PDF, DATOMS parameter list, sprint sheet (read-only inputs)
@@ -55,6 +58,7 @@ nexus/
 │   ├── package.json                  # workspace package @nexus/db (runtime: urls + createDatabase + types; admin tools; test databases)
 │   ├── schema.sql                    # reference schema: the target state, kept in sync with migrations
 │   ├── roles.sql                     # database roles and grants (applied by `pnpm db:migrate` after every run, as nexus_migrator)
+│   ├── Dockerfile                    # image of the migrate job; docker/migrate-job.mjs is its entry point (forward only)
 │   ├── migrations/                   # 0001_init.sql, 0002_….sql (node-pg-migrate, SQL, up + down)
 │   ├── src/                          # @nexus/db source
 │   │   ├── index.ts                  # what api and worker import: resolveDatabaseUrl, createDatabase, table types
@@ -248,13 +252,16 @@ nexus/
 │   ├── main.bicep                    # one environment in one resource group; same file for dev and prod
 │   ├── roles.bicep                   # custom role Nexus Secret Writer (subscription scope, once per tenant)
 │   ├── bicepconfig.json              # linter levels (CI job `bicep` builds and lints, never deploys)
-│   ├── scripts/                      # deploy-with-placeholders.sh (Cloud Shell), app-logins.sh (ops container)
+│   ├── scripts/                      # deploy-with-placeholders.sh (Cloud Shell), app-logins.sh (ops container),
+│   │                                 # release.mjs (the release order), release-checks.mjs
+│   │                                 # (checks around a release), fill-web-config.mjs (addresses in the web
+│   │                                 # headers), *.test.mjs (CI job `bicep`)
 │   ├── modules/                      # network (VNet, NSGs, NAT gateway, private DNS), privateEndpoint,
 │   │                                 # appInsights (+ Log Analytics), identities (api, worker, migrate,
 │   │                                 # ops), keyVault, keyVaultGeneratedSecrets, keyVaultPlaceholders,
 │   │                                 # keyVaultSecretReaders (per-secret read/write), acr, postgres,
 │   │                                 # webPubSub, storage, staticWebApp, containerAppsEnvironment,
-│   │                                 # containerApps (api, worker), migrateJob, shared (helpers);
+│   │                                 # containerApps (api, worker), migrateJob, alerts, shared (helpers);
 │   │                                 # later: frontDoor (only after Q20)
 │   └── env/                          # dev.bicepparam, prod.bicepparam (two cloud environments, ADR 0008)
 │

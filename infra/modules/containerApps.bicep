@@ -96,6 +96,8 @@ var apiEnv = concat(
 )
 
 // /health/live is the one @Public route (docs/10). The placeholder image has no such route.
+// S1-09b adds /health/ready (with a database check): add a 'Readiness' probe on it here, and change
+// HEALTH_PATH in infra/scripts/release.mjs.
 var apiHealthProbes = [
   {
     type: 'Startup'
@@ -258,6 +260,9 @@ resource worker 'Microsoft.App/containerApps@2024-03-01' = {
         minReplicas: 1
         maxReplicas: 1
       }
+      // On SIGTERM the worker waits up to 30 s for a running job, then gives the leader lock back
+      // (apps/worker/src/scheduler/scheduler.service.ts). The default of 30 s would cut that off.
+      terminationGracePeriodSeconds: 60
     }
   }
 }
