@@ -40,7 +40,7 @@ describe('server-wide guard, statements as people write them (QA, Q73)', () => {
   });
 
   // Found by QA, reported to the orchestrator. `it.fails`: each turns red when the guard is fixed; then drop `.fails`.
-  it.fails('finds default privileges of another role with IN SCHEMA written first (PostgreSQL takes both orders)', () => {
+  it('finds default privileges of another role with IN SCHEMA written first (PostgreSQL takes both orders)', () => {
     expect(found('ALTER DEFAULT PRIVILEGES IN SCHEMA core FOR ROLE nexus_api GRANT SELECT ON TABLES TO x')).toBe(true);
   });
   it.fails('finds a statement in a template inside a template of a TypeScript seed', () => {

@@ -98,7 +98,10 @@ function isServerWide(t: Token[]): boolean {
   // Everything a role owns or was granted, shared objects too. `ALTER TABLE t DROP owned` has no BY.
   if ((word(0) === 'DROP' || word(0) === 'REASSIGN') && word(1) === 'OWNED') return word(2) === 'BY';
   if (word(0) === 'ALTER' && word(1) === 'DEFAULT' && word(2) === 'PRIVILEGES') {
-    return word(3) === 'FOR' && (word(4) === 'ROLE' || word(4) === 'USER');
+    // FOR ROLE and IN SCHEMA may come in either order, both before the GRANT or REVOKE.
+    const action = t.findIndex((_x, i) => ['GRANT', 'REVOKE'].includes(word(i)));
+    const options = action < 0 ? t : t.slice(0, action);
+    return options.some((_x, i) => word(i) === 'FOR' && ['ROLE', 'USER'].includes(word(i + 1)));
   }
   if ((word(0) === 'GRANT' || word(0) === 'REVOKE') && word(1) !== 'OPTION') {
     // A grant on an object always has ON before TO or FROM; a role membership never has it.
