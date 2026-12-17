@@ -33,7 +33,14 @@ COPY --from=build /out/node_modules ./node_modules
 COPY --from=build /out/dist ./dist
 # The SQL is read from beside dist/ (db/src/admin/paths.ts).
 COPY --from=build /repo/db/migrations ./migrations
-COPY --from=build /repo/db/seeds/*.sql ./seeds/
+# Only the seeds that dev and prod run (db/src/admin/seed.ts). Never dev-login-roles.sql: it creates logins
+# without a password, for a local machine only.
+COPY --from=build \
+  /repo/db/seeds/datoms-parameters.sql \
+  /repo/db/seeds/dev-datoms-scope.sql \
+  /repo/db/seeds/dev-roles.sql \
+  /repo/db/seeds/dev-sample-projects.sql \
+  ./seeds/
 COPY --from=build /repo/db/roles.sql ./roles.sql
 COPY --from=build /repo/db/docker/migrate-job.mjs ./docker/migrate-job.mjs
 USER 65532:65532

@@ -10,6 +10,9 @@ import { join } from 'node:path';
 import { argv, env, exit } from 'node:process';
 import { pathToFileURL } from 'node:url';
 
+/** The only sign-in page Nexus uses: Microsoft Entra ID, public cloud. */
+const SIGN_IN_ORIGIN = 'https://login.microsoftonline.com';
+
 /** Static Web Apps refuses a larger file. */
 const MAX_BYTES = 20 * 1024;
 
@@ -27,9 +30,10 @@ export function assertOrigin(name, value) {
 }
 
 export function fillConfig(text, { apiOrigin, signInOrigin }) {
+  if (signInOrigin !== SIGN_IN_ORIGIN) throw new Error(`SIGN_IN_ORIGIN must be ${SIGN_IN_ORIGIN}`);
   const filled = text
     .replaceAll('__API_ORIGIN__', assertOrigin('API_ORIGIN', apiOrigin))
-    .replaceAll('__SIGN_IN_ORIGIN__', assertOrigin('SIGN_IN_ORIGIN', signInOrigin));
+    .replaceAll('__SIGN_IN_ORIGIN__', signInOrigin);
   const left = /__[A-Z_]+__/.exec(filled);
   if (left) throw new Error(`placeholder ${left[0]} was not filled`);
   const csp = JSON.parse(filled).globalHeaders?.['Content-Security-Policy'] ?? '';

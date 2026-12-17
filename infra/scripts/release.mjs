@@ -5,12 +5,15 @@
 //   node infra/scripts/release.mjs current <dev|prod>   read only: which images run now?
 //   node infra/scripts/release.mjs deploy  <dev|prod>   the release
 //
-// deploy reads: API_IMAGE, WORKER_IMAGE, MIGRATE_IMAGE (full names with a digest), RELEASE_ID (becomes the
-// revision name), CONFIRM_DATABASE (docs/12 section 6, normally empty), SKIP_MIGRATIONS=true (way back only).
+// deploy reads: API_IMAGE, WORKER_IMAGE, MIGRATE_IMAGE (full names with a digest), REGISTRY_NAME (the only
+// registry that is accepted), RELEASE_ID (becomes the revision name), WEB_API_ORIGIN (the API address the web
+// app was built with). Optional: CONFIRM_DATABASE (docs/12 section 6, normally empty), SKIP_MIGRATIONS=true
+// (way back only).
 //
 // Order (runbook.md section 8): check the settings -> stop the old worker -> migrate -> seed -> new worker ->
-// new api -> smoke test. The old api answers until the new one is ready. Any failure stops the release.
-// No secret is read or printed: Key Vault values reach the apps by reference only.
+// new api -> smoke test. The old api answers until the new one is ready. Any failure stops the release, and
+// its message says whether a worker runs. No secret is read or printed: Key Vault values reach the apps by
+// reference only.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,21 +46,66 @@ export function names(environment) {
   };
 }
 
-/** An image pinned by digest, in a Nexus registry: nothing else is ever released. */
-export function assertImage(app, image) {
-  const pattern = new RegExp(`^crnexus[a-z0-9]+\\.azurecr\\.io/nexus-${app}@sha256:[0-9a-f]{64}$`);
-  if (!pattern.test(image ?? '')) {
-    throw new ReleaseError(`the ${app} image must be a Nexus registry name with a sha256 digest`);
+export const APPS = ['api', 'worker', 'migrate'];
+
+/** An image pinned by digest in exactly the given registry: nothing else is ever released. */
+export function assertImage(app, image, registry) {
+  if (!/^crnexus[a-z0-9]{1,40}$/.test(registry ?? '')) {
+    throw new ReleaseError('the registry name is missing or is not a Nexus registry');
+  }
+  const start = `${registry}.azurecr.io/nexus-${app}@sha256:`;
+  if (!image?.startsWith(start) || !/^[0-9a-f]{64}$/.test(image.slice(start.length))) {
+    throw new ReleaseError(`the ${app} image must be ${start}<digest>`);
   }
   return image;
 }
 
+/**
+ * Every setting the templates write. Anything else on an app was added by hand and stops the release: a name
+ * such as NODE_OPTIONS, ENTRA_JWKS_URL or DATOMS_BASE_URL can switch off a protection without a trace in git.
+ * release.test.mjs compares these lists with infra/modules/.
+ */
+const SHARED = ['NODE_ENV', 'APP_ENV'];
+const SHARED_APPS = [
+  ...['KEY_VAULT_URI', 'WEB_PUBSUB_ENDPOINT', 'WEB_PUBSUB_HUB', 'LIVE_MODE', 'LOG_LEVEL'],
+  ...['APPLICATIONINSIGHTS_CONNECTION_STRING', 'AZURE_CLIENT_ID'],
+];
+export const KNOWN_SETTINGS = {
+  api: [
+    ...SHARED,
+    ...SHARED_APPS,
+    ...['ENTRA_TENANT_ID', 'ENTRA_API_CLIENT_ID', 'ENTRA_API_AUDIENCE', 'ENTRA_WEB_CLIENT_ID'],
+    ...['DATABASE_URL', 'CORS_ALLOWED_ORIGINS', 'TRUST_PROXY', 'ARCGIS_API_KEY'],
+  ],
+  worker: [
+    ...SHARED,
+    ...SHARED_APPS,
+    ...['WORKER_DATABASE_URL', 'DATOMS_LIVE', 'DATOMS_ORG_ID', 'DATOMS_MAX_SHARE_CEILING'],
+    ...['DATOMS_TOKEN', 'DATOMS_MONTHLY_CREDIT_ALLOWANCE'],
+  ],
+  job: [...SHARED, 'DATABASE_ADMIN_URL', 'PGPASSWORD'],
+};
+/** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
+const FROM_VAULT = [
+  ...['DATABASE_URL', 'WORKER_DATABASE_URL', 'ARCGIS_API_KEY', 'DATOMS_TOKEN', 'PGPASSWORD'],
+];
+
 const entry = (variables, name) => variables.find((v) => v.name === name);
+
+/** Encrypted, checked against the server's name, and without a password in it. */
+function adminUrlIsSafe(text) {
+  try {
+    const url = new URL(text);
+    return url.password === '' && url.searchParams.get('sslmode') === 'verify-full';
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The settings docs/12 section 6 wants asserted at deploy time. Returns the problems, empty when all is well.
- * Dev must never poll the full DATOMS fleet (ADR 0005): cloud dev runs on recorded answers, with at most a tenth
- * of the quota.
+ * A problem names the setting and never its value. Dev must never poll the full DATOMS fleet (ADR 0005): cloud
+ * dev runs on recorded answers, with at most a tenth of the quota.
  */
 export function settingProblems(environment, { api, worker, job }) {
   const problems = [];
@@ -66,9 +114,20 @@ export function settingProblems(environment, { api, worker, job }) {
   };
   const value = (variables, name) => entry(variables, name)?.value;
 
-  for (const [app, variables] of Object.entries({ api: api.env, worker: worker.env, job: job.env })) {
+  for (const [app, container] of Object.entries({ api, worker, job })) {
+    const { env: variables, command, args } = container;
     expect(value(variables, 'APP_ENV') === environment, `${app}: APP_ENV must be ${environment}`);
-    expect(entry(variables, 'AUTH_MODE') === undefined, `${app}: AUTH_MODE must not be set`);
+    expect(value(variables, 'NODE_ENV') === 'production', `${app}: NODE_ENV must be production`);
+    for (const { name, secretRef } of variables) {
+      // AUTH_MODE and DATOMS_EVENTS_NONPROD are refused here too: no template writes them.
+      expect(KNOWN_SETTINGS[app].includes(name), `${app}: ${name} must not be set`);
+      if (FROM_VAULT.includes(name)) {
+        expect(Boolean(secretRef), `${app}: ${name} must be a Key Vault reference`);
+      }
+    }
+    const different = new Set(variables.map((v) => v.name)).size;
+    expect(different === variables.length, `${app}: a setting is there twice`);
+    expect(!command?.length && !args?.length, `${app}: it must start the command of its image`);
   }
 
   const origins = (value(api.env, 'CORS_ALLOWED_ORIGINS') ?? '').split(',');
@@ -77,18 +136,23 @@ export function settingProblems(environment, { api, worker, job }) {
     'api: CORS_ALLOWED_ORIGINS must hold exact https origins',
   );
   expect(value(api.env, 'TRUST_PROXY') === '1', 'api: TRUST_PROXY must be 1');
-  expect(
-    Boolean(entry(api.env, 'DATABASE_URL')?.secretRef),
-    'api: DATABASE_URL must be a Key Vault reference',
-  );
+  expect(Boolean(entry(api.env, 'DATABASE_URL')), 'api: DATABASE_URL is missing');
+  for (const name of ['TENANT_ID', 'API_CLIENT_ID', 'API_AUDIENCE', 'WEB_CLIENT_ID']) {
+    expect(Boolean(value(api.env, `ENTRA_${name}`)), `api: ENTRA_${name} is empty`);
+  }
   expect(
     api.targetPort === API_PORT,
     `api: the ingress port must be ${API_PORT}. It still runs the placeholder image: do the first deploy with Bicep (azure-environment.md 4.1)`,
   );
 
   expect(
-    Boolean(entry(worker.env, 'WORKER_DATABASE_URL')?.secretRef),
-    'worker: WORKER_DATABASE_URL must be a Key Vault reference',
+    adminUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
+    'job: DATABASE_ADMIN_URL must use sslmode=verify-full and hold no password',
+  );
+
+  expect(
+    Boolean(entry(worker.env, 'WORKER_DATABASE_URL')),
+    'worker: WORKER_DATABASE_URL is missing',
   );
   expect(
     worker.minReplicas === 1 && worker.maxReplicas === 1,
@@ -96,19 +160,18 @@ export function settingProblems(environment, { api, worker, job }) {
   );
   const ceiling = Number(value(worker.env, 'DATOMS_MAX_SHARE_CEILING') ?? NaN);
   const live = value(worker.env, 'DATOMS_LIVE');
+  const token = entry(worker.env, 'DATOMS_TOKEN');
   if (environment === 'prod') {
     expect(ceiling === 1, 'worker: DATOMS_MAX_SHARE_CEILING must be 1 in prod');
     expect(live === 'true', 'worker: DATOMS_LIVE must be true in prod');
+    expect(token !== undefined, 'worker: DATOMS_TOKEN is missing');
   } else {
     expect(
       ceiling > 0 && ceiling <= 0.1,
       'worker: DATOMS_MAX_SHARE_CEILING must be 0.1 or less in dev (ADR 0005)',
     );
     expect(live === 'false', 'worker: DATOMS_LIVE must be false in dev (ADR 0005, Q77)');
-    expect(
-      entry(worker.env, 'DATOMS_EVENTS_NONPROD') === undefined,
-      'worker: DATOMS_EVENTS_NONPROD must not be set in dev (ADR 0015)',
-    );
+    expect(token === undefined, 'worker: dev must have no DATOMS_TOKEN (ADR 0005)');
   }
   return problems;
 }
@@ -140,7 +203,7 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
       'show',
       ...app(name),
       '--query',
-      '{env: properties.template.containers[0].env, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
+      '{env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
     ]);
   const readJob = () =>
     json(['containerapp', 'job', 'show', ...app(n.job), '--query', 'properties.template']);
@@ -169,40 +232,69 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
     return { api: api.image, worker: worker.image, migrate: job.image };
   }
 
-  async function stopWorker() {
-    const revisions = json([
-      'containerapp',
-      'revision',
-      'list',
-      ...app(n.worker),
-      '--query',
-      '[?properties.active].name',
+  const activeWorkers = () =>
+    json([
+      ...['containerapp', 'revision', 'list', ...app(n.worker)],
+      ...['--query', '[?properties.active].name'],
     ]);
-    for (const revision of revisions) {
-      az(['containerapp', 'revision', 'deactivate', ...app(n.worker), '--revision', revision, '--output', 'none']);
-      await waitFor(`${revision} to stop`, STOP_TIMEOUT_MS, () => {
-        const replicas = json([
-          'containerapp',
-          'replica',
-          'list',
-          ...app(n.worker),
-          '--revision',
-          revision,
-          '--query',
-          'length(@)',
-        ]);
-        return replicas === 0;
-      });
+  const workerReplicas = (revision, query) =>
+    json([
+      ...['containerapp', 'replica', 'list', ...app(n.worker), '--revision', revision],
+      ...['--query', query],
+    ]);
+  const switchWorker = (action, revision) =>
+    az([
+      ...['containerapp', 'revision', action, ...app(n.worker), '--revision', revision],
+      ...['--output', 'none'],
+    ]);
+
+  /** One line about the worker for the person who reads a stopped release. Never throws. */
+  function workerState() {
+    try {
+      const running = activeWorkers().map(
+        (revision) => `${revision} (${workerReplicas(revision, 'length(@)')} running)`,
+      );
+      return running.length > 0
+        ? `WORKER: switched on: ${running.join(', ')}`
+        : 'WORKER: STOPPED. No DATOMS value is read until a worker runs again';
+    } catch {
+      return 'WORKER: UNKNOWN, Azure did not answer. Look at it now';
     }
-    log(`old worker stopped (${revisions.join(', ') || 'none was running'})`);
-    return revisions;
   }
 
+  /** An Azure CLI error holds the whole command; its own text is already on stderr. */
+  const reason = (error) =>
+    error instanceof ReleaseError ? error.message : 'an Azure CLI or web call failed';
+  const stopped = (message) =>
+    new ReleaseError(`${message}\n${workerState()}\nWhat to do: release.md section 5`);
+
+  /** Only for a release that stopped BEFORE its migrate job was started: the database is untouched. */
   function startWorkerAgain(revisions) {
     for (const revision of revisions) {
-      az(['containerapp', 'revision', 'activate', ...app(n.worker), '--revision', revision, '--output', 'none']);
+      try {
+        switchWorker('activate', revision);
+        log(`old worker ${revision}: switched on again`);
+      } catch {
+        log(`old worker ${revision}: could NOT be switched on again`);
+      }
     }
-    log(`old worker started again (${revisions.join(', ')})`);
+  }
+
+  async function stopWorker() {
+    let old = [];
+    try {
+      old = activeWorkers();
+      for (const revision of old) {
+        switchWorker('deactivate', revision);
+        const gone = () => workerReplicas(revision, 'length(@)') === 0;
+        await waitFor(`${revision} to stop`, STOP_TIMEOUT_MS, gone);
+      }
+    } catch (error) {
+      startWorkerAgain(old);
+      throw stopped(`the old worker did not stop (${reason(error)}). No migration was started.`);
+    }
+    log(`old worker stopped (${old.join(', ') || 'none was running'})`);
+    return old;
   }
 
   /** Starts one run of the migrate job and waits. Returns its final status. */
@@ -263,18 +355,12 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
 
   async function assertWorkerStaysUp(revision) {
     await sleep(SETTLE_MS);
-    const replicas = json([
-      'containerapp',
-      'replica',
-      'list',
-      ...app(n.worker),
-      '--revision',
+    const replicas = workerReplicas(
       revision,
-      '--query',
       '[].{ready: properties.containers[0].ready, restarts: properties.containers[0].restartCount}',
-    ]);
+    );
     if (replicas.length !== 1 || !replicas[0].ready || replicas[0].restarts > 0) {
-      throw new ReleaseError('the new worker does not stay up: read its logs (release.md section 5)');
+      throw new ReleaseError('the new worker does not stay up: read its log');
     }
     log('the new worker runs without a restart');
   }
@@ -312,11 +398,50 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
     }
   }
 
+  /** Stops the old worker, migrates and seeds. Once the job has started, the old worker never comes back. */
+  async function migrateDatabase(image, confirm) {
+    // An old worker would go on writing in the old shape during and after the migration (runbook.md 8).
+    const old = await stopWorker();
+    try {
+      az(['containerapp', 'job', 'update', ...app(n.job), '--image', image, '--output', 'none']);
+    } catch (error) {
+      startWorkerAgain(old);
+      throw stopped(
+        `the migrate job did not get its image (${reason(error)}). No migration was started.`,
+      );
+    }
+    const finalStatus = async (args) => {
+      try {
+        return await runJob(args);
+      } catch (error) {
+        return `unknown (${reason(error)})`;
+      }
+    };
+    const migrated = await finalStatus([
+      'migrate',
+      ...(confirm ? [`--confirm-database=${confirm}`] : []),
+    ]);
+    if (migrated !== 'Succeeded') {
+      // migrate() commits the new tables before it writes the marker and the grants, so a failed job can
+      // leave a changed database. The old worker could then write wrong values, so it stays off.
+      throw stopped(
+        `the migrate job ended as: ${migrated}. The database MAY ALREADY BE CHANGED, so the old worker stays stopped. Read the log of the job, repair the cause and release again.`,
+      );
+    }
+    const seeded = await finalStatus(['seed']);
+    if (seeded !== 'Succeeded') {
+      throw stopped(
+        `the database is migrated, but the seed ended as: ${seeded}. The old worker does not fit the new database, so it stays stopped.`,
+      );
+    }
+  }
+
   async function deploy(options) {
+    const image = (name, value) => assertImage(name, value, options.registry);
     const images = {
-      api: assertImage('api', options.apiImage),
-      worker: assertImage('worker', options.workerImage),
-      migrate: assertImage('migrate', options.migrateImage),
+      api: image('api', options.apiImage),
+      worker: image('worker', options.workerImage),
+      migrate: image('migrate', options.migrateImage),
     };
     if (!/^[a-z0-9-]{1,20}$/.test(options.releaseId ?? '')) {
       throw new ReleaseError('RELEASE_ID must be 1 to 20 lower-case letters, digits or "-"');
@@ -325,42 +450,26 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
     if (confirm !== '' && !/^[A-Za-z0-9_-]{1,63}$/.test(confirm)) {
       throw new ReleaseError('CONFIRM_DATABASE must be the plain name of the database');
     }
+    if (!options.apiOrigin) throw new ReleaseError('WEB_API_ORIGIN is missing');
     const state = check();
-    if (options.apiOrigin) assertApiOrigin(options.apiOrigin, state);
+    assertApiOrigin(options.apiOrigin, state);
     log('images that run before this release (the way back, release.md section 4):');
     current();
 
     if (options.skipMigrations) {
       log('migrations skipped: this is a way back, the database keeps its newer schema');
     } else {
-      // An old worker would go on writing in the old shape during and after the migration (runbook.md 8).
-      const old = await stopWorker();
-      let status;
-      try {
-        az(['containerapp', 'job', 'update', ...app(n.job), '--image', images.migrate, '--output', 'none']);
-        status = await runJob(['migrate', ...(confirm ? [`--confirm-database=${confirm}`] : [])]);
-      } catch (error) {
-        // Nobody knows how far it got, so the old worker stays off.
-        throw new ReleaseError(
-          `the migration did not finish: ${error.message}. The worker is STOPPED. Look at the job first (release.md section 5).`,
-        );
-      }
-      if (status !== 'Succeeded') {
-        // All pending migrations are one transaction: a failed run changed nothing, so the old worker fits.
-        startWorkerAgain(old);
-        throw new ReleaseError('the migration failed: the old api and the old worker keep running');
-      }
-      if ((await runJob(['seed'])) !== 'Succeeded') {
-        throw new ReleaseError(
-          'the migration is done but the seed failed. The worker is STOPPED, because the old one does not fit the new schema (release.md section 5).',
-        );
-      }
+      await migrateDatabase(images.migrate, confirm);
     }
 
-    const worker = await updateApp(n.worker, images.worker, options.releaseId);
-    await assertWorkerStaysUp(worker);
-    await updateApp(n.api, images.api, options.releaseId);
-    await smoke();
+    try {
+      const worker = await updateApp(n.worker, images.worker, options.releaseId);
+      await assertWorkerStaysUp(worker);
+      await updateApp(n.api, images.api, options.releaseId);
+      await smoke();
+    } catch (error) {
+      throw stopped(reason(error));
+    }
     log(`release ${options.releaseId} is live in ${environment}`);
   }
 
@@ -394,6 +503,7 @@ if (import.meta.url === pathToFileURL(argv[1] ?? '').href) {
     else if (command === 'current') release.current();
     else if (command === 'deploy') {
       await release.deploy({
+        registry: env.REGISTRY_NAME,
         apiImage: env.API_IMAGE,
         workerImage: env.WORKER_IMAGE,
         migrateImage: env.MIGRATE_IMAGE,

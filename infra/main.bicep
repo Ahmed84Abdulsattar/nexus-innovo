@@ -583,6 +583,9 @@ module alerts 'modules/alerts.bicep' = if (deployApps && alertsEnabled) {
     postgresId: postgres.outputs.id
     apiAppId: resourceId('Microsoft.App/containerApps', names.apiApp)
     workerAppId: resourceId('Microsoft.App/containerApps', names.workerApp)
+    apiAppName: names.apiApp
+    workerAppName: names.workerApp
+    migrateJobName: names.migrateJob
     emailReceivers: alertEmailReceivers
     databaseConnectionsThreshold: alertDatabaseConnections
   }

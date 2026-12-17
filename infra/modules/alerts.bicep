@@ -18,6 +18,11 @@ param postgresId string
 param apiAppId string
 param workerAppId string
 
+@description('Names of the api, the worker and the migrate job. Each log rule reads the lines of one of them only.')
+param apiAppName string
+param workerAppName string
+param migrateJobName string
+
 @description('Who gets the alerts: [{ name: string, emailAddress: string }]. Empty = alerts show in the Azure portal only. Never put a real address in a file of the repository (runbook alerts.md section 2).')
 param emailReceivers array
 
@@ -50,17 +55,26 @@ resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
 
 // ---------------------------------------------------------------------
 // Log rules. Each query returns the column Hits (and at most one dimension column).
+// __SOURCE__ becomes the app or job that writes the line, so no other container can raise or hide an alert.
 // `contains`, not `has`: the texts hold punctuation, which `has` treats as a word border.
 // ---------------------------------------------------------------------
+var sources = {
+  api: 'ContainerAppName == "${apiAppName}"'
+  worker: 'ContainerAppName == "${workerAppName}"'
+  migrate: 'JobName == "${migrateJobName}"'
+}
+
 var logRules = [
   {
     key: 'sync-stopped'
+    source: 'worker'
     title: 'Sync stopped'
     description: 'No live poll of DATOMS succeeded in the last ${syncStoppedMinutes} minutes. Users see old values. Runbook: alerts.md 3.1.'
     severity: 1
     // Counting without a group always returns one row, also when there is no log line at all.
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log contains "poll ok:" or Log contains "poll partial:"
 | summarize Hits = count()
 '''
@@ -72,11 +86,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'poll-failures'
+    source: 'worker'
     title: 'Live poll fails'
     description: 'The live poll failed three times or more in 15 minutes. Runbook: alerts.md 3.2.'
     severity: 2
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log contains "live-poll: run failed:" or Log contains "poll failed:"
 | summarize Hits = count()
 '''
@@ -88,11 +104,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'datoms-errors'
+    source: 'worker'
     title: 'DATOMS answers with errors'
     description: 'Five or more failed DATOMS calls in 15 minutes. Runbook: alerts.md 3.3.'
     severity: 2
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log matches regex @"DATOMS \S.* failed: HTTP \d+"
 | summarize Hits = count()
 '''
@@ -104,11 +122,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'datoms-budget'
+    source: 'worker'
     title: 'DATOMS budget near its limit'
     description: 'More than 80 % of a DATOMS credit or request window, or of the monthly allowance, is used: polling slows down by itself. Runbook: alerts.md 3.4.'
     severity: 2
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log contains "DATOMS budget high: slowing polls down" or Log contains "DATOMS monthly credit allowance past 80%"
 | summarize Hits = count()
 '''
@@ -120,11 +140,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'slow-jobs'
+    source: 'worker'
     title: 'Poll or rollup takes over 30 seconds'
     description: 'A live poll or a rollup run took more than 30 s, three times or more in 15 minutes (docs/12 section 2: a trigger to scale). Runbook: alerts.md 3.5.'
     severity: 3
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log matches regex @"(poll|rollup) (ok|partial): .*, \d+ ms"
 | extend Job = extract(@"(poll|rollup) (ok|partial): ", 1, Log), DurationMs = tolong(extract(@", (\d+) ms", 1, Log))
 | where DurationMs > 30000
@@ -138,11 +160,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'worker-warnings'
+    source: 'worker'
     title: 'Worker warning that needs a person'
     description: 'The worker reported a warning that does not solve itself; the dimension Code names it. Runbook: alerts.md 3.6.'
     severity: 2
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log contains "nexus.sync.warning"
 | extend Code = extract(@'"code":"([a-z_]+)"', 1, Log)
 | where Code in ("partition_missing", "maintenance_retry_exhausted", "retire_blocked", "site_retire_blocked", "datoms_auth", "datoms_retry_after", "budget_share_clamped", "unit_parked", "late_truncated")
@@ -156,11 +180,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'api-warnings'
+    source: 'api'
     title: 'API problem that needs a person'
     description: 'A sign-in could not be written to the audit log, a token was refused for too many groups, or the Microsoft sign-in keys could not be read; the dimension Problem names it. Runbook: alerts.md 3.7.'
     severity: 2
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | extend Problem = case(Log contains "audit.write_failed", "audit_write_failed", Log contains "Group overage in token", "group_overage", Log contains "JWKS unavailable", "sign_in_keys", "")
 | where isnotempty(Problem)
 | summarize Hits = count() by Problem
@@ -173,11 +199,13 @@ ContainerAppConsoleLogs
   }
   {
     key: 'migrate-failed'
+    source: 'migrate'
     title: 'Migrate job failed'
     description: 'The migrate job stopped with an error, so the release did not go on. Runbook: alerts.md 3.8.'
     severity: 1
     query: '''
 ContainerAppConsoleLogs
+| where __SOURCE__
 | where Log contains "nexus.migrate.failed"
 | summarize Hits = count()
 '''
@@ -206,7 +234,7 @@ resource logAlerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [
       criteria: {
         allOf: [
           {
-            query: rule.query
+            query: replace(rule.query, '__SOURCE__', sources[rule.source])
             timeAggregation: 'Total'
             metricMeasureColumn: 'Hits'
             dimensions: empty(rule.dimension)

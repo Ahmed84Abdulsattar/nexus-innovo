@@ -22,7 +22,8 @@ RUN pnpm --filter "@nexus/worker..." build
 RUN pnpm --filter @nexus/worker deploy --prod --ignore-scripts /out
 # Dev runs on recorded DATOMS answers (DATOMS_LIVE=false, ADR 0005). The client reads them from
 # `fixtures/` beside its `dist/`, and `pnpm deploy` copies only `dist/`, so they are added here. Prod
-# runs this same image and refuses fixtures at start-up (apps/worker/src/config/env.ts).
+# runs this same image and refuses fixtures at start-up (apps/worker/src/config/env.ts). Accepted in the
+# security review (L6): prod must run the very image that ran in dev, and the recordings hold no token.
 RUN cp -r packages/datoms-client/fixtures "$(readlink -f /out/node_modules/.pnpm/node_modules/@nexus/datoms-client)/fixtures"
 # Fails the build if the worker could not read them.
 RUN cd /out && node --input-type=module -e "const { realpathSync } = await import('node:fs'); const { createDatomsConnector } = await import(realpathSync('node_modules/@nexus/connectors-datoms') + '/dist/index.js'); createDatomsConnector({ env: {}, maxShare: 0.1, maxShareCeiling: 0.1 });"
