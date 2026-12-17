@@ -412,34 +412,31 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await expectSameAsOneRun();
     });
 
-    // Found by QA (low: it needs a poll with more than 100 late buckets), Q280. `it.fails` turns red when it is fixed:
+    // Found by QA (low: it needs a poll with more than 100 late buckets), Q280, fixed with a margin in `lateBuckets`:
     // `received_at` is the start of the poll's transaction, so the row refreshed meanwhile looks newer than the packet.
-    it.fails(
-      'a packet whose transaction was open while its closed bucket was refreshed',
-      async () => {
-        const bucket = floorTo(base - 3 * HOUR_MS, HOUR_MS);
-        await packets([{ a: assets[0]!, t: bucket + MIN, v: { x: 1 } }]);
+    it('a packet whose transaction was open while its closed bucket was refreshed', async () => {
+      const bucket = floorTo(base - 3 * HOUR_MS, HOUR_MS);
+      await packets([{ a: assets[0]!, t: bucket + MIN, v: { x: 1 } }]);
+      await drain();
+      const poll = new pg.Client({ connectionString: rig.testDb.adminUrl });
+      await poll.connect();
+      try {
+        await poll.query('BEGIN'); // received_at is the start of this transaction
+        await poll.query(
+          `INSERT INTO telemetry.packet (asset_id, ts, values) VALUES ($1, $2, '{"x": 7}')`,
+          [assets[0], iso(bucket + 2 * MIN)],
+        );
+        await lateRun([bucket]); // another packet of an earlier poll: the bucket is refreshed now
         await drain();
-        const poll = new pg.Client({ connectionString: rig.testDb.adminUrl });
-        await poll.connect();
-        try {
-          await poll.query('BEGIN'); // received_at is the start of this transaction
-          await poll.query(
-            `INSERT INTO telemetry.packet (asset_id, ts, values) VALUES ($1, $2, '{"x": 7}')`,
-            [assets[0], iso(bucket + 2 * MIN)],
-          );
-          await lateRun([bucket]); // another packet of an earlier poll: the bucket is refreshed now
-          await drain();
-          await poll.query('COMMIT');
-        } finally {
-          await poll.end();
-        }
-        clock.t += HOUR_MS;
-        await drain();
-        clock.t += HOUR_MS;
-        await drain();
-        expect(await readings('rollup_5m', assets[0]!, bucket)).toBe(2);
-      },
-    );
+        await poll.query('COMMIT');
+      } finally {
+        await poll.end();
+      }
+      clock.t += HOUR_MS;
+      await drain();
+      clock.t += HOUR_MS;
+      await drain();
+      expect(await readings('rollup_5m', assets[0]!, bucket)).toBe(2);
+    });
   },
 );

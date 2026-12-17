@@ -26,7 +26,18 @@ export interface RepairSearch {
 
 const at = (t: number) => sql`${new Date(t).toISOString()}::timestamptz`;
 /** Whether packet `p` has a value that makes a rollup row. */
-const HAS_NUMBER = sql`EXISTS (SELECT 1 FROM jsonb_each(p.values) e WHERE jsonb_typeof(e.value) = 'number')`;
+const hasNumber = (p: string) =>
+  sql`EXISTS (SELECT 1 FROM jsonb_each(${sql.ref(`${p}.values`)}) e WHERE jsonb_typeof(e.value) = 'number')`;
+const HAS_NUMBER = hasNumber('p');
+/**
+ * `received_at` and `refreshed_at` are the starts of their transactions (Q280): a refresh that started while the poll's
+ * transaction was still open did not see its packet, although the row looks newer. So a packet received less than this
+ * before the refresh is checked too: its bucket counts only when the row holds fewer packets than there are, because
+ * most late buckets are refreshed within a minute and would all be found again. The stored count is the highest count
+ * of one key, so it is never above the real number of packets, and a wrong guess costs one refresh too many but never
+ * misses a packet.
+ */
+const OPEN_POLL_MARGIN = sql`interval '2 minutes'`;
 
 /**
  * All SQL of the rollup job. The rollup arithmetic itself is in the database functions
@@ -186,7 +197,14 @@ export class RollupStore {
          WHERE p.received_at - p.ts > interval '2 minutes'
            AND p.received_at >= ${at(q.since)} AND p.received_at < ${at(q.until)}
            AND p.ts >= ${at(q.floor)} AND p.ts < ${at(q.done)}
-           AND coalesce((SELECT p.received_at > r.refreshed_at FROM telemetry.rollup_5m r
+           AND coalesce((SELECT p.received_at > r.refreshed_at
+                             OR (p.received_at > r.refreshed_at - ${OPEN_POLL_MARGIN}
+                                 AND r.packets < (SELECT count(*) FROM telemetry.packet q
+                                                   WHERE q.asset_id = p.asset_id AND q.ts >= ${bucket}
+                                                     AND q.ts < ${bucket} + interval '5 minutes'
+                                                     AND q.ts >= ${at(q.floor)} AND q.ts < ${at(q.done)}
+                                                     AND ${hasNumber('q')}))
+                            FROM telemetry.rollup_5m r
                           WHERE r.asset_id = p.asset_id AND r.bucket = ${bucket}), ${HAS_NUMBER})
       ) b
       WHERE b.bucket <> ALL (${q.skip}::timestamptz[])
