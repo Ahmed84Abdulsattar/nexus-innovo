@@ -222,9 +222,8 @@ describe('values never appear under another asset', () => {
 });
 
 describe('access that ended stays ended', () => {
-  // Finding F1 (2026-12-17): fails today, because the shared rule (`isRefreshFailure`) looks at the last error
-  // only. Remove `.fails` with the fix.
-  it.fails.each([403, 404])('%i, then a 500: the cached values do not come back', async (code) => {
+  // Finding F1 (2026-12-17), fixed in `app/queryClient.ts`: a 403 or 404 drops the cached data.
+  it.each([403, 404])('%i, then a 500: the cached values do not come back', async (code) => {
     fake();
     cards((card, call) => (call === 1 ? own(card) : call === 2 ? code : 500));
     open(DG.id);

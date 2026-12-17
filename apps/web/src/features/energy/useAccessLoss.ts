@@ -28,9 +28,10 @@ export function useAccessLoss({
   const kinds = errors.map((error) => (error ? describeError(error).kind : null));
   const notFound = kinds.includes('not-found');
   const lost = notFound || kinds.includes('forbidden');
-  // The ids and the callback are read when access is lost, not tracked as triggers.
+  // The ids and the callback are read when access is lost, not tracked as triggers. A refused list has no data any
+  // more (`app/queryClient.ts`), so the ids it last showed are kept.
   const latest = useRef({ assetIds, onGone });
-  latest.current = { assetIds, onGone };
+  latest.current = { assetIds: assetIds.length > 0 ? assetIds : latest.current.assetIds, onGone };
 
   useEffect(() => {
     if (!lost) return;

@@ -1,9 +1,10 @@
-import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { LIVE_REFRESH_MS } from '../src/api/queries';
 import { AccessProvider, type Access } from '../src/auth';
 import type { MapAdapterProps } from '../src/components/map/adapter';
@@ -106,7 +107,7 @@ const SIGNED_IN: Access = {
 };
 
 function renderApp(path: string, access?: Access) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const tree: ReactNode = (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>

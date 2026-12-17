@@ -150,8 +150,8 @@ describe('device card', () => {
     expect(dialog).not.toHaveTextContent('777');
   });
 
-  // Finding F1: see qa-web-gaps-1216-panel.test.tsx. Remove `.fails` with the fix.
-  it.fails.each([403, 404])('%i, then a 500: the card does not come back', async (code) => {
+  // Finding F1: see qa-web-gaps-1216-panel.test.tsx.
+  it.each([403, 404])('%i, then a 500: the card does not come back', async (code) => {
     render(`/assets/${DG.id}`);
     await screen.findByText('1 kW');
     state.fail = code;
@@ -327,8 +327,8 @@ describe('equipment table', () => {
     expect(rows()).toHaveLength(50);
   });
 
-  // Finding F1: see qa-web-gaps-1216-panel.test.tsx. Remove `.fails` with the fix.
-  it.fails('403, then a 500: the rows do not come back', async () => {
+  // Finding F1: see qa-web-gaps-1216-panel.test.tsx.
+  it('403, then a 500: the rows do not come back', async () => {
     render(tablePath);
     await screen.findByText(/50 assets shown/);
     state.fail = 403;

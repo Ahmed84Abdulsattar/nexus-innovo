@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
@@ -14,6 +14,7 @@ import type {
   AdminSourceSite,
   PermissionKey,
 } from '@nexus/shared';
+import { createQueryClient } from '../src/app/queryClient';
 import { useAdminProjectsGuard } from '../src/api/queries';
 import { AccessProvider, type Access } from '../src/auth';
 import { adminProjectsRoute } from '../src/features/admin';
@@ -334,7 +335,7 @@ export function openProjects(
   path: string,
   access: { permissions?: PermissionKey[]; allProjects?: boolean } = {},
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   let setAccess!: (next: Access) => void;
   function App() {
     const [value, change] = useState<Access>({

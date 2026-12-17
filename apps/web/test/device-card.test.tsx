@@ -1,11 +1,12 @@
 import type { PermissionKey } from '@nexus/shared';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { AccessProvider, type Access } from '../src/auth';
 import { DeviceCardPage } from '../src/features/equipment/DeviceCardPage';
 import { timelinePieces } from '../src/features/equipment/timeline';
@@ -55,7 +56,7 @@ function renderCard(
     routerState,
   }: { access?: Access; query?: string; routerState?: unknown } = {},
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const pathname = `/assets/${name.startsWith('/') ? name.slice(1) : asset(name).id}`;
   const tree = (current: Access, state?: unknown) => (
     <AccessProvider access={current}>
