@@ -77,6 +77,7 @@
 | **D21-06g** | API: admin sites list; type and position on link-to-do and source links; owners on admin projects; `sourceSites` on project detail; health `sites` and `siteCalls`; OpenAPI | backend-api | `apps/api/src/modules/admin-link-todos/`, `apps/api/src/modules/admin-projects/`, `apps/api/src/modules/projects/`, `apps/api/src/modules/admin-integrations/`, `packages/shared/src/schemas/{admin-link-todos,admin-projects,projects,admin-integrations}.ts`, `apps/api/openapi.json`, `apps/web/src/api/schema.d.ts`, `apps/api/test/`, `docs/10`, `docs/08` §4 | D21-06d (tests seed rows directly) | `GET /admin/source-sites` all-projects admin only (403 otherwise, as link-todo); `sourceSites` on `GET /projects/{id}` lists only the project's active, non-retired links, never ids or positions; scoped admin sees sources of in-scope projects only; default-deny test; OpenAPI regenerated | R-13, R-20, R-61, R-62, R-63, R-03 |
 | **D21-06h** | Web: linking items (type, position), "DATOMS sites" tab, project page "DATOMS site" line, integration health sites counts and message, admin project field owners (if the screen exists) | frontend | `apps/web/src/features/admin/linking/`, `apps/web/src/features/admin/integrations/`, `apps/web/src/features/project/`, `apps/web/src/features/admin/projects/` (only if present), `apps/web/src/api/queries/`, `apps/web/src/test/`, `apps/web/test/`, `docs/11` | D21-06g (contract; MSW until merged) | Every site field as returned, "—" for null; no position drawn on any map from this task; tab and line hidden without data; sites message words as in §3; axe clean; 44 px targets; no sideways scroll at 390 px | R-13, R-61, R-62, R-63 |
 | **D21-06i** | QA: end-to-end, rule-4 check, budget check; live contract check once Q77 gives a key with the sites permission | qa | `apps/web/e2e-api/linking.spec.ts` (extended), `tests/contract/` (sites shape), `docs/14` (checklist line) | D21-06b to h | §7 QA plan passes; results pasted in the PR | N-04, N-07, R-62 |
+| **D21-06j** | Admin action "retire this site" (Q123): API, migration 0023, then the web action | backend-api, then frontend | `apps/api/src/modules/admin-link-todos/`, `packages/shared/src/schemas/`, `db/migrations/0023_source_site_admin_retire.sql`, `db/src/site-retire.ts`, `apps/web/src/features/admin/linking/` | D21-06f, D21-06g | An all-projects admin retires a missing site, audited; a site that is not missing gives 409; the next complete run is no longer blocked; a site listed again comes back; the project follows the 24-hour rule | R-61, R-62 |
 
 **Estimate:**
 
@@ -436,6 +437,20 @@
 ### D21-06i · QA (qa, S)
 See §7.
 
+### D21-06j · Admin action "retire this site" (Q123; backend-api S, then frontend)
+Added 2026-12-16. Rule and effect: `docs/07` §6; endpoint: `docs/10`; grants: `docs/06` §3 item 19.
+
+**Built, server part (2026-12-16):**
+- `POST /v1/admin/source-sites/{id}/retire` and `retirable` on the items of `GET /v1/admin/source-sites`.
+- Migration `0023_source_site_admin_retire`: `UPDATE (retired_at)` on two tables and the guard trigger.
+- The miss rule moved to `db/src/site-retire.ts`, used by the worker and the API.
+- Tests: `apps/api/test/admin-source-site-retire-db.test.ts`, `db/test/source-site-admin-retire.test.ts`, the D21-06j block of `apps/worker/test/d21-06f-site-linking-db.test.ts`, and cases in the busy-data, guard, OpenAPI and permission matrix tests.
+- Decisions: Q240 to Q242.
+
+**To do, web part:** the action in the `SiteState` block of `SourceSitesTab.tsx`, offered when `retirable` is true, with a confirm and a reason; words for 409 `source_site_not_missing`; the `site_retire_blocked` advice on the integration page points to it. The confirm dialog says:
+- if DATOMS lists the site again, the site and its link come back by themselves, but a project that has already retired does not: the way back is to unlink the site, restore the project and link the site again;
+- clearing one stuck site can let the next catalogue run retire other missing sites by itself, and their projects can follow after 24 hours.
+
 ## 4. Order of work
 
 ```
@@ -443,6 +458,7 @@ D21-06a (docs, first)
 D21-06b ── D21-06c ──┐
 D21-06d ─────────────┼── D21-06e ── D21-06f ──┐
 D21-06d ── D21-06g ── D21-06h ────────────────┴── D21-06i
+D21-06f, D21-06g ── D21-06j (added later, Q123)
 ```
 
 - **Backend:** D21-06d and D21-06b in parallel. Then c, then e, then f. D21-06g can start as soon as D21-06d is merged.

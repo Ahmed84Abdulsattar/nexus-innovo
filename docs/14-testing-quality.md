@@ -30,6 +30,17 @@
 - **In CI:** `.github/workflows/ci.yml` starts a `postgres:16` service and sets the variable. When `CI` is set and the variable is missing, `@nexus/db/testing` throws, so these tests can never skip silently in CI. `turbo.json` passes both variables through to `pnpm test`. CI also runs `pnpm db:check` (needs `pg_dump`).
 - Role behaviour is tested by connecting as the administrator and running `SET ROLE nexus_api` (or `nexus_worker`), so a missing grant fails exactly as it would in Azure.
 
+## Server-wide statements (Q73)
+Roles, role memberships, server settings and databases belong to the whole PostgreSQL server. Test runs apply `db/migrations/`, `db/roles.sql`, `db/schema.sql` and `db/seeds/` to the developer's own server, so one such statement on a branch would change every database there before review. `pnpm db:check`, `pnpm db:migrate` (up, before it connects) and the template of the test databases of every package therefore read those files first, before they run anything, and fail with file and line on:
+- `CREATE` / `ALTER` / `DROP` of a `ROLE`, `USER`, `GROUP`, `DATABASE` or `TABLESPACE`, and `ALTER SYSTEM`;
+- `GRANT` / `REVOKE` of a role to or from a role (no `ON`), and of rights `ON DATABASE`, `TABLESPACE` or `PARAMETER`;
+- `DROP OWNED BY` and `REASSIGN OWNED BY`;
+- `ALTER DEFAULT PRIVILEGES FOR ROLE` (or `USER`);
+- in `migrations/`, `roles.sql` and `schema.sql` (not in the seeds), `SET ROLE`, `RESET ROLE` and `SET` / `RESET SESSION AUTHORIZATION`: these files run as `nexus_migrator` on an administrator's connection, so leaving that role gives them the administrator's rights;
+- a file in `migrations/` that is not `.sql`, or in `seeds/` that is neither `.sql` nor `.ts`: it could run and would not be read.
+
+Comments and strings do not count, except strings PostgreSQL runs: `DO` blocks, function bodies, and the strings of a body that uses `EXECUTE` (also inside `format()` and joined with `||`). The allow-list is `db/src/admin/server-wide-allow-list.ts`: file, exact statement, reason. A changed statement needs a new entry, an entry that matches nothing fails too, and the reviewer of the PR approves every entry. The check catches mistakes, not a statement hidden on purpose; `db/src` (TypeScript, `migrate.ts`) is not read. Code: `db/src/admin/server-wide.ts`, tests: `db/test/server-wide.test.ts`.
+
 ## Permission matrix (S7-04)
 Every role's allowed and denied paths, for every API route. Files in `apps/api/test/`:
 - `helpers/route-matrix.ts`, the tables:

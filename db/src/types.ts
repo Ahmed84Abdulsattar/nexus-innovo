@@ -447,6 +447,7 @@ export interface TelemetryAssetLocationHistory {
 
 export interface TelemetryAssetParameter {
   asset_id: string;
+  first_seen_at: Generated<Timestamp>;
   last_seen_at: Generated<Timestamp>;
   parameter_id: number;
 }

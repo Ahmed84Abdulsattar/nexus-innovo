@@ -900,8 +900,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
 
     it('lastSeenAt of a parameter seen after a move is null for the old project, never the period end (A-M3, L1)', async () => {
       await admin.query(
-        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
-         SELECT $1, id FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = 'kw'`,
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, first_seen_at)
+         SELECT $1, id, now() - interval '20 days' FROM telemetry.parameter
+          WHERE source_type_name = 'DGX' AND key = 'kw'`,
         [moved],
       );
       const t = (await dubaiMidnight(10)).toISOString();
@@ -934,10 +935,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         }
         for (const [key, daysAgo] of Object.entries(seen)) {
           await admin.query(
-            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at)
-             SELECT $1, id, $3 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
-            [id, key, at(daysAgo)],
+            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at, first_seen_at)
+             SELECT $1, id, $3, $4 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
+            [id, key, at(daysAgo), at(40)], // first seen before every period: these cases are about the last time
           );
+          // Also reported 25 days ago, so a period around that day names the key whatever its last time is (Q70).
+          if (daysAgo < 25) await rollup1d(id, [25], key);
         }
         return id;
       }
@@ -949,7 +952,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       };
 
       it('leaves out a key last seen before the caller first period', async () => {
-        const id = await assetWith('DG late joiner', [[P1, 10, null]], { kw: 20, hz: 1 });
+        const id = await assetWith(
+          'DG late joiner',
+          [
+            [P5, 30, 10],
+            [P1, 10, null],
+          ],
+          { kw: 20, hz: 1 },
+        );
         expect(await lastSeen(id, 'project_manager')).toEqual({ hz: at(1) });
         // An all-projects admin is not clamped.
         expect(await lastSeen(id, 'admin')).toEqual({ hz: at(1), kw: at(20) });

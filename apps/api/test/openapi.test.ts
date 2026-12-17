@@ -239,7 +239,7 @@ describe('the OpenAPI document', () => {
         }
       }
     }
-    expect(writes).toHaveLength(16);
+    expect(writes).toHaveLength(17);
     // The link-todo confirm lists its cases.
     const confirm = codesOf(
       doc.paths['/v1/admin/link-todo/{id}/confirm']?.['post']?.responses['409'],

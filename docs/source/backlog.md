@@ -1411,6 +1411,16 @@
 - **Estimate (days):** 1.5
 - **Acceptance check:** Section 7 QA plan of `docs/sprints/D21-06-sites.md` passes; results pasted in the PR
 
+### D21-06j · Admin action "retire this site" (Q123): API and migration 0023 (built 2026-12-16), then the web action (open)
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (the D21-06j details in section 3).
+- **Now done by:** Both
+- **Requirement:** R-61, R-62
+- **Depends on:** D21-06f, D21-06g
+- **Estimate (days):** 1.5
+- **Acceptance check:** An all-projects admin retires a missing site, audited; a site that is not missing gives 409; the next complete run is no longer blocked; a site listed again comes back; the project follows the 24-hour rule
+
 ## Q64 · Report a data issue
 
 > Added 2026-12-08 (Q64 answered by Ahmed 2026-12-04, Q95 on 2026-12-07; plan `docs/sprints/Q64-data-issue.md`; ADR 0016). `Nexus_Phase1_Sprint_Plan.xlsx` needs the same rows added by hand.

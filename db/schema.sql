@@ -790,7 +790,7 @@ CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source
 -- Site records (migration 0020, D21-06; ADR 0012 as amended): one row per source site (DATOMS List Sites), exactly as
 -- last reported, including sites with no link and no assets. The record behind the links, not a replacement for them:
 -- identity and links stay in core.project_source, and this table holds no project link. Never deleted: retired_at is
--- set by the safe-retire rule of the catalogue sync and cleared when the site comes back. A position is both
+-- set by the safe-retire rule of the catalogue sync (or by an admin, migration 0023) and cleared when the site comes back. A position is both
 -- coordinates or neither. No index beyond the unique one (design target 500 sites, docs/06 section 7).
 CREATE TABLE core.source_site (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -817,6 +817,54 @@ CREATE TABLE core.source_site (
 );
 CREATE TRIGGER source_site_touch BEFORE UPDATE ON core.source_site
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- Admin action "retire this site" (migration 0023, D21-06j, Q123): an API session (role membership, the 0011 pattern)
+-- may only set retired_at, never clear or move it (the catalogue sync brings a site back), and on a link only while it is
+-- in force and its site record is retired. The value is stamped now(). SQLSTATE 42501 otherwise.
+-- A login must not be a member of both app roles: it would count as the API, so a catalogue sync running as it could
+-- never bring a site back.
+CREATE FUNCTION core.api_site_retire_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.retired_at IS NOT NULL THEN
+    RAISE EXCEPTION '%.% %: the API never clears or moves retired_at; the catalogue sync brings a site back (docs/07 section 6)',
+      TG_TABLE_SCHEMA, TG_TABLE_NAME, OLD.id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Nested IF: unlinked_at exists only on core.project_source.
+  IF TG_TABLE_NAME = 'project_source' THEN
+    IF OLD.unlinked_at IS NOT NULL
+       OR NOT EXISTS (SELECT 1 FROM core.source_site r
+                       WHERE r.source_system = OLD.source_system AND r.external_id = OLD.external_id
+                         AND r.retired_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'core.project_source %: the API retires only the link in force of a retired site record (docs/07 section 6)', OLD.id
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+  NEW.retired_at := now();
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER source_site_api_retire BEFORE UPDATE ON core.source_site
+  FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+  EXECUTE FUNCTION core.api_site_retire_guard();
+CREATE TRIGGER project_source_api_retire BEFORE UPDATE ON core.project_source
+  FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+  EXECUTE FUNCTION core.api_site_retire_guard();
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
@@ -1097,11 +1145,13 @@ CREATE TABLE telemetry.parameter (
 -- Which parameters each asset reports (filled automatically, used by explorer pickers).
 -- parameter_id points at the dictionary row for the asset's own source type (docs/adr/0011).
 -- Write rule (docs/06 section 4): INSERT only new (asset, parameter) pairs (the worker keeps the known
--- pairs in memory); refresh last_seen_at at most once a day. Never update it on every poll.
+-- pairs in memory); refresh last_seen_at at most once a day. Never update it on every poll. Both times are device
+-- times (DATOMS data.time) and only widen: a project sees a name only when the two reach into its time (Q70, docs/08).
 CREATE TABLE telemetry.asset_parameter (
   asset_id      uuid NOT NULL REFERENCES core.asset(id) ON DELETE CASCADE,
   parameter_id  int  NOT NULL REFERENCES telemetry.parameter(id),
   last_seen_at  timestamptz NOT NULL DEFAULT now(),
+  first_seen_at timestamptz NOT NULL DEFAULT now(),  -- earliest reading with this key (migration 0024)
   PRIMARY KEY (asset_id, parameter_id)
 );
 
@@ -1131,6 +1181,9 @@ ALTER TABLE telemetry.packet ALTER COLUMN values SET COMPRESSION lz4;
 -- For the closed-bucket rollup scans by time (docs/adr/0007). Candidate for BRIN instead of B-tree:
 -- switch only with EXPLAIN ANALYZE evidence from the S2/S3 re-benchmark with real fixtures (docs/06 section 7).
 CREATE INDEX packet_ts_idx ON telemetry.packet (ts);
+-- Packets stored more than 2 minutes after their own time, by when they arrived: the rollup job's hourly repair
+-- (Q57, migration 0025). Packets that are on time are not in it.
+CREATE INDEX packet_late_idx ON telemetry.packet (received_at) WHERE received_at - ts > interval '2 minutes';
 
 -- Rollups. stats = {"<param key>": {"min":..,"max":..,"avg":..,"last":..,"n":..}, ...}
 -- Only numeric parameters are rolled up. Computed by functions below (worker calls them once per

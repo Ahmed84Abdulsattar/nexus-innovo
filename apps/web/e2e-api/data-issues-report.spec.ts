@@ -326,6 +326,13 @@ for (const run of [
              FROM core.asset_project_period p WHERE p.asset_id = $1`,
           [generatorId, PROJECT_01],
         );
+        // The asset still reports its parameters after the move: a project sees only names reported while it had the
+        // asset (Q70).
+        await q(
+          `UPDATE telemetry.asset_parameter SET first_seen_at = now() - interval '3 days', last_seen_at = now()
+            WHERE asset_id = $1`,
+          [generatorId],
+        );
       });
       const dialog = page.getByRole('dialog', { name: 'Report a data issue' });
       await dialog.getByRole('textbox').fill('No time');
