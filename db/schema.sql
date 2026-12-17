@@ -1181,6 +1181,9 @@ ALTER TABLE telemetry.packet ALTER COLUMN values SET COMPRESSION lz4;
 -- For the closed-bucket rollup scans by time (docs/adr/0007). Candidate for BRIN instead of B-tree:
 -- switch only with EXPLAIN ANALYZE evidence from the S2/S3 re-benchmark with real fixtures (docs/06 section 7).
 CREATE INDEX packet_ts_idx ON telemetry.packet (ts);
+-- Packets stored more than 2 minutes after their own time, by when they arrived: the rollup job's hourly repair
+-- (Q57, migration 0025). Packets that are on time are not in it.
+CREATE INDEX packet_late_idx ON telemetry.packet (received_at) WHERE received_at - ts > interval '2 minutes';
 
 -- Rollups. stats = {"<param key>": {"min":..,"max":..,"avg":..,"last":..,"n":..}, ...}
 -- Only numeric parameters are rolled up. Computed by functions below (worker calls them once per

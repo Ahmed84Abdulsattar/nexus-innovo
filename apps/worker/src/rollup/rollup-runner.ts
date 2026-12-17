@@ -8,6 +8,10 @@ import {
   MAX_ATTEMPT_KEYS,
   MAX_PARKED,
   MAX_PENDING,
+  REPAIR_EVERY_MS,
+  REPAIR_MAX_AGE_MS,
+  REPAIR_MAX_BUCKETS,
+  REPAIR_MISSING_MS,
   RETRY_EVERY_MS,
   TRANSIENT_LIMIT_MS,
   type RollupLevel,
@@ -121,6 +125,8 @@ const iso = (t: number): string => new Date(t).toISOString();
  *
  *   - 5-minute: each CLOSED bucket once (bucket end + `rollup.close_grace_intervals` x the poll interval), and
  *     again only for closed buckets a poll recorded as having received a late packet.
+ *   - Repair (Q57): about once an hour, when nothing else is waiting, the job looks for closed buckets with packets
+ *     their rollup rows miss (a poll records at most 100 late buckets) and queues them as late ones.
  *   - 1 hour: once the hour's last 5-minute bucket is done (and again after a late bucket).
  *   - 1 day (Asia/Dubai): once the day's last hour is done (and again after a late hour).
  *   - Retention (I6): a period whose source rows may have been dropped is skipped, never recomputed.
@@ -146,6 +152,7 @@ export async function runRollupTick(
     bucketRows: 0,
     lateBuckets: 0,
     lateRows: 0,
+    repairBuckets: 0,
     hours: 0,
     hourRows: 0,
     days: 0,
@@ -235,6 +242,7 @@ export async function runRollupTick(
       late: [],
       lateHours: [],
       lateDays: [],
+      repair: null,
       attempts: {},
       transientSince: {},
       retry: [],
@@ -386,6 +394,41 @@ export async function runRollupTick(
       st.lastPollRunId = run.id;
     }
     dirty = true;
+  };
+
+  /**
+   * The hourly repair (Q57): queues the closed buckets whose rollup rows miss a packet as late ones, so they, their
+   * hours and their days go the normal way (retention floors, batches, retries). Called when nothing else is waiting:
+   * the late queue is empty. A run that finds its maximum, or fails, looks at the same packets again next time.
+   */
+  const repair = async (): Promise<void> => {
+    const last = st.repair ? ms(st.repair.lastRun) : -Infinity;
+    if (startedMs >= last && startedMs - last < REPAIR_EVERY_MS) return;
+    const since = st.repair?.since ?? null;
+    st.repair = { lastRun: iso(startedMs), since };
+    dirty = true;
+    const done = ms(st.fiveMin);
+    const from = Math.max(since === null ? 0 : ms(since), startedMs - REPAIR_MAX_AGE_MS);
+    let found: number[];
+    try {
+      found = await store.bucketsToRepair({
+        since: from,
+        missingFrom: Math.max(done - REPAIR_MISSING_MS, floor5),
+        floor: floor5,
+        done,
+        // Parked buckets are tried again by their own list.
+        skip: st.retry.filter((r) => r.level === '5m').map((r) => r.from),
+        limit: REPAIR_MAX_BUCKETS,
+      });
+    } catch (error) {
+      // Never in the way of the normal work: reported, and tried again in an hour.
+      if (signal.aborted) throw error;
+      warnings.push({ code: 'step_failed', level: '5m', message: safeRollupError(error) });
+      return;
+    }
+    for (const b of found) enqueue(st.late, iso(b));
+    details.repairBuckets = found.length;
+    if (found.length < REPAIR_MAX_BUCKETS) st.repair.since = iso(done);
   };
 
   /** What to do next, or null. Moves watermarks over gaps and over retention-expired periods. */
@@ -576,6 +619,10 @@ export async function runRollupTick(
         break;
       }
       current = await nextUnit();
+      if (!current) {
+        await repair();
+        current = await nextUnit();
+      }
       if (!current) break;
       if (!(await runUnit(current))) {
         details.budgetReached = true;

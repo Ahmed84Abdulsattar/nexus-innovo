@@ -8,6 +8,8 @@ import { z } from 'zod';
  *   hour     end of the last combined hour
  *   day      end of the last combined Dubai day
  *   late*    closed periods that must be refreshed again because a poll wrote a late packet into them
+ *   repair   the hourly search for late packets the poll did not list: when it last ran, and the `fiveMin` watermark
+ *            of the last search that was complete (the next one looks at what arrived since)
  *   cursor   a unit of work that was stopped between asset batches (resumed first on the next tick)
  */
 const iso = z.string().datetime();
@@ -15,6 +17,17 @@ const levelSchema = z.enum(['5m', '1h', '1d']);
 export type RollupLevel = z.infer<typeof levelSchema>;
 
 export const MAX_PENDING = 1_000;
+/** The repair looks for missed packets this often (Q57). */
+export const REPAIR_EVERY_MS = 60 * 60_000;
+/**
+ * Buckets the repair queues per run. One bucket costs a full refresh (about 45 s at 20,000 assets, docs/06 section 6),
+ * and the normal buckets wait meanwhile; the rest is found again by the next run.
+ */
+export const REPAIR_MAX_BUCKETS = 24;
+/** A search never goes back further than this in arrival time (a first run, or many full runs in a row). */
+export const REPAIR_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+/** Buckets with packets and no rollup row are looked for in this much time before the watermark (two runs' worth). */
+export const REPAIR_MISSING_MS = 2 * 60 * 60_000;
 /** A unit that failed this many ticks in a row is parked (it stops blocking the queue). */
 export const MAX_ATTEMPTS = 5;
 export const MAX_PARKED = 100;
@@ -34,6 +47,7 @@ export const rollupStateSchema = z.object({
   late: z.array(iso).max(MAX_PENDING),
   lateHours: z.array(iso).max(MAX_PENDING),
   lateDays: z.array(iso).max(MAX_PENDING),
+  repair: z.object({ lastRun: iso, since: iso.nullable() }).nullable().default(null),
   /** Failed ticks per unit (`kind:level:from`) with a PERMANENT error; reset after every good batch. */
   attempts: z
     .record(z.string().max(60), z.number().int().min(1).max(MAX_ATTEMPTS))

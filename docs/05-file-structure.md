@@ -186,7 +186,7 @@ nexus/
 │           ├── linking/              # SiteLinker (S3-02): site identity / exact-name / create under the shared admin advisory lock, asset placement + periods
 │           ├── poll/                 # live poll (S3-03): live-poller (tick: scope, due groups, page loop), poll-rules (pure rules),
 │           │                         #   poll-settings (core.setting + guards), poll-store (writes, parameter dictionary caches)
-│           ├── rollup/               # rollups (S4-01): rollup-runner (one tick: closed windows, asset batches, late buckets, retention floors),
+│           ├── rollup/               # rollups (S4-01): rollup-runner (one tick: closed windows, asset batches, late buckets, hourly repair, retention floors),
 │           │                         #   rollup-store (SQL), rollup-state (progress in integration.cursor), rollup-time (Dubai days)
 │           ├── state/                # asset-state sync (S3-03): status and location from the Asset List, on change only
 │           ├── events/               # DATOMS Customer Events (ADR 0015, D21-03e/f): events-rules (pure redaction + row),

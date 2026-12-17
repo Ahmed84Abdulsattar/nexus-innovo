@@ -1,5 +1,5 @@
 import type { Database, DB } from '@nexus/db';
-import { sql, type Transaction } from 'kysely';
+import { sql, type RawBuilder, type Transaction } from 'kysely';
 import { shortTx } from '../db/tx.js';
 import {
   ROLLUP_CURSOR,
@@ -7,11 +7,21 @@ import {
   type RollupLevel,
   type RollupState,
 } from './rollup-state.js';
-import { ROLLUP_TIME_ZONE } from './rollup-time.js';
+import { FIVE_MIN_MS, ROLLUP_TIME_ZONE } from './rollup-time.js';
 
 export interface LateRun {
   id: number;
   buckets: string[];
+}
+
+/** What `bucketsToRepair` searches; times are epoch ms. */
+export interface RepairSearch {
+  since: number;
+  missingFrom: number;
+  floor: number;
+  done: number;
+  skip: string[];
+  limit: number;
 }
 
 /**
@@ -117,6 +127,55 @@ export class RollupStore {
     );
     const t = r.rows[0]?.t;
     return t ? new Date(t).getTime() : null;
+  }
+
+  /**
+   * Closed 5-minute buckets (epoch ms, oldest first, at most `limit`) whose rollup rows miss a packet (Q57). Only
+   * buckets in [`floor`, `done`) and not in `skip` count. Two searches:
+   *   1. Late packets received since `since`, of any age: the row is older than the packet, or there is none. They come
+   *      from the partial index `packet_late_idx` (migration 0025, the same condition word for word), so the cost is
+   *      the number of late packets, not of packets.
+   *   2. Assets with packets but no row, in the buckets from `missingFrom` on. It starts from the rows each asset has
+   *      and looks only for the packets of the buckets that are missing, so it never reads the packets of the window.
+   * A packet with no numeric value never makes a row, so it does not count as missing one. Every rollup row is read by
+   * its primary key, in a subquery the planner cannot turn into a join: as a join it read the whole table (2 minutes
+   * at 20,000 assets, docs/06 section 7).
+   */
+  async bucketsToRepair(q: RepairSearch): Promise<number[]> {
+    const r = await this.read((trx) => this.repairQuery(q).execute(trx));
+    return r.rows.map((x) => new Date(x.bucket).getTime());
+  }
+
+  /** The search of `bucketsToRepair` (public so a test can read its plan). */
+  repairQuery(q: RepairSearch): RawBuilder<{ bucket: Date }> {
+    const at = (t: number) => sql`${new Date(t).toISOString()}::timestamptz`;
+    const bucket = sql`date_bin('5 minutes', p.ts, timestamptz '2000-01-01 00:00:00+00')`;
+    const hasNumber = sql`EXISTS (SELECT 1 FROM jsonb_each(p.values) e WHERE jsonb_typeof(e.value) = 'number')`;
+    return sql<{ bucket: Date }>`
+      SELECT b.bucket FROM (
+        SELECT ${bucket} AS bucket
+          FROM telemetry.packet p
+         WHERE p.received_at - p.ts > interval '2 minutes' AND p.received_at >= ${at(q.since)}
+           AND p.ts >= ${at(q.floor)} AND p.ts < ${at(q.done)}
+           AND coalesce((SELECT p.received_at > r.refreshed_at FROM telemetry.rollup_5m r
+                          WHERE r.asset_id = p.asset_id AND r.bucket = ${bucket}), ${hasNumber})
+        UNION ALL
+        SELECT m.bucket
+          FROM core.asset a
+         CROSS JOIN LATERAL (
+                SELECT ARRAY(SELECT r.bucket FROM telemetry.rollup_5m r
+                              WHERE r.asset_id = a.id AND r.bucket >= ${at(q.missingFrom)}
+                                AND r.bucket < ${at(q.done)}) AS buckets OFFSET 0) has
+         CROSS JOIN generate_series(${at(q.missingFrom)}, ${at(q.done - FIVE_MIN_MS)},
+                                    interval '5 minutes') AS m(bucket)
+         WHERE m.bucket <> ALL (has.buckets)
+           AND (SELECT true FROM telemetry.packet p
+                 WHERE p.asset_id = a.id AND p.ts >= ${at(q.missingFrom)} AND p.ts < ${at(q.done)}
+                   AND p.ts >= m.bucket AND p.ts < m.bucket + interval '5 minutes' AND ${hasNumber}
+                 LIMIT 1)
+      ) b
+      WHERE b.bucket <> ALL (${q.skip}::timestamptz[])
+      GROUP BY b.bucket ORDER BY b.bucket LIMIT ${q.limit}`;
   }
 
   /** The oldest packet at or after `from` (a first run starts there), or null. */
