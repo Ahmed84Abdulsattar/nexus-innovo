@@ -217,6 +217,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(n.days).toBeGreaterThanOrEqual(7);
     });
 
+    it('an hour that new buckets interrupt again and again gets every asset, and so does its day, with no late work to help', async () => {
+      let midnight = dayStartMs(base);
+      if (base - midnight < 4 * HOUR_MS) midnight -= DAY_MS;
+      const paused = new Map<string, Set<string | null>>();
+      const store = new RollupStore(rig.db);
+      const rows = [];
+      for (let t = midnight - 2 * HOUR_MS; t < midnight + 2 * HOUR_MS; t += FIVE_MIN_MS)
+        for (const [i, a] of assets.entries()) rows.push({ a, t: t + i * 1_000, v: { x: i + 1 } });
+      await packets(rows);
+      await rig.admin.query(`UPDATE telemetry.packet SET received_at = ts`); // all in time: the repair has nothing to do
+      clock.t = midnight - 2 * HOUR_MS + 2 * MIN;
+      let done = 0;
+      while (clock.t < midnight + 3 * HOUR_MS) {
+        clock.t += MIN;
+        const { details } = await tick({ store, budgetMs: 0, batchSize: 2 });
+        done += details.repairBuckets ?? 0;
+        const st = await store.loadState();
+        if (st && st !== 'invalid' && st.paused) {
+          const key = `${st.paused.level} ${st.paused.kind}`;
+          paused.set(key, (paused.get(key) ?? new Set()).add(st.paused.after));
+        }
+      }
+      await drain({ batchSize: 2 });
+      console.info(
+        `[qa Q272] places set aside: ${[...paused].map(([k, v]) => `${k} ${v.size}`).join(', ')}`,
+      );
+      expect(paused.get('1h normal')?.size).toBeGreaterThan(1);
+      expect(done).toBe(0);
+      const n = await expectSameAsOneRun();
+      expect(n.hours).toBe(4 * 7);
+      expect(n.days).toBe(7);
+    });
+
     it('80 late buckets nobody listed, with the worker killed on the way: all repaired, at most 24 a run', async () => {
       const random = rng(24);
       const start = floorTo(base - 30 * HOUR_MS, HOUR_MS);
