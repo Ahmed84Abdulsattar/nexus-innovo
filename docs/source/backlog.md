@@ -928,7 +928,7 @@
 - **Requirement:** Innovo: security
 - **Estimate (days):** 2
 - **Acceptance check:** On dev: `az postgres flexible-server firewall-rule list` is empty; `az postgres flexible-server show --query network.publicNetworkAccess` and `az keyvault show --query properties.publicNetworkAccess` both say `Disabled`; the database does not answer from the internet; the apps reach the database and Key Vault through the private endpoints. A header scan of the web URL shows the CSP and security headers, and sign-in and the map still work with the CSP on
-- **State (2026-12-17, branch `OPS-1217-deploy-files`):** step 4 is written (headers and CSP in `staticwebapp.config.json`). The CSP still allows `https://js.arcgis.com` in `script-src`, `style-src` and `font-src`: remove it when step 6 (self-hosting) is done. Not yet scanned on a real host, and sign-in under the CSP is untested.
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** step 4 is written (headers and CSP in `staticwebapp.config.json`). The CSP still allows `https://js.arcgis.com` in `script-src`, `style-src` and `font-src`: remove it when step 6 (self-hosting) is done. Tested on 2026-12-17 in headless Chromium with a production build and a stand-in basemap: 2D, Satellite and 3D load; `connect-src` also needs `data:` (marker icons). Two libraries probe for `eval`, are refused and go on: expected lines in the browser console. Not tested: a real ArcGIS key, sign-in, a real host. The sign-in redirect page of S0-08 needs its own `frame-ancestors 'self'` rule if MSAL renews tokens in a hidden frame.
 
 ### S7-03 · Explorer screens: site and device picker, parameter tiles, chart with ranges and compare
 - **Sprint:** S7
