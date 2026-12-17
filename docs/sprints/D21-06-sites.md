@@ -447,9 +447,17 @@ Added 2026-12-16. Rule and effect: `docs/07` §6; endpoint: `docs/10`; grants: `
 - Tests: `apps/api/test/admin-source-site-retire-db.test.ts`, `db/test/source-site-admin-retire.test.ts`, the D21-06j block of `apps/worker/test/d21-06f-site-linking-db.test.ts`, and cases in the busy-data, guard, OpenAPI and permission matrix tests.
 - Decisions: Q240 to Q242.
 
-**To do, web part:** the action in the `SiteState` block of `SourceSitesTab.tsx`, offered when `retirable` is true, with a confirm and a reason; words for 409 `source_site_not_missing`; the `site_retire_blocked` advice on the integration page points to it. The confirm dialog says:
-- if DATOMS lists the site again, the site and its link come back by themselves, but a project that has already retired does not: the way back is to unlink the site, restore the project and link the site again;
-- clearing one stuck site can let the next catalogue run retire other missing sites by itself, and their projects can follow after 24 hours.
+**Built, web part (2026-12-17):**
+- "Retire this site" in the `SiteState` block of `SourceSitesTab.tsx` (table and card), only where `retirable` is true and only for a person the API would accept (`admin.integrations` and a role with all projects). Such a site is tagged "Missing from the list" instead of "Listed".
+- The confirm, its optional reason and the message afterwards: `linking/RetireSite.tsx`. Words for every refusal, 409 `source_site_not_missing` included: `reasons.ts`. The advice for `site_retire_blocked` on integration health points to the action.
+- The confirm says, as corrected by Q260 and with the sentence of Q261:
+  - which site (name and id), that DATOMS no longer lists it, and when it last did;
+  - that its link retires now; that the project does not change now, and when Nexus retires it (a project created from this site, at least 24 hours later, unless another site or other equipment keeps it) or why it stays (a link an admin or the name match made);
+  - that no history is deleted;
+  - if DATOMS lists the site again, the site comes back by itself, and its link too, but only while the project has not retired: for a retired project the way back is to unlink the site, restore the project and link the site again;
+  - "If DATOMS gave this site a new id, link the new id to the project afterwards.";
+  - clearing one stuck site can let the next catalogue run retire other missing sites by itself, and their projects can follow at least 24 hours later.
+- Tests: `apps/web/test/retire-site.test.tsx`, `apps/web/e2e-api/retire-site.spec.ts`. MSW fake: `apps/web/src/test/sourceSites.ts`.
 
 ## 4. Order of work
 

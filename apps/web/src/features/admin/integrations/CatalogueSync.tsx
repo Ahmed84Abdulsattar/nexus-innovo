@@ -75,7 +75,7 @@ const WARNING_HELP: Record<CatalogueWarningCode, string> = {
   sites_failed:
     'The DATOMS site list could not be read or stored. No site was retired. The next run tries again.',
   site_retire_blocked:
-    'Sites were missing from the DATOMS list, but Nexus did not trust the list enough to retire them, so nothing was retired. The details of each run give the reason.',
+    'Sites were missing from the DATOMS list, but Nexus did not trust the list enough to retire them, so nothing was retired. The details of each run give the reason. If a site is gone for good, an administrator with all projects can retire it by hand: Linking, tab DATOMS sites, “Retire this site”.',
 };
 
 export const catalogueWarningHelp = (code: string): string | undefined =>
@@ -83,17 +83,20 @@ export const catalogueWarningHelp = (code: string): string | undefined =>
 
 type RetireBlocked = Extract<CatalogueWarning, { code: 'site_retire_blocked' }>;
 
+/** Not for an empty list: that counts as no miss, so it makes no site retirable (Q131). */
+const RETIRE_BY_HAND = 'If a site is gone for good, retire it by hand under Linking, DATOMS sites.';
+
 function retireBlockedText(w: RetireBlocked): string {
   const sites = plural(w.wouldRetire, 'site');
   switch (w.reason) {
     case 'empty_walk':
       return `DATOMS sent an empty site list, although Nexus knows ${sites}. Nexus ignored the empty list: nothing was retired, and it does not count against any site. If it keeps happening, ask DATOMS.`;
     case 'over_cap':
-      return `${sites} disappeared from DATOMS, more than one run may retire (${w.maxPerRun}); nothing was retired. Check DATOMS before raising catalogue.retire_max_sites_per_run.`;
+      return `${sites} disappeared from DATOMS, more than one run may retire (${w.maxPerRun}); nothing was retired. Check DATOMS before raising catalogue.retire_max_sites_per_run. ${RETIRE_BY_HAND}`;
     case 'last_site':
-      return `${sites} disappeared from DATOMS and no other known site would be left, so nothing was retired. Check in DATOMS whether the sites were really removed.`;
+      return `${sites} disappeared from DATOMS and no other known site would be left, so nothing was retired. Check in DATOMS whether the sites were really removed. ${RETIRE_BY_HAND}`;
     case 'no_overlap':
-      return `${sites} disappeared from DATOMS, and the list holds none of the sites Nexus knew at that time, so nothing was retired. Check in DATOMS whether the site ids changed.`;
+      return `${sites} disappeared from DATOMS, and the list holds none of the sites Nexus knew at that time, so nothing was retired. Check in DATOMS whether the site ids changed. ${RETIRE_BY_HAND}`;
     case undefined:
       return `${sites} disappeared from DATOMS; nothing was retired. The run gave no reason.`;
   }

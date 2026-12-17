@@ -329,7 +329,7 @@ describe('the sites step, every state', () => {
   });
 
   it.each([...SITE_RETIRE_BLOCKED_REASONS, undefined])(
-    'retirement stopped (%s): nothing retired, and the advice names only DATOMS or a setting',
+    'retirement stopped (%s): nothing retired, and the advice names DATOMS, a setting or the action',
     async (reason) => {
       for (const wouldRetire of [1, 2]) {
         const warning: CatalogueWarning = {
@@ -343,6 +343,11 @@ describe('the sites step, every state', () => {
         expect(text).toHaveTextContent('nothing was retired');
         expect(text).toHaveTextContent(wouldRetire === 1 ? /\b1 site\b/ : /\b2 sites\b/);
         expect(text).not.toHaveTextContent(/screen|Admin,/);
+        // D21-06j: the admin action, except for an empty list, which makes no site retirable (Q131).
+        const byHand = reason !== undefined && reason !== 'empty_walk';
+        expect(text.textContent.includes('retire it by hand under Linking, DATOMS sites')).toBe(
+          byHand,
+        );
         unmount();
       }
     },

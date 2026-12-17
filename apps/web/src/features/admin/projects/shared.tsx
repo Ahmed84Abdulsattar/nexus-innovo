@@ -65,13 +65,13 @@ export function OwnerTag({ origin }: { origin: FieldOrigin }) {
 
 /** What the last change did, as a polite status line. `focus`: the button that did it is gone, so the line takes over. */
 export function useNotice() {
-  const [notice, setNotice] = useState<{ text: string; focus: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: ReactNode; focus: boolean } | null>(null);
   const line = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (notice?.focus) line.current?.focus();
   }, [notice]);
   return {
-    say: (text: string, focus = false) => setNotice({ text, focus }),
+    say: (text: ReactNode, focus = false) => setNotice({ text, focus }),
     clear: () => setNotice(null),
     /** For a `ConfirmDialog` whose opener went away with the change: pass it as `onCloseAutoFocus`. */
     takeFocus: (event: Event) => {

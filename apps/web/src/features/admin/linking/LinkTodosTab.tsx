@@ -17,16 +17,14 @@ import {
 import { Button, ConfirmDialog } from '../../../components/ui';
 import { SEARCH_DEBOUNCE_MS, useUrlFilters } from '../../../lib/useUrlFilters';
 import { inputClass } from '../users/shared';
-import { AdminProjectsLink, LinkConsequences } from './fields';
+import { LinkConsequences, Refused } from './fields';
 import { LinkTodoCard } from './LinkTodoCard';
 import {
   describeLinkProblem,
   entityLabel,
   IN_PROJECTS,
-  needsProjects,
   UNLISTED_CONFIRM,
   UNLISTED_SITE,
-  type LinkProblem,
 } from './reasons';
 
 type Action = { kind: 'confirm' | 'dismiss'; item: AdminLinkTodo };
@@ -73,21 +71,6 @@ const DISMISS_MEANS: Record<AdminLinkTodo['entityType'], string> = {
   asset_type: 'Dismissing only takes the item off this list. Nothing else changes.',
   status_value: 'Dismissing only takes the item off this list. Nothing else changes.',
 };
-
-/** Why the API refused a confirm or dismiss, inside the dialog. */
-function Refused({ problem }: { problem: LinkProblem }) {
-  return (
-    <div
-      role="alert"
-      className="rounded-md border border-l-4 border-border border-l-error bg-surface-raised p-3 text-sm"
-    >
-      <p className="font-semibold">{problem.title}</p>
-      <p className="mt-1">{problem.message}</p>
-      {needsProjects(problem.message) ? <AdminProjectsLink /> : null}
-      {problem.detail ? <p className="mt-1 text-fg-muted">{problem.detail}</p> : null}
-    </div>
-  );
-}
 
 /**
  * Device linking to-do list (S3-05, R-62, ADR 0012 section 4): the DATOMS sites and assets the worker could not

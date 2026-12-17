@@ -1411,7 +1411,7 @@
 - **Estimate (days):** 1.5
 - **Acceptance check:** Section 7 QA plan of `docs/sprints/D21-06-sites.md` passes; results pasted in the PR
 
-### D21-06j · Admin action "retire this site" (Q123): API and migration 0023 (built 2026-12-16), then the web action (open)
+### D21-06j · Admin action "retire this site" (Q123): API and migration 0023 (built 2026-12-16), then the web action (built 2026-12-17)
 - **Sprint:** D21
 - **Work package:** DATOMS connector
 - **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (the D21-06j details in section 3).

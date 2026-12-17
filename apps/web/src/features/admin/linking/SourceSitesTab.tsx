@@ -16,6 +16,7 @@ import { SEARCH_DEBOUNCE_MS, useUrlFilters } from '../../../lib/useUrlFilters';
 import { Row, When } from '../integrations/format';
 import { inputClass } from '../users/shared';
 import { AdminProjectsLink, LINK_METHODS, ProjectLink, SitePosition, SourceText } from './fields';
+import { useRetireSite } from './RetireSite';
 
 const STATUS_LABELS: Record<SourceSiteFilters['status'], string> = {
   active: 'Listed by DATOMS',
@@ -50,12 +51,31 @@ function SiteName({ site }: { site: AdminSourceSite }) {
   return <SourceText value={site.name} why="The source gave no name" />;
 }
 
+/** Opens the confirm of "retire this site"; absent for a person who may not retire one. */
+type OnRetire = ((site: AdminSourceSite) => void) | undefined;
+
 /**
- * Whether the source still lists the site, with the time Nexus retired the record. The admin action "retire this site"
- * (Q123, task D21-06j) belongs here, under the state it changes: both the table and the card show this block.
+ * Whether the source still lists the site, with the time Nexus retired the record. Under it, in the table and in the
+ * card, the admin action "Retire this site" (Q123, D21-06j), only where the API says it would accept it (`retirable`:
+ * missing from the last complete site lists).
  */
-function SiteState({ site }: { site: AdminSourceSite }) {
-  if (site.retiredAt === null) return <Tag label="Listed" />;
+function SiteState({ site, onRetire }: { site: AdminSourceSite; onRetire: OnRetire }) {
+  if (site.retiredAt === null) {
+    if (site.retirable !== true) return <Tag label="Listed" />;
+    return (
+      <span className="flex flex-col items-start gap-2">
+        <Tag label="Missing from the list" hollow />
+        {onRetire ? (
+          <Button variant="secondary" onClick={() => onRetire(site)}>
+            Retire this site
+            <span className="sr-only">
+              : <bdi>{site.name ?? site.externalId}</bdi>
+            </span>
+          </Button>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <span className="flex flex-col items-start gap-1">
       <Tag label="No longer listed" hollow />
@@ -100,7 +120,13 @@ function SiteProject({ link }: { link: AdminSourceSiteLink | null }) {
   );
 }
 
-function SitesTable({ sites }: { sites: readonly AdminSourceSite[] }) {
+function SitesTable({
+  sites,
+  onRetire,
+}: {
+  sites: readonly AdminSourceSite[];
+  onRetire: OnRetire;
+}) {
   return (
     <Table label="DATOMS sites">
       <THead>
@@ -129,7 +155,7 @@ function SitesTable({ sites }: { sites: readonly AdminSourceSite[] }) {
               <SitePosition latitude={site.latitude} longitude={site.longitude} />
             </Td>
             <Td className="whitespace-nowrap">
-              <SiteState site={site} />
+              <SiteState site={site} onRetire={onRetire} />
               <span className="mt-1 block text-xs">
                 <SiteSeen site={site} />
               </span>
@@ -145,7 +171,7 @@ function SitesTable({ sites }: { sites: readonly AdminSourceSite[] }) {
   );
 }
 
-function SiteCard({ site }: { site: AdminSourceSite }) {
+function SiteCard({ site, onRetire }: { site: AdminSourceSite; onRetire: OnRetire }) {
   const titleId = `site-${site.id}`;
   return (
     <article
@@ -166,7 +192,7 @@ function SiteCard({ site }: { site: AdminSourceSite }) {
           <SitePosition latitude={site.latitude} longitude={site.longitude} />
         </Row>
         <Row label="In the DATOMS list">
-          <SiteState site={site} />
+          <SiteState site={site} onRetire={onRetire} />
         </Row>
         <Row label="Seen">
           <SiteSeen site={site} />
@@ -207,6 +233,7 @@ export function SourceSitesTab({
 
   const sites = useMemo(() => query.data?.pages.flatMap((page) => page.items) ?? [], [query.data]);
   const loadMore = useLoadMoreFocus<HTMLDivElement>(sites.length, query.hasNextPage);
+  const retire = useRetireSite();
   const filtered = filters.status !== 'active' || filters.linked !== '' || filters.q !== '';
 
   return (
@@ -271,6 +298,7 @@ export function SourceSitesTab({
       </form>
 
       <div className="mt-4 flex flex-col gap-4">
+        {retire.notice}
         {query.isPending ? <LoadingState label="Loading DATOMS sites…" /> : null}
         {query.isError && !query.isFetchNextPageError ? (
           <ErrorState
@@ -302,12 +330,12 @@ export function SourceSitesTab({
             </p>
             <div ref={loadMore.list} tabIndex={-1} className={FOCUS_RING}>
               {desktop ? (
-                <SitesTable sites={sites} />
+                <SitesTable sites={sites} onRetire={retire.start} />
               ) : (
                 <ul aria-label="DATOMS sites" className="flex flex-col gap-3">
                   {sites.map((site) => (
                     <li key={site.id} {...LOAD_MORE_ITEM} className={FOCUS_RING}>
-                      <SiteCard site={site} />
+                      <SiteCard site={site} onRetire={retire.start} />
                     </li>
                   ))}
                 </ul>
@@ -339,6 +367,7 @@ export function SourceSitesTab({
           </>
         ) : null}
       </div>
+      {retire.dialog}
     </>
   );
 }

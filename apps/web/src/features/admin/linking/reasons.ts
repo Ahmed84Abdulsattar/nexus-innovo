@@ -67,7 +67,7 @@ const REASONS: Record<string, ReasonView> = {
     label: 'Site no longer listed',
     text: 'DATOMS no longer lists this site, but at least one asset still names it. A link the site had stays retired, and Nexus links or creates nothing for it on its own. The asset keeps its project.',
     action:
-      'Check the site of that asset in DATOMS. If DATOMS lists the site again, its link comes back on its own at the next catalogue run. If nothing needs to change, dismiss this item.',
+      'Check the site of that asset in DATOMS. If DATOMS lists the site again, its link comes back on its own at the next catalogue run, as long as its project has not been retired. If nothing needs to change, dismiss this item.',
     saysUnlisted: true,
   },
   project_has_equipment: {
@@ -166,6 +166,11 @@ const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
     title: 'No suggestion to confirm',
     message: 'The item no longer has a suggested project.',
   },
+  source_site_not_missing: {
+    title: 'Not missing from DATOMS now',
+    message:
+      'DATOMS lists this site again, or it has not been missing for long enough, or no complete site list was read in the last 24 hours. Nothing was retired. The list was refreshed.',
+  },
   data_busy: {
     title: 'Nexus was busy',
     message: 'Someone else was changing the same data, so nothing was done. Try again.',
@@ -173,10 +178,13 @@ const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
 };
 
 /**
- * What an admin reads when a confirm or dismiss is refused. A 409 with a code the web knows has the web's own words
- * only; any other refusal also shows the API's `detail` as received.
+ * What an admin reads when a confirm, a dismiss or a "retire this site" is refused. A 409 with a code the web knows has
+ * the web's own words only; any other refusal also shows the API's `detail` as received.
  */
-export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss'): LinkProblem {
+export function describeLinkProblem(
+  error: unknown,
+  action: 'confirm' | 'dismiss' | 'retire',
+): LinkProblem {
   const view = describeError(error);
   const detail = view.problemDetail;
   const withDetail = (p: Omit<LinkProblem, 'detail'>): LinkProblem =>
@@ -198,8 +206,28 @@ export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss
   if (view.kind === 'not-found') {
     return {
       title: 'No longer there',
-      message: 'The item was not found. The list was refreshed.',
+      message:
+        action === 'retire'
+          ? 'The site was not found, so nothing was retired. The list was refreshed.'
+          : 'The item was not found. The list was refreshed.',
     };
+  }
+  if (action === 'retire') {
+    if (view.kind === 'forbidden') {
+      return {
+        title: 'Not allowed',
+        message:
+          'Retiring a site needs an admin role that covers all projects. Nothing was retired.',
+      };
+    }
+    // No usable answer: the site may have been retired, so never say that nothing happened.
+    if (!(error instanceof ApiError) || error.status >= 500) {
+      return {
+        title: view.title,
+        message:
+          'Nexus did not get a clear answer, so the site may or may not have been retired. The list was refreshed: check it there. Trying again is safe.',
+      };
+    }
   }
   if (error instanceof ApiError && error.status === 422) {
     return withDetail({

@@ -11,6 +11,7 @@ import { LinkingPage } from '../src/features/admin/linking/LinkingPage';
 import { projectsHandler } from '../src/test/handlers';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
 import { server } from '../src/test/server';
+import { sourceSitesFake } from '../src/test/sourceSites';
 
 /** D21-06h: the "DATOMS sites" tab of the linking screen, and the site fields and new reasons of the to-do items. */
 const NOW = '2026-12-15T09:00:00.000Z';
@@ -90,31 +91,13 @@ const problem = (status: number, detail: string) =>
   );
 
 function mock(sites: AdminSourceSite[], todos: AdminLinkTodo[] = []) {
-  const calls: URLSearchParams[] = [];
+  const fake = sourceSitesFake(sites);
   server.use(
-    http.get('*/v1/admin/source-sites', ({ request }) => {
-      const query = new URL(request.url).searchParams;
-      calls.push(query);
-      const status = query.get('status') ?? 'active';
-      const linked = query.get('linked');
-      const q = query.get('q')?.toLowerCase();
-      const from = Number(query.get('cursor') ?? 0);
-      const limit = Number(query.get('limit') ?? 50);
-      const all = sites.filter(
-        (s) =>
-          (status === 'all' || (status === 'retired') === (s.retiredAt !== null)) &&
-          (!linked || (linked === 'true') === (s.link !== null)) &&
-          (!q || `${s.externalId} ${s.name ?? ''}`.toLowerCase().includes(q)),
-      );
-      return HttpResponse.json({
-        items: all.slice(from, from + limit),
-        nextCursor: from + limit < all.length ? String(from + limit) : null,
-      });
-    }),
+    ...fake.handlers,
     http.get('*/v1/admin/link-todo', () => HttpResponse.json({ items: todos, nextCursor: null })),
     projectsHandler(),
   );
-  return calls;
+  return fake.lists;
 }
 
 function setWidth(width: number) {

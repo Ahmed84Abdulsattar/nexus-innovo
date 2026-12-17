@@ -109,6 +109,7 @@ PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/we
   - `retirable`: 60 generated histories (seeded, so a failure repeats). The list, the answer of the POST, a model of the written rule and what the worker calls due must agree. The test fails when the generator stops reaching a case.
   - `races`: a retire before every store step of a run, and against every other admin change of a link, in both orders. Locks held by the test decide the order, never a sleep.
   - `users`: every screen per role before and after; input, reason, audit, `data_busy`.
+- **Web:** `apps/web/test/retire-site.test.tsx` (on the stateful fake `src/test/sourceSites.ts`) and `apps/web/e2e-api/retire-site.spec.ts` (real API, 1440 and 390 px; the sites and the two complete catalogue runs are seeded).
 - **Direct SQL as the API:** `db/test/qa-d21-06j-retire-grant.test.ts` (as the role and as a login that is a member of it), and migration 0023 down and up on a database with data.
 
 ## Fixtures and fake data

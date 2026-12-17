@@ -27,6 +27,7 @@ export {
   useLinkSource,
   useRemoveAssets,
   useSetFeedsFields,
+  useRetireSourceSite,
   useUnlinkSource,
   useUpdateProject,
   type AdminAssetFilters,
