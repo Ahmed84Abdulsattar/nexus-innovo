@@ -170,7 +170,7 @@ test('M1: an environment without the full protection is refused', () => {
 });
 
 test('L2: an older commit needs skip_migrations, a newer one must not have it', () => {
-  const direction = (status, skip, { tags = [OLD], image } = {}) =>
+  const direction = (status, skip, { tags = [`${OLD}-12-1`], image } = {}) =>
     checks(
       { [`compare/${OLD}...${SHA}?per_page=1`]: { status } },
       {
@@ -186,12 +186,12 @@ test('L2: an older commit needs skip_migrations, a newer one must not have it', 
     ).direction();
   direction('ahead', false);
   direction('behind', true);
-  direction('ahead', false, { tags: [SHA] });
-  direction('ahead', true, { tags: [SHA] });
+  direction('ahead', false, { tags: [`${SHA}-12-1`] });
+  direction('ahead', true, { tags: [`${SHA}-12-1`] });
   assert.throws(() => direction('behind', false), /OLDER than the database/);
   assert.throws(() => direction('ahead', true), /NEWER than the database/);
   assert.throws(() => direction('diverged', true), /not in one line/);
-  assert.throws(() => direction('ahead', false, { tags: ['latest'] }), /nobody can tell/);
+  assert.throws(() => direction('ahead', false, { tags: ['latest', OLD] }), /nobody can tell/);
   assert.throws(() => direction('ahead', false, { tags: null }), /nobody can tell/);
   assert.throws(() => direction('ahead', false, { image: 'mcr.example/x' }), /first deploy/);
 });

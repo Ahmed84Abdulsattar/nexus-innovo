@@ -53,6 +53,9 @@ jobs:
       SHA: ${{ inputs.sha }}
       REGISTRY_NAME: ${{ vars.REGISTRY_NAME }}
       SKIP_MIGRATIONS: ${{ inputs.skip_migrations }}
+      # A tag of its own for every push. A tag that moved to a newer build of the same commit would leave the
+      # running image without a name, and `direction` reads the commit from it.
+      TAG: ${{ inputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       # Placeholder runs overwrite secrets if misused; an Owner does them by hand (azure-environment.md 4.2).
       - name: No placeholder run
@@ -150,9 +153,9 @@ jobs:
           for app in api worker migrate; do
             docker load --input "images/$app/$app.tar"
             target="$REGISTRY_NAME.azurecr.io/nexus-$app"
-            docker tag "nexus-$app:$SHA" "$target:$SHA"
-            docker push --quiet "$target:$SHA"
-            image=$(docker image inspect --format '{{json .RepoDigests}}' "$target:$SHA" | jq -er --arg t "$target@" '.[] | select(startswith($t))')
+            docker tag "nexus-$app:$SHA" "$target:$TAG"
+            docker push --quiet "$target:$TAG"
+            image=$(docker image inspect --format '{{json .RepoDigests}}' "$target:$TAG" | jq -er --arg t "$target@" '.[] | select(startswith($t))')
             echo "${app^^}_IMAGE=$image" >> "$GITHUB_ENV"
           done
 
@@ -163,8 +166,8 @@ jobs:
           set -euo pipefail
           test "$(wc -l < sources.txt)" -eq 3
           while read -r app source; do
-            az acr import --name "$REGISTRY_NAME" --source "$source" --image "nexus-$app:$SHA" --force --output none < /dev/null
-            digest=$(az acr repository show --name "$REGISTRY_NAME" --image "nexus-$app:$SHA" --query digest --output tsv < /dev/null)
+            az acr import --name "$REGISTRY_NAME" --source "$source" --image "nexus-$app:$TAG" --output none < /dev/null
+            digest=$(az acr repository show --name "$REGISTRY_NAME" --image "nexus-$app:$TAG" --query digest --output tsv < /dev/null)
             test "$digest" = "${source#*@}"
             echo "${app^^}_IMAGE=$REGISTRY_NAME.azurecr.io/nexus-$app@$digest" >> "$GITHUB_ENV"
           done < sources.txt

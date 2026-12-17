@@ -22,6 +22,8 @@ import { APPS, assertImage, names } from './release.mjs';
 export class CheckError extends Error {}
 
 const SHA = /^[0-9a-f]{40}$/;
+/** The tag release.yml gives an image: <commit>-<run>-<attempt>. */
+const TAG = /^([0-9a-f]{40})-[0-9]+-[0-9]+$/;
 const GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const DATABASE = /^[A-Za-z0-9_-]{0,63}$/;
 
@@ -160,7 +162,7 @@ export function createChecks({ gh, az, variables, log }) {
         ...['--query', 'tags', '--output', 'json'],
       ]) || 'null',
     );
-    const commits = (tags ?? []).filter((tag) => SHA.test(tag));
+    const commits = (tags ?? []).map((tag) => TAG.exec(tag)?.[1]).filter(Boolean);
     need(commits.length > 0, 'nobody can tell which commit migrated this database last');
     const states = commits.map((from) =>
       from === sha ? 'identical' : api(`compare/${from}...${sha}?per_page=1`).status,
