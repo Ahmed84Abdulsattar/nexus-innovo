@@ -1,9 +1,10 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { UsersAdminPage } from '../src/features/admin/users/UsersAdminPage';
 import { ADMIN_GROUP_ID, VIEWER_GROUP_ID, createAdminFake } from '../src/test/adminHandlers';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
@@ -12,7 +13,7 @@ import { server } from '../src/test/server';
 function setup(url = '/admin/users') {
   const fake = createAdminFake();
   server.use(...fake.handlers);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const utils = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>

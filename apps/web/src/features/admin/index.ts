@@ -1,15 +1,10 @@
 import { type RouteObject } from 'react-router';
 
-/**
- * The admin placeholder page (a lazy chunk). router.tsx mounts it at `/admin` and at each admin
- * screen that is not built yet, behind the permission guards.
- */
-const lazyPage: Pick<RouteObject, 'lazy'> = {
+/** The landing page (S3-07b), at `/admin` only: an address below it with no screen is not-found. */
+export const adminPageRoute: RouteObject = {
+  path: 'admin',
   lazy: async () => ({ Component: (await import('./AdminPage')).AdminPage }),
 };
-
-/** `path` as a screen root: it also matches nested paths (`admin/users/42/edit`), all guarded. */
-export const adminPageRoute = (path: string): RouteObject => ({ path: `${path}/*`, ...lazyPage });
 
 /** Integration health (S3-06), at `/admin/integrations`. */
 export const adminIntegrationsRoute: RouteObject = {

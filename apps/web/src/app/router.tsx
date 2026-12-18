@@ -23,13 +23,21 @@ import {
   EXPLORER,
   NOTIFICATIONS,
   PORTFOLIO,
+  type AdminPath,
 } from './navigation';
 import { RequirePermission } from './RequirePermission';
 
+/** The route of every admin screen in navigation.ts. */
+const ADMIN_ROUTES: Record<AdminPath, RouteObject> = {
+  '/admin/users': adminUsersRoute,
+  '/admin/projects': adminProjectsRoute,
+  '/admin/linking': adminLinkingRoute,
+  '/admin/integrations': adminIntegrationsRoute,
+};
+
 /**
  * Routes (docs/05). Every page sits behind a permission guard that uses the same table as the nav
- * (navigation.ts): a deep link without the permission is the not-found page. Screens a later task
- * builds are placeholders, so the guard and the nav are real now.
+ * (navigation.ts): a deep link without the permission is the not-found page.
  */
 export const routes: RouteObject[] = [
   {
@@ -68,7 +76,7 @@ export const routes: RouteObject[] = [
           },
           {
             element: <RequirePermission anyOf={ADMIN_PERMISSIONS} />,
-            children: [adminPageRoute('admin')],
+            children: [adminPageRoute],
           },
           ...ADMIN_DESTINATIONS.map((item): RouteObject => ({
             element: (
@@ -77,17 +85,7 @@ export const routes: RouteObject[] = [
                 allProjects={item.requiresAllProjects === true}
               />
             ),
-            children: [
-              item.to === '/admin/users'
-                ? adminUsersRoute
-                : item.to === '/admin/integrations'
-                  ? adminIntegrationsRoute
-                  : item.to === '/admin/linking'
-                    ? adminLinkingRoute
-                    : item.to === '/admin/projects'
-                      ? adminProjectsRoute
-                      : adminPageRoute(item.to.slice(1)),
-            ],
+            children: [ADMIN_ROUTES[item.to]],
           })),
           ...(import.meta.env.DEV ? devRoutes : []),
           { path: '*', element: <NotFound /> },

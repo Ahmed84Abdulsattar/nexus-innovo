@@ -6,7 +6,7 @@ import { MemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestRouter } from '../src/app/router';
 import { Header } from '../src/app/layout';
-import { type CurrentSession } from '../src/auth';
+import { AccessProvider, type Access, type CurrentSession } from '../src/auth';
 
 const original = window.innerWidth;
 afterEach(() => {
@@ -17,11 +17,21 @@ afterEach(() => {
 const sample: CurrentSession = { user: { name: 'Sample User' }, signOut: vi.fn() };
 const nobody: CurrentSession = { user: null, signOut: null };
 
-function renderHeader(session: CurrentSession) {
+const portfolioUser: Access = {
+  status: 'signed-in',
+  permissions: ['portfolio.read'],
+  allProjects: true,
+};
+
+function renderHeader(session: CurrentSession, access: Access = portfolioUser) {
   render(
-    <MemoryRouter>
-      <Header session={session} />
-    </MemoryRouter>,
+    <QueryClientProvider client={createQueryClient({ retry: false })}>
+      <MemoryRouter>
+        <AccessProvider access={access}>
+          <Header session={session} />
+        </AccessProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
   return screen.getByRole('banner');
 }
@@ -34,24 +44,33 @@ describe('header at 1440 px (matches the mockup header)', () => {
     expect(within(header).getByText('Innovo')).toBeInTheDocument();
     expect(within(header).getByText('Nexus')).toBeInTheDocument();
     expect(within(header).getByRole('search')).toBeInTheDocument();
-    expect(within(header).getByRole('searchbox', { name: 'Search' })).toBeInTheDocument();
+    expect(within(header).getByRole('searchbox', { name: 'Search projects' })).toBeEnabled();
     expect(within(header).getByText('UAE')).toBeInTheDocument();
     expect(within(header).queryByRole('button', { name: 'Notifications' })).toBeNull();
     expect(within(header).getByRole('button', { name: 'User menu' })).toBeInTheDocument();
   });
 
-  it('has no notification bell and the search does nothing', () => {
-    const header = renderHeader(sample);
-    expect(within(header).queryByRole('button', { name: 'Notifications' })).toBeNull();
-    expect(within(header).getByRole('searchbox')).toBeDisabled();
+  it.each([
+    ['nobody signed in', { status: 'signed-out', permissions: [], allProjects: false }],
+    ['/v1/me still loading', { status: 'loading', permissions: [], allProjects: false }],
+    [
+      'no portfolio.read',
+      { status: 'signed-in', permissions: ['explorer.use'], allProjects: true },
+    ],
+  ] as [string, Access][])('has no search with %s', (_what, access) => {
+    const header = renderHeader(sample, access);
+    expect(within(header).queryByRole('search')).toBeNull();
+    expect(within(header).queryByRole('button', { name: /Search/ })).toBeNull();
   });
 
   it('has a search icon button for phones so nothing overflows at 390 px', () => {
     window.innerWidth = 390;
     const header = renderHeader(sample);
-    // Wide search box is `hidden md:flex`, the icon button is `md:hidden`.
-    expect(within(header).getByRole('button', { name: /Search/ })).toHaveClass('md:hidden');
-    expect(within(header).getByRole('searchbox').closest('label')).toHaveClass('hidden', 'md:flex');
+    // The box is `hidden md:flex` until the icon button (`md:hidden`) opens it.
+    const button = within(header).getByRole('button', { name: 'Search projects' });
+    expect(button).toHaveClass('md:hidden');
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(within(header).getByRole('searchbox').closest('form')).toHaveClass('hidden', 'md:flex');
   });
 });
 

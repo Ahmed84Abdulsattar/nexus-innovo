@@ -1,9 +1,10 @@
-import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useEffect, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { LIVE_REFRESH_MS } from '../src/api/queries';
 import { AccessProvider, type Access } from '../src/auth';
 import type { MapAdapterProps } from '../src/components/map/adapter';
@@ -106,7 +107,7 @@ const SIGNED_IN: Access = {
 };
 
 function renderApp(path: string, access?: Access) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const tree: ReactNode = (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -176,8 +177,10 @@ describe('QA S4-06 timers', () => {
     expect(after.energy - before.energy).toBe(5);
     // Every request of those 5 minutes, per minute (the evidence for the report).
     const perMinute = (requests.all.length - start) / 5;
-    // project + assets + equipment + energy + project events (+ at most the panel's asset events).
-    expect(perMinute).toBeLessThanOrEqual(6);
+    // project + assets + equipment + energy + project events + the panel's own read (S4-07b)
+    // (+ at most the panel's asset events).
+    expect(perMinute).toBeLessThanOrEqual(7);
+    expect(requests.all.slice(start).filter((p) => p === `/v1/assets/${crane.id}`)).toHaveLength(5);
     // The project itself (the header) refreshes once a minute too (QA finding 5); the config never.
     expect(requests.all.slice(start).filter((p) => p === base(projectA.id))).toHaveLength(5);
     expect(requests.all.slice(start).filter((p) => p === '/v1/config')).toHaveLength(0);

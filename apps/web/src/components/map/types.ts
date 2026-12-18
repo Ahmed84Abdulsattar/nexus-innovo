@@ -72,7 +72,7 @@ export interface MapViewProps {
   focus?: MapFocus;
   onMarkerClick?(marker: MapMarker): void;
   onViewChange?(extent: MapExtent): void;
-  /** Legend, mode switch, "coming later" buttons. Drawn over the map. */
+  /** Legend, mode switch. Drawn over the map. */
   overlays?: ReactNode;
   /** Accessible name of the map region. */
   label?: string;

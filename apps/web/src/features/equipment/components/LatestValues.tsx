@@ -46,17 +46,21 @@ const heading = (category: string | null) =>
  * clock and the label, from the API's flag. No packet at all is "—" and "No data yet".
  * The freshness line shows the newest reading ("last seen"); when newer readings carried no values,
  * the values are the last real ones and their own time is shown too (Q93, `latest.valuesTs`).
+ * `compact` is the project page's asset panel, which already shows the freshness in its "Last packet"
+ * row: that line is left out here, and the group headings sit one level lower.
  */
 export function LatestValues({
   latest,
   assetName,
   wide = false,
+  compact = false,
   action,
 }: {
   latest: Latest;
   assetName: string;
   /** The panel spans the page: the groups sit in two columns from `lg`. */
   wide?: boolean;
+  compact?: boolean;
   /** A button at the end of each row ("Report a data issue"). */
   action?: (entry: DeviceValue) => ReactNode;
 }) {
@@ -72,16 +76,17 @@ export function LatestValues({
         <p>
           <span aria-hidden="true">—</span> No values to show for this project yet.
         </p>
-        <p className="mt-1">{packet}</p>
+        {compact ? null : <p className="mt-1">{packet}</p>}
       </div>
     );
   }
   const groups = groupValues(latest.values);
-  const received = formatDubai(latest.receivedAt);
+  const received = compact ? null : formatDubai(latest.receivedAt);
+  const GroupHeading = compact ? 'h4' : 'h3';
   return (
     <div className="flex flex-col gap-4" data-stale={latest.stale || undefined}>
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-        {packet}
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm empty:hidden">
+        {compact ? null : packet}
         {received ? (
           <span className="text-xs text-fg-muted">
             Received by Nexus <time dateTime={latest.receivedAt ?? undefined}>{received}</time>
@@ -92,9 +97,9 @@ export function LatestValues({
       <div className={`grid items-start gap-4 ${wide ? 'lg:grid-cols-2 lg:gap-x-8' : ''}`}>
         {groups.map((group) => (
           <section key={group.category ?? ''} aria-label={heading(group.category)}>
-            <h3 className="mb-1 text-xs font-medium tracking-wide text-fg-muted uppercase">
+            <GroupHeading className="mb-1 text-xs font-medium tracking-wide text-fg-muted uppercase">
               {heading(group.category)} <span className="font-normal">({group.values.length})</span>
-            </h3>
+            </GroupHeading>
             <dl
               aria-label={`${assetName} ${heading(group.category)}`}
               className={`divide-y divide-border ${latest.stale ? 'text-fg-muted' : ''}`}

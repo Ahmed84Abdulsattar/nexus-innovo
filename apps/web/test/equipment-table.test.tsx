@@ -1,11 +1,12 @@
 import type { EquipmentItem } from '@nexus/shared';
 import axe from 'axe-core';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { EquipmentPage } from '../src/features/equipment/EquipmentPage';
 import { equipmentHandler, mockEquipment } from '../src/test/equipment';
 import { SAMPLE_PROJECTS } from '../src/test/sampleProjects';
@@ -39,7 +40,7 @@ function Where() {
 }
 
 function renderPage(url = path) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>

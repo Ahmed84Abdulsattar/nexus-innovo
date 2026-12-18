@@ -5,13 +5,15 @@ import {
   formatReportedNumber,
   hintAxisLabel,
   hintAxisScale,
-  type DisplayFormat,
+  type SeriesFormat,
 } from '../../../lib/format-reported';
+import { bucketLine, drawnRange, drawsLast } from '../../../lib/bucket-line';
 import { DUBAI } from '../format';
 
 /**
  * The ECharts option of one trend chart, as a pure function (S5-08, docs/11 "Charts"):
- * - per asset a line for `avg` and a band from `min` to `max`, the rollup numbers as stored;
+ * - per asset a line for `avg` and a band from `min` to `max`, the rollup numbers as stored; for a Unix
+ *   time only the stored `last` value, never an average (Q91, `lib/bucket-line`);
  * - **gaps stay gaps**: the API leaves a bucket with no data out, so wherever two buckets are more
  *   than `bucketSeconds` apart a null is put in and the line breaks (`connectNulls: false`). Nothing
  *   is ever drawn as zero for missing data, and nothing is interpolated;
@@ -64,8 +66,11 @@ export interface ChartSeries {
   parameterName: string;
   /** The unit to print: none when a display hint gives the values their own (Q84). */
   unit: string | null;
-  /** The API's display hint (Q84): values read as a Dubai date-time or hours and minutes. */
-  displayFormat?: DisplayFormat | null;
+  /**
+   * The API's display hint (Q84): values read as a Dubai date-time or hours and minutes. `unix_number` (Q320) when
+   * a time in the chart is after the year 9999: plain numbers.
+   */
+  displayFormat?: SeriesFormat | null;
   trend: TrendResponse;
 }
 
@@ -110,25 +115,14 @@ export function axisTickFormatter(span: number): (value: number) => string {
   };
 }
 
-/** Smallest min and largest max over every bucket drawn. */
-function valueRange(
-  series: readonly { trend: { points: readonly { min: number; max: number }[] } }[],
-): [number, number] {
-  let low = Infinity;
-  let high = -Infinity;
-  for (const entry of series) {
-    for (const point of entry.trend.points) {
-      low = Math.min(low, point.min);
-      high = Math.max(high, point.max);
-    }
-  }
-  return [low, high];
+/** Smallest and largest value drawn over every bucket. */
+function valueRange(series: readonly ChartSeries[]): [number, number] {
+  const ranges = series.map((entry) => drawnRange(entry.trend.points, entry.displayFormat));
+  return [Math.min(...ranges.map(([low]) => low)), Math.max(...ranges.map(([, high]) => high))];
 }
 
 /** The span of what is drawn (for the tick decimals). */
-function valueSpan(
-  series: readonly { trend: { points: readonly { min: number; max: number }[] } }[],
-) {
+function valueSpan(series: readonly ChartSeries[]) {
   const [low, high] = valueRange(series);
   return high >= low ? high - low : 0;
 }
@@ -187,7 +181,7 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-/** The tooltip of one time: per series the avg, min to max, count and coverage, as text. */
+/** The tooltip of one time: per series the avg, min to max (a Unix time: the last), count and coverage, as text. */
 function tooltip(series: readonly ChartSeries[], t: number, bucketSeconds: number): string {
   const lines = series.map((entry) => {
     const point = entry.trend.points.find((p) => Date.parse(p.t) === t);
@@ -200,7 +194,9 @@ function tooltip(series: readonly ChartSeries[], t: number, bucketSeconds: numbe
         : `${point.packets} of ${formatReportedNumber(point.expectedPackets)} samples`;
     return [
       `<b>${escapeHtml(entry.name)}</b>`,
-      `avg ${n(point.avg)}${escapeHtml(unit)} · min ${n(point.min)} · max ${n(point.max)}`,
+      drawsLast(entry.displayFormat)
+        ? `last ${n(point.last)}`
+        : `avg ${n(point.avg)}${escapeHtml(unit)} · min ${n(point.min)} · max ${n(point.max)}`,
       `${point.count} readings · ${samples}`,
     ].join('<br>');
   });
@@ -228,9 +224,14 @@ export function buildTrendOption({
 }): EChartsOption {
   const colour = (i: number) => colours.series[i % colours.series.length] ?? colours.text;
   const echartsSeries: SeriesOption[] = series.flatMap((entry, i): SeriesOption[] => {
-    const points = withGaps(entry.trend.points, bucketSeconds);
+    const last = drawsLast(entry.displayFormat);
+    const line = (p: ChartPoint) => (p.point ? bucketLine(p.point, entry.displayFormat) : null);
+    // A bucket whose value is not drawn (a 0 that is not a time) breaks the line like a gap.
+    const points = withGaps(entry.trend.points, bucketSeconds).map((p) =>
+      line(p) === null ? { t: p.t, point: null } : p,
+    );
     const stack = `band-${i}`;
-    return [
+    const band: SeriesOption[] = [
       {
         id: `min-${i}`,
         type: 'line',
@@ -257,6 +258,9 @@ export function buildTrendOption({
         silent: true,
         z: 1,
       },
+    ];
+    return [
+      ...(last ? [] : band),
       {
         id: `avg-${i}`,
         name: entry.name,
@@ -264,8 +268,8 @@ export function buildTrendOption({
         // A bucket with a gap on both sides has no line to show it: it alone gets a dot.
         data: points.map((p, j) =>
           p.point && isolated(points, j)
-            ? { value: [p.t, p.point.avg], symbol: 'circle', symbolSize: 6 }
-            : [p.t, p.point ? p.point.avg : null],
+            ? { value: [p.t, line(p)], symbol: 'circle', symbolSize: 6 }
+            : [p.t, line(p)],
         ),
         connectNulls: false,
         showSymbol: true,
@@ -290,7 +294,8 @@ export function buildTrendOption({
   const unit = series.find((entry) => entry.unit)?.unit ?? '';
   // A chart shows one parameter, so its series share one display hint (Q84). The axis stays numeric
   // (seconds); its labels read as a Dubai date-time or a duration, on whole minutes, hours or days.
-  const hint = series.find((entry) => entry.displayFormat)?.displayFormat ?? null;
+  const format = series.find((entry) => entry.displayFormat)?.displayFormat ?? null;
+  const hint = format === 'unix_number' ? null : format;
   const [low, high] = valueRange(series);
   const hintScale = hintAxisScale(low, high, hint);
   // A date-time tick is wider than a number: the plot starts further right so it is not cut.

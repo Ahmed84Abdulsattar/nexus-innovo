@@ -1,3 +1,10 @@
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router';
+import { hasPermission, useAccess } from '../../auth';
+import { Button } from '../../components/ui';
+import { MAX_SEARCH_LENGTH, parseFilters } from '../../features/portfolio/filters';
+import { PORTFOLIO } from '../navigation';
+
 const icon = (
   <svg
     aria-hidden="true"
@@ -15,34 +22,91 @@ const icon = (
 );
 
 /**
- * Placeholder. It does nothing yet, so it is disabled rather than pretending to search.
- * Wide screens get the box; phones get an icon button (S1-06 does the full responsive layout).
+ * Project search in the header (S1-05b): Enter opens the portfolio with the text in its own `q` filter, so the
+ * API searches the caller's projects only and a link reproduces the result. On the portfolio it shows the
+ * current `q` and keeps the other filters. Shown only to people who may open the portfolio.
+ * Wide screens get the box; phones get an icon button that opens the same box, with a Search button,
+ * under the header.
  */
-export function GlobalSearch({ label = 'Global search' }: { label?: string }) {
+export function GlobalSearch({ label = 'Project search in the header' }: { label?: string }) {
+  const access = useAccess();
+  const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  const onPortfolio = pathname === PORTFOLIO.to;
+  const current = onPortfolio ? parseFilters(new URLSearchParams(search)).q : '';
+  const [text, setText] = useState(current);
+  const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  // The box follows the address (the portfolio's own search, "Clear filters", Back, another page).
+  useEffect(() => setText(current), [current]);
+  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    if (open) input.current?.focus();
+  }, [open]);
+
+  // The flexible space stays, so the rest of the header does not move.
+  if (!hasPermission(access, PORTFOLIO.permission)) return <div className="flex-1" />;
+
+  const close = () => {
+    setOpen(false);
+    // On a wide screen the button is not displayed, so this does nothing and the box keeps the focus.
+    toggle.current?.focus();
+  };
+  const closeOnEscape = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && open) close();
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const params = new URLSearchParams(onPortfolio ? search : '');
+    const q = text.trim();
+    if (q) params.set('q', q);
+    else params.delete('q');
+    void navigate({ pathname: PORTFOLIO.to, search: params.toString() }, { replace: onPortfolio });
+    if (open) close();
+  };
+
   return (
     <div
       role="search"
       aria-label={label}
       className="flex min-w-0 flex-1 justify-end md:justify-center"
     >
-      <label className="hidden w-full max-w-md items-center gap-2 rounded-full border border-border bg-surface px-4 text-fg-muted focus-within:border-primary md:flex">
-        {icon}
-        <span className="sr-only">Search</span>
-        <input
-          type="search"
-          disabled
-          placeholder="Search projects and assets (coming later)"
-          className="min-h-11 w-full min-w-0 bg-transparent text-sm text-fg placeholder:text-fg-muted disabled:cursor-not-allowed"
-        />
-      </label>
       <button
+        ref={toggle}
         type="button"
-        disabled
-        aria-label="Search (coming later)"
-        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-fg-muted disabled:cursor-not-allowed md:hidden"
+        aria-label="Search projects"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-fg hover:bg-surface md:hidden"
       >
         {icon}
       </button>
+      <form
+        onSubmit={submit}
+        className={`max-md:absolute max-md:inset-x-0 max-md:top-full max-md:z-30 max-md:gap-2 max-md:border-b max-md:border-border max-md:bg-surface-raised max-md:p-3 max-md:shadow-pop md:flex md:w-full md:max-w-md ${open ? 'flex' : 'hidden'}`}
+      >
+        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-4 text-fg-muted has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus-ring">
+          {icon}
+          <span className="sr-only">Search projects</span>
+          <input
+            ref={input}
+            type="search"
+            value={text}
+            maxLength={MAX_SEARCH_LENGTH}
+            placeholder="Search projects"
+            autoComplete="off"
+            enterKeyHint="search"
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={closeOnEscape}
+            className="min-h-11 w-full min-w-0 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
+          />
+        </label>
+        <Button type="submit" className="md:hidden" onKeyDown={closeOnEscape}>
+          Search
+        </Button>
+      </form>
     </div>
   );
 }

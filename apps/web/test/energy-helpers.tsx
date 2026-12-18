@@ -1,9 +1,10 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { vi } from 'vitest';
 import type { EnergyValues, LiveValue, PermissionKey, ProjectAssetItem } from '@nexus/shared';
+import { createQueryClient } from '../src/app/queryClient';
 import { AccessProvider } from '../src/auth';
 import { EnergyPage } from '../src/features/energy/EnergyPage';
 import { mockEnergySummary } from '../src/test/projectLive';
@@ -35,7 +36,7 @@ function LocationProbe() {
  * the user's access changed while the page is open.
  */
 export function renderEnergy(path = energyPath, permissions = ADMIN) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const tree = (keys: PermissionKey[]) => (
     <AccessProvider access={{ status: 'signed-in', permissions: keys, allProjects: false }}>
       <QueryClientProvider client={client}>

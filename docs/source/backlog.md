@@ -9,6 +9,7 @@
 > Changed on 2026-10-22 (decisions by Ahmed, branch `S3-03-decisions-docs`): new task S1-11; new steps in S3-03 (DATOMS key file), S4-01 (rollups and retention, I6; replaces a hand-written note) and S7-02 (ArcGIS asset self-hosting, L6). Made in the spreadsheet, then regenerated with `scripts/gen-backlog.py`.
 > Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Same day, security re-check: S7-02 step 3 also checks the NSGs, the NAT gateway and the Key Vault grants. Final pass: S0-03 step 5 (deploy fails if `NEXUS_VAULT_PLACEHOLDERS` is set). Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 > Changed on 2026-12-14 (S0-02 security review M2/M3, Q104 answered by Ahmed; branch `S0-02-azure-dev-bicep`): S7-02 rewritten (private network built in S0-02 and checked on dev, merged before S7-05, new acceptance check); S7-05 step 3 and dependency on S7-02. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-12-16 (branch `WEB-GAPS-1216`): S4-07b, S4-06b, S7-03b, S1-05b, S3-07b and S2-04b built (a Status line on each); the same note for the spreadsheet.
 > Changed on 2026-12-16 (docs refresh against the code; branch `DOCS-1216-refresh`): a state note in S0-08 and the new section "Open gaps found on 2026-12-16" at the end. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 > Changed on 2026-12-17 (deployment files; branch `OPS-1217-deploy-files`): state notes in S0-03, S0-07, S7-02, S8-02 and S10-02. The spreadsheet needs the same notes by hand.
 
@@ -1524,6 +1525,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-23
 - **Depends on:** S4-07, S6-02
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q250)
 - **Acceptance check:** The panel lists every parameter DATOMS returns for a crane and for a generator, and shows today's timeline
 
 ### S4-06b · 60 s refresh on the device card and the equipment table
@@ -1534,6 +1536,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-22, R-30, R-33
 - **Depends on:** S4-06
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q251)
 - **Acceptance check:** A status change in the database shows on both screens within about two minutes without a reload; refreshing stops while the tab is hidden
 
 ### S1-05b · Header search box: make it work or remove it
@@ -1544,6 +1547,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Brief mockups
 - **Depends on:** S1-05
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q253)
 - **Acceptance check:** The header shows no control that does nothing
 
 ### S3-07b · `/admin` landing page
@@ -1553,6 +1557,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-60 to R-63
 - **Depends on:** S3-05, S3-06, S3-07, S3-09
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q254)
 - **Acceptance check:** `/admin` shows no placeholder text, and lists only the sections the role allows
 
 ### S7-03b · Explorer chart of `unix_seconds` parameters: the last value, not the average (Q91)
@@ -1564,6 +1569,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-50
 - **Depends on:** S7-03
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q252)
 - **Acceptance check:** The chart of a `unix_seconds` parameter shows only times DATOMS reported
 
 ### S2-04b · Client, consultant and project manager on a user screen (Q62)
@@ -1574,6 +1580,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-13, R-63
 - **Depends on:** S2-04, S3-09
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q255)
 - **Acceptance check:** A value an admin enters shows to a user who can open the project
 
 ### S1-09b · `/health/ready` with a database check

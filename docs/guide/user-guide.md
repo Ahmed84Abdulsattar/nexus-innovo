@@ -51,11 +51,11 @@ Your role comes from your Microsoft group. A Nexus admin connects each group to 
 
 **Project manager.** You see only your projects. Pick your project in the list, then **Open project**. The two boxes show your equipment and energy at a glance. Open **Equipment** for the full table, or click a pin to see one asset. The data explorer helps you look at any value over time.
 
-**Site user.** Open your project from the list. Click a pin or a row in the asset list to see the asset in the side panel. **Open device card** shows all its latest values and today's status timeline. You can also look at earlier days and at the energy trends.
+**Site user.** Open your project from the list. Click a pin or a row in the asset list to see the asset in the side panel. It shows the latest values and today's status timeline. **Open device card** adds the nameplate. There you can also look at earlier days and at the energy trends.
 
 **Viewer.** You can see your projects, the boxes, the equipment table, the energy page and the device cards. You see **today only**: trend charts and earlier days are not available to your role.
 
-**Admin.** You have everything above for all projects, plus the admin pages (section 13).
+**Admin.** You have everything above for all projects, plus the admin pages (section 14).
 
 ## 4. The portfolio map (start page)
 
@@ -71,7 +71,7 @@ The start page has a list of projects and a map of the UAE.
 | Yellow / sand | In bid |
 | Outline only (hollow) | State not set yet |
 
-The project state and district are **entered by Nexus admins**. They are Innovo's own facts, not DATOMS data. The type and the position come from DATOMS or from an admin (section 14). Admins also enter the client, consultant and project manager, but only the admin pages show them today.
+The project state and district are **entered by Nexus admins**. They are Innovo's own facts, not DATOMS data. The type and the position come from DATOMS or from an admin (section 14). Admins also enter the client, consultant and project manager; the project page shows them.
 
 When many projects are close together, the map groups them into one round **cluster** with a number. Click the cluster to zoom in.
 
@@ -93,13 +93,15 @@ When many projects are close together, the map groups them into one round **clus
 
 **On a phone.** The map and the list are two tabs: **Map** and **List**. The summary tiles fold into one line; tap it to open them. When you pick a project in the List tab, Nexus moves you to the Map tab with the project card. Closing the card takes you back to the list.
 
-The search box in the top header is not active yet. Use the search above the project list.
+**Search projects** in the top header works from every page: type part of a name or code and press Enter. Nexus opens the portfolio with the matching projects. On a phone, tap the magnifying glass first, then **Search**. It searches projects only; to find equipment, open its project and search in the equipment table.
 
 The map, the list and the tiles update by themselves every minute while the page is open.
 
 ## 5. The project page
 
 On a computer the site map is on the left. On the right are, from the top: the panel of the selected asset, the **Equipment** box, the **Energy** box, the project's **Recent events** (not for Viewers) and the **asset list**. On a phone the page has three tabs: **Map**, **List** and **Boxes**.
+
+Under the project's name you see its state, code and district, then the **client, consultant and project manager**. Nexus admins enter these three (they are not DATOMS data). "—" means nobody has entered one yet.
 
 ### The site map
 
@@ -147,10 +149,11 @@ The side panel shows the selected asset:
 - DATOMS status and **"Status since"** (labelled "observed by Nexus", see section 12);
 - the time of its last data, with Stale or No data for 24 h if the data is old;
 - its position and when it was read (if Nexus may show it, see section 13);
-- the latest energy values, for energy assets. For other assets, open the device card to see the values;
+- the **latest values** DATOMS sent, for every kind of asset, each with its name, unit and time. With many values, scroll inside the list;
+- today's **status timeline** (the same band as on the device card, see section 7);
 - the asset's recent DATOMS events (not for Viewers).
 
-Click **Open device card** for all values, or the link to the equipment page.
+Click **Open device card** for the nameplate, status details and earlier days, or the link to the equipment page.
 
 ### Automatic updates
 
@@ -169,7 +172,7 @@ Open it with **Equipment** in the menu while a project is open.
 - An empty value is "—". Many assets have no make or model in DATOMS yet, so they show "—".
 - A deactivated asset stays in the list and shows DATOMS's word **inactive**.
 - On a phone the table becomes a list of cards.
-- The table does not update by itself yet. Reload the page to see newer values.
+- The table updates by itself every minute while it is open. Your search, filters, sort and loaded rows stay.
 
 Click a name to open its device card.
 
@@ -188,7 +191,7 @@ The device card shows one asset. Open it from the equipment table or from the si
 
 - **Recent DATOMS events** (not for Viewers): the newest events of the last 7 days, with a link to all of them.
 
-The status, the values and the timeline do not update by themselves yet. Reload the page to see newer ones.
+The status, the values and today's timeline update by themselves every minute while the card is open. If an update fails, the card keeps the last data and says so.
 
 **Back to equipment** returns you to the table with your filters. **Show on project page** opens the project with this asset selected.
 
@@ -217,7 +220,8 @@ Open it with **Data explorer** in the menu (Admin, Leadership, Project manager).
 4. Choose the range: **24 h**, **7 days**, **30 days** or **Custom** (choose start and end, then **Apply**). Nexus tells you the time slot size it used, for example "5 minutes buckets".
 5. **+ Compare** on another tile, or **Add a series from another device**, puts up to 8 lines on the chart. Values with different units get their own axis or their own chart.
 6. **Show the previous period** adds the period before as a dashed line.
-7. Under the chart you see the lowest and highest values and how complete the data is. **Data tables** list every time slot, and every gap is written out as "a gap, not a zero".
+7. A value that is itself a **date and time** (for example when a fuel filling started) shows the **last** one reported in each time slot, never an average. A reported 0 is not a date, so it is not drawn; the table shows it as 0.
+8. Under the chart you see the lowest and highest values and how complete the data is. **Data tables** list every time slot, and every gap is written out as "a gap, not a zero".
 
 **Download CSV** (Admin, Leadership, Project manager) saves the data of the chart as a file.
 
@@ -298,7 +302,7 @@ Ask your Nexus admin if you think a type should show its position. The decision 
 
 ## 14. Admin pages (Admin only)
 
-Open **Admin** in the menu and choose a section from the list. You see only the sections your role allows.
+Open **Admin** in the menu and choose a section from the list. You see only the sections your role allows. The page `/admin` lists the same sections, each with one line about what it is for.
 
 **Users.** Three tabs:
 

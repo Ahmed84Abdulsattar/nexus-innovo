@@ -1,11 +1,12 @@
 import type { PermissionKey } from '@nexus/shared';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { ApiError } from '../src/api/client';
 import { markSeen, type EventItem } from '../src/api/queries';
 import { eventReadRetry } from '../src/api/queries/useEvents';
@@ -79,7 +80,7 @@ afterEach(() => {
 
 let client: QueryClient;
 function renderPage(search = '', as: Access = access) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = createQueryClient({ retry: false });
   return render(
     <AccessProvider access={as}>
       <QueryClientProvider client={client}>

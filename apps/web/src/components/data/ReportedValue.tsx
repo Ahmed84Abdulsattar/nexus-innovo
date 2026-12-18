@@ -3,7 +3,7 @@ import {
   formatByHint,
   formatReported,
   hintInstant,
-  type DisplayFormat,
+  type SeriesFormat,
 } from '../../lib/format-reported';
 
 /**
@@ -24,7 +24,7 @@ export function ReportedValue({
 }: {
   value: string | number | boolean;
   unit?: string | null;
-  displayFormat?: DisplayFormat | null;
+  displayFormat?: SeriesFormat | null;
   className?: string;
 }) {
   const suffix = unit ? ` ${unit}` : '';

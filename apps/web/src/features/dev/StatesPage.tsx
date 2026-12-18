@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { getHealthLive } from '../../api/health';
-import { ComingSoon, QueryState, Value } from '../../components/feedback';
+import { QueryState, Value } from '../../components/feedback';
 
 /**
  * Dev-only. Shows loading, empty, error (with retry) and content for a real query through the
@@ -40,7 +40,6 @@ export function StatesPage() {
           Power: <Value value={null} unit="kW" />
         </p>
       </section>
-      <ComingSoon title="Weather" />
     </main>
   );
 }

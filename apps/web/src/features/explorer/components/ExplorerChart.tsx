@@ -1,8 +1,16 @@
 import { lazy, Suspense, useMemo } from 'react';
 import type { ExplorerResponse } from '@nexus/shared';
 import { LoadingState } from '../../../components/feedback';
-import { axisName, buildOption, groupByUnit, seriesLabels, type ChartGroup } from '../chart/option';
+import {
+  axisName,
+  buildOption,
+  groupByUnit,
+  hintOf,
+  seriesLabels,
+  type ChartGroup,
+} from '../chart/option';
 import { readPalette, useThemeName } from '../chart/palette';
+import { drawsLast } from '../../../lib/bucket-line';
 import { RESOLUTION_LABELS } from '../selection';
 import { dubaiOffsetMs, formatDubaiDateTime } from '../time';
 import { BucketTables } from './BucketTables';
@@ -18,6 +26,19 @@ const axesName = (group: ChartGroup) =>
 export function resolutionText(response: ExplorerResponse): string {
   if (response.resolution === 'packet') return 'Raw readings (one point per reading)';
   return `${RESOLUTION_LABELS[response.resolution]} buckets`;
+}
+
+/** What the lines and bands are: the average with its band, or the last value of a date and time (Q91). */
+function drawnText(response: ExplorerResponse): string {
+  const shown = response.series.filter((s) => !s.withheld);
+  const average = 'Line: average per bucket; band: minimum to maximum per bucket.';
+  const last = 'the last value per bucket, with no average and no band.';
+  if (response.resolution === 'packet' || !shown.some((s) => drawsLast(hintOf(s)))) {
+    return average;
+  }
+  return shown.every((s) => drawsLast(hintOf(s)))
+    ? `Line: ${last}`
+    : `${average} Dates and times: ${last}`;
 }
 
 /**
@@ -53,8 +74,8 @@ export function ExplorerChart({
       <p className="text-sm text-fg-muted">
         <span className="font-medium text-fg">{resolutionText(response)}</span>
         {resolutionChosen ? ' (chosen by you)' : ' (chosen by Nexus for this range)'} ·{' '}
-        {formatDubaiDateTime(response.from)} to {formatDubaiDateTime(response.to)} Dubai time. Line:
-        average per bucket; band: minimum to maximum per bucket. Missing buckets are gaps.
+        {formatDubaiDateTime(response.from)} to {formatDubaiDateTime(response.to)} Dubai time.{' '}
+        {drawnText(response)} Missing buckets are gaps.
       </p>
       {withheld.length > 0 ? (
         <ul aria-label="Withheld series" className="space-y-1 text-sm">

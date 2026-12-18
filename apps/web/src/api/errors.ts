@@ -124,6 +124,13 @@ export function describeError(error: unknown): ErrorView {
   return { kind: 'unknown', title: 'Something went wrong', message: 'The request failed.' };
 }
 
+/** True for a 403 or 404: access ended (or the item left the caller's scope), so data must go. */
+export function isAccessError(error: unknown): boolean {
+  if (!error) return false;
+  const kind = describeError(error).kind;
+  return kind === 'forbidden' || kind === 'not-found';
+}
+
 /** TanStack Query retry policy: never retry 4xx (including 429); retry 5xx and network errors twice. */
 export function shouldRetry(failureCount: number, error: unknown): boolean {
   if (failureCount >= 2) return false;
