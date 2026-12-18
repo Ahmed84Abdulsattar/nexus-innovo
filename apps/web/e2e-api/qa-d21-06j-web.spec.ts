@@ -214,27 +214,62 @@ for (const [width, height] of [
   [390, 664],
   [360, 640],
 ] as const) {
-  // FINDING (Q331): the focus on Cancel scrolls a long confirm to its end. On a phone the site name is then out of view.
+  // Q331: the focus on Cancel must not scroll a long confirm to its end, and nothing may hide behind the button row.
   test(`what is in view when the confirm opens at ${width} x ${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await openTab(page);
     await retire(page, `${TAG}-c`).click();
     const dialog = dialogOf(page);
-    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
-    const view = await dialog.evaluate((el) => {
-      const top = el.getBoundingClientRect().top;
-      const seen = (node: Element | null | undefined) =>
-        node != null && node.getBoundingClientRect().top >= top;
-      return {
-        title: seen(el.querySelector('h2')),
-        name: seen([...el.querySelectorAll('bdi')].find((n) => n.textContent === 'Creek Yard')),
-        scrolled: el.scrollTop,
-      };
-    });
-    console.log(`[qa] confirm opened at ${width} x ${height}: ${JSON.stringify(view)}`);
+    const cancel = dialog.getByRole('button', { name: 'Cancel' });
+    const confirm = dialog.getByRole('button', { name: 'Retire site' });
+    await expect(cancel).toBeFocused();
+    /** Which parts are fully between the top of the confirm and its button row, and how far it is scrolled. */
+    const view = () =>
+      dialog.evaluate((el) => {
+        const top = el.getBoundingClientRect().top;
+        const row = el.querySelector('[data-cancel]')!.parentElement!;
+        const bottom = row.getBoundingClientRect().top;
+        const seen = (node: Element | null | undefined) => {
+          const box = node?.getBoundingClientRect();
+          return box !== undefined && box.height > 0 && box.top >= top && box.bottom <= bottom;
+        };
+        return {
+          title: seen(el.querySelector('h2')),
+          name: seen([...el.querySelectorAll('bdi')].find((n) => n.textContent === 'Creek Yard')),
+          reason: seen(el.querySelector('input')),
+          alert: seen(el.querySelector('[role="alert"]')),
+          scrolled: Math.round(el.scrollTop),
+          opaque: getComputedStyle(row).backgroundColor === getComputedStyle(el).backgroundColor,
+        };
+      });
     await shot(page, `opened-${width}x${height}`);
-    await dialog.getByText('Creek Yard', { exact: true }).scrollIntoViewIfNeeded();
-    await expect(dialog.getByText('Creek Yard', { exact: true })).toBeInViewport();
+    const buttonsInView = async () => {
+      await expect(cancel).toBeInViewport({ ratio: 1 });
+      await expect(confirm).toBeInViewport({ ratio: 1 });
+    };
+    expect(await view()).toMatchObject({ title: true, name: true, scrolled: 0, opaque: true });
+    await buttonsInView();
+
+    // Tab to the confirm button does not move the text; the reason field is never behind the buttons.
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    expect((await view()).scrolled).toBe(0);
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByLabel(/^Reason/)).toBeFocused();
+    expect(await view()).toMatchObject({ reason: true });
+    await buttonsInView();
+    await shot(page, `reason-${width}x${height}`);
+
+    // A refusal is scrolled into view, with the focus still on the button.
+    await dialog.evaluate((el) => (el.scrollTop = 0));
+    await page.route('**/retire', (route) => route.abort());
+    await confirm.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect.poll(view).toMatchObject({ alert: true });
+    await expect(confirm).toBeFocused();
+    await buttonsInView();
+    await shot(page, `refused-${width}x${height}`);
   });
 }
 
@@ -263,7 +298,8 @@ test('a double click sends one request; a lost answer after a change that worked
   expect(posts).toHaveLength(1);
   expect(await retired(`${TAG}-a`)).toBe(true);
   await expect(site(page, `${TAG}-a`)).toHaveCount(0);
-  console.log(`[qa] focus after a refusal: ${await focused(page)}`);
+  // Q331: the focus stays where it was.
+  expect(await focused(page)).toBe('BUTTON Retire site');
   await shot(page, 'lost-answer');
   // The keyboard still works in the confirm: the next Tab stays inside it.
   await page.keyboard.press('Tab');
