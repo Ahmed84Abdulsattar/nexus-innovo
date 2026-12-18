@@ -265,6 +265,37 @@ The 30 s trigger of `12` §2 is not reached (5,000 assets would use about 6.7 s 
 
 (`total` includes TOAST, which holds the compressed jsonb.) `packet_ts_idx` is 20 MB over 3 M rows (about 7 bytes per row). Packet rows are smaller than in the 7 Oct run (1.1 KB against 1.37 KB) and rollup rows about half (2.0 to 2.5 KB against 4.05 KB), because the real category mix averages about 43 numeric keys per asset, not 103. The 6a table below still assumes 103 keys for every asset; treat it as the upper bound until the S2/S3 re-run with recorded fixtures. No change to the table design or to `packet_ts_idx` is proposed (no `EXPLAIN ANALYZE` evidence for BRIN yet).
 
+## 6d. Re-run after migrations 0024 and 0025 (BE-FIXES-1217, 18 Dec 2026)
+
+Same command, dataset and laptop as 6c (PostgreSQL 16, shared_buffers 128 MB, other programs running), on the code with `asset_parameter.first_seen_at` (0024) and `packet_late_idx` (0025). Every query is under its N-04 target, first run included.
+
+| Screen / job | Rows | First run (ms) | Warm median (ms) | N-04 target (ms) |
+| --- | --- | --- | --- | --- |
+| Portfolio map (all projects + equipment counts, leadership) | 110 | 2.9 | 2.7 | 300 |
+| Portfolio for a scoped user (20 projects) | 20 | 2.3 | 0.3 | 300 |
+| Project page markers + live status (`v_asset_live`) | 48 | 9.4 | 2.3 | 300 |
+| Info box 2 counts | 15 | 1.4 | 1.2 | 300 |
+| Energy box: site totals | 2 | 0.3 | 0.2 | 300 |
+| Energy box: sum over the DG Sets of a project | 1 | 0.4 | 0.4 | 300 |
+| Asset search "contains" (trigram) | 50 | 0.3 | 0.3 | 300 |
+| Device card (103 values with names and units) | 103 | 0.6 | 0.4 | 300 |
+| Trend 6 h, raw packets | 338 | 65.6 | 1.8 | 1,000 |
+| Trend 7 days, 5-minute rollups | 2,012 | 63.2 | 15.8 | 1,000 |
+| Trend 90 days, hourly rollups | 2,149 | 314.0 | 18.9 | 1,000 |
+| Trend 3 years, daily rollups | 1,097 | 290.7 | 9.6 | 1,000 |
+| Explorer: 10 assets x 30 days hourly | 10 | 163.3 | 33.5 | 1,000 |
+| Notifications: latest 50 for a project (7 days) | 51 | 23.3 | 2.8 | 300 |
+| Notifications: latest 50 for a leadership user (7 days) | 51 | 5.1 | 2.7 | 300 |
+| Notifications: asset events for the device card | 7 | 1.6 | 1.3 | 300 |
+| Notifications: unread count, 20 projects, 30 days (capped at 100) | 1 | 122.2 | 12.9 | 300 |
+| Data issues: open for a PM with 20 projects | 51 | 6.5 | 2.3 | 300 |
+| Data issues: unread count for leadership | 1 | 2.3 | 1.2 | 300 |
+| One poll write (300 packets + 300 latest upserts, with `packet_late_idx`) | | 8.2 | | 300 |
+
+Closed-bucket rollups, 300 assets: a 5-minute bucket 463 ms (median of 5, 409 to 519), the hourly close 970 ms, a Dubai day close 1.5 s; scaled linearly to 5,000 assets about 7.7 s, 16.2 s and 25.6 s, under the 30 s trigger of `12` §2. Sizes: `packet` 3.0 M rows 2.93 GB (1,041 bytes a row), `rollup_5m` 1,014 MB, `rollup_1h` 1.16 GB, `rollup_1d` 604 MB, `event` 543 MB; `packet_ts_idx` 20 MB.
+
+To run it today the benchmark database needs `GRANT TEMPORARY ON DATABASE <name> TO nexus_migrator` after `pnpm db:migrate`: `migrate.ts` revokes `TEMPORARY` from `PUBLIC` and the seed makes its temporary tables as `nexus_migrator` (a seed fix is planned).
+
 ## 6a. Sizing estimates (from the benchmark's measured row sizes)
 
 Measured on 7 Oct 2026: about **1.37 KB per raw packet row** (591 MB for 432,000 rows) and about **4.05 KB per rollup row** (5-minute: 2.8 GB for 691,200 rows; hourly: 5.3 GB for 1,296,000 rows). Rollup rows are larger because each of the ~103 parameters stores min, max, avg, last and n. Per asset per day: raw ≈ 1.97 MB, 5-minute ≈ 1.17 MB, hourly ≈ 98 KB.

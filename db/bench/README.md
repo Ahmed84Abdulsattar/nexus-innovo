@@ -6,6 +6,7 @@ Reproduces the measurements in `docs/06-database.md` section 6. Run it after any
 createdb nexus_scale                       # a fresh database; the name must contain scale, bench or tmp
 export APP_ENV=local DATABASE_ADMIN_URL=postgres://nexus@localhost:5432/nexus_scale
 pnpm db:migrate
+psql "$DATABASE_ADMIN_URL" -c "GRANT TEMPORARY ON DATABASE nexus_scale TO nexus_migrator"   # until the seed fix: migrate revokes TEMPORARY from PUBLIC
 pnpm db:seed:scale                         # options: --packet-assets 300 --days 7 --history-days 90 --events 1000000 --data-issues 100000
 ```
 
