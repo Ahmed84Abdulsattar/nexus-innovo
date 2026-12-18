@@ -1134,6 +1134,17 @@ export const SCOPE_CASES: ScopeCase[] = [
       }),
   },
   {
+    // Admin-wide: every caller limited to its projects is refused before the comparison (allProjectsOnly 403).
+    name: 'retire a source site: a foreign project as the expected one',
+    route: 'POST /admin/source-sites/:id/retire',
+    probes: ['body:expectedProjectId'],
+    status: 409,
+    request: async (t, c) =>
+      post(`/v1/admin/source-sites/${await missingSite(c)}/retire`, {
+        expectedProjectId: t.project,
+      }),
+  },
+  {
     name: 'admin remove from a foreign project',
     route: 'POST /admin/projects/:projectId/assets/remove',
     probes: ['path:projectId'],

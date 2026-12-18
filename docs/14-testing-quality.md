@@ -114,6 +114,17 @@ PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/we
 - **Count polling, small local check only** (`qa-di-06.spec.ts`, "DI-08", 2026-12-16). One visible tab asks, per minute: `events/unread-count` once, `data-issues/unread-count` once, plus its own list: once for "My reports", once **per loaded page** on the reports tab (3 with three pages loaded). A hidden tab asks nothing; shown again, it asks for the two counts at once. Tabs share nothing, so N open tabs ask N times as much. All of it reads Nexus's database; none of it reaches DATOMS.
 - **Not done:** the load test of plan §7 item 6 (k6, 1,000 users polling `/v1/data-issues/unread-count` every 60 s, p95 under 300 ms). It needs a deployed environment; run it with S8-01 and record it in `12-scalability.md` section 3. Until then the only figures are the single-user ones of `apps/api/test/data-issues-perf.test.ts` (100,000 reports).
 
+## Retire a site by hand (D21-06j)
+- **API and worker together:** `apps/api/test/qa-d21-06j-*-db.test.ts` run the real route and the real catalogue sync on one throwaway database (`qa-d21-06j-fixture.ts`). The sync helper is `apps/worker/test/qa-d21-06j-sync.ts`, because only `apps/worker` may import the connectors. Use this pair for any rule that the API and the worker must both follow.
+  - `story`: a replaced id blocks the runs, the admin retires it, the next run is `ok`, the project follows, a site comes back, unlink / restore / link again.
+  - `retirable`: 60 generated histories (seeded, so a failure repeats). The list, the answer of the POST, a model of the written rule and what the worker calls due must agree. The test fails when the generator stops reaching a case.
+  - `races`: a retire before every store step of a run, and against every other admin change of a link, in both orders. Locks held by the test decide the order, never a sleep.
+  - `users`: every screen per role before and after; input, reason, audit, `data_busy`.
+- **Web:** `apps/web/test/retire-site.test.tsx` (on the stateful fake `src/test/sourceSites.ts`) and `apps/web/e2e-api/retire-site.spec.ts` (real API, 1440 and 390 px; the sites and the two complete catalogue runs are seeded).
+- **Direct SQL as the API:** `db/test/qa-d21-06j-retire-grant.test.ts` (as the role and as a login that is a member of it), and migration 0023 down and up on a database with data.
+- **The web action:** `apps/api/test/qa-d21-06j-sentences-db.test.ts` checks each sentence of the confirm against the real API and worker, so change it together with `RetireSite.tsx`. `apps/web/test/qa-d21-06j-web.test.tsx` and `apps/web/e2e-api/qa-d21-06j-web.spec.ts` cover the wrong site, two tabs, a lost answer, hostile names and phones. The browser spec also checks the shared `ConfirmDialog` on phones (390 x 664, 360 x 640): what is in view when it opens, the reason field above the button row, and the focus after a refusal (Q331).
+- **Times of the site list:** `NEXUS_MEASURE=1` runs `apps/api/test/qa-d21-06j-measure-db.test.ts` (500 and 5,000 sites, 20,000 assets, 90 days of runs). On 2026-12-17 the largest p95 was 58 ms, on a laptop 65 to 87% busy.
+
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
 - `packages/testing` has generators to scale fixtures to N sites / M assets with realistic timing (1 packet per minute, some offline, some status changes).

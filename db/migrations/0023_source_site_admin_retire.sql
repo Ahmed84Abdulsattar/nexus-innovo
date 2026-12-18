@@ -21,9 +21,9 @@
 --     trigger would treat it as the API, and a catalogue sync running as it could never bring a site back.
 --   * Not checked here: that the site is missing. The rule needs the run history and a setting; the API applies the
 --     worker's own rule (db/src/site-retire.ts), and only while the site list is still being read.
---   * What comes back: when the source lists the site again, the next sync brings the record and the link back, but not a
---     project that has retired meanwhile (24 hours or more later). The way back for a project is an admin's: unlink the
---     site, restore the project, link the site again.
+--   * What comes back: when the source lists the site again, the next sync brings the record back, and the link too, but
+--     only while its project has not retired (24 hours or more later). A retired project does not come back and keeps
+--     its link retired. The way back is an admin's: unlink the site, restore the project, link the site again.
 --   * Clearing one stuck site ends the safety stop, so the next sync can retire other missing sites by itself, and their
 --     projects can follow after 24 hours.
 --

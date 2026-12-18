@@ -145,8 +145,11 @@ export type AdminSourceSitePage = z.infer<typeof adminSourceSitePageSchema>;
 /** Query of GET /v1/admin/source-sites, sorted by name (sites without a name last), then id. */
 export const adminSourceSiteListQuerySchema = cursorPageQuerySchema.extend({
   cursor: sourceNameCursorSchema,
-  /** `active` (default): not retired; `retired`: only retired; `all`. */
-  status: z.enum(['active', 'retired', 'all']).default('active'),
+  /**
+   * `active` (default): not retired; `missing`: the active ones the source no longer lists, exactly those with
+   * `retirable: true` (Q300); `retired`: only retired; `all`.
+   */
+  status: z.enum(['active', 'missing', 'retired', 'all']).default('active'),
   /** `true`: only sites with a link in force; `false`: only those without. */
   linked: z.enum(['true', 'false']).optional(),
   /** Name or site id, case-insensitive, anywhere in the text (`%` and `_` are literal). */
@@ -156,6 +159,14 @@ export type AdminSourceSiteListQuery = z.infer<typeof adminSourceSiteListQuerySc
 
 export const adminSourceSiteParamsSchema = z.object({ id: lowerUuid });
 
-/** POST /v1/admin/source-sites/{id}/retire. Send `{}` when there is no reason; it is kept in the audit log only. */
-export const adminSourceSiteRetireSchema = z.strictObject({ reason: safeLabel(500).optional() });
+/**
+ * POST /v1/admin/source-sites/{id}/retire. `reason` is kept in the audit log only. `expectedProjectId` is optional, like
+ * `expectedProjects` of the asset move: the project of the link the caller was shown (`link.projectId` of the list item,
+ * also when that link is retired; null: no link). When the link in force is another one by now, the call is a 409
+ * `source_site_project_changed` and nothing changes. Strict, so a misspelt name is a 422 and not a call without the check.
+ */
+export const adminSourceSiteRetireSchema = z.strictObject({
+  reason: safeLabel(500).optional(),
+  expectedProjectId: orNull(lowerUuid).optional(),
+});
 export type AdminSourceSiteRetire = z.infer<typeof adminSourceSiteRetireSchema>;

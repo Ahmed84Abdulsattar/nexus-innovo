@@ -4,11 +4,12 @@ import {
   type AdminSourceSite,
   type AdminSourceSiteLink,
   type AdminSourceSiteListQuery,
+  type AdminSourceSiteRetire,
   RETIRE_PROJECT_AFTER_HOURS_RANGE,
   hasNoControlCharacters,
   SOURCE_NAME_MAX_CHARS,
 } from '@nexus/shared';
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { AuditContext } from '../../common/audit/audit-context.js';
 import { AuditWriter } from '../../common/audit/audit-writer.js';
@@ -56,59 +57,6 @@ export function decodeSiteCursor(cursor: string): { name: string | null; id: str
   throw invalidCursor();
 }
 
-function siteQuery(db: Database) {
-  return (
-    db
-      .selectFrom('core.source_site as s')
-      // The link in force for the site id (at most one: project_source_active_uq). A retired link still holds it.
-      .leftJoin('core.project_source as l', (join) =>
-        join
-          .onRef('l.source_system', '=', 's.source_system')
-          .onRef('l.external_id', '=', 's.external_id')
-          .on('l.unlinked_at', 'is', null),
-      )
-      // Physical, non-retired assets that report each site (ADR 0009): a count of records (ADR 0014 item 3). One
-      // grouped pass over core.asset for the whole page, not one scan per site (there is no index on source_site_id,
-      // 06 section 7; D21-06g security review L2).
-      .leftJoin(
-        (eb) =>
-          eb
-            .selectFrom('core.asset as a')
-            .select(['a.source_system', 'a.source_site_id', sql<number>`count(*)::int`.as('n')])
-            .where('a.kind', '=', 'physical')
-            .where('a.retired_at', 'is', null)
-            .where('a.source_site_id', 'is not', null)
-            .groupBy(['a.source_system', 'a.source_site_id'])
-            .as('ac'),
-        (join) =>
-          join
-            .onRef('ac.source_system', '=', 's.source_system')
-            .onRef('ac.source_site_id', '=', 's.external_id'),
-      )
-      .select([
-        's.id',
-        's.source_system',
-        's.external_id',
-        's.name',
-        's.site_type_id',
-        's.site_type_name',
-        sql<number | null>`s.latitude::float8`.as('latitude'),
-        sql<number | null>`s.longitude::float8`.as('longitude'),
-        isoTs('s.first_seen_at').as('first_seen_at'),
-        isoTs('s.last_seen_at').as('last_seen_at'),
-        's.last_seen_at as last_seen',
-        isoTs('s.retired_at').as('retired_at'),
-        'l.project_id as link_project_id',
-        'l.link_method as link_method',
-        'l.feeds_fields as link_feeds_fields',
-        isoTs('l.retired_at').as('link_retired_at'),
-        sql<number>`coalesce(ac.n, 0)`.as('asset_count'),
-      ])
-  );
-}
-
-type SiteRow = Awaited<ReturnType<ReturnType<typeof siteQuery>['executeTakeFirstOrThrow']>>;
-
 /** For each source system, the moment a site must have been last listed before to be missing (absent: none is). */
 type MissingBefore = ReadonlyMap<string, Date>;
 
@@ -148,19 +96,73 @@ async function loadMissingBefore(
   return out;
 }
 
-function isMissing(
-  site: { source_system: string; last_seen: Date },
-  missingBefore: MissingBefore,
-): boolean {
-  const before = missingBefore.get(site.source_system);
-  return before !== undefined && site.last_seen < before;
+/**
+ * The one form of the rule on a site `s`, for the `retirable` field, the filter `status=missing` and the POST: not
+ * retired, and last listed before its source system's moment. False for every site when no system has one.
+ */
+function isRetirable(missingBefore: MissingBefore): RawBuilder<boolean> {
+  const missing = [...missingBefore].map(
+    ([system, before]) => sql`(s.source_system = ${system} AND s.last_seen_at < ${before})`,
+  );
+  return missing.length === 0
+    ? sql<boolean>`false`
+    : sql<boolean>`(s.retired_at IS NULL AND (${sql.join(missing, sql` OR `)}))`;
 }
 
-function toSite(
-  row: SiteRow,
-  projectNames: Map<string, string>,
-  missingBefore: MissingBefore,
-): AdminSourceSite {
+function siteQuery(db: Database, missingBefore: MissingBefore) {
+  return (
+    db
+      .selectFrom('core.source_site as s')
+      // The link in force for the site id (at most one: project_source_active_uq). A retired link still holds it.
+      .leftJoin('core.project_source as l', (join) =>
+        join
+          .onRef('l.source_system', '=', 's.source_system')
+          .onRef('l.external_id', '=', 's.external_id')
+          .on('l.unlinked_at', 'is', null),
+      )
+      // Physical, non-retired assets that report each site (ADR 0009): a count of records (ADR 0014 item 3). One
+      // grouped pass over core.asset for the whole page, not one scan per site (there is no index on source_site_id,
+      // 06 section 7; D21-06g security review L2).
+      .leftJoin(
+        (eb) =>
+          eb
+            .selectFrom('core.asset as a')
+            .select(['a.source_system', 'a.source_site_id', sql<number>`count(*)::int`.as('n')])
+            .where('a.kind', '=', 'physical')
+            .where('a.retired_at', 'is', null)
+            .where('a.source_site_id', 'is not', null)
+            .groupBy(['a.source_system', 'a.source_site_id'])
+            .as('ac'),
+        (join) =>
+          join
+            .onRef('ac.source_system', '=', 's.source_system')
+            .onRef('ac.source_site_id', '=', 's.external_id'),
+      )
+      .select([
+        's.id',
+        's.source_system',
+        's.external_id',
+        's.name',
+        's.site_type_id',
+        's.site_type_name',
+        sql<number | null>`s.latitude::float8`.as('latitude'),
+        sql<number | null>`s.longitude::float8`.as('longitude'),
+        isoTs('s.first_seen_at').as('first_seen_at'),
+        isoTs('s.last_seen_at').as('last_seen_at'),
+        isoTs('s.retired_at').as('retired_at'),
+        'l.project_id as link_project_id',
+        'l.link_method as link_method',
+        'l.feeds_fields as link_feeds_fields',
+        isoTs('l.retired_at').as('link_retired_at'),
+        sql<number>`coalesce(ac.n, 0)`.as('asset_count'),
+        isRetirable(missingBefore).as('retirable'),
+      ])
+  );
+}
+
+type SiteRow = Awaited<ReturnType<ReturnType<typeof siteQuery>['executeTakeFirstOrThrow']>>;
+
+function toSite(row: SiteRow, projectNames: Map<string, string>): AdminSourceSite {
   const link: AdminSourceSiteLink | null =
     row.link_project_id === null
       ? null
@@ -190,7 +192,7 @@ function toSite(
     retiredAt: row.retired_at,
     link,
     assetCount: row.asset_count,
-    retirable: row.retired_at === null && isMissing(row, missingBefore),
+    retirable: row.retirable,
   };
 }
 
@@ -211,7 +213,19 @@ export class AdminSourceSitesRepository {
     access: AccessContext,
     query: AdminSourceSiteListQuery,
   ): Promise<{ items: AdminSourceSite[]; next: string | null }> {
-    let qb = siteQuery(this.db);
+    // Read before the list and used for the filter and the field alike, so the two always agree.
+    const systems = await this.db
+      .selectFrom('core.source_site')
+      .select('source_system')
+      .distinct()
+      .where('retired_at', 'is', null)
+      .execute();
+    const missingBefore = await loadMissingBefore(
+      this.db,
+      systems.map((r) => r.source_system),
+    );
+    let qb = siteQuery(this.db, missingBefore);
+    if (query.status === 'missing') qb = qb.where(isRetirable(missingBefore));
     if (query.status === 'active') qb = qb.where('s.retired_at', 'is', null);
     if (query.status === 'retired') qb = qb.where('s.retired_at', 'is not', null);
     if (query.linked === 'true') qb = qb.where('l.id', 'is not', null);
@@ -254,11 +268,15 @@ export class AdminSourceSitesRepository {
    * 404 unknown site; 409 when the site is not missing, because the next run would bring it back or the source may
    * still have it (or when the site list is no longer read, see NEWEST_WALK_MAX_AGE_MS). A record that is already
    * retired is answered as it is: nothing is written or audited.
+   *
+   * `expectedProjectId` (Q330) is compared with the link in force as `list` shows it: not unlinked, and a retired link
+   * counts, because it still holds the site id. It is read after the locks, so a link made, removed or moved while this
+   * call waits is seen. Another project than expected is a 409 that names nothing, the same for an unknown project id.
    */
   async retire(
     access: AccessContext,
     id: string,
-    reason: string | undefined,
+    { reason, expectedProjectId }: AdminSourceSiteRetire,
     ctx: AuditContext,
   ): Promise<AdminSourceSite> {
     return adminWrite(
@@ -268,17 +286,39 @@ export class AdminSourceSitesRepository {
         await lockProjectIdentity(trx);
         const site = await trx
           .selectFrom('core.source_site')
-          .select(['id', 'source_system', 'external_id', 'last_seen_at as last_seen', 'retired_at'])
+          .select(['id', 'source_system', 'external_id', 'last_seen_at', 'retired_at'])
           .where('id', '=', id)
           .forUpdate()
           .executeTakeFirst();
         if (!site) throw new NotFoundException('Source site not found.');
         if (site.retired_at !== null) return this.find(trx, access, id);
-        if (!isMissing(site, await loadMissingBefore(trx, [site.source_system]))) {
+        const missingBefore = await loadMissingBefore(trx, [site.source_system]);
+        const { retirable } = await trx
+          .selectFrom('core.source_site as s')
+          .select(isRetirable(missingBefore).as('retirable'))
+          .where('s.id', '=', id)
+          .executeTakeFirstOrThrow();
+        if (!retirable) {
           throw conflict(
             'source_site_not_missing',
             'The source still lists this site, it has not been missing from enough complete site lists yet, or no complete site list was read in the last 24 hours.',
           );
+        }
+        if (expectedProjectId !== undefined) {
+          const inForce = await trx
+            .selectFrom('core.project_source')
+            .select('project_id')
+            .where('source_system', '=', site.source_system)
+            .where('external_id', '=', site.external_id)
+            .where('unlinked_at', 'is', null)
+            .forUpdate()
+            .executeTakeFirst();
+          if ((inForce?.project_id ?? null) !== expectedProjectId) {
+            throw conflict(
+              'source_site_project_changed',
+              'The site is no longer linked as expected. Nothing was changed.',
+            );
+          }
         }
 
         await trx
@@ -303,7 +343,7 @@ export class AdminSourceSitesRepository {
               kind: 'source_site',
               change: 'retired',
               ...(link ? { projectId: link.project_id } : {}),
-              before: { retired: false, lastSeenAt: site.last_seen.toISOString() },
+              before: { retired: false, lastSeenAt: site.last_seen_at.toISOString() },
               after: {
                 retired: true,
                 sourceSystem: site.source_system,
@@ -321,8 +361,9 @@ export class AdminSourceSitesRepository {
     );
   }
 
+  /** A retired site as a list item: never retirable, so the miss rule is not read. */
   private async find(trx: Database, access: AccessContext, id: string): Promise<AdminSourceSite> {
-    const row = await siteQuery(trx).where('s.id', '=', id).executeTakeFirstOrThrow();
+    const row = await siteQuery(trx, new Map()).where('s.id', '=', id).executeTakeFirstOrThrow();
     return (await this.toItems(trx, access, [row]))[0]!;
   }
 
@@ -344,9 +385,6 @@ export class AdminSourceSitesRepository {
       ).execute();
       for (const p of projects) names.set(p.id, p.name.slice(0, 600));
     }
-    const active = rows.filter((r) => r.retired_at === null).map((r) => r.source_system);
-    const missingBefore: MissingBefore =
-      active.length > 0 ? await loadMissingBefore(db, active) : new Map();
-    return rows.map((r) => toSite(r, names, missingBefore));
+    return rows.map((r) => toSite(r, names));
   }
 }

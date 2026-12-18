@@ -325,6 +325,13 @@ Open **Admin** in the menu and choose a section from the list. You see only the 
 - **Confirm** accepts the suggestion. The site's equipment that was never in a project joins the project at the next catalogue check (within about an hour), with its earlier readings. Unlinking later does not take it out again.
 - **Dismiss** stops Nexus from linking that site by itself.
 - **DATOMS sites** (second tab, shown once Nexus has read the DATOMS site list) lists every site as DATOMS gave it: name, type, position, when it was last seen and the project it is linked to.
+- **Retire this site** (on that tab) is for a site that DATOMS no longer lists, but that Nexus could not retire by itself. This happens, for example, when DATOMS gives a site a new ID. The button shows only on sites tagged "Missing from the list". To see only those, choose "Missing from the list" in the filter, or follow "See the missing sites" from the warning on Integration health.
+  - The site and its link retire at once. No history is deleted.
+  - If Nexus created the project from this site, Nexus retires the project at least 24 hours later, unless another site or other equipment still keeps it. Nexus does not retire any other project because of this site.
+  - If someone links or unlinks the site while the question is open, nothing is retired. Close it and choose "Retire this site" again to read what happens now.
+  - If DATOMS gave the site a new ID, link the new ID to the project afterwards (Admin, Projects).
+  - If DATOMS lists the site again, it comes back by itself. Its link comes back too, but only while the project has not retired. To bring back a retired project: unlink the site, restore the project, then link the site again.
+  - Nexus may then also retire other missing sites by itself.
 
 **Integration health.** Is DATOMS data flowing?
 

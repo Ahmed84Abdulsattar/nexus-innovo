@@ -207,6 +207,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('retire a source site (D21-0
       ['a reason that is too long', { reason: 'x'.repeat(501) }],
       ['a reason that is no text', { reason: 7 }],
       ['a list', []],
+      ['a misspelt expected project', { expectedProject: null }],
+      ['an expected project that is no uuid', { expectedProjectId: 'p-1' }],
     ])('422 for %s', async (_label, body) => {
       const s = await site(5);
       expect((await retire(s.id, body)).statusCode).toBe(422);
@@ -321,6 +323,208 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('retire a source site (D21-0
       expect(res.json()).toMatchObject({ id: s.id, retirable: false });
       expect(await stored(s)).toEqual(before);
       expect(await audits(s.id)).toEqual([]);
+    });
+  });
+
+  describe('the link the caller was shown: expectedProjectId (Q330)', () => {
+    const OTHER = '00000000-0000-4000-8000-00000000e002';
+    const links = (externalId: string) =>
+      q(`SELECT * FROM core.project_source WHERE external_id = $1 ORDER BY id`, externalId);
+    /** What the confirm shows: the link of the list item. */
+    const shown = async (s: { externalId: string }) =>
+      (await list(`?status=all&q=${s.externalId}`))[0]!.link?.projectId ?? null;
+    const expectChanged = async (
+      s: { id: string; externalId: string },
+      expectedProjectId: string | null,
+    ) => {
+      const before = [await stored(s), await links(s.externalId)];
+      const res = await retire(s.id, { reason: 'never stored', expectedProjectId });
+      expect(res.statusCode, res.body).toBe(409);
+      expect(problemDetailsSchema.safeParse(res.json()).success).toBe(true);
+      const body = res.json<Record<string, unknown>>();
+      expect(body).toMatchObject({ status: 409, code: 'source_site_project_changed' });
+      expect([await stored(s), await links(s.externalId)]).toEqual(before);
+      expect(before[0]).toMatchObject({ site: null });
+      expect(await audits(s.id)).toEqual([]);
+      return { ...body, correlationId: null, instance: null };
+    };
+
+    it('the project as shown, also in capitals, or null for a site without a link: retired', async () => {
+      const linked = await site(5, { linked: true });
+      const expected = (await shown(linked))!;
+      expect(expected).toBe(SAMPLE);
+      const res = await retire(linked.id, { expectedProjectId: expected.toUpperCase() });
+      expect(res.statusCode, res.body).toBe(200);
+      const loose = await site(5);
+      expect(await shown(loose)).toBeNull();
+      expect((await retire(loose.id, { expectedProjectId: null })).statusCode).toBe(200);
+    });
+
+    it('another project, or a link where none was shown: 409; the same for an unknown project', async () => {
+      const s = await site(5, { linked: true });
+      await expectChanged(s, null);
+      expect(await expectChanged(s, OTHER)).toEqual(await expectChanged(s, NOBODY));
+      await expectChanged(await site(5), SAMPLE);
+    });
+
+    it('a retired link still holds the site id: it counts, as in the list', async () => {
+      const s = await site(5, { linked: true });
+      await q(
+        `UPDATE core.project_source SET retired_at = now() - interval '2 days' WHERE external_id = $1`,
+        s.externalId,
+      );
+      expect(await shown(s)).toBe(SAMPLE);
+      await expectChanged(s, null);
+      await expectChanged(s, OTHER);
+      expect((await retire(s.id, { expectedProjectId: SAMPLE })).statusCode).toBe(200);
+    });
+
+    it('an unlinked link does not count, as in the list', async () => {
+      const s = await site(5, { linked: true });
+      await q(
+        `UPDATE core.project_source SET unlinked_at = now() WHERE external_id = $1`,
+        s.externalId,
+      );
+      expect(await shown(s)).toBeNull();
+      await expectChanged(s, SAMPLE);
+      expect((await retire(s.id, { expectedProjectId: null })).statusCode).toBe(200);
+    });
+
+    it('a site that is already retired keeps its 200; one that is not missing keeps its own 409', async () => {
+      const gone = await site(5, { linked: true, retired: true });
+      expect((await retire(gone.id, { expectedProjectId: OTHER })).statusCode).toBe(200);
+      expect(await audits(gone.id)).toEqual([]);
+      const res = await retire((await site(0)).id, { expectedProjectId: OTHER });
+      expect(res.json()).toMatchObject({ status: 409, code: 'source_site_not_missing' });
+    });
+
+    it('a link made while the call waits for the lock is seen', async () => {
+      const s = await site(5);
+      await q('BEGIN');
+      let waiting: ReturnType<typeof retire>;
+      try {
+        await q(
+          `SELECT pg_advisory_xact_lock(hashtextextended('nexus.admin_projects.identity', 0))`,
+        );
+        waiting = retire(s.id, { expectedProjectId: null });
+        void waiting.then(() => {});
+        await expect
+          .poll(() => q(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`))
+          .toHaveLength(1);
+        await q(
+          `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+           VALUES ($1, 'datoms', $2, 'auto_name')`,
+          SAMPLE,
+          s.externalId,
+        );
+      } finally {
+        await q('COMMIT');
+      }
+      const res = await waiting;
+      expect(res.json()).toMatchObject({ status: 409, code: 'source_site_project_changed' });
+      expect(await stored(s)).toEqual({ site: null, link: null, project: null });
+    });
+  });
+
+  describe('the filter status=missing (Q300)', () => {
+    /** Every page of the list, `limit` at a time. */
+    const pages = async (query: string, limit: number) => {
+      const out: ReturnType<typeof adminSourceSitePageSchema.parse>[] = [];
+      let cursor: string | null = null;
+      do {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/v1/admin/source-sites?limit=${limit}${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+          headers: { authorization: `Bearer ${tokens['admin']}` },
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        const page = adminSourceSitePageSchema.parse(res.json());
+        out.push(page);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return out;
+    };
+    const all = async (query: string, limit = 50) =>
+      (await pages(query, limit)).flatMap((page) => page.items);
+
+    beforeEach(async () => {
+      await q(`TRUNCATE core.source_site CASCADE`);
+    });
+    /** Missing, listed and retired sites between each other in the name order; one missing site without a name. */
+    const mixed = async () => {
+      const missing: string[] = [];
+      for (let n = 0; n < 4; n += 1) {
+        missing.push((await site(5, { linked: n % 2 === 0 })).id);
+        await site(0, { linked: n === 1 });
+        await site(5, { retired: true });
+      }
+      const nameless = await site(9);
+      await q(`UPDATE core.source_site SET name = NULL WHERE id = $1`, nameless.id);
+      return [...missing, nameless.id];
+    };
+
+    it('gives exactly the items whose retirable is true, in the same order', async () => {
+      const missing = await mixed();
+      const items = await all('&status=all');
+      expect(items).toHaveLength(13);
+      const found = await all('&status=missing');
+      expect(found).toEqual(items.filter((item) => item.retirable));
+      expect(found.map((item) => item.id).sort()).toEqual([...missing].sort());
+    });
+
+    it.each([1, 2, 5])('pages of %i: full pages, nothing twice or left out', async (limit) => {
+      await mixed();
+      const got = await pages('&status=missing', limit);
+      expect(got.map((page) => page.items.length)).toEqual(
+        { 1: [1, 1, 1, 1, 1], 2: [2, 2, 1], 5: [5] }[limit],
+      );
+      expect(got.flatMap((page) => page.items)).toEqual(await all('&status=missing'));
+    });
+
+    it('combines with q and linked', async () => {
+      const here = await site(5, { linked: true });
+      await site(5);
+      const listed = await site(0, { linked: true });
+      const ids = async (query: string) => (await all(query)).map((item) => item.id);
+      expect(await ids(`&status=missing&q=${here.externalId.toUpperCase()}`)).toEqual([here.id]);
+      expect(await ids(`&status=missing&q=${listed.externalId}`)).toEqual([]);
+      expect(await ids('&status=missing&linked=true')).toEqual([here.id]);
+      expect(await ids('&status=missing&linked=false')).toHaveLength(1);
+    });
+
+    it('nothing while the rule knows no complete list, the newest is too old, or the setting is invalid', async () => {
+      await mixed();
+      await q(`UPDATE core.setting SET value = '0' WHERE key = 'catalogue.retire_after_misses'`);
+      expect(await all('&status=missing')).toEqual([]);
+      await q(`UPDATE core.setting SET value = '2' WHERE key = 'catalogue.retire_after_misses'`);
+      expect(await all('&status=missing')).toHaveLength(5);
+      await q(`TRUNCATE integration.sync_run`);
+      expect(await all('&status=missing')).toEqual([]);
+      // Two lists, but the newest is older than 24 hours.
+      await run(30, COMPLETE);
+      await run(26, COMPLETE);
+      await q(`UPDATE core.source_site SET last_seen_at = now() - interval '9 days'`);
+      expect(await all('&status=missing')).toEqual([]);
+      expect(await all('&status=all')).toHaveLength(13);
+    });
+
+    it('a retired site leaves it', async () => {
+      const s = await site(5);
+      const other = await site(5);
+      expect((await retire(s.id)).statusCode).toBe(200);
+      expect((await all('&status=missing')).map((item) => item.id)).toEqual([other.id]);
+      expect((await all('&status=retired')).map((item) => item.id)).toEqual([s.id]);
+    });
+
+    it('an unknown status is refused (422); a role without the permission gets 403', async () => {
+      const get = (status: string, user: string) =>
+        app.inject({
+          method: 'GET',
+          url: `/v1/admin/source-sites?status=${status}`,
+          headers: { authorization: `Bearer ${tokens[user]}` },
+        });
+      expect((await get('gone', 'admin')).statusCode).toBe(422);
+      expect((await get('missing', 'leadership')).statusCode).toBe(403);
     });
   });
 
