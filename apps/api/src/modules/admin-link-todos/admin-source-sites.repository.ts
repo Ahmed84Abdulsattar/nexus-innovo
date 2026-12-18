@@ -4,6 +4,7 @@ import {
   type AdminSourceSite,
   type AdminSourceSiteLink,
   type AdminSourceSiteListQuery,
+  type AdminSourceSiteRetire,
   RETIRE_PROJECT_AFTER_HOURS_RANGE,
   hasNoControlCharacters,
   SOURCE_NAME_MAX_CHARS,
@@ -267,11 +268,15 @@ export class AdminSourceSitesRepository {
    * 404 unknown site; 409 when the site is not missing, because the next run would bring it back or the source may
    * still have it (or when the site list is no longer read, see NEWEST_WALK_MAX_AGE_MS). A record that is already
    * retired is answered as it is: nothing is written or audited.
+   *
+   * `expectedProjectId` (Q330) is compared with the link in force as `list` shows it: not unlinked, and a retired link
+   * counts, because it still holds the site id. It is read after the locks, so a link made, removed or moved while this
+   * call waits is seen. Another project than expected is a 409 that names nothing, the same for an unknown project id.
    */
   async retire(
     access: AccessContext,
     id: string,
-    reason: string | undefined,
+    { reason, expectedProjectId }: AdminSourceSiteRetire,
     ctx: AuditContext,
   ): Promise<AdminSourceSite> {
     return adminWrite(
@@ -298,6 +303,22 @@ export class AdminSourceSitesRepository {
             'source_site_not_missing',
             'The source still lists this site, it has not been missing from enough complete site lists yet, or no complete site list was read in the last 24 hours.',
           );
+        }
+        if (expectedProjectId !== undefined) {
+          const inForce = await trx
+            .selectFrom('core.project_source')
+            .select('project_id')
+            .where('source_system', '=', site.source_system)
+            .where('external_id', '=', site.external_id)
+            .where('unlinked_at', 'is', null)
+            .forUpdate()
+            .executeTakeFirst();
+          if ((inForce?.project_id ?? null) !== expectedProjectId) {
+            throw conflict(
+              'source_site_project_changed',
+              'The site is no longer linked as expected. Nothing was changed.',
+            );
+          }
         }
 
         await trx

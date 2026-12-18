@@ -65,14 +65,14 @@ export class AdminSourceSitesController {
   @ApiOperation({
     summary: 'Retire a source site that the source no longer lists',
     description:
-      'For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them, the newest read in the last 24 hours); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record back, and the link too, but only while its project has not retired. A project that has already retired never comes back by itself: for that an admin unlinks the site, restores the project and links the site again. Clearing one stuck site can let the next sync retire other missing sites by itself, and their projects can follow after 24 hours. Retiring a retired site changes nothing.',
+      'For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them, the newest read in the last 24 hours); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record back, and the link too, but only while its project has not retired. A project that has already retired never comes back by itself: for that an admin unlinks the site, restores the project and links the site again. Clearing one stuck site can let the next sync retire other missing sites by itself, and their projects can follow after 24 hours. expectedProjectId (optional) is the project of the link the caller was shown, null for none: when the link in force is another one by now (a retired link that still holds the site id counts), the answer is 409 source_site_project_changed and nothing is changed. Retiring a retired site changes nothing.',
   })
   @Post(':id/retire')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The site after the change.', type: AdminSourceSiteDto })
   @ApiConflictCodes(
-    ['source_site_not_missing'],
-    'The source still lists the site, it is not missing for long enough, or no complete site list was read in the last 24 hours.',
+    ['source_site_not_missing', 'source_site_project_changed'],
+    'The source still lists the site, it is not missing for long enough, or no complete site list was read in the last 24 hours; or the site is no longer linked as `expectedProjectId` says. Nothing was changed.',
   )
   async retire(
     @CurrentAuth() auth: CurrentAuthValue,
@@ -81,6 +81,6 @@ export class AdminSourceSitesController {
     @Body() body: AdminSourceSiteRetireDto,
   ): Promise<AdminSourceSiteDto> {
     if (!auth.access.allProjects) throw new ForbiddenException(NEEDS_ALL_PROJECTS);
-    return this.sites.retire(auth.access, params.id, body.reason, audit);
+    return this.sites.retire(auth.access, params.id, body, audit);
   }
 }

@@ -16,6 +16,8 @@ export const PROBLEM_CODES = [
   'link_todo_not_site', // 422
   // /admin/source-sites/{id}/retire: the site is not missing by the worker's own miss rule (D21-06j)
   'source_site_not_missing',
+  // the same route: the link in force is not the one `expectedProjectId` says (Q330)
+  'source_site_project_changed',
   // /admin/projects/{id}/sources (and link-todo confirm, which links through the same code)
   'source_system_unavailable', // 422
   'source_already_linked',

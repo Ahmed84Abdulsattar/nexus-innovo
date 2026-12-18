@@ -599,7 +599,7 @@ export interface paths {
         put?: never;
         /**
          * Retire a source site that the source no longer lists
-         * @description For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them, the newest read in the last 24 hours); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record back, and the link too, but only while its project has not retired. A project that has already retired never comes back by itself: for that an admin unlinks the site, restores the project and links the site again. Clearing one stuck site can let the next sync retire other missing sites by itself, and their projects can follow after 24 hours. Retiring a retired site changes nothing.
+         * @description For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them, the newest read in the last 24 hours); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record back, and the link too, but only while its project has not retired. A project that has already retired never comes back by itself: for that an admin unlinks the site, restores the project and links the site again. Clearing one stuck site can let the next sync retire other missing sites by itself, and their projects can follow after 24 hours. expectedProjectId (optional) is the project of the link the caller was shown, null for none: when the link in force is another one by now (a retired link that still holds the site id counts), the answer is 409 source_site_project_changed and nothing is changed. Retiring a retired site changes nothing.
          */
         post: operations["AdminSourceSitesController_retire"];
         delete?: never;
@@ -1968,6 +1968,7 @@ export interface components {
         };
         AdminSourceSiteRetireDto: {
             reason?: string;
+            expectedProjectId?: string | null;
         };
         AdminSourceSiteDto_Output: {
             /** Format: uuid */
@@ -4961,7 +4962,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description The source still lists the site, it is not missing for long enough, or no complete site list was read in the last 24 hours. `data_busy`: another change held the data; nothing was changed, retry. */
+            /** @description The source still lists the site, it is not missing for long enough, or no complete site list was read in the last 24 hours; or the site is no longer linked as `expectedProjectId` says. Nothing was changed. `data_busy`: another change held the data; nothing was changed, retry. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4972,7 +4973,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code: "source_site_not_missing" | "data_busy";
+                        code: "source_site_not_missing" | "source_site_project_changed" | "data_busy";
                     };
                 };
             };

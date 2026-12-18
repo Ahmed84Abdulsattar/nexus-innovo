@@ -93,7 +93,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     describe('a project Nexus created from the site', () => {
-      it('"It stays if another site still keeps it" and, for that other site, "Nexus can retire it later only if it created it from another site that DATOMS no longer lists either"', async () => {
+      it('"Nexus does not retire it while another site still keeps it" and, for that other site, "Nexus can retire it later only if it created it from another site that DATOMS no longer lists either"', async () => {
         await syncs(2, complete('OLD', 'HERE'));
         const project = await projectOf('OLD');
         await sync(complete('OLD', 'KEEP', 'HERE'), { create: false });
@@ -118,7 +118,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await active(project)).toBe(false);
       });
 
-      it('"or equipment that is not from this site": equipment of this site does not keep it, other equipment does', async () => {
+      it('"or equipment that is not from this site, still keeps it": equipment of this site does not keep it, other equipment does', async () => {
         const assets = [assetOf('own', 'OLD'), assetOf('other', 'HERE')];
         await syncs(3, complete('OLD', 'HERE'), { assets });
         const project = await projectOf('OLD');
@@ -219,7 +219,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     describe('a link an admin made', () => {
-      // FINDING: the confirm says "It stays, because Nexus did not create it from this site." Here Nexus did.
+      // So the confirm says "Nexus does not retire it because of this site: an administrator or a name match linked them."
       it('after the way back the confirm itself describes, the link is `admin` although Nexus created the project from this very site; the project stays', async () => {
         await syncs(2, complete('OLD', 'HERE'));
         const project = await projectOf('OLD');
@@ -244,7 +244,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(await active(project)).toBe(true);
       });
 
-      // FINDING: the confirm says "It stays" of a project that is not there any more; the list does not say so.
+      // The list does not say so, and the confirm says only what Nexus will not do, never that the project stays.
       it('the project may be retired already (by an admin) while the link is in force', async () => {
         const project = await newProject('QA Sentence Yard');
         await sync(complete('OLD', 'HERE', 'X'), { create: false });
@@ -265,7 +265,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     describe('a site without a link', () => {
-      // FINDING: "It is not linked to a project, so no project changes." is true at once, but not for good.
+      // "It is not linked to a project, so no project changes now."
       it('its equipment can be what keeps the project of another gone site: 24 hours later that project retires', async () => {
         const assets = [assetOf('dg', 'LOOSE')];
         const none = { assets, create: false };
@@ -300,19 +300,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     describe('a confirm that is older than the data', () => {
-      // FINDING: the confirm said "It is not linked to a project, so no project changes."; the new link retires.
-      it('a site that an admin linked after the list was read: the POST retires that link too', async () => {
+      it('a site that an admin linked after the list was read: 409 and nothing changes (Q330); read again, it retires', async () => {
         const project = await newProject('QA Late Link');
         await sync(complete('OLD', 'HERE', 'X'), { create: false });
         await syncs(2, complete('HERE'), { create: false });
         const shown = await item('OLD');
         expect(shown).toMatchObject({ retirable: true, link: null });
         await linkByAdmin(project, 'OLD');
-        expect(await retire('OLD')).toMatchObject({ link: { projectId: project } });
+        const send = async (expectedProjectId: string | null) =>
+          rig.retire(await rig.siteId('OLD'), { expectedProjectId });
+        const refused = await send(null);
+        expect(refused.statusCode, refused.body).toBe(409);
+        expect(refused.json()).toMatchObject({ code: 'source_site_project_changed' });
+        const now = await item('OLD');
+        expect(now).toMatchObject({
+          retiredAt: null,
+          link: { projectId: project, retiredAt: null },
+        });
+        expect((await send(now.link!.projectId)).statusCode).toBe(200);
         expect((await item('OLD')).link!.retiredAt).not.toBeNull();
       });
 
-      // FINDING: "Reason (optional, kept in the audit log)" is not true for the second of two tabs.
+      // "If the site is already retired by then, nothing changes and the reason is not kept."
       it('a second tab retires the same site with a reason: 200, and that reason is not in the audit log', async () => {
         await sync(complete('OLD', 'HERE', 'X'));
         await syncs(2, complete('HERE'));

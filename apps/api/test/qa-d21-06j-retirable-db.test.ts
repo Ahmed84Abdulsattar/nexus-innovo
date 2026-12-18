@@ -36,7 +36,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
   () => {
     let rig: Rig;
     beforeAll(async () => {
-      rig = await createRig();
+      rig = await createRig({
+        // The 60 histories make more calls in a minute than one person may, on a machine that is fast enough.
+        config: { RATE_LIMIT_USER_PER_MINUTE: '100000', RATE_LIMIT_IP_PER_MINUTE: '100000' },
+      });
     }, 180_000);
     afterAll(() => rig?.close(), 180_000);
     beforeEach(() => rig.reset());
