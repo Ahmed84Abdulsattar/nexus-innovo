@@ -449,16 +449,17 @@ Added 2026-12-16. Rule and effect: `docs/07` §6; endpoint: `docs/10`; grants: `
 
 **Built, web part (2026-12-17):**
 - "Retire this site" in the `SiteState` block of `SourceSitesTab.tsx` (table and card), only where `retirable` is true and only for a person the API would accept (`admin.integrations` and a role with all projects). Such a site is tagged "Missing from the list" instead of "Listed".
-- The confirm, its optional reason and the message afterwards: `linking/RetireSite.tsx`. Words for every refusal, 409 `source_site_not_missing` included: `reasons.ts`. The advice for `site_retire_blocked` on integration health points to the action.
+- The confirm, its optional reason and the message afterwards: `linking/RetireSite.tsx`. Words for every refusal, 409 `source_site_not_missing` included: `reasons.ts`. The details of a blocked run on integration health point to the action (not for an empty list).
 - The confirm says, as corrected by Q260 and with the sentence of Q261:
   - which site (name and id), that DATOMS no longer lists it, and when it last did;
-  - that its link retires now; that the project does not change now, and when Nexus retires it (a project created from this site, at least 24 hours later, unless another site or other equipment keeps it) or why it stays (a link an admin or the name match made);
+  - that its link retires now; that the project does not change now, and when Nexus retires it (a project created from this site, at least 24 hours later, unless another site or other equipment keeps it) or that it does not because of this site (a link an admin or the name match made);
   - that no history is deleted;
   - if DATOMS lists the site again, the site comes back by itself, and its link too, but only while the project has not retired: for a retired project the way back is to unlink the site, restore the project and link the site again;
   - for a site with a link: "If DATOMS gave this site a new id, link the new id to the project afterwards.";
   - clearing one stuck site can let the next catalogue run retire other missing sites by itself, and their projects can follow at least 24 hours later.
 - Finding a missing site (Q300): `status=missing` on `GET /v1/admin/source-sites`, by the same SQL expression as `retirable`; the filter choice "Missing from the list"; a link to it from the `site_retire_blocked` warning.
-- Tests: `apps/web/test/retire-site.test.tsx`, `apps/web/e2e-api/retire-site.spec.ts`. MSW fake: `apps/web/src/test/sourceSites.ts`.
+- After QA (2026-12-17): sentences that were not always true corrected; `expectedProjectId` on the POST and 409 `source_site_project_changed` (Q330); the shared `ConfirmDialog` opens at its top and keeps the focus while it waits (Q331).
+- Tests: `apps/web/test/retire-site.test.tsx`, `apps/web/test/confirm-dialog-focus.test.tsx`, `apps/web/e2e-api/retire-site.spec.ts`; QA: `qa-d21-06j-web` (web and e2e-api), `apps/api/test/qa-d21-06j-sentences-db.test.ts`. MSW fake: `apps/web/src/test/sourceSites.ts`.
 
 ## 4. Order of work
 

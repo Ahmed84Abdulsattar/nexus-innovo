@@ -190,10 +190,12 @@ describe.each([390, 1440])('the action at %i px', (width) => {
     await user.type(within(dialog).getByLabelText(/^Reason \(optional/), '  id replaced  ');
     await user.click(confirmButton(dialog));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(retires).toEqual([{ id: ID(1), body: { reason: 'id replaced' } }]);
+    expect(retires).toEqual([
+      { id: ID(1), body: { expectedProjectId: ID(90), reason: 'id replaced' } },
+    ]);
     const notice = screen.getByRole('status');
     expect(textOf(notice)).toBe(
-      'Retired DATOMS site Old Yard. Nothing was deleted, and its project has not changed yet.',
+      'Retired DATOMS site Old Yard. Nothing was deleted, and this did not change its project.',
     );
     expect(notice).toHaveFocus();
     // The default list holds active sites only, so the row has left it.
@@ -266,7 +268,9 @@ describe('who gets it', () => {
     ['a role without admin.integrations', { ...ADMIN, permissions: ['admin.projects.manage'] }],
   ] as [string, Access][])('%s is not offered it', async (_, access) => {
     setup([MISSING], { access });
-    expect(await screen.findByText('Missing from the list')).toBeInTheDocument();
+    // The row itself: the filter has an option with the words of the tag, before any row is there.
+    const row = await block(1440, 'S-1');
+    expect(within(row).getByText('Missing from the list')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Retire/ })).toBeNull();
   });
 });
@@ -277,12 +281,13 @@ describe('the confirm', () => {
     expect(textOf(dialog)).toBe(
       'Retire this site?' +
         'Retire DATOMS site Old Yard, id S-1. DATOMS no longer lists it: it was missing from the last complete site lists. Last listed 15 Dec 2026, 00:30:00 (Dubai).' +
-        'Its link to project Marina Tower is retired now, together with the site. The project itself does not change now. At a catalogue run at least 24 hours later, Nexus retires it on its own, so it leaves the map and the lists. It stays if another site, or equipment that is not from this site, still keeps it.' +
+        'Its link to project Marina Tower is retired now, together with the site. The project itself does not change now. At a catalogue run at least 24 hours later, Nexus retires it on its own if it is still active, so it leaves the map and the lists. Nexus does not retire it while another site, or equipment that is not from this site, still keeps it.' +
         'No history is deleted: the site, its link, the equipment and all past readings are kept.' +
         'If DATOMS lists the site again, the next catalogue run brings the site back. Its link comes back too, but only while the project has not retired. A retired project does not come back on its own: unlink the site, restore the project, then link the site again, in Admin, Projects.' +
         NEW_ID +
         'Other missing sites: once this one is retired, the next catalogue run may retire them on its own, and their projects can follow at least 24 hours later.' +
-        'Reason (optional, kept in the audit log)CancelRetire site',
+        'Reason (optional)Kept in the audit log with this change. If the site is already retired by then, nothing changes and the reason is not kept.' +
+        'CancelRetire site',
     );
   });
 
@@ -291,8 +296,10 @@ describe('the confirm', () => {
     async (linkMethod) => {
       const { dialog } = await openDialog([{ ...MISSING, link: link({ linkMethod }) }]);
       expect(textOf(dialog)).toContain(
-        'The project itself does not change now. It stays, because Nexus did not create it from this site.',
+        'The project itself does not change now. Nexus does not retire it because of this site: an administrator or a name match linked them. Nexus can retire it later only if it created it from another site that DATOMS no longer lists either.',
       );
+      // It may be retired already, and Nexus may have created it from this very site (B1, B4).
+      expect(textOf(dialog)).not.toMatch(/It stays|did not create/);
       expect(textOf(dialog)).not.toContain('At a catalogue run at least 24 hours later');
       expect(textOf(dialog)).toContain(NEW_ID);
     },
@@ -312,7 +319,7 @@ describe('the confirm', () => {
   it('a site without a link or a name: no project is named, and the id stands for the name', async () => {
     const { dialog, user } = await openDialog([{ ...MISSING, name: null, link: null }], 'S-1');
     expect(textOf(dialog)).toContain('Retire the DATOMS site without a name, id S-1.');
-    expect(textOf(dialog)).toContain('It is not linked to a project, so no project changes.');
+    expect(textOf(dialog)).toContain('It is not linked to a project, so no project changes now.');
     expect(textOf(dialog)).not.toContain('Its link comes back too');
     expect(textOf(dialog)).toContain(
       'No history is deleted: the site, the equipment and all past readings are kept.',
@@ -339,7 +346,7 @@ describe('the confirm', () => {
     expect(retires).toEqual([]);
   });
 
-  it('an empty reason sends {}; the next dialog starts without the old reason', async () => {
+  it('an empty reason is not sent; the next dialog starts without the old reason', async () => {
     const { user, retires } = setup([MISSING]);
     await user.click(await retireButton());
     await user.type(screen.getByLabelText(/^Reason/), 'not sent');
@@ -348,7 +355,9 @@ describe('the confirm', () => {
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('');
     await user.type(screen.getByLabelText(/^Reason/), '   ');
     await user.click(confirmButton(screen.getByRole('alertdialog')));
-    await waitFor(() => expect(retires).toEqual([{ id: ID(1), body: {} }]));
+    await waitFor(() =>
+      expect(retires).toEqual([{ id: ID(1), body: { expectedProjectId: ID(90) } }]),
+    );
   });
 
   it('two quick clicks send one request, and it cannot be closed while it waits', async () => {
@@ -361,8 +370,8 @@ describe('the confirm', () => {
       button.click();
       button.click();
     });
-    await waitFor(() => expect(button).toBeDisabled());
-    expect(button).toHaveTextContent('Working…');
+    await waitFor(() => expect(button).toHaveTextContent('Working…'));
+    expect(button).toHaveAttribute('aria-disabled', 'true');
     await user.keyboard('{Escape}');
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
     sites[0]!.retiredAt = '2026-12-15T09:00:00.000Z';
@@ -379,7 +388,7 @@ describe('refused', () => {
     await user.click(confirmButton(dialog));
     const alert = await within(dialog).findByRole('alert');
     expect(textOf(alert)).toBe(
-      'Not missing from DATOMS nowDATOMS lists this site again, or it has not been missing for long enough, or no complete site list was read in the last 24 hours. Nothing was retired. The list was refreshed.',
+      'Not missing from DATOMS nowDATOMS lists this site again, or it has not been missing for long enough, or no complete site list was read in the last 24 hours. Nothing was retired.',
     );
     await waitFor(() => expect(screen.getByText('Listed')).toBeInTheDocument());
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -406,6 +415,9 @@ describe('refused', () => {
     expect(alert).toHaveTextContent(title);
     expect(alert).toHaveTextContent(message);
     expect(alert.textContent.includes('RAW DETAIL')).toBe(status === 422);
+    // The read after a refusal can fail too.
+    expect(alert).not.toHaveTextContent('refreshed');
+    await waitFor(() => expect(confirmButton(dialog)).toHaveFocus());
     expect(within(dialog).getByLabelText(/^Reason/)).toHaveValue('typed');
     answer.retire = null;
     await user.click(confirmButton(dialog));
@@ -422,6 +434,98 @@ describe('refused', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await user.click(await retireButton());
     expect(within(await screen.findByRole('alertdialog')).queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('the link is not the one that was shown (Q330)', () => {
+  const CHANGED =
+    'The link of this site changedIts link to a project is not the one this dialog showed. Nothing was retired. Close this dialog and choose “Retire this site” again to read what happens now.';
+  const OTHER = link({ projectId: ID(91), projectName: 'Creek Depot', linkMethod: 'admin' });
+  const name = 'Retire DATOMS site Old Yard, id S-1.';
+
+  it.each([
+    ['linked meanwhile', null, OTHER],
+    ['linked to another project', link(), OTHER],
+    ['unlinked meanwhile', link(), null],
+    ['a retired link, then another', link({ retiredAt: '2026-12-10T20:30:00.000Z' }), OTHER],
+  ])(
+    '%s (409): the old words go, nothing more is sent, the next dialog is right',
+    async (...row) => {
+      const [, before, after] = row;
+      const { dialog, user, sites, retires, lists } = await openDialog([
+        { ...MISSING, link: before },
+      ]);
+      sites[0]!.link = after;
+      const read = lists.length;
+      await user.click(confirmButton(dialog));
+      expect(textOf(await within(dialog).findByRole('alert'))).toBe(CHANGED);
+      await waitFor(() => expect(lists.length).toBeGreaterThan(read));
+      await waitFor(() =>
+        expect(textOf(dialog)).toBe(`Retire this site?${name}${CHANGED}CancelRetire site`),
+      );
+      const button = confirmButton(dialog);
+      expect(button).toHaveFocus();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      await user.click(button);
+      await user.keyboard('{Enter} ');
+      expect(retires).toEqual([
+        { id: ID(1), body: { expectedProjectId: before?.projectId ?? null } },
+      ]);
+      expect(await violations(dialog)).toEqual([]);
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await user.click(await retireButton());
+      const again = await screen.findByRole('alertdialog');
+      expect(within(again).queryByRole('alert')).toBeNull();
+      expect(textOf(again)).toContain(
+        after ? 'Its link to project Creek Depot is retired now' : 'It is not linked to a project',
+      );
+      await user.click(confirmButton(again));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(retires.at(-1)!.body).toEqual({ expectedProjectId: after?.projectId ?? null });
+      expect(sites[0]!.retiredAt).not.toBeNull();
+    },
+  );
+
+  it('the list is read again with the dialog open: it says so at once and sends nothing', async () => {
+    const { dialog, user, sites, retires, client } = await openDialog([MISSING]);
+    // The same project, linked by an administrator now: another outcome, so other words.
+    sites[0]!.link = link({ linkMethod: 'admin' });
+    await act(() => client.invalidateQueries({ queryKey: sourceSitesKey }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(textOf(alert)).toBe(CHANGED.replace('Nothing was retired. ', ''));
+    expect(textOf(dialog)).not.toContain('Nexus retires it on its own');
+    await user.click(confirmButton(dialog));
+    expect(retires).toEqual([]);
+  });
+
+  it('an answer that was lost, then another link in the list: both are said', async () => {
+    const { dialog, user, sites, answer, retires } = await openDialog([MISSING]);
+    answer.retire = () => {
+      sites[0]!.link = OTHER;
+      return HttpResponse.error();
+    };
+    await user.click(confirmButton(dialog));
+    await waitFor(() => expect(within(dialog).getAllByRole('alert')).toHaveLength(2));
+    expect(dialog).toHaveTextContent('may or may not have been retired');
+    expect(dialog).not.toHaveTextContent('Nothing was retired');
+    await user.click(confirmButton(dialog));
+    expect(retires).toHaveLength(1);
+  });
+
+  it('the list is read again and only the site itself is newer, or retired: no such message', async () => {
+    const { dialog, sites, client } = await openDialog([MISSING]);
+    for (const change of [
+      { lastSeenAt: '2026-12-14T21:30:00.000Z' },
+      {
+        retiredAt: '2026-12-15T07:00:00.000Z',
+        link: link({ retiredAt: '2026-12-15T07:00:00.000Z' }),
+      },
+    ]) {
+      Object.assign(sites[0]!, change);
+      await act(() => client.invalidateQueries({ queryKey: sourceSitesKey }));
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+    }
   });
 });
 

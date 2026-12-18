@@ -15,8 +15,7 @@ import { sourceSitesFake } from '../src/test/sourceSites';
 
 /**
  * QA of the web part of D21-06j. What the sentences claim is checked against the real API and worker in
- * apps/api/test/qa-d21-06j-sentences-db.test.ts. `it.fails` marks an open finding: the test says what should hold, and
- * turns red when the finding is fixed (then make it a plain `it`).
+ * apps/api/test/qa-d21-06j-sentences-db.test.ts.
  */
 const ID = (n: number) => `00000000-0000-4000-8000-0000000003${String(n).padStart(2, '0')}`;
 const HTML = '<img src=x onerror="window.hacked=1"><b>Yard</b> &amp; Co';
@@ -156,8 +155,8 @@ describe('never the wrong site', () => {
     await view.user.click(confirm(second));
     await waitFor(() => expect(view.retires).toHaveLength(2));
     expect(view.retires).toEqual([
-      { id: ID(1), body: { reason: 'first reason' } },
-      { id: ID(2), body: {} },
+      { id: ID(1), body: { expectedProjectId: ID(90), reason: 'first reason' } },
+      { id: ID(2), body: { expectedProjectId: null } },
     ]);
   });
 
@@ -314,42 +313,33 @@ describe('names are text', () => {
   });
 });
 
-describe('open findings', () => {
-  it.fails(
-    'F1: a link made by an admin never claims that Nexus did not create the project from this site',
-    async () => {
-      // True after "unlink, restore, link again", the way back this confirm describes: the link is `admin` then.
-      const view = setup([site(1, { link: link({ linkMethod: 'admin' }) })]);
-      expect(textOf(await open(view, 'Yard 01'))).not.toContain('did not create it from this site');
-    },
-  );
+describe('the findings of the QA, fixed', () => {
+  it('F1: a link made by an admin never claims that Nexus did not create the project from this site', async () => {
+    // True after "unlink, restore, link again", the way back this confirm describes: the link is `admin` then.
+    const view = setup([site(1, { link: link({ linkMethod: 'admin' }) })]);
+    expect(textOf(await open(view, 'Yard 01'))).not.toContain('did not create it from this site');
+  });
 
-  it.fails(
-    'F2: an admin linked the site meanwhile and the list was read again: the confirm says so',
-    async () => {
-      const view = setup([site(1)]);
-      const dialog = await open(view, 'Yard 01');
-      expect(textOf(dialog)).toContain('It is not linked to a project, so no project changes.');
-      view.sites[0]!.link = link({ linkMethod: 'admin' });
-      await view.refresh();
-      await waitFor(() =>
-        expect(screen.getByRole('table', { hidden: true })).toHaveTextContent('Marina'),
-      );
-      expect(textOf(dialog)).not.toContain('It is not linked to a project');
-    },
-  );
+  it('F2: an admin linked the site meanwhile and the list was read again: the confirm says so', async () => {
+    const view = setup([site(1)]);
+    const dialog = await open(view, 'Yard 01');
+    expect(textOf(dialog)).toContain('It is not linked to a project, so no project changes now.');
+    view.sites[0]!.link = link({ linkMethod: 'admin' });
+    await view.refresh();
+    await waitFor(() =>
+      expect(screen.getByRole('table', { hidden: true })).toHaveTextContent('Marina'),
+    );
+    expect(textOf(dialog)).not.toContain('It is not linked to a project');
+  });
 
-  it.fails(
-    'F3: with the network down, the message does not say that the list was refreshed',
-    async () => {
-      const view = setup([site(1)]);
-      const dialog = await open(view, 'Yard 01');
-      view.answer.retire = () => HttpResponse.error();
-      server.use(http.get('*/v1/admin/source-sites', () => HttpResponse.error()));
-      await view.user.click(confirm(dialog));
-      const alert = await within(dialog).findByRole('alert');
-      await waitFor(() => expect(view.client.isFetching()).toBe(0));
-      expect(alert).not.toHaveTextContent('The list was refreshed');
-    },
-  );
+  it('F3: with the network down, the message does not say that the list was refreshed', async () => {
+    const view = setup([site(1)]);
+    const dialog = await open(view, 'Yard 01');
+    view.answer.retire = () => HttpResponse.error();
+    server.use(http.get('*/v1/admin/source-sites', () => HttpResponse.error()));
+    await view.user.click(confirm(dialog));
+    const alert = await within(dialog).findByRole('alert');
+    await waitFor(() => expect(view.client.isFetching()).toBe(0));
+    expect(alert).not.toHaveTextContent('The list was refreshed');
+  });
 });

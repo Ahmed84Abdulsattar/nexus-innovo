@@ -235,7 +235,7 @@ export function SourceSitesTab({
 
   const sites = useMemo(() => query.data?.pages.flatMap((page) => page.items) ?? [], [query.data]);
   const loadMore = useLoadMoreFocus<HTMLDivElement>(sites.length, query.hasNextPage);
-  const retire = useRetireSite();
+  const retire = useRetireSite(sites);
   const filtered = filters.status !== 'active' || filters.linked !== '' || filters.q !== '';
 
   return (

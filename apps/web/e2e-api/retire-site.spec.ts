@@ -219,6 +219,31 @@ for (const viewport of [
         { id: OLD, site: true, link: true, project: false },
       ]);
 
+      // Someone links the other one while its confirm is open (Q330): nothing is retired, the next confirm is right.
+      await retire(BACK).click();
+      await expect(dialog).toContainText(
+        'It is not linked to a project, so no project changes now.',
+      );
+      await withDb((q) =>
+        q(
+          `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+           SELECT id, 'datoms', $2, 'auto_name' FROM core.project WHERE name = $1`,
+          [PROJECT, BACK],
+        ),
+      );
+      await dialog.getByRole('button', { name: 'Retire site' }).click();
+      await expect(dialog.getByRole('alert')).toContainText('The link of this site changed');
+      await expect(dialog).not.toContainText('It is not linked to a project');
+      await expect(dialog.getByRole('button', { name: 'Retire site' })).toBeFocused();
+      await check(page, '[role="alertdialog"]');
+      await shot(page, `retire-${viewport.name}-link-changed`);
+      expect((await stored())[0]).toEqual({ id: BACK, site: false, link: false, project: false });
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(site(BACK)).toContainText(PROJECT);
+      await retire(BACK).click();
+      await expect(dialog).toContainText(`Its link to project ${PROJECT} is retired now`);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+
       // DATOMS lists the other one again while its confirm is open (a long name, both directions).
       await retire(BACK).click();
       await check(page, '[role="alertdialog"]');

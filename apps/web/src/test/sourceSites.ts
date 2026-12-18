@@ -19,7 +19,8 @@ export const RETIRED_AT = '2026-12-15T09:00:00.000Z';
 /**
  * A small stateful fake of `/v1/admin/source-sites` (docs/10), for component tests: the list with its filters and
  * pages, and "retire this site" (D21-06j) with its answers: 404 for an unknown site, the site as it is when it is
- * already retired, 409 `source_site_not_missing` unless `retirable`, else the record and its link in force retired.
+ * already retired, 409 `source_site_not_missing` unless `retirable`, 409 `source_site_project_changed` when the link is not
+ * the one of `expectedProjectId` (Q330), else the record and its link in force retired.
  */
 export function sourceSitesFake(seed: readonly AdminSourceSite[]) {
   const sites = seed.map((site) => ({ ...site }));
@@ -49,12 +50,19 @@ export function sourceSitesFake(seed: readonly AdminSourceSite[]) {
       });
     }),
     http.post('*/v1/admin/source-sites/:id/retire', async ({ params, request }) => {
-      retires.push({ id: String(params['id']), body: await request.json() });
+      const body = (await request.json()) as { expectedProjectId?: string | null };
+      retires.push({ id: String(params['id']), body });
       if (answer.retire) return answer.retire();
       const site = sites.find((s) => s.id === params['id']);
       if (!site) return problem(404);
       if (site.retiredAt === null) {
         if (site.retirable !== true) return problem(409, 'source_site_not_missing');
+        if (
+          body.expectedProjectId !== undefined &&
+          body.expectedProjectId !== (site.link?.projectId ?? null)
+        ) {
+          return problem(409, 'source_site_project_changed');
+        }
         site.retiredAt = RETIRED_AT;
         site.retirable = false;
         if (site.link && site.link.retiredAt === null) {

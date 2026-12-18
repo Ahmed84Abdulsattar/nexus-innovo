@@ -169,13 +169,36 @@ const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
   source_site_not_missing: {
     title: 'Not missing from DATOMS now',
     message:
-      'DATOMS lists this site again, or it has not been missing for long enough, or no complete site list was read in the last 24 hours. Nothing was retired. The list was refreshed.',
+      'DATOMS lists this site again, or it has not been missing for long enough, or no complete site list was read in the last 24 hours. Nothing was retired.',
+  },
+  source_site_project_changed: {
+    title: 'The link of this site changed',
+    message:
+      'Its link to a project is not the one this dialog showed. Nothing was retired. Close this dialog and choose “Retire this site” again to read what happens now.',
   },
   data_busy: {
     title: 'Nexus was busy',
     message: 'Someone else was changing the same data, so nothing was done. Try again.',
   },
 };
+
+/**
+ * The same in an open confirm, when the list was read again and the link in it is another one (Q330). Nothing was sent
+ * for this, so it does not say what was retired.
+ */
+export const SITE_LINK_CHANGED: LinkProblem = {
+  title: 'The link of this site changed',
+  message:
+    'Its link to a project is not the one this dialog showed. Close this dialog and choose “Retire this site” again to read what happens now.',
+};
+
+const codeOf = (error: unknown): string | undefined =>
+  error instanceof ApiError && error.status === 409
+    ? (error.problem as { code?: string } | undefined)?.code
+    : undefined;
+/** The 409 of Q330: the same dialog must not send again, because what it said is out of date. */
+export const isSiteProjectChanged = (error: unknown): boolean =>
+  codeOf(error) === 'source_site_project_changed';
 
 /**
  * What an admin reads when a confirm, a dismiss or a "retire this site" is refused. A 409 with a code the web knows has
@@ -190,7 +213,7 @@ export function describeLinkProblem(
   const withDetail = (p: Omit<LinkProblem, 'detail'>): LinkProblem =>
     detail ? { ...p, detail } : p;
   if (error instanceof ApiError && error.status === 409) {
-    const code = (error.problem as { code?: string } | undefined)?.code;
+    const code = codeOf(error);
     const known =
       code !== undefined && Object.hasOwn(CONFLICTS, code)
         ? CONFLICTS[code as ProblemCode]
@@ -208,7 +231,7 @@ export function describeLinkProblem(
       title: 'No longer there',
       message:
         action === 'retire'
-          ? 'The site was not found, so nothing was retired. The list was refreshed.'
+          ? 'The site was not found, so nothing was retired.'
           : 'The item was not found. The list was refreshed.',
     };
   }
@@ -225,7 +248,7 @@ export function describeLinkProblem(
       return {
         title: view.title,
         message:
-          'Nexus did not get a clear answer, so the site may or may not have been retired. The list was refreshed: check it there. Trying again is safe.',
+          'Nexus did not get a clear answer, so the site may or may not have been retired. Check the site in the list before you try again. Trying again is safe.',
       };
     }
   }

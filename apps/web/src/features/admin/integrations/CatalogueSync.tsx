@@ -76,7 +76,7 @@ const WARNING_HELP: Record<CatalogueWarningCode, string> = {
   sites_failed:
     'The DATOMS site list could not be read or stored. No site was retired. The next run tries again.',
   site_retire_blocked:
-    'Sites were missing from the DATOMS list, but Nexus did not trust the list enough to retire them, so nothing was retired. The details of each run give the reason. If a site is gone for good, an administrator with all projects can retire it by hand: Linking, tab DATOMS sites, “Retire this site”.',
+    'Sites were missing from the DATOMS list, but Nexus did not trust the list enough to retire them, so nothing was retired. The details of each run give the reason.',
 };
 
 export const catalogueWarningHelp = (code: string): string | undefined =>
