@@ -42,7 +42,10 @@ fi
 # require_auth: libpq refuses to send the admin password unless the server asks for SCRAM-SHA-256.
 ADMIN="host=$PGFQDN dbname=nexus user=${PGADMINUSER:-nexusadmin} sslmode=verify-full sslrootcert=system require_auth=scram-sha-256"
 
-PSQL_MAJOR=$(psql --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
+# No service file, extra options, fixed address or ~/.psqlrc may change where psql connects or what it
+# runs (security review L3).
+unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
+PSQL_MAJOR=$(psql -X --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
 if ((PSQL_MAJOR < 16)); then
   echo "psql 16 or newer is needed (require_auth, \\getenv); install the postgresql package (runbook 4.1 step 3)" >&2
   exit 1
@@ -61,7 +64,7 @@ export PGPASSWORD
 if [[ $2 == create ]]; then
   # Each login is a member of its role only; the apps refuse to boot as a superuser or a member of
   # nexus_migrator. Safe to run again: existing logins are left as they are.
-  psql "$ADMIN" -v ON_ERROR_STOP=1 -q <<'SQL'
+  psql -X "$ADMIN" -v ON_ERROR_STOP=1 -q <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', r)
 FROM unnest(ARRAY['nexus_api_login', 'nexus_worker_login']) AS r
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r)
@@ -88,7 +91,7 @@ PY
   )
   export NEXUS_LOGIN_VERIFIER
 
-  psql "$ADMIN" -v ON_ERROR_STOP=1 -q -v login="nexus_${who}_login" <<'SQL'
+  psql -X "$ADMIN" -v ON_ERROR_STOP=1 -q -v login="nexus_${who}_login" <<'SQL'
 \getenv verifier NEXUS_LOGIN_VERIFIER
 ALTER ROLE :"login" PASSWORD :'verifier';
 SQL

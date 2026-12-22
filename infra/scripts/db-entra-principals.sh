@@ -4,23 +4,30 @@
 # container, signed in as the ops managed identity, which infra/modules/postgres.bicep makes an Entra
 # administrator of the server (docs/runbooks/database-entra-auth.md sections 3 and 4):
 #
-#   bash /mnt/ops/db-entra-principals.sh <env> create   # once per environment, before the first migration
-#   bash /mnt/ops/db-entra-principals.sh <env> check    # any time: who may sign in, and as what
+#   API_OBJECT_ID=<id> WORKER_OBJECT_ID=<id> bash /mnt/ops/db-entra-principals.sh <env> create
+#   API_OBJECT_ID=<id> WORKER_OBJECT_ID=<id> bash /mnt/ops/db-entra-principals.sh <env> check
 #
-# `create` is safe to run again: it only adds what is missing.
+# API_OBJECT_ID and WORKER_OBJECT_ID are the principal (object) ids of the api and worker identities: the
+# deployment outputs apiIdentityPrincipalId and workerIdentityPrincipalId. They are REQUIRED. A role is
+# bound to an identity by its object id, never by its name: a name is not unique in a tenant, so a lookup
+# by name could bind the role to another identity that somebody named the same (security review L2).
+#
+# `create` (once per environment, before the first migration) is safe to run again: it only adds what is
+# missing.
 #   1. the three NOLOGIN roles nexus_migrator, nexus_api, nexus_worker (the same ones `db:migrate` would
 #      create; made here first so this identity holds the right to grant them);
-#   2. a login role for the api identity and one for the worker identity (pgaadauth_create_principal:
-#      not an administrator), each a member of ONE Nexus role;
+#   2. a login role for the api identity and one for the worker identity
+#      (pgaadauth_create_principal_with_oid: not an administrator), each a member of ONE Nexus role;
 #   3. membership of nexus_migrator for the migrate identity (already an administrator through Bicep);
-#   4. the right to grant the three roles for the password administrator, for the way back.
+#   4. the right to grant the three roles for the password administrator, where one exists (the way back).
+# `check` (any time) fails unless each app login exists, can log in, is bound to the expected object id,
+# is not an administrator, has none of SUPERUSER, CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS, and is
+# a member of its one Nexus role and of nothing else.
 #
 # No password exists anywhere in this flow. The token of the ops identity is kept in PGPASSWORD of this
 # shell only, never printed, and is gone when the script ends. It is valid for about an hour.
+# The ops identity is an Entra administrator only during the set-up window (main.bicep postgresOpsAdmin).
 # PGFQDN, PGADMINUSER, API_ROLE, WORKER_ROLE, MIGRATE_ROLE and OPS_ROLE may be set to override the names.
-# API_OBJECT_ID and WORKER_OBJECT_ID (the principal ids of the identities, deployment outputs
-# apiIdentityPrincipalId and workerIdentityPrincipalId) make `create` find the identities by id instead
-# of by name; needed only if another identity in the tenant has the same name.
 # Never add `set -x`, `env` or `printenv` here.
 set -euo pipefail
 
@@ -54,17 +61,29 @@ for name in "$API_ROLE" "$WORKER_ROLE" "$MIGRATE_ROLE" "$OPS_ROLE" "$ADMIN_LOGIN
   }
 done
 for id in "$API_OBJECT_ID" "$WORKER_OBJECT_ID"; do
-  [[ -z $id || $id =~ ^[0-9a-fA-F-]{36}$ ]] || {
-    echo "API_OBJECT_ID and WORKER_OBJECT_ID must be object ids (GUIDs)" >&2
+  [[ $id =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] || {
+    echo "API_OBJECT_ID and WORKER_OBJECT_ID are required: the principal ids of the api and worker identities" >&2
+    echo "(deployment outputs apiIdentityPrincipalId and workerIdentityPrincipalId)" >&2
     exit 2
   }
 done
+if [[ ${API_OBJECT_ID,,} == "${WORKER_OBJECT_ID,,}" ]]; then
+  echo "API_OBJECT_ID and WORKER_OBJECT_ID must be two different identities" >&2
+  exit 2
+fi
+API_OBJECT_ID=${API_OBJECT_ID,,}
+WORKER_OBJECT_ID=${WORKER_OBJECT_ID,,}
 
-PSQL_MAJOR=$(psql --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
+PSQL_MAJOR=$(psql -X --version | sed -E 's/^[^0-9]*([0-9]+).*/\1/')
 if ((PSQL_MAJOR < 16)); then
   echo "psql 16 or newer is needed (sslrootcert=system); install the postgresql package (azure-environment.md 4.1)" >&2
   exit 1
 fi
+
+# Nothing from the caller's shell or home directory may change where psql connects or what it runs
+# (security review L3): no service file, no extra options, no fixed address, and -X skips ~/.psqlrc.
+unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
+PSQL=(psql -X)
 
 # The token of the ops identity is the password. verify-full: it is sent only to the real server.
 trap 'unset PGPASSWORD' EXIT
@@ -80,7 +99,7 @@ VARS=(-v api="$API_ROLE" -v worker="$WORKER_ROLE" -v migrate="$MIGRATE_ROLE" -v 
   -v api_oid="$API_OBJECT_ID" -v worker_oid="$WORKER_OBJECT_ID")
 
 if [[ $ACTION == create ]]; then
-  psql "$CONN" -v ON_ERROR_STOP=1 -q "${VARS[@]}" <<'SQL'
+  "${PSQL[@]}" "$CONN" -v ON_ERROR_STOP=1 -q "${VARS[@]}" <<'SQL'
 -- 1. The Nexus roles (db/roles.sql and `db:migrate` create the same three when they are missing).
 SELECT format('CREATE ROLE %I NOLOGIN', r)
 FROM unnest(ARRAY['nexus_migrator', 'nexus_api', 'nexus_worker']) AS r
@@ -97,11 +116,9 @@ BEGIN
   END IF;
 END $$;
 
--- 2. Login roles of the api and worker identities: not administrators, no MFA (they are not people).
-SELECT CASE
-         WHEN p.oid = '' THEN format('SELECT pgaadauth_create_principal(%L, false, false)', p.name)
-         ELSE format('SELECT pgaadauth_create_principal_with_oid(%L, %L, %L, false, false)', p.name, p.oid, 'service')
-       END
+-- 2. Login roles of the api and worker identities, bound to their object ids: not administrators, no MFA
+--    (they are not people). 'service' is the type of a managed identity.
+SELECT format('SELECT pgaadauth_create_principal_with_oid(%L, %L, %L, false, false)', p.name, p.oid, 'service')
 FROM (VALUES (:'api', :'api_oid'), (:'worker', :'worker_oid')) AS p(name, oid)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = p.name)
 \gexec
@@ -121,15 +138,33 @@ SQL
 fi
 
 # One line per problem; nothing printed means all is as it must be.
+# The columns of pgaadauth_list_principals are read by name without regard to case (through jsonb), so the
+# check does not depend on how the server spells them.
 PROBLEMS=$(
-  psql "$CONN" -v ON_ERROR_STOP=1 -q -At "${VARS[@]}" <<'SQL'
-WITH expected(login, nexus_role, administrator) AS (
-  VALUES (:'api', 'nexus_api', false), (:'worker', 'nexus_worker', false), (:'migrate', 'nexus_migrator', true)
+  "${PSQL[@]}" "$CONN" -v ON_ERROR_STOP=1 -q -At "${VARS[@]}" <<'SQL'
+WITH expected(login, nexus_role, administrator, object_id) AS (
+  VALUES (:'api', 'nexus_api', false, :'api_oid'),
+         (:'worker', 'nexus_worker', false, :'worker_oid'),
+         (:'migrate', 'nexus_migrator', true, NULL)
+), listed AS (
+  SELECT max(value) FILTER (WHERE lower(key) = 'rolname') AS rolname,
+         lower(max(value) FILTER (WHERE lower(key) = 'objectid')) AS object_id,
+         max(value) FILTER (WHERE lower(key) = 'isadmin') AS is_admin
+  FROM (SELECT row_number() OVER () AS n, to_jsonb(p) AS j FROM pgaadauth_list_principals(false) AS p) AS rows,
+       LATERAL jsonb_each_text(rows.j)
+  GROUP BY rows.n
 ), found AS (
   SELECT e.*, r.oid, r.rolcanlogin, r.rolsuper,
+         array_remove(ARRAY[CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+                            CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+                            CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+                            CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes,
          ARRAY(SELECT b.rolname::text FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid
-               WHERE m.member = r.oid ORDER BY 1) AS member_of
-  FROM expected e LEFT JOIN pg_roles r ON r.rolname = e.login
+               WHERE m.member = r.oid ORDER BY 1) AS member_of,
+         l.rolname IS NOT NULL AS is_listed, l.object_id AS listed_object_id, l.is_admin
+  FROM expected e
+  LEFT JOIN pg_roles r ON r.rolname = e.login
+  LEFT JOIN listed l ON l.rolname = e.login
 )
 SELECT login || ': the role does not exist' FROM found WHERE oid IS NULL
 UNION ALL
@@ -137,15 +172,27 @@ SELECT login || ': cannot log in' FROM found WHERE oid IS NOT NULL AND NOT rolca
 UNION ALL
 SELECT login || ': is a superuser' FROM found WHERE rolsuper
 UNION ALL
+SELECT login || ': has ' || array_to_string(attributes, ', ') || ' (an app login must have none of them)'
+FROM found WHERE oid IS NOT NULL AND NOT administrator AND attributes <> '{}'
+UNION ALL
 SELECT login || ': is not a member of ' || nexus_role FROM found
 WHERE oid IS NOT NULL AND NOT (nexus_role = ANY (member_of))
 UNION ALL
 SELECT login || ': must be a member of ' || nexus_role || ' only, but is a member of ' || array_to_string(member_of, ', ')
-FROM found WHERE oid IS NOT NULL AND NOT administrator AND member_of <> ARRAY[nexus_role];
+FROM found WHERE oid IS NOT NULL AND NOT administrator AND member_of <> ARRAY[nexus_role]
+UNION ALL
+SELECT login || ': is not an Entra login of this server (not in pgaadauth_list_principals)'
+FROM found WHERE oid IS NOT NULL AND NOT is_listed
+UNION ALL
+SELECT login || ': is bound to another object id than the expected one (drop the role and create it again)'
+FROM found WHERE is_listed AND object_id IS NOT NULL AND listed_object_id IS DISTINCT FROM object_id
+UNION ALL
+SELECT login || ': is an Entra administrator of the server'
+FROM found WHERE is_listed AND NOT administrator AND lower(coalesce(is_admin, '')) IN ('true', 't');
 SQL
 )
 
-psql "$CONN" -v ON_ERROR_STOP=1 -q "${VARS[@]}" <<'SQL'
+"${PSQL[@]}" "$CONN" -v ON_ERROR_STOP=1 -q "${VARS[@]}" <<'SQL'
 \echo 'Entra logins of the server (the api and worker identities must be listed, and not as administrators):'
 SELECT * FROM pgaadauth_list_principals(false);
 \echo 'The Nexus identities and what they are members of:'
