@@ -207,7 +207,7 @@ for (const width of [1440, 768, 390]) {
       expect(await linksOf()).toBe(0);
       await shot('link-ask');
       await ask.getByRole('button', { name: 'Link site' }).click();
-      await notice(page, /^Linked site/);
+      await notice(page, /^Linked site .+ to /);
       await expect(page.getByRole('heading', { level: 3, name: SITE_NAME })).toBeVisible();
       await expect(page.getByText('Water Treatment Plant')).toBeVisible();
       await page.getByRole('button', { name: /^Unlink/ }).click();
@@ -224,7 +224,7 @@ for (const width of [1440, 768, 390]) {
         .selectOption({ label: `${SITE_NAME} (${SITE})` });
       await page.getByRole('button', { name: 'Link this site' }).click();
       await ask.getByRole('button', { name: 'Link site' }).click();
-      await notice(page, /^Linked site/);
+      await notice(page, /^Linked site .+ to /);
       // The two sides stay in their own columns, the long position included.
       const spilled = await page.evaluate(() =>
         [...document.querySelectorAll<HTMLElement>('main article td')]
