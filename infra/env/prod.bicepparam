@@ -20,9 +20,11 @@ param containerAppsZoneRedundant = true
 param logRetentionDays = 90
 param logDailyCapGb = -1
 
-// Alerts (S8-02, docs/runbooks/alerts.md). Receivers come from the shell that deploys, as
-// name=address pairs with commas between them, so no address is ever in this file.
-param alertsEnabled = true
+// Alerts (S8-02, docs/runbooks/alerts.md). OFF in every environment until the pilot (Q294, Ahmed 2026-12-22).
+// This line is the one switch: true creates the rules and the action group at the next template run, false
+// creates nothing and costs nothing. Receivers come from the shell that deploys, as name=address pairs with
+// commas between them, so no address is ever in this file (alerts.md section 2).
+param alertsEnabled = false
 var alertEmailList = readEnvironmentVariable('NEXUS_ALERT_EMAILS', '')
 param alertEmailReceivers = [
   for pair in (empty(alertEmailList) ? [] : split(alertEmailList, ',')): {

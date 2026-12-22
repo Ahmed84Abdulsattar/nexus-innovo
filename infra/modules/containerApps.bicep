@@ -56,6 +56,8 @@ var apiIsPlaceholder = placeholderAllowed && empty(apiImage)
 var apiPort = apiIsPlaceholder ? 80 : 3000
 
 // Not a secret: Application Insights accepts telemetry only with an Entra token (DisableLocalAuth).
+// Only the api reads it (apps/api/src/common/observability/telemetry.ts) and signs in with its identity
+// (AZURE_CLIENT_ID). Secrets reach the apps as Key Vault references below, so no app needs the vault address.
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
   name: appInsightsName
 }
@@ -83,13 +85,12 @@ var apiEnv = concat(
     envValue('CORS_ALLOWED_ORIGINS', corsAllowedOrigins)
     // Container Apps ingress with nothing in front of it (Q46). Change only with docs/08 section 6.
     envValue('TRUST_PROXY', '1')
-    envValue('KEY_VAULT_URI', keyVaultUri)
     envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
     envValue('WEB_PUBSUB_HUB', webPubSubHub)
     envValue('LIVE_MODE', liveMode)
     telemetryEnv
     envValue('LOG_LEVEL', logLevel)
-    // Picks the user-assigned identity for @azure/identity (Web PubSub, Key Vault, Azure Monitor).
+    // Picks the user-assigned identity for @azure/identity: Azure Monitor today, Web PubSub when push is built.
     envValue('AZURE_CLIENT_ID', apiIdentityClientId)
   ],
   arcgisKeyConfigured ? [envFromVault('ARCGIS_API_KEY', vaultItems.arcgisApiKey)] : []
@@ -220,11 +221,11 @@ var workerEnv = concat(
     envValue('DATOMS_ORG_ID', datomsOrgId)
     // Required in every environment: at most 0.1 in dev, 1 in prod (docs/12 section 6; main.bicep clamps dev).
     envValue('DATOMS_MAX_SHARE_CEILING', datomsMaxShareCeiling)
-    envValue('KEY_VAULT_URI', keyVaultUri)
     envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
     envValue('WEB_PUBSUB_HUB', webPubSubHub)
     envValue('LIVE_MODE', liveMode)
-    telemetryEnv
+    // No APPLICATIONINSIGHTS_CONNECTION_STRING: the worker sends no telemetry. Its health signal is the
+    // heartbeat line in the log (nexus.worker.heartbeat), which the alert rules read (Q292).
     envValue('LOG_LEVEL', logLevel)
     envValue('AZURE_CLIENT_ID', workerIdentityClientId)
   ],

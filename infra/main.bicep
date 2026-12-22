@@ -56,7 +56,7 @@ param logRetentionDays int = 30
 @description('Daily Log Analytics ingestion cap in GB; -1 means no cap (Q106).')
 param logDailyCapGb int = -1
 
-@description('Create the alert rules and the action group (S8-02). Off by default because the log rules add a small monthly cost (Q294). Needs deployApps.')
+@description('The one switch for alerts (Q294): true creates the alert rules and the action group (S8-02), false creates nothing. Off in every environment until the pilot (Ahmed 2026-12-22); the log rules add a small monthly cost. Needs deployApps. How to switch on: docs/runbooks/alerts.md section 2.')
 param alertsEnabled bool = false
 
 @description('Alert receivers: [{ name: string, emailAddress: string }]. Read from the environment variable NEXUS_ALERT_EMAILS at deploy time; never write an address in a file (Q294).')
@@ -188,7 +188,8 @@ param arcgisKeyConfigured bool = false
 @allowed(['pubsub', 'poll'])
 param liveMode string = 'pubsub'
 
-@allowed(['fatal', 'error', 'warn', 'info', 'debug'])
+@description('LOG_LEVEL of the api and the worker. Never below info: the alert rules and the worker heartbeat read info lines, and both apps refuse to start with warn or error.')
+@allowed(['info', 'debug', 'verbose'])
 param logLevel string = 'info'
 
 // ---------------------------------------------------------------------
