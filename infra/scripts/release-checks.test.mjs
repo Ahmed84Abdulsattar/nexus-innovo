@@ -297,6 +297,13 @@ test('M5: a web app that was built for other addresses is refused', () => {
     });
     writeFileSync(config, good);
     writeFileSync(code, `const base="${web.API_ORIGIN}";`);
+    // Info of the review: the page that may be framed is there, and it is empty.
+    const redirectPage = join(folder, 'site', 'auth-redirect.html');
+    assert.throws(() => checkWeb(folder, template, web), /has no auth-redirect\.html/);
+    writeFileSync(redirectPage, '<!doctype html><html><body><SCRIPT src="/x.js"></SCRIPT></body></html>');
+    assert.throws(() => checkWeb(folder, template, web), /auth-redirect\.html holds a script/);
+    const page = new URL('../../apps/web/public/auth-redirect.html', import.meta.url);
+    writeFileSync(redirectPage, readFileSync(page, 'utf8'));
     checkWeb(folder, template, web);
 
     const others = {

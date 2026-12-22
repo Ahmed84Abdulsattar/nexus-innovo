@@ -219,6 +219,15 @@ export function checkWeb(folder, template, variables) {
       fillConfig(readFileSync(template, 'utf8'), expected),
     'the header file of the web app is not the one of this environment',
   );
+  // The one page that may be shown in a frame (L8) must stay empty: a script there would run in a frame of
+  // Nexus with the answer of the sign-in in its address.
+  let redirectPage;
+  try {
+    redirectPage = readFileSync(join(site, 'auth-redirect.html'), 'utf8');
+  } catch {
+    throw new CheckError('the web app has no auth-redirect.html');
+  }
+  need(!/<script/i.test(redirectPage), 'auth-redirect.html holds a script');
   const assets = join(site, 'assets');
   const holdsOrigin = (file) =>
     file.endsWith('.js') && readFileSync(join(assets, file), 'utf8').includes(expected.apiOrigin);

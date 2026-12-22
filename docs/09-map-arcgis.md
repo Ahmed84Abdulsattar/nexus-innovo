@@ -103,8 +103,8 @@ export interface MapViewProps {
   - `script-src 'self' 'wasm-unsafe-eval'`: no CDN once the assets are self-hosted. No `unsafe-eval`; verify with report-only first.
   - `worker-src 'self' blob:`
   - **Exact ArcGIS hosts, no `*.arcgis.com`** (security review L7, 2026-12-22): a star also covers the services of every other ArcGIS customer. The list is in `apps/web/public/staticwebapp.config.json`, a test in `infra/scripts/alert-signals.test.mjs` keeps it, and `docs/runbooks/release.md` section 7 says which hosts a real run must still confirm.
-  - `img-src 'self' data: blob:` plus `js`, `basemapstyles-api`, `basemaps-api`, `ibasemaps-api`, `static`, `cdn` and `basemaps3d` (each `.arcgis.com`).
-  - `connect-src`: the same seven plus `www` and `elevation3d`. Also `data:`: the SDK fetches the marker icons as `data:` addresses, and without it every marker is missing (found on 2026-12-17 with the production build).
+  - `img-src 'self' data: blob:` plus `js`, `basemapstyles-api`, `basemaps-api`, `ibasemaps-api`, `static` and `basemaps3d` (each `.arcgis.com`).
+  - `connect-src`: the same six plus `elevation3d`. `www.arcgis.com` and `cdn.arcgis.com` are **not** allowed: both also serve the content of every other ArcGIS customer. Add one back only if a run with a real key needs it (`release.md` 7.4). Also `data:`: the SDK fetches the marker icons as `data:` addresses, and without it every marker is missing (found on 2026-12-17 with the production build).
   - A new layer or basemap on another host needs its host added there, or the browser blocks it without a message on the page (the console shows "Refused to connect").
   - `font-src 'self'`
   - Check the Calcite and SDK style needs (`style-src`).
