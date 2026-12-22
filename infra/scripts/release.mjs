@@ -85,7 +85,11 @@ export const KNOWN_SETTINGS = {
     ...['DATOMS_MAX_SHARE_CEILING'],
     ...['DATOMS_TOKEN', 'DATOMS_MONTHLY_CREDIT_ALLOWANCE'],
   ],
-  job: [...SHARED, 'DATABASE_ADMIN_URL', 'DATABASE_AUTH', 'AZURE_CLIENT_ID', 'PGPASSWORD'],
+  job: [
+    ...SHARED,
+    ...['DATABASE_ADMIN_URL', 'DATABASE_AUTH', 'AZURE_CLIENT_ID', 'PGPASSWORD'],
+    ...['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN'],
+  ],
 };
 /** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
 const FROM_VAULT = [
@@ -196,6 +200,39 @@ export function settingProblems(environment, { api, worker, job }, { allowPasswo
     databaseUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
     `job: DATABASE_ADMIN_URL ${SAFE_URL}`,
   );
+  // DATABASE_AUTH=entra: the job grants the role memberships to the logins it is told (db/src/admin/migrate.ts).
+  // They must be the very logins the api and the worker sign in with, so nothing else can be made a member.
+  if (value(job.env, 'DATABASE_AUTH') === 'entra') {
+    const user = (text) => {
+      try {
+        return decodeURIComponent(new URL(text).username);
+      } catch {
+        return undefined;
+      }
+    };
+    for (const [setting, app, variables, urlName] of [
+      ['DATABASE_API_LOGIN', 'api', api.env, 'DATABASE_URL'],
+      ['DATABASE_WORKER_LOGIN', 'worker', worker.env, 'WORKER_DATABASE_URL'],
+    ]) {
+      const login = value(job.env, setting);
+      expect(
+        !entry(job.env, setting)?.secretRef && /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(login ?? ''),
+        `job: ${setting} must be the name of the ${app} identity (a plain setting) with DATABASE_AUTH=entra`,
+      );
+      expect(
+        login === undefined || login === user(value(variables, urlName) ?? ''),
+        `job: ${setting} must be the login in ${urlName} of the ${app}`,
+      );
+    }
+    expect(
+      value(job.env, 'DATABASE_API_LOGIN') !== value(job.env, 'DATABASE_WORKER_LOGIN'),
+      'job: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN must name two different logins',
+    );
+  } else {
+    for (const setting of ['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN']) {
+      expect(entry(job.env, setting) === undefined, `job: ${setting} is only for DATABASE_AUTH=entra`);
+    }
+  }
   const modes = [api, worker, job].map((c) => value(c.env, 'DATABASE_AUTH') ?? 'password');
   expect(
     new Set(modes).size === 1,

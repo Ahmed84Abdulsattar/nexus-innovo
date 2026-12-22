@@ -13,21 +13,20 @@
 # by name could bind the role to another identity that somebody named the same (security review L2).
 #
 # `create` (once per environment, before the first migration) is safe to run again: it only adds what is
-# missing.
-#   1. the three NOLOGIN roles nexus_migrator, nexus_api, nexus_worker (the same ones `db:migrate` would
-#      create; made here first so this identity holds the right to grant them);
-#   2. a login role for the api identity and one for the worker identity
-#      (pgaadauth_create_principal_with_oid: not an administrator), each a member of ONE Nexus role;
-#   3. membership of nexus_migrator for the migrate identity (already an administrator through Bicep);
-#   4. the right to grant the three roles for the password administrator, where one exists (the way back).
-# `check` (any time) fails unless each app login exists, can log in, is bound to the expected object id,
-# is not an administrator, has none of SUPERUSER, CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS, and is
-# a member of its one Nexus role and of nothing else.
+# missing. It creates ONE thing: a login role for the api identity and one for the worker identity
+# (pgaadauth_create_principal_with_oid: not an administrator). It grants nothing and creates no other role,
+# so the ops identity is never the grantor of anything and can stop being an administrator afterwards
+# without any loss. The migrate job does the rest as its own identity: it creates the three Nexus roles
+# and makes each login a member of its ONE role (db/src/admin/migrate.ts, grantAppRoles).
+# `check` (after the first run of the migrate job, and any time the set-up window is open) fails unless each
+# app login exists, can log in, is bound to the expected object id, is not an administrator, has none of
+# SUPERUSER, CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS, and is a member of its one Nexus role and of
+# nothing else, granted by the migrate identity.
 #
 # No password exists anywhere in this flow. The token of the ops identity is kept in PGPASSWORD of this
 # shell only, never printed, and is gone when the script ends. It is valid for about an hour.
 # The ops identity is an Entra administrator only during the set-up window (main.bicep postgresOpsAdmin).
-# PGFQDN, PGADMINUSER, API_ROLE, WORKER_ROLE, MIGRATE_ROLE and OPS_ROLE may be set to override the names.
+# PGFQDN, API_ROLE, WORKER_ROLE, MIGRATE_ROLE and OPS_ROLE may be set to override the names.
 # Never add `set -x`, `env` or `printenv` here.
 set -euo pipefail
 
@@ -51,10 +50,9 @@ API_ROLE=${API_ROLE:-id-nexus-$ENV_NAME-api}
 WORKER_ROLE=${WORKER_ROLE:-id-nexus-$ENV_NAME-worker}
 MIGRATE_ROLE=${MIGRATE_ROLE:-id-nexus-$ENV_NAME-migrate}
 OPS_ROLE=${OPS_ROLE:-id-nexus-$ENV_NAME-ops}
-ADMIN_LOGIN=${PGADMINUSER:-nexusadmin}
 API_OBJECT_ID=${API_OBJECT_ID:-}
 WORKER_OBJECT_ID=${WORKER_OBJECT_ID:-}
-for name in "$API_ROLE" "$WORKER_ROLE" "$MIGRATE_ROLE" "$OPS_ROLE" "$ADMIN_LOGIN"; do
+for name in "$API_ROLE" "$WORKER_ROLE" "$MIGRATE_ROLE" "$OPS_ROLE"; do
   [[ $name =~ ^[A-Za-z0-9_-]{1,63}$ ]] || {
     echo "a role name may hold only letters, digits, - and _" >&2
     exit 2
@@ -95,51 +93,27 @@ PGPASSWORD=$(az account get-access-token --resource-type oss-rdbms --query acces
 export PGPASSWORD
 # Entra roles are created from the `postgres` database; roles and memberships are server-wide.
 CONN="host=$PGFQDN dbname=postgres user=$OPS_ROLE sslmode=verify-full sslrootcert=system"
-VARS=(-v api="$API_ROLE" -v worker="$WORKER_ROLE" -v migrate="$MIGRATE_ROLE" -v admin="$ADMIN_LOGIN"
-  -v api_oid="$API_OBJECT_ID" -v worker_oid="$WORKER_OBJECT_ID")
+VARS=(-v api="$API_ROLE" -v worker="$WORKER_ROLE" -v migrate="$MIGRATE_ROLE" -v ops="$OPS_ROLE"
+  -v api_oid="$API_OBJECT_ID" -v worker_oid="$WORKER_OBJECT_ID" -v stage="$ACTION")
 
 if [[ $ACTION == create ]]; then
   "${PSQL[@]}" "$CONN" -v ON_ERROR_STOP=1 -q "${VARS[@]}" <<'SQL'
--- 1. The Nexus roles (db/roles.sql and `db:migrate` create the same three when they are missing).
-SELECT format('CREATE ROLE %I NOLOGIN', r)
-FROM unnest(ARRAY['nexus_migrator', 'nexus_api', 'nexus_worker']) AS r
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r)
-\gexec
-
--- PostgreSQL 16: only a role that holds ADMIN OPTION on a role may grant it (its creator gets that).
-DO $$
-BEGIN
-  IF (SELECT count(*) FROM unnest(ARRAY['nexus_migrator', 'nexus_api', 'nexus_worker']) AS r
-      WHERE pg_has_role(current_user, r, 'MEMBER WITH ADMIN OPTION')) <> 3 THEN
-    RAISE EXCEPTION 'This identity may not grant the Nexus roles: another login created them.'
-      USING HINT = 'As that login, run the grants of docs/runbooks/database-entra-auth.md section 5, then run this script again.';
-  END IF;
-END $$;
-
--- 2. Login roles of the api and worker identities, bound to their object ids: not administrators, no MFA
---    (they are not people). 'service' is the type of a managed identity.
+-- Login roles of the api and worker identities, bound to their object ids: not administrators, no MFA
+-- (they are not people). 'service' is the type of a managed identity. Nothing else is created or granted
+-- here: the migrate job grants the memberships.
 SELECT format('SELECT pgaadauth_create_principal_with_oid(%L, %L, %L, false, false)', p.name, p.oid, 'service')
 FROM (VALUES (:'api', :'api_oid'), (:'worker', :'worker_oid')) AS p(name, oid)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = p.name)
 \gexec
-
--- 3. One Nexus role each. The api and the worker refuse to start as a member of nexus_migrator.
-GRANT nexus_api TO :"api";
-GRANT nexus_worker TO :"worker";
-GRANT nexus_migrator TO :"migrate";
-
--- 4. The way back: the password administrator may grant the roles too (it cannot sign in while
---    password logins are off).
-SELECT format('GRANT nexus_migrator, nexus_api, nexus_worker TO %I WITH ADMIN OPTION', :'admin')
-WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'admin')
-\gexec
 SQL
-  echo "roles created and granted; checking"
+  echo "logins created; checking"
 fi
 
 # One line per problem; nothing printed means all is as it must be.
 # The columns of pgaadauth_list_principals are read by name without regard to case (through jsonb), so the
 # check does not depend on how the server spells them.
+# After `create` the memberships are not there yet (the migrate job grants them), so only `check` asks for
+# them. Both refuse a membership or a grant that must not exist.
 PROBLEMS=$(
   "${PSQL[@]}" "$CONN" -v ON_ERROR_STOP=1 -q -At "${VARS[@]}" <<'SQL'
 WITH expected(login, nexus_role, administrator, object_id) AS (
@@ -161,6 +135,9 @@ WITH expected(login, nexus_role, administrator, object_id) AS (
                             CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes,
          ARRAY(SELECT b.rolname::text FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid
                WHERE m.member = r.oid ORDER BY 1) AS member_of,
+         ARRAY(SELECT DISTINCT g.rolname::text FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid
+               JOIN pg_roles g ON g.oid = m.grantor
+               WHERE m.member = r.oid AND b.rolname = e.nexus_role ORDER BY 1) AS granted_by,
          l.rolname IS NOT NULL AS is_listed, l.object_id AS listed_object_id, l.is_admin
   FROM expected e
   LEFT JOIN pg_roles r ON r.rolname = e.login
@@ -175,11 +152,18 @@ UNION ALL
 SELECT login || ': has ' || array_to_string(attributes, ', ') || ' (an app login must have none of them)'
 FROM found WHERE oid IS NOT NULL AND NOT administrator AND attributes <> '{}'
 UNION ALL
-SELECT login || ': is not a member of ' || nexus_role FROM found
-WHERE oid IS NOT NULL AND NOT (nexus_role = ANY (member_of))
+SELECT login || ': is not a member of ' || nexus_role || ' yet (the migrate job grants it: run it, then check again)'
+FROM found WHERE :'stage' = 'check' AND oid IS NOT NULL AND NOT (nexus_role = ANY (member_of))
 UNION ALL
 SELECT login || ': must be a member of ' || nexus_role || ' only, but is a member of ' || array_to_string(member_of, ', ')
-FROM found WHERE oid IS NOT NULL AND NOT administrator AND member_of <> ARRAY[nexus_role]
+FROM found WHERE oid IS NOT NULL AND NOT administrator AND NOT (member_of <@ ARRAY[nexus_role])
+UNION ALL
+SELECT login || ': its membership of ' || nexus_role || ' must be granted by ' || :'migrate' || ' only, but was granted by ' || array_to_string(granted_by, ', ')
+FROM found WHERE oid IS NOT NULL AND NOT administrator AND granted_by <> '{}' AND granted_by <> ARRAY[:'migrate']
+UNION ALL
+SELECT :'ops' || ': is the grantor of a membership of ' || b.rolname || ' (it must grant nothing: revoke it, the migrate job grants it again)'
+FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid JOIN pg_roles g ON g.oid = m.grantor
+WHERE g.rolname = :'ops' AND b.rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')
 UNION ALL
 SELECT login || ': is not an Entra login of this server (not in pgaadauth_list_principals)'
 FROM found WHERE oid IS NOT NULL AND NOT is_listed
@@ -207,4 +191,9 @@ if [[ -n $PROBLEMS ]]; then
   echo "$PROBLEMS" >&2
   exit 1
 fi
-echo "ready: $API_ROLE -> nexus_api, $WORKER_ROLE -> nexus_worker, $MIGRATE_ROLE -> nexus_migrator (administrator)"
+if [[ $ACTION == create ]]; then
+  echo "logins ready: $API_ROLE, $WORKER_ROLE (no memberships yet)."
+  echo "Next: run the migrate job (it grants nexus_api and nexus_worker), then run this script with 'check'."
+else
+  echo "ready: $API_ROLE -> nexus_api, $WORKER_ROLE -> nexus_worker, granted by $MIGRATE_ROLE (administrator)"
+fi

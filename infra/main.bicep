@@ -535,6 +535,8 @@ module migrateJob 'modules/migrateJob.bicep' = {
     name: names.migrateJob
     identityId: identities.outputs.migrateId
     identityName: names.migrateIdentity
+    apiIdentityName: names.apiIdentity
+    workerIdentityName: names.workerIdentity
     identityClientId: identities.outputs.migrateClientId
     databaseAuth: databaseAuth
     image: migrateImage

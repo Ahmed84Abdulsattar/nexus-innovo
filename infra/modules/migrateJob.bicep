@@ -5,7 +5,10 @@
 // DATABASE_ADMIN_URL never carries a password.
 //   databaseAuth 'entra' (Q103 (a), the normal case): the job signs in as its own managed identity, which
 //     postgres.bicep makes an Entra administrator of the server. DATABASE_AUTH=entra makes @nexus/db send
-//     an Entra token as the password; there is no PGPASSWORD and no Key Vault reference.
+//     an Entra token as the password; there is no PGPASSWORD and no Key Vault reference. The job is also the
+//     only grantor of role memberships: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN name the PostgreSQL
+//     logins of the api and worker identities, which it makes members of nexus_api and nexus_worker
+//     (db/src/admin/migrate.ts). They are names, not secrets.
 //   databaseAuth 'password' (the way back, docs/runbooks/database-entra-auth.md section 7): the job signs
 //     in as the administrator login; the pg client takes the password from PGPASSWORD, a Key Vault
 //     reference to postgres-admin-password. Needs password logins on.
@@ -26,6 +29,12 @@ param identityId string
 
 @description('Name of the job identity: its user name in PostgreSQL in the entra mode.')
 param identityName string
+
+@description('Name of the api identity: its login in PostgreSQL, which the job makes a member of nexus_api (entra mode).')
+param apiIdentityName string
+
+@description('Name of the worker identity: its login in PostgreSQL, which the job makes a member of nexus_worker (entra mode).')
+param workerIdentityName string
 
 @description('Client id of the job identity, for @azure/identity.')
 param identityClientId string
@@ -52,6 +61,8 @@ var entraEnv = databaseAuth == 'entra'
       envValue('DATABASE_AUTH', 'entra')
       // Picks the user-assigned identity for @azure/identity.
       envValue('AZURE_CLIENT_ID', identityClientId)
+      envValue('DATABASE_API_LOGIN', apiIdentityName)
+      envValue('DATABASE_WORKER_LOGIN', workerIdentityName)
     ]
   : []
 var databaseUser = databaseAuth == 'entra' ? identityName : postgresAdminLogin

@@ -70,6 +70,8 @@ const variables = (environment, auth = environment === 'prod' ? 'entra' : 'passw
               { name: 'DATABASE_ADMIN_URL', value: role('migrate') },
               ...mode,
               { name: 'AZURE_CLIENT_ID', value: 'client-id' },
+              { name: 'DATABASE_API_LOGIN', value: 'id-nexus-dev-api' },
+              { name: 'DATABASE_WORKER_LOGIN', value: 'id-nexus-dev-worker' },
             ]
           : [
               {
@@ -318,6 +320,23 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
     [
       (s) => (find(s.api.env, 'DATABASE_AUTH').value = 'none'),
       /api: DATABASE_AUTH must be entra or not set/,
+    ],
+    // The job grants the memberships only to the logins the apps sign in with.
+    [
+      (s) => (s.job.env = s.job.env.filter((v) => v.name !== 'DATABASE_API_LOGIN')),
+      /job: DATABASE_API_LOGIN must be the name of the api identity/,
+    ],
+    [
+      (s) => (find(s.job.env, 'DATABASE_WORKER_LOGIN').value = 'plain-key"; GRANT x'),
+      /job: DATABASE_WORKER_LOGIN must be the name of the worker identity/,
+    ],
+    [
+      (s) => (find(s.job.env, 'DATABASE_API_LOGIN').value = 'id-nexus-dev-migrate'),
+      /job: DATABASE_API_LOGIN must be the login in DATABASE_URL of the api/,
+    ],
+    [
+      (s) => (find(s.job.env, 'DATABASE_WORKER_LOGIN').value = 'id-nexus-dev-api'),
+      /job: DATABASE_WORKER_LOGIN must be the login in WORKER_DATABASE_URL of the worker/,
     ],
     // M2: one mode for all three.
     [
