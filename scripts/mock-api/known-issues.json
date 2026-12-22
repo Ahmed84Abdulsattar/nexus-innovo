@@ -1,0 +1,4 @@
+{
+  "about": "Checks of smoke.mjs that fail because of a problem in docs/proposals/phase2/openapi-phase2.yaml that is already reported to the architect. 'check' is the line the smoke script prints (METHOD path status). Remove an entry in the PR that fixes the file: the smoke script fails on an entry that passes.",
+  "issues": []
+}

@@ -1,0 +1,172 @@
+// Shared by start.mjs (pnpm mock:api) and smoke.mjs (pnpm mock:api:smoke). P2-34.
+//
+// The mock API is Stoplight Prism serving docs/proposals/phase2/openapi-phase2.yaml, so the frontend
+// can build the phase 2 screens before the API exists. It is a developer tool only: it has no data,
+// no database, no DATOMS and no sign-in, and nothing starts it except the two scripts above.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+
+const require = createRequire(import.meta.url);
+
+export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+export const SPEC_RELATIVE_PATH = 'docs/proposals/phase2/openapi-phase2.yaml';
+export const SPEC_PATH = join(REPO_ROOT, SPEC_RELATIVE_PATH);
+
+/** Loopback only: the mock is never reachable from the network. */
+export const HOST = '127.0.0.1';
+/** Prism's own default. Change it with MOCK_API_PORT. */
+export const DEFAULT_PORT = 4010;
+/** The web dev server, whose origin the CORS check of the smoke script uses. */
+export const WEB_DEV_ORIGIN = 'http://localhost:5173';
+
+/** Ports that belong to something else on a developer machine. The mock never binds them. */
+const RESERVED_PORTS = [
+  [3000, 3000, 'the Nexus API (and other local apps)'],
+  [5173, 5173, 'the web dev server'],
+  [5432, 5432, 'PostgreSQL'],
+  [5671, 5673, 'other local services'],
+];
+
+/** The reason a port may not be used, or undefined when it may. */
+export function reservedPortReason(port) {
+  return RESERVED_PORTS.find(([from, to]) => port >= from && port <= to)?.[2];
+}
+
+/** Reads MOCK_API_PORT (or the default). Throws a plain message for a bad or reserved port. */
+export function resolvePort(value = process.env.MOCK_API_PORT) {
+  if (value === undefined || value === '') return DEFAULT_PORT;
+  if (!/^\d{1,5}$/.test(value)) throw new Error(`MOCK_API_PORT must be a port number, got "${value}".`);
+  const port = Number(value);
+  if (port < 1024 || port > 65535) throw new Error('MOCK_API_PORT must be between 1024 and 65535.');
+  const reason = reservedPortReason(port);
+  if (reason) throw new Error(`MOCK_API_PORT ${port} is reserved for ${reason}. Pick another port.`);
+  return port;
+}
+
+/** Whether nothing listens on the port (on the loopback address) right now. */
+export function isPortFree(port) {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen({ port, host: HOST, exclusive: true }, () => probe.close(() => resolve(true)));
+  });
+}
+
+/** A free port picked by the operating system, never a reserved one. Used by the smoke script. */
+export async function findFreePort() {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const port = await new Promise((resolve, reject) => {
+      const probe = createServer();
+      probe.once('error', reject);
+      probe.listen({ port: 0, host: HOST }, () => {
+        const { port: picked } = probe.address();
+        probe.close(() => resolve(picked));
+      });
+    });
+    if (!reservedPortReason(port)) return port;
+  }
+  throw new Error('Could not find a free port for the mock API.');
+}
+
+/** The OpenAPI file as an object. A YAML error stops here with the parser's message. */
+export function loadSpec() {
+  return parse(readFileSync(SPEC_PATH, 'utf8'));
+}
+
+/**
+ * Writes the copy of the contract that Prism serves, into a new temporary folder, and returns the
+ * file path and a function that removes the folder again.
+ *
+ * The copy differs from the file in one way: the `security` requirements are left out. Prism would
+ * otherwise answer 401 to every request without a bearer token, and the web app has no token when
+ * it runs without the API (no Entra, no dev sign-in). The mock therefore never checks who is calling.
+ * Paths, parameters, bodies, schemas and examples are served unchanged.
+ */
+export function writeServedSpec(spec = loadSpec()) {
+  const served = structuredClone(spec);
+  delete served.security;
+  for (const pathItem of Object.values(served.paths ?? {})) {
+    for (const operation of Object.values(pathItem)) {
+      if (operation && typeof operation === 'object') delete operation.security;
+    }
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'nexus-mock-api-'));
+  const file = join(dir, 'openapi-phase2.mock.json');
+  writeFileSync(file, JSON.stringify(served));
+  return { file, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** The pinned Prism command line as a file Node can run (no shell, no .cmd shim on Windows). */
+function prismEntry() {
+  const manifestPath = require.resolve('@stoplight/prism-cli/package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin.prism;
+  return { entry: join(dirname(manifestPath), bin), version: manifest.version };
+}
+
+/**
+ * Starts Prism in mock mode and resolves once it listens. `onOutput` gets Prism's log text.
+ * Returns the child process, the base URL and `stop()`, which ends only this child.
+ */
+export function startPrism({ specFile, port, onOutput = () => {}, startTimeoutMs = 120_000 }) {
+  const { entry, version } = prismEntry();
+  // --cors is Prism's default; it is spelled out because the web dev server depends on it.
+  const args = [entry, 'mock', specFile, '--host', HOST, '--port', String(port), '--cors'];
+  const child = spawn(process.execPath, args, {
+    cwd: REPO_ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // Prism 5 calls url.parse(); the deprecation notice of newer Node versions is only noise here.
+    env: { ...process.env, NODE_OPTIONS: '', NODE_NO_WARNINGS: '1' },
+    windowsHide: true,
+  });
+
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  };
+
+  const ready = new Promise((resolve, reject) => {
+    let log = '';
+    const timer = setTimeout(() => {
+      reject(new Error(`Prism did not start within ${startTimeoutMs / 1000} s.\n${log}`));
+    }, startTimeoutMs);
+    const onData = (chunk) => {
+      const text = chunk.toString();
+      log += text;
+      onOutput(text);
+      if (/Prism is listening/.test(log)) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Prism stopped before it was ready (exit code ${code}).\n${log}`));
+    });
+  });
+
+  return {
+    child,
+    version,
+    baseUrl: `http://${HOST}:${port}`,
+    ready: ready.catch(async (error) => {
+      await stop();
+      throw error;
+    }),
+    exited,
+    stop,
+  };
+}
