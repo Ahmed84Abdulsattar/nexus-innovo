@@ -268,7 +268,7 @@ test('L3: the known settings are exactly the ones the templates write', () => {
   assert.ok(start > 0);
   assert.deepEqual(sorted([...written(apps.slice(0, start)), telemetry]), sorted(KNOWN_SETTINGS.api));
   // The api writes it through the variable telemetryEnv; the worker does not get it (Q292).
-  assert.ok(apps.slice(0, start).includes('    telemetryEnv\n'));
+  assert.match(apps.slice(0, start), /\n {4}telemetryEnv\r?\n/);
   assert.ok(!apps.slice(start).includes('telemetryEnv'));
   assert.deepEqual(sorted(written(apps.slice(start))), sorted(KNOWN_SETTINGS.worker));
   for (const list of [KNOWN_SETTINGS.api, KNOWN_SETTINGS.worker]) assert.ok(!list.includes('KEY_VAULT_URI'));

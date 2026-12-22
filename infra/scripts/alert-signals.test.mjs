@@ -6,7 +6,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fillConfig } from './fill-web-config.mjs';
 
-const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+// Line ends as LF, whatever the checkout wrote (Windows may check out CRLF): the patterns below use \n and $.
+const read = (path) =>
+  readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const alerts = read('infra/modules/alerts.bicep');
 
 /** [text in the alert query, source file, text in that file] */
@@ -105,7 +107,7 @@ test('Q294: alerts are off in every environment, behind one switch, and no file 
 test('the api gets more time to stop than its longest request needs (Q291)', () => {
   const apps = read('infra/modules/containerApps.bicep');
   const api = apps.slice(apps.indexOf("resource api 'Microsoft.App/containerApps"), apps.indexOf('var workerEnv'));
-  const grace = Number(/\n\s+terminationGracePeriodSeconds: (\d+)\r?\n/.exec(api)?.[1]);
+  const grace = Number(/\n\s+terminationGracePeriodSeconds: (\d+)\n/.exec(api)?.[1]);
   const exportMs = Number(
     /export const EXPORT_DEADLINE_MS = ([\d_]+);/
       .exec(read('apps/api/src/modules/explorer/explorer.service.ts'))?.[1]
@@ -115,6 +117,16 @@ test('the api gets more time to stop than its longest request needs (Q291)', () 
   assert.ok(grace >= exportMs / 1000 + 10, `grace ${grace} s for an export of ${exportMs} ms`);
   // Container Apps allows 600 s at most.
   assert.ok(grace <= 600);
+});
+
+test('the checks above also hold for a checkout with CRLF line ends', () => {
+  const crlf = "param alertsEnabled = false\r\nquery: '''\r\nContainerAppConsoleLogs\r\n| where __SOURCE__\r\n'''\r\n";
+  const text = crlf.replaceAll('\r\n', '\n');
+  assert.equal(text.match(/^param alertsEnabled = (\w+)$/gm)?.join(), 'param alertsEnabled = false');
+  assert.equal([...text.matchAll(/query: '''\n([\s\S]*?)'''/g)].length, 1);
+  // Without the normalising in read() the query pattern finds nothing, and the rule count would be 0.
+  assert.equal([...crlf.matchAll(/query: '''\n([\s\S]*?)'''/g)].length, 0);
+  assert.ok(!read('infra/modules/alerts.bicep').includes('\r'));
 });
 
 test('the web config takes plain https origins only', () => {
