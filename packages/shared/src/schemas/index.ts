@@ -19,3 +19,6 @@ export * from './data-issues.js';
 export * from './modules.js';
 export * from './spatial.js';
 export * from './bim.js';
+export * from './daily-facts.js';
+export * from './materials.js';
+export * from './media.js';
