@@ -15,6 +15,7 @@ export const LEADER = Symbol('LEADER');
         const logger = new Logger('Leader');
         return new LeaderElection({
           url: config.database.url,
+          auth: config.database.auth,
           logger: { log: (m) => logger.log(m), warn: (m) => logger.warn(m) },
         });
       },

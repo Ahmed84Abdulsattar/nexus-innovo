@@ -1,4 +1,11 @@
-import { DatabaseConfigError, assertDirectConnection, resolveDatabaseUrl } from '@nexus/db';
+import {
+  DatabaseConfigError,
+  assertDirectConnection,
+  assertEntraUrl,
+  parseDatabaseAuth,
+  resolveDatabaseUrl,
+  type DatabaseAuth,
+} from '@nexus/db';
 import { z } from 'zod';
 
 /**
@@ -36,6 +43,12 @@ export interface WorkerConfig {
   database: {
     /** The worker's own login (nexus_worker role). Contains credentials when the URL has them: never log it. */
     url: string;
+    /**
+     * How the worker signs in: the URL as it is, or (DATABASE_AUTH=entra, Azure) a Microsoft Entra token of
+     * its managed identity as the password of each new connection (docs/06 section 9). Unset (tests that
+     * build a config by hand): read from DATABASE_AUTH by @nexus/db, which is the URL as it is by default.
+     */
+    auth?: DatabaseAuth;
     poolMax: number;
     /** True when DATABASE_URL stood in for WORKER_DATABASE_URL (APP_ENV=local only). */
     fellBack: boolean;
@@ -75,12 +88,16 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     );
   }
   let database;
+  let databaseAuth: DatabaseAuth;
   try {
     // WORKER_DATABASE_URL; falls back to DATABASE_URL only when APP_ENV=local (see @nexus/db urls.ts).
     database = resolveDatabaseUrl(env, 'worker');
     // The leader lock is a session advisory lock: through PgBouncer (6432) two workers could both
     // hold it. Refused at start-up, naming the variable that was actually used.
     assertDirectConnection(database.url, database.variable);
+    // DATABASE_AUTH (default: the URL as it is). The entra mode has its own rules for the URL.
+    databaseAuth = parseDatabaseAuth(env);
+    if (databaseAuth.mode === 'entra') assertEntraUrl(database.url, database.variable);
   } catch (error) {
     if (error instanceof DatabaseConfigError)
       throw new WorkerConfigError(`Invalid environment:\n  ${error.message}`);
@@ -99,6 +116,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     appEnv: parsed.data.APP_ENV,
     database: {
       url: database.url,
+      auth: databaseAuth,
       poolMax: parsed.data.DATABASE_POOL_MAX,
       fellBack: database.fellBack,
     },

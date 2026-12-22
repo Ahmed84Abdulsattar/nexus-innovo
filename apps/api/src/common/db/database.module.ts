@@ -31,6 +31,7 @@ class DatabaseLifecycle implements OnApplicationShutdown {
         const logger = new Logger('Database');
         return createDatabase({
           url: config.database.url,
+          auth: config.database.auth,
           poolMax: config.database.poolMax,
           applicationName: 'nexus-api',
           statementTimeoutMs: STATEMENT_TIMEOUT_MS,
