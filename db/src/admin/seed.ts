@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { pgConnectionOptions } from '../entra-auth.js';
 import { parseAppEnv, readEnvironmentMarker, type AppEnv } from './environment.js';
 import { isLocalHost } from './guards.js';
 import { MIGRATOR_ROLE } from './migrate.js';
@@ -71,7 +72,7 @@ export async function seed(options: {
   log?: (message: string) => void;
 }): Promise<SeedResult> {
   const log = options.log ?? ((): void => undefined);
-  const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-seed' });
+  const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-seed' });
   await client.connect();
   const result: SeedResult = { ran: [], skipped: [] };
   try {

@@ -1,5 +1,6 @@
 import { runner } from 'node-pg-migrate';
 import pg from 'pg';
+import { parseDatabaseAuth, pgConnectionOptions } from '../entra-auth.js';
 import { assertMayMigrate, markEnvironment, parseAppEnv } from './environment.js';
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
@@ -49,7 +50,7 @@ export interface MigrateResult {
  * `db/` has a server-wide statement that is not on the allow-list (Q73, server-wide.ts).
  *
  * The administrator connection needs to be able to create roles (locally the superuser `nexus`; in
- * Azure a member of azure_pg_admin). Everything after that runs as nexus_migrator, so the objects are
+ * Azure a member of azure_pg_admin: the migrate job's managed identity, docs/runbooks/database-entra-auth.md). Everything after that runs as nexus_migrator, so the objects are
  * owned by it and the SECURITY DEFINER partition functions can do their job.
  */
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
@@ -67,9 +68,14 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       ? parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV'])
       : undefined;
   if (options.direction === 'up') assertNoServerWide();
-  const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-migrate' });
+  // DATABASE_AUTH=entra: the migrate job signs in as its managed identity, an Entra administrator of the server.
+  const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-migrate' });
   await client.connect();
   try {
+    if (parseDatabaseAuth(process.env).mode === 'entra') {
+      const problem = await entraRolesProblem(client);
+      if (problem !== null) throw new Error(problem);
+    }
     await bootstrapRoles(client);
     await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
     if (upEnv !== undefined) {
@@ -128,6 +134,27 @@ async function appliedMigrations(client: pg.Client): Promise<string[]> {
     `SELECT name FROM public.${MIGRATIONS_TABLE} ORDER BY id`,
   );
   return res.rows.map((r) => r.name);
+}
+
+/**
+ * DATABASE_AUTH=entra (Azure): the three Nexus roles must exist and this login must be a member of
+ * nexus_migrator BEFORE the first migration, both done once by infra/scripts/db-entra-principals.sh. If the
+ * migrate job created the roles itself, its identity would be the only one that may grant them (PostgreSQL 16:
+ * the creator holds ADMIN OPTION), and nobody could make the api and worker identities members any more.
+ * Returns the problem as text, or null when all is ready.
+ */
+export async function entraRolesProblem(client: pg.Client): Promise<string | null> {
+  const res = await client.query<{ roles: number; member: boolean }>(`
+    SELECT (SELECT count(*)::int FROM pg_roles WHERE rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')) AS roles,
+           CASE WHEN to_regrole('nexus_migrator') IS NULL THEN false
+                ELSE pg_has_role(current_user, 'nexus_migrator', 'MEMBER') END AS member`);
+  const row = res.rows[0];
+  if (row?.roles === 3 && row.member) return null;
+  return (
+    'DATABASE_AUTH=entra: the database roles of the managed identities are not set up yet ' +
+    (row?.roles !== 3 ? '(the Nexus roles are missing)' : '(this login is not a member of nexus_migrator)') +
+    '. Run infra/scripts/db-entra-principals.sh once, before the first migration (docs/runbooks/database-entra-auth.md section 4).'
+  );
 }
 
 /**

@@ -5,6 +5,7 @@ export { runCodegen, TYPES_FILE } from './codegen.js';
 export {
   applyRoles,
   bootstrapRoles,
+  entraRolesProblem,
   migrate,
   MIGRATOR_ROLE,
   type MigrateDirection,

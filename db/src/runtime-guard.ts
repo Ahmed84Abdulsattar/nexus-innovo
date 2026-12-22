@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { pgConnectionOptions } from './entra-auth.js';
 
 type AppEnv = 'local' | 'dev' | 'prod';
 
@@ -71,13 +72,17 @@ export async function readRuntimeDatabaseFacts(client: pg.Client): Promise<Runti
   };
 }
 
-/** Connects once with the app's own URL, checks, and closes. Throws RuntimeDatabaseError on a problem. */
+/**
+ * Connects once with the app's own URL, checks, and closes. Throws RuntimeDatabaseError on a problem.
+ * It is the first connection of the process, so with DATABASE_AUTH=entra a managed identity that cannot
+ * get a token stops the start-up here with a DatabaseAuthError (no token and no connection details in it).
+ */
 export async function assertRuntimeDatabase(options: {
   url: string;
   appEnv: AppEnv;
   warn?: (message: string) => void;
 }): Promise<void> {
-  const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-boot-check' });
+  const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-boot-check' });
   await client.connect();
   let facts: RuntimeDatabaseFacts;
   try {
