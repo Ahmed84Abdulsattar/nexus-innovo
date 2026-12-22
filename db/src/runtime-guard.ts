@@ -13,6 +13,13 @@ export interface RuntimeDatabaseFacts {
   superuser: boolean;
   /** Member of nexus_migrator (directly or through another role): it owns the schema and may write anything. */
   migratorMember: boolean;
+  /**
+   * Member of the administrator role of an Azure Flexible Server (azure_pg_admin; false where that role
+   * does not exist, e.g. locally). The migrate and ops identities are; an app must never be.
+   */
+  serverAdminMember: boolean;
+  /** Role attributes an app login must not have: CREATEROLE, CREATEDB, REPLICATION, BYPASSRLS. */
+  attributes: string[];
   /** Content of public.nexus_environment, null when there is no table or no row. */
   marker: string | null;
 }
@@ -23,7 +30,9 @@ export interface RuntimeDatabaseFacts {
  * trigger and the environment marker meaningless), and must be talking to a database that belongs to its
  * APP_ENV.
  *
- *  - dev and prod: a superuser or migrator member is refused; the marker must exist and equal APP_ENV.
+ *  - dev and prod: a superuser, a member of nexus_migrator, a member of azure_pg_admin (the Entra and
+ *    password administrators of an Azure server) and a login with CREATEROLE, CREATEDB, REPLICATION or
+ *    BYPASSRLS are refused; the marker must exist and equal APP_ENV.
  *  - local: the same marker rule when a marker exists (an APP_ENV=local app must never run against a database
  *    marked dev or prod); a missing marker is fine, and an administrator login only warns, because a local
  *    `.env` may use DATABASE_URL for everything (docs/04).
@@ -40,6 +49,15 @@ export function evaluateRuntimeDatabase(
     const text = `The database login "${facts.sessionUser}" is ${facts.superuser ? 'a superuser' : 'a member of nexus_migrator'}. The API and the worker must use their own login (a member of nexus_api or nexus_worker only).`;
     (appEnv === 'local' ? warnings : problems).push(text);
   }
+  if (facts.serverAdminMember) {
+    const text = `The database login "${facts.sessionUser}" is a member of ${SERVER_ADMIN_ROLE} (an administrator of the server). The API and the worker must use their own login (a member of nexus_api or nexus_worker only).`;
+    (appEnv === 'local' ? warnings : problems).push(text);
+  }
+  // A superuser has them all and is already reported above.
+  if (!facts.superuser && facts.attributes.length > 0) {
+    const text = `The database login "${facts.sessionUser}" has ${facts.attributes.join(', ')}. The login of the API or the worker must have none of CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS.`;
+    (appEnv === 'local' ? warnings : problems).push(text);
+  }
   if (facts.marker === null) {
     if (appEnv !== 'local') {
       problems.push(
@@ -52,12 +70,36 @@ export function evaluateRuntimeDatabase(
   return { problems, warnings };
 }
 
-export async function readRuntimeDatabaseFacts(client: pg.Client): Promise<RuntimeDatabaseFacts> {
-  const who = await client.query<{ session_user: string; su: boolean; mig: boolean; t: boolean }>(`
+/** The role every administrator of an Azure Database for PostgreSQL Flexible Server is a member of. */
+export const SERVER_ADMIN_ROLE = 'azure_pg_admin';
+
+export async function readRuntimeDatabaseFacts(
+  client: pg.Client,
+  /** Tests only: another role name, so no role called azure_pg_admin has to exist on a test server. */
+  serverAdminRole: string = SERVER_ADMIN_ROLE,
+): Promise<RuntimeDatabaseFacts> {
+  const who = await client.query<{
+    session_user: string;
+    su: boolean;
+    mig: boolean;
+    adm: boolean;
+    attrs: string[];
+    t: boolean;
+  }>(
+    `
     SELECT session_user AS session_user,
            coalesce((SELECT rolsuper FROM pg_roles WHERE rolname = session_user), false) AS su,
            (to_regrole('nexus_migrator') IS NOT NULL AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')) AS mig,
-           coalesce((SELECT relowner = to_regrole('nexus_migrator') FROM pg_class WHERE oid = to_regclass('public.nexus_environment')), false) AS t`);
+           coalesce((SELECT pg_has_role(session_user, a.oid, 'MEMBER') FROM pg_roles a WHERE a.rolname = $1), false) AS adm,
+           coalesce((SELECT array_remove(ARRAY[
+                       CASE WHEN rolcreaterole THEN 'CREATEROLE' END,
+                       CASE WHEN rolcreatedb THEN 'CREATEDB' END,
+                       CASE WHEN rolreplication THEN 'REPLICATION' END,
+                       CASE WHEN rolbypassrls THEN 'BYPASSRLS' END], NULL)
+                     FROM pg_roles WHERE rolname = session_user), '{}') AS attrs,
+           coalesce((SELECT relowner = to_regrole('nexus_migrator') FROM pg_class WHERE oid = to_regclass('public.nexus_environment')), false) AS t`,
+    [serverAdminRole],
+  );
   const row = who.rows[0];
   let marker: string | null = null;
   if (row?.t === true) {
@@ -68,6 +110,8 @@ export async function readRuntimeDatabaseFacts(client: pg.Client): Promise<Runti
     sessionUser: row?.session_user ?? 'unknown',
     superuser: row?.su ?? false,
     migratorMember: row?.mig ?? false,
+    serverAdminMember: row?.adm ?? false,
+    attributes: row?.attrs ?? [],
     marker,
   };
 }
