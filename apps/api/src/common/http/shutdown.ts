@@ -12,8 +12,10 @@ export const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'];
  * - idle keep-alive connections are closed; a request that still arrives on an open connection gets
  *   Fastify's own 503 with `Connection: close`, without running any handler.
  * Only then the database pool and the LISTEN connection close (their `onApplicationShutdown`).
- * Container Apps waits 30 seconds (terminationGracePeriodSeconds) before it kills the container; the
- * longest request is bounded by the 5 s statement timeout, so that is enough.
+ * How long that can take: most requests are bounded by the 5 s statement timeout, but a CSV export may run
+ * for 60 s (EXPORT_DEADLINE_MS in modules/explorer). Container Apps therefore waits 75 seconds before it
+ * kills the container (terminationGracePeriodSeconds on the api in infra/modules/containerApps.bicep; a
+ * test in infra/scripts keeps the two numbers apart). Its default of 30 s would cut a running export.
  */
 export function enableGracefulShutdown(app: INestApplication): void {
   app.enableShutdownHooks(SHUTDOWN_SIGNALS);

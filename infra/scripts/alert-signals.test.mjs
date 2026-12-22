@@ -102,6 +102,21 @@ test('Q294: alerts are off in every environment, behind one switch, and no file 
   assert.doesNotMatch(read('docs/runbooks/alerts.md'), address);
 });
 
+test('the api gets more time to stop than its longest request needs (Q291)', () => {
+  const apps = read('infra/modules/containerApps.bicep');
+  const api = apps.slice(apps.indexOf("resource api 'Microsoft.App/containerApps"), apps.indexOf('var workerEnv'));
+  const grace = Number(/\n\s+terminationGracePeriodSeconds: (\d+)\r?\n/.exec(api)?.[1]);
+  const exportMs = Number(
+    /export const EXPORT_DEADLINE_MS = ([\d_]+);/
+      .exec(read('apps/api/src/modules/explorer/explorer.service.ts'))?.[1]
+      .replaceAll('_', ''),
+  );
+  assert.ok(exportMs >= 1000, 'EXPORT_DEADLINE_MS not found');
+  assert.ok(grace >= exportMs / 1000 + 10, `grace ${grace} s for an export of ${exportMs} ms`);
+  // Container Apps allows 600 s at most.
+  assert.ok(grace <= 600);
+});
+
 test('the web config takes plain https origins only', () => {
   const template = read('apps/web/public/staticwebapp.config.json');
   const good = { apiOrigin: 'https://api.example', signInOrigin: 'https://login.microsoftonline.com' };

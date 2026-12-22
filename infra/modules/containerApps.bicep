@@ -170,6 +170,10 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
       secrets: apiVaultRefs
     }
     template: {
+      // On SIGTERM the api finishes the requests that are running (apps/api/src/common/http/shutdown.ts).
+      // The longest one is a CSV export, at most 60 s (EXPORT_DEADLINE_MS), so the platform waits 75 s
+      // before it kills the container; its default of 30 s would cut an export.
+      terminationGracePeriodSeconds: 75
       containers: [
         {
           name: 'api'
