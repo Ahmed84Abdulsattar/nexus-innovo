@@ -142,18 +142,19 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    ADMIN="host=$PGFQDN dbname=nexus user=id-nexus-$ENV-ops sslmode=verify-full sslrootcert=system"
    ```
    If Container Instances in a VNet is not offered in UAE North, `--assign-identity` is refused for a VNet container, or `az container exec` does not work, stop and record it here; the fallback is a small VM in `snet-ops` with the same `ops` identity, reached through Azure Bastion (more cost, more setup). **Never enable public network access on Key Vault or PostgreSQL to work around this.**
-4. **Create the database roles of the identities, then migrate** (Q103 (a); the full description, the checks and what to do when it fails are in `database-entra-auth.md` sections 3 to 5). In the ops container:
+4. **Create the logins of the identities, then migrate** (Q103 (a); the full description, the checks and what to do when it fails are in `database-entra-auth.md` sections 3 to 5). In the ops container:
    ```
    API_OBJECT_ID=<apiIdentityPrincipalId> WORKER_OBJECT_ID=<workerIdentityPrincipalId> \
      bash /mnt/ops/db-entra-principals.sh "$ENV" create
    ```
-   Both ids are required (step 2): a role is bound to an identity by its object id, never by its name. It creates the three Nexus roles, a login role for the api identity (member of `nexus_api` only) and for the worker identity (member of `nexus_worker` only), and makes the migrate identity a member of `nexus_migrator`. No password is made: each process signs in with a token of its own managed identity. It must end with `ready: ...`. It is safe to run again. With a `uniqueSuffix`, set `PGFQDN` first.
+   Both ids are required (step 2): a role is bound to an identity by its object id, never by its name. It creates a login role for the api identity and one for the worker identity, **and nothing else: no other role and no grant**. No password is made: each process signs in with a token of its own managed identity. It must end with `logins ready: ...`. It is safe to run again. With a `uniqueSuffix`, set `PGFQDN` first.
+   The migrate job does the rest as its own identity: it creates the three Nexus roles and makes the api login a member of `nexus_api` only and the worker login a member of `nexus_worker` only. After the job (below), come back into the container and run the same command with `check` instead of `create`; it must end with `ready: ...`.
    Then leave the container shell with `exit` (the container keeps running) and **migrate the empty database with the migrate job** from Cloud Shell (it runs inside the VNet; without arguments its image runs the migrations, then the seeds of this environment):
    ```
    az containerapp job start -g $RG -n caj-nexus-$ENV-migrate
    az containerapp job execution list -g $RG -n caj-nexus-$ENV-migrate -o table
    ```
-   Wait for `Succeeded`; the logs are in Log Analytics (`ContainerAppConsoleLogs`). The database is new and empty, so no `--confirm-database` is needed (`db/README.md`). If the job says "the database roles of the managed identities are not set up yet", the script above has not run on this server. Then go back into the container (`az container exec` as in step 3) and do the **real Flexible Server check** of `docs/12` section 6.
+   Wait for `Succeeded`; the logs are in Log Analytics (`ContainerAppConsoleLogs`). The database is new and empty, so no `--confirm-database` is needed (`db/README.md`). If the job says "the database logins of the managed identities are not set up yet", the script above has not run on this server. Then go back into the container (`az container exec` as in step 3), run the script with `check`, and do the **real Flexible Server check** of `docs/12` section 6.
 5. **Other hand-made secrets** (section 5; dev has none until Q23 gives an ArcGIS key, so `arcgis-api-key` keeps its placeholder and `arcgisKeyConfigured` stays `false`). Type or paste the value into a silent prompt, never into a file or a command line:
    ```
    read -rs VALUE && [ -n "$VALUE" ] && printf '%s' "$VALUE" | az keyvault secret set --vault-name $KV -n arcgis-api-key --file /dev/stdin --query name -o tsv; unset VALUE
