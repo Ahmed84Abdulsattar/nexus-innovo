@@ -1,0 +1,185 @@
+# Runbook: database sign-in with Microsoft Entra (no passwords)
+
+- **For:** the person who sets up or operates a Nexus environment in Azure (backend or DevOps).
+- **Decision:** Q103, option (a), 2026-12-22: in Azure the API, the worker and the migrate job sign in to PostgreSQL as their **managed identities**, with Entra tokens. No database password is stored anywhere.
+- **Code:** `db/src/entra-auth.ts` (`@nexus/db`). **Templates:** `infra/main.bicep` (`databaseAuth`, `postgresLocalLogins`), `infra/modules/postgres.bicep`, `containerApps.bicep`, `migrateJob.bicep`. **Script:** `infra/scripts/db-entra-principals.sh`.
+- **State (2026-12-22):** written and unit-tested before anyone had Azure access. The Bicep compiles; **nothing here has run against a real Flexible Server**. Section 10 lists what must be confirmed on the first run. Record what differs in this file.
+- **Secrets:** this file holds none, and this flow creates none. Never paste a token into a chat, a PR, a log or a file. Never run these commands with `--debug` or `set -x`.
+
+Related: `azure-environment.md` (first run of an environment, the ops container), `docs/06` section 9 (roles and grants), `docs/12` section 6 (what a deployment must assert), `runbook.md` 7.7 (restore).
+
+---
+
+## 1. How it works
+
+| Process | Managed identity | PostgreSQL role it signs in as | Member of | Created by |
+|---|---|---|---|---|
+| API | `id-nexus-<env>-api` | `id-nexus-<env>-api` | `nexus_api` only | section 4 (script) |
+| Worker | `id-nexus-<env>-worker` | `id-nexus-<env>-worker` | `nexus_worker` only | section 4 (script) |
+| Migrate job | `id-nexus-<env>-migrate` | `id-nexus-<env>-migrate` | `azure_pg_admin` (an Entra administrator of the server), `nexus_migrator` | Bicep; membership of `nexus_migrator` by the script |
+| Ops container | `id-nexus-<env>-ops` | `id-nexus-<env>-ops` | `azure_pg_admin` (an Entra administrator) | Bicep |
+
+- The role name in PostgreSQL is the name of the identity. The grants stay on the three NOLOGIN roles of `db/roles.sql`; an identity only gets membership.
+- **A sign-in:** the process asks the Azure identity endpoint for a token for its own identity (scope `https://ossrdbms-aad.database.windows.net/.default`) and sends it as the password of the new connection, inside TLS. The server checks the token only when a connection opens; open connections keep working after the token expires.
+- **The token** lasts about an hour (Azure decides). `@nexus/db` keeps it in memory, gets a new one five minutes before it expires, never gives a new connection a token with less than a minute left, and never logs it. One cache per process: the pool, the API's LISTEN connection, the worker's leader-lock connection and the boot check share it.
+- **Why the migrate job is an administrator:** a migration run creates the Nexus roles when they are missing, changes rights on the database and on schema `public`, and then works as `nexus_migrator` (`db/src/admin/migrate.ts`). That needs what the password administrator had (`azure_pg_admin`). A login that is only a member of `nexus_migrator` cannot do the first part. The job's identity is used by nothing else, and the job can only go forward (`db/docker/migrate-job.mjs`).
+- **Why the ops identity is an administrator:** only an Entra administrator can create the role of another identity, and the ops container is the one place a person can reach the server (no public endpoint, `azure-environment.md` 4.1 step 3). It replaces the read of the administrator password the ops identity had before; no personal sign-in enters the container.
+- **People:** nobody signs in to the database in normal work. `postgresEntraAdmin` in the parameter file can add one Entra **group** as a further administrator for break-glass (Q107).
+
+### Settings (`docs/04` "Environment variables")
+
+| Setting | Where | Value in Azure |
+|---|---|---|
+| `DATABASE_AUTH` | api, worker, migrate job | `entra`. Unset or `password` means "use the connection string as it is": local, tests and CI are unchanged |
+| `DATABASE_URL`, `WORKER_DATABASE_URL`, `DATABASE_ADMIN_URL` | one each | `postgresql://<identity name>@<server>.postgres.database.azure.com:5432/nexus?sslmode=verify-full`: the role name, **no password**. A plain setting, not a secret |
+| `AZURE_CLIENT_ID` | api, worker, migrate job | The client id of the app's user-assigned identity (the templates set it). `DATABASE_ENTRA_CLIENT_ID` wins over it when set; with neither, the system-assigned identity is used |
+
+With `DATABASE_AUTH=entra` the process refuses to start when the URL holds a password, names no user, does not use `sslmode=verify-full`, or points at a host that is not `<server>.postgres.database.azure.com` (a token must never go to another host). The API and the worker make one connection at start-up (the boot check): an identity that cannot get a token, or has no role yet, stops the start there with a message that holds no token and no address.
+
+## 2. What the templates do
+
+`databaseAuth = 'entra'` is the default of `main.bicep` and is written in both parameter files.
+
+- `postgres.bicep` turns Entra authentication on and makes the **migrate** and **ops** identities Entra administrators of the server (plus the optional group).
+- `containerApps.bicep` gives the api and the worker `DATABASE_AUTH=entra` and a database URL without a password. They have **no database secret in Key Vault**: `database-url-api` and `database-url-worker` are not created, not referenced and not granted.
+- `migrateJob.bicep` gives the job `DATABASE_AUTH=entra`, `AZURE_CLIENT_ID` and a URL that names its identity. It gets **no `PGPASSWORD`** and no grant on `postgres-admin-password`.
+- `postgresLocalLogins` decides whether the server accepts password logins at all. It is `true` while an environment is set up (the server is created with an administrator password, kept in Key Vault as `postgres-admin-password`, used by nothing in normal work) and `false` afterwards (section 6). **Prod runs with `false`.**
+- `infra/scripts/release.mjs` checks before every release that, with `DATABASE_AUTH=entra`, each database URL is a plain setting with `sslmode=verify-full` and no password, and that no `PGPASSWORD` is set.
+
+## 3. What must exist first
+
+1. The platform is deployed (`azure-environment.md` 4.1 step 1). Check that the server lists both identities as administrators:
+   ```
+   az postgres flexible-server ad-admin list -g $RG -s $PG -o table
+   ```
+   It must show `id-nexus-$ENV-migrate` and `id-nexus-$ENV-ops` (type `ServicePrincipal`).
+2. The ops container is open and signed in as the ops identity, with `psql` 16 installed (`azure-environment.md` 4.1 step 3). The script is mounted at `/mnt/ops/db-entra-principals.sh`.
+3. **Do section 4 before the first run of the migrate job.** The script creates the three Nexus roles, so the ops identity is the one that may grant them (PostgreSQL 16: only a role with ADMIN OPTION on a role may grant it, and the creator gets that). The migrate job checks this: with `DATABASE_AUTH=entra` it stops with "the database roles of the managed identities are not set up yet" until section 4 is done. If the password administrator created the roles earlier, use section 5.
+
+## 4. One-time setup per environment
+
+In the ops container:
+
+```
+bash /mnt/ops/db-entra-principals.sh $ENV create
+```
+
+With a `uniqueSuffix`, set `PGFQDN=<server>.postgres.database.azure.com` first. The script gets a token for the ops identity (kept in `PGPASSWORD` of that shell only, never shown), connects to the `postgres` database as `id-nexus-$ENV-ops`, and runs this (it only adds what is missing, so it is safe to run again):
+
+```sql
+-- 1. The Nexus roles, when missing (the same three that db:migrate creates)
+CREATE ROLE nexus_migrator NOLOGIN;
+CREATE ROLE nexus_api NOLOGIN;
+CREATE ROLE nexus_worker NOLOGIN;
+
+-- 2. A login role for each app identity: not an administrator, no MFA (not a person)
+SELECT pgaadauth_create_principal('id-nexus-<env>-api', false, false);
+SELECT pgaadauth_create_principal('id-nexus-<env>-worker', false, false);
+
+-- 3. One Nexus role each
+GRANT nexus_api      TO "id-nexus-<env>-api";
+GRANT nexus_worker   TO "id-nexus-<env>-worker";
+GRANT nexus_migrator TO "id-nexus-<env>-migrate";
+
+-- 4. For the way back (section 7): the password administrator may grant the roles too
+GRANT nexus_migrator, nexus_api, nexus_worker TO nexusadmin WITH ADMIN OPTION;
+```
+
+- `pgaadauth_create_principal` finds the identity **by name** in the tenant. If it reports more than one match, or none, pass the principal ids of the identities (deployment outputs `apiIdentityPrincipalId`, `workerIdentityPrincipalId`): `API_OBJECT_ID=<id> WORKER_OBJECT_ID=<id> bash /mnt/ops/db-entra-principals.sh $ENV create`. The script then calls `pgaadauth_create_principal_with_oid(<name>, <id>, 'service', false, false)`.
+- These statements are **not** in `db/migrations`, `db/roles.sql` or the seeds, on purpose: they are server-wide (Q73, `pnpm db:check` refuses them there), and they name identities of one environment.
+
+The script ends with a check (also on its own: `bash /mnt/ops/db-entra-principals.sh $ENV check`). It must print `ready: ...`, and list:
+
+| Login | Member of |
+|---|---|
+| `id-nexus-<env>-api` | `{nexus_api}` and nothing else |
+| `id-nexus-<env>-worker` | `{nexus_worker}` and nothing else |
+| `id-nexus-<env>-migrate` | `azure_pg_admin`, `nexus_migrator` |
+
+and `pgaadauth_list_principals` must show the api and worker identities as **not** administrators.
+
+Then, from Cloud Shell: run the migrate job (`azure-environment.md` 4.1 step 4) and deploy the apps (step 7). The proof that it works:
+
+1. The migrate job ends `Succeeded`, and its log says `database sign-in: Microsoft Entra token (user-assigned managed identity)`.
+2. The worker log says `sign-in: Microsoft Entra token (user-assigned managed identity)` and it takes the leader lock; the API answers `/health/live` and a signed-in request works.
+3. From the ops container (a token as in section 9): `SELECT usename, application_name FROM pg_stat_activity WHERE datname = 'nexus';` shows `id-nexus-<env>-api` and `id-nexus-<env>-worker`, and no `nexusadmin`.
+4. No secret named `database-url-*` exists in Key Vault, and no app has a `PGPASSWORD`.
+
+## 5. An environment whose roles already exist
+
+If `create` stops with "This identity may not grant the Nexus roles", another login created `nexus_migrator`, `nexus_api` and `nexus_worker`: the password administrator, on an environment that was first migrated in the password mode. That login hands the right over once. In the ops container, with password logins still on:
+
+```
+export PGPASSWORD="$(az keyvault secret show --vault-name $KV -n postgres-admin-password --query value -o tsv)"
+psql "host=$PGFQDN dbname=postgres user=nexusadmin sslmode=verify-full sslrootcert=system require_auth=scram-sha-256" \
+  -c 'GRANT nexus_migrator, nexus_api, nexus_worker TO "id-nexus-'$ENV'-ops" WITH ADMIN OPTION'
+unset PGPASSWORD
+```
+
+Then run `bash /mnt/ops/db-entra-principals.sh $ENV create` again.
+
+The migrate job cannot cause this: with `DATABASE_AUTH=entra` it refuses to run until the roles exist and its identity is a member of `nexus_migrator` (`entraRolesProblem` in `db/src/admin/migrate.ts`), so it never creates the roles itself.
+
+If the environment used password logins before, remove them once the apps run with Entra: `DROP ROLE nexus_api_login, nexus_worker_login;` and delete the secrets `database-url-api` and `database-url-worker` (and their role assignments, `azure-environment.md` check 7.4).
+
+## 6. Turn password logins off
+
+Do this once the four proofs of section 4 hold. **Prod must not go live with password logins on.**
+
+1. In `infra/env/<env>.bicepparam` set `param postgresLocalLogins = false` (a PR), then deploy as in `azure-environment.md` 4.2.
+2. Check: `az postgres flexible-server show -g $RG -n $PG --query "authConfig"` says `passwordAuth: Disabled`, `activeDirectoryAuth: Enabled`.
+3. The template no longer grants the ops identity `postgres-admin-password`. Bicep never removes a grant: remove the old role assignment on that secret by hand (`azure-environment.md` check 7.4). Keep the secret itself: it is the administrator password for the way back, and no identity can read it any more.
+4. Release once more (or restart the worker, then the API) and repeat the proofs of section 4. A password sign-in must now fail: from the ops container, `psql "host=$PGFQDN dbname=nexus user=nexusadmin sslmode=verify-full sslrootcert=system" -c "select 1"` is refused (answer the password prompt with anything).
+
+## 7. The emergency way back
+
+Use it only when Entra sign-in itself is broken (an Azure incident, a deleted identity) and the apps are down. Each step is a normal deploy; none needs a change of code.
+
+1. **Password logins on, with a new administrator password.** In the parameter file set `postgresLocalLogins = true`; in the deploy shell set `NEXUS_PG_ADMIN_PASSWORD` to a new random value (`azure-environment.md` 4.1 step 1 shows how, never typed or shown); keep `databaseAuth = 'entra'`; deploy with the current images; `unset` the variable. The template sets the password on the server and stores it as a new version of `postgres-admin-password`. If the Entra side still works for some processes, nothing else changes.
+2. **Apps on password logins.** Run `infra/scripts/deploy-with-placeholders.sh $ENV database-url-api,database-url-worker` (an Owner, as on a first run), open the ops container, run `bash /mnt/ops/app-logins.sh $ENV create` (it creates `nexus_api_login` and `nexus_worker_login`, members of one role each, and writes the two URLs; `nexusadmin` may grant the roles because of step 4 of section 4), delete the container. Then set `databaseAuth = 'password'` in the parameter file and deploy: the apps read `DATABASE_URL` and `WORKER_DATABASE_URL` from Key Vault again and the migrate job gets `PGPASSWORD`.
+3. **Back to Entra** when the cause is fixed: `databaseAuth = 'entra'`, deploy, proofs of section 4, drop the two login roles and the two secrets (section 5, last paragraph), then section 6 again.
+
+A broken release is not a reason for this: use the way back of `release.md` section 5. A lost identity is repaired faster by a redeploy of the template (the identities are in `identities.bicep`) followed by section 4: a re-created identity has a **new** object id, so drop its old role first (`DROP ROLE "id-nexus-<env>-api";`) and let the script create it again.
+
+## 8. Rotation
+
+**There is nothing to rotate.** No database password of an app exists; Azure issues and renews the tokens. The 90-day rotation of `database-url-api` and `database-url-worker` (`runbook.md` 7.6) ends with this change.
+
+- The administrator password (`postgres-admin-password`) exists only for the way back. While password logins are off it cannot be used. Rotate it when section 7 is used (step 1 does that), not on a schedule.
+- Restarting an app is never needed for a token: every new connection gets a valid one.
+
+## 9. Checks and problems
+
+A token for ad-hoc `psql` in the ops container (as the ops identity; it lasts about an hour; `unset PGPASSWORD` when done):
+
+```
+export PGPASSWORD="$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)"
+ADMIN="host=$PGFQDN dbname=nexus user=id-nexus-$ENV-ops sslmode=verify-full sslrootcert=system"
+psql "$ADMIN" -c "SELECT current_user"
+```
+
+| What you see | Meaning | Do |
+|---|---|---|
+| Start-up stops with `Could not get a Microsoft Entra token for the database sign-in (DATABASE_AUTH=entra): CredentialUnavailableError` | The app has no usable managed identity | Check the identity is assigned to the app and `AZURE_CLIENT_ID` is its client id (`az containerapp show ... --query identity`). Redeploy the template |
+| The same with `AuthenticationError`, or `AggregateAuthenticationError` | Entra refused the token request | Usually a wrong client id, or the identity was deleted and re-created. Redeploy, then section 4 |
+| `password authentication failed for user "id-nexus-<env>-api"` (SQLSTATE 28P01), or `role ... does not exist` (28000) | The server knows no Entra role for this identity, or the role belongs to an older identity with the same name | Section 4 (`check`, then `create`; drop a stale role first) |
+| `Database check failed: The database login ... is a member of nexus_migrator` | An app identity got the wrong membership | `REVOKE nexus_migrator FROM "<login>";` as the ops identity; it must be a member of its one role only |
+| `DATABASE_URL must not hold a password when DATABASE_AUTH=entra`, `... must point at <server>.postgres.database.azure.com ...`, `... must use sslmode=verify-full ...` | A hand-made setting | Remove it; the templates write these settings. `release.mjs` refuses unknown settings |
+| The migrate job stops with `the database roles of the managed identities are not set up yet` | Section 4 was not done on this server | Section 4, then start the job again |
+| The migrate job fails with `permission denied` or `must be owner of database` | The migrate identity is not an administrator of the server | Section 3 item 1 (`ad-admin list`); redeploy the template |
+| Sign-ins fail about an hour after a start, new connections only | Should not happen (tokens are renewed); it would mean the identity endpoint is failing | The log shows `DatabaseAuthError` with the class of the Azure error. If Azure is at fault and it lasts, section 7 |
+
+Server-side sign-in failures are in Log Analytics (`AzureDiagnostics | where ResourceProvider == "MICROSOFT.DBFORPOSTGRESQL" and Message contains "authentication failed"`).
+
+## 10. Not yet checked on a real server
+
+Nothing below could be tested without Azure. Confirm each on the first run on dev and record the result here.
+
+1. A user-assigned managed identity can be an Entra administrator through Bicep (`principalType: 'ServicePrincipal'`, `principalName` = the identity name), two of them plus a group, and they deploy one after the other without a conflict.
+2. The ops identity, as that administrator, may `CREATE ROLE`, run `pgaadauth_create_principal` from the `postgres` database, and grant the roles it created.
+3. `pgaadauth_create_principal` finds a managed identity by its name. If not, use the object ids (section 4).
+4. The migrate identity can do what `migrate()` does on a database created by the template: `GRANT`/`REVOKE` on the database and on schema `public`, `SET ROLE nexus_migrator`, the migrations, `roles.sql`, the seeds. (The same question was open for the password administrator: `docs/12` section 6, "Real Flexible Server check".)
+5. `az account get-access-token --resource-type oss-rdbms` works for the ops identity inside the ops container, and `psql` accepts the token through `PGPASSWORD`.
+6. The token lifetime the server accepts, and that connections opened earlier stay usable after it (documented by Microsoft; watch the worker for a day).
+7. `passwordAuth: Disabled` on a server that was created with an administrator password, and turning it on again with a new password (section 7 step 1).
+8. After a point-in-time restore to a new server (`runbook.md` 7.7): the roles and memberships come with the backup; the Entra administrators and the app settings come from the template pointing at the new server.

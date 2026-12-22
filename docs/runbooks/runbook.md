@@ -318,11 +318,11 @@ Users keep seeing the last values with their times while this is going on.
 
 ### 7.6 Rotating secrets in Key Vault [waiting for Azure]
 
-These secrets are in Key Vault: the DATOMS token (prod), the ArcGIS key and the database URLs of the api and worker. The apps reach Key Vault with their managed identities, but they sign in to PostgreSQL with **interim password logins** kept in Key Vault (`database-url-api`, `database-url-worker`; Q103) until `@nexus/db` supports Entra tokens. **Rotate every 90 days** (`docs/08` §6).
+These secrets are in Key Vault: the DATOMS token (prod) and the ArcGIS key. **Rotate every 90 days** (`docs/08` §6). **The database sign-in has no secret and nothing to rotate:** the api, the worker and the migrate job sign in to PostgreSQL with Entra tokens of their managed identities (Q103 (a), `database-entra-auth.md`). The secrets `database-url-api` and `database-url-worker` exist only in the password mode, the way back of that runbook (section 7).
 
 Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Every write happens from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session.
 
-1. Add the new value as a **new version** of the secret, from the ops container. Never edit or reuse an old value. For a database login, rotate it with the loop of `azure-environment.md` 4.1 step 4 (it changes the password in PostgreSQL and writes the new URL); see its section 6.
+1. Add the new value as a **new version** of the secret, from the ops container. Never edit or reuse an old value. A database login has no secret to rotate (`database-entra-auth.md` section 8); only in the password mode, rotate it with `app-logins.sh` (`azure-environment.md` section 6).
 2. Restart the app that reads it. A new Container App revision reads the new version.
 
    | Secret | Read by |
@@ -350,7 +350,7 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
    - The templates derive the server name (`psql-nexus-<env>`). S8-02 decides how they adopt the restored server: a template parameter for the server name, or a redeploy that moves the name back. Until then a redeploy still points the migrate job's `DATABASE_ADMIN_URL` at the old server.
 2. Check the marker: `SELECT environment FROM public.nexus_environment;` must say `prod` for a prod restore. A restore carries the marker, so a copy of prod stays prod, and the dev seeds refuse it.
 3. Check the roles and the logins of the API and worker principals (members of `nexus_api` and `nexus_worker` only). Both apps refuse to boot otherwise.
-4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server: from the ops container, `PGFQDN=<new server fqdn> bash /mnt/ops/app-logins.sh <env> rotate worker`, then the same for `api` (new passwords, and `database-url-*` rewritten with the new host; `azure-environment.md` section 6). Restart the worker first, then the API.
+4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server. They are plain settings written by the template (no password: the apps sign in with Entra, `database-entra-auth.md`), so this is the template adopting the restored server (item 1). The roles of the identities and their memberships come with the backup; the Entra administrators of the new server come from the template. Check with `PGFQDN=<new server fqdn> bash /mnt/ops/db-entra-principals.sh <env> check` from the ops container. Restart the worker first, then the API.
 5. Check:
    - the worker takes the leader lock;
    - `maintenance` creates any missing partitions;
