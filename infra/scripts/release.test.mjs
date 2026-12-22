@@ -338,6 +338,11 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
       (s) => (find(s.job.env, 'DATABASE_WORKER_LOGIN').value = 'id-nexus-dev-api'),
       /job: DATABASE_WORKER_LOGIN must be the login in WORKER_DATABASE_URL of the worker/,
     ],
+    // The administrator login that gets ADMIN OPTION can never be an app login.
+    [
+      (s) => s.job.env.push({ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: 'id-nexus-dev-api' }),
+      /job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login/,
+    ],
     // M2: one mode for all three.
     [
       (s) => (s.worker.env = s.worker.env.filter((v) => v.name !== 'DATABASE_AUTH')),
@@ -354,6 +359,9 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
     );
     assert.ok(!problems.join(' ').includes('plain-key'), 'a problem names the setting, not its value');
   }
+  const withAdmin = entra();
+  withAdmin.job.env.push({ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: 'nexusadmin' });
+  assert.deepEqual(settingProblems('dev', withAdmin), []);
   // application_name and connect_timeout are the two extra parameters that are allowed.
   const allowed = entra();
   plus(allowed, 'application_name=nexus-api&connect_timeout=10');

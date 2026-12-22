@@ -65,6 +65,12 @@ var entraEnv = databaseAuth == 'entra'
       envValue('DATABASE_WORKER_LOGIN', workerIdentityName)
     ]
   : []
+// While the server has a password administrator (password logins on) and the job signs in with Entra, the job
+// gives that login ADMIN OPTION on the three Nexus roles, so the emergency way back can grant them
+// (db/src/admin/migrate.ts, grantAdminOption). No password administrator (prod): nothing extra is granted.
+var adminLoginEnv = databaseAuth == 'entra' && localLogins
+  ? [envValue('DATABASE_PASSWORD_ADMIN_LOGIN', postgresAdminLogin)]
+  : []
 var databaseUser = databaseAuth == 'entra' ? identityName : postgresAdminLogin
 
 resource job 'Microsoft.App/jobs@2024-03-01' = {
@@ -118,6 +124,7 @@ resource job 'Microsoft.App/jobs@2024-03-01' = {
               )
             ],
             entraEnv,
+            adminLoginEnv,
             passwordEnv
           )
         }

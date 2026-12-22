@@ -42,6 +42,12 @@ export interface MigrateOptions {
    * DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN of process.env (set by infra/modules/migrateJob.bicep).
    */
   appLogins?: AppLogins;
+  /**
+   * The password administrator login of the server, when one exists. Defaults to DATABASE_PASSWORD_ADMIN_LOGIN
+   * of process.env (set by infra/modules/migrateJob.bicep while password logins are on). The job gives it
+   * ADMIN OPTION on the three Nexus roles, for the emergency way back. Unset: nothing extra is granted.
+   */
+  adminLogin?: string | undefined;
   log?: (message: string) => void;
 }
 
@@ -79,6 +85,7 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     parseDatabaseAuth(process.env).mode === 'entra'
       ? (options.appLogins ?? parseAppLogins(process.env))
       : undefined;
+  const adminLogin = 'adminLogin' in options ? options.adminLogin : parseAdminLogin(process.env, appLogins);
   const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-migrate' });
   await client.connect();
   try {
@@ -89,6 +96,9 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     await bootstrapRoles(client);
     if (appLogins !== undefined) {
       for (const granted of await grantAppRoles(client, appLogins)) log(`granted ${granted}`);
+    }
+    if (adminLogin !== undefined) {
+      for (const granted of await grantAdminOption(client, adminLogin)) log(`granted ${granted}`);
     }
     await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
     if (upEnv !== undefined) {
@@ -192,6 +202,70 @@ export function parseAppLogins(env: Record<string, string | undefined>): AppLogi
     );
   }
   return logins;
+}
+
+/** The setting of the migrate job that names the password administrator login, when the server has one. */
+export const ADMIN_LOGIN_SETTING = 'DATABASE_PASSWORD_ADMIN_LOGIN';
+
+/**
+ * Reads and checks DATABASE_PASSWORD_ADMIN_LOGIN. Unset or empty: undefined, and nothing extra is granted. The
+ * name is checked like the app logins (it ends up in GRANT statements), and must not be one of them.
+ */
+export function parseAdminLogin(
+  env: Record<string, string | undefined>,
+  appLogins?: AppLogins,
+): string | undefined {
+  const value = env[ADMIN_LOGIN_SETTING];
+  if (value === undefined || value === '') return undefined;
+  if (!LOGIN_NAME.test(value) || RESERVED_LOGIN.test(value)) {
+    throw new Error(
+      `${ADMIN_LOGIN_SETTING} must be the name of the administrator login: letters, digits, - and _ only, at most 63 characters, and not a Nexus or server role.`,
+    );
+  }
+  const lower = value.toLowerCase();
+  if (appLogins !== undefined && [appLogins.api, appLogins.worker].some((l) => l.toLowerCase() === lower)) {
+    throw new Error(`${ADMIN_LOGIN_SETTING} must not be the login of the api or the worker.`);
+  }
+  return value;
+}
+
+/**
+ * Gives the password administrator login ADMIN OPTION on nexus_migrator, nexus_api and nexus_worker, where it
+ * does not hold it yet. PostgreSQL 16 lets only a holder of ADMIN OPTION grant a role, and the creator of the
+ * Nexus roles is the login of the migrate job; without this, the emergency way back (password logins, made by
+ * infra/scripts/app-logins.sh as the administrator; docs/runbooks/database-entra-auth.md section 7) could not
+ * grant the roles. Run after bootstrapRoles, as the administrator connection. Idempotent. Grants nothing when
+ * the login does not exist on this server, or is the login of this connection. Returns what it granted.
+ */
+export async function grantAdminOption(client: pg.Client, adminLogin: string): Promise<string[]> {
+  const granted: string[] = [];
+  await client.query('SELECT pg_advisory_lock($1)', [BOOTSTRAP_LOCK.toString()]);
+  try {
+    const res = await client.query<{ role: string; statement: string }>(
+      `SELECT r.rolname AS role, format('GRANT %I TO %I WITH ADMIN OPTION', r.rolname, a.rolname) AS statement
+       FROM pg_roles a
+       JOIN pg_roles r ON r.rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')
+       WHERE a.rolname = $1 AND a.rolname <> current_user
+         AND NOT EXISTS (SELECT 1 FROM pg_auth_members m
+                         WHERE m.roleid = r.oid AND m.member = a.oid AND m.admin_option)
+       ORDER BY r.rolname`,
+      [adminLogin],
+    );
+    for (const row of res.rows) {
+      try {
+        await client.query(row.statement);
+      } catch (error) {
+        throw new Error(
+          `Could not give the login named by ${ADMIN_LOGIN_SETTING} ADMIN OPTION on ${row.role}: ${error instanceof Error ? error.message : String(error)}. ` +
+            'This login must hold ADMIN OPTION on the Nexus roles itself: it has it when it created them (docs/runbooks/database-entra-auth.md section 5).',
+        );
+      }
+      granted.push(`ADMIN OPTION on ${row.role} to the administrator login`);
+    }
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);
+  }
+  return granted;
 }
 
 /**

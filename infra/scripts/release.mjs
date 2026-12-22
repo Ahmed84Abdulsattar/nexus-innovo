@@ -88,7 +88,7 @@ export const KNOWN_SETTINGS = {
   job: [
     ...SHARED,
     ...['DATABASE_ADMIN_URL', 'DATABASE_AUTH', 'AZURE_CLIENT_ID', 'PGPASSWORD'],
-    ...['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN'],
+    ...['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN', 'DATABASE_PASSWORD_ADMIN_LOGIN'],
   ],
 };
 /** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
@@ -233,6 +233,17 @@ export function settingProblems(environment, { api, worker, job }, { allowPasswo
       expect(entry(job.env, setting) === undefined, `job: ${setting} is only for DATABASE_AUTH=entra`);
     }
   }
+  // Optional: the password administrator login, which the job gives ADMIN OPTION on the Nexus roles.
+  const adminLogin = entry(job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN');
+  expect(
+    adminLogin === undefined ||
+      (!adminLogin.secretRef &&
+        /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(adminLogin.value ?? '') &&
+        value(job.env, 'DATABASE_AUTH') === 'entra' &&
+        adminLogin.value !== value(job.env, 'DATABASE_API_LOGIN') &&
+        adminLogin.value !== value(job.env, 'DATABASE_WORKER_LOGIN')),
+    'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login (a plain setting, only with DATABASE_AUTH=entra, not an app login)',
+  );
   const modes = [api, worker, job].map((c) => value(c.env, 'DATABASE_AUTH') ?? 'password');
   expect(
     new Set(modes).size === 1,

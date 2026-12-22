@@ -3,13 +3,16 @@ export { adminTarget, explainAdminError, runScript } from './cli.js';
 export { checkSchema, diffLines, normalizeDump, type CheckResult } from './check.js';
 export { runCodegen, TYPES_FILE } from './codegen.js';
 export {
+  ADMIN_LOGIN_SETTING,
   APP_LOGIN_SETTINGS,
   applyRoles,
   bootstrapRoles,
   entraRolesProblem,
+  grantAdminOption,
   grantAppRoles,
   migrate,
   MIGRATOR_ROLE,
+  parseAdminLogin,
   parseAppLogins,
   type AppLogins,
   type MigrateDirection,
