@@ -3,7 +3,9 @@
 #   audit:   `pnpm audit` on main, as in ci.yml, but without waiting for a commit.
 #   images:  the images that dev and prod run, by digest, from the release records (release.json) that
 #            release.yml keeps for 90 days. Prod runs the very digests that ran in dev, so all of them are
-#            read from the dev registry. The job needs no approval and changes nothing.
+#            read from the dev registry. The job needs no approval and changes nothing: it signs in through
+#            the GitHub environment `scan`, whose identity may only pull from the dev registry (AcrPull).
+#            It cannot push an image, change an app or read a secret (release.md section 2).
 # Before the first release there is no record: the run says so, skips the image job and ends green.
 # A failed run sends GitHub's usual mail to the person who last changed this file. What to do then:
 # docs/runbooks/release.md section 6.
@@ -37,9 +39,9 @@ jobs:
           node-version-file: .nvmrc
       - run: pnpm audit --audit-level high
 
-  # Reads GitHub only. It has no environment: GitHub would create a missing environment `dev` by itself,
-  # without protection (release.md section 2). The image job below starts only when a release exists, and a
-  # release exists only when the environment is protected (deploy-dev.yml checks it).
+  # Reads GitHub only. It has no environment: GitHub would create a missing environment `scan` by itself,
+  # without protection (release.md section 2). The image job below starts only when a release exists and
+  # this job has seen that `scan` is limited to the branch main.
   records:
     # A schedule always runs on the default branch; a run by hand from another branch does nothing.
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -47,11 +49,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
+      contents: read
     outputs:
       found: ${{ steps.find.outputs.found }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # The newest successful run of each deploy workflow that kept a record. A push-only run keeps none.
       - name: Find the release records
         id: find
@@ -74,6 +80,9 @@ jobs:
             echo "::notice::No release record yet: nothing is released, so there is no image to scan."
           fi
           echo "found=$found" >> "$GITHUB_OUTPUT"
+      - name: The GitHub environment scan is limited to main
+        if: ${{ steps.find.outputs.found == 'true' }}
+        run: node infra/scripts/release-checks.mjs environment scan
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ steps.find.outputs.found == 'true' }}
         with:
@@ -87,8 +96,8 @@ jobs:
     if: ${{ needs.records.outputs.found == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # The pipeline identity of dev (OIDC, no stored credential). It is used to pull, nothing else.
-    environment: dev
+    # An identity of its own (OIDC, no stored credential) that can only pull from the dev registry.
+    environment: scan
     permissions:
       contents: read
       id-token: write

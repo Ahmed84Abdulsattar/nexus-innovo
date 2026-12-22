@@ -527,3 +527,34 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
     }
   }
 });
+
+test('review L1: the weekly scan has an environment of its own, limited to main', () => {
+  const scan = {
+    'environments/scan': {
+      deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+      protection_rules: [{ type: 'branch_policy' }],
+    },
+    'environments/scan/deployment-branch-policies': {
+      total_count: 1,
+      branch_policies: [{ name: 'main', type: 'branch' }],
+    },
+  };
+  checks(scan).environment('scan');
+  // GitHub made it by itself, open to every branch: refused before the image job can sign in.
+  const open = set(scan, 'environments/scan', { deployment_branch_policy: null });
+  assert.throws(() => checks(open).environment('scan'), /Selected branches/);
+  assert.throws(() => checks({}).environment('scan'), /does not exist/);
+  assert.throws(() => checks(scan).environment('staging'), /dev, prod or scan/);
+
+  const weekly = readFileSync(new URL('../../.github/workflows/weekly-scan.yml', import.meta.url), 'utf8');
+  // The only job that signs in uses `scan`, never the identity that can release.
+  assert.deepEqual(
+    [...weekly.matchAll(/^ {4}environment: (\S+)$/gm)].map((m) => m[1]),
+    ['scan'],
+  );
+  const records = weekly.slice(weekly.indexOf('\n  records:\n'), weekly.indexOf('\n  images:\n'));
+  assert.ok(records.includes('release-checks.mjs environment scan'));
+  assert.ok(!records.includes('id-token'));
+  const images = weekly.slice(weekly.indexOf('\n  images:\n'));
+  assert.match(images, /needs: records\n\s+if: \$\{\{ needs\.records\.outputs\.found == 'true' \}\}/);
+});

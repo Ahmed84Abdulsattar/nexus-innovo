@@ -1,6 +1,6 @@
 // The checks around a release (S0-03; security review H1, M1, M3, M5, L2). Used by the workflows only.
 //
-//   environment <dev|prod>    is the GitHub environment protected as release.md section 2 says?
+//   environment <dev|prod|scan>  is the GitHub environment protected as release.md section 2 says?
 //   dev-commit                deploy-dev: started from main, commit on main, CI passed
 //   prod-run                  deploy-prod: the dev run is real; prints what the approver must know
 //   web-info <folder>         build-web: writes down which addresses the web app was built with
@@ -37,7 +37,8 @@ export function createChecks({ gh, az, variables, log }) {
   const api = (path) => gh(`repos/${repository}/${path}`);
 
   function environment(name) {
-    names(name); // dev or prod, nothing else
+    // dev and prod release; scan only reads the dev registry for the weekly scan. Nothing else exists.
+    need(['dev', 'prod', 'scan'].includes(name), 'the environment must be dev, prod or scan');
     let found;
     try {
       found = api(`environments/${name}`);
