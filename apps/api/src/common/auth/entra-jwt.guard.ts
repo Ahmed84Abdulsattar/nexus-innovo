@@ -133,9 +133,11 @@ export class EntraJwtGuard implements CanActivate {
     // ADR 0008: groups come only from the "groups assigned to the application" claim. A token
     // with an overage marker instead of `groups` is refused and logged for an admin. No Graph call.
     const claimNames = payload['_claim_names'];
+    // `hasgroups` is a JSON boolean in Entra tokens; the text form is refused as well (fail closed).
+    const hasGroups = payload['hasgroups'] === true || payload['hasgroups'] === 'true';
     const overage =
       (typeof claimNames === 'object' && claimNames !== null && 'groups' in claimNames) ||
-      (payload['hasgroups'] === true && payload['groups'] === undefined);
+      (hasGroups && payload['groups'] === undefined);
     if (overage) {
       this.logger.warn(
         `Group overage in token of user ${oid}: refused (403). Assign fewer groups to the app registration (ADR 0008).`,

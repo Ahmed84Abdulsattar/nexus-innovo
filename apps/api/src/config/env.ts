@@ -206,6 +206,25 @@ const envSchema = z
         message: 'AUTH_MODE=dev is allowed only with a database on this machine (localhost)',
       });
     }
+    // The fake ids of local sign-in are not a tenant: with them every request would end in 503
+    // (no such JWKS). Refuse them at startup so a deploy with placeholders fails where it is seen.
+    if (env.APP_ENV !== 'local') {
+      const fake = new Set<string>(Object.values(DEV_ENTRA_DEFAULTS).map((v) => v.toLowerCase()));
+      for (const name of [
+        'ENTRA_TENANT_ID',
+        'ENTRA_API_CLIENT_ID',
+        'ENTRA_WEB_CLIENT_ID',
+      ] as const) {
+        if (fake.has(env[name].toLowerCase())) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [name],
+            message:
+              'is the placeholder id of local sign-in; when APP_ENV is dev or prod it must be the real id from the Entra app registration (docs/runbooks/entra-app-registration.md)',
+          });
+        }
+      }
+    }
     if (
       env.ENTRA_JWKS_URL !== undefined &&
       env.APP_ENV !== 'local' &&
