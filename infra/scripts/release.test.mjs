@@ -16,57 +16,90 @@ const options = {
 };
 const ORIGIN = 'https://web.example';
 
-const variables = (environment) => ({
-  api: {
-    env: [
-      { name: 'APP_ENV', value: environment },
-      { name: 'CORS_ALLOWED_ORIGINS', value: ORIGIN },
-      { name: 'TRUST_PROXY', value: '1' },
-      { name: 'NODE_ENV', value: 'production' },
-      { name: 'ENTRA_TENANT_ID', value: 'tenant' },
-      { name: 'ENTRA_API_CLIENT_ID', value: 'api' },
-      { name: 'ENTRA_API_AUDIENCE', value: 'api://nexus-api' },
-      { name: 'ENTRA_WEB_CLIENT_ID', value: 'web' },
-      { name: 'DATABASE_URL', secretRef: 'database-url-api' },
-    ],
-    image: image('api', 0),
-    targetPort: 3000,
-    fqdn: 'api.example',
-    customDomains: null,
-  },
-  worker: {
-    env: [
-      { name: 'APP_ENV', value: environment },
-      { name: 'NODE_ENV', value: 'production' },
-      { name: 'WORKER_DATABASE_URL', secretRef: 'database-url-worker' },
-      ...(environment === 'prod' ? [{ name: 'DATOMS_TOKEN', secretRef: 'datoms-token' }] : []),
-      { name: 'DATOMS_LIVE', value: environment === 'prod' ? 'true' : 'false' },
-      { name: 'DATOMS_MAX_SHARE_CEILING', value: environment === 'prod' ? '1' : '0.1' },
-    ],
-    image: image('worker', 0),
-    minReplicas: 1,
-    maxReplicas: 1,
-  },
-  job: {
-    name: 'migrate',
-    env: [
-      { name: 'APP_ENV', value: environment },
-      { name: 'NODE_ENV', value: 'production' },
-      {
-        name: 'DATABASE_ADMIN_URL',
-        value: 'postgresql://nexusadmin@db.example:5432/nexus?sslmode=verify-full',
-      },
-      { name: 'PGPASSWORD', secretRef: 'postgres-admin-password' },
-    ],
-    image: image('migrate', 0),
-  },
-});
+const HOST = 'psql-nexus-dev.postgres.database.azure.com';
+const role = (name) => `postgresql://id-nexus-dev-${name}@${HOST}:5432/nexus?sslmode=verify-full`;
+
+/** The settings the templates write: password sign-in (the way back), or Entra (Q103 (a), the default). */
+const variables = (environment, auth = environment === 'prod' ? 'entra' : 'password') => {
+  const entra = auth === 'entra';
+  const mode = entra ? [{ name: 'DATABASE_AUTH', value: 'entra' }] : [];
+  return {
+    api: {
+      env: [
+        { name: 'APP_ENV', value: environment },
+        { name: 'CORS_ALLOWED_ORIGINS', value: ORIGIN },
+        { name: 'TRUST_PROXY', value: '1' },
+        { name: 'NODE_ENV', value: 'production' },
+        { name: 'ENTRA_TENANT_ID', value: 'tenant' },
+        { name: 'ENTRA_API_CLIENT_ID', value: 'api' },
+        { name: 'ENTRA_API_AUDIENCE', value: 'api://nexus-api' },
+        { name: 'ENTRA_WEB_CLIENT_ID', value: 'web' },
+        entra
+          ? { name: 'DATABASE_URL', value: role('api') }
+          : { name: 'DATABASE_URL', secretRef: 'database-url-api' },
+        ...mode,
+      ],
+      image: image('api', 0),
+      targetPort: 3000,
+      fqdn: 'api.example',
+      customDomains: null,
+    },
+    worker: {
+      env: [
+        { name: 'APP_ENV', value: environment },
+        { name: 'NODE_ENV', value: 'production' },
+        entra
+          ? { name: 'WORKER_DATABASE_URL', value: role('worker') }
+          : { name: 'WORKER_DATABASE_URL', secretRef: 'database-url-worker' },
+        ...mode,
+        ...(environment === 'prod' ? [{ name: 'DATOMS_TOKEN', secretRef: 'datoms-token' }] : []),
+        { name: 'DATOMS_LIVE', value: environment === 'prod' ? 'true' : 'false' },
+        { name: 'DATOMS_MAX_SHARE_CEILING', value: environment === 'prod' ? '1' : '0.1' },
+      ],
+      image: image('worker', 0),
+      minReplicas: 1,
+      maxReplicas: 1,
+    },
+    job: {
+      name: 'migrate',
+      env: [
+        { name: 'APP_ENV', value: environment },
+        { name: 'NODE_ENV', value: 'production' },
+        ...(entra
+          ? [
+              { name: 'DATABASE_ADMIN_URL', value: role('migrate') },
+              ...mode,
+              { name: 'AZURE_CLIENT_ID', value: 'client-id' },
+            ]
+          : [
+              {
+                name: 'DATABASE_ADMIN_URL',
+                value: `postgresql://nexusadmin@${HOST}:5432/nexus?sslmode=verify-full`,
+              },
+              { name: 'PGPASSWORD', secretRef: 'postgres-admin-password' },
+            ]),
+      ],
+      image: image('migrate', 0),
+    },
+  };
+};
 
 /** Answers the az calls of release.mjs and keeps the changing ones, in order. */
-function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, broken = [] } = {}) {
-  const state = variables(environment);
+function fake({
+  environment = 'dev',
+  auth,
+  jobs = {},
+  restarts = 0,
+  me = 401,
+  change,
+  broken = [],
+  allowPasswordMode = false,
+  passwordAuth = 'Disabled',
+} = {}) {
+  const state = variables(environment, auth);
   change?.(state);
   const calls = [];
+  const reads = [];
   const lines = [];
   let active = ['old-worker'];
   let clock = 0;
@@ -78,6 +111,10 @@ function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, 
     const flag = (f) => args[args.indexOf(f) + 1];
     const fails = broken.find((words) => is(...words.split(' ')));
     if (fails) throw new Error(`Command failed: az ${args.join(' ')}`);
+    if (is('flexible-server', 'list')) {
+      reads.push('password logins');
+      return JSON.stringify([{ name: 'psql-nexus-prod', passwordAuth }]);
+    }
     if (is('job', 'show')) return JSON.stringify({ containers: [state.job], volumes: null });
     if (is('job', 'execution', 'show')) return jobs[state.last] ?? 'Succeeded\n';
     if (is('job', 'update')) return (calls.push('job image'), '');
@@ -116,10 +153,11 @@ function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, 
         if (started) calls.push((state.last = started[1]));
       },
       now: () => clock,
+      allowPasswordMode,
     },
     environment,
   );
-  return { release, calls, lines };
+  return { release, calls, reads, lines };
 }
 
 test('a normal release: worker off, migrate, seed, new worker, new api', async () => {
@@ -216,7 +254,7 @@ test('unsafe settings stop the release before anything changes', async () => {
     [(s) => set(s.job.env, 'PGPASSWORD', 'plain-key'), /PGPASSWORD must be a Key Vault/],
     [
       (s) => set(s.job.env, 'DATABASE_ADMIN_URL', 'postgresql://a:plain-key@db/nexus'),
-      /DATABASE_ADMIN_URL must use/,
+      /DATABASE_ADMIN_URL must name a role/,
     ],
     [(s) => set(s.api.env, 'AUTH_MODE', 'dev'), /AUTH_MODE must not be set/],
     [(s) => set(s.api.env, 'APP_ENV', 'prod'), /APP_ENV must be dev/],
@@ -234,40 +272,124 @@ test('unsafe settings stop the release before anything changes', async () => {
     });
     assert.deepEqual(calls, []);
   }
-  assert.equal(settingProblems('prod', variables('dev')).length, 6);
+  // The six differences between dev and prod settings (both with Entra sign-in; M2 adds three without).
+  assert.equal(settingProblems('prod', variables('dev', 'entra')).length, 6);
+  assert.equal(settingProblems('prod', variables('dev')).length, 9);
 });
 
 test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings without a password', () => {
-  const role = (name) => `postgresql://id-nexus-dev-${name}@db.example:5432/nexus?sslmode=verify-full`;
-  const entra = () => {
-    const state = variables('dev');
-    const swap = (list, name, value) => {
-      list.splice(list.findIndex((v) => v.name === name), 1, { name, value });
-      list.push({ name: 'DATABASE_AUTH', value: 'entra' });
-    };
-    swap(state.api.env, 'DATABASE_URL', role('api'));
-    swap(state.worker.env, 'WORKER_DATABASE_URL', role('worker'));
-    swap(state.job.env, 'DATABASE_ADMIN_URL', role('migrate'));
-    state.job.env = state.job.env.filter((v) => v.name !== 'PGPASSWORD');
-    state.job.env.push({ name: 'AZURE_CLIENT_ID', value: 'client-id' });
-    return state;
-  };
+  const entra = () => variables('dev', 'entra');
   assert.deepEqual(settingProblems('dev', entra()), []);
+  assert.deepEqual(settingProblems('prod', variables('prod')), []);
 
   const find = (list, name) => list.find((v) => v.name === name);
+  const url = (s, value) => (find(s.api.env, 'DATABASE_URL').value = value);
+  const plus = (s, parameter) => url(s, `${role('api')}&${parameter}`);
+  const unsafe = /api: DATABASE_URL must name a role/;
   const cases = [
-    [(s) => (find(s.api.env, 'DATABASE_URL').value = 'postgresql://a:plain-key@db.example/nexus?sslmode=verify-full'), /api: DATABASE_URL must use/],
-    [(s) => (find(s.worker.env, 'WORKER_DATABASE_URL').value = 'postgresql://a@db.example/nexus'), /worker: WORKER_DATABASE_URL must use/],
-    [(s) => s.job.env.push({ name: 'PGPASSWORD', secretRef: 'postgres-admin-password' }), /job: PGPASSWORD must not be set/],
-    [(s) => (find(s.api.env, 'DATABASE_AUTH').value = 'none'), /api: DATABASE_AUTH must be entra or not set/],
+    [(s) => url(s, `postgresql://a:plain-key@${HOST}/nexus?sslmode=verify-full`), unsafe],
+    [(s) => url(s, `postgresql://${HOST}/nexus?sslmode=verify-full`), unsafe],
+    [(s) => url(s, 'postgresql://a@db.example/nexus?sslmode=verify-full'), unsafe],
+    [(s) => url(s, `postgresql://a@${HOST}.example.net/nexus?sslmode=verify-full`), unsafe],
+    [(s) => url(s, `postgresql://a@${HOST}/nexus`), unsafe],
+    [(s) => url(s, `postgresql://a@${HOST}/nexus?sslmode=require`), unsafe],
+    // Security review M1: no parameter outside the allow-list, and nothing twice.
+    [(s) => plus(s, 'sslmode=verify-full'), unsafe],
+    [(s) => plus(s, 'sslmode=disable'), unsafe],
+    [(s) => plus(s, 'connectionString=postgres%3A%2F%2Fplain-key.example%2Fnexus'), unsafe],
+    [(s) => plus(s, 'host=plain-key.example'), unsafe],
+    [(s) => plus(s, 'sslrootcert=%2Ftmp%2Fplain-key.pem'), unsafe],
+    [(s) => plus(s, 'sslcert=%2Ftmp%2Fplain-key.crt'), unsafe],
+    [(s) => plus(s, 'sslkey=%2Ftmp%2Fplain-key.key'), unsafe],
+    [(s) => plus(s, 'options=-c%20role%3Dplain-key'), unsafe],
+    [(s) => (find(s.api.env, 'DATABASE_URL').secretRef = 'database-url-api'), unsafe],
+    [
+      (s) => (find(s.worker.env, 'WORKER_DATABASE_URL').value = 'postgresql://a@db.example/nexus'),
+      /worker: WORKER_DATABASE_URL must name a role/,
+    ],
+    [
+      (s) => (find(s.job.env, 'DATABASE_ADMIN_URL').value += '&connectionString=plain-key'),
+      /job: DATABASE_ADMIN_URL must name a role/,
+    ],
+    [
+      (s) => s.job.env.push({ name: 'PGPASSWORD', secretRef: 'postgres-admin-password' }),
+      /job: PGPASSWORD must not be set/,
+    ],
+    [
+      (s) => (find(s.api.env, 'DATABASE_AUTH').value = 'none'),
+      /api: DATABASE_AUTH must be entra or not set/,
+    ],
+    // M2: one mode for all three.
+    [
+      (s) => (s.worker.env = s.worker.env.filter((v) => v.name !== 'DATABASE_AUTH')),
+      /must sign in to PostgreSQL the same way/,
+    ],
   ];
   for (const [change, message] of cases) {
     const state = entra();
     change(state);
     const problems = settingProblems('dev', state);
-    assert.ok(problems.some((p) => message.test(p)), `${message} not in: ${problems.join(' | ')}`);
+    assert.ok(
+      problems.some((p) => message.test(p)),
+      `${message} not in: ${problems.join(' | ')}`,
+    );
     assert.ok(!problems.join(' ').includes('plain-key'), 'a problem names the setting, not its value');
   }
+  // application_name and connect_timeout are the two extra parameters that are allowed.
+  const allowed = entra();
+  plus(allowed, 'application_name=nexus-api&connect_timeout=10');
+  assert.deepEqual(settingProblems('dev', allowed), []);
+});
+
+test('M2: prod signs in with Entra and its server refuses passwords, unless the way back is allowed', async () => {
+  const password = variables('prod', 'password');
+  const refused = settingProblems('prod', password);
+  assert.equal(refused.length, 3);
+  for (const app of ['api', 'worker', 'job']) {
+    assert.ok(refused.some((p) => p.startsWith(`${app}: DATABASE_AUTH must be entra in prod`)));
+  }
+  assert.deepEqual(settingProblems('prod', password, { allowPasswordMode: true }), []);
+  // The override lifts only the prod rule, never the other checks. Dev may use either mode.
+  password.api.env.push({ name: 'NODE_OPTIONS', value: '--import x' });
+  assert.equal(settingProblems('prod', password, { allowPasswordMode: true }).length, 1);
+  assert.deepEqual(settingProblems('dev', variables('dev', 'password')), []);
+
+  // check: Entra settings and password logins off.
+  const good = fake({ environment: 'prod' });
+  good.release.check();
+  assert.deepEqual(good.reads, ['password logins']);
+  assert.deepEqual(good.calls, []);
+  assert.ok(good.lines.includes('settings of prod: OK'));
+  assert.ok(!good.lines.some((l) => l.includes('WARNING')));
+
+  // Password logins still on in prod stops the release before anything changes.
+  const open = fake({ environment: 'prod', passwordAuth: 'Enabled' });
+  assert.throws(() => open.release.check(), /password logins are not off on psql-nexus-prod/);
+  await assert.rejects(open.release.deploy(options), /password logins are not off/);
+  assert.deepEqual(open.calls, []);
+
+  // Password mode in prod without the override.
+  const back = fake({ environment: 'prod', auth: 'password', passwordAuth: 'Enabled' });
+  assert.throws(() => back.release.check(), /DATABASE_AUTH must be entra in prod/);
+
+  // The way back: accepted, and said loudly.
+  const allowed = fake({
+    environment: 'prod',
+    auth: 'password',
+    passwordAuth: 'Enabled',
+    allowPasswordMode: true,
+  });
+  allowed.release.check();
+  const text = allowed.lines.join('\n');
+  assert.match(text, /WARNING: ALLOW_DATABASE_PASSWORD_MODE=true/);
+  assert.match(text, /The apps sign in with: password/);
+  assert.match(text, /WARNING, accepted: postgres: password logins are not off/);
+  assert.ok(allowed.lines.includes('settings of prod: OK'));
+
+  // Dev is not asked about its server.
+  const dev = fake();
+  dev.release.check();
+  assert.deepEqual(dev.reads, []);
 });
 
 test('bad input stops the release before anything changes', async () => {
