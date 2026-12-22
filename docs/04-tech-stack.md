@@ -48,7 +48,7 @@ Versions: use the current stable major at project start and pin exact versions i
 | Live push | `@azure/web-pubsub` (server SDK) | |
 | Logging / telemetry | **pino** (`nestjs-pino`) + **OpenTelemetry** → Azure Monitor (`@azure/monitor-opentelemetry`) | Correlation IDs. Not in the code yet (S8-02): the API and the worker use Nest's default logger |
 | Config | zod-validated env, `@azure/identity` + `@azure/keyvault-secrets` | The app fails fast if config is wrong |
-| Tests | **Vitest** (SWC), supertest, **Testcontainers** (real Postgres in tests), **k6** for load | |
+| Tests | **Vitest** (SWC), supertest, **Testcontainers** (real Postgres in tests), **k6** for load. `yaml` (dev only, `packages/shared`): the contract test reads the examples of `docs/proposals/phase2/openapi-phase2.yaml` | |
 
 ## Data
 | Area | Choice | Notes |
