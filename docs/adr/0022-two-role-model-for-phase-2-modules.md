@@ -7,20 +7,22 @@
 - **Details:** `docs/proposals/phase2/04-security-and-privacy.md`, `05-architecture.md` sections 2, 7.6, 8.3, 8.11, 13.
 
 ## Context
+
 - Ahmed, 2026-12-22: "forget about roles and permissions right now, just make admins and viewers only."
 - Phase 1 has five roles (`admin`, `leadership`, `project_manager`, `site_user`, `viewer`), permission keys, and project scope. All of it is built and tested. Hard rule 6 needs a permission on every endpoint and a scope on every project query.
 - The research files proposed new keys (`bim.manage`, `manpower.read`, `trips.read`, `materials.read`, `materials.manage`). Three keys are reserved and held by admin only: `cctv.view`, `media.read`, `bim.view`.
 - Ahmed, 2026-12-22 (later): legal is fine, so viewers inside their project scope may watch CCTV.
 
 ## Decision
+
 1. **Two roles in meaning, the existing roles in code.**
    - A **viewer** is any signed-in user with `project.read`. All five roles have it.
    - An **admin** is the existing `admin` role.
 2. **No new permission keys.**
    - Reading models, plans, zones, trips, manpower and materials needs `project.read`.
-   - Uploading models, importing materials, setting status tones and setting up cameras needs `admin.projects.manage`.
+   - Linking and tracking Forma files, creating and publishing model versions, giving drawings to levels, drawing zones, importing materials, setting the column map and status tones, and setting up cameras need `admin.projects.manage`.
    - Watching CCTV needs `cctv.view`.
-3. **`cctv.view` is granted to the viewer roles.** Migration `0031_media` grants it to `leadership`, `project_manager`, `site_user` and `viewer`. Admin has it already. So every user may watch the cameras of the projects in their scope, and no others.
+3. **`cctv.view` is granted to the viewer roles.** Migration `0032_media` grants it to `leadership`, `project_manager`, `site_user` and `viewer`. Admin has it already. So every user may watch the cameras of the projects in their scope, and no others.
 4. **CCTV keeps its own key** although every role holds it. Video is the most sensitive data in Nexus, and one key lets it be taken from a role by one row, with no code change.
 5. **Every stream ticket is audited.** The audit row `cctv.stream_started` (who, which camera, which project, when, live or playback) is written in the same transaction as the session, before the ticket is returned. This holds for viewers and admins alike.
 6. **Project scope is unchanged.** Every new project query uses `withProjectScope`. Out of scope is 404. A module whose flag is off is 404.
@@ -38,8 +40,9 @@
 | CCTV for admins only | Was the first plan while legal sign-off was open. Replaced by Ahmed's decision of 2026-12-22. |
 
 ## Consequences
+
 - `docs/08` section 3: the permission table ticks `cctv.view` for all five roles. The permission matrix test gains a row per new route.
 - The modules list (`GET /v1/projects/{projectId}/modules`) leaves out `cctv` for a caller without `cctv.view`, so the web shows no tab.
 - A person who should not watch cameras must lose `cctv.view` through a role change. Today that means a role without it would have to be made, which is a row in a migration.
-- Materials import and model upload are admin work for now. If the site store should upload its own sheet, a new key and an ADR are needed.
+- Materials import and model set-up are admin work for now. If the site store should upload its own sheet, a new key and an ADR are needed.
 - The audit log grows by one row per stream ticket. At the caps (section 8.12 of `05`) that is small.
