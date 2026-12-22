@@ -96,6 +96,11 @@ export class Scheduler {
     }
   }
 
+  /** Names of the jobs that are running right now (for the heartbeat). */
+  runningJobs(): string[] {
+    return [...this.jobs.values()].filter((s) => s.running).map((s) => s.job.name);
+  }
+
   stop(): void {
     this.started = false;
     this.stopped = true;
