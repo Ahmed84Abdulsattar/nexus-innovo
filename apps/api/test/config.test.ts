@@ -125,6 +125,11 @@ describe('loadConfig', () => {
     const key = 'InstrumentationKey=00000000-0000-4000-8000-00000000a111';
     const good = `${key};IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com/;LiveEndpoint=https://uaenorth.livediagnostics.monitor.azure.com/;ApplicationId=00000000-0000-4000-8000-00000000a222`;
 
+    const canonical = `${key};IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com/`;
+    const telemetryOf = (value: string): string | undefined =>
+      loadConfig({ ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: value }).telemetry
+        ?.connectionString;
+
     it('unset or blank means no telemetry at all', () => {
       expect(loadConfig({ ...TEST_ENV }).telemetry).toBeUndefined();
       expect(
@@ -140,7 +145,7 @@ describe('loadConfig', () => {
     it('takes the string Azure gives, with or without the identity of the app', () => {
       expect(
         loadConfig({ ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: good }).telemetry,
-      ).toEqual({ connectionString: good, managedIdentityClientId: undefined });
+      ).toEqual({ connectionString: canonical, managedIdentityClientId: undefined });
       expect(
         loadConfig({
           ...TEST_ENV,
@@ -151,6 +156,111 @@ describe('loadConfig', () => {
       expect(() => loadConfig({ ...TEST_ENV, AZURE_CLIENT_ID: 'not-a-guid' })).toThrow(
         /AZURE_CLIENT_ID/,
       );
+    });
+
+    it('hands the SDK a string rebuilt from the checked parts, never the raw value (L1)', () => {
+      // Case of the keys, spaces, a path, the other Azure keys and a trailing ";" all end as the same string.
+      for (const raw of [
+        good,
+        canonical,
+        `${canonical};`,
+        ` instrumentationkey = 00000000-0000-4000-8000-00000000A111 ; INGESTIONENDPOINT = https://UAENORTH-0.in.applicationinsights.azure.com/v2/track?x=1#y `,
+        `${key};IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com:443`,
+      ]) {
+        expect(telemetryOf(raw), raw).toBe(canonical);
+      }
+    });
+
+    it('refuses what two parsers could read differently: duplicates, unknown keys, userinfo, a port (L1)', () => {
+      const azure = 'https://uaenorth-0.in.applicationinsights.azure.com/';
+      for (const bad of [
+        // Which IngestionEndpoint wins depends on the parser.
+        `${key};IngestionEndpoint=${azure};IngestionEndpoint=https://collector.example.test/`,
+        `${key};IngestionEndpoint=https://collector.example.test/;IngestionEndpoint=${azure}`,
+        `${key};IngestionEndpoint=${azure};ingestionendpoint=${azure}`,
+        `${key};${key};IngestionEndpoint=${azure}`,
+        // A key with a space in front is another key for a parser that does not trim; EndpointSuffix then
+        // builds the endpoint.
+        `${key}; IngestionEndpoint=${azure};EndpointSuffix=example.test`,
+        `${key};EndpointSuffix=example.test`,
+        `${key};IngestionEndpoint=${azure};Authorization=ikey`,
+        `${key};IngestionEndpoint=${azure};AadAudience=https://example.test`,
+        `${key};IngestionEndpoint=${azure};junk`,
+        `${key};IngestionEndpoint=https://user@uaenorth-0.in.applicationinsights.azure.com/`,
+        `${key};IngestionEndpoint=https://user:pw@uaenorth-0.in.applicationinsights.azure.com/`,
+        `${key};IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com:8443/`,
+        `${key};IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com.:443@example.test/`,
+      ]) {
+        expect(
+          () => loadConfig({ ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: bad }),
+          bad,
+        ).toThrow(/APPLICATIONINSIGHTS_CONNECTION_STRING: must look like/);
+      }
+    });
+
+    it('refuses OpenTelemetry and Azure Monitor variables that could redirect or widen telemetry (L2)', () => {
+      const on = { ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: good };
+      for (const name of [
+        'OTEL_EXPORTER_OTLP_ENDPOINT',
+        'OTEL_TRACES_EXPORTER',
+        'OTEL_NODE_ENABLED_INSTRUMENTATIONS',
+        'OTEL_RESOURCE_ATTRIBUTES',
+        'OTEL_SERVICE_NAME_2',
+        'OTEL_',
+        'APPLICATIONINSIGHTS_CONFIGURATION_CONTENT',
+        'APPLICATIONINSIGHTS_CONFIGURATION_FILE',
+      ]) {
+        let message = '';
+        try {
+          loadConfig({ ...on, [name]: 'https://collector.example.test' });
+        } catch (error) {
+          message = (error as Error).message;
+        }
+        expect(message, name).toContain(
+          `${name}: not allowed while APPLICATIONINSIGHTS_CONNECTION_STRING is set`,
+        );
+        expect(message, name).not.toContain('example.test');
+        // Without telemetry nothing reads them, so they stop nothing.
+        expect(loadConfig({ ...TEST_ENV, [name]: 'x' }).telemetry, name).toBeUndefined();
+      }
+      // Every offender is named at once.
+      expect(() =>
+        loadConfig({ ...on, OTEL_TRACES_EXPORTER: 'otlp', OTEL_LOGS_EXPORTER: 'otlp' }),
+      ).toThrow(/OTEL_LOGS_EXPORTER: not allowed[^\n]*\n\s+OTEL_TRACES_EXPORTER: not allowed/);
+      // The display name, and names that only look alike, are fine.
+      expect(
+        loadConfig({
+          ...on,
+          OTEL_SERVICE_NAME: 'nexus-api',
+          MY_OTEL_FLAG: '1',
+          APPLICATIONINSIGHTS_STATSBEAT_DISABLED: 'true',
+        }).telemetry?.connectionString,
+      ).toBe(canonical);
+    });
+
+    it('needs the identity of the app outside local: Azure accepts no telemetry without it', () => {
+      const id = '00000000-0000-4000-8000-00000000c333';
+      const azure = {
+        ...TEST_ENV,
+        TRUST_PROXY: '1',
+        CORS_ALLOWED_ORIGINS: 'https://nexus.example',
+        DATABASE_URL: 'postgres://nexus_api@db.example:5432/nexus?sslmode=verify-full',
+      };
+      for (const APP_ENV of ['dev', 'prod']) {
+        // Without telemetry the identity is not needed.
+        expect(loadConfig({ ...azure, APP_ENV }).telemetry).toBeUndefined();
+        expect(() =>
+          loadConfig({ ...azure, APP_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: good }),
+        ).toThrow(/AZURE_CLIENT_ID: required when APPLICATIONINSIGHTS_CONNECTION_STRING is set/);
+        expect(
+          loadConfig({
+            ...azure,
+            APP_ENV,
+            APPLICATIONINSIGHTS_CONNECTION_STRING: good,
+            AZURE_CLIENT_ID: id,
+          }).telemetry,
+        ).toEqual({ connectionString: canonical, managedIdentityClientId: id });
+      }
     });
 
     it('refuses a string that would send telemetry anywhere but Azure Monitor, without printing it', () => {
