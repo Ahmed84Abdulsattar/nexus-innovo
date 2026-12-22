@@ -83,3 +83,24 @@ test('the web config takes plain https origins only', () => {
     assert.throws(() => fillConfig(template, { ...good, signInOrigin }), /SIGN_IN_ORIGIN/);
   }
 });
+
+test('L7: the web app may reach only the named ArcGIS hosts', () => {
+  const config = JSON.parse(read('apps/web/public/staticwebapp.config.json'));
+  const csp = config.globalHeaders['Content-Security-Policy'];
+  // A star would also allow the services of every other ArcGIS customer.
+  assert.ok(!csp.includes('*'), 'no wildcard host');
+  const rules = Object.fromEntries(csp.split('; ').map((rule) => rule.split(/ (.*)/).slice(0, 2)));
+  const esri = (rule) => (rules[rule].match(/https:\/\/\S+/g) ?? []).map((url) => url.slice(8)).sort();
+  // The list of docs/runbooks/release.md section 7 (L7). Change both together.
+  const tiles = ['basemaps-api', 'basemaps3d', 'basemapstyles-api', 'cdn', 'ibasemaps-api', 'js', 'static'];
+  const hosts = (names) => names.map((name) => `${name}.arcgis.com`).sort();
+  assert.deepEqual(esri('img-src'), hosts(tiles));
+  assert.deepEqual(esri('connect-src'), hosts([...tiles, 'elevation3d', 'www']));
+  for (const rule of ['script-src', 'style-src', 'font-src']) {
+    assert.deepEqual(esri(rule), ['js.arcgis.com'], rule);
+  }
+  // The 3D buildings layer of the map code is on one of them.
+  const settings = read('apps/web/src/components/map/arcgis/settings.ts');
+  const used = [...settings.matchAll(/https:\/\/([a-z0-9.-]+)\//g)].map((m) => m[1]);
+  assert.ok(used.length > 0 && used.every((host) => esri('connect-src').includes(host)));
+});
