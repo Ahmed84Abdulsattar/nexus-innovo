@@ -1,16 +1,16 @@
 # Runbook: release Nexus (first deploy, normal release, way back)
 
 - **For:** the person who releases Nexus. You need no knowledge of the code.
-- **DevOps work is paused (Ahmed, 2026-12-17) until the last stage of the project.** Start again with section 7, "Before the first deploy".
-- **State (2026-12-17):** the files are written and checked as far as a machine without Azure allows. **No image was ever built, no workflow ever ran and nothing was ever deployed.** Expect small fixes on the first run and record them here.
-- **Files:** `.github/workflows/deploy-dev.yml`, `deploy-prod.yml`, `build-web.yml`, `release.yml`; `infra/scripts/release.mjs` (the release), `infra/scripts/release-checks.mjs` (the checks around it); `apps/api/Dockerfile`, `apps/worker/Dockerfile`, `db/Dockerfile`.
+- **The production stage is open (Ahmed, 2026-12-22); Azure access comes later.** Start with section 7.1, "First deploy checklist for Ahmed".
+- **State (2026-12-22):** the files are written and checked as far as a machine without Azure allows; the open findings of the security review that needed only files are closed (section 7.2). **No image was ever built, no workflow ever ran and nothing was ever deployed.** Expect small fixes on the first run and record them here.
+- **Files:** `.github/workflows/deploy-dev.yml`, `deploy-prod.yml`, `build-web.yml`, `release.yml`, `weekly-scan.yml`; `infra/scripts/release.mjs` (the release), `infra/scripts/release-checks.mjs` (the checks around it); `apps/api/Dockerfile`, `apps/worker/Dockerfile`, `db/Dockerfile`.
 - **Related:** `azure-environment.md` (create an environment), `alerts.md` (what an alert means), `runbook.md` section 7.7 (restore a backup).
 - **Secrets:** none in this file. Never paste a password, key, token or database URL into a workflow input, a log or a chat.
 
 ## 1. How a release works
 
 1. You start `deploy-dev` by hand on `main`. It refuses a commit that is not on `main`, or whose `ci.yml` run after the push to `main` did not pass (a run cancelled by a newer push counts as not passed: start it again), and a GitHub environment that is not protected as in section 2.
-2. It builds the three images and scans them. A known high or critical problem that has a fix, or a secret in an image, stops it. It builds the web app with the addresses of dev.
+2. It builds the three images and scans them. A known high or critical problem that has a fix, or any secret in an image, stops it. It builds the web app with the addresses of dev.
 3. One job checks that the image files are the scanned ones and that the web app was built for this environment. Only then it signs in to Azure (OIDC, no stored credential), pushes the images and runs `infra/scripts/release.mjs`:
    1. checks the deployed settings (`docs/12` section 6). Dev must be on recorded DATOMS answers with at most a tenth of the quota (ADR 0005). An unsafe setting, or a setting that no template writes, stops the release before anything changes;
    2. prints the images that run now (the way back);
@@ -30,7 +30,7 @@ One release per environment runs at a time; a second one waits. A running releas
 **Do the steps in this order.** GitHub creates a missing environment by itself, without protection. A federated credential that already trusts it would then be open to every branch.
 
 1. **Protect `main` and the name `main`** (repository rulesets):
-   - branch `main`: changes only by pull request with at least one review, the `ci` and `bicep` checks must pass, no force push, no deletion, no bypass;
+   - branch `main`: changes only by pull request with at least one review, the checks `ci`, `bicep`, `secrets`, `audit` and `workflows` must pass, no force push, no deletion, no bypass;
    - tags: nobody may create a tag named `main`.
 2. **Two GitHub environments**, `dev` and `prod`. Both: "Deployment branches and tags" = "Selected branches and tags" with exactly one rule, the branch `main`. `prod` also: at least one **required reviewer**, "Prevent self-review" on, and "Allow administrators to bypass" off. The workflows check all of this and refuse to start otherwise. So a prod release always needs **two people**. On a private repository, required reviewers need a GitHub plan that has them (Q293).
 3. **One Entra app registration per environment** for the pipeline, with a **federated credential** and no client secret: issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, subject `repo:<owner>/<repository>:environment:dev` (or `prod`).
@@ -48,7 +48,7 @@ One release per environment runs at a time; a second one waits. A running releas
    | Variable | Value |
    |---|---|
    | `DEV_API_ORIGIN`, `PROD_API_ORIGIN` | The https address of the api, without a path. From the deployment outputs, or its own domain |
-   | `DEV_ENTRA_TENANT_ID`, `DEV_ENTRA_API_SCOPE`, `DEV_ENTRA_WEB_CLIENT_ID`, and the same with `PROD_` | From S0-04, ids in small letters. Required, although no code reads them before S0-08 |
+   | `DEV_ENTRA_TENANT_ID`, `DEV_ENTRA_API_SCOPE`, `DEV_ENTRA_WEB_CLIENT_ID`, and the same with `PROD_` | From `docs/runbooks/entra-app-registration.md` section 6, ids in small letters. Required, although no code reads them before S0-08 |
    | `SIGN_IN_ORIGIN` | `https://login.microsoftonline.com`. Nothing else is accepted |
 
 6. **Rights of the pipeline identity**, on the resource group of its environment only:
@@ -145,28 +145,87 @@ While the worker is stopped, no DATOMS value is read. The live map shows old val
 - **The api stops hard.** It does not finish running requests when an old revision stops (Q291).
 - `/health/live` does not check the database. When S1-09b adds `/health/ready`, switch it in two places: `HEALTH_PATH` in `infra/scripts/release.mjs`, and a `Readiness` probe in `infra/modules/containerApps.bicep`.
 - A release changes images only. A new setting in `infra/` needs a template run first (`azure-environment.md` 4.2), with the current images exported.
-- The web app is uploaded by Microsoft's client container, pinned by digest in `release.yml`. It gets the deployment token and a read-only copy of the web app, nothing else. Microsoft publishes it without version numbers, so nobody is told about updates: look up the digest of `stable` again every few months. How it is started follows the open source of Microsoft's own command line tool; it was never run here.
+- The web app is uploaded by Microsoft's client container, pinned by digest in `release.yml`. It gets the deployment token and a read-only copy of the web app, nothing else. Microsoft publishes it without version numbers; `renovate.json` follows the digest of `stable` and proposes the new one. How it is started follows the open source of Microsoft's own command line tool; it was never run here.
 - The worker image holds the recorded DATOMS answers, also in prod. Accepted in the security review (L6): prod must run the very image that ran in dev, the recordings hold no token, and the worker refuses to use them in prod.
 - The way back also uses today's checks and today's health address. When `HEALTH_PATH` changes, an image from before that change fails the smoke test.
-- `.dockerignore` keeps only the `.env` of the top folder out of a build. The Dockerfiles therefore stop when they find any `.env` file. Build from a clean clone, as the workflow does.
+- `.dockerignore` keeps every `.env` file out of a build, and the Dockerfiles still stop when they find one. A new file that an image needs must not match a line of `.dockerignore`: read its comments first.
+- **When `weekly-scan` or the `audit` job fails:** a problem became known in a package or in a released image. Read the log: it names the package and the fixed version. Take the Renovate pull request for it, or add an override in `pnpm-workspace.yaml`, then release. A secret found in an image is an incident: `runbook.md` 7.6.
+- **The web app may reach only the ArcGIS hosts named in `staticwebapp.config.json`** (section 7.4 has the table). A new map layer on another host shows nothing until its host is added there.
 
 ## 7. Before the first deploy
 
-The security review of 2026-12-17 accepted the files for `main`. This list must be empty before a real release. The numbers are those of the review.
+The security review of 2026-12-17 accepted the files for `main`. On 2026-12-22 everything that could be done in files was done (7.2). What is left needs Azure, GitHub or a person. This list must be empty before a real release. The numbers are those of the review.
 
-**Findings that are still open**
+### 7.1 First deploy checklist for Ahmed
 
-- [ ] **L4, `.dockerignore`** (Q295): it keeps out only the top-level `.env`. Add `**/.env`, `**/.env.*` (not `.env.example`), `**/*.pem`, `**/*.pfx`, `**/.npmrc` and `.claude`. After a build that a Dockerfile stopped because of an `.env`, run `docker builder prune`.
-- [ ] **L5, secret scan:** Trivy filters secrets by severity too and has no rule for a DATOMS token. Scan for secrets in a step of its own, without the severity filter and with a rule for that token.
-- [ ] **L7, CSP:** `*.arcgis.com` also covers services of other ArcGIS customers. List only the hosts seen in a run of the 2D, Satellite and 3D maps.
-- [ ] **L8, sign-in (S0-08):** `frame-ancestors 'none'` blocks a silent MSAL renewal that returns to our own page. Give one empty redirect page its own `frame-ancestors 'self'`; do not loosen the general rule.
-- [ ] **L10, alert receivers:** their addresses stay readable in the deployment history of the resource group. Use a shared mailbox, not personal addresses.
-- [ ] **L11, packages:** docs/08 section 6 names Renovate and `pnpm audit` in CI, and neither exists. Trivy does not see the packages inside the web bundle. Add both, and a scheduled scan of released images.
-- [ ] **L3, the rest:** the settings check reads only the first container of an app or job, and it accepts a dev web address in the CORS list of prod. Refuse a second container and any origin that is not the one of the environment.
+In plain words: what must exist, and who gives it. Nothing here can be done by an agent.
+
+- [ ] **Azure subscription and access.** A subscription for Nexus in the region UAE North, and a person with the Owner role on it for the first set-up (`azure-environment.md` section 2). Tell us who that person is.
+- [ ] **Sizes and cost (Q106).** Say yes to the sizes of dev and prod in Q106, or change them. They decide the monthly bill; the database of prod is the largest part.
+- [ ] **GitHub plan and a second approver (Q293).** The repository must be in a GitHub organisation whose plan has "required reviewers" for a private repository. Name a second person who approves a prod release: the person who starts a release cannot approve it.
+- [ ] **GitHub settings, once** (section 2): protect `main`, create the environments `dev` and `prod`, and make the checks `ci`, `bicep`, `secrets`, `audit` and `workflows` required for a pull request.
+- [ ] **Renovate.** Install the Renovate GitHub app on the repository (free). It then opens update pull requests every Monday (`renovate.json`).
+- [ ] **Entra app registrations by Innovo IT** (Q25, Q26): the Nexus web app and API (`entra-app-registration.md`), and one pipeline identity per environment (section 2 step 3). The web app needs two redirect addresses: the site itself and `/auth-redirect.html`, written exactly so.
+- [ ] **ArcGIS key** (Q4, Q23): one key per environment from Innovo's ArcGIS account, with basemaps, elevation and 3D only (`arcgis-key.md`).
+- [ ] **DATOMS production key.** The contract key, for prod only. Dev never gets a key (ADR 0005). It goes straight into Key Vault (`azure-environment.md` 4.1), never into a mail or a chat.
+- [ ] **Alerts (Q294).** Decided for now: no alerts. When they are wanted, give a shared mailbox, not personal addresses (L10 below).
+- [ ] **Later, CCTV:** the cameras are on site networks. Before any CCTV work, Innovo IT must say how Azure can reach them (VPN, a relay on site, or the vendor's cloud). Nothing is built for it and nothing here waits for it.
+
+### 7.2 Done in the files on 2026-12-22
+
+Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Done in the files" is not "proven": 7.4 lists what a real run must show.
+
+- [x] **L4, `.dockerignore`** (Q295, Ahmed: block them all): `.env` files in every folder, keys, `.npmrc`, `.claude`, `.husky`, `infra`, `tests` and the web sources stay out of a build. No test: no image was built.
+- [x] **L5, secret scan:** a CI job `secrets` (gitleaks, whole history, `.gitleaks.toml`) and a step "Scan for secrets" in `deploy-dev` (Trivy, `.github/trivy-secret.yaml`). Both without a severity filter, both with a rule for the DATOMS token.
+- [x] **L7, CSP:** `*.arcgis.com` is replaced by nine named hosts.
+- [x] **L8, sign-in:** `/auth-redirect.html` is an empty page with its own `frame-ancestors 'self'`. The general rule is still `'none'`.
+- [x] **L11, packages:** `renovate.json`, a CI job `audit` (`pnpm audit --audit-level high`), and `weekly-scan.yml` (every Monday: the audit, and a scan of the released images by digest).
+- [x] **L3, the rest:** the settings check refuses an app or job with more than one container, or with an init container, and every CORS origin that is not the web app of the same environment.
+- [x] **actionlint:** a CI job `workflows` runs it on every pull request. The workflows were read by hand for the same faults; none was found.
+
+### 7.3 Open: needs a decision by a person
+
+- [ ] **L10, alert receivers:** their addresses stay readable in the deployment history of the resource group. Use a shared mailbox, not personal addresses. Waits for Q294.
 - [ ] **Info, emergency path** ("Without GitHub", section 4): whoever has the Azure rights can release without an approval and without the checks of the workflows. Decide who has these rights, and whether an alert on changes outside the pipeline is wanted.
 - [ ] **Info, deployment token of the Static Web App:** it does not expire, and whoever can read it can replace the whole web app. The pipeline reads it for each release and stores it nowhere. Decide who may read it. Renew it after any suspicion: `az staticwebapp secrets reset-api-key`.
+- [ ] **Sign-in: the Entra registrations exist and `entra-app-registration.md` section 7 passed on dev.**
+- [ ] **Sign-in: the first admin mapping is in the database (Q340).**
+- [ ] **Sign-in: `aud` narrowed to the form the real token has (Q29).**
+- [ ] **Q290** when dev deploys by itself on a merge.
+- [ ] **Q291** the api cuts running requests when it stops.
+- [ ] **Q292** which missing signals are built before the pilot.
+- [ ] **Q293** (Ahmed) GitHub plan, and the second person who approves prod.
+- [ ] **Q294** (Ahmed) who gets the alerts, and their small monthly cost.
 
-**Closed in the files, to be proven on GitHub and Azure**
+### 7.4 Open: needs a real run on GitHub and Azure
+
+**New on 2026-12-22, never run**
+
+- [ ] **L4:** the three images build with the new `.dockerignore`. If a build misses a file, the line to change is named in the comments of `.dockerignore`. After a build that a Dockerfile stopped because of an `.env`, run `docker builder prune`.
+- [ ] **L5, repository:** the job `secrets` passes on `main`. Only the four Nexus rules were tried here, with a stand-in script; the rules of gitleaks itself were not. For a finding that is a made-up test value, add a narrow entry to `.gitleaks.toml`. For a real secret, replace the secret first (`runbook.md` 7.6).
+- [ ] **L5, images:** the step "Scan for secrets" passes on the three images. Without the severity filter Trivy may report a test key inside a package of `node_modules`; then add an `allow-rules` entry for that one path to `.github/trivy-secret.yaml`.
+- [ ] **actionlint:** the job `workflows` passes. It was never run on these files.
+- [ ] **`pnpm audit`:** the job `audit` passes. It was not run here. A finding without a fix needs an override in `pnpm-workspace.yaml` or a decision.
+- [ ] **Renovate:** its first run accepts `renovate.json` (it opens an issue when the file has a fault) and finds the tool images in the `docker run` lines.
+- [ ] **`weekly-scan`:** after the first release, start it by hand once: it finds the records, pulls from the dev registry and scans. It uses the GitHub environment `dev`, so each run shows as a deployment of dev in GitHub; nothing is deployed.
+- [ ] **L3:** `az staticwebapp show` answers with `defaultHostname` and `customDomains` as the check expects, and the `length(...)` queries work on a real app.
+- [ ] **L7, the ArcGIS hosts.** With a real key, open the portfolio map and a project map in 2D, Satellite and 3D, with the browser console open. A line "Refused to connect to ..." or "Refused to load the image ..." names a missing host: add it to `staticwebapp.config.json` and to the test. Then compare the network list with this table and remove what was never called.
+
+  | Host (`.arcgis.com`) | Used for | State |
+  |---|---|---|
+  | `js` | the SDK's own files (until they are self-hosted, `docs/09` section 1) | seen in runs without a key |
+  | `static` | label fonts, attribution | seen in runs without a key |
+  | `basemapstyles-api` | the basemap styles and their sessions | named in the SDK code; **confirm** |
+  | `ibasemaps-api` | Satellite tiles | named in the SDK code; **confirm** |
+  | `elevation3d` | 3D ground | named in the SDK code; **confirm** |
+  | `basemaps3d` | 3D buildings (`settings.ts`) | in our code; **confirm with the key's 3D right** |
+  | `basemaps-api` | 2D vector tiles of older style addresses | **may be unused: confirm or remove** |
+  | `cdn` | style files and icons of Esri's basemap items | **may be unused: confirm or remove** |
+  | `www` | the ArcGIS portal (`sharing/rest`) | **may be unused: confirm or remove** |
+
+- [ ] **L8:** a silent renewal works in a browser: the hidden frame ends on `/auth-redirect.html` and the console shows no frame error. If the MSAL version that S0-08 installs needs a script on that page, add only that script, and give the route `script-src 'self'`.
+
+**Closed in the files on 2026-12-17, to be proven**
 
 - [ ] **H1, M1:** set up section 2, then try a tag named `main`, a branch run and a run of a fork: each must be refused.
 - [ ] **M2:** the upload container with its digest and a read-only folder really uploads the web app.
@@ -174,7 +233,7 @@ The security review of 2026-12-17 accepted the files for `main`. This list must 
 - [ ] **M4:** stop a migrate job on dev: the old worker stays stopped and the `WORKER:` line is right.
 - [ ] **M5, L1:** a wrong `EXPECTED_API_ORIGIN` stops the release before the Azure sign-in.
 - [ ] **L2:** a way back in prod without `skip_migrations` is refused.
-- [ ] **L3:** the settings check accepts the apps as the template creates them. The known names are in `release.mjs`; compared with the review on 2026-12-17 (what is missing is listed above).
+- [ ] **L3:** the settings check accepts the apps as the template creates them. The known names are in `release.mjs`.
 - [ ] **L9:** the columns `ContainerAppName` and `JobName` are filled in the real log, or "Sync stopped" fires all the time and the other log alerts never do.
 
 **Never tested by anyone**
@@ -183,17 +242,7 @@ The security review of 2026-12-17 accepted the files for `main`. This list must 
 - [ ] The reduced seed list of the migrate image, with `APP_ENV=dev` on a server with TLS.
 - [ ] Every workflow, the OIDC sign-in, and the rights of section 2 step 6.
 - [ ] Every Azure CLI call of `release.mjs`: tests use a stand-in for the CLI.
-- [ ] `actionlint` on the workflows (it is not installed here; only YAML, shell syntax, inputs, outputs and permissions were checked).
 - [ ] The template on Azure, and `prod.bicepparam` (it cannot be built before S7-05).
 - [ ] The alert queries on real log lines, and one alert that really arrives.
 - [ ] The web headers on a real host, with a real ArcGIS key and with Microsoft sign-in.
 - [ ] The way back, the emergency path and the restore test.
-
-**Questions to answer** (`docs/open-questions.md`)
-
-- [ ] **Q290** when dev deploys by itself on a merge.
-- [ ] **Q291** the api cuts running requests when it stops.
-- [ ] **Q292** which missing signals are built before the pilot.
-- [ ] **Q293** (Ahmed) GitHub plan, and the second person who approves prod.
-- [ ] **Q294** (Ahmed) who gets the alerts, and their small monthly cost.
-- [ ] **Q295** (Ahmed) `.dockerignore`: `.env` files in subfolders are not kept out of a build. The Dockerfiles stop when they find one, but the file was already copied into a local build layer by then. Build only from a clean clone until this is decided.
