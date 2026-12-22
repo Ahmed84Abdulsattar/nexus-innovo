@@ -1,10 +1,11 @@
 openapi: 3.1.0
 info:
   title: Nexus API, phase 2 additions (proposal)
-  version: 0.1.0-proposal
+  version: 0.2.0-proposal
   summary: Every new or changed endpoint of phase 2. Not built yet.
   description: |
-    Status: proposal, 2026-12-22. Read with docs/proposals/phase2/05-architecture.md (section 12 is the guide for
+    Status: proposal, 2026-12-22, revised after the Autodesk API research and the plan review. Nexus covers all
+    Innovo projects: nothing here names a project, and every example value is made up. Read with docs/proposals/phase2/05-architecture.md (section 12 is the guide for
     the frontend team) and docs/10-api-design.md (the phase 1 conventions, which all apply here).
 
     When a task is built, its paths move into apps/api/openapi.json, which stays the single contract.
@@ -19,6 +20,7 @@ info:
     - Errors are RFC 9457 problem+json. 401, 403, 404, 422 (zod), 429 and 5xx are as in phase 1 on every path and
       are listed only where a path adds a `code`.
     - Every time is UTC (ISO 8601). A `day` is an Asia/Dubai calendar date, `YYYY-MM-DD`.
+    - No route returns sample or made-up data. A module with no real source is not listed (404 on its routes).
     - Two roles for the new parts (ADR 0022): viewer = any role with `project.read`; admin = the admin role.
 servers:
   - url: https://{host}
@@ -33,9 +35,9 @@ tags:
   - name: modules
     description: The modules list, freshness and the one-request overview.
   - name: spatial
-    description: Buildings, levels, zones and floor plans.
+    description: Buildings, levels and zones. Zones are drawn by an admin.
   - name: bim
-    description: The model registry and model delivery (ADR 0018).
+    description: The model registry, the Autodesk Forma catalogue, drawings and model delivery (ADR 0018).
   - name: trips
     description: Vehicle movement counts (ADR 0020).
   - name: manpower
@@ -45,7 +47,7 @@ tags:
   - name: cctv
     description: Cameras and stream tickets (ADR 0019).
   - name: internal
-    description: Private-network routes for the media gateway. Never reachable from the internet.
+    description: Routes for the media gateway, on a private listener, with a shared secret. Never reachable from the internet.
 
 paths:
   /v1/projects:
@@ -79,8 +81,8 @@ paths:
               example:
                 items:
                   - id: 0193a7c2-0000-7000-8000-000000000001
-                    name: Ghaf Woods
-                    code: GW-01
+                    name: Example Project
+                    code: EX-01
                     state: active
                     latitude: 25.045
                     longitude: 55.262
@@ -140,8 +142,8 @@ paths:
                 modules:
                   - key: site_layout
                     name: Site layout
-                    sourceSystem: bim
-                    sourceName: Model files (uploaded)
+                    sourceSystem: autodesk_forma
+                    sourceName: Autodesk Forma
                     feedKind: static
                     lastDataAt: '2027-01-12T05:10:00Z'
                     stale: false
@@ -153,14 +155,6 @@ paths:
                     feedKind: live
                     lastDataAt: '2027-01-14T10:02:11Z'
                     stale: false
-                    countsForLive: true
-                  - key: manpower
-                    name: Manpower
-                    sourceSystem: biotime
-                    sourceName: Site attendance system
-                    feedKind: live
-                    lastDataAt: '2027-01-14T07:40:00Z'
-                    stale: true
                     countsForLive: true
         '404':
           $ref: '#/components/responses/NotFound'
@@ -188,8 +182,8 @@ paths:
               example:
                 project:
                   id: 0193a7c2-0000-7000-8000-000000000001
-                  name: Ghaf Woods
-                  code: GW-01
+                  name: Example Project
+                  code: EX-01
                   state: active
                   district: Dubai
                   emirate: Dubai
@@ -211,7 +205,7 @@ paths:
                   - key: materials
                     name: Materials
                     sourceSystem: materials_sheet
-                    sourceName: Site store sheet (uploaded)
+                    sourceName: Site store list (uploaded)
                     feedKind: static
                     lastDataAt: '2027-01-14T05:10:00Z'
                     stale: false
@@ -242,7 +236,7 @@ paths:
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
-      description: Names, order and elevations are as the model files give them. Retired rows are not listed.
+      description: Names, order and elevations are as the model gives them. Retired rows are not listed.
       parameters:
         - $ref: '#/components/parameters/projectId'
       responses:
@@ -268,8 +262,7 @@ paths:
                         name: L02
                         elevationM: 7.2
                         sortOrder: 3
-                        hasPlan: true
-                        planVersion: 7
+                        planCount: 2
                         arcgisLevelValue: 3
         '404':
           $ref: '#/components/responses/NotFound'
@@ -283,7 +276,7 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        `kind` is the zone type as the file gives it. `boundary` is a GeoJSON Polygon or MultiPolygon in WGS 84,
+        Zones are drawn by an admin. `kind` is the type word the admin typed. `boundary` is a GeoJSON Polygon or MultiPolygon in WGS 84,
         or null ("No outline"). Carries an ETag. `Cache-Control: private, max-age=60`.
       parameters:
         - $ref: '#/components/parameters/projectId'
@@ -311,45 +304,74 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /v1/projects/{projectId}/levels/{levelId}/plan:
+  /v1/projects/{projectId}/levels/{levelId}/plans:
     get:
-      tags: [spatial]
-      operationId: getLevelPlan
-      summary: The floor plan of one level, as GeoJSON.
+      tags: [bim]
+      operationId: listLevelPlans
+      summary: The drawings of one level.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        The plan from the model's published version. With `?version=` (the `planVersion` of the level) the answer is
-        `Cache-Control: private, max-age=31536000, immutable`. Without it: `private, max-age=60` and an ETag.
-        404 when the level has no plan.
+        Drawings an admin gave to this level, from the Autodesk Forma catalogue. Only drawings in state `ready`
+        (a stored PDF). Titles are as the source names the file unless the admin typed one.
       parameters:
         - $ref: '#/components/parameters/projectId'
-        - name: levelId
-          in: path
-          required: true
-          schema: { type: string, format: uuid }
-        - name: version
+        - $ref: '#/components/parameters/levelId'
+      responses:
+        '200':
+          description: Drawings in display order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FloorPlan'
+              example:
+                items:
+                  - id: 0193a7c2-0000-7000-8000-0000000000f9
+                    levelId: 0193a7c2-0000-7000-8000-0000000000f2
+                    title: Level 02 general arrangement
+                    format: pdf
+                    pageNo: 1
+                    planVersion: 3
+                    sizeBytes: 1820344
+                    sourceName: Autodesk Forma
+                    sourceUpdatedAt: '2027-01-05T06:12:00Z'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/projects/{projectId}/plans/{planId}/content:
+    get:
+      tags: [bim]
+      operationId: getPlanContent
+      summary: One drawing, as a PDF.
+      x-permission: project.read
+      x-scope: project
+      x-feature-flag: project.bim
+      description: |
+        The stored copy of the drawing. Show it in a drawing panel, not on the map: it has no coordinates.
+        With `?v=` (the `planVersion`) the answer is `Cache-Control: private, max-age=31536000, immutable`.
+        Without it: `private, max-age=60` and an ETag. Always `X-Content-Type-Options: nosniff` and
+        `Content-Disposition: inline`. Range requests are supported.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/planId'
+        - name: v
           in: query
           schema: { type: integer, minimum: 1 }
       responses:
         '200':
-          description: A GeoJSON FeatureCollection in WGS 84 (lines and polygons).
+          description: The PDF.
           content:
-            application/geo+json:
-              schema:
-                type: object
-                required: [type, features]
-                properties:
-                  type: { const: FeatureCollection }
-                  bbox:
-                    type: array
-                    items: { type: number }
-                    minItems: 4
-                    maxItems: 4
-                  features:
-                    type: array
-                    items: { type: object }
+            application/pdf:
+              schema: { type: string, format: binary }
+        '206':
+          description: A byte range.
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -380,7 +402,7 @@ paths:
               example:
                 items:
                   - id: 0193a7c2-0000-7000-8000-0000000000d1
-                    name: Ghaf Woods Building A
+                    name: Building A model
                     kind: building
                     buildingId: 0193a7c2-0000-7000-8000-0000000000b1
                     buildingCount: 1
@@ -390,7 +412,6 @@ paths:
                       versionNo: 7
                       delivery: arcgis_scene_layer
                       publishedAt: '2027-01-12T05:10:00Z'
-                      publishedByName: Admin User
                       georeference: null
                       parts: []
         '404':
@@ -407,8 +428,9 @@ paths:
       description: |
         The answer depends on the version's `delivery`. `Cache-Control: no-store`. Ask again one minute before
         `expiresAt`. Rate-limited per user (its own bucket).
-        - `arcgis_scene_layer`: an ArcGIS token for the service address.
-        - `blob_glb`, `blob_3dtiles`: a model ticket for `GET /v1/model-content/{versionId}/…`.
+        - `arcgis_scene_layer`: an ArcGIS token for the service address, from the project's own credential.
+          The API keeps one token per credential in memory and hands the same one out until it is near expiry.
+        - `blob_glb`: a model ticket for `GET /v1/model-content/{versionId}/…`.
         A version with `delivery: none` answers 409 `model_has_no_3d`.
       parameters:
         - $ref: '#/components/parameters/projectId'
@@ -427,7 +449,7 @@ paths:
                   value:
                     delivery: arcgis_scene_layer
                     versionId: 0193a7c2-0000-7000-8000-0000000000e7
-                    serviceUrl: https://services.arcgis.com/EXAMPLE/arcgis/rest/services/GHW_B01/SceneServer
+                    serviceUrl: https://services.arcgis.com/EXAMPLE/arcgis/rest/services/EXAMPLE_B01/SceneServer
                     token: EXAMPLE-NOT-A-REAL-TOKEN
                     expiresAt: '2027-01-14T10:33:00Z'
                 blob:
@@ -442,7 +464,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '503':
-          description: '`model_host_unavailable`: the scene layer host did not give a token. Try again.'
+          description: '`model_host_unavailable`: the scene layer host did not give a token within the timeout. Try again.'
           content:
             application/problem+json:
               schema:
@@ -484,16 +506,16 @@ paths:
     get:
       tags: [bim]
       operationId: getModelContent
-      summary: One 3D file of a model version (GLB, or a 3D Tiles file).
+      summary: One GLB file of a model version.
       x-permission: model-ticket
       x-scope: none
       security:
         - modelTicket: []
       description: |
         Authorised by a model ticket, not by the Entra token. The ticket is bound to one user and one version and
-        lasts 10 minutes. Only files with role `model_3d` of that version are served. Range requests are supported.
+        lasts 10 minutes. Only checked files of that version are served. Range requests are supported.
         `Cache-Control: private, max-age=31536000, immutable` (the version is in the address).
-        Originals, plans and zones are never served here. No listing.
+        `X-Content-Type-Options: nosniff`. Source files (RVT, IFC, DWG) are never held or served. No listing.
       parameters:
         - name: versionId
           in: path
@@ -509,10 +531,6 @@ paths:
           description: The file.
           content:
             model/gltf-binary:
-              schema: { type: string, format: binary }
-            application/json:
-              schema: { type: object }
-            application/octet-stream:
               schema: { type: string, format: binary }
         '206':
           description: A byte range.
@@ -551,7 +569,7 @@ paths:
     post:
       tags: [bim]
       operationId: adminCreateModel
-      summary: Create a model (admin).
+      summary: Create a model by hand (admin). Tracking a Forma file also creates one.
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
@@ -569,7 +587,7 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 120 }
                 kind: { type: string, enum: [building, site] }
-            example: { name: Ghaf Woods Building A, kind: building }
+            example: { name: Building A model, kind: building }
       responses:
         '201':
           description: The model.
@@ -593,10 +611,13 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        Declares everything the version will hold. Nothing is uploaded yet. 422 `model_delivery_not_allowed` when
-        `delivery` is not in the setting `bim.delivery_allowed`. 422 `model_manifest_invalid` for a file whose
-        `levelRef` is not in `levels`, a path used twice, a size over the limits, or a 3D file in a scene layer
-        version.
+        Only an admin creates a version. The worker never does. `sourceVersionId` says which Autodesk Forma
+        version this one shows (optional). For a scene layer, `arcgis.credentialRef` names the project's own
+        ArcGIS credential, and `levels` may be left out: the check job reads them from the layer.
+        A draft that is not submitted within `bim.draft_expiry_days` becomes `expired`.
+        422 `model_delivery_not_allowed` when `delivery` is not in the setting `bim.delivery_allowed`.
+        422 `model_manifest_invalid` for a file whose `levelRef` is not in `levels`, a path used twice, a size
+        over the limits, a file in a scene layer version, or a `sourceVersionId` of another project.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/modelId'
@@ -614,17 +635,13 @@ paths:
                   arcgis:
                     host: online
                     itemId: 0123456789abcdef0123456789abcdef
-                    serviceUrl: https://services.arcgis.com/EXAMPLE/arcgis/rest/services/GHW_B01/SceneServer
+                    serviceUrl: https://services.arcgis.com/EXAMPLE/arcgis/rest/services/EXAMPLE_B01/SceneServer
+                    credentialRef: arcgis-project-example
+                  sourceVersionId: 0193a7c2-0000-7000-8000-0000000000a9
                   georeference: null
-                  levels:
-                    - { name: GF, elevationM: 0, sortOrder: 1, arcgisLevelValue: 1 }
-                    - { name: L01, elevationM: 3.6, sortOrder: 2, arcgisLevelValue: 2 }
-                  files:
-                    - { role: floor_plan, relativePath: plans/GF.geojson, levelRef: GF, sizeBytes: 182340, sha256: 9f2c0d9e1b7a4c5d8e6f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5, contentType: application/geo+json }
-                    - { role: zones, relativePath: zones.geojson, sizeBytes: 40211, sha256: 1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809, contentType: application/geo+json }
-                  note: Rev C from the BIM team, 5 Jan
+                  note: Published from source version 12
               glb:
-                summary: Route B, GLB files in our Blob Storage
+                summary: Route B, a ready GLB file uploaded by an admin
                 value:
                   delivery: blob_glb
                   georeference:
@@ -792,9 +809,9 @@ paths:
       x-feature-flag: project.bim
       x-audit: bim.version_published
       description: |
-        One transaction: buildings, levels and zones are upserted by external id, what is gone is retired, floor
-        plans are registered, the old version becomes `superseded`, and the audit row is written. A `superseded`
-        version may be published again (a revert).
+        One transaction: buildings and levels are upserted by external id from the checked level list, what is
+        gone is retired, the old version becomes `superseded`, and the audit row is written. A `superseded`
+        version may be published again (a revert). Zones and drawings are not touched: they have their own routes.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/modelId'
@@ -831,13 +848,11 @@ paths:
                         type: object
                         properties:
                           levels: { $ref: '#/components/schemas/UpsertCounts' }
-                          zones: { $ref: '#/components/schemas/UpsertCounts' }
-                          floorPlans: { type: integer }
                           elementLinksRetired: { type: integer }
         '409':
           description: |
             `model_version_not_ready`, `model_version_changed` (another version went live meanwhile),
-            `zone_name_taken`, `building_name_taken`, `model_retired` or `data_busy`.
+            `building_name_taken`, `model_retired` or `data_busy`.
           content:
             application/problem+json:
               schema:
@@ -854,7 +869,7 @@ paths:
       x-audit: bim.version_retired
       description: |
         Retiring the published version leaves the model with no live version: it leaves the viewer list, and its
-        buildings, levels and zones are retired. Assets that pointed to them keep the link.
+        buildings and levels are retired. Assets, zones and drawings that pointed to them keep the link.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/modelId'
@@ -873,29 +888,212 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/original:
-    get:
+  /v1/admin/projects/{projectId}/models/{modelId}/retire:
+    post:
       tags: [bim]
-      operationId: adminDownloadModelFile
-      summary: Download a stored file as it was uploaded (admin).
+      operationId: adminRetireModel
+      summary: Retire a model and its live version. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
-      x-audit: bim.original_downloaded
-      description: |
-        Any role of file, for admins only. The audit row is written before the first byte.
-        `Content-Disposition: attachment`. `Cache-Control: no-store`.
+      x-audit: bim.model_retired
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-        - $ref: '#/components/parameters/fileId'
       responses:
         '200':
-          description: The file.
+          description: The model with `retiredAt` set.
           content:
-            application/octet-stream:
-              schema: { type: string, format: binary }
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminModel'
+        '409':
+          description: '`model_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /v1/admin/projects/{projectId}/zones:
+    post:
+      tags: [spatial]
+      operationId: adminCreateZone
+      summary: Draw a zone (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: spatial.zone_created
+      description: |
+        An admin draws the zone once on the map. `kind` is a free type word: Nexus colours by it and never gives
+        it a meaning. 422 `zone_boundary_invalid` for a boundary that is not a Polygon or MultiPolygon in WGS 84,
+        has more than 2,000 points or crosses itself.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ZoneInput'
+            example:
+              name: Laydown area 1
+              kind: Laydown
+              levelId: null
+              boundary:
+                type: Polygon
+                coordinates: [[[55.2621, 25.0451], [55.2629, 25.0451], [55.2629, 25.0457], [55.2621, 25.0457], [55.2621, 25.0451]]]
+      responses:
+        '201':
+          description: The zone.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Zone'
+        '409':
+          description: '`zone_name_taken`, `project_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/CodedUnprocessable'
+
+  /v1/admin/projects/{projectId}/zones/{zoneId}:
+    patch:
+      tags: [spatial]
+      operationId: adminPatchZone
+      summary: Change a zone's name, type, level or boundary (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: spatial.zone_changed
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/zoneId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ZoneInput'
+      responses:
+        '200':
+          description: The zone.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Zone'
+        '409':
+          description: '`zone_name_taken`, `zone_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/CodedUnprocessable'
+
+  /v1/admin/projects/{projectId}/zones/{zoneId}/retire:
+    post:
+      tags: [spatial]
+      operationId: adminRetireZone
+      summary: Retire a zone. Nothing is deleted (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: spatial.zone_retired
+      description: Assets and cameras that pointed to the zone keep the link.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/zoneId'
+      responses:
+        '204':
+          description: Retired, or already retired.
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/admin/projects/{projectId}/plans:
+    get:
+      tags: [bim]
+      operationId: adminListPlans
+      summary: Every drawing given to a level of this project, in any state (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          description: Drawings, retired ones included.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminFloorPlan'
+    post:
+      tags: [bim]
+      operationId: adminAssignPlan
+      summary: Give a drawing file from the catalogue to a level (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: bim.plan_assigned
+      description: |
+        The worker then fetches the drawing from Autodesk Forma and stores a copy. Poll the list until `state` is
+        `ready` or `rejected`. The drawing follows its file: a new version in Forma is fetched by itself and
+        `planVersion` goes up. Only PDF files can be shown. 422 `plan_item_not_pdf` for any other file.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [levelId, sourceItemId]
+              additionalProperties: false
+              properties:
+                levelId: { type: string, format: uuid }
+                sourceItemId: { type: string, format: uuid }
+                title: { type: string, maxLength: 160 }
+                pageNo: { type: integer, minimum: 1, default: 1 }
+                sortOrder: { type: integer, minimum: 0, maximum: 100000 }
+            example: { levelId: 0193a7c2-0000-7000-8000-0000000000f2, sourceItemId: 0193a7c2-0000-7000-8000-0000000000aa, pageNo: 1 }
+      responses:
+        '201':
+          description: 'The drawing with `state: pending`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminFloorPlan'
+        '409':
+          description: '`plan_already_assigned` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/CodedUnprocessable'
+
+  /v1/admin/projects/{projectId}/plans/{planId}/retire:
+    post:
+      tags: [bim]
+      operationId: adminRetirePlan
+      summary: Take a drawing off its level. Nothing is deleted (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: bim.plan_retired
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/planId'
+      responses:
+        '204':
+          description: Retired, or already retired.
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -903,13 +1101,13 @@ paths:
     get:
       tags: [bim]
       operationId: adminListBimSourceProjects
-      summary: The projects the bim connector found in the BIM team's storage (admin).
+      summary: The projects the bim connector can see in Autodesk Forma (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
       x-feature-flag: project.bim
       description: |
-        Proposed, pending the Autodesk API research. Read from Nexus's own catalogue, which the worker keeps in
-        step with the source. The API never calls the source. Names are as the source reports them.
+        Every project the service account was invited to. Read from Nexus's own catalogue, which the worker
+        keeps in step with the source. The API never calls the source. Names are as the source reports them.
       parameters:
         - $ref: '#/components/parameters/limit'
         - $ref: '#/components/parameters/cursor'
@@ -938,11 +1136,11 @@ paths:
               example:
                 items:
                   - id: 0193a7c2-0000-7000-8000-0000000000a7
-                    sourceSystem: autodesk_acc
-                    sourceName: Autodesk Construction Cloud
+                    sourceSystem: autodesk_forma
+                    sourceName: Autodesk Forma
                     hubName: Example Hub
-                    name: Ghaf Woods
-                    region: null
+                    name: Example Project
+                    region: EMEA
                     projectId: null
                     rootFolderId: null
                     lastSeenAt: '2027-01-05T06:00:00Z'
@@ -953,7 +1151,7 @@ paths:
     get:
       tags: [bim]
       operationId: adminGetProjectBimSource
-      summary: The source project linked to a Nexus project, and the sync state (admin).
+      summary: The source projects linked to a Nexus project, and the sync state (admin).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
@@ -961,30 +1159,31 @@ paths:
         - $ref: '#/components/parameters/projectId'
       responses:
         '200':
-          description: The link, or `sourceProject` null when none is linked.
+          description: The linked source projects. Empty when none is linked.
           content:
             application/json:
               schema:
                 type: object
-                required: [sourceProject]
+                required: [items]
                 properties:
-                  sourceProject:
-                    oneOf:
-                      - $ref: '#/components/schemas/BimSourceProject'
-                      - type: 'null'
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BimSourceProject'
                   lastSyncAt: { type: [string, 'null'], format: date-time }
                   lastSyncOk: { type: [boolean, 'null'] }
     put:
       tags: [bim]
       operationId: adminLinkProjectBimSource
-      summary: Link a Nexus project to a source project, or remove the link (admin).
+      summary: Link a source project to this Nexus project, or remove the link (admin).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
       x-audit: bim.source_linked
       description: |
-        Proposed, pending the Autodesk API research. `sourceProjectId` null removes the link. Tracked models keep
-        their published versions. `rootFolderId` limits the walk to one folder and what is under it.
+        One Nexus project may link several source projects. A source project belongs to one Nexus project.
+        `linked: false` removes the link: tracked models keep their published versions.
+        `rootFolderId` limits the walk to one folder and what is under it.
       parameters:
         - $ref: '#/components/parameters/projectId'
       requestBody:
@@ -996,9 +1195,10 @@ paths:
               required: [sourceProjectId]
               additionalProperties: false
               properties:
-                sourceProjectId: { type: [string, 'null'], format: uuid }
+                sourceProjectId: { type: string, format: uuid }
+                linked: { type: boolean, default: true }
                 rootFolderId: { type: [string, 'null'], format: uuid }
-            example: { sourceProjectId: 0193a7c2-0000-7000-8000-0000000000a7, rootFolderId: null }
+            example: { sourceProjectId: 0193a7c2-0000-7000-8000-0000000000a7, linked: true, rootFolderId: null }
       responses:
         '200':
           description: The link.
@@ -1017,13 +1217,13 @@ paths:
     get:
       tags: [bim]
       operationId: adminListBimSourceItems
-      summary: Folders and model files found in the linked source project (admin).
+      summary: Folders, model files and drawings found in the linked source projects (admin).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        One folder level at a time (`parentId`), or a search over file names (`q`). A file carries its versions
-        count, its latest version and whether it is tracked as a model.
+        One folder level at a time (`parentId`), or a search over file names (`q`). Folders are shown as the
+        BIM team keeps them. A file carries its versions count, its latest version and whether it is tracked.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/limit'
@@ -1066,9 +1266,9 @@ paths:
       x-feature-flag: project.bim
       x-audit: bim.source_item_tracked
       description: |
-        Proposed, pending the Autodesk API research. Tracking a file creates a model in the registry (or links an
-        existing one with `modelId`). Each new source version then becomes a `draft` version with
-        `origin` set to `source`. Nothing is published by itself. Stopping does not retire the model.
+        Tracking a file creates a model in the registry (or links an existing one with `modelId`). The worker
+        then checks the file for new versions every `bim.source_poll_minutes`. It never creates a model version:
+        the admin sees "newer source version available" and creates one. Stopping does not retire the model.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - name: itemId
@@ -1088,7 +1288,7 @@ paths:
                 modelId: { type: string, format: uuid }
                 modelName: { type: string, maxLength: 120 }
                 kind: { type: string, enum: [building, site], default: building }
-            example: { tracked: true, modelName: Ghaf Woods Building A, kind: building }
+            example: { tracked: true, modelName: Building A model, kind: building }
       responses:
         '200':
           description: The item.
@@ -1098,6 +1298,37 @@ paths:
                 $ref: '#/components/schemas/BimSourceItem'
         '409':
           description: '`bim_source_item_not_file`, `model_name_taken`, `model_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /v1/admin/projects/{projectId}/bim-source/refresh:
+    post:
+      tags: [bim]
+      operationId: adminRefreshBimSource
+      summary: Ask the worker to walk the linked source folders again soon (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      description: |
+        Sets a request time that the worker's next run picks up. The API calls nothing. Asking again while a
+        request is waiting changes nothing. Without this, folders are walked once a day.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '202':
+          description: Requested.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requestedAt]
+                properties:
+                  requestedAt: { type: string, format: date-time }
+                  lastWalkAt: { type: [string, 'null'], format: date-time }
+        '409':
+          description: '`bim_source_not_linked`.'
           content:
             application/problem+json:
               schema:
@@ -1244,7 +1475,9 @@ paths:
       x-scope: project
       x-feature-flag: project.manpower
       description: |
-        Counts only. `manHours` is null unless the source's own report gave it. `previousDay` is given for the
+        Counts only. `headcount` is the day's distinct total as the connector returned it, or null when the source
+        gave none. It is never the sum of `byCompany` or `byTrade`: a person in two trades would count twice.
+        `manHours` is null unless the source's own report gave it. `previousDay` is given for the
         side-by-side figure, with no change, arrow or percentage. Never a name or an id of a person.
       parameters:
         - $ref: '#/components/parameters/projectId'
@@ -1260,7 +1493,7 @@ paths:
                 $ref: '#/components/schemas/ManpowerSummary'
               example:
                 projectId: 0193a7c2-0000-7000-8000-000000000001
-                sourceSystem: biotime
+                sourceSystem: example_attendance
                 sourceName: Site attendance system
                 valueOrigin: counted
                 asOf: '2027-01-14T09:55:10Z'
@@ -1355,7 +1588,7 @@ paths:
                 $ref: '#/components/schemas/MaterialsSummary'
               example:
                 projectId: 0193a7c2-0000-7000-8000-000000000001
-                sourceName: Site store sheet (uploaded)
+                sourceName: Site store list (uploaded)
                 total: 6
                 byStatus:
                   - { status: On time, statusTone: positive, count: 3 }
@@ -1463,7 +1696,7 @@ paths:
     get:
       tags: [materials]
       operationId: adminListMaterialImports
-      summary: Import history of a project (admin).
+      summary: The applied imports of a project (admin).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.materials
@@ -1489,13 +1722,13 @@ paths:
     post:
       tags: [materials]
       operationId: adminImportMaterials
-      summary: Upload the site store's sheet (admin). The first write feature (ADR 0021).
+      summary: Upload the site store's list (admin). The first write feature (ADR 0021).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.materials
       x-audit: materials.imported, materials.import_rejected
       description: |
-        `.xlsx` or `.csv` in the fixed template, at most 5 MiB and 20,000 rows. The whole file is checked before
+        `.xlsx` or `.csv`, read through the column map, at most 5 MiB and 20,000 rows. The whole file is checked before
         anything is written. One import replaces the picture of the project: rows are upserted by serial number
         and rows missing from the file are retired. The change, its history, the import record and the audit row
         are one transaction. The same file sent again answers `status: unchanged`.
@@ -1530,11 +1763,12 @@ paths:
               example:
                 id: null
                 status: preview
-                fileName: GHW-long-lead.xlsx
+                fileName: long-lead.xlsx
                 fileSha256: 7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e
                 counts: { rows: 6, created: 1, changed: 2, retired: 0, restored: 0, unchanged: 3 }
                 importedAt: null
                 importedByName: null
+                columnMapVersion: 1
         '201':
           description: Applied.
           content:
@@ -1601,7 +1835,7 @@ paths:
     get:
       tags: [materials]
       operationId: adminGetMaterialsTemplate
-      summary: The empty template file (admin).
+      summary: An empty file with the column names of the current column map (admin).
       x-permission: admin.projects.manage
       x-scope: none
       x-feature-flag: project.materials
@@ -1611,12 +1845,72 @@ paths:
           schema: { type: string, enum: [xlsx, csv], default: xlsx }
       responses:
         '200':
-          description: The template, as an attachment. It names its `templateVersion`.
+          description: The file, as an attachment.
           content:
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
               schema: { type: string, format: binary }
             text/csv:
               schema: { type: string }
+
+  /v1/admin/materials/column-map:
+    get:
+      tags: [materials]
+      operationId: adminGetMaterialsColumnMap
+      summary: Which column of the store's list holds each field (admin).
+      x-permission: admin.projects.manage
+      x-scope: all-projects
+      x-feature-flag: project.materials
+      parameters:
+        - name: sourceSystem
+          in: query
+          schema: { type: string, default: materials_sheet, maxLength: 60 }
+      responses:
+        '200':
+          description: The map in use.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialsColumnMap'
+              example:
+                sourceSystem: materials_sheet
+                version: 1
+                columns:
+                  serialNo: Serial No
+                  package: Package
+                  status: Status
+                  requiredOnSiteDate: Required-on-site date
+                ignoredColumns: []
+    put:
+      tags: [materials]
+      operationId: adminPutMaterialsColumnMap
+      summary: Set the column map (admin).
+      x-permission: admin.projects.manage
+      x-scope: all-projects
+      x-feature-flag: project.materials
+      x-audit: materials.column_map_changed
+      description: |
+        The store keeps its own list as it is. The map says which of its column names holds each field.
+        `serialNo`, `package` and `status` must be mapped. A column of the file that is neither mapped nor in
+        `ignoredColumns` makes an import fail (`unknown_column`). 422 `materials_column_map_invalid`.
+      parameters:
+        - name: sourceSystem
+          in: query
+          schema: { type: string, default: materials_sheet, maxLength: 60 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaterialsColumnMap'
+      responses:
+        '200':
+          description: The new map, with its version raised by one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialsColumnMap'
+        '422':
+          $ref: '#/components/responses/CodedUnprocessable'
 
   /v1/admin/materials/status-labels:
     get:
@@ -1747,15 +2041,16 @@ paths:
     post:
       tags: [cctv]
       operationId: createStreamTicket
-      summary: A signed ticket to watch one camera.
+      summary: A ticket to watch one camera.
       x-permission: cctv.view
       x-scope: project
       x-feature-flag: project.cctv
       x-audit: cctv.stream_started
       description: |
         Checks the flag, the permission, the project scope, that the camera is enabled, and the caps. Writes the
-        session and the audit row in one transaction, then signs. If the audit row cannot be written, no ticket
-        is returned. The ticket must be used within 60 seconds and opens a session of at most 10 minutes.
+        session and the audit row in one transaction. The ticket is a random value: only its hash is stored. If
+        the audit row cannot be written, no ticket is returned. Always the camera's sub-stream.
+        The ticket must be used within 60 seconds and opens a session of at most 10 minutes.
         Send it to the gateway as `Authorization: Bearer <ticket>`. `Cache-Control: no-store`.
         `mode: playback` answers 422 `cctv_playback_disabled` while the setting `cctv.playback_enabled` is false.
       parameters:
@@ -1771,14 +2066,13 @@ paths:
               additionalProperties: false
               properties:
                 mode: { type: string, enum: [live, playback] }
-                quality: { type: string, enum: [sub, main], default: sub }
                 renewsSessionId:
                   type: string
                   format: uuid
                   description: The session this ticket continues. It must be the caller's own and still open.
                 from: { type: string, format: date-time, description: 'Playback only.' }
                 to: { type: string, format: date-time, description: 'Playback only. At most 60 minutes after `from`.' }
-            example: { mode: live, quality: sub }
+            example: { mode: live }
       responses:
         '201':
           description: The ticket.
@@ -1790,6 +2084,7 @@ paths:
                 sessionId: 0193a7c2-0000-7000-8000-0000000000e1
                 protocol: hls
                 url: https://media.nexus.example/c/k3v9x2q7p1/index.m3u8
+                nativeUrl: null
                 ticket: EXAMPLE-NOT-A-REAL-TICKET
                 expiresAt: '2027-01-14T10:04:00Z'
                 sessionEndsAt: '2027-01-14T10:13:00Z'
@@ -1918,7 +2213,7 @@ paths:
       description: |
         Unchanged answer shape. New query `sourceSystem` (default `datoms`): any enabled code of
         core.source_system. `jobs[]` then holds that source's jobs (`daily_facts_sync`, `camera_catalogue`,
-        `bim_check`). A new sibling route lists the sources.
+        `bim_source_sync`, `bim_check`). `GET /v1/admin/integrations/sources` lists the sources.
       parameters:
         - name: sourceSystem
           in: query
@@ -1926,6 +2221,34 @@ paths:
       responses:
         '200':
           description: As in phase 1.
+
+  /v1/admin/integrations/sources:
+    get:
+      tags: [modules]
+      operationId: listIntegrationSources
+      summary: The source systems Nexus knows, for the health screen (admin).
+      x-permission: admin.integrations
+      x-scope: all-projects
+      responses:
+        '200':
+          description: Sources.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [sourceSystem, sourceName, enabled]
+                      properties:
+                        sourceSystem: { type: string }
+                        sourceName: { type: string }
+                        enabled: { type: boolean }
+                        lastRunAt: { type: [string, 'null'], format: date-time }
+                        lastRunOk: { type: [boolean, 'null'] }
 
   /internal/media/authorize:
     post:
@@ -1935,11 +2258,13 @@ paths:
       x-permission: internal
       x-scope: none
       security:
-        - gatewayIdentity: []
+        - gatewaySecret: []
       description: |
-        Private network only, and only for the gateway's managed identity. Not under /v1 and not in the public
-        ingress. The API verifies the ticket's signature, that the session is open, that first use is within 60
-        seconds of issue, and that the path is the ticket's camera path. It sets `started_at` at first use.
+        On the API's private listener only, with the shared secret, on the laptop and in Azure alike. Not under
+        /v1 and not in the public ingress. The API hashes the ticket and looks the session up: it must be open,
+        first used within 60 seconds of issue, and the path must be the session's camera path. It sets
+        `started_at` at first use. The API answers from a 5 second cache per session, so a revoked session
+        stops within about 5 seconds plus one segment.
         The exact request shape follows the media server chosen in task P2-16.
       requestBody:
         required: true
@@ -1975,9 +2300,9 @@ paths:
       x-permission: internal
       x-scope: none
       security:
-        - gatewayIdentity: []
+        - gatewaySecret: []
       description: |
-        Private network only. One item per enabled camera: its random `gatewayPath` and its `streamRef` (recorder
+        Private listener and shared secret only. One item per enabled camera: its random `gatewayPath` and its `streamRef` (recorder
         reference and channel). No address and no password: the gateway joins these with its own secrets.
       responses:
         '200':
@@ -2008,12 +2333,13 @@ components:
     modelTicket:
       type: http
       scheme: bearer
-      bearerFormat: JWT
-      description: A model ticket from `POST …/models/{modelId}/access`. 10 minutes, one user, one version.
-    gatewayIdentity:
-      type: http
-      scheme: bearer
-      description: The managed identity token of the media gateway. Private network only.
+      bearerFormat: opaque
+      description: A model ticket from `POST …/models/{modelId}/access` (an HMAC made by the API). 10 minutes, one user, one version.
+    gatewaySecret:
+      type: apiKey
+      in: header
+      name: X-Nexus-Gateway-Secret
+      description: The shared secret of the media gateway. Accepted on the private listener only.
 
   parameters:
     projectId:
@@ -2033,6 +2359,21 @@ components:
       schema: { type: string, format: uuid }
     fileId:
       name: fileId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    levelId:
+      name: levelId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    zoneId:
+      name: zoneId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    planId:
+      name: planId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -2129,7 +2470,13 @@ components:
         - model_version_changed
         - model_version_already_retired
         - bim_source_already_linked
+        - bim_source_not_linked
         - bim_source_item_not_file
+        - plan_item_not_pdf
+        - plan_already_assigned
+        - zone_retired
+        - zone_boundary_invalid
+        - materials_column_map_invalid
         - model_files_missing
         - model_file_incomplete
         - model_file_hash_mismatch
@@ -2243,20 +2590,19 @@ components:
           items: { $ref: '#/components/schemas/ProjectModule' }
         summaries:
           type: object
-          description: One entry per listed module, keyed by the module key written in camelCase (`siteLayout`).
+          description: One entry per listed module, keyed by the module key as it is (`site_layout`).
           additionalProperties:
             $ref: '#/components/schemas/ModuleSummary'
 
     Level:
       type: object
-      required: [id, name, sortOrder, hasPlan]
+      required: [id, name, sortOrder, planCount]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
         elevationM: { type: [number, 'null'] }
         sortOrder: { type: integer }
-        hasPlan: { type: boolean }
-        planVersion: { type: [integer, 'null'], description: 'Send as `?version=` to cache the plan for good.' }
+        planCount: { type: integer, description: 'Drawings of this level that are ready to show.' }
         arcgisLevelValue: { type: [integer, 'null'], description: 'The value for the scene layer''s level filter.' }
     Building:
       type: object
@@ -2274,17 +2620,52 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        kind: { type: [string, 'null'], description: 'The zone type as reported. Colour by type only, never by a status.' }
+        kind: { type: [string, 'null'], description: 'The type word the admin typed. Colour by type only, never by a status.' }
         levelId: { type: [string, 'null'], format: uuid }
         buildingId: { type: [string, 'null'], format: uuid }
         boundary:
           type: [object, 'null']
           description: GeoJSON Polygon or MultiPolygon, WGS 84. Null = no outline.
+    ZoneInput:
+      type: object
+      required: [name, boundary]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        kind: { type: [string, 'null'], maxLength: 60 }
+        levelId: { type: [string, 'null'], format: uuid }
+        boundary:
+          type: object
+          description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
+    FloorPlan:
+      type: object
+      required: [id, levelId, title, format, pageNo, planVersion]
+      properties:
+        id: { type: string, format: uuid }
+        levelId: { type: string, format: uuid }
+        title: { type: string }
+        format: { type: string, enum: [pdf] }
+        pageNo: { type: integer }
+        planVersion: { type: integer, description: 'Send as `?v=` to cache the drawing for good.' }
+        sizeBytes: { type: [integer, 'null'] }
         sourceName: { type: string }
+        sourceUpdatedAt: { type: [string, 'null'], format: date-time, description: 'When the source version was made.' }
+    AdminFloorPlan:
+      allOf:
+        - $ref: '#/components/schemas/FloorPlan'
+        - type: object
+          required: [state, sourceItemId]
+          properties:
+            state: { type: string, enum: [pending, ready, rejected] }
+            rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `not_pdf`, `too_large`, `page_missing`, `source_unavailable`.' }
+            sourceItemId: { type: string, format: uuid }
+            sourcePath: { type: string }
+            sortOrder: { type: integer }
+            retiredAt: { type: [string, 'null'], format: date-time }
 
     Georeference:
       type: [object, 'null']
-      description: Where a route B model sits. Null = not georeferenced.
+      description: Where a GLB model sits. Null for a scene layer, which carries its own position.
       required: [anchor, headingDeg, scale]
       properties:
         anchor:
@@ -2300,7 +2681,7 @@ components:
         statedVerticalDatum: { type: [string, 'null'] }
     ModelDelivery:
       type: string
-      enum: [arcgis_scene_layer, blob_glb, blob_3dtiles, none]
+      enum: [arcgis_scene_layer, blob_glb, none]
     ModelPart:
       type: object
       required: [path, levelId, sizeBytes]
@@ -2326,12 +2707,10 @@ components:
             versionNo: { type: integer }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
             publishedAt: { type: string, format: date-time }
-            publishedByName: { type: [string, 'null'] }
-            note: { type: [string, 'null'] }
             georeference: { $ref: '#/components/schemas/Georeference' }
             parts:
               type: array
-              description: The 3D files of a route B version. Empty for a scene layer.
+              description: The GLB files of the version. Empty for a scene layer.
               items: { $ref: '#/components/schemas/ModelPart' }
     ModelAccessArcgis:
       type: object
@@ -2346,7 +2725,7 @@ components:
       type: object
       required: [delivery, versionId, baseUrl, ticket, expiresAt]
       properties:
-        delivery: { type: string, enum: [blob_glb, blob_3dtiles] }
+        delivery: { const: blob_glb }
         versionId: { type: string, format: uuid }
         baseUrl: { type: string, format: uri }
         ticket: { type: string, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
@@ -2366,32 +2745,41 @@ components:
       required: [id, role, relativePath, sizeBytes, sha256, state]
       properties:
         id: { type: string, format: uuid }
-        role: { type: string, enum: [model_3d, floor_plan, zones, original] }
+        role: { type: string, enum: [model_3d] }
         relativePath: { type: string, maxLength: 300, pattern: '^[A-Za-z0-9_\-./]+$' }
         levelRef: { type: [string, 'null'] }
         contentType: { type: string }
         sizeBytes: { type: integer, minimum: 1 }
         sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
         state: { type: string, enum: [pending, uploaded, clean, rejected] }
-        rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `bad_glb_header`, `too_large`, `bad_geojson`, `hash_mismatch`.' }
+        rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `bad_glb_header`, `too_large`, `hash_mismatch`.' }
     ModelVersionManifest:
       type: object
-      required: [delivery, levels, files]
+      required: [delivery]
       additionalProperties: false
       properties:
         delivery: { $ref: '#/components/schemas/ModelDelivery' }
+        sourceVersionId:
+          type: [string, 'null']
+          format: uuid
+          description: The Autodesk Forma version this one shows. Optional. Must belong to this project.
         arcgis:
           type: object
-          description: Required when `delivery` is `arcgis_scene_layer`. Never a token.
-          required: [host, itemId, serviceUrl]
+          description: Required when `delivery` is `arcgis_scene_layer`. Never a token or a secret.
+          required: [host, itemId, serviceUrl, credentialRef]
           additionalProperties: false
           properties:
             host: { type: string, enum: [online, enterprise] }
             itemId: { type: string, pattern: '^[0-9a-f]{32}$' }
             serviceUrl: { type: string, format: uri }
+            credentialRef:
+              type: string
+              pattern: '^[a-z0-9-]{3,80}$'
+              description: The name of this project's ArcGIS credential in Key Vault (or `.env.demo`). One per project.
         georeference: { $ref: '#/components/schemas/Georeference' }
         levels:
           type: array
+          description: Needed for a GLB version. For a scene layer, leave it out and the check job reads the levels.
           maxItems: 200
           items:
             type: object
@@ -2404,13 +2792,14 @@ components:
               arcgisLevelValue: { type: [integer, 'null'] }
         files:
           type: array
-          maxItems: 5000
+          description: GLB files only. Empty or left out for a scene layer.
+          maxItems: 200
           items:
             type: object
             required: [role, relativePath, sizeBytes, sha256, contentType]
             additionalProperties: false
             properties:
-              role: { type: string, enum: [model_3d, floor_plan, zones, original] }
+              role: { type: string, enum: [model_3d] }
               relativePath: { type: string, maxLength: 300 }
               levelRef: { type: string, maxLength: 60 }
               sizeBytes: { type: integer, minimum: 1 }
@@ -2426,18 +2815,17 @@ components:
         versionNo: { type: integer }
         status:
           type: string
-          enum: [draft, submitted, checking, ready, failed, published, superseded, retired]
+          enum: [draft, submitted, checking, ready, failed, published, superseded, retired, expired]
         delivery: { $ref: '#/components/schemas/ModelDelivery' }
         georeference: { $ref: '#/components/schemas/Georeference' }
         note: { type: [string, 'null'] }
         files:
           type: array
           items: { $ref: '#/components/schemas/ModelFile' }
-        origin: { type: string, enum: [upload, source] }
         sourceVersionId: { type: [string, 'null'], format: uuid }
         checkReport:
           type: [object, 'null']
-          description: Written by the worker. Counts, per-file results and warning codes. Never file content.
+          description: Written by the worker. Counts, per-file results, warning codes, and for a scene layer the levels found. Never file content.
         createdAt: { type: string, format: date-time }
         createdByName: { type: [string, 'null'] }
         submittedAt: { type: [string, 'null'], format: date-time }
@@ -2457,6 +2845,8 @@ components:
         region: { type: [string, 'null'] }
         projectId: { type: [string, 'null'], format: uuid }
         rootFolderId: { type: [string, 'null'], format: uuid }
+        lastWalkAt: { type: [string, 'null'], format: date-time }
+        lastWalkComplete: { type: [boolean, 'null'] }
         lastSeenAt: { type: [string, 'null'], format: date-time }
         retiredAt: { type: [string, 'null'], format: date-time }
     BimSourceItem:
@@ -2478,7 +2868,7 @@ components:
             sourceCreatedAt: { type: string, format: date-time }
             sizeBytes: { type: [integer, 'null'] }
             authoringVersion: { type: [string, 'null'] }
-            modelVersionId: { type: [string, 'null'], format: uuid }
+            hasDerivative: { type: [boolean, 'null'], description: 'Whether the source already holds a converted view of this version.' }
         tracked: { type: boolean }
         modelId: { type: [string, 'null'], format: uuid }
         lastSeenAt: { type: [string, 'null'], format: date-time }
@@ -2492,6 +2882,14 @@ components:
         kind: { type: string, enum: [building, site] }
         buildingId: { type: [string, 'null'], format: uuid }
         currentVersionId: { type: [string, 'null'], format: uuid }
+        sourceItemId: { type: [string, 'null'], format: uuid, description: 'The tracked Autodesk Forma file, if any.' }
+        newerSourceVersion:
+          type: [object, 'null']
+          description: Set when the source has a version newer than the one the published version shows.
+          properties:
+            id: { type: string, format: uuid }
+            versionNo: { type: integer }
+            sourceCreatedAt: { type: string, format: date-time }
         retiredAt: { type: [string, 'null'], format: date-time }
         versions:
           type: array
@@ -2607,7 +3005,7 @@ components:
         day: { type: string, format: date }
         state: { type: string, enum: [ok, no_data] }
         isFinal: { type: boolean }
-        headcount: { type: [integer, 'null'] }
+        headcount: { type: [integer, 'null'], description: 'The distinct total of the day (grain `total`). Never a sum of the splits.' }
         manHours: { type: [number, 'null'], description: 'Only from the source''s own report.' }
         previousDay:
           type: object
@@ -2661,7 +3059,6 @@ components:
               before: {}
               after: {}
         importId: { type: string, format: uuid }
-        importedByName: { type: [string, 'null'] }
     MaterialsSummary:
       type: object
       required: [projectId, sourceName, total, byStatus, lastImportAt]
@@ -2679,7 +3076,6 @@ components:
               statusTone: { $ref: '#/components/schemas/StatusTone' }
               count: { type: integer }
         lastImportAt: { type: [string, 'null'], format: date-time }
-        lastImportByName: { type: [string, 'null'] }
     ImportCounts:
       type: object
       required: [rows, created, changed, retired, restored, unchanged]
@@ -2695,13 +3091,41 @@ components:
       required: [id, status, fileName, fileSha256, counts]
       properties:
         id: { type: [string, 'null'], format: uuid, description: 'Null for a dry run.' }
-        status: { type: string, enum: [preview, applied, unchanged, rejected, refused] }
+        status: { type: string, enum: [preview, applied, unchanged], description: 'Only `applied` is stored. A rejected file answers 422 and a refused one 409.' }
         fileName: { type: string }
         fileSha256: { type: string }
-        templateVersion: { type: string }
+        columnMapVersion: { type: integer }
         counts: { $ref: '#/components/schemas/ImportCounts' }
         importedAt: { type: [string, 'null'], format: date-time }
         importedByName: { type: [string, 'null'] }
+    MaterialsColumnMap:
+      type: object
+      required: [columns]
+      additionalProperties: false
+      properties:
+        sourceSystem: { type: string }
+        version: { type: integer }
+        columns:
+          type: object
+          description: Field name to the store's column name. `serialNo`, `package` and `status` are required.
+          required: [serialNo, package, status]
+          additionalProperties: false
+          properties:
+            serialNo: { type: string, maxLength: 120 }
+            package: { type: string, maxLength: 120 }
+            status: { type: string, maxLength: 120 }
+            description: { type: string, maxLength: 120 }
+            supplier: { type: string, maxLength: 120 }
+            lpoNumber: { type: string, maxLength: 120 }
+            orderDate: { type: string, maxLength: 120 }
+            requiredOnSiteDate: { type: string, maxLength: 120 }
+            expectedDeliveryDate: { type: string, maxLength: 120 }
+            sourceUpdatedAt: { type: string, maxLength: 120 }
+            remarks: { type: string, maxLength: 120 }
+        ignoredColumns:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 120 }
     MaterialStatusLabel:
       type: object
       required: [sourceSystem, status, statusTone, inUse]
@@ -2747,6 +3171,10 @@ components:
         sessionId: { type: string, format: uuid }
         protocol: { type: string, enum: [hls] }
         url: { type: string, format: uri, description: 'The gateway playlist address. It holds a random path, never a camera or recorder address.' }
+        nativeUrl:
+          type: [string, 'null']
+          format: uri
+          description: Only for a browser that plays HLS by itself and cannot send a header (iPhone Safari). It carries the ticket in its path. Never show, store or log it.
         ticket: { type: string, description: 'Send as `Authorization: Bearer` on every playlist and segment request.' }
         expiresAt: { type: string, format: date-time, description: 'Start playing before this (60 seconds).' }
         sessionEndsAt: { type: string, format: date-time, description: 'Ask for a new ticket before this (at most 10 minutes).' }
