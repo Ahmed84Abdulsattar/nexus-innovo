@@ -35,7 +35,7 @@ Everything is in one resource group per environment, in **UAE North**, except th
 | Container App `api` | `ca-nexus-dev-api` | `containerApps.bicep` | External HTTPS ingress, port 3000, 1 to N replicas |
 | Container App `worker` | `ca-nexus-dev-worker` | `containerApps.bicep` | No ingress, exactly 1 replica |
 | Container Apps job `migrate` | `caj-nexus-dev-migrate` | `migrateJob.bicep` | Manual job: migrations and seeds before each rollout, from inside the VNet (`db/Dockerfile`) |
-| Alert rules and action group | `alert-nexus-dev-*`, `ag-nexus-dev` | `alerts.bicep` | Only with `alertsEnabled` (off in dev). `alerts.md` |
+| Alert rules and action group | `alert-nexus-dev-*`, `ag-nexus-dev` | `alerts.bicep` | Only with `alertsEnabled`: off in dev and prod until the pilot (Q294). `alerts.md` section 2 |
 
 Every resource that supports it sends its logs and metrics to the Log Analytics workspace through a diagnostic setting. Web PubSub sends only `ConnectivityLogs` and `MessagingLogs`, because request URIs can carry client access tokens.
 
@@ -246,7 +246,7 @@ Every hand-made secret is created by the template with a random placeholder (`in
    - the **api**: an authenticated request (any `/v1` endpoint with a real Entra token) is not refused for a JWKS fetch error, which proves the api reaches `login.microsoftonline.com`.
    If either fails with a timeout, check that the subnet has the NAT gateway (check 2) before anything else.
 8. No secret in the repository: `infra/` and the parameter files contain no password, key, token or connection string (security review, `docs/14`).
-9. After S0-03 and S0-07, with real images: `GET https://<api>/health/live` is 200; the **public-IP check** of `docs/08` section 6 (Q46); `/docs` and `/openapi.json` answer 404 in prod. Once telemetry is wired: data arrives in Application Insights (the exporter must use the managed identity credential, section 9).
+9. After S0-03 and S0-07, with real images: `GET https://<api>/health/live` and `/health/ready` are 200 (the second proves the database login); the **public-IP check** of `docs/08` section 6 (Q46); `/docs` and `/openapi.json` answer 404 in prod. Once telemetry is wired: data arrives in Application Insights (the exporter must use the managed identity credential, section 9).
 
 ## 8. Cost-relevant SKUs
 
@@ -279,7 +279,7 @@ Set Azure cost alerts per resource group (S10-02).
 | Custom role Nexus Secret Writer for the `ops` identity (set, update, list versions; no read, no delete); PIM-eligible break-glass Key Vault Administrator | The ops container cannot read or delete the hand-made secrets, prod DATOMS token included | Q107 (break-glass group) |
 | NSG on every subnet; NAT gateway (one fixed egress IP) on `snet-aca` and `snet-ops` | Least network access; Azure's default outbound access is being retired; a fixed IP is what a DATOMS allowlist needs | — |
 | Subnets defined inside the VNet resource, not as child resources | A redeploy of the VNet never tries to remove a subnet that is in use | — |
-| App Insights with local auth off and Monitoring Metrics Publisher for the api and worker | The connection string stops being a secret. **Follow-up for the telemetry task (S8-02):** pass `credential: new ManagedIdentityCredential(AZURE_CLIENT_ID)` to `@azure/monitor-opentelemetry` (`azureMonitorExporterOptions.credential`), or no telemetry arrives | — |
+| App Insights with local auth off and Monitoring Metrics Publisher for the api and worker | The connection string stops being a secret. **Done in the code (Q292):** the API passes `new ManagedIdentityCredential({ clientId: AZURE_CLIENT_ID })` to `@azure/monitor-opentelemetry` (`apps/api/src/common/observability/telemetry.ts`). Only the api gets the connection string and the Monitoring Metrics Publisher role; the worker sends no telemetry and has neither. Check on dev that records arrive | — |
 | CAF-style names (`kv-nexus-dev`), optional `uniqueSuffix`, tags `application`, `environment`, `managedBy` | Matches the examples in `docs/04` | Q105 |
 | Dev sizes below `docs/12` section 5; dev PITR 7 days; no geo-redundant backup; purge protection prod only; log retention 30 / 90 days | Cost; dev has no real data | Q106 |
 | No standing Key Vault grant for people; database-admin group not set in the files | Who operates the environment is Innovo's decision | Q107 (answer before the first deploy) |

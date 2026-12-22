@@ -21,8 +21,8 @@ import { join } from 'node:path';
 import { argv, env, exit } from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-/** S1-09b adds /health/ready with a database check: use it here as soon as it exists. */
-const HEALTH_PATH = '/health/live';
+/** Readiness, not liveness: 200 only when the new api reaches its database (S1-09b). */
+const HEALTH_PATH = '/health/ready';
 const API_PORT = 3000;
 /** The migrate job may run 30 minutes (infra/modules/migrateJob.bicep replicaTimeout). */
 const JOB_TIMEOUT_MS = 35 * 60_000;
@@ -67,8 +67,7 @@ export function assertImage(app, image, registry) {
  */
 const SHARED = ['NODE_ENV', 'APP_ENV'];
 const SHARED_APPS = [
-  ...['KEY_VAULT_URI', 'WEB_PUBSUB_ENDPOINT', 'WEB_PUBSUB_HUB', 'LIVE_MODE', 'LOG_LEVEL'],
-  ...['APPLICATIONINSIGHTS_CONNECTION_STRING', 'AZURE_CLIENT_ID'],
+  ...['WEB_PUBSUB_ENDPOINT', 'WEB_PUBSUB_HUB', 'LIVE_MODE', 'LOG_LEVEL', 'AZURE_CLIENT_ID'],
 ];
 export const KNOWN_SETTINGS = {
   api: [
@@ -76,6 +75,8 @@ export const KNOWN_SETTINGS = {
     ...SHARED_APPS,
     ...['ENTRA_TENANT_ID', 'ENTRA_API_CLIENT_ID', 'ENTRA_API_AUDIENCE', 'ENTRA_WEB_CLIENT_ID'],
     ...['DATABASE_URL', 'CORS_ALLOWED_ORIGINS', 'TRUST_PROXY', 'ARCGIS_API_KEY'],
+    // Only the api sends telemetry (Q292).
+    'APPLICATIONINSIGHTS_CONNECTION_STRING',
   ],
   worker: [
     ...SHARED,

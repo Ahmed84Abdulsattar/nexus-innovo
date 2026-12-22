@@ -5,13 +5,15 @@ import {
   isLocalHost,
   requireTlsUnlessLocal,
 } from '@nexus/db';
+import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 import { devModeProblems } from './dev-mode-guards.js';
 
 /**
  * Environment of the API, validated once at startup (docs/04 "Environment variables").
  * Only the variables the API uses today are listed; later tasks add their own.
- * Secrets never come from here: Key Vault is wired in a later task.
+ * In Azure the secrets arrive here too: Container Apps fills the variables from Key Vault references
+ * (infra/modules/containerApps.bicep), so no code reads the vault and there is no KEY_VAULT_URI.
  */
 /** `VAR=` in a copied .env.example means "not set". */
 const blankToUndefined = (v: unknown): unknown => (v === '' ? undefined : v);
@@ -84,12 +86,87 @@ function parseTrustProxy(raw: string | undefined): { value: TrustProxy; problem?
       };
 }
 
+const CONNECTION_STRING_SHAPE =
+  'must look like InstrumentationKey=<guid>;IngestionEndpoint=https://<region>.in.applicationinsights.azure.com/ (value not shown); leave it blank for no telemetry';
+/** The keys Azure writes. Any other key (EndpointSuffix, Authorization, ...) could move the endpoint. */
+const CONNECTION_STRING_KEYS = new Set([
+  'instrumentationkey',
+  'ingestionendpoint',
+  'liveendpoint',
+  'applicationid',
+]);
+
+/**
+ * Reads an Application Insights connection string (`Key=value` pairs with `;` between them) and builds the
+ * one that is handed to the SDK: `InstrumentationKey=<guid>;IngestionEndpoint=<origin>/` and nothing else.
+ *
+ * Telemetry may only go to Azure Monitor, and the SDK must see exactly what was checked here. A string is
+ * parsed in more than one way (first or last duplicate wins, spaces around a key kept or not, an
+ * `EndpointSuffix` that rewrites the endpoint), so the raw value is never passed on. Refused: a key that occurs
+ * twice, a key Azure does not write, a part without `=`, and an endpoint that is not https on
+ * `*.applicationinsights.azure.com` with the default port and no user name. The message never repeats the value.
+ */
+export function parseConnectionString(
+  raw: string,
+): { connectionString: string } | { problem: string } {
+  const refused = { problem: CONNECTION_STRING_SHAPE };
+  const pairs = new Map<string, string>();
+  for (const part of raw.split(';')) {
+    if (part.trim() === '') continue;
+    const at = part.indexOf('=');
+    if (at <= 0) return refused;
+    const key = part.slice(0, at).trim().toLowerCase();
+    if (!CONNECTION_STRING_KEYS.has(key) || pairs.has(key)) return refused;
+    pairs.set(key, part.slice(at + 1).trim());
+  }
+  const key = z.guid().safeParse(pairs.get('instrumentationkey'));
+  if (!key.success) return refused;
+  let endpoint: URL;
+  try {
+    endpoint = new URL(pairs.get('ingestionendpoint') ?? '');
+  } catch {
+    return refused;
+  }
+  if (
+    endpoint.protocol !== 'https:' ||
+    endpoint.username !== '' ||
+    endpoint.password !== '' ||
+    endpoint.port !== '' ||
+    !endpoint.hostname.toLowerCase().endsWith('.applicationinsights.azure.com')
+  ) {
+    return refused;
+  }
+  return {
+    connectionString: `InstrumentationKey=${key.data.toLowerCase()};IngestionEndpoint=${endpoint.origin}/`,
+  };
+}
+
+/**
+ * With telemetry on, the OpenTelemetry SDK and the Azure Monitor distro also read their own variables: a
+ * second exporter (OTEL_TRACES_EXPORTER, OTEL_EXPORTER_OTLP_ENDPOINT), switched-on instrumentations, or a JSON
+ * configuration that replaces ours. None of them is set by the templates, so one that is present was added by
+ * hand and could send request data somewhere else. OTEL_SERVICE_NAME is the only one allowed (a display name).
+ */
+export function telemetryEnvProblems(names: string[]): string[] {
+  return names
+    .filter(
+      (n) => /^OTEL_(?!SERVICE_NAME$)/.test(n) || /^APPLICATIONINSIGHTS_CONFIGURATION_/.test(n),
+    )
+    .sort()
+    .map(
+      (n) =>
+        `${n}: not allowed while APPLICATIONINSIGHTS_CONNECTION_STRING is set (it could change where telemetry goes or what is sent); remove it`,
+    );
+}
+
 /** false, a hop count (1 or 2), or proxy addresses/CIDRs. */
 export type TrustProxy = false | 1 | 2 | string[];
 
 const envSchema = z
   .object({
     APP_ENV: z.enum(['local', 'dev', 'prod']),
+    /** info (default), debug or verbose; never below info (packages/shared log-level.ts). */
+    LOG_LEVEL: logLevelEnvSchema,
     AUTH_MODE: z.preprocess(blankToUndefined, z.enum(['entra', 'dev']).default('entra')),
     ENTRA_TENANT_ID: z.guid(),
     ENTRA_API_CLIENT_ID: z.guid(),
@@ -141,6 +218,16 @@ const envSchema = z
      * GET /v1/config. Optional: unset means the web shows "Map key not configured". The only
      * credential the API ever returns to a browser. Key Vault in Azure.
      */
+    /**
+     * Optional. Set: request records go to Application Insights (common/observability/telemetry.ts).
+     * Unset or blank: no telemetry code is loaded. Not a secret in Azure (the resource takes Entra tokens only).
+     */
+    APPLICATIONINSIGHTS_CONNECTION_STRING: z.preprocess(
+      (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().trim().optional(),
+    ),
+    /** Client id of the app's user-assigned identity in Container Apps; signs the telemetry in. */
+    AZURE_CLIENT_ID: z.preprocess(blankToUndefined, z.guid().optional()),
     ARCGIS_API_KEY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().trim().optional(),
@@ -160,6 +247,26 @@ const envSchema = z
         message:
           'required when APP_ENV is dev or prod: the exact https origin(s) of the web app, comma-separated (docs/08 section 6)',
       });
+    }
+    if (env.APPLICATIONINSIGHTS_CONNECTION_STRING !== undefined) {
+      const parsed = parseConnectionString(env.APPLICATIONINSIGHTS_CONNECTION_STRING);
+      if ('problem' in parsed) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APPLICATIONINSIGHTS_CONNECTION_STRING'],
+          message: parsed.problem,
+        });
+      }
+      // In Azure the resource accepts Entra tokens only: without the identity every record would be refused,
+      // silently. Locally a developer's own resource may still take the key alone.
+      if (env.APP_ENV !== 'local' && env.AZURE_CLIENT_ID === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['AZURE_CLIENT_ID'],
+          message:
+            'required when APPLICATIONINSIGHTS_CONNECTION_STRING is set and APP_ENV is dev or prod: the client id of the app identity that signs the telemetry in',
+        });
+      }
     }
     const proxy = parseTrustProxy(env.TRUST_PROXY);
     if (proxy.problem)
@@ -227,6 +334,8 @@ export const REQUIRED_SCOPE = 'access_as_user';
 
 export interface AppConfig {
   appEnv: 'local' | 'dev' | 'prod';
+  /** `LOG_LEVEL`: which lines the process writes. `info` unless set. */
+  logLevel: LogLevel;
   auth: {
     /** The nexus-web app id; the token azp must equal it. */
     webClientId: string;
@@ -254,6 +363,15 @@ export interface AppConfig {
     trustProxy: TrustProxy;
     rateLimit: { userPerMinute: number; ipPerMinute: number };
   };
+  /** Undefined: no telemetry, and no telemetry code is loaded. */
+  telemetry:
+    | {
+        /** `InstrumentationKey=<guid>;IngestionEndpoint=<origin>/`, rebuilt from the checked value. Not logged. */
+        connectionString: string;
+        /** The app's user-assigned identity (AZURE_CLIENT_ID); undefined outside Azure. */
+        managedIdentityClientId: string | undefined;
+      }
+    | undefined;
   arcgis: {
     /** A credential (referrer-restricted, but still): never log it. Undefined when not configured. */
     apiKey: string | undefined;
@@ -285,6 +403,12 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     const problems = parsed.error.issues.map((i) => `${i.path.join('.') || '(env)'}: ${i.message}`);
     throw new ConfigError(`Invalid environment:\n  ${problems.join('\n  ')}`);
   }
+  if (parsed.data.APPLICATIONINSIGHTS_CONNECTION_STRING !== undefined) {
+    const problems = telemetryEnvProblems(Object.keys(env));
+    if (problems.length > 0) {
+      throw new ConfigError(`Invalid environment:\n  ${problems.join('\n  ')}`);
+    }
+  }
   if (parsed.data.AUTH_MODE === 'dev') {
     const problems = devModeProblems(env);
     if (problems.length > 0) {
@@ -292,9 +416,14 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     }
   }
   const e = parsed.data;
+  const telemetryString =
+    e.APPLICATIONINSIGHTS_CONNECTION_STRING === undefined
+      ? undefined
+      : parseConnectionString(e.APPLICATIONINSIGHTS_CONNECTION_STRING);
   const tenant = e.ENTRA_TENANT_ID.toLowerCase();
   return {
     appEnv: e.APP_ENV,
+    logLevel: e.LOG_LEVEL,
     auth: {
       mode: e.AUTH_MODE,
       webClientId: e.ENTRA_WEB_CLIENT_ID.toLowerCase(),
@@ -320,6 +449,14 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
         ipPerMinute: e.RATE_LIMIT_IP_PER_MINUTE,
       },
     },
+    telemetry:
+      telemetryString === undefined || 'problem' in telemetryString
+        ? undefined
+        : {
+            // Rebuilt from the checked parts, never the raw value (parseConnectionString).
+            connectionString: telemetryString.connectionString,
+            managedIdentityClientId: e.AZURE_CLIENT_ID?.toLowerCase(),
+          },
     arcgis: { apiKey: e.ARCGIS_API_KEY },
   };
 }

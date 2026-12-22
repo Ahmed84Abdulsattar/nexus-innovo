@@ -29,7 +29,7 @@ nexus/
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml                    # lint, typecheck, test, build, contract tests on every PR
-│   │   ├── deploy-dev.yml            # build, scan and release to dev (by hand for now, Q290)
+│   │   ├── deploy-dev.yml            # build, scan and release to dev (by hand until three releases by hand went well, Q290)
 │   │   ├── deploy-prod.yml           # promotes the digests of a dev release; manual approval (ADR 0008)
 │   │   ├── build-web.yml             # reusable: web build for one environment, no Azure rights
 │   │   └── release.yml               # reusable: the only job that signs in to Azure (OIDC)
@@ -141,7 +141,10 @@ nexus/
 │   │   │   │   │                     # project-scope.ts (withProjectScope for Kysely queries)
 │   │   │   │   ├── db/               # Nest DatabaseModule (DB token: the Kysely provider). The table types are generated into db/src/types.ts (@nexus/db), not here
 │   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
-│   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
+│   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests),
+│   │   │   │   │                     # shutdown.ts (SIGTERM: finish running requests, then close; Q291)
+│   │   │   │   ├── observability/    # request times: one log line a minute (nexus.api.requests, with the p95) and, only when
+│   │   │   │   │                     #   APPLICATIONINSIGHTS_CONNECTION_STRING is set, request records to Application Insights (telemetry.ts)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
 │   │   │   │   └── logging/
@@ -171,7 +174,7 @@ nexus/
 │   │   │       ├── live/             # DEFERRED (ADR 0017): Web PubSub client token
 │   │   │       ├── config/           # /v1/config: feature flags, ArcGIS settings, enums
 │   │   │       ├── admin/            # /v1/admin/projects, settings, feature flags (combines other modules' services)
-│   │   │       └── health/           # /health/live (/health/ready is not built yet)
+│   │   │       └── health/           # /health/live, /health/ready (database check)
 │   │   │       # each module: <name>.module.ts, <name>.controller.ts, <name>.service.ts,
 │   │   │       #              <name>.repository.ts (Kysely), dto/, <name>.spec.ts
 │   │   ├── test/                     # integration tests (Testcontainers Postgres)
@@ -213,7 +216,8 @@ nexus/
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)
 │           ├── pipeline/             # map SourceReading → DB writes, change detection, publish
 │           ├── publish/              # DEFERRED (ADR 0017): Web PubSub publisher (group per project)
-│           ├── observability/        # Metrics (logging today; OpenTelemetry in S8-02): nexus.sync.warning
+│           ├── observability/        # Metrics as log lines (nexus.sync.warning) and heartbeat.ts: the health signal
+│           │                         #   of the worker, one line a minute with the leader state (nexus.worker.heartbeat)
 │           └── metrics/              # sync_run writer, OpenTelemetry metrics
 │
 ├── packages/

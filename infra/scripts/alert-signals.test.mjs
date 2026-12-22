@@ -2,11 +2,13 @@
 // The log alerts (infra/modules/alerts.bicep) search for texts that the code writes. This test fails when
 // such a text changes on one side only: otherwise the alert would stay silent and nobody would notice.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fillConfig } from './fill-web-config.mjs';
 
-const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+// Line ends as LF, whatever the checkout wrote (Windows may check out CRLF): the patterns below use \n and $.
+const read = (path) =>
+  readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const alerts = read('infra/modules/alerts.bicep');
 
 /** [text in the alert query, source file, text in that file] */
@@ -35,6 +37,12 @@ const signals = [
   ['Group overage in token', 'apps/api/src/common/auth/entra-jwt.guard.ts'],
   ['JWKS unavailable', 'apps/api/src/common/auth/key-resolver.ts'],
   ['nexus.migrate.failed', 'db/docker/migrate-job.mjs'],
+  ['readiness check failed', 'apps/api/src/modules/health/readiness.service.ts'],
+  ['nexus.api.requests', 'apps/api/src/common/observability/request-timing.service.ts'],
+  ['"p95Ms":', 'apps/api/src/common/observability/request-stats.ts', 'p95Ms: round('],
+  ['"count":', 'apps/api/src/common/observability/request-stats.ts', 'count: this.count,'],
+  ['nexus.worker.heartbeat', 'apps/worker/src/observability/heartbeat.ts'],
+  ['"leader":"true"', 'apps/worker/src/observability/heartbeat.ts', "leader: this.options.isLeader() ? 'true' : 'false'"],
 ];
 
 test('every text an alert searches for is written by the code', () => {
@@ -51,17 +59,74 @@ test('the log lines have the form the queries expect', () => {
   const warning = '{"metric":"nexus.sync.warning","value":1,"code":"datoms_auth","job":"live_poll"}';
   assert.equal(/"code":"([a-z_]+)"/.exec(warning)[1], 'datoms_auth');
   assert.match('DATOMS telemetry.bulk failed: HTTP 503 X', /DATOMS \S.* failed: HTTP \d+/);
+  // The worker heartbeat and the api request summary, as LoggingMetrics and RequestTimingService write them
+  // (apps/worker/test/heartbeat.test.ts and apps/api/test/request-timing.test.ts check the same texts).
+  const beat = '{"metric":"nexus.worker.heartbeat","value":1,"leader":"true","running":1,"uptimeSeconds":60}';
+  assert.ok(beat.includes('nexus.worker.heartbeat') && beat.includes('"leader":"true"'));
+  const requests =
+    '{"metric":"nexus.api.requests","windowSeconds":60,"count":412,"errors5xx":0,"p50Ms":18.2,"p95Ms":301.5,"p99Ms":640,"maxMs":911.4}';
+  assert.equal(/"count":(\d+)/.exec(requests)[1], '412');
+  assert.equal(/"p95Ms":([0-9.]+)/.exec(requests)[1], '301.5');
 });
 
 test('no query puts a log line, a user or an address in an alert', () => {
   const queries = [...alerts.matchAll(/query: '''\n([\s\S]*?)'''/g)].map((m) => m[1]);
-  assert.equal(queries.length, 8);
+  assert.equal(queries.length, 10);
   for (const query of queries) {
     // L9: each rule reads one app or job, whatever other containers write.
     assert.match(query, /^ContainerAppConsoleLogs\n\| where __SOURCE__\n/);
     const last = query.trim().split('\n').at(-1);
     assert.match(last, /^\| summarize Hits = count\(\)( by (Job|Code|Problem))?$/);
   }
+});
+
+test('Q294: alerts are off in every environment, behind one switch, and no file holds a receiver', () => {
+  const main = read('infra/main.bicep');
+  assert.match(main, /\nparam alertsEnabled bool = false\n/);
+  // The module is created only by the switch; nothing else in the templates makes an alert rule.
+  assert.match(main, /module alerts 'modules\/alerts\.bicep' = if \(deployApps && alertsEnabled\) \{/);
+  const modules = readdirSync(new URL('../modules/', import.meta.url)).filter((f) => f !== 'alerts.bicep');
+  for (const file of modules) {
+    assert.doesNotMatch(read(`infra/modules/${file}`), /scheduledQueryRules|metricAlerts|actionGroups/, file);
+  }
+  const params = readdirSync(new URL('../env/', import.meta.url)).filter((f) => f.endsWith('.bicepparam'));
+  assert.ok(params.includes('dev.bicepparam') && params.includes('prod.bicepparam'));
+  for (const file of params) {
+    const text = read(`infra/env/${file}`);
+    assert.equal(text.match(/^param alertsEnabled = (\w+)$/gm)?.join(), 'param alertsEnabled = false', file);
+    // Receivers come from the shell that deploys, never from a file.
+    assert.ok(text.includes("readEnvironmentVariable('NEXUS_ALERT_EMAILS', '')"), file);
+  }
+  const address = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/;
+  for (const file of ['infra/main.bicep', 'infra/modules/alerts.bicep', ...params.map((f) => `infra/env/${f}`)]) {
+    assert.doesNotMatch(read(file), address, file);
+  }
+  assert.doesNotMatch(read('docs/runbooks/alerts.md'), address);
+});
+
+test('the api gets more time to stop than its longest request needs (Q291)', () => {
+  const apps = read('infra/modules/containerApps.bicep');
+  const api = apps.slice(apps.indexOf("resource api 'Microsoft.App/containerApps"), apps.indexOf('var workerEnv'));
+  const grace = Number(/\n\s+terminationGracePeriodSeconds: (\d+)\n/.exec(api)?.[1]);
+  const exportMs = Number(
+    /export const EXPORT_DEADLINE_MS = ([\d_]+);/
+      .exec(read('apps/api/src/modules/explorer/explorer.service.ts'))?.[1]
+      .replaceAll('_', ''),
+  );
+  assert.ok(exportMs >= 1000, 'EXPORT_DEADLINE_MS not found');
+  assert.ok(grace >= exportMs / 1000 + 10, `grace ${grace} s for an export of ${exportMs} ms`);
+  // Container Apps allows 600 s at most.
+  assert.ok(grace <= 600);
+});
+
+test('the checks above also hold for a checkout with CRLF line ends', () => {
+  const crlf = "param alertsEnabled = false\r\nquery: '''\r\nContainerAppConsoleLogs\r\n| where __SOURCE__\r\n'''\r\n";
+  const text = crlf.replaceAll('\r\n', '\n');
+  assert.equal(text.match(/^param alertsEnabled = (\w+)$/gm)?.join(), 'param alertsEnabled = false');
+  assert.equal([...text.matchAll(/query: '''\n([\s\S]*?)'''/g)].length, 1);
+  // Without the normalising in read() the query pattern finds nothing, and the rule count would be 0.
+  assert.equal([...crlf.matchAll(/query: '''\n([\s\S]*?)'''/g)].length, 0);
+  assert.ok(!read('infra/modules/alerts.bicep').includes('\r'));
 });
 
 test('the web config takes plain https origins only', () => {

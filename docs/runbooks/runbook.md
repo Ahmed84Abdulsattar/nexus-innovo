@@ -37,7 +37,6 @@ flowchart LR
 
 - live push (S4-02, deferred by ADR 0017; the 60 s refresh of S4-06 replaces it in phase 1);
 - a settings screen and its API route (section 10);
-- `/health/ready` (the API has only `/health/live`; a later task builds it);
 - Entra sign-in: the app registrations (S0-04) and the MSAL code in the web app (S0-08);
 - anything in Azure: the Bicep is written (S0-02) but not deployed; S0-03 (deploy), S0-07, S7-02, S7-05 and S8-02 are to do.
 
@@ -334,7 +333,7 @@ Key Vault has no public endpoint, so the portal and a laptop cannot reach its se
 3. Check that it works:
    - DATOMS: `ok` runs on the health page.
    - ArcGIS: the maps load in 2D, Satellite and 3D.
-   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `/health/ready` does not exist yet; a later task builds it.
+   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `GET /health/ready` answers 200 (it asks the database; 503 means the API cannot reach it).
 4. Disable the old version (from the ops container: `az keyvault secret set-attributes --vault-name $KV -n <name> --version <old version> --enabled false`), and revoke it at the issuer.
 5. Write the date (never the value) in the team log.
 
@@ -394,7 +393,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
    - The Nexus security groups, assigned to the enterprise apps, with assignment required.
    - Needs Q16, Q17 and Q24.
 3. **CI (S0-03).** On every PR: the checks above, plus `pnpm audit --prod`.
-4. **Deploy dev (S0-03, S0-07).** `deploy-dev.yml`, started by hand for now (on merge to `main` later, Q290):
+4. **Deploy dev (S0-03, S0-07).** `deploy-dev.yml`, started by hand. It gets the trigger on merge to `main` only after three releases to dev by hand went well, one after the other (Q290, decided 2026-12-22; count them in the release log of `release.md`):
    1. Build the images (`pnpm --filter @nexus/api build` and the worker build). The API build fails if `dist/dev` exists.
    2. Push the images to the registry.
    3. **Stop the old worker first:** scale the worker Container App to 0 replicas (or deactivate its active revision) and wait until no replica runs. A worker built before a migration keeps writing in the old shape while the migration runs and after it, until its revision is replaced (for example migration 0019: an old worker writes `latest_packet.values` without `values_ts`, which leaves a wrong values time until the asset's next real reading, Q93). The worker is the only process that calls DATOMS, so a stop of a minute or two only delays the live poll; the catch-up on start covers the rollups.
@@ -438,7 +437,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
   - `nexus.datoms.budget_share_clamped`;
   - `event=audit.write_failed` (a failed audit write, for example a missing partition);
   - `nexus.linking.settings_invalid`.
-- **Application Insights [waiting for Azure].** Planned: pino JSON logs and OpenTelemetry to Azure Monitor, with correlation ids on every request and DATOMS call (`docs/03` §7, N-11). **Neither is in the code yet.** The alert rules of S8-02 therefore read the console lines in Log Analytics and the platform metrics. They are written, not deployed: `docs/runbooks/alerts.md` (meaning of each alert, and the missing signals). They cover:
+- **Application Insights [waiting for Azure].** Built (Q292): when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set, the API sends one request record per call (method, route template, status, time, correlation id) with `@azure/monitor-opentelemetry`; without it nothing is loaded. Never seen against a real resource yet. The API also writes `nexus.api.requests` (count, 5xx count, p50, p95, p99, maximum) once a minute, and the worker writes `nexus.worker.heartbeat` once a minute with its leader state. DATOMS calls are not traced. The alert rules of S8-02 read the console lines in Log Analytics and the platform metrics. They are written, not deployed, and **off in every environment until the pilot** (Q294): `docs/runbooks/alerts.md` (meaning of each alert, how to switch them on, and the missing signals). They cover:
   - sync stopped (no `ok` or `partial` live poll for 5 min);
   - error spike;
   - slow responses;
@@ -545,7 +544,7 @@ Phase 1 reads only DATOMS (`docs/13`). A new source is a new package `packages/c
 **Operations**
 
 - [ ] PITR backups (35 days) and one restore test done (S8-02).
-- [ ] Application Insights is wired, with alerts: sync stopped, error spike, slow responses, `partition_missing`, `audit.write_failed` (S8-02).
+- [ ] Application Insights receives the request records of the API (the code is there, Q292; check it on dev), and the alerts are switched on for the pilot (`alerts.md` section 2, Q294): sync stopped, no worker leads, error spike, slow responses, `partition_missing`, `audit.write_failed` (S8-02).
 - [ ] The load test at 100+ sites and 1,000 users passes, and the results are in `docs/12` §3 (S8-01).
 - [ ] Azure cost alerts are set (S10-02).
 - [ ] The retention decision (Q15) is made before prod day 90. The audit-log personal data decision (Q39) is made.

@@ -56,6 +56,8 @@ var apiIsPlaceholder = placeholderAllowed && empty(apiImage)
 var apiPort = apiIsPlaceholder ? 80 : 3000
 
 // Not a secret: Application Insights accepts telemetry only with an Entra token (DisableLocalAuth).
+// Only the api reads it (apps/api/src/common/observability/telemetry.ts) and signs in with its identity
+// (AZURE_CLIENT_ID). Secrets reach the apps as Key Vault references below, so no app needs the vault address.
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
   name: appInsightsName
 }
@@ -83,21 +85,21 @@ var apiEnv = concat(
     envValue('CORS_ALLOWED_ORIGINS', corsAllowedOrigins)
     // Container Apps ingress with nothing in front of it (Q46). Change only with docs/08 section 6.
     envValue('TRUST_PROXY', '1')
-    envValue('KEY_VAULT_URI', keyVaultUri)
     envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
     envValue('WEB_PUBSUB_HUB', webPubSubHub)
     envValue('LIVE_MODE', liveMode)
     telemetryEnv
     envValue('LOG_LEVEL', logLevel)
-    // Picks the user-assigned identity for @azure/identity (Web PubSub, Key Vault, Azure Monitor).
+    // Picks the user-assigned identity for @azure/identity: Azure Monitor today, Web PubSub when push is built.
     envValue('AZURE_CLIENT_ID', apiIdentityClientId)
   ],
   arcgisKeyConfigured ? [envFromVault('ARCGIS_API_KEY', vaultItems.arcgisApiKey)] : []
 )
 
-// /health/live is the one @Public route (docs/10). The placeholder image has no such route.
-// S1-09b adds /health/ready (with a database check): add a 'Readiness' probe on it here, and change
-// HEALTH_PATH in infra/scripts/release.mjs.
+// /health/* is the one @Public area (docs/10). The placeholder image has no such routes.
+// Startup and liveness use /health/live, which never asks the database: a database outage must not
+// make the platform restart healthy containers. Readiness uses /health/ready (S1-09b), which asks the
+// database with a 2 s limit: a replica that cannot reach it gets no traffic until it can again.
 var apiHealthProbes = [
   {
     type: 'Startup'
@@ -116,6 +118,18 @@ var apiHealthProbes = [
     }
     periodSeconds: 30
     failureThreshold: 3
+  }
+  {
+    type: 'Readiness'
+    httpGet: {
+      path: '/health/ready'
+      port: apiPort
+    }
+    // The check answers within 2 s (READINESS_TIMEOUT_MS). Three misses in a row = 30 s without the database.
+    periodSeconds: 10
+    timeoutSeconds: 4
+    failureThreshold: 3
+    successThreshold: 1
   }
 ]
 var apiProbes = apiIsPlaceholder ? [] : apiHealthProbes
@@ -156,6 +170,10 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
       secrets: apiVaultRefs
     }
     template: {
+      // On SIGTERM the api finishes the requests that are running (apps/api/src/common/http/shutdown.ts).
+      // The longest one is a CSV export, at most 60 s (EXPORT_DEADLINE_MS), so the platform waits 75 s
+      // before it kills the container; its default of 30 s would cut an export.
+      terminationGracePeriodSeconds: 75
       containers: [
         {
           name: 'api'
@@ -207,11 +225,11 @@ var workerEnv = concat(
     envValue('DATOMS_ORG_ID', datomsOrgId)
     // Required in every environment: at most 0.1 in dev, 1 in prod (docs/12 section 6; main.bicep clamps dev).
     envValue('DATOMS_MAX_SHARE_CEILING', datomsMaxShareCeiling)
-    envValue('KEY_VAULT_URI', keyVaultUri)
     envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
     envValue('WEB_PUBSUB_HUB', webPubSubHub)
     envValue('LIVE_MODE', liveMode)
-    telemetryEnv
+    // No APPLICATIONINSIGHTS_CONNECTION_STRING: the worker sends no telemetry. Its health signal is the
+    // heartbeat line in the log (nexus.worker.heartbeat), which the alert rules read (Q292).
     envValue('LOG_LEVEL', logLevel)
     envValue('AZURE_CLIENT_ID', workerIdentityClientId)
   ],

@@ -106,7 +106,7 @@ function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, 
     {
       az,
       request: async (url) => ({
-        status: url.endsWith('/health/live') ? 200 : url.endsWith('/v1/me') ? me : 404,
+        status: url.endsWith('/health/ready') ? 200 : url.endsWith('/v1/me') ? me : 404,
         allowOrigin: ORIGIN,
       }),
       sleep: async (ms) => void (clock += ms),
@@ -267,7 +267,11 @@ test('L3: the known settings are exactly the ones the templates write', () => {
   const sorted = (list) => [...new Set(list)].sort();
   assert.ok(start > 0);
   assert.deepEqual(sorted([...written(apps.slice(0, start)), telemetry]), sorted(KNOWN_SETTINGS.api));
-  assert.deepEqual(sorted([...written(apps.slice(start)), telemetry]), sorted(KNOWN_SETTINGS.worker));
+  // The api writes it through the variable telemetryEnv; the worker does not get it (Q292).
+  assert.match(apps.slice(0, start), /\n {4}telemetryEnv\r?\n/);
+  assert.ok(!apps.slice(start).includes('telemetryEnv'));
+  assert.deepEqual(sorted(written(apps.slice(start))), sorted(KNOWN_SETTINGS.worker));
+  for (const list of [KNOWN_SETTINGS.api, KNOWN_SETTINGS.worker]) assert.ok(!list.includes('KEY_VAULT_URI'));
   assert.deepEqual(sorted(written(read('migrateJob.bicep'))), sorted(KNOWN_SETTINGS.job));
 });
 

@@ -198,7 +198,6 @@ These are the main ones on 2026-12-16. The full list and details are in `docs/op
 - the header search box and the `/admin` landing page, both placeholders today;
 - the explorer chart of date-time (`unix_seconds`) parameters (Q91);
 - client, consultant and project manager on a user screen (Q62);
-- `/health/ready`;
 - the k6 script brought in line with the API, before S8-01;
 - the MSAL sign-in code with mocks (S0-08).
 

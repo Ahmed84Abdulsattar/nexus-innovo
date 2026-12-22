@@ -55,6 +55,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await b.ensureLeader()).toBe(true);
     });
 
+    it('release is final: a later check never takes the lock back (review L5)', async () => {
+      const name = lockName();
+      const a = make(name);
+      expect(await a.ensureLeader()).toBe(true);
+      const term = a.signal;
+      await a.release();
+      expect(a.isLeader).toBe(false);
+      expect(term.aborted).toBe(true);
+      // A job tick or heartbeat that still fires during shutdown.
+      expect(await a.ensureLeader()).toBe(false);
+      expect(await Promise.all([a.ensureLeader(), a.ensureLeader()])).toEqual([false, false]);
+      expect(a.isLeader).toBe(false);
+      // The lock is really free: another replica takes it, and keeps it while the old one asks again.
+      const b = make(name);
+      expect(await b.ensureLeader()).toBe(true);
+      expect(await a.ensureLeader()).toBe(false);
+      expect(await b.ensureLeader()).toBe(true);
+      // Releasing twice is harmless.
+      await a.release();
+      expect(await b.ensureLeader()).toBe(true);
+    });
+
+    it('a release during a running check gives back the lock that check takes (review L5)', async () => {
+      const name = lockName();
+      const a = make(name);
+      // The check is on its way to the database when the release comes.
+      const check = a.ensureLeader();
+      await a.release();
+      expect(await check).toBe(false);
+      expect(a.isLeader).toBe(false);
+      expect(await a.ensureLeader()).toBe(false);
+      const b = make(name);
+      expect(await b.ensureLeader()).toBe(true);
+    });
+
     it('a lost connection (failover) is noticed before the next job, and the lock is taken again', async () => {
       const name = lockName();
       const a = make(name);

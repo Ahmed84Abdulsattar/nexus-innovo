@@ -72,6 +72,10 @@ catalog:
   '@tanstack/react-query': ^5.104.2
   msw: ^3.0.3
   echarts: 6.1.0
+  # App Insights telemetry of the api (Q292). Exact versions: they run in production and send data out.
+  '@azure/monitor-opentelemetry': 1.21.0
+  '@azure/identity': 4.14.1
+  '@opentelemetry/api': 1.9.1 # the OpenTelemetry SDK 2.10 packages of the distro need an api below 1.10
 
 # Dependencies allowed to run install scripts (everything else is blocked).
 allowBuilds:
@@ -79,6 +83,7 @@ allowBuilds:
   '@swc/core': true
   '@vaadin/vaadin-usage-statistics': false # pulled in by @arcgis/core; usage telemetry, not needed (S0-09 security review I6)
   esbuild: true
+  protobufjs: false # pulled in by @azure/monitor-opentelemetry (OTLP exporters, unused); its postinstall only prints a version hint
   unrs-resolver: true
 
 # Security overrides. Each one exists because no parent bump forces the fixed version.
@@ -99,3 +104,12 @@ overrides:
   # Dev only (jsdom for web tests). jsdom 30.x allows the fixed undici but no jsdom 30 release requires it
   # (GHSA-xjj6-f33q-929c, GHSA-4w7w-5xrc-9h26, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm and four moderates).
   'undici@>=8.0.0 <8.12.2': 8.12.2
+  # OPEN, accepted (security review of OPS-B, 2026-12-22): GHSA-3v2p-hm54-8qcq, moderate, in
+  # @opentelemetry/instrumentation-http 0.221.0 (sensitive request data in spans and logs). Fixed in 0.222.0, which
+  # @azure/monitor-opentelemetry 1.21.0 does not allow (^0.221.0), and an override across a 0.x minor may break the
+  # distro. Not reachable here: the api starts the distro with the http instrumentation, and every other one, switched
+  # off (apps/api/src/common/observability/telemetry.ts), and apps/api/test/telemetry-azure-monitor.test.ts fails if an
+  # HTTP or database span is ever made. `pnpm audit --prod` still lists it. Drop this note when the distro allows 0.222.
+  # Not a security fix: one copy of the OpenTelemetry API for the whole tree. @azure/monitor-opentelemetry 1.21.0
+  # allows 1.10, but the OpenTelemetry SDK 2.10 packages it uses need an api below 1.10 (unmet peer otherwise).
+  '@opentelemetry/api': 1.9.1

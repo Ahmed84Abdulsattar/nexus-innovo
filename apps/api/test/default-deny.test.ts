@@ -30,7 +30,7 @@ describe('default deny (docs/08 step 4, docs/10 Decorators)', () => {
 
     it('allows @Public only on /health/*', () => {
       const publicHandlers = scanHandlers(t.app).filter((h) => h.policy.kind === 'public');
-      expect(publicHandlers.map((h) => h.path).sort()).toEqual(['/health/live']);
+      expect(publicHandlers.map((h) => h.path).sort()).toEqual(['/health/live', '/health/ready']);
     });
   });
 
