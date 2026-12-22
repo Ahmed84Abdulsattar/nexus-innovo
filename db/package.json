@@ -34,10 +34,12 @@
     "codegen": "node --env-file-if-exists=../.env --import @swc-node/register/esm-register scripts/codegen.ts"
   },
   "dependencies": {
+    "@azure/identity": "catalog:",
     "kysely": "catalog:",
     "node-pg-migrate": "catalog:",
     "pg": "catalog:",
-    "pg-connection-string": "catalog:"
+    "pg-connection-string": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@nexus/config": "workspace:*",

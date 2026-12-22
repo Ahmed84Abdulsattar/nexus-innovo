@@ -8,7 +8,8 @@
 // deploy reads: API_IMAGE, WORKER_IMAGE, MIGRATE_IMAGE (full names with a digest), REGISTRY_NAME (the only
 // registry that is accepted), RELEASE_ID (becomes the revision name), WEB_API_ORIGIN (the API address the web
 // app was built with). Optional: CONFIRM_DATABASE (docs/12 section 6, normally empty), SKIP_MIGRATIONS=true
-// (way back only).
+// (way back only), ALLOW_DATABASE_PASSWORD_MODE=true (prod only, the emergency way back of
+// docs/runbooks/database-entra-auth.md section 7: accepts password sign-in to PostgreSQL, and says so loudly).
 //
 // Order (runbook.md section 8): check the settings -> stop the old worker -> migrate -> seed -> new worker ->
 // new api -> smoke test. The old api answers until the new one is ready. Any failure stops the release, and
@@ -74,41 +75,74 @@ export const KNOWN_SETTINGS = {
     ...SHARED,
     ...SHARED_APPS,
     ...['ENTRA_TENANT_ID', 'ENTRA_API_CLIENT_ID', 'ENTRA_API_AUDIENCE', 'ENTRA_WEB_CLIENT_ID'],
-    ...['DATABASE_URL', 'CORS_ALLOWED_ORIGINS', 'TRUST_PROXY', 'ARCGIS_API_KEY'],
+    ...['DATABASE_URL', 'DATABASE_AUTH', 'CORS_ALLOWED_ORIGINS', 'TRUST_PROXY', 'ARCGIS_API_KEY'],
     // Only the api sends telemetry (Q292).
     'APPLICATIONINSIGHTS_CONNECTION_STRING',
   ],
   worker: [
     ...SHARED,
     ...SHARED_APPS,
-    ...['WORKER_DATABASE_URL', 'DATOMS_LIVE', 'DATOMS_ORG_ID', 'DATOMS_MAX_SHARE_CEILING'],
+    ...['WORKER_DATABASE_URL', 'DATABASE_AUTH', 'DATOMS_LIVE', 'DATOMS_ORG_ID'],
+    ...['DATOMS_MAX_SHARE_CEILING'],
     ...['DATOMS_TOKEN', 'DATOMS_MONTHLY_CREDIT_ALLOWANCE'],
   ],
-  job: [...SHARED, 'DATABASE_ADMIN_URL', 'PGPASSWORD'],
+  job: [
+    ...SHARED,
+    ...['DATABASE_ADMIN_URL', 'DATABASE_AUTH', 'AZURE_CLIENT_ID', 'PGPASSWORD'],
+    ...['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN', 'DATABASE_PASSWORD_ADMIN_LOGIN'],
+  ],
 };
 /** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
 const FROM_VAULT = [
   ...['DATABASE_URL', 'WORKER_DATABASE_URL', 'ARCGIS_API_KEY', 'DATOMS_TOKEN', 'PGPASSWORD'],
 ];
+/**
+ * With DATABASE_AUTH=entra (Q103 (a)) the app signs in with a token of its managed identity, so its
+ * database URL holds a role name and no password: it is a plain setting, and must pass databaseUrlIsSafe.
+ */
+const DATABASE_URLS = ['DATABASE_URL', 'WORKER_DATABASE_URL'];
 
 const entry = (variables, name) => variables.find((v) => v.name === name);
 
-/** Encrypted, checked against the server's name, and without a password in it. */
-function adminUrlIsSafe(text) {
+const AZURE_POSTGRES_HOST = /^[a-z0-9][a-z0-9-]*\.postgres\.database\.azure\.com$/;
+const DATABASE_URL_PARAMETERS = ['sslmode', 'application_name', 'connect_timeout'];
+
+/**
+ * The rules of a database URL that is a plain setting, the same as parseEntraUrl in db/src/entra-auth.ts:
+ * a role name and no password, an Azure PostgreSQL host, sslmode=verify-full exactly once, and no query
+ * parameter outside the allow-list (a `connectionString`, `host`, `sslrootcert` or `options` parameter
+ * could move the connection or change who is trusted).
+ */
+function databaseUrlIsSafe(text) {
   try {
     const url = new URL(text);
-    return url.password === '' && url.searchParams.get('sslmode') === 'verify-full';
+    const parameters = [...url.searchParams.keys()];
+    return (
+      (url.protocol === 'postgres:' || url.protocol === 'postgresql:') &&
+      url.password === '' &&
+      url.username !== '' &&
+      AZURE_POSTGRES_HOST.test(url.hostname.toLowerCase()) &&
+      parameters.every((name) => DATABASE_URL_PARAMETERS.includes(name)) &&
+      new Set(parameters).size === parameters.length &&
+      url.searchParams.get('sslmode') === 'verify-full'
+    );
   } catch {
     return false;
   }
 }
+const SAFE_URL =
+  'must name a role at <server>.postgres.database.azure.com, use sslmode=verify-full once, and hold no password and no other parameter';
 
 /**
  * The settings docs/12 section 6 wants asserted at deploy time. Returns the problems, empty when all is well.
  * A problem names the setting and never its value. Dev must never poll the full DATOMS fleet (ADR 0005): cloud
  * dev runs on recorded answers, with at most a tenth of the quota.
+ *
+ * PostgreSQL sign-in (Q103 (a)): the three containers must use the same mode, and prod must use
+ * DATABASE_AUTH=entra. `allowPasswordMode` (ALLOW_DATABASE_PASSWORD_MODE=true) lifts only that prod rule,
+ * for the emergency way back.
  */
-export function settingProblems(environment, { api, worker, job }) {
+export function settingProblems(environment, { api, worker, job }, { allowPasswordMode = false } = {}) {
   const problems = [];
   const expect = (ok, text) => {
     if (!ok) problems.push(text);
@@ -117,12 +151,28 @@ export function settingProblems(environment, { api, worker, job }) {
 
   for (const [app, container] of Object.entries({ api, worker, job })) {
     const { env: variables, command, args } = container;
+    const auth = value(variables, 'DATABASE_AUTH');
+    expect(auth === undefined || auth === 'entra', `${app}: DATABASE_AUTH must be entra or not set`);
+    const entra = auth === 'entra';
+    expect(
+      !entra || entry(variables, 'PGPASSWORD') === undefined,
+      `${app}: PGPASSWORD must not be set with DATABASE_AUTH=entra`,
+    );
+    expect(
+      entra || environment !== 'prod' || allowPasswordMode,
+      `${app}: DATABASE_AUTH must be entra in prod (database-entra-auth.md; the way back needs ALLOW_DATABASE_PASSWORD_MODE=true)`,
+    );
     expect(value(variables, 'APP_ENV') === environment, `${app}: APP_ENV must be ${environment}`);
     expect(value(variables, 'NODE_ENV') === 'production', `${app}: NODE_ENV must be production`);
     for (const { name, secretRef } of variables) {
       // AUTH_MODE and DATOMS_EVENTS_NONPROD are refused here too: no template writes them.
       expect(KNOWN_SETTINGS[app].includes(name), `${app}: ${name} must not be set`);
-      if (FROM_VAULT.includes(name)) {
+      if (entra && DATABASE_URLS.includes(name)) {
+        expect(
+          !secretRef && databaseUrlIsSafe(value(variables, name)),
+          `${app}: ${name} ${SAFE_URL} with DATABASE_AUTH=entra`,
+        );
+      } else if (FROM_VAULT.includes(name)) {
         expect(Boolean(secretRef), `${app}: ${name} must be a Key Vault reference`);
       }
     }
@@ -146,9 +196,59 @@ export function settingProblems(environment, { api, worker, job }) {
     `api: the ingress port must be ${API_PORT}. It still runs the placeholder image: do the first deploy with Bicep (azure-environment.md 4.1)`,
   );
 
+  // A plain setting in both modes (the password mode takes the password from PGPASSWORD).
   expect(
-    adminUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
-    'job: DATABASE_ADMIN_URL must use sslmode=verify-full and hold no password',
+    databaseUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
+    `job: DATABASE_ADMIN_URL ${SAFE_URL}`,
+  );
+  // DATABASE_AUTH=entra: the job grants the role memberships to the logins it is told (db/src/admin/migrate.ts).
+  // They must be the very logins the api and the worker sign in with, so nothing else can be made a member.
+  if (value(job.env, 'DATABASE_AUTH') === 'entra') {
+    const user = (text) => {
+      try {
+        return decodeURIComponent(new URL(text).username);
+      } catch {
+        return undefined;
+      }
+    };
+    for (const [setting, app, variables, urlName] of [
+      ['DATABASE_API_LOGIN', 'api', api.env, 'DATABASE_URL'],
+      ['DATABASE_WORKER_LOGIN', 'worker', worker.env, 'WORKER_DATABASE_URL'],
+    ]) {
+      const login = value(job.env, setting);
+      expect(
+        !entry(job.env, setting)?.secretRef && /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(login ?? ''),
+        `job: ${setting} must be the name of the ${app} identity (a plain setting) with DATABASE_AUTH=entra`,
+      );
+      expect(
+        login === undefined || login === user(value(variables, urlName) ?? ''),
+        `job: ${setting} must be the login in ${urlName} of the ${app}`,
+      );
+    }
+    expect(
+      value(job.env, 'DATABASE_API_LOGIN') !== value(job.env, 'DATABASE_WORKER_LOGIN'),
+      'job: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN must name two different logins',
+    );
+  } else {
+    for (const setting of ['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN']) {
+      expect(entry(job.env, setting) === undefined, `job: ${setting} is only for DATABASE_AUTH=entra`);
+    }
+  }
+  // Optional: the password administrator login, which the job gives ADMIN OPTION on the Nexus roles.
+  const adminLogin = entry(job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN');
+  expect(
+    adminLogin === undefined ||
+      (!adminLogin.secretRef &&
+        /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(adminLogin.value ?? '') &&
+        value(job.env, 'DATABASE_AUTH') === 'entra' &&
+        adminLogin.value !== value(job.env, 'DATABASE_API_LOGIN') &&
+        adminLogin.value !== value(job.env, 'DATABASE_WORKER_LOGIN')),
+    'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login (a plain setting, only with DATABASE_AUTH=entra, not an app login)',
+  );
+  const modes = [api, worker, job].map((c) => value(c.env, 'DATABASE_AUTH') ?? 'password');
+  expect(
+    new Set(modes).size === 1,
+    'api, worker and job must sign in to PostgreSQL the same way (DATABASE_AUTH on all three, or on none)',
   );
 
   expect(
@@ -183,7 +283,10 @@ export function jobTemplate(template, args) {
   return { containers: [{ ...container, args }] };
 }
 
-export function createRelease({ az, request, sleep, log, now = Date.now }, environment) {
+export function createRelease(
+  { az, request, sleep, log, now = Date.now, allowPasswordMode = false },
+  environment,
+) {
   const n = names(environment);
   const app = (name) => ['--resource-group', n.group, '--name', name];
   const json = (args) => JSON.parse(az([...args, '--output', 'json']) || 'null');
@@ -214,9 +317,42 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
     return { api: readApp(n.api), worker: readApp(n.worker), job: job.containers[0] };
   }
 
+  /**
+   * Prod only, read only: the server must refuse password logins (postgresLocalLogins = false). Every
+   * server of the resource group is read, so a name with a uniqueSuffix is found too.
+   */
+  function passwordLoginProblems() {
+    if (environment !== 'prod') return [];
+    const servers =
+      json([
+        ...['postgres', 'flexible-server', 'list', '--resource-group', n.group],
+        ...['--query', '[].{name: name, passwordAuth: authConfig.passwordAuth}'],
+      ]) ?? [];
+    if (servers.length === 0) return ['postgres: no PostgreSQL server was found in the resource group'];
+    return servers
+      .filter((server) => server.passwordAuth !== 'Disabled')
+      .map(
+        (server) =>
+          `postgres: password logins are not off on ${server.name} (set postgresLocalLogins = false, database-entra-auth.md section 6)`,
+      );
+  }
+
   function check() {
     const state = readState();
-    const problems = settingProblems(environment, state);
+    const problems = settingProblems(environment, state, { allowPasswordMode });
+    const passwordLogins = passwordLoginProblems();
+    if (environment === 'prod' && allowPasswordMode) {
+      const mode = entry(state.api.env, 'DATABASE_AUTH')?.value ?? 'password';
+      log('**********************************************************************');
+      log('WARNING: ALLOW_DATABASE_PASSWORD_MODE=true. Password sign-in to the PROD');
+      log('database is accepted for this run (the emergency way back,');
+      log(`database-entra-auth.md section 7). The apps sign in with: ${mode}.`);
+      for (const line of passwordLogins) log(`WARNING, accepted: ${line}`);
+      log('Unset it and turn password logins off again as soon as Entra works.');
+      log('**********************************************************************');
+    } else {
+      problems.push(...passwordLogins);
+    }
     if (problems.length > 0) {
       throw new ReleaseError(`unsafe settings, nothing was changed:\n- ${problems.join('\n- ')}`);
     }
@@ -499,7 +635,10 @@ const real = {
 if (import.meta.url === pathToFileURL(argv[1] ?? '').href) {
   const [command, environment] = argv.slice(2);
   try {
-    const release = createRelease(real, environment);
+    const release = createRelease(
+      { ...real, allowPasswordMode: env.ALLOW_DATABASE_PASSWORD_MODE === 'true' },
+      environment,
+    );
     if (command === 'check') release.check();
     else if (command === 'current') release.current();
     else if (command === 'deploy') {

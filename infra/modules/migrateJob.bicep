@@ -1,10 +1,17 @@
-// Manual Container Apps job that runs the migrations as the server administrator before each app
+// Manual Container Apps job that runs the migrations as an administrator of the server before each app
 // rollout. Image: db/Dockerfile. Without arguments it migrates, then seeds; infra/scripts/release.mjs
 // starts it with `migrate` and then with `seed`. It runs inside the VNet, so it is also how the first
 // migration of a new environment is done (PostgreSQL has no public endpoint).
-// DATABASE_ADMIN_URL carries no password; the pg client takes it from PGPASSWORD, a Key Vault
-// reference to postgres-admin-password, so the password is kept in exactly one place. With password
-// logins off (Q103 (a)) there is no PGPASSWORD; the migration then needs Entra token sign-in.
+// DATABASE_ADMIN_URL never carries a password.
+//   databaseAuth 'entra' (Q103 (a), the normal case): the job signs in as its own managed identity, which
+//     postgres.bicep makes an Entra administrator of the server. DATABASE_AUTH=entra makes @nexus/db send
+//     an Entra token as the password; there is no PGPASSWORD and no Key Vault reference. The job is also the
+//     only grantor of role memberships: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN name the PostgreSQL
+//     logins of the api and worker identities, which it makes members of nexus_api and nexus_worker
+//     (db/src/admin/migrate.ts). They are names, not secrets.
+//   databaseAuth 'password' (the way back, docs/runbooks/database-entra-auth.md section 7): the job signs
+//     in as the administrator login; the pg client takes the password from PGPASSWORD, a Key Vault
+//     reference to postgres-admin-password. Needs password logins on.
 // The entrypoint must never run env, printenv or set -x (docs/12 section 6).
 import { placeholderImage, kvReference, envValue, envFromVault } from 'shared.bicep'
 
@@ -19,6 +26,18 @@ param keyVaultUri string
 param registryServer string
 param name string
 param identityId string
+
+@description('Name of the job identity: its user name in PostgreSQL in the entra mode.')
+param identityName string
+
+@description('Name of the api identity: its login in PostgreSQL, which the job makes a member of nexus_api (entra mode).')
+param apiIdentityName string
+
+@description('Name of the worker identity: its login in PostgreSQL, which the job makes a member of nexus_worker (entra mode).')
+param workerIdentityName string
+
+@description('Client id of the job identity, for @azure/identity.')
+param identityClientId string
 param image string
 param command array
 param postgresFqdn string
@@ -31,8 +50,28 @@ param adminLoginItemName string
 @description('Password logins on the server (main.bicep postgresLocalLogins).')
 param localLogins bool
 
-var vaultRefs = localLogins ? [kvReference(adminLoginItemName, keyVaultUri, identityId)] : []
-var passwordEnv = localLogins ? [envFromVault('PGPASSWORD', adminLoginItemName)] : []
+@allowed(['entra', 'password'])
+param databaseAuth string
+
+var usePassword = databaseAuth == 'password' && localLogins
+var vaultRefs = usePassword ? [kvReference(adminLoginItemName, keyVaultUri, identityId)] : []
+var passwordEnv = usePassword ? [envFromVault('PGPASSWORD', adminLoginItemName)] : []
+var entraEnv = databaseAuth == 'entra'
+  ? [
+      envValue('DATABASE_AUTH', 'entra')
+      // Picks the user-assigned identity for @azure/identity.
+      envValue('AZURE_CLIENT_ID', identityClientId)
+      envValue('DATABASE_API_LOGIN', apiIdentityName)
+      envValue('DATABASE_WORKER_LOGIN', workerIdentityName)
+    ]
+  : []
+// While the server has a password administrator (password logins on) and the job signs in with Entra, the job
+// gives that login ADMIN OPTION on the three Nexus roles, so the emergency way back can grant them
+// (db/src/admin/migrate.ts, grantAdminOption). No password administrator (prod): nothing extra is granted.
+var adminLoginEnv = databaseAuth == 'entra' && localLogins
+  ? [envValue('DATABASE_PASSWORD_ADMIN_LOGIN', postgresAdminLogin)]
+  : []
+var databaseUser = databaseAuth == 'entra' ? identityName : postgresAdminLogin
 
 resource job 'Microsoft.App/jobs@2024-03-01' = {
   name: name
@@ -81,9 +120,11 @@ resource job 'Microsoft.App/jobs@2024-03-01' = {
               envValue('APP_ENV', appEnv)
               envValue(
                 'DATABASE_ADMIN_URL',
-                'postgresql://${uriComponent(postgresAdminLogin)}@${postgresFqdn}:5432/${databaseName}?sslmode=verify-full'
+                'postgresql://${uriComponent(databaseUser)}@${postgresFqdn}:5432/${databaseName}?sslmode=verify-full'
               )
             ],
+            entraEnv,
+            adminLoginEnv,
             passwordEnv
           )
         }

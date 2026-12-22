@@ -8,6 +8,8 @@
 //   * No secret in any file. Secrets live in Key Vault. The apps read them through Container Apps
 //     Key Vault references with their own user-assigned managed identity, and each identity may
 //     read only the secrets it needs (per-secret role assignments).
+//   * PostgreSQL has no app password (Q103 (a)): the api, the worker and the migrate job sign in with
+//     Entra tokens of their managed identities (docs/runbooks/database-entra-auth.md).
 //   * APP_ENV is dev or prod, AUTH_MODE is never set, TRUST_PROXY=1, CORS is the web origin,
 //     DATOMS_MAX_SHARE_CEILING is explicit (docs/12 section 6).
 //   * No Front Door, no WAF, no archive job (ADR 0008; Q20, Q15). No Microsoft Graph secret.
@@ -85,21 +87,27 @@ param postgresBackupRetentionDays int
 @description('Zone-redundant HA (prod, docs/03 section 2). Needs General Purpose or Memory Optimized.')
 param postgresHighAvailability bool
 
-@description('Server administrator login name (not a secret). Used only by the migration step.')
+@description('How the api, the worker and the migrate job sign in to PostgreSQL (Q103 (a)). entra: with a Microsoft Entra token of their own managed identity, no password and no database secret in Key Vault. password: the way back only (docs/runbooks/database-entra-auth.md section 7): password logins with their URLs in Key Vault; needs postgresLocalLogins = true.')
+@allowed(['entra', 'password'])
+param databaseAuth string = 'entra'
+
+@description('Server administrator login name (not a secret). A password login: used only while password logins are on (setting up an environment, and the way back).')
 param postgresAdminLogin string = 'nexusadmin'
 
 @description('New server administrator password, or empty to leave it unchanged (needed only when the server is created, and to rotate it). Never in a file: the parameter file reads NEXUS_PG_ADMIN_PASSWORD, and this template stores a new value in Key Vault.')
 @secure()
 param postgresAdminPassword string = ''
 
-@description('Password logins on the server (administrator and the interim app logins). Set false once Q103 (a) gives the apps and the migration Entra token sign-in.')
+@description('Password logins on the server (the administrator, and the app logins of the password mode). The default is true only so that the password mode (the way back) and a dev set-up with a bootstrap password keep working; every parameter file states its value. prod.bicepparam says false: the prod server never accepts a password (docs/runbooks/database-entra-auth.md section 6), and infra/scripts/release.mjs refuses a prod release while it does.')
 param postgresLocalLogins bool = true
 
-@description('Optional Entra administrator of the server (a group is best). Empty objectId = none yet (Q107).')
+@description('Makes the ops identity an Entra administrator of the PostgreSQL server. Only for the set-up window in which the ops container creates the database roles of the api and worker identities (docs/runbooks/database-entra-auth.md section 4); false at all other times (security review L4). Bicep does not remove an administrator: after the window, delete it as that runbook says.')
+param postgresOpsAdmin bool = false
+
+@description('Optional extra Entra administrator of the server for break-glass (Q107): { objectId, principalName } of an Entra GROUP. Always registered as a group, never a single user or a service principal. Empty objectId = none.')
 param postgresEntraAdmin object = {
   objectId: ''
   principalName: ''
-  principalType: 'Group'
 }
 
 // ---------------------------------------------------------------------
@@ -311,6 +319,40 @@ module containerRegistry 'modules/acr.bicep' = {
   }
 }
 
+// Entra administrators of the server.
+//   migrate  always: the migrate job runs the migrations as its identity (a standing administrator;
+//            docs/08 section 6 records it and who may use it).
+//   ops      only while postgresOpsAdmin is true: the ops container creates the database roles of the api
+//            and worker identities (docs/runbooks/database-entra-auth.md section 4).
+//   group    optional, for break-glass (Q107). The type is forced to Group (security review L5).
+var postgresEntraAdmins = concat(
+  [
+    {
+      objectId: identities.outputs.migratePrincipalId
+      principalName: names.migrateIdentity
+      principalType: 'ServicePrincipal'
+    }
+  ],
+  postgresOpsAdmin
+    ? [
+        {
+          objectId: identities.outputs.opsPrincipalId
+          principalName: names.opsIdentity
+          principalType: 'ServicePrincipal'
+        }
+      ]
+    : [],
+  empty(postgresEntraAdmin.objectId)
+    ? []
+    : [
+        {
+          objectId: postgresEntraAdmin.objectId
+          principalName: postgresEntraAdmin.principalName
+          principalType: 'Group'
+        }
+      ]
+)
+
 module postgres 'modules/postgres.bicep' = {
   name: 'postgres'
   params: {
@@ -326,7 +368,7 @@ module postgres 'modules/postgres.bicep' = {
     adminLogin: postgresAdminLogin
     adminPassword: postgresAdminPassword
     localLogins: postgresLocalLogins
-    entraAdmin: postgresEntraAdmin
+    entraAdmins: postgresEntraAdmins
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
   }
 }
@@ -467,9 +509,12 @@ module opsReadAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLo
 
 // ---------------------------------------------------------------------
 // Migrate job: always deployed, because it is how a new database is migrated from inside the VNet.
-// It reads the administrator password only while password logins are on (N9).
+// It signs in to PostgreSQL as its own identity (databaseAuth 'entra'). It reads the administrator
+// password only in the password mode, and only while password logins are on (N9).
 // ---------------------------------------------------------------------
-module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLogins) {
+var databaseEntra = databaseAuth == 'entra'
+
+module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLogins && !databaseEntra) {
   name: 'migrateSecretAccess'
   dependsOn: [generatedSecrets]
   params: {
@@ -491,6 +536,11 @@ module migrateJob 'modules/migrateJob.bicep' = {
     registryServer: containerRegistry.outputs.loginServer
     name: names.migrateJob
     identityId: identities.outputs.migrateId
+    identityName: names.migrateIdentity
+    apiIdentityName: names.apiIdentity
+    workerIdentityName: names.workerIdentity
+    identityClientId: identities.outputs.migrateClientId
+    databaseAuth: databaseAuth
     image: migrateImage
     command: migrateCommand
     postgresFqdn: postgres.outputs.fqdn
@@ -504,8 +554,9 @@ module migrateJob 'modules/migrateJob.bicep' = {
 // ---------------------------------------------------------------------
 // Apps (api, worker)
 // ---------------------------------------------------------------------
-var apiItems = concat([vaultItems.databaseUrlApi], arcgisKeyConfigured ? [vaultItems.arcgisApiKey] : [])
-var workerItems = concat([vaultItems.databaseUrlWorker], datomsLive ? [vaultItems.datomsToken] : [])
+// In the entra mode there is no database secret: the database URL holds a role name and no password.
+var apiItems = concat(databaseEntra ? [] : [vaultItems.databaseUrlApi], arcgisKeyConfigured ? [vaultItems.arcgisApiKey] : [])
+var workerItems = concat(databaseEntra ? [] : [vaultItems.databaseUrlWorker], datomsLive ? [vaultItems.datomsToken] : [])
 
 // Each identity may read only its own secrets. A missing hand-made secret fails the deployment here.
 module apiSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (deployApps) {
@@ -546,6 +597,11 @@ module containerApps 'modules/containerApps.bicep' = if (deployApps) {
     apiIdentityClientId: identities.outputs.apiClientId
     workerIdentityId: identities.outputs.workerId
     workerIdentityClientId: identities.outputs.workerClientId
+    databaseAuth: databaseAuth
+    apiDatabaseRole: names.apiIdentity
+    workerDatabaseRole: names.workerIdentity
+    postgresFqdn: postgres.outputs.fqdn
+    databaseName: databaseName
     apiImage: apiImage
     workerImage: workerImage
     apiCpu: apiCpu
@@ -623,6 +679,8 @@ output workerIdentityName string = names.workerIdentity
 output workerIdentityPrincipalId string = identities.outputs.workerPrincipalId
 output migrateIdentityName string = names.migrateIdentity
 output migrateIdentityPrincipalId string = identities.outputs.migratePrincipalId
+output databaseAuth string = databaseAuth
+output postgresOpsAdmin bool = postgresOpsAdmin
 output opsIdentityName string = names.opsIdentity
 output opsIdentityClientId string = identities.outputs.opsClientId
 output opsIdentityPrincipalId string = identities.outputs.opsPrincipalId

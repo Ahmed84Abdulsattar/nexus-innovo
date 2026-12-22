@@ -10,6 +10,23 @@ export {
   type DatabaseRole,
   type ResolvedDatabaseUrl,
 } from './urls.js';
+export {
+  DatabaseAuthError,
+  ENTRA_DATABASE_SCOPE,
+  assertEntraUrl,
+  createEntraTokenProvider,
+  databaseAuthEnvShape,
+  databaseAuthWarning,
+  databaseAuthFromEnv,
+  describeDatabaseAuth,
+  parseDatabaseAuth,
+  pgConnectionOptions,
+  type DatabaseAuth,
+  type DatabaseAuthEnv,
+  type DatabaseTokenCredential,
+  type EntraTokenProvider,
+  type PgConnectionOptions,
+} from './entra-auth.js';
 export { isLocalHost } from './admin/guards.js';
 export {
   RuntimeDatabaseError,

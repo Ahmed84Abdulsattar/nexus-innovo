@@ -4,7 +4,9 @@
 # and section 6 "Add a hand-made secret later"). Run from the repository root in Azure Cloud Shell.
 #
 #   infra/scripts/deploy-with-placeholders.sh <env> <name>[,<name>...]
-#   e.g. infra/scripts/deploy-with-placeholders.sh dev database-url-api,database-url-worker,arcgis-api-key
+#   e.g. infra/scripts/deploy-with-placeholders.sh dev arcgis-api-key
+# (database-url-api and database-url-worker are needed only for the password mode, the way back of
+# docs/runbooks/database-entra-auth.md section 7: normally the apps sign in to PostgreSQL with Entra.)
 #
 # Azure Resource Manager would OVERWRITE a listed secret that exists (security re-check P1), so this
 # script first asks the control plane for each name and aborts unless every one is NotFound.

@@ -1,9 +1,13 @@
 import { isIP } from 'node:net';
 import {
   assertDirectConnection,
+  assertEntraUrl,
+  databaseAuthEnvShape,
+  databaseAuthFromEnv,
   DatabaseConfigError,
   isLocalHost,
   requireTlsUnlessLocal,
+  type DatabaseAuth,
 } from '@nexus/db';
 import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
@@ -190,6 +194,12 @@ const envSchema = z
       blankToUndefined,
       z.coerce.number().int().min(1).max(100).default(10),
     ),
+    /**
+     * DATABASE_AUTH (`password`, the default: DATABASE_URL as it is; `entra` in Azure: a Microsoft Entra
+     * token of the app's managed identity is the password), DATABASE_ENTRA_CLIENT_ID and AZURE_CLIENT_ID
+     * (docs/06 section 9; the rules are in @nexus/db entra-auth.ts).
+     */
+    ...databaseAuthEnvShape,
     /** Comma-separated browser origins allowed by CORS (docs/04). Unset: local gets the Vite dev server, elsewhere none. */
     CORS_ALLOWED_ORIGINS: z.preprocess(blankToUndefined, z.string().optional()),
     /** Requests per user (Entra oid) per minute, and per client address per minute (flood guard). */
@@ -298,6 +308,24 @@ const envSchema = z
             : 'is not a valid URL (value not shown)',
       });
     }
+    // Signing in with an Entra token: the URL names the role of the managed identity and holds no password.
+    const databaseAuth = databaseAuthFromEnv(env);
+    if ('problem' in databaseAuth) {
+      ctx.addIssue({ code: 'custom', path: ['DATABASE_AUTH'], message: databaseAuth.problem });
+    } else if (databaseAuth.mode === 'entra') {
+      try {
+        assertEntraUrl(env.DATABASE_URL, 'DATABASE_URL');
+      } catch (error) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DATABASE_AUTH'],
+          message:
+            error instanceof DatabaseConfigError
+              ? error.message
+              : 'DATABASE_URL is not a valid URL (value not shown)',
+        });
+      }
+    }
     if (env.AUTH_MODE === 'dev' && env.APP_ENV !== 'local') {
       ctx.addIssue({
         code: 'custom',
@@ -351,6 +379,11 @@ export interface AppConfig {
   database: {
     /** Contains credentials when the URL has them: never log it. */
     url: string;
+    /**
+     * How the API signs in to PostgreSQL (DATABASE_AUTH). Unset (tests that build a config by hand): read
+     * from the environment by @nexus/db, which is the URL as it is by default.
+     */
+    auth?: DatabaseAuth;
     poolMax: number;
   };
   http: {
@@ -420,6 +453,10 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     e.APPLICATIONINSIGHTS_CONNECTION_STRING === undefined
       ? undefined
       : parseConnectionString(e.APPLICATIONINSIGHTS_CONNECTION_STRING);
+  const databaseAuth = databaseAuthFromEnv(e);
+  // Already refused by the schema; this only narrows the type.
+  if ('problem' in databaseAuth)
+    throw new ConfigError(`Invalid environment:\n  ${databaseAuth.problem}`);
   const tenant = e.ENTRA_TENANT_ID.toLowerCase();
   return {
     appEnv: e.APP_ENV,
@@ -433,7 +470,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
       jwksUrl: e.ENTRA_JWKS_URL ?? derivedJwksUrl(tenant),
       requiredScope: REQUIRED_SCOPE,
     },
-    database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
+    database: { url: e.DATABASE_URL, auth: databaseAuth, poolMax: e.DATABASE_POOL_MAX },
     http: {
       port: e.PORT,
       corsOrigins:

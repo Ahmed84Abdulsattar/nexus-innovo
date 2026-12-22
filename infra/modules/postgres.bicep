@@ -4,9 +4,14 @@
 //
 // Network (Q104, Ahmed 2026-12-14): no public endpoint and no firewall rule at all. The server is
 // reached only through its private endpoint (main.bicep) from inside the VNet.
-// Authentication: Entra on. Password logins stay on until @nexus/db can use Entra tokens (Q103 (a));
-// then set localLogins to false. The administrator password is optional after creation: an empty value
-// leaves it unchanged, so routine deploys never touch it.
+// Authentication (Q103 (a), docs/runbooks/database-entra-auth.md): Entra on, and the apps and the migrate
+// job sign in with Entra tokens of their managed identities. `entraAdmins` are the Entra administrators of
+// the server: the migrate identity (runs the migrations), the ops identity (creates the database roles of
+// the api and worker identities; only during the set-up window, main.bicep postgresOpsAdmin) and, when
+// Q107 names one, a group of people for break-glass. Password logins are off in prod (localLogins = false);
+// the administrator login name is sent only while they are on.
+// The administrator password is optional after creation: an empty value leaves it unchanged, so routine
+// deploys never touch it.
 param location string
 param tags object
 param name string
@@ -22,16 +27,18 @@ param adminLogin string
 @secure()
 param adminPassword string
 
-@description('Password logins (the administrator and the interim app logins, Q103). False once Entra token sign-in exists.')
+@description('Password logins (the administrator, and the app logins of the password mode). False once the Entra sign-in of the apps and the migrate job has been checked (docs/runbooks/database-entra-auth.md section 6).')
 param localLogins bool
 
-@description('{ objectId, principalName, principalType } of the Entra administrator; empty objectId = none.')
-param entraAdmin object
+@description('Entra administrators of the server: [{ objectId, principalName, principalType }]. main.bicep passes only ServicePrincipal (the migrate identity, the ops identity during set-up) and Group (break-glass).')
+param entraAdmins array
 
 param logAnalyticsWorkspaceId string
 
 // The password is sent only when a new one is given (union keeps it out of the request otherwise).
 var passwordProperty = empty(adminPassword) ? {} : { administratorLoginPassword: adminPassword }
+// No password administrator on a server that accepts no password (an Entra-only server has none).
+var adminLoginProperty = localLogins ? { administratorLogin: adminLogin } : {}
 
 resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   name: name
@@ -44,7 +51,6 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   properties: union(
     {
       version: '16'
-      administratorLogin: adminLogin
       authConfig: {
         activeDirectoryAuth: 'Enabled'
         passwordAuth: localLogins ? 'Enabled' : 'Disabled'
@@ -66,6 +72,7 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
         publicNetworkAccess: 'Disabled'
       }
     },
+    adminLoginProperty,
     passwordProperty
   )
 }
@@ -125,16 +132,21 @@ resource connectionThrottle 'Microsoft.DBforPostgreSQL/flexibleServers/configura
   }
 }
 
-resource admin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2024-08-01' = if (!empty(entraAdmin.objectId)) {
-  parent: server
-  name: empty(entraAdmin.objectId) ? 'none' : entraAdmin.objectId
-  dependsOn: [connectionThrottle]
-  properties: {
-    principalName: entraAdmin.principalName
-    principalType: entraAdmin.principalType
-    tenantId: tenant().tenantId
+// One at a time, after the settings: Flexible Server refuses parallel changes. A managed identity signs in
+// with its principalName as the user name and a token as the password.
+@batchSize(1)
+resource admins 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2024-08-01' = [
+  for item in entraAdmins: {
+    parent: server
+    name: item.objectId
+    dependsOn: [connectionThrottle]
+    properties: {
+      principalName: item.principalName
+      principalType: item.principalType
+      tenantId: tenant().tenantId
+    }
   }
-}
+]
 
 resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   scope: server

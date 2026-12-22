@@ -4,6 +4,9 @@
 // The migrate job is in migrateJob.bicep (it must exist before the app secrets do).
 // Settings follow docs/04 "Environment variables" and the deploy assertions of docs/12 section 6.
 // Secrets are Key Vault references read with each app's own identity; no value is in this file.
+// PostgreSQL sign-in (Q103 (a)): with databaseAuth 'entra' each app signs in as its own managed identity
+// with an Entra token (DATABASE_AUTH=entra; AZURE_CLIENT_ID picks the identity), so its database URL holds
+// a role name and no password and is a plain setting. With 'password' the URL is a Key Vault secret.
 // Dev only: an empty image name runs the pinned public placeholder (before S0-03 builds images).
 // Prod never falls back: an empty image there fails the deployment.
 import { placeholderImage, kvReference, envValue, envFromVault } from 'shared.bicep'
@@ -28,6 +31,15 @@ param apiIdentityId string
 param apiIdentityClientId string
 param workerIdentityId string
 param workerIdentityClientId string
+
+@allowed(['entra', 'password'])
+param databaseAuth string
+
+@description('PostgreSQL roles of the app identities (the identity names), used in the entra mode.')
+param apiDatabaseRole string
+param workerDatabaseRole string
+param postgresFqdn string
+param databaseName string
 param apiImage string
 param workerImage string
 param apiCpu string
@@ -64,11 +76,14 @@ resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
 
 var telemetryEnv = envValue('APPLICATIONINSIGHTS_CONNECTION_STRING', appInsights.properties.ConnectionString)
 
+var databaseEntra = databaseAuth == 'entra'
+var databaseAddress = '${postgresFqdn}:5432/${databaseName}?sslmode=verify-full'
+
 // ---------------------------------------------------------------------
 // api
 // ---------------------------------------------------------------------
 var apiVaultRefs = concat(
-  [kvReference(vaultItems.databaseUrlApi, keyVaultUri, apiIdentityId)],
+  databaseEntra ? [] : [kvReference(vaultItems.databaseUrlApi, keyVaultUri, apiIdentityId)],
   arcgisKeyConfigured ? [kvReference(vaultItems.arcgisApiKey, keyVaultUri, apiIdentityId)] : []
 )
 
@@ -81,7 +96,6 @@ var apiEnv = concat(
     envValue('ENTRA_API_CLIENT_ID', entraApiClientId)
     envValue('ENTRA_API_AUDIENCE', entraApiAudience)
     envValue('ENTRA_WEB_CLIENT_ID', entraWebClientId)
-    envFromVault('DATABASE_URL', vaultItems.databaseUrlApi)
     envValue('CORS_ALLOWED_ORIGINS', corsAllowedOrigins)
     // Container Apps ingress with nothing in front of it (Q46). Change only with docs/08 section 6.
     envValue('TRUST_PROXY', '1')
@@ -90,9 +104,15 @@ var apiEnv = concat(
     envValue('LIVE_MODE', liveMode)
     telemetryEnv
     envValue('LOG_LEVEL', logLevel)
-    // Picks the user-assigned identity for @azure/identity: Azure Monitor today, Web PubSub when push is built.
+    // Picks the user-assigned identity for @azure/identity (PostgreSQL, Web PubSub, Key Vault, Azure Monitor).
     envValue('AZURE_CLIENT_ID', apiIdentityClientId)
   ],
+  databaseEntra
+    ? [
+        envValue('DATABASE_AUTH', 'entra')
+        envValue('DATABASE_URL', 'postgresql://${uriComponent(apiDatabaseRole)}@${databaseAddress}')
+      ]
+    : [envFromVault('DATABASE_URL', vaultItems.databaseUrlApi)],
   arcgisKeyConfigured ? [envFromVault('ARCGIS_API_KEY', vaultItems.arcgisApiKey)] : []
 )
 
@@ -208,7 +228,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
 // worker
 // ---------------------------------------------------------------------
 var workerVaultRefs = concat(
-  [kvReference(vaultItems.databaseUrlWorker, keyVaultUri, workerIdentityId)],
+  databaseEntra ? [] : [kvReference(vaultItems.databaseUrlWorker, keyVaultUri, workerIdentityId)],
   datomsLive ? [kvReference(vaultItems.datomsToken, keyVaultUri, workerIdentityId)] : []
 )
 
@@ -219,7 +239,6 @@ var workerEnv = concat(
   [
     envValue('NODE_ENV', 'production')
     envValue('APP_ENV', appEnv)
-    envFromVault('WORKER_DATABASE_URL', vaultItems.databaseUrlWorker)
     // Fixtures unless true. Outside prod a live worker also needs poll.subset_external_ids (ADR 0005).
     envValue('DATOMS_LIVE', datomsLive ? 'true' : 'false')
     envValue('DATOMS_ORG_ID', datomsOrgId)
@@ -233,6 +252,12 @@ var workerEnv = concat(
     envValue('LOG_LEVEL', logLevel)
     envValue('AZURE_CLIENT_ID', workerIdentityClientId)
   ],
+  databaseEntra
+    ? [
+        envValue('DATABASE_AUTH', 'entra')
+        envValue('WORKER_DATABASE_URL', 'postgresql://${uriComponent(workerDatabaseRole)}@${databaseAddress}')
+      ]
+    : [envFromVault('WORKER_DATABASE_URL', vaultItems.databaseUrlWorker)],
   datomsLive ? [envFromVault('DATOMS_TOKEN', vaultItems.datomsToken)] : [],
   monthlyAllowanceEnv
 )

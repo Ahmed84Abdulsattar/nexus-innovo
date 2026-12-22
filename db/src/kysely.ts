@@ -1,11 +1,19 @@
 import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
+import { pgConnectionOptions, type DatabaseAuth, type EntraTokenProvider } from './entra-auth.js';
 import type { DB } from './types.js';
 
 export type Database = Kysely<DB>;
 
 export interface CreateDatabaseOptions {
   url: string;
+  /**
+   * How to sign in (entra-auth.ts). Default: read from DATABASE_AUTH in process.env, which is `password`
+   * (the URL as it is) unless the deployment says `entra`.
+   */
+  auth?: DatabaseAuth | undefined;
+  /** Tests only: the token source of the entra mode. */
+  tokenProvider?: EntraTokenProvider | undefined;
   /** Pool size. Default 10 (DATABASE_POOL_MAX). */
   poolMax?: number;
   /** Shows in pg_stat_activity, e.g. `nexus-api`. */
@@ -38,7 +46,8 @@ export function createDatabase(options: CreateDatabaseOptions): Database {
   ].filter((o): o is string => o !== undefined);
 
   const pool = new pg.Pool({
-    connectionString: options.url,
+    // In the entra mode node-postgres asks for a token each time the pool opens a connection.
+    ...pgConnectionOptions(options.url, { auth: options.auth, tokenProvider: options.tokenProvider }),
     max: options.poolMax ?? 10,
     application_name: options.applicationName,
     ...(startupOptions.length > 0 ? { options: startupOptions.join(' ') } : {}),

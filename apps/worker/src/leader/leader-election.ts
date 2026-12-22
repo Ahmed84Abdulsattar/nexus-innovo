@@ -1,4 +1,4 @@
-import { assertDirectConnection } from '@nexus/db';
+import { assertDirectConnection, pgConnectionOptions, type DatabaseAuth } from '@nexus/db';
 import { sanitizeErrorText } from '@nexus/connectors-core';
 import pg from 'pg';
 
@@ -13,6 +13,8 @@ export interface LeaderLogger {
 export interface LeaderElectionOptions {
   /** The worker's own login (WORKER_DATABASE_URL). Never logged. */
   url: string;
+  /** How to sign in (default: DATABASE_AUTH, read by @nexus/db). With `entra`, each new leader connection gets a fresh token. */
+  auth?: DatabaseAuth | undefined;
   /** Shows in pg_stat_activity. */
   applicationName?: string;
   logger?: LeaderLogger;
@@ -146,7 +148,7 @@ export class LeaderElection {
       return false;
     }
     const client = new pg.Client({
-      connectionString: this.options.url,
+      ...pgConnectionOptions(this.options.url, { auth: this.options.auth }),
       // TCP keep-alive: a silently dead connection (and so a lost lock) is noticed by the OS.
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,

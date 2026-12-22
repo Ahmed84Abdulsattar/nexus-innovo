@@ -21,6 +21,8 @@ describe('worker config', () => {
     });
     expect(c.database).toEqual({
       url: WORKER_URL + '?sslmode=verify-full',
+      // DATABASE_AUTH unset: the URL as it is (docs/06 section 9).
+      auth: { mode: 'password' },
       poolMax: 4,
       fellBack: false,
     });
