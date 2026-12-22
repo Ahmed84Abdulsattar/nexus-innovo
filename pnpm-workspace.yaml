@@ -4,6 +4,12 @@ packages:
   - packages/connectors/*
   - db
 
+# A version must be 7 days old (in minutes) before pnpm takes it into the lockfile (security review M2).
+# Renovate waits 7 days too, but its monthly refresh of the lockfile and a developer's `pnpm update` do not
+# pass that gate; this setting covers them. A security fix that cannot wait: name the package under
+# `minimumReleaseAgeExclude` in the same pull request, and remove the entry afterwards.
+minimumReleaseAge: 10080
+
 # One place for shared dependency versions. Renovate proposes upgrades.
 catalog:
   '@commitlint/cli': ^21.2.3
