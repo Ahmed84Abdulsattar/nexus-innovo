@@ -1,4 +1,4 @@
-import { PROJECT_SORTS, type ProjectSort } from '@nexus/shared';
+import { PROJECT_SORTS, PROJECT_TYPE_FILTER_MAX, type ProjectSort } from '@nexus/shared';
 import { useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { NO_PROJECT_FILTERS, type ProjectListFilters } from '../../api/queries';
@@ -27,7 +27,7 @@ export function parseFilters(params: URLSearchParams): ProjectListFilters {
   return {
     q: (params.get('q') ?? '').trim().slice(0, MAX_SEARCH_LENGTH),
     state: (params.get('state') ?? '').slice(0, 40),
-    type: (params.get('type') ?? '').slice(0, MAX_SEARCH_LENGTH),
+    type: (params.get('type') ?? '').slice(0, PROJECT_TYPE_FILTER_MAX),
     district: UUID.test(district) ? district : '',
     sort: (PROJECT_SORTS as readonly string[]).includes(sort ?? '')
       ? (sort as ProjectSort)
