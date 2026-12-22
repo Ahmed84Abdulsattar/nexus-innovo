@@ -21,7 +21,7 @@ What the API answers:
 
 | Status | Meaning | What the web does |
 |---|---|---|
-| 401 | No token, or the token is expired, malformed or not for this API. Header `WWW-Authenticate: Bearer`. | Get a new token silently and repeat the request **once**. If that fails or answers 401 again, the session is over: section 5. |
+| 401 | No token, or the token is expired, malformed or not for this API. Header `WWW-Authenticate: Bearer`. The body is the same for every cause (`detail` "Invalid or expired token."), so the web cannot and need not tell them apart. | Get a new token silently and repeat the request **once**. If that fails or answers 401 again, the session is over: section 5. |
 | 403 | The token is fine, the person may not do this: no permission, the user is turned off in Nexus, or the token has a group problem. | Never retry, never sign in again. Show "No access". On `GET /v1/me` it means the person cannot use Nexus at all: section 6. |
 | 404 | Also the answer for a project outside the person's scope. | As today. |
 | 429 | Too many requests (600 per user per minute by default). `Retry-After` header. | As today. |
@@ -62,6 +62,7 @@ const msalConfig = {
     postLogoutRedirectUri: `${window.location.origin}/`,
   },
   cache: { cacheLocation: 'sessionStorage' },
+  system: { loggerOptions: { piiLoggingEnabled: false, logLevel: LogLevel.Warning } },
 };
 const apiRequest = { scopes: [import.meta.env.VITE_ENTRA_API_SCOPE] };
 ```
@@ -71,6 +72,7 @@ Rules:
 - **Authority is the tenant, never `common` or `organizations`.** The API refuses tokens of any other tenant.
 - **One scope for the API:** exactly `VITE_ENTRA_API_SCOPE`. MSAL adds `openid`, `profile` and `offline_access` itself. Do not ask for `User.Read` or any Graph scope: Nexus has no Graph permission, and a token for Graph is refused by the API.
 - **Never mix scopes of two resources in one request.** One token is for one API.
+- **MSAL logging:** `piiLoggingEnabled: false`, always, in every build. Do not send MSAL log lines to Application Insights or any other collector, and do not add a `loggerCallback` that forwards them: they can hold account names, ids and addresses with codes in them. At most, print warnings to the browser console in the Vite dev server.
 - **`sessionStorage`, not `localStorage`** (`docs/08` section 5). A new tab signs in again without a prompt through the Microsoft session.
 - **Redirect URIs are registered letter by letter** (`entra-app-registration.md` section 4): `<origin>/` for the interactive flow and `<origin>/auth-redirect.html` for silent renewal. The origin is the Static Web App address or `http://localhost:5173` (dev registration only).
 - **Redirect flow, not popup,** as the default: popups are blocked on many phones and by some Innovo browsers. `docs/08` section 5 allows a popup on desktop if you want it later; then the popup's redirect URI is `/auth-redirect.html` too.
@@ -109,10 +111,18 @@ setAccessTokenProvider(async () => {
 Put this in one place (a middleware next to `authMiddleware` in `src/api/client.ts` is the natural spot):
 
 1. On a 401, call `acquireTokenSilent({ ...apiRequest, account, forceRefresh: true })` and repeat the request **once** with the new token.
-2. If the silent call needs interaction, start `acquireTokenRedirect`.
-3. If the repeated request answers 401 again, stop: end the session as in section 7 without calling Microsoft's sign-out, and show the sign-in screen. Never loop.
+2. If the silent call needs interaction, start `acquireTokenRedirect`, within the loop guard below.
+3. If the repeated request answers 401 again, stop: end the session as in section 7 without calling Microsoft's sign-out (the MSAL cache of the account is cleared, section 7), and show the sign-in screen. Never loop; the loop guard below is the backstop.
 4. Several requests fail at the same moment when a token ends: make them share one renewal (one promise), not one each.
 5. A request that is not safe to repeat by itself does not exist in Nexus today except the CSV export (`POST /v1/explorer/export`, a streamed download): repeat it only before the download has started.
+
+### Loop guard (required)
+
+A wrong setting (clock, scope, a registration change) can make every new token fail. Without a guard the page then goes to Microsoft and back for ever.
+
+- **At most one automatic redirect per 10 minutes.** Before any redirect that the user did not ask for (`acquireTokenRedirect` after a failed silent call, or after the second 401), read a flag in `sessionStorage` (for example `nexus.auth.autoRedirectAt`, a time). If the last automatic redirect was less than 10 minutes ago, do **not** redirect: end the session and show the sign-in screen with "Sign-in did not work. Try again, or ask the Nexus administrator." Otherwise write the time and redirect. The flag holds a time only, never a token or an account.
+- A click on "Sign in with Microsoft" is not automatic: it always redirects, and it does not reset the flag. Clear the flag only after a `GET /v1/me` that answered 200.
+- **A background refetch never redirects.** The 60 second refresh of the map and the boxes (`refetchInterval`), a refetch on window focus and any request the user did not just start must not navigate the page away: somebody may be typing a data issue report. When such a request ends the session, show the sign-in screen (or a "Your session ended, sign in again" bar) and let the user click. Only a request that follows a user action, or the first load of the page, may redirect by itself, and then within the limit above.
 
 A 401 never means "wrong permission". A 403 never gets better by signing in again.
 
@@ -138,7 +148,11 @@ In this order:
 4. Nothing else is stored per person in the browser today: the data issue drafts (`src/features/data-issues/drafts.ts`) are in memory, belong to one `userId`, and are dropped on a deliberate sign-out through the `signOuts` counter of `CurrentSession`. So the MSAL session must raise `signOuts` exactly as `useDevSession` does. If you add per-person storage later, clear it here.
 5. `logoutRedirect({ account, postLogoutRedirectUri: \`${origin}/\` })`. This clears the MSAL cache and ends the Microsoft session for that account, so the next visit asks for the account again.
 
-A session that only ended (section 5, step 3) does steps 1 to 4 and shows the sign-in screen. It does not count as a sign-out in `signOuts`.
+A session that only ended (section 5, step 3, or the loop guard) does steps 1 to 4, then **removes this account's entries from the MSAL cache without going to Microsoft**, and shows the sign-in screen. It does not count as a sign-out in `signOuts`.
+
+- Why the cache must go: otherwise the next page load finds the old account, tries the same tokens, gets the same 401 and ends the session again, and a shared computer keeps the previous person's refresh token in `sessionStorage` until the tab closes.
+- How: MSAL has a call that clears the local cache for one account without a redirect (`clearCache({ account })` on the public client application in recent `@azure/msal-browser` versions; older ones offer `logoutRedirect` with `onRedirectNavigate: () => false`). Use the one your version has, and check after it that `getAllAccounts()` is empty. Do not delete `sessionStorage` keys by hand: the key names are MSAL's own and change between versions.
+- The Microsoft session itself stays, so "Sign in with Microsoft" may pass without a password. That is intended for a session that merely ended; a person who wants to leave uses Sign out.
 
 When another tab signs out, this tab's next token request fails with "interaction required". Handle it as in section 5, do not show stale data meanwhile: once the session is gone, clear the query cache.
 
@@ -169,7 +183,10 @@ So the only token the web app ever requests from Microsoft is the one for the Ne
 - [ ] Sign-in screen; the user's name from `GET /v1/me` after sign-in (never from the ID token alone).
 - [ ] `setAccessTokenProvider` backed by `acquireTokenSilent`, access token only.
 - [ ] `/auth-redirect.html` used for silent requests; the name agreed with builder A and with the registered redirect URIs.
-- [ ] One 401 retry with a forced renewal, shared between parallel requests; no loop.
+- [ ] One 401 retry with a forced renewal, shared between parallel requests.
+- [ ] Loop guard: at most one automatic redirect per 10 minutes (flag in `sessionStorage`); a background refetch shows the sign-in screen and never redirects.
+- [ ] A session that ends clears the MSAL cache of the account.
+- [ ] `piiLoggingEnabled: false`; no MSAL log lines in Application Insights.
 - [ ] No-access screens for the three cases of section 6.
 - [ ] Sign-out in the order of section 7.
 - [ ] The 401 text in `src/api/errors.ts` no longer says sign-in is not available.

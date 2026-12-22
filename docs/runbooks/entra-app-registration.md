@@ -2,7 +2,7 @@
 
 Who: an Innovo IT administrator who may create app registrations, create security groups and grant admin consent in the Innovo tenant (Application Administrator or Cloud Application Administrator, plus Groups Administrator). Time: about one hour per environment.
 
-Related: `docs/08-auth-and-access.md` sections 1 and 2, ADR 0008, `docs/runbooks/release.md` section 2, `docs/proposals/web-signin-for-frontend.md`, open questions Q16, Q29, Q38, Q340, Q341.
+Related: `docs/08-auth-and-access.md` sections 1 and 2, ADR 0008, `docs/runbooks/release.md` section 2, `docs/proposals/web-signin-for-frontend.md`, open questions Q16, Q29, Q38; decisions Q340 and Q341.
 
 **State (2026-12-22):** written before any Azure or Entra access existed. No step here has been run against the Innovo tenant. The menu names are those of the Entra admin centre (`https://entra.microsoft.com`) and may differ a little. The API side is built and tested with keys made in the tests, never with a real token: section 7 is the first real proof.
 
@@ -23,14 +23,14 @@ Rules for every step:
 
 Nexus has two deployed environments: **dev** and **prod**.
 
-Recommended: **one pair of registrations per environment**, so four registrations:
+**Required: one pair of registrations per environment**, so four registrations (Q341, decided 2026-12-22):
 
 | Environment | API registration | Web registration |
 |---|---|---|
 | dev | `nexus-api-dev` | `nexus-web-dev` |
 | prod | `nexus-api` | `nexus-web` |
 
-Why: with one shared pair, a token given to the dev web app would also be accepted by the prod API. Separate pairs keep dev and prod apart. The build and release settings already hold separate values for dev and prod. If Innovo IT wants one pair only, that works too: put the redirect addresses of both environments on the one web registration and use the same ids in both environments (Q341).
+Why: with one shared pair, a token given to the dev web app would also be accepted by the prod API, and addresses of developer machines would sit on the registration that prod uses. Separate pairs keep dev and prod apart. **Never use one pair for both.** The Nexus API refuses to start when its tenant id, API client id and web client id are not three different ids, and the client ids of dev and prod must differ from each other as well.
 
 Do sections 2 to 6 once per environment.
 
@@ -47,7 +47,7 @@ You need from the Nexus team before you start: the web address of the environmen
    | `Nexus-Viewers` | Everyone else who may open Nexus | `viewer` |
 
    Nexus also has the roles `leadership`, `project_manager` and `site_user` (`docs/08` section 3). Create `Nexus-Leadership`, `Nexus-ProjectManagers` and `Nexus-SiteUsers` only when the Nexus team asks for them (Q17). Use separate groups for dev if dev should have other people.
-3. Add the users as **direct members**. A group inside a group does not count: Entra does not use nested groups for application assignment.
+3. Add the users as **direct members**. Members are Innovo accounts only: no B2B guest accounts (section 5). A group inside a group does not count: Entra does not use nested groups for application assignment.
 4. Write down the **Object ID** of each group. The Nexus team needs it (section 6).
 
 Keep the number of Nexus groups small. A token lists at most 200 groups; beyond that Entra sends a marker instead of the list, and Nexus refuses such a token. With only the Nexus groups assigned (section 3, step 8) a user is in a handful.
@@ -97,7 +97,7 @@ Why the groups are assigned here: the token is issued for the API, and "groups a
    |---|---|
    | prod | `<prod web-origin>/` and `<prod web-origin>/auth-redirect.html` |
    | dev | `<dev web-origin>/` and `<dev web-origin>/auth-redirect.html` |
-   | dev, only if developers test real sign-in on their own machine | also `http://localhost:5173/` and `http://localhost:5173/auth-redirect.html` |
+   | dev pair only, and only if developers test real sign-in on their own machine | also `http://localhost:5173/` and `http://localhost:5173/auth-redirect.html` |
 
    - The address with `/` at the end is where a user lands after signing in and after signing out.
    - `/auth-redirect.html` is an empty page that the web app uses to renew the sign-in without leaving the page (`docs/runbooks/release.md` section 7, L8).
@@ -119,7 +119,12 @@ Why the groups are assigned here: the token is issued for the API, and "groups a
 
 Entra itself refuses them, before Nexus is reached: "AADSTS50105: Your administrator has configured the application to block users unless they are specifically granted access". This is expected. To give somebody access, add them to a Nexus group.
 
-Removing somebody from every Nexus group ends their access when their current token runs out (about one hour). To end it at once, a Nexus admin also turns the user off in Nexus (Admin, Users).
+Removing somebody from every Nexus group stops new tokens at once, but a token they already hold keeps working until it runs out: **up to 90 minutes**. **The immediate control is in Nexus:** a Nexus admin turns the user off (Admin, Users), and the very next request is refused.
+
+Two rules that keep this true:
+
+- **No longer token lifetime for Nexus.** Do not attach a token lifetime policy to `nexus-api` that makes access tokens live longer than the default. Every extra minute is a minute in which a removed person can still read.
+- **No guests in Nexus groups.** Nexus is for Innovo employees. Do not add B2B guest accounts (people from other organisations) to a Nexus group; if a partner ever needs access, ask the Nexus team first.
 
 ## 6. Values to send to the Nexus team
 
@@ -151,28 +156,46 @@ Write ids in small letters.
 | 1, 3, 4 again | `EXPECTED_ENTRA_TENANT_ID`, `EXPECTED_ENTRA_API_SCOPE`, `EXPECTED_ENTRA_WEB_CLIENT_ID` | Variables of the GitHub environment (`release.md` section 2, step 4) |
 | fixed | `SIGN_IN_ORIGIN` and `EXPECTED_SIGN_IN_ORIGIN` = `https://login.microsoftonline.com` | GitHub variables |
 | the web origin | `CORS_ALLOWED_ORIGINS` of the api | Deployment parameters |
-| 5 | Rows of `access.group_role` (group object id to Nexus role) | The Nexus database; see below |
+| 5, `Nexus-Admins` only | `bootstrapAdminGroupId` (becomes `NEXUS_BOOTSTRAP_ADMIN_GROUP_ID` of the migrate job) | Deployment parameters; see below |
+| 5, every other group | Rows of `access.group_role` (group object id to Nexus role) | Made by an admin in Nexus: Admin, Users, Group mappings |
 
-Settings that must stay **unset** in dev and prod: `AUTH_MODE` (the default is Entra; the API refuses to start with `AUTH_MODE=dev`), `ENTRA_JWKS_URL` (the API works out the address from the tenant id) and, in the web build, `VITE_AUTH_MODE`. The API also refuses to start when one of the three ids is still the placeholder of local development.
+Settings that must stay **unset** in dev and prod: `AUTH_MODE` (the default is Entra; the API refuses to start with `AUTH_MODE=dev`), `ENTRA_JWKS_URL` (the API works out the address from the tenant id) and, in the web build, `VITE_AUTH_MODE`. The API also refuses to start when one of the three ids is still a placeholder (the ids of local development, or all zeros) or when two of the three are equal.
 
 ### The first admin group (Nexus team, once per environment)
 
-A new database knows no group, so nobody is an admin and the admin screen cannot be used to add the first mapping. The backend engineer adds one row by hand, with the database administrator login, after the migration and before the first sign-in:
+A new database knows no group, so nobody is an admin and the admin screen cannot be used to add the first mapping. The migrate job adds it (Q340, decided 2026-12-22). Nobody types SQL for this.
 
-```sql
-INSERT INTO access.group_role (entra_group_id, role_code, group_name)
-VALUES ('<object id of Nexus-Admins, small letters>', 'admin', 'Nexus-Admins')
-ON CONFLICT DO NOTHING;
-```
+1. Set the deployment parameter `bootstrapAdminGroupId` to the object id of `Nexus-Admins` (small letters) and run the template (`azure-environment.md` 4.2). The migrate job then has the setting `NEXUS_BOOTSTRAP_ADMIN_GROUP_ID`.
+2. Run the migrate job (a release does). Its log has one line that starts with `admin bootstrap:`.
 
-Every other mapping (`Nexus-Viewers` to `viewer`, and later groups) is then made by that admin in Nexus under Admin, Users, Group mappings, where each change is written to the audit log. The one row above is not audited, so note in the handover who ran it and when. Q340 asks whether this step should become part of the deployment.
+   | Line | Meaning |
+   |---|---|
+   | `group … is now mapped to "admin" (the first admin mapping), with an audit row` | Done. The audit log has an `access.group_role_changed` row with `bootstrap: true` and no user. |
+   | `group … is already mapped to "admin". Nothing to do.` | A later run. Expected. |
+   | `IGNORED. … already exist` or `IGNORED. Group … is already mapped to …` | The job **never changes an existing mapping**. Nothing was changed. Fix the mapping in Nexus, or correct the parameter. |
+   | The job fails with `NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be the object id of an Entra group` | The value is not a GUID (a name, braces, all zeros). Nothing was changed, no migration ran. |
+
+3. **Read it back. This step is mandatory, and a second person checks the result.** With the database tools of `azure-environment.md`, run:
+
+   ```sql
+   SELECT gr.entra_group_id, gr.role_code, gr.created_at
+     FROM access.group_role gr
+    WHERE gr.role_code IN (SELECT role_code FROM access.role_permission
+                            WHERE permission_key = 'admin.users.manage');
+   ```
+
+   The answer must be **exactly one row**, and its `entra_group_id` must be, letter by letter, the object id of `Nexus-Admins` that Innovo IT sent (value 5). The second person compares it with IT's message, not with the parameter file. A wrong id here makes the members of some other group administrators of Nexus. Zero rows, two rows or another id: stop, nobody signs in, find the cause.
+4. Write in the handover who set the parameter, who read it back and when.
+5. After the read-back passed, the parameter may stay: later runs change nothing. To move the admin role to another group, use Nexus (add the new mapping, then remove the old one), never this parameter.
+
+Every other mapping (`Nexus-Viewers` to `viewer`, and later groups) is made by an admin in Nexus under Admin, Users, Group mappings, where each change is written to the audit log.
 
 ## 7. Check the setup (IT and the Nexus team together)
 
-Do this on dev first. It needs a deployed dev environment and the web sign-in of S0-08.
+Do this on dev first, and again on prod. It needs a deployed environment and the web sign-in of S0-08. **Steps 1 to 3 are a gate: until all three pass, no real user is added to a Nexus group of that environment.** Use test accounts or the people doing the check.
 
 1. A member of `Nexus-Admins` signs in at `<web-origin>`. They see their name and the Admin menu.
-2. A member of `Nexus-Viewers` signs in. They see the map and no Admin menu.
+2. A member of `Nexus-Viewers` who is **not** in `Nexus-Admins` signs in. They see the map and **no Admin menu**, and an Admin page opened by its address (copied from the admin's browser) shows "No access". If a viewer sees the Admin menu, stop: the groups or the first admin mapping are wrong (section 6, read-back).
 3. A person in no Nexus group tries. Entra shows the AADSTS50105 message of section 5.
 4. Decode one access token **on your own machine** and compare. Do not paste it anywhere.
 
@@ -209,4 +232,4 @@ Do this on dev first. It needs a deployed dev environment and the web sign-in of
 - **A new Nexus group:** create it (section 2), assign it to both enterprise applications (sections 3.8 and 4.7), send its object id; a Nexus admin maps it to a role.
 - **A new web address** (own domain, new environment): add both redirect URIs (section 4, step 3) before the address goes live, and tell the Nexus team, who change `CORS_ALLOWED_ORIGINS`.
 - **Nothing expires.** There is no secret or certificate to renew. Microsoft rolls the signing keys by itself; the API picks up new keys without a restart.
-- **Leaving staff:** disabling the account in Entra ends new sign-ins at once and running sessions within about an hour.
+- **Leaving staff:** disabling the account in Entra ends new sign-ins at once; a token already issued works for up to 90 minutes. To end access at once, a Nexus admin turns the user off in Nexus.
