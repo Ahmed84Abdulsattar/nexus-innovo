@@ -84,6 +84,10 @@ paths:
                     name: Example Project
                     code: EX-01
                     state: active
+                    type: null
+                    districtId: null
+                    district: Dubai
+                    emirate: Dubai
                     latitude: 25.045
                     longitude: 55.262
                     equipmentCount: 22
@@ -111,6 +115,28 @@ paths:
                 allOf:
                   - $ref: '#/components/schemas/ProjectListItemPhase1'
                   - $ref: '#/components/schemas/ProjectLiveFields'
+              example:
+                id: 0193a7c2-0000-7000-8000-000000000001
+                name: Example Project
+                code: EX-01
+                state: active
+                type: null
+                districtId: null
+                district: Dubai
+                emirate: Dubai
+                latitude: 25.045
+                longitude: 55.262
+                equipmentCount: 22
+                address: null
+                timezone: Asia/Dubai
+                boundary: null
+                clientName: null
+                consultantName: null
+                managerName: null
+                updatedAt: '2027-01-10T08:00:00Z'
+                live: true
+                lastDataAt: '2027-01-14T10:02:11Z'
+                liveSources: [DATOMS IoT Platform]
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -167,7 +193,8 @@ paths:
       x-permission: project.read
       x-scope: project
       description: |
-        The project header, the modules list and one small summary per listed module. A summary that fails has
+        The project header, the modules list and one small summary per listed module. In the header, `latitude`,
+        `longitude` and `equipmentCount` are optional. A summary that fails has
         `state: "error"` and the others still answer. No summary holds a computed total, ratio or score.
         The newest events stay on `GET /v1/events?projectId=` (phase 1). `Cache-Control: no-store`.
       parameters:
@@ -962,7 +989,7 @@ paths:
     patch:
       tags: [spatial]
       operationId: adminPatchZone
-      summary: Change a zone's name, type, level or boundary (admin).
+      summary: Change a zone's name, type, level or boundary (admin). Only the fields sent change.
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
@@ -975,7 +1002,8 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ZoneInput'
+              $ref: '#/components/schemas/ZonePatch'
+            example: { name: Laydown area 2 }
       responses:
         '200':
           description: The zone.
@@ -1595,7 +1623,6 @@ paths:
                   - { status: Possible delay, statusTone: caution, count: 2 }
                   - { status: Delayed, statusTone: unknown, count: 1 }
                 lastImportAt: '2027-01-14T05:10:00Z'
-                lastImportByName: Admin User
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -2500,6 +2527,10 @@ components:
         name: { type: string }
         code: { type: [string, 'null'] }
         state: { type: string }
+        type: { type: [string, 'null'] }
+        districtId: { type: [string, 'null'], format: uuid }
+        district: { type: [string, 'null'] }
+        emirate: { type: [string, 'null'] }
         latitude: { type: [number, 'null'] }
         longitude: { type: [number, 'null'] }
         equipmentCount: { type: integer }
@@ -2637,6 +2668,18 @@ components:
         boundary:
           type: object
           description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
+    ZonePatch:
+      type: object
+      description: A partial change. At least one field. A field left out is not changed. `boundary` cannot be set to null.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        kind: { type: [string, 'null'], maxLength: 60 }
+        levelId: { type: [string, 'null'], format: uuid }
+        boundary:
+          type: object
+          description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
     FloorPlan:
       type: object
       required: [id, levelId, title, format, pageNo, planVersion]
@@ -2657,11 +2700,24 @@ components:
           required: [state, sourceItemId]
           properties:
             state: { type: string, enum: [pending, ready, rejected] }
-            rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `not_pdf`, `too_large`, `page_missing`, `source_unavailable`.' }
+            rejectReason:
+              description: A fixed code. `fetch_failed` = the drawing could not be fetched from the source.
+              oneOf:
+                - $ref: '#/components/schemas/FloorPlanRejectReason'
+                - type: 'null'
             sourceItemId: { type: string, format: uuid }
             sourcePath: { type: string }
             sortOrder: { type: integer }
             retiredAt: { type: [string, 'null'], format: date-time }
+
+    FloorPlanRejectReason:
+      type: string
+      description: '`FLOOR_PLAN_REJECT_REASONS` in packages/shared.'
+      enum: [too_large, not_pdf, page_missing, fetch_failed]
+    ModelRejectReason:
+      type: string
+      description: '`MODEL_REJECT_REASONS` in packages/shared. Why one file of a model version was rejected.'
+      enum: [bad_glb_header, too_large, hash_mismatch]
 
     Georeference:
       type: [object, 'null']
@@ -2752,7 +2808,11 @@ components:
         sizeBytes: { type: integer, minimum: 1 }
         sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
         state: { type: string, enum: [pending, uploaded, clean, rejected] }
-        rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `bad_glb_header`, `too_large`, `hash_mismatch`.' }
+        rejectReason:
+          description: A fixed code, never file content.
+          oneOf:
+            - $ref: '#/components/schemas/ModelRejectReason'
+            - type: 'null'
     ModelVersionManifest:
       type: object
       required: [delivery]
@@ -3075,7 +3135,7 @@ components:
               status: { type: string }
               statusTone: { $ref: '#/components/schemas/StatusTone' }
               count: { type: integer }
-        lastImportAt: { type: [string, 'null'], format: date-time }
+        lastImportAt: { type: [string, 'null'], format: date-time, description: 'No name of who imported: a viewer route never shows a staff name.' }
     ImportCounts:
       type: object
       required: [rows, created, changed, retired, restored, unchanged]

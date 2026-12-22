@@ -266,6 +266,8 @@ describe('the contract lists', () => {
       ],
       [shared.ELEMENT_KEY_KINDS, enumOf('ElementLink', 'properties', 'keyKind')],
       [shared.FLOOR_PLAN_FORMATS, enumOf('FloorPlan', 'properties', 'format')],
+      [shared.FLOOR_PLAN_REJECT_REASONS, enumOf('FloorPlanRejectReason')],
+      [shared.MODEL_REJECT_REASONS, enumOf('ModelRejectReason')],
       [shared.BIM_SOURCE_ITEM_KINDS, enumOf('BimSourceItem', 'properties', 'kind')],
       [shared.FACT_BUCKETS, enumOf('FactSeries', 'properties', 'bucket')],
       [
@@ -295,14 +297,25 @@ describe('modules: the live fields, the modules list and the overview', () => {
     const page = example('GET /v1/projects 200');
     const items = page['items'] as Json[];
     for (const item of items) answerCase(shared.projectLiveFieldsSchema, item);
-    // The YAML repeats only some phase 1 fields; the others are as phase 1 stores them.
-    const phase1Rest = { type: null, districtId: null, district: null, emirate: null };
-    answerCase(shared.projectLivePageSchema, {
+    // Q370: the example is the full phase 1 item plus the live fields, so the mock serves what the web accepts.
+    answerCase(shared.projectLivePageSchema, page);
+    refuses(shared.projectLivePageSchema, {
       ...page,
-      items: items.map((item) => ({ ...phase1Rest, ...item })),
+      items: items.map((item) => without(item, 'type')),
     });
-    refuses(shared.projectLivePageSchema, page);
+    refuses(shared.projectLivePageSchema, {
+      ...page,
+      items: items.map((item) => without(item, 'live')),
+    });
     refuses(shared.projectLiveFieldsSchema, { live: true, lastDataAt: null });
+  });
+
+  it('accepts the project detail example', () => {
+    const detail = example('GET /v1/projects/{projectId} 200');
+    answerCase(shared.projectLiveDetailSchema, detail);
+    answerCase(shared.projectLiveFieldsSchema, detail);
+    refuses(shared.projectLiveDetailSchema, without(detail, 'liveSources'));
+    refuses(shared.projectLiveDetailSchema, without(detail, 'timezone'));
   });
 
   it('accepts the modules list example and refuses an unknown module', () => {
@@ -430,6 +443,25 @@ describe('spatial: buildings, levels and zones', () => {
       type: 'MultiPolygon',
       coordinates: [[long(1500)], [long(501)]],
     });
+  });
+
+  it('accepts the zone change example: a partial body with at least one field (Q374)', () => {
+    const body = example('PATCH /v1/admin/projects/{projectId}/zones/{zoneId} request');
+    strictCase(shared.zonePatchSchema, body);
+    expect(Object.keys(body)).toEqual(['name']);
+    const full = example('POST /v1/admin/projects/{projectId}/zones request');
+    accepts(shared.zonePatchSchema, full);
+    accepts(shared.zonePatchSchema, { kind: null });
+    accepts(shared.zonePatchSchema, { levelId: null });
+    accepts(shared.zonePatchSchema, { boundary: full['boundary'] });
+    refuses(shared.zonePatchSchema, {});
+    refuses(shared.zonePatchSchema, { boundary: null });
+    refuses(shared.zonePatchSchema, { name: '' });
+    refuses(shared.zonePatchSchema, { name: null });
+    refuses(shared.zonePatchSchema, { kind: 'x'.repeat(61) });
+    refuses(shared.zonePatchSchema, { name: 'Zone', status: 'open' });
+    // The create body still needs a name and a boundary.
+    refuses(shared.zoneInputSchema, body);
   });
 
   it('zone list query and admin zone path', () => {
@@ -643,6 +675,46 @@ describe('bim: models, versions, plans and the source catalogue', () => {
     accepts(shared.modelVersionPublishSchema, { expectedCurrentVersionId: ID });
     refuses(shared.modelVersionPublishSchema, { buildingName: 'Building A' });
     refuses(shared.modelVersionPublishSchema, { expectedCurrentVersionId: 'x' });
+  });
+
+  it('reject reasons are one fixed list per kind (Q373)', () => {
+    expect([...shared.FLOOR_PLAN_REJECT_REASONS]).toEqual([
+      'too_large',
+      'not_pdf',
+      'page_missing',
+      'fetch_failed',
+    ]);
+    // The list of 05 section 8.6.
+    const row = architecture.split('\n').find((line) => line.includes('A fixed code (`too_large`'));
+    const inPlan = [...(row ?? '').matchAll(/`([a-z_]+)`/g)]
+      .map((m) => m[1])
+      .filter((c) => c !== 'reject_reason');
+    expect(inPlan).toEqual([...shared.FLOOR_PLAN_REJECT_REASONS]);
+    expect([...shared.MODEL_REJECT_REASONS]).toEqual([
+      'bad_glb_header',
+      'too_large',
+      'hash_mismatch',
+    ]);
+    refuses(shared.floorPlanRejectReasonSchema, 'source_unavailable');
+    refuses(shared.modelRejectReasonSchema, 'virus');
+    const plan = (
+      example('GET /v1/projects/{projectId}/levels/{levelId}/plans 200')['items'] as Json[]
+    )[0] as Json;
+    const adminPlan = { ...plan, state: 'rejected', sourceItemId: ID };
+    for (const reason of shared.FLOOR_PLAN_REJECT_REASONS) {
+      accepts(shared.adminFloorPlanSchema, { ...adminPlan, rejectReason: reason });
+    }
+    refuses(shared.adminFloorPlanSchema, { ...adminPlan, rejectReason: 'source_unavailable' });
+    refuses(shared.adminFloorPlanSchema, { ...adminPlan, rejectReason: 'bad_glb_header' });
+    for (const reason of shared.MODEL_REJECT_REASONS) {
+      accepts(shared.modelFileSchema, { ...file, state: 'rejected', rejectReason: reason });
+    }
+    refuses(shared.modelFileSchema, { ...file, state: 'rejected', rejectReason: 'not_pdf' });
+    refuses(shared.modelFileSchema, {
+      ...file,
+      state: 'rejected',
+      rejectReason: 'a free sentence',
+    });
   });
 
   it('admin model, version and file answers', () => {
@@ -926,9 +998,14 @@ describe('materials', () => {
   it('accepts the summary example, and names no person', () => {
     const body = example('GET /v1/projects/{projectId}/materials/summary 200');
     answerCase(shared.materialsSummarySchema, body);
-    // Q371: the example carries `lastImportByName`, the YAML schema does not; the schema wins and the key is dropped.
-    expect(body).toHaveProperty('lastImportByName');
-    expect(shared.materialsSummarySchema.parse(body)).not.toHaveProperty('lastImportByName');
+    // Q371: a viewer route never shows a staff name. The example has none, and the schema drops one.
+    expect(body).not.toHaveProperty('lastImportByName');
+    expect(
+      shared.materialsSummarySchema.parse({ ...body, lastImportByName: 'Admin User' }),
+    ).not.toHaveProperty('lastImportByName');
+    expect(
+      propertyNames(shared.materialsSummarySchema).filter((n) => /by|user|person/i.test(n)),
+    ).toEqual(['byStatus']);
     refuses(shared.materialsSummarySchema, {
       ...body,
       byStatus: [{ status: 'Delayed', statusTone: 'late', count: 1 }],

@@ -188,7 +188,7 @@ export type ModuleSummary = z.infer<typeof moduleSummarySchema>;
 
 /**
  * The project header of the overview. The fields the contract's example carries are required; the other phase 1
- * item fields it names (`latitude`, `longitude`, `equipmentCount`) are optional (open question Q370).
+ * item fields it names (`latitude`, `longitude`, `equipmentCount`) are optional (Q370).
  */
 export const projectOverviewHeaderSchema = projectDetailSchema
   .pick({

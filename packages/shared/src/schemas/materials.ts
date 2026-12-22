@@ -185,8 +185,7 @@ export type MaterialDetail = z.infer<typeof materialDetailSchema>;
 
 /**
  * How many materials are tracked, and the count per status word. The counts are plain counts of stored rows.
- * The answer names no person (open question Q371: the contract's example carries `lastImportByName`, its schema
- * does not).
+ * The answer names no person: a viewer route never shows a staff name (Q371).
  */
 export const materialsSummarySchema = z.object({
   projectId: z.uuid(),

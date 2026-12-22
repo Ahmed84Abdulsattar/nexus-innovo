@@ -76,6 +76,27 @@ export const FLOOR_PLAN_STATES = ['pending', 'ready', 'rejected'] as const;
 export const floorPlanStateSchema = z.enum(FLOOR_PLAN_STATES);
 export type FloorPlanState = z.infer<typeof floorPlanStateSchema>;
 
+/**
+ * Why one file of a model version was rejected (`bim.file.reject_reason`): the one fixed list the worker writes
+ * and the API returns (Q373). Never file content.
+ */
+export const MODEL_REJECT_REASONS = ['bad_glb_header', 'too_large', 'hash_mismatch'] as const;
+export const modelRejectReasonSchema = z.enum(MODEL_REJECT_REASONS);
+export type ModelRejectReason = z.infer<typeof modelRejectReasonSchema>;
+
+/**
+ * Why a drawing was rejected (`bim.floor_plan.reject_reason`, 05 section 8.6). `fetch_failed` = it could not be
+ * fetched from the source.
+ */
+export const FLOOR_PLAN_REJECT_REASONS = [
+  'too_large',
+  'not_pdf',
+  'page_missing',
+  'fetch_failed',
+] as const;
+export const floorPlanRejectReasonSchema = z.enum(FLOOR_PLAN_REJECT_REASONS);
+export type FloorPlanRejectReason = z.infer<typeof floorPlanRejectReasonSchema>;
+
 /** `bim.source_item.kind`. */
 export const BIM_SOURCE_ITEM_KINDS = ['folder', 'file'] as const;
 export const bimSourceItemKindSchema = z.enum(BIM_SOURCE_ITEM_KINDS);
@@ -264,7 +285,7 @@ export type ElementLinksQuery = z.infer<typeof elementLinksQuerySchema>;
 
 // ---- The admin registry: models, versions, files ----
 
-/** One declared GLB file of a version, with its upload state. `rejectReason` is a fixed code, never file content. */
+/** One declared GLB file of a version, with its upload state. `rejectReason` is one of MODEL_REJECT_REASONS. */
 export const modelFileSchema = z.object({
   id: z.uuid(),
   role: modelFileRoleSchema,
@@ -274,7 +295,7 @@ export const modelFileSchema = z.object({
   sizeBytes: z.number().int().min(1),
   sha256: sha256Hex,
   state: modelFileStateSchema,
-  rejectReason: orNull(boundedText).optional(),
+  rejectReason: orNull(modelRejectReasonSchema).optional(),
 });
 export type ModelFile = z.infer<typeof modelFileSchema>;
 
@@ -460,10 +481,10 @@ export type FloorPlan = z.infer<typeof floorPlanSchema>;
 export const floorPlanListSchema = z.object({ items: z.array(floorPlanSchema) });
 export type FloorPlanList = z.infer<typeof floorPlanListSchema>;
 
-/** A drawing in any state, as an admin sees it. `rejectReason` is a fixed code, for example `not_pdf`. */
+/** A drawing in any state, as an admin sees it. `rejectReason` is one of FLOOR_PLAN_REJECT_REASONS. */
 export const adminFloorPlanSchema = floorPlanSchema.extend({
   state: floorPlanStateSchema,
-  rejectReason: orNull(boundedText).optional(),
+  rejectReason: orNull(floorPlanRejectReasonSchema).optional(),
   sourceItemId: z.uuid(),
   sourcePath: z.string().optional(),
   sortOrder: z.number().int().optional(),

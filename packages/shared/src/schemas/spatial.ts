@@ -123,18 +123,37 @@ export const zoneListQuerySchema = z.strictObject({
 });
 export type ZoneListQuery = z.infer<typeof zoneListQuerySchema>;
 
-/**
- * Body of POST /v1/admin/projects/{projectId}/zones and of PATCH …/zones/{zoneId} (the contract uses one shape for
- * both). `boundary` is only required to be an object here: the API checks it with `zoneBoundarySchema` and its own
- * geometry check, so a bad boundary is the coded 422 `zone_boundary_invalid` and not a plain field error.
- */
-export const zoneInputSchema = z.strictObject({
+const zoneInputShape = {
   name: safeLabel(ZONE_NAME_MAX),
   kind: orNull(safeLabel(ZONE_KIND_MAX)).optional(),
   levelId: orNull(lowerUuid).optional(),
   boundary: z.record(z.string(), z.unknown()),
-});
+};
+
+/**
+ * Body of POST /v1/admin/projects/{projectId}/zones. `boundary` is only required to be an object here: the API
+ * checks it with `zoneBoundarySchema` and its own geometry check, so a bad boundary is the coded 422
+ * `zone_boundary_invalid` and not a plain field error.
+ */
+export const zoneInputSchema = z.strictObject(zoneInputShape);
 export type ZoneInput = z.infer<typeof zoneInputSchema>;
+
+/**
+ * Body of PATCH …/zones/{zoneId}: a partial change (Q374). At least one field; a field left out is not changed, so a
+ * zone with no outline can be renamed without drawing one. `null` clears the type word or the level. `boundary`
+ * cannot be set to null.
+ */
+export const zonePatchSchema = z
+  .strictObject({
+    name: zoneInputShape.name.optional(),
+    kind: zoneInputShape.kind,
+    levelId: zoneInputShape.levelId,
+    boundary: zoneInputShape.boundary.optional(),
+  })
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'At least one field is required.',
+  });
+export type ZonePatch = z.infer<typeof zonePatchSchema>;
 
 /** Path of the admin zone routes. */
 export const adminZoneParamsSchema = z.object({ projectId: lowerUuid, zoneId: lowerUuid });
