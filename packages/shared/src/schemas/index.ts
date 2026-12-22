@@ -16,3 +16,6 @@ export * from './explorer.js';
 export * from './problem-codes.js';
 export * from './events.js';
 export * from './data-issues.js';
+export * from './modules.js';
+export * from './spatial.js';
+export * from './bim.js';
