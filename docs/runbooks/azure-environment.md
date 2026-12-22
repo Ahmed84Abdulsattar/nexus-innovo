@@ -24,7 +24,7 @@ Everything is in one resource group per environment, in **UAE North**, except th
 | Private endpoints | `pe-psql-nexus-dev`, `pe-kv-nexus-dev` | `privateEndpoint.bicep` | The only way to PostgreSQL and Key Vault |
 | Log Analytics workspace | `log-nexus-dev` | `appInsights.bicep` | All logs and diagnostic settings |
 | Application Insights | `appi-nexus-dev` | `appInsights.bicep` | App telemetry (workspace-based). Local auth off: Entra tokens only |
-| Managed identities | `id-nexus-dev-api`, `id-nexus-dev-worker`, `id-nexus-dev-migrate`, `id-nexus-dev-ops` | `identities.bicep` | One per process; no passwords for Azure access, **and none for PostgreSQL**: each process signs in to the database as its identity (`database-entra-auth.md`). `ops` is used only by the ops container of section 4.1, so no personal Azure sign-in enters it |
+| Managed identities | `id-nexus-dev-api`, `id-nexus-dev-worker`, `id-nexus-dev-migrate`, `id-nexus-dev-ops` | `identities.bicep` | One per process; no passwords for Azure access, **and none for PostgreSQL**: each process signs in to the database as its identity (`database-entra-auth.md`). `ops` is used only by the ops container of section 4.1, so no personal Azure sign-in enters it. It is an administrator of the database only during the set-up window (`postgresOpsAdmin`) |
 | Key Vault | `kv-nexus-dev` | `keyVault.bicep` | Every secret (section 5). RBAC mode, soft delete, **no public endpoint** |
 | Container Registry | `crnexusdev` | `acr.bicep` | Images; no admin user, pulls by managed identity. Public endpoint (Entra only) |
 | PostgreSQL Flexible Server 16 | `psql-nexus-dev`, database `nexus` | `postgres.bicep` | **No public endpoint, no firewall rule.** `PG_TRGM` allowed, TLS 1.2+, connection throttling, Entra auth on (the `migrate` and `ops` identities are its Entra administrators), no TimescaleDB |
@@ -79,7 +79,8 @@ The parameter files hold sizes and public settings. Three kinds of input come fr
 
 | Variable | When | What |
 |---|---|---|
-| `NEXUS_PG_ADMIN_PASSWORD` | **only** the first run, and for the way back of `database-entra-auth.md` section 7 | A new random administrator password. The template sets it on the server and stores it in Key Vault (`postgres-admin-password`). Nothing uses it in normal work: every process signs in with Entra, and password logins are turned off after the set-up. Unset (the normal case), the password is left as it is. **`unset` it straight after the deploy.** |
+| `NEXUS_PG_ADMIN_PASSWORD` | **only** the first run, and for the way back of `database-entra-auth.md` section 7 | A new random administrator password. The template sets it on the server and stores it in Key Vault (`postgres-admin-password`). Nothing uses it in normal work: every process signs in with Entra. **Not for prod:** its server is created without a password administrator (`postgresLocalLogins = false`). Unset (the normal case), the password is left as it is. **`unset` it straight after the deploy.** |
+| `NEXUS_PG_OPS_ADMIN` | **only** the deploy that opens the set-up window (4.1 step 1; `database-entra-auth.md` sections 3 and 4.1) | `true` makes the `ops` identity an Entra administrator of the database (`postgresOpsAdmin`). Unset (the normal case) the template does not. **`unset` it straight after the deploy**, and close the window the same day |
 | `NEXUS_VAULT_PLACEHOLDERS` | **never set by hand** | Set only inside `infra/scripts/deploy-with-placeholders.sh` (first run; adding a hand-made secret later). Comma-separated names of hand-made secrets to **create** with a random placeholder, so the `ops` identity can be given write access to exactly them (a role cannot be scoped to a missing secret). Azure Resource Manager would **overwrite** a listed secret that exists, so the script first checks that every name is not found and aborts otherwise; `main.bicep` ignores the list on any run that deploys the apps. |
 | `NEXUS_DEPLOY_APPS` | set by the placeholder script | `false` builds the platform and the migrate job without the api and worker (section 4.1, step 1). Default `true`. |
 | `NEXUS_ALERT_EMAILS` | every run, once alerts are on | Alert receivers as `name=address` pairs with commas between them (`alerts.md` section 2). Unset = the receivers are removed |
@@ -98,22 +99,24 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
 
 ### 4.1 The very first run of a new environment
 
-1. **Platform and migrate job.** Generate the administrator password straight into the shell (never shown, never saved), deploy without the apps through the placeholder script, then forget the password:
+1. **Platform and migrate job, with the set-up window open.** Deploy without the apps through the placeholder script. Only where the parameter file says `postgresLocalLogins = true` (dev), generate the administrator password straight into the shell first (never shown, never saved); **leave that line out for prod**, whose server has no password administrator:
    ```
-   export NEXUS_PG_ADMIN_PASSWORD="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)Aa9-"
+   export NEXUS_PG_ADMIN_PASSWORD="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)Aa9-"   # not for prod
+   export NEXUS_PG_OPS_ADMIN=true
    export NEXUS_MIGRATE_IMAGE=<the S0-03 migrate image>
-   infra/scripts/deploy-with-placeholders.sh $ENV arcgis-api-key
-   unset NEXUS_PG_ADMIN_PASSWORD
+   infra/scripts/deploy-with-placeholders.sh "$ENV" arcgis-api-key
+   unset NEXUS_PG_ADMIN_PASSWORD NEXUS_PG_OPS_ADMIN
    ```
    The script checks through the control plane that the secret does not exist (it aborts otherwise), then deploys with `NEXUS_DEPLOY_APPS=false` and shows a what-if to confirm. With a `uniqueSuffix`, set `RG` and `KV` to the real names first.
-   This creates every resource in section 1 except the api and worker, makes the `migrate` and `ops` identities Entra administrators of the PostgreSQL server, writes `postgres-admin-password` into Key Vault (kept only for the way back), creates the hand-made secret with a random placeholder (not a credential; replaced in step 5) and gives the `ops` identity write access to exactly it. There is **no database secret**: the apps sign in to PostgreSQL with Entra tokens (`database-entra-auth.md`).
+   This creates every resource in section 1 except the api and worker, makes the `migrate` identity and, for the set-up window, the `ops` identity Entra administrators of the PostgreSQL server, writes `postgres-admin-password` into Key Vault where a password was given (kept only for the way back), creates the hand-made secret with a random placeholder (not a credential; replaced in step 5) and gives the `ops` identity write access to exactly it. There is **no database secret**: the apps sign in to PostgreSQL with Entra tokens (`database-entra-auth.md`).
    **This run assigns Nexus Secret Writer, so an Owner runs it** (section 2, items 2 and 8). Read the outputs (`az deployment group show -g $RG -n <name> --query properties.outputs`): they are names and URLs only.
 2. **Check the Entra administrators of the database.** The migration comes in step 4, after the database roles exist:
    ```
-   az postgres flexible-server ad-admin list -g $RG -s $PG -o table
+   az postgres flexible-server ad-admin list -g "$RG" -s "$PG" -o table
+   az deployment group show -g "$RG" -n <name> --query "properties.outputs.{api: apiIdentityPrincipalId.value, worker: workerIdentityPrincipalId.value}"
    ```
-   It must list `id-nexus-$ENV-migrate` and `id-nexus-$ENV-ops` (`ServicePrincipal`).
-3. **Open the ops container** (a temporary jump host in `snet-ops`; PostgreSQL and Key Vault have no public endpoint, so this is the only place a person can reach them). It runs as the **`ops` managed identity**: it is an Entra administrator of the database, may write the hand-made secrets and (only while password logins are on) read `postgres-admin-password`, nothing else, and **no personal Azure sign-in ever enters it** (security review N1). From Cloud Shell:
+   The first must list `id-nexus-$ENV-migrate` and `id-nexus-$ENV-ops` (`ServicePrincipal`). The second gives the two principal ids that step 4 needs (ids, not secrets).
+3. **Open the ops container** (a temporary jump host in `snet-ops`; PostgreSQL and Key Vault have no public endpoint, so this is the only place a person can reach them). It runs as the **`ops` managed identity**: it is an Entra administrator of the database during the set-up window only, may write the hand-made secrets and (only while password logins are on) read `postgres-admin-password`, nothing else, and **no personal Azure sign-in ever enters it** (security review N1). From Cloud Shell:
    ```
    OPS_ID=$(az identity show -g $RG -n id-nexus-$ENV-ops --query id -o tsv)
    az container create -g $RG -n aci-nexus-$ENV-ops \
@@ -133,15 +136,18 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    ENV=dev; KV=kv-nexus-$ENV; PGFQDN=psql-nexus-$ENV.postgres.database.azure.com
    # For ad-hoc psql only (the script of step 4 gets its own token). A token of the ops identity, not a
    # password: it lasts about an hour and is never shown.
+   # Always `psql -X "$ADMIN" ...` (no ~/.psqlrc), after clearing what could send psql somewhere else.
+   unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
    export PGPASSWORD="$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)"
    ADMIN="host=$PGFQDN dbname=nexus user=id-nexus-$ENV-ops sslmode=verify-full sslrootcert=system"
    ```
    If Container Instances in a VNet is not offered in UAE North, `--assign-identity` is refused for a VNet container, or `az container exec` does not work, stop and record it here; the fallback is a small VM in `snet-ops` with the same `ops` identity, reached through Azure Bastion (more cost, more setup). **Never enable public network access on Key Vault or PostgreSQL to work around this.**
 4. **Create the database roles of the identities, then migrate** (Q103 (a); the full description, the checks and what to do when it fails are in `database-entra-auth.md` sections 3 to 5). In the ops container:
    ```
-   bash /mnt/ops/db-entra-principals.sh $ENV create
+   API_OBJECT_ID=<apiIdentityPrincipalId> WORKER_OBJECT_ID=<workerIdentityPrincipalId> \
+     bash /mnt/ops/db-entra-principals.sh "$ENV" create
    ```
-   It creates the three Nexus roles, a login role for the api identity (member of `nexus_api` only) and for the worker identity (member of `nexus_worker` only), and makes the migrate identity a member of `nexus_migrator`. No password is made: each process signs in with a token of its own managed identity. It must end with `ready: ...`. It is safe to run again. With a `uniqueSuffix`, set `PGFQDN` first.
+   Both ids are required (step 2): a role is bound to an identity by its object id, never by its name. It creates the three Nexus roles, a login role for the api identity (member of `nexus_api` only) and for the worker identity (member of `nexus_worker` only), and makes the migrate identity a member of `nexus_migrator`. No password is made: each process signs in with a token of its own managed identity. It must end with `ready: ...`. It is safe to run again. With a `uniqueSuffix`, set `PGFQDN` first.
    Then leave the container shell with `exit` (the container keeps running) and **migrate the empty database with the migrate job** from Cloud Shell (it runs inside the VNet; without arguments its image runs the migrations, then the seeds of this environment):
    ```
    az containerapp job start -g $RG -n caj-nexus-$ENV-migrate
@@ -165,7 +171,7 @@ az deployment group what-if --resource-group $RG --template-file infra/main.bice
    az deployment group create --resource-group $RG --template-file infra/main.bicep --parameters $PARAMS
    ```
    It grants each identity its own secrets and creates the api and worker, which sign in to the database with Entra (`DATABASE_AUTH=entra`).
-8. **Checks** (section 7), then the four proofs of `database-entra-auth.md` section 4, then **turn password logins off** (`database-entra-auth.md` section 6: `postgresLocalLogins = false`). Prod must not go live before that.
+8. **Checks** (section 7), then the proofs of `database-entra-auth.md` section 4, then **close the set-up window** (`database-entra-auth.md` section 4.1: the `ops` identity is no longer an administrator of the database; on dev first). Where password logins were on (dev), **turn them off** (section 6 there: `postgresLocalLogins = false`). Prod has them off from the first deploy, and `release.mjs` refuses a prod release otherwise.
 
 ### 4.2 Every later run
 
@@ -228,7 +234,8 @@ Every hand-made secret is created by the template with a random placeholder (`in
     ```
     Use it only for break-glass writes. It shows in the Activity log of the resource group, not in the Key Vault audit log; check both.
   - **Never enable public network access on Key Vault or PostgreSQL to get in.**
-- **Turn password logins off** after the set-up of an environment (`database-entra-auth.md` section 6): `postgresLocalLogins = false` in the parameter file and deploy. The `ops` identity is then no longer granted `postgres-admin-password`; remove the old grant by hand (check 7.4). Keep the secret: it is the administrator password of the way back.
+- **Turn password logins off** after the set-up of an environment that had them on (`database-entra-auth.md` section 6): `postgresLocalLogins = false` in the parameter file and deploy. The `ops` identity is then no longer granted `postgres-admin-password`; remove the old grant by hand (check 7.4). Keep the secret: it is the administrator password of the way back. `prod.bicepparam` says `false` from the start.
+- **The set-up window** (`postgresOpsAdmin`, read from `NEXUS_PG_OPS_ADMIN`): open only to create or repair the database roles of the identities, closed the same day (`database-entra-auth.md` section 4.1). Bicep never removes an administrator, so closing it includes `az postgres flexible-server ad-admin delete`.
 - **Scale:** change the parameter file (`apiMaxReplicas`, `postgresSkuName`, `webPubSubUnits`, ...) in a PR, then deploy. `docs/12` section 2 says when.
 - **Delete an environment:** delete the resource group. Key Vault stays soft-deleted for 90 days and keeps its name; in prod purge protection stops anyone from purging it early. Postgres backups go with the server.
 
@@ -277,7 +284,7 @@ Set Azure cost alerts per resource group (S10-02).
 
 | Choice (default now) | Why | Open question |
 |---|---|---|
-| The api, the worker and the migrate job sign in to Postgres with Entra tokens of their managed identities (`databaseAuth = 'entra'`); no database password in Key Vault; `migrate` and `ops` are Entra administrators; password logins are turned off after the set-up (`postgresLocalLogins = false`), with a documented way back | Q103 answered 2026-12-22: option (a). Nothing to rotate, nothing to leak; `docs/06` section 9. Details: `database-entra-auth.md` | — (first run on a real server: `database-entra-auth.md` section 10) |
+| The api, the worker and the migrate job sign in to Postgres with Entra tokens of their managed identities (`databaseAuth = 'entra'`); no database password in Key Vault; `migrate` is the one standing Entra administrator, `ops` only during the set-up window (`postgresOpsAdmin`), a break-glass administrator can only be a group; prod never accepts a password (`postgresLocalLogins = false`, checked by `release.mjs`), with a documented way back | Q103 answered 2026-12-22: option (a). Nothing to rotate, nothing to leak; `docs/06` section 9. Details: `database-entra-auth.md` | — (first run on a real server: `database-entra-auth.md` section 10) |
 | **Private network in dev and prod**: VNet-integrated Container Apps, PostgreSQL and Key Vault only through private endpoints, Storage with no endpoint at all; the registry, Web PubSub, Log Analytics and the api ingress stay public (Entra only, or a public API) | Ahmed 2026-12-14 (Q104 (a)); prod reuses the tested module | Q104 (remaining: IP ranges, private registry) |
 | Admin work inside the VNet through a temporary ops container (Container Instances) started from Cloud Shell, signed in as the `ops` managed identity (per-secret write, admin password read), deleted in the same session | The simplest path with no permanent jump host and no public endpoint; no personal token enters the container (N1) | — (record here if it does not work) |
 | Hand-made secrets created as random placeholders by the template, only through `deploy-with-placeholders.sh` (refuses existing names) and never on app runs | A role can only be scoped to an existing secret; this keeps the `ops` grant per secret instead of vault-wide | — |
