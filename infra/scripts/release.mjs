@@ -103,6 +103,16 @@ function adminUrlIsSafe(text) {
   }
 }
 
+/** A secret of an app or job is a pointer to Key Vault, never a value kept in the app itself. */
+function isVaultReference(secret) {
+  try {
+    const url = new URL(secret?.keyVaultUrl ?? '');
+    return url.protocol === 'https:' && url.hostname.endsWith('.vault.azure.net');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The settings docs/12 section 6 wants asserted at deploy time. Returns the problems, empty when all is well.
  * A problem names the setting and never its value. Dev must never poll the full DATOMS fleet (ADR 0005): cloud
@@ -131,6 +141,27 @@ export function settingProblems(environment, { api, worker, job, web }) {
       if (FROM_VAULT.includes(name)) {
         expect(Boolean(secretRef), `${app}: ${name} must be a Key Vault reference`);
       }
+      // Review L2: a secretRef only names a secret of the app. That secret must itself point to Key Vault,
+      // or its value was typed in by hand and stays readable for everyone who can manage the app.
+      if (secretRef) {
+        const secret = (container.secrets ?? []).find((s) => s.name === secretRef);
+        expect(isVaultReference(secret), `${app}: the secret behind ${name} must come from Key Vault`);
+      }
+    }
+    expect(
+      (container.secrets ?? []).every(isVaultReference),
+      `${app}: a secret holds a value of its own instead of a Key Vault reference`,
+    );
+    // Review L3: a volume can bring files into the container, and Dapr adds a sidecar with its own ports.
+    // No template uses either.
+    expect(container.volumes === 0, `${app}: it must have no volume`);
+    if (app !== 'job') {
+      expect(container.dapr == null || container.dapr === false, `${app}: Dapr must be off`);
+      // Review L2: a CORS policy of the ingress answers before the api does, with its own list of origins.
+      expect(
+        container.corsPolicy == null,
+        `${app}: the ingress must have no CORS policy of its own`,
+      );
     }
     const different = new Set(variables.map((v) => v.name)).size;
     expect(different === variables.length, `${app}: a setting is there twice`);
@@ -220,7 +251,7 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
       'show',
       ...app(name),
       '--query',
-      '{containers: length(properties.template.containers), initContainers: length(properties.template.initContainers || `[]`), env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
+      '{containers: length(properties.template.containers), initContainers: length(properties.template.initContainers || `[]`), volumes: length(properties.template.volumes || `[]`), dapr: properties.configuration.dapr.enabled, corsPolicy: properties.configuration.ingress.corsPolicy, secrets: properties.configuration.secrets[].{name: name, keyVaultUrl: keyVaultUrl}, env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
     ]);
   const readJob = () =>
     json(['containerapp', 'job', 'show', ...app(n.job), '--query', 'properties.template']);
@@ -232,6 +263,13 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
       ...['--query', '{host: defaultHostname, customDomains: customDomains}'],
     ]);
 
+  /** Names and Key Vault addresses only: Azure never returns the value of a secret here. */
+  const readJobSecrets = () =>
+    json([
+      ...['containerapp', 'job', 'show', ...app(n.job)],
+      ...['--query', 'properties.configuration.secrets[].{name: name, keyVaultUrl: keyVaultUrl}'],
+    ]);
+
   function readState() {
     const job = readJob();
     return {
@@ -241,6 +279,8 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
         ...job.containers[0],
         containers: job.containers.length,
         initContainers: (job.initContainers ?? []).length,
+        volumes: (job.volumes ?? []).length,
+        secrets: readJobSecrets() ?? [],
       },
       web: readWeb(),
     };

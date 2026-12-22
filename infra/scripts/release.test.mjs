@@ -15,6 +15,7 @@ const options = {
   apiOrigin: 'https://api.example',
 };
 const ORIGIN = 'https://web.example';
+const VAULT = 'https://kv-nexus-dev.vault.azure.net';
 
 const variables = (environment) => ({
   api: {
@@ -32,6 +33,10 @@ const variables = (environment) => ({
     image: image('api', 0),
     containers: 1,
     initContainers: 0,
+    volumes: 0,
+    dapr: null,
+    corsPolicy: null,
+    secrets: [{ name: 'database-url-api', keyVaultUrl: `${VAULT}/secrets/database-url-api` }],
     targetPort: 3000,
     fqdn: 'api.example',
     customDomains: null,
@@ -48,6 +53,13 @@ const variables = (environment) => ({
     image: image('worker', 0),
     containers: 1,
     initContainers: 0,
+    volumes: 0,
+    dapr: null,
+    corsPolicy: null,
+    secrets: [
+      { name: 'database-url-worker', keyVaultUrl: `${VAULT}/secrets/database-url-worker` },
+      ...(environment === 'prod' ? [{ name: 'datoms-token', keyVaultUrl: `${VAULT}/secrets/datoms-token` }] : []),
+    ],
     minReplicas: 1,
     maxReplicas: 1,
   },
@@ -66,6 +78,8 @@ const variables = (environment) => ({
     // readState counts these two from the job template; a direct call of settingProblems needs them here.
     containers: 1,
     initContainers: 0,
+    volumes: 0,
+    secrets: [{ name: 'postgres-admin-password', keyVaultUrl: `${VAULT}/secrets/postgres-admin-password` }],
   },
   // What Azure answers for the Static Web App of this environment.
   web: { host: 'web.example', customDomains: [] },
@@ -89,8 +103,12 @@ function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, 
     if (fails) throw new Error(`Command failed: az ${args.join(' ')}`);
     if (args[0] === 'staticwebapp') return JSON.stringify(state.web);
     if (is('job', 'show')) {
+      if (flag('--query').startsWith('properties.configuration.secrets')) {
+        return JSON.stringify(state.job.secrets);
+      }
       const containers = [state.job, ...(state.jobSidecars ?? [])];
-      return JSON.stringify({ containers, initContainers: state.jobInit ?? null, volumes: null });
+      const volumes = state.jobVolumes ?? null;
+      return JSON.stringify({ containers, initContainers: state.jobInit ?? null, volumes });
     }
     if (is('job', 'execution', 'show')) return jobs[state.last] ?? 'Succeeded\n';
     if (is('job', 'update')) return (calls.push('job image'), '');
@@ -242,6 +260,17 @@ test('unsafe settings stop the release before anything changes', async () => {
     [(s) => (s.worker.initContainers = 1), /worker: it must have exactly one container/],
     [(s) => (s.jobSidecars = [{ name: 'extra', image: 'docker.io/library/busybox' }]), /job: it must have/],
     [(s) => (s.jobInit = [{ name: 'first', image: 'docker.io/library/busybox' }]), /job: it must have/],
+    // Review L2: the ingress must not answer CORS by itself, and a secret must point to Key Vault.
+    [(s) => (s.api.corsPolicy = { allowedOrigins: ['*'] }), /api: the ingress must have no CORS policy/],
+    [(s) => (s.api.secrets[0].keyVaultUrl = null), /api: the secret behind DATABASE_URL must come from Key Vault/],
+    [(s) => (s.api.secrets = []), /api: the secret behind DATABASE_URL must come from Key Vault/],
+    [(s) => (s.api.secrets[0].keyVaultUrl = 'https://kv.example/secrets/x'), /must come from Key Vault/],
+    [(s) => s.worker.secrets.push({ name: 'by-hand', keyVaultUrl: null }), /worker: a secret holds a value/],
+    [(s) => (s.job.secrets = null), /job: the secret behind PGPASSWORD must come from Key Vault/],
+    // Review L3: no Dapr sidecar and no volume.
+    [(s) => (s.api.dapr = true), /api: Dapr must be off/],
+    [(s) => (s.worker.volumes = 1), /worker: it must have no volume/],
+    [(s) => (s.jobVolumes = [{ name: 'files', storageType: 'AzureFile' }]), /job: it must have no volume/],
     // L3: only the web app of this environment, never another origin, however well it is written.
     [(s) => set(s.api.env, 'CORS_ALLOWED_ORIGINS', `${ORIGIN},https://web-dev.example`), /only the web address of dev/],
     [(s) => set(s.api.env, 'CORS_ALLOWED_ORIGINS', 'https://web.example.evil.example'), /only the web address/],
