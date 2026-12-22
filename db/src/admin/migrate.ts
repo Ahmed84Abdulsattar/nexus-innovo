@@ -1,5 +1,11 @@
 import { runner } from 'node-pg-migrate';
 import pg from 'pg';
+import {
+  BOOTSTRAP_ADMIN_GROUP_ENV,
+  bootstrapAdminGroup,
+  parseBootstrapAdminGroupId,
+  type BootstrapAdminOutcome,
+} from './bootstrap-admin.js';
 import { assertMayMigrate, markEnvironment, parseAppEnv } from './environment.js';
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
@@ -36,11 +42,19 @@ export interface MigrateOptions {
    * database (public.nexus_environment), which the dev seeds check (docs/06 section 8).
    */
   appEnv?: string | undefined;
+  /**
+   * Object id of the Entra group of the Nexus administrators (Q340, bootstrap-admin.ts). Defaults to
+   * process.env.NEXUS_BOOTSTRAP_ADMIN_GROUP_ID. Optional; only `up` reads it. It fills the gap of a database without
+   * an admin group mapping and never changes an existing mapping.
+   */
+  bootstrapAdminGroupId?: string | undefined;
   log?: (message: string) => void;
 }
 
 export interface MigrateResult {
   applied: string[];
+  /** What the admin bootstrap did; absent when the setting is not set or the direction is down. */
+  adminBootstrap?: BootstrapAdminOutcome;
 }
 
 /**
@@ -67,6 +81,13 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       ? parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV'])
       : undefined;
   if (options.direction === 'up') assertNoServerWide();
+  // Checked before anything is connected or changed: a bad value stops the job with the database untouched.
+  const adminGroupId =
+    options.direction === 'up'
+      ? parseBootstrapAdminGroupId(
+          'bootstrapAdminGroupId' in options ? options.bootstrapAdminGroupId : process.env[BOOTSTRAP_ADMIN_GROUP_ENV],
+        )
+      : undefined;
   const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-migrate' });
   await client.connect();
   try {
@@ -99,12 +120,16 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       await withBootstrapLock(client, () => markEnvironment(client, upEnv));
       await applyRoles(client);
     }
+    const adminBootstrap =
+      upEnv !== undefined && adminGroupId !== undefined
+        ? await bootstrapAdminGroup(client, adminGroupId, log)
+        : undefined;
 
     const applied =
       options.direction === 'up'
         ? after.filter((n) => !before.includes(n))
         : before.filter((n) => !after.includes(n));
-    return { applied };
+    return { applied, ...(adminBootstrap !== undefined ? { adminBootstrap } : {}) };
   } finally {
     await client.end();
   }
