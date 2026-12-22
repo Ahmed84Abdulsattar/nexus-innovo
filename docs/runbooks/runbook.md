@@ -37,7 +37,6 @@ flowchart LR
 
 - live push (S4-02, deferred by ADR 0017; the 60 s refresh of S4-06 replaces it in phase 1);
 - a settings screen and its API route (section 10);
-- `/health/ready` (the API has only `/health/live`; a later task builds it);
 - Entra sign-in: the app registrations (S0-04) and the MSAL code in the web app (S0-08);
 - anything in Azure: the Bicep is written (S0-02) but not deployed; S0-03 (deploy), S0-07, S7-02, S7-05 and S8-02 are to do.
 
@@ -334,7 +333,7 @@ Key Vault has no public endpoint, so the portal and a laptop cannot reach its se
 3. Check that it works:
    - DATOMS: `ok` runs on the health page.
    - ArcGIS: the maps load in 2D, Satellite and 3D.
-   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `/health/ready` does not exist yet; a later task builds it.
+   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `GET /health/ready` answers 200 (it asks the database; 503 means the API cannot reach it).
 4. Disable the old version (from the ops container: `az keyvault secret set-attributes --vault-name $KV -n <name> --version <old version> --enabled false`), and revoke it at the issuer.
 5. Write the date (never the value) in the team log.
 

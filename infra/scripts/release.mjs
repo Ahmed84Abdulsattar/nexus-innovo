@@ -21,8 +21,8 @@ import { join } from 'node:path';
 import { argv, env, exit } from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-/** S1-09b adds /health/ready with a database check: use it here as soon as it exists. */
-const HEALTH_PATH = '/health/live';
+/** Readiness, not liveness: 200 only when the new api reaches its database (S1-09b). */
+const HEALTH_PATH = '/health/ready';
 const API_PORT = 3000;
 /** The migrate job may run 30 minutes (infra/modules/migrateJob.bicep replicaTimeout). */
 const JOB_TIMEOUT_MS = 35 * 60_000;

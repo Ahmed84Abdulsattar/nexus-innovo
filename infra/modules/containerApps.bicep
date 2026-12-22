@@ -95,9 +95,10 @@ var apiEnv = concat(
   arcgisKeyConfigured ? [envFromVault('ARCGIS_API_KEY', vaultItems.arcgisApiKey)] : []
 )
 
-// /health/live is the one @Public route (docs/10). The placeholder image has no such route.
-// S1-09b adds /health/ready (with a database check): add a 'Readiness' probe on it here, and change
-// HEALTH_PATH in infra/scripts/release.mjs.
+// /health/* is the one @Public area (docs/10). The placeholder image has no such routes.
+// Startup and liveness use /health/live, which never asks the database: a database outage must not
+// make the platform restart healthy containers. Readiness uses /health/ready (S1-09b), which asks the
+// database with a 2 s limit: a replica that cannot reach it gets no traffic until it can again.
 var apiHealthProbes = [
   {
     type: 'Startup'
@@ -116,6 +117,18 @@ var apiHealthProbes = [
     }
     periodSeconds: 30
     failureThreshold: 3
+  }
+  {
+    type: 'Readiness'
+    httpGet: {
+      path: '/health/ready'
+      port: apiPort
+    }
+    // The check answers within 2 s (READINESS_TIMEOUT_MS). Three misses in a row = 30 s without the database.
+    periodSeconds: 10
+    timeoutSeconds: 4
+    failureThreshold: 3
+    successThreshold: 1
   }
 ]
 var apiProbes = apiIsPlaceholder ? [] : apiHealthProbes

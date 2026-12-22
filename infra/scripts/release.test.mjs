@@ -106,7 +106,7 @@ function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, 
     {
       az,
       request: async (url) => ({
-        status: url.endsWith('/health/live') ? 200 : url.endsWith('/v1/me') ? me : 404,
+        status: url.endsWith('/health/ready') ? 200 : url.endsWith('/v1/me') ? me : 404,
         allowOrigin: ORIGIN,
       }),
       sleep: async (ms) => void (clock += ms),
