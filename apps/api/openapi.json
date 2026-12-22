@@ -156,7 +156,7 @@
             "in": "query",
             "schema": {
               "minLength": 1,
-              "maxLength": 100,
+              "maxLength": 512,
               "type": "string"
             }
           },

@@ -6,6 +6,7 @@ import { seed } from '@nexus/db/admin';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import {
   DEV_USERS,
+  PROJECT_TYPE_FILTER_MAX,
   projectDetailSchema,
   projectPageSchema,
   projectSummarySchema,
@@ -213,6 +214,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
     it('type (exact, case-insensitive)', async () => {
       expect(ids((await list('?type=Commercial')).items).sort()).toEqual([2, 6].map(sample));
       expect((await list('?type=commerc')).items).toEqual([]);
+    });
+
+    it('type as long as a source site type (512 characters): found; one more is 422', async () => {
+      // The worker copies a source site's type (up to 512 characters) to the project, and the summary lists it.
+      const long = `Mixed use ${'x'.repeat(PROJECT_TYPE_FILTER_MAX - 10)}`;
+      expect(long).toHaveLength(512);
+      const before = await admin.query<{ project_type: string | null }>(
+        'SELECT project_type FROM core.project WHERE id = $1',
+        [sample(2)],
+      );
+      await admin.query('UPDATE core.project SET project_type = $2 WHERE id = $1', [
+        sample(2),
+        long,
+      ]);
+      try {
+        const summary = projectSummarySchema.parse(
+          (await get('/v1/projects/summary', 'admin')).json(),
+        );
+        expect(summary.byType.map((t) => t.type)).toContain(long);
+        const page = await list(`?type=${encodeURIComponent(long)}`);
+        expect(ids(page.items)).toEqual([sample(2)]);
+        expect(page.items[0]?.type).toBe(long);
+        expect(ids((await list(`?type=${encodeURIComponent(long.toUpperCase())}`)).items)).toEqual([
+          sample(2),
+        ]);
+        const tooLong = await get(`/v1/projects?type=${encodeURIComponent(`${long}x`)}`, 'admin');
+        expect(tooLong.statusCode).toBe(422);
+      } finally {
+        await admin.query('UPDATE core.project SET project_type = $2 WHERE id = $1', [
+          sample(2),
+          before.rows[0]?.project_type ?? null,
+        ]);
+      }
     });
 
     it('district (an id from the summary)', async () => {

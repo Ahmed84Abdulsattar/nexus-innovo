@@ -34,13 +34,20 @@ export const PROJECT_SORTS = [
 export type ProjectSort = (typeof PROJECT_SORTS)[number];
 
 /**
+ * Longest `type` filter of GET /v1/projects. A project's type can be copied from its source site's type, which is
+ * stored with up to 512 characters (`core.source_site.site_type_name`), and /v1/projects/summary lists every stored
+ * type in `byType`: the filter must accept each of them. An admin can type at most 100.
+ */
+export const PROJECT_TYPE_FILTER_MAX = 512;
+
+/**
  * Query of GET /v1/projects. `state` is the project state key (Nexus's own fixed list, served by
  * /v1/config `enums.projectStates`), `type` is the project type exactly as stored, `district` is
  * a district id from /v1/projects/summary. `q` matches name or code, case-insensitively, anywhere.
  */
 export const projectListQuerySchema = cursorPageQuerySchema.extend({
   state: safeText(40).optional(),
-  type: safeText(100).optional(),
+  type: safeText(PROJECT_TYPE_FILTER_MAX).optional(),
   district: z.uuid().optional(),
   q: safeText(100).optional(),
   sort: z.enum(PROJECT_SORTS).default('name'),

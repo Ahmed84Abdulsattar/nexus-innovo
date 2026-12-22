@@ -68,6 +68,7 @@ describe('projects routes (no database)', () => {
       'q=',
       'q=%00',
       'type=a%00b',
+      `type=${'a'.repeat(513)}`,
       'state=%1f',
       `cursor=${'a'.repeat(513)}`,
     ]) {
