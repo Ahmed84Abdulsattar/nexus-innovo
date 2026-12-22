@@ -36,6 +36,7 @@
 | ACC / Forma (BIM 360) | **Yes**, through a "BIM cloud connection" in ArcGIS Pro. | Files are **downloaded first**, then used like local files. Pro can check for newer versions. |
 
 Two limits matter for David and Marwan:
+
 - "ArcGIS Pro does not attempt to access linked BIM models." Each linked model must be bound, or sent as its own file.
 - ArcGIS Pro places a Revit model with **the project base point coordinates and its angle to true north**, plus a matching coordinate system. Esri says: "ArcGIS Pro does not use Autodesk shared coordinates for geolocation." Since ArcGIS Pro 3.4 a projected coordinate system set in the Revit model is detected automatically. If the model has none, a `.prj` file or a manual georeference (saved as a `.wld3` file) is needed.
 
@@ -79,6 +80,7 @@ Two limits matter for David and Marwan:
 Use **route A**: Revit → ArcGIS Pro → building scene layer → private item in ArcGIS Online → `BuildingSceneLayer` in the existing `SceneView`.
 
 Why:
+
 1. **One map, one viewer.** The model sits on the UAE map that the user already clicked through. Assets, zones and the model share one scene. This is what the email asks for: map → project → 3D site layout with zoning, floor plans and model.
 2. **It is the route the docs already prefer** (ADR 0002, `docs/09` §6, `docs/13`).
 3. **Levels and zones come with it.** The layer carries level, phase, discipline and category. These map to `core.building`, `core.level` and `core.zone`.
@@ -87,12 +89,14 @@ Why:
 6. **The frontend work is small.** The SDK has the layer, the level / phase / discipline filter (Building Explorer) and the slice tool.
 
 What it costs us:
+
 - A person with **ArcGIS Pro on Windows** must convert each model. This cannot run in our Linux containers. Models change rarely, so a scripted manual step is acceptable at first.
 - The model lives in **Esri's cloud**, not in Azure UAE North. Ahmed must accept that, or choose ArcGIS Enterprise.
 
 ### 3.2 Demo (mid-January): the same route A
 
 Do not build a throw-away prototype. Build the production pieces in this order:
+
 1. Model registry tables and the admin upload (section 5).
 2. One Ghaf Woods building converted by hand with ArcGIS Pro and published privately.
 3. The token endpoint and the model metadata endpoint (section 6).
@@ -104,6 +108,7 @@ The demo then shows real production code with one or two real models.
 ### 3.3 Fallback if the Esri licences are late
 
 Date to decide: **Monday 4 January 2027**. If there is no ArcGIS Pro seat and no ArcGIS Online organisation by then, the demo uses **route D** for the model only:
+
 - David and Marwan export a **simplified GLB** (exterior, structure, site) from Revit.
 - Nexus stores it in Azure Blob and the same registry, with `provider = 'gltf'`.
 - The frontend loads it in the same `SceneView`.
@@ -123,11 +128,12 @@ This is not wasted work. The registry, upload, zones, floor plans and access che
 
 Ready to send. Ghaf Woods first. Start with **one building as a sample** before the full set.
 
-**Subject: Ghaf Woods model files for the Nexus platform**
+**Subject: Ghaf Woods model files for the Nexus platform.**
 
 Please send the files below. If something is not available, tell us what you have instead. Please send **one sample building first** so we can test the conversion.
 
-**A. Models**
+**A. Models:**
+
 - [ ] **Revit `.rvt`**, saved in **Revit 2021 to 2026**. Tell us the exact Revit version and build.
 - [ ] One file per building and discipline (architecture, structure, MEP), or one combined file per building. Tell us which.
 - [ ] **Detached from central**, saved as a normal file, audited and purged.
@@ -137,7 +143,8 @@ Please send the files below. If something is not available, tell us what you hav
 - [ ] If the models are in **Autodesk Construction Cloud / Forma / BIM 360**: the hub name, project name and folder. Do not send passwords.
 - [ ] A Navisworks `.nwd` is welcome as a reference, but it is **not enough alone**. We need the Revit or IFC files behind it.
 
-**B. Coordinates (the most important part)**
+**B. Coordinates (the most important part):**
+
 - [ ] The **coordinate system name and EPSG code** used on the project. For Dubai this is often Dubai Local TM (DLTM, EPSG:3997). For other emirates it may be WGS 84 / UTM zone 40N (EPSG:32640) or zone 39N. **Please state it. We will not guess.**
 - [ ] The **vertical datum** (for example Dubai Municipality Datum) and the level of ±0.00 in that datum.
 - [ ] **Units: metres.**
@@ -147,12 +154,14 @@ Please send the files below. If something is not available, tell us what you hav
 - [ ] If the coordinate system is assigned in Revit, keep it. If you have a **`.prj`** file, send it.
 - [ ] **Three or more control points** of the site (Easting, Northing, Elevation, and what they are), so we can check the position.
 
-**C. Levels**
+**C. Levels:**
+
 - [ ] The **same level names** in all disciplines of one building (for example `B1`, `GF`, `L01`, `L02`, `RF`).
 - [ ] Real storeys marked as **Building Story**. No helper levels marked as storeys.
 - [ ] A **level list** per building as CSV or Excel: building, level name, elevation in metres, order from bottom to top.
 
-**D. Zones and rooms**
+**D. Zones and rooms:**
+
 - [ ] **Rooms** (or Areas) placed, bounded and named in the Revit model, with a zone or department parameter if you use one.
 - [ ] A **site zoning drawing as DWG (and DXF)**: plots, building footprints, construction zones, laydown areas, gates, site offices, stores, roads, crane positions, the site boundary.
   - Each zone is a **closed polyline**.
@@ -161,32 +170,38 @@ Please send the files below. If something is not available, tell us what you hav
   - Real coordinates (section B), metres, model space, scale 1:1, xrefs bound.
 - [ ] A **zone list** as CSV or Excel: zone name, zone type, building and level if it is inside a building.
 
-**E. Categories**
+**E. Categories:**
+
 - [ ] **Keep:** walls, floors, roofs, ceilings, curtain walls and panels, windows, doors, columns, structural framing, foundations, stairs, ramps, railings, site and topography, roads and parking, rooms, and main plant (generators, tanks, substations, chillers, lifts, tower cranes if modelled).
 - [ ] **Remove or hide in the export view:** furniture, casework, planting detail, entourage, rebar, fasteners and connections, detail items, annotations, small MEP fittings.
 - [ ] Set **Function = Exterior** on outside walls, roofs, windows and doors. The simple "overview" shell is built from these.
 - [ ] If the model has **phases**, tell us which phase is "as planned" and which is "built so far".
 
-**F. Floor plans**
+**F. Floor plans:**
+
 - [ ] **One plan per level per building**, as **DWG** (real coordinates, metres, model space, 1:1, xrefs bound) **and** as **vector PDF** (A1 or A0).
 - [ ] Layers kept simple: walls, doors, stairs and cores, room boundaries, room names, grid.
 - [ ] If the plans are Revit sheets, tell us the sheet numbers.
 
-**G. Size**
+**G. Size:**
+
 - [ ] Sample building: under **100 MB** if possible.
 - [ ] Each Revit file under about **500 MB**. This is our working target, not a software limit. Tell us if a file is larger.
 
-**H. Names**
+**H. Names:**
+
 - [ ] `GHW_<Building>_<Discipline>_<Content>_<YYYYMMDD>_v<NN>.<ext>`
 - [ ] Discipline: `ARC`, `STR`, `MEP`, `SITE`. Content: `MODEL`, `PLAN-<Level>`, `ZONING`, `LEVELS`, `ZONES`.
 - [ ] Examples: `GHW_B01_ARC_MODEL_20270105_v01.rvt`, `GHW_B01_ARC_PLAN-L03_20270105_v01.dwg`, `GHW_SITE_ZONING_20270105_v01.dwg`.
 - [ ] Only letters, digits, hyphen and underscore. No spaces.
 
 **I. A one-page transmittal** (Excel or CSV)
+
 - [ ] For each file: name, software and version, date, author, building, discipline, coordinate system, notes.
 - [ ] How often the model changes, and who tells us when a new version is ready.
 
-**J. Later, not needed for the first test**
+**J. Later, not needed for the first test:**
+
 - [ ] Drone orthophoto or 3D mesh of the site, if a survey exists.
 - [ ] Positions of CCTV cameras and 360 photo points on the floor plans.
 
@@ -228,6 +243,7 @@ erDiagram
 | `bim.element_link` | `id`, `model_id`, `element_key`, `key_kind` (`revit_unique_id`, `ifc_guid`, `source_element_id`), `category`, `building_id`, `level_id`, `zone_id`, `asset_id`, `first_version_id`, `last_seen_version_id`, `retired_at` | Ties one model element to a zone, a level or an asset. |
 
 Rules kept:
+
 - `provider`, `kind`, `status` and `role` values are a short technical list owned by Nexus (like `core.asset.kind`). Zone types, level names and categories are **stored as the files report them** (rule 3).
 - Every project-data query uses `withProjectScope` (rule 6).
 - A new `core.source_system` row for model-fed rows (suggested code `bim`). Buildings, levels and zones made from a model get `source_system = 'bim'` and an `external_id`.
@@ -490,41 +506,44 @@ No code is proposed here. This is the list the architect can turn into tasks.
 ## 10. Sources
 
 Esri:
-- Introduction to BIM data (Revit 2021 to 2026, IFC versions, linked models, Floorplan dataset, ExteriorShell): https://doc.esri.com/en/arcgis-pro/latest/help/data/revit/what-is-bim-data-.html
-- Essential BIM vocabulary (project base point, survey point, shared coordinates, levels, phases, rooms): https://doc.esri.com/en/arcgis-pro/latest/help/data/revit/essential-bim-vocabulary.html
-- Georeference BIM data (`.wld3`, Define Projection): https://doc.esri.com/en/arcgis-pro/latest/help/data/revit/georeference-bim-data.html
-- Coordinates in Revit for use in ArcGIS (blog): https://www.esri.com/arcgis-blog/products/arcgis-pro/3d-gis/coordinates-in-revit-for-use-in-arcgis
-- What's new for CAD and BIM in ArcGIS Pro 3.4 (coordinate system detected from Revit): https://www.esri.com/arcgis-blog/products/arcgis-pro/announcements/whats-new-for-cad-and-bim-in-the-november-2024-release-of-arcgis-pro
-- Use BIM data as ArcGIS Pro layers: https://pro.arcgis.com/en/pro-app/latest/help/data/revit/adding-revit-data-to-arcgis-pro.htm
-- BIM cloud connections (ACC / BIM 360; download first; RVT, IFC, DWG, WLD3, PRJ): https://pro.arcgis.com/en/pro-app/latest/help/data/revit/accessing-cad-data-from-cloud-connections.htm
-- Create Building Scene Layer Content tool (`.slpk`, `.i3sREST`, texture optimisation, licence level): https://doc.esri.com/en/arcgis-pro/latest/tool-reference/data-management/create-building-scene-layer-package.html
-- Maintain and work with a building scene layer: https://pro.arcgis.com/en/pro-app/latest/help/mapping/layer-properties/maintain-and-work-with-a-building-scene-layer.htm
-- Use web scene layers (`.i3sREST` and `.eslpk` need ArcGIS Enterprise; not supported in ArcGIS Online): https://pro.arcgis.com/en/pro-app/3.5/help/data/services/use-web-scene-layers.htm
-- Publish hosted 3D layers in ArcGIS Online (500 GB limit): https://doc.arcgis.com/en/arcgis-online/manage-data/publish-scenes.htm
-- Share a scene layer package (1 GB in the browser): https://doc.esri.com/en/arcgis-pro/latest/help/sharing/overview/scene-layer-package.html
-- Manage hosted scene layers (Replace layer: same item id and URL, archive, conditions): https://doc.esri.com/en/arcgis-online/latest/manage-data/manage-hosted-scene-layers.html
-- ArcGIS Online credits (file and data storage: 1.2 credits per GB per month): https://doc.esri.com/en/arcgis-online/latest/administer/credits.html
-- `BuildingSceneLayer` (sublayers, Overview, Full Model, filters, queries): https://developers.arcgis.com/javascript/latest/references/core/layers/BuildingSceneLayer/
-- Building Explorer component (level, phase, discipline filter): https://developers.arcgis.com/javascript/latest/references/map-components/arcgis-building-explorer/
-- Slice component: https://developers.arcgis.com/javascript/latest/references/map-components/arcgis-slice/
-- 3D object workflows (glTF direct; other formats through a hosted 3D object layer): https://developers.arcgis.com/javascript/latest/3d-object-workflows/
-- `IntegratedMesh3DTilesLayer`: https://developers.arcgis.com/javascript/latest/references/core/layers/IntegratedMesh3DTilesLayer/
-- `MediaLayer` (on the ground in 3D, 2048 × 2048 safe size): https://developers.arcgis.com/javascript/latest/references/core/layers/MediaLayer/
-- System requirements (WebGL2, 4 GB on mobile): https://developers.arcgis.com/javascript/latest/system-requirements/
-- App authentication and OAuth credentials (item access, 100 items): https://developers.arcgis.com/documentation/security-and-authentication/app-authentication/
-- Types of authentication (private and sensitive items): https://developers.arcgis.com/documentation/security-and-authentication/types-of-authentication/
-- ArcGIS GeoBIM introduction: https://doc.arcgis.com/en/geobim/latest/get-started/an-introduction-to-arcgis-geobim.htm
-- ArcGIS GeoBIM security requirements: https://doc.arcgis.com/en/geobim/latest/get-started/security-requirements.htm
-- ArcGIS GeoBIM, what's new November 2026 (user types, Autodesk Forma): https://www.esri.com/arcgis-blog/products/geobim/announcements/whats-new-with-arcgis-geobim-in-arcgis-online-november-2026
+
+- Introduction to BIM data (Revit 2021 to 2026, IFC versions, linked models, Floorplan dataset, ExteriorShell): <https://doc.esri.com/en/arcgis-pro/latest/help/data/revit/what-is-bim-data-.html>
+- Essential BIM vocabulary (project base point, survey point, shared coordinates, levels, phases, rooms): <https://doc.esri.com/en/arcgis-pro/latest/help/data/revit/essential-bim-vocabulary.html>
+- Georeference BIM data (`.wld3`, Define Projection): <https://doc.esri.com/en/arcgis-pro/latest/help/data/revit/georeference-bim-data.html>
+- Coordinates in Revit for use in ArcGIS (blog): <https://www.esri.com/arcgis-blog/products/arcgis-pro/3d-gis/coordinates-in-revit-for-use-in-arcgis>
+- What's new for CAD and BIM in ArcGIS Pro 3.4 (coordinate system detected from Revit): <https://www.esri.com/arcgis-blog/products/arcgis-pro/announcements/whats-new-for-cad-and-bim-in-the-november-2024-release-of-arcgis-pro>
+- Use BIM data as ArcGIS Pro layers: <https://pro.arcgis.com/en/pro-app/latest/help/data/revit/adding-revit-data-to-arcgis-pro.htm>
+- BIM cloud connections (ACC / BIM 360; download first; RVT, IFC, DWG, WLD3, PRJ): <https://pro.arcgis.com/en/pro-app/latest/help/data/revit/accessing-cad-data-from-cloud-connections.htm>
+- Create Building Scene Layer Content tool (`.slpk`, `.i3sREST`, texture optimisation, licence level): <https://doc.esri.com/en/arcgis-pro/latest/tool-reference/data-management/create-building-scene-layer-package.html>
+- Maintain and work with a building scene layer: <https://pro.arcgis.com/en/pro-app/latest/help/mapping/layer-properties/maintain-and-work-with-a-building-scene-layer.htm>
+- Use web scene layers (`.i3sREST` and `.eslpk` need ArcGIS Enterprise; not supported in ArcGIS Online): <https://pro.arcgis.com/en/pro-app/3.5/help/data/services/use-web-scene-layers.htm>
+- Publish hosted 3D layers in ArcGIS Online (500 GB limit): <https://doc.arcgis.com/en/arcgis-online/manage-data/publish-scenes.htm>
+- Share a scene layer package (1 GB in the browser): <https://doc.esri.com/en/arcgis-pro/latest/help/sharing/overview/scene-layer-package.html>
+- Manage hosted scene layers (Replace layer: same item id and URL, archive, conditions): <https://doc.esri.com/en/arcgis-online/latest/manage-data/manage-hosted-scene-layers.html>
+- ArcGIS Online credits (file and data storage: 1.2 credits per GB per month): <https://doc.esri.com/en/arcgis-online/latest/administer/credits.html>
+- `BuildingSceneLayer` (sublayers, Overview, Full Model, filters, queries): <https://developers.arcgis.com/javascript/latest/references/core/layers/BuildingSceneLayer/>
+- Building Explorer component (level, phase, discipline filter): <https://developers.arcgis.com/javascript/latest/references/map-components/arcgis-building-explorer/>
+- Slice component: <https://developers.arcgis.com/javascript/latest/references/map-components/arcgis-slice/>
+- 3D object workflows (glTF direct; other formats through a hosted 3D object layer): <https://developers.arcgis.com/javascript/latest/3d-object-workflows/>
+- `IntegratedMesh3DTilesLayer`: <https://developers.arcgis.com/javascript/latest/references/core/layers/IntegratedMesh3DTilesLayer/>
+- `MediaLayer` (on the ground in 3D, 2048 × 2048 safe size): <https://developers.arcgis.com/javascript/latest/references/core/layers/MediaLayer/>
+- System requirements (WebGL2, 4 GB on mobile): <https://developers.arcgis.com/javascript/latest/system-requirements/>
+- App authentication and OAuth credentials (item access, 100 items): <https://developers.arcgis.com/documentation/security-and-authentication/app-authentication/>
+- Types of authentication (private and sensitive items): <https://developers.arcgis.com/documentation/security-and-authentication/types-of-authentication/>
+- ArcGIS GeoBIM introduction: <https://doc.arcgis.com/en/geobim/latest/get-started/an-introduction-to-arcgis-geobim.htm>
+- ArcGIS GeoBIM security requirements: <https://doc.arcgis.com/en/geobim/latest/get-started/security-requirements.htm>
+- ArcGIS GeoBIM, what's new November 2026 (user types, Autodesk Forma): <https://www.esri.com/arcgis-blog/products/geobim/announcements/whats-new-with-arcgis-geobim-in-arcgis-online-november-2026>
 
 Autodesk:
-- Viewer overview ("must be delivered from an Autodesk hosted URL"; SVF or SVF2): https://aps.autodesk.com/en/docs/viewer/v7/developers_guide/overview/
-- Model Derivative, supported translations (RVT, IFC, NWD, NWC, DWG → SVF2; RVT → IFC): https://aps.autodesk.com/en/docs/model-derivative/v2/developers_guide/supported-translations
-- Model Derivative, prepare models for viewing (SVF2 cannot be downloaded for offline viewing): https://aps.autodesk.com/en/docs/model-derivative/v2/developers_guide/basics/preperation
-- APS business model (free and paid tiers, rated APIs, from 8 December 2025): https://aps.autodesk.com/blog/aps-business-model-evolution
-- APS product details and pricing (could not be opened by our tool; read it by hand before any APS decision): https://www.autodesk.com/products/autodesk-platform-services/product-details
+
+- Viewer overview ("must be delivered from an Autodesk hosted URL"; SVF or SVF2): <https://aps.autodesk.com/en/docs/viewer/v7/developers_guide/overview/>
+- Model Derivative, supported translations (RVT, IFC, NWD, NWC, DWG → SVF2; RVT → IFC): <https://aps.autodesk.com/en/docs/model-derivative/v2/developers_guide/supported-translations>
+- Model Derivative, prepare models for viewing (SVF2 cannot be downloaded for offline viewing): <https://aps.autodesk.com/en/docs/model-derivative/v2/developers_guide/basics/preperation>
+- APS business model (free and paid tiers, rated APIs, from 8 December 2025): <https://aps.autodesk.com/blog/aps-business-model-evolution>
+- APS product details and pricing (could not be opened by our tool; read it by hand before any APS decision): <https://www.autodesk.com/products/autodesk-platform-services/product-details>
 
 Not verified from documents (all in section 8):
+
 - The stable element id field of a published building scene layer (T4).
 - Loading a building scene layer from a plain file server (T11).
 - Whether rooms from IFC arrive as usable zones (T9).

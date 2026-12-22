@@ -25,10 +25,10 @@ Read with `docs/08-auth-and-access.md` (auth, audit, scope), `docs/06-database.m
 
 | Law | Applies to Nexus? | Why |
 |---|---|---|
-| **Federal Decree-Law No. 45 of 2021 on the Protection of Personal Data (PDPL)** | **Yes** | Innovo is a UAE company that processes data of people in the UAE. In force since 2 January 2022 [S1][S4]. |
-| **Dubai Law No. 12 of 2016 (security industry, SIRA)** and its bylaw | **Yes, for CCTV at Dubai sites** | It governs security systems in Dubai, free zones included. It superseded Law No. 24 of 2008 (Article 26) [S7][S8]. Ghaf Woods is in Dubai. |
-| **Federal Decree-Law No. 34 of 2021 (rumours and cybercrimes)** | **Yes, as a risk** | It punishes obtaining or publishing personal data without right (Article 6) and invading privacy with images (Article 44). Reported fines reach AED 500,000 [S9][S10]. This is what a leaked CCTV screenshot touches. |
-| **DIFC Data Protection Law No. 5 of 2020** | Only if relevant | It applies if the Innovo entity that runs Nexus is registered in the DIFC, or a site's operator is. The PDPL does not apply to free-zone companies that have their own data law [S3][S4]. |
+| **Federal Decree-Law No. 45 of 2021 on the Protection of Personal Data (PDPL)** | **Yes** | Innovo is a UAE company that processes data of people in the UAE. In force since 2 January 2022 [S1] [S4]. |
+| **Dubai Law No. 12 of 2016 (security industry, SIRA)** and its bylaw | **Yes, for CCTV at Dubai sites** | It governs security systems in Dubai, free zones included. It superseded Law No. 24 of 2008 (Article 26) [S7] [S8]. Ghaf Woods is in Dubai. |
+| **Federal Decree-Law No. 34 of 2021 (rumours and cybercrimes)** | **Yes, as a risk** | It punishes obtaining or publishing personal data without right (Article 6) and invading privacy with images (Article 44). Reported fines reach AED 500,000 [S9] [S10]. This is what a leaked CCTV screenshot touches. |
+| **DIFC Data Protection Law No. 5 of 2020** | Only if relevant | It applies if the Innovo entity that runs Nexus is registered in the DIFC, or a site's operator is. The PDPL does not apply to free-zone companies that have their own data law [S3] [S4]. |
 | **ADGM Data Protection Regulations 2021** | Only if relevant | Same test for ADGM (Al Maryah and Al Reem islands in Abu Dhabi). |
 | Abu Dhabi and other emirates' CCTV rules | Later | Each emirate has its own security-camera regulator. Check before the first camera at a site outside Dubai. |
 
@@ -36,31 +36,31 @@ We assume Innovo is a mainland company and Ghaf Woods is a mainland Dubai site. 
 
 ### 1.2 Where the PDPL stands today
 
-- The law is in force. Its Executive Regulations were due in 2022 and **had still not been issued** in the latest sources we found (June 2026) [S5][S6].
+- The law is in force. Its Executive Regulations were due in 2022 and **had still not been issued** in the latest sources we found (June 2026) [S5] [S6].
 - Companies get six months after the regulations are issued to comply [S6].
 - The UAE Data Office never became fully operational. On 14 June 2026 the UAE announced a **Federal Authority for Artificial Intelligence and Data** that takes over its role. The market expects it to finish the regulations and start enforcing [S5].
 - So enforcement is light today and may change quickly. **We build to the law as written.** It is cheap now and expensive later.
 
 ### 1.3 What the PDPL says (the parts that matter here)
 
-Article numbers are from published copies and law-firm summaries of the law [S2][S3][S4][S11]. The official portal refused an automated read, so counsel should check them against the gazette text [S1].
+Article numbers are from published copies and law-firm summaries of the law [S2] [S3] [S4] [S11]. The official portal refused an automated read, so counsel should check them against the gazette text [S1].
 
 | Topic | What the law says | Source |
 |---|---|---|
 | Personal data (Art. 1) | Any data about a person who is identified or can be identified, directly or indirectly. Names, ID numbers and location data are examples. | [S2] |
 | Sensitive personal data (Art. 1) | Includes **biometric data**, health data, criminal records, and data that shows race, religion or beliefs. | [S2] |
 | Biometric data (Art. 1) | Personal data that comes from a technical process and identifies a person uniquely by body or behaviour: **fingerprints, facial images used for recognition**. | [S2] |
-| Consent (Art. 4) | Processing needs consent unless a listed case applies. | [S2][S11] |
-| Cases without consent (Art. 4) | Among them: a contract with the person; a legal duty of the controller; **the employer's duties and rights under employment and social security law, as far as those laws allow**; public interest; legal claims. | [S3][S11] |
-| No "legitimate interests" | Unlike the GDPR, there is no general "legitimate interests" case. | [S3][S4] |
-| Principles (Art. 5) | Fair, transparent and lawful. One clear purpose. **Only the data the purpose needs.** Accurate. Secure. **Not kept after the purpose ends**, unless made anonymous. | [S2][S11] |
-| Controller duties (Art. 7) | Security measures. Protection by design and by default. **A record of processing** that names, among other things, **who is authorised to access the data**. Careful choice of processors. | [S2][S3] |
+| Consent (Art. 4) | Processing needs consent unless a listed case applies. | [S2] [S11] |
+| Cases without consent (Art. 4) | Among them: a contract with the person; a legal duty of the controller; **the employer's duties and rights under employment and social security law, as far as those laws allow**; public interest; legal claims. | [S3] [S11] |
+| No "legitimate interests" | Unlike the GDPR, there is no general "legitimate interests" case. | [S3] [S4] |
+| Principles (Art. 5) | Fair, transparent and lawful. One clear purpose. **Only the data the purpose needs.** Accurate. Secure. **Not kept after the purpose ends**, unless made anonymous. | [S2] [S11] |
+| Controller duties (Art. 7) | Security measures. Protection by design and by default. **A record of processing** that names, among other things, **who is authorised to access the data**. Careful choice of processors. | [S2] [S3] |
 | Processor duties (Art. 8) | Act only on the controller's instructions. Secure the data. Erase or return it at the end. | [S2] |
-| Breach (Art. 9) | Report a breach to the regulator **as soon as the controller knows of it**, and tell the people affected. | [S2][S3] |
-| Data protection officer (Art. 10) | Needed for high-risk processing: new technology, large volumes of sensitive data, systematic profiling. | [S2][S4] |
+| Breach (Art. 9) | Report a breach to the regulator **as soon as the controller knows of it**, and tell the people affected. | [S2] [S3] |
+| Data protection officer (Art. 10) | Needed for high-risk processing: new technology, large volumes of sensitive data, systematic profiling. | [S2] [S4] |
 | Security (Art. 20) | Measures that fit the risk: encryption, pseudonymisation, recovery, regular testing. | [S2] |
-| Impact assessment (Art. 21) | Needed **before** high-risk processing. It states the purpose, the need, the risks and the measures. | [S2][S4] |
-| Transfers abroad (Art. 22, 23) | Allowed to countries with adequate protection, or with a contract, explicit consent or another listed case. | [S2][S3][S4] |
+| Impact assessment (Art. 21) | Needed **before** high-risk processing. It states the purpose, the need, the risks and the measures. | [S2] [S4] |
+| Transfers abroad (Art. 22, 23) | Allowed to countries with adequate protection, or with a contract, explicit consent or another listed case. | [S2] [S3] [S4] |
 
 ### 1.4 What this asks of an employer like Innovo
 
@@ -200,6 +200,7 @@ Two safe patterns. Both keep the rule "the browser never holds a long-lived link
 | Audit | Natural: the API sees each open. | One row per link issued. |
 
 If B is chosen, these are fixed rules:
+
 - **User delegation SAS only** (signed with the API's Entra identity, not an account key). Microsoft recommends it over the other kinds [S12]. Our account already forbids shared keys.
 - Read only. HTTPS only. Scope: one model version's path prefix, never the container.
 - Expiry **15 minutes or less**. The page asks for a new link before it ends. Microsoft's guidance is the smallest useful value [S12].
@@ -229,7 +230,7 @@ Originals are **always** pattern A, admin only, audited, sent with `Content-Disp
 
 ### 5.1 The pattern
 
-```
+```text
 browser ──HTTPS──▶ Nexus API ──▶ checks permission + project scope + camera enabled
                        │          writes the audit row
                        ▼
@@ -238,6 +239,7 @@ browser ──HTTPS / WebRTC──▶ media gateway ──private tunnel──�
 ```
 
 Rules:
+
 1. **No camera or NVR credential ever reaches the browser.** Not in a URL, not in a config call, not in an error message. The browser never learns the NVR's address.
 2. **The browser never talks to the NVR.** No Hikvision web plug-in, no Hik-Connect, no cloud P2P, no RTSP link.
 3. **A media gateway inside our network** pulls the stream from the NVR with a read-only NVR account and re-serves it to browsers in a web format (HLS or WebRTC). It is the only thing that holds NVR credentials at run time.
@@ -259,7 +261,7 @@ Rules:
 
 ### 5.3 The devices
 
-- Hikvision devices have a record of serious flaws. CVE-2021-36260 allowed full takeover without a password, affected more than 70 camera and NVR models, was used by botnets, and is in the US CISA catalogue of exploited flaws [S15][S16]. So: **firmware current, never internet-facing, default accounts removed.**
+- Hikvision devices have a record of serious flaws. CVE-2021-36260 allowed full takeover without a password, affected more than 70 camera and NVR models, was used by botnets, and is in the US CISA catalogue of exploited flaws [S15] [S16]. So: **firmware current, never internet-facing, default accounts removed.**
 - A dedicated NVR account for Nexus per site: live view and playback only, on the listed channels only. No configuration, no PTZ, no user management, no export. Unique strong password, held in Key Vault.
 - Use digest authentication and the NVR's encrypted options where the model supports them. Inside the tunnel, plain RTSP is acceptable.
 
@@ -285,6 +287,7 @@ Rules:
 Needs only. Hosting, tiers and cost are Ahmed's and come later.
 
 **For every vendor:**
+
 - The secret lives in **Key Vault**, one secret per vendor per environment. Read through the managed identity. Never in the repo, in Bicep parameters, in logs or in a prompt (hard rule 10).
 - **Only the process that calls the vendor can read its secret.** Today that is the worker. The API identity gets no vendor secret.
 - **Read-only account at the vendor**, made for Nexus, not a person's login. Named so the vendor's own logs show "Nexus".
@@ -360,6 +363,7 @@ flowchart LR
 ```
 
 What crosses each boundary:
+
 - **1 → 2:** only requests with a valid Entra token. Tickets and links are issued here and nowhere else.
 - **2 → 3:** only the worker, outbound, from one fixed address, with read-only accounts.
 - **2 → 4:** only the gateway, inside the tunnel, to the NVR's stream port.
@@ -370,7 +374,7 @@ What crosses each boundary:
 
 S spoofing · T tampering · R repudiation · I information disclosure · D denial of service · E elevation of privilege.
 
-**A. Model and floor plan pipeline (Autodesk → worker → Blob → browser)**
+**A. Model and floor plan pipeline (Autodesk → worker → Blob → browser):**
 
 | | Threat | Control |
 |---|---|---|
@@ -384,7 +388,7 @@ S spoofing · T tampering · R repudiation · I information disclosure · D deni
 | D | Tile requests exhaust the API | Separate rate bucket, caching headers for private caches only, load test |
 | E | A viewer reaches originals or another project's model | `@RequirePermission` on every route, `ProjectScopeGuard`, 404 out of scope, a route-matrix test |
 
-**B. CCTV (API ticket → gateway → NVR)**
+**B. CCTV (API ticket → gateway → NVR):**
 
 | | Threat | Control |
 |---|---|---|
@@ -401,7 +405,7 @@ S spoofing · T tampering · R repudiation · I information disclosure · D deni
 | E | A gateway takeover reaches the database or other sites | Own identity, no database access, reads only NVR secrets, network rules to NVR ports only |
 | E | A compromised NVR attacks Nexus through the tunnel | Tunnel is one-way in practice: rules allow gateway → NVR only; treat the stream as untrusted input |
 
-**C. SkadAI trips connector**
+**C. SkadAI trips connector:**
 
 | | Threat | Control |
 |---|---|---|
@@ -412,7 +416,7 @@ S spoofing · T tampering · R repudiation · I information disclosure · D deni
 | D | We exceed their limits and get blocked | Budget tracker, back-off |
 | E | The read account can do more than read | Ask for read-only, one site; verify on the first call |
 
-**D. Biometric manpower connector**
+**D. Biometric manpower connector:**
 
 | | Threat | Control |
 |---|---|---|
@@ -424,7 +428,7 @@ S spoofing · T tampering · R repudiation · I information disclosure · D deni
 | D | The site system is slow or offline | Timeouts; show "—" with the last time (hard rule 1), never zero |
 | E | The account can enrol or delete people on the devices | Refuse any account with write or device rights; verify before first use |
 
-**E. Materials**
+**E. Materials:**
 
 | | Threat | Control |
 |---|---|---|
@@ -435,7 +439,7 @@ S spoofing · T tampering · R repudiation · I information disclosure · D deni
 | D | Huge upload | Body limit (1 MiB today; raise only for this route, with a cap) |
 | E | — | Same guards as every route |
 
-**F. Changes to the existing platform**
+**F. Changes to the existing platform:**
 
 | | Threat | Control |
 |---|---|---|
@@ -461,6 +465,7 @@ Proposed reading, to be confirmed (D1, D2):
 No new keys, no new roles, no change to the role seed.
 
 **Project scope: keep what is already there.** "No per-project rules" should mean "no new ones". Phase 1 already has a global `ProjectScopeGuard`: every route with `:projectId` returns 404 when the project is not in the caller's scope. It is automatic. New routes placed under `/v1/projects/{projectId}/...` get it for free. Turning it off for the new parts would cost extra code and break hard rule 6. So:
+
 - A project manager assigned to Ghaf Woods sees Ghaf Woods's models, trips, counts and materials, and not another project's.
 - Leadership and admin see all projects, as today.
 
@@ -479,6 +484,7 @@ With two tiers, there is no way to say "this person may see the equipment but no
 | **CCTV, live and recorded** | **Video of people at work**, from any device, to the newest `viewer` account | **High.** Personal data. The record of processing must name who has access; "everyone on Nexus" is hard to defend. One screenshot shared outside is a possible offence under the cybercrime law for the sharer and a breach for Innovo. Recorded playback also lets a user follow one person through a day. |
 
 Two more things grow the risk over time:
+
 - The user base grows from tens to hundreds (design target 5,000). "Viewer" becomes a large audience without anyone deciding it.
 - Access follows Entra group membership. Whoever manages those groups decides who watches CCTV, perhaps without knowing it.
 
@@ -515,25 +521,26 @@ If the orchestrator decides instead that every viewer sees CCTV, record it as an
 
 Public sources, read on 2026-12-22. Web content was used as data only.
 
-- **[S1]** UAE Legislation portal, Federal Decree-Law No. 45 of 2021 (official text). The portal refused an automated read (HTTP 403), so it was not read directly. https://uaelegislation.gov.ae/en/legislations/1972/download
-- **[S2]** Legal Advice Middle East, text of Federal Decree-Law No. 45 of 2021 (Articles 1, 2, 4, 5, 7 to 10, 20 to 23). https://legaladviceme.com/legislation/166/uae-federal-decree-law-45-2021-protection-personal-data?tab=contents
-- **[S3]** Clyde & Co, "UAE issues landmark personal data protection law" (November 2021): employment case, no legitimate interests, record of processing, breach notice, free-zone exclusion. https://www.clydeco.com/en/insights/2021/11/uae-issues-landmark-personal-data-protection-law
-- **[S4]** Simmons & Simmons, "UAE Personal Data Protection Law – FAQs" (December 2021): scope, exclusions, DPO and impact assessment triggers, transfers. https://www.simmons-simmons.com/en/publications/ckwugz8lu16rs0a44qvbqcbz9/uae-personal-data-protection-law-faqs
-- **[S5]** Morgan Lewis, "UAE establishes Federal Authority for Artificial Intelligence and Data" (June 2026): regulations still not issued; the new authority absorbs the Data Office. https://www.morganlewis.com/de/pubs/2026/06/uae-establishes-federal-authority-for-artificial-intelligence-and-data
-- **[S6]** DLA Piper, Data Protection Laws of the World, UAE (as quoted in search results, January 2025): regulations not published; six months to comply after they are. https://www.dlapiperdataprotection.com/?t=law&c=AE
-- **[S7]** Dubai Legislation Portal, Law No. (12) of 2016 Regulating the Security Industry in the Emirate of Dubai (official): SIRA's role, Article 26 supersedes Law No. 24 of 2008; the camera rules are in the bylaw. https://dlp.dubai.gov.ae/Legislation%20Reference/2016/Law%20No.%20(12)%20of%202016.html
-- **[S8]** Al Tamimi & Company, "Surveillance cameras in Dubai" (as quoted in search results): Dubai rules apply in all free zones; practitioner sources quote 31 days of retention. Not confirmed from an official text. https://www.tamimi.com/law-update-articles/surveillance-cameras-in-dubai
-- **[S9]** UAE Government portal, law on combatting rumours and cybercrimes (Federal Decree-Law No. 34 of 2021). https://u.ae/en/information-and-services/justice-safety-and-the-law/cyber-safety-and-digital-security/law-on-combatting-rumours-and-cybercrimes
-- **[S10]** Gulf News, "Up to Dh500,000 for taking someone's picture without permission": Articles 6 and 44 and their fines, as reported. Check current amounts; the law was amended in 2024. https://gulfnews.com/living-in-uae/ask-us/uae-up-to-dh500000-for-taking-someones-picture-without-permission-1.1604935039441
-- **[S11]** Modulos, UAE PDPL framework notes: the list of Article 4 cases and Article 5 controls. https://docs.modulos.ai/frameworks/uae-pdpl/lawful-processing-and-data-subject-rights
-- **[S12]** Microsoft Learn, "Grant limited access to Azure Storage resources using shared access signatures": prefer user delegation SAS; shortest useful expiry. https://learn.microsoft.com/en-us/azure/storage/common/storage-sas-overview
-- **[S13]** Esri Developers, "Sharing levels": Owner, Group, Organization, Everyone; Everyone needs no sign-in. https://developers.arcgis.com/documentation/portal-and-data-services/portal-service/sharing/sharing-levels/
-- **[S14]** Autodesk Platform Services, "Scopes": `viewables:read` for tokens sent to a browser; `data:read` reads all the user's data. https://aps.autodesk.com/en/docs/oauth/v2/developers_guide/scopes/
-- **[S15]** CISA, "RCE Vulnerability in Hikvision Cameras (CVE-2021-36260)". https://www.cisa.gov/news-events/alerts/2021/09/28/rce-vulnerability-hikvision-cameras-cve-2021-36260
-- **[S16]** Rapid7, analysis of CVE-2021-36260; SecurityWeek on unpatched devices. https://www.rapid7.com/blog/post/ra-cve-2021-36260-analysis/
-- **[S17]** UAE Government portal, "Data protection laws": the PDPL, the DIFC law and related laws. https://u.ae/en/about-the-uae/digital-uae/data/data-protection-laws
+- **[S1]** UAE Legislation portal, Federal Decree-Law No. 45 of 2021 (official text). The portal refused an automated read (HTTP 403), so it was not read directly. <https://uaelegislation.gov.ae/en/legislations/1972/download>
+- **[S2]** Legal Advice Middle East, text of Federal Decree-Law No. 45 of 2021 (Articles 1, 2, 4, 5, 7 to 10, 20 to 23). <https://legaladviceme.com/legislation/166/uae-federal-decree-law-45-2021-protection-personal-data?tab=contents>
+- **[S3]** Clyde & Co, "UAE issues landmark personal data protection law" (November 2021): employment case, no legitimate interests, record of processing, breach notice, free-zone exclusion. <https://www.clydeco.com/en/insights/2021/11/uae-issues-landmark-personal-data-protection-law>
+- **[S4]** Simmons & Simmons, "UAE Personal Data Protection Law – FAQs" (December 2021): scope, exclusions, DPO and impact assessment triggers, transfers. <https://www.simmons-simmons.com/en/publications/ckwugz8lu16rs0a44qvbqcbz9/uae-personal-data-protection-law-faqs>
+- **[S5]** Morgan Lewis, "UAE establishes Federal Authority for Artificial Intelligence and Data" (June 2026): regulations still not issued; the new authority absorbs the Data Office. <https://www.morganlewis.com/de/pubs/2026/06/uae-establishes-federal-authority-for-artificial-intelligence-and-data>
+- **[S6]** DLA Piper, Data Protection Laws of the World, UAE (as quoted in search results, January 2025): regulations not published; six months to comply after they are. <https://www.dlapiperdataprotection.com/?t=law&c=AE>
+- **[S7]** Dubai Legislation Portal, Law No. (12) of 2016 Regulating the Security Industry in the Emirate of Dubai (official): SIRA's role, Article 26 supersedes Law No. 24 of 2008; the camera rules are in the bylaw. <https://dlp.dubai.gov.ae/Legislation%20Reference/2016/Law%20No.%20(12)%20of%202016.html>
+- **[S8]** Al Tamimi & Company, "Surveillance cameras in Dubai" (as quoted in search results): Dubai rules apply in all free zones; practitioner sources quote 31 days of retention. Not confirmed from an official text. <https://www.tamimi.com/law-update-articles/surveillance-cameras-in-dubai>
+- **[S9]** UAE Government portal, law on combatting rumours and cybercrimes (Federal Decree-Law No. 34 of 2021). <https://u.ae/en/information-and-services/justice-safety-and-the-law/cyber-safety-and-digital-security/law-on-combatting-rumours-and-cybercrimes>
+- **[S10]** Gulf News, "Up to Dh500,000 for taking someone's picture without permission": Articles 6 and 44 and their fines, as reported. Check current amounts; the law was amended in 2024. <https://gulfnews.com/living-in-uae/ask-us/uae-up-to-dh500000-for-taking-someones-picture-without-permission-1.1604935039441>
+- **[S11]** Modulos, UAE PDPL framework notes: the list of Article 4 cases and Article 5 controls. <https://docs.modulos.ai/frameworks/uae-pdpl/lawful-processing-and-data-subject-rights>
+- **[S12]** Microsoft Learn, "Grant limited access to Azure Storage resources using shared access signatures": prefer user delegation SAS; shortest useful expiry. <https://learn.microsoft.com/en-us/azure/storage/common/storage-sas-overview>
+- **[S13]** Esri Developers, "Sharing levels": Owner, Group, Organization, Everyone; Everyone needs no sign-in. <https://developers.arcgis.com/documentation/portal-and-data-services/portal-service/sharing/sharing-levels/>
+- **[S14]** Autodesk Platform Services, "Scopes": `viewables:read` for tokens sent to a browser; `data:read` reads all the user's data. <https://aps.autodesk.com/en/docs/oauth/v2/developers_guide/scopes/>
+- **[S15]** CISA, "RCE Vulnerability in Hikvision Cameras (CVE-2021-36260)". <https://www.cisa.gov/news-events/alerts/2021/09/28/rce-vulnerability-hikvision-cameras-cve-2021-36260>
+- **[S16]** Rapid7, analysis of CVE-2021-36260; SecurityWeek on unpatched devices. <https://www.rapid7.com/blog/post/ra-cve-2021-36260-analysis/>
+- **[S17]** UAE Government portal, "Data protection laws": the PDPL, the DIFC law and related laws. <https://u.ae/en/about-the-uae/digital-uae/data/data-protection-laws>
 
-**What we could not confirm from public sources**
+**What we could not confirm from public sources:**
+
 - The exact wording and numbering of the PDPL articles against the official gazette ([S1] refused the read).
 - Whether SIRA's bylaw limits **remote viewing or transfer** of CCTV from a Dubai site to a head office or a cloud, and the exact retention period. This matters for CCTV and needs counsel or SIRA (A3).
 - Where SkadAI, the biometric vendor and Autodesk host Innovo's data, and what their APIs can restrict.
@@ -545,7 +552,7 @@ Public sources, read on 2026-12-22. Web content was used as data only.
 
 Not added to `docs/open-questions.md`; the orchestrator files them.
 
-**Orchestrator (app decisions)**
+**Orchestrator (app decisions):**
 
 - **D1 (orchestrator):** Who may view CCTV? Recommended: gate with the existing `cctv.view`, admin-only at first (section 8.3). The alternative, every viewer, is an accepted risk to record.
 - **D2 (orchestrator):** Confirm the reading of "admin and viewer": viewer is every non-admin role through `project.read`, and the existing project scope stays on for the new routes (section 8.1).
@@ -557,7 +564,7 @@ Not added to `docs/open-questions.md`; the orchestrator files them.
 - **D8 (orchestrator):** The on-screen CCTV notice text and the name overlay: confirm with the frontend engineer; it is small but must not be skipped.
 - **D9 (orchestrator):** If materials are entered in Nexus, this is the first write feature. Confirm it is admin-only for now.
 
-**Ahmed (legal sign-off, access, hosting, cost)**
+**Ahmed (legal sign-off, access, hosting, cost):**
 
 - **A1 (Ahmed):** Legal sign-off by Innovo's counsel on: showing site CCTV in Nexus to head-office staff; the lawful case for subcontractor workers; whether counting per-person attendance rows in memory is acceptable; and a short impact assessment before CCTV goes live.
 - **A2 (Ahmed):** Is the Innovo entity that operates Nexus a mainland company? Is any site in the DIFC or ADGM? If yes, those laws apply and this plan needs a second look.

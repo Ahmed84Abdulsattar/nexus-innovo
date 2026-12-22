@@ -147,7 +147,7 @@ These restate our rules for the new sources. They decide every screen below.
 3. **Name the source.** Every box shows which system its data came from, using the source name the API sends. The web never types "DATOMS", "SkadAI" or "Hikvision" itself.
 4. **Always show freshness.** Every box shows "Updated hh:mm" (Asia/Dubai) from the API. The web never works out staleness.
 5. **No invented statuses.** No "delayed" worked out from dates. No "overcrowded". No "idle" unless a source says idle.
-6. **Counting is allowed, guessing is not.** Counting rows the source reported (trips per day, workers per company) is fine when the box says so: "counted by Nexus from <source> records". Ratios, scores, forecasts and targets are not.
+6. **Counting is allowed, guessing is not.** Counting rows the source reported (trips per day, workers per company) is fine when the box says so: "counted by Nexus from \<source> records". Ratios, scores, forecasts and targets are not.
 7. **Missing is "—".** Never zero. A count of zero is shown only when the source reported zero or reported an empty period.
 8. **Nothing hard-coded.** Tabs, vehicle classes, trades, companies, camera names, material status labels, zone types and level names all come from data.
 9. **No placeholders.** A tab or box exists only when the project has that source connected. No "coming soon".
@@ -188,7 +188,7 @@ This answers Q19 in a way that fits the rules: blink means live data, not decora
 
 Desktop (1280 and up):
 
-```
+```text
 +----------------------------------------------------------------------------------+
 | Innovo  Nexus  UAE                                   [search] [bell] [theme] [me] |
 +----------------------+-----------------------------------------------------------+
@@ -240,7 +240,7 @@ This replaces the small docked project card of phase 1. It is a summary of the p
 
 ### 5.1 Layout (desktop)
 
-```
+```text
 +--------------------------------------------------------------------------------------+
 | Ghaf Woods · GW-01 · [Active]   Dubai, Dubai       Live · updated 14:02      [x]     |
 | Client: —   Consultant: —   Project manager: —                      [ Open project ] |
@@ -312,7 +312,7 @@ This changes the phase 1 layout (map on the left, boxes in a right column). The 
 
 ### 6.1 Frame (desktop)
 
-```
+```text
 +--------------------------------------------------------------------------------------+
 | < Portfolio   Ghaf Woods · GW-01 · [Active] · Dubai       Live · updated 14:02       |
 | DATOMS IoT Platform site: GHAFWOODS · type      Client — · Consultant — · PM —       |
@@ -386,7 +386,7 @@ Each tab below lists its layout, the data it needs, and its own special states. 
 
 The same boxes as the panel under the map (section 5), plus the two things the panel leaves out.
 
-```
+```text
 +-------------+ +-------------+ +-------------+ +-------------+ +-------------+ +-------------+
 | Equipment   | | Energy      | | Manpower    | | Trips       | | Materials   | | CCTV        |
 +-------------+ +-------------+ +-------------+ +-------------+ +-------------+ +-------------+
@@ -406,7 +406,7 @@ The same boxes as the panel under the map (section 5), plus the two things the p
 
 This is the screen for "3D Site Layout with zoning, floor plans and Model". The stage does the showing. The tab under it does the explaining.
 
-```
+```text
 STAGE (3D model view, level L02 picked)
 +----------------------------------------------------------------------+ +-----------+
 |              building, level L02 isolated,                           | | Layers    |
@@ -439,32 +439,32 @@ TAB: Site layout
 | 3D model | The model. Pick a level: that level is shown solid, the others are ghosted or hidden. Zones on that level are tinted. Pins sit at their position on that level. | The "wow" view. Orientation inside a building. |
 | Floor plans | One level, flat, from above: the plan drawing of that level. Zones tinted. Pins on the plan. | The clearest working view. Best on a phone. |
 
-**Levels**
+**Levels:**
 
 - The level list is the main control. Names, order and elevations come from the model data. Nexus does not rename "L02" to "Second floor".
 - "All levels" shows the whole building. It is the default in the 3D model view. The Floor plans view always has one level picked; it starts on the lowest level that has a plan.
 - A level with no plan drawing is listed, greyed, with "No plan" and cannot be picked in the Floor plans view.
 
-**Zoning**
+**Zoning:**
 
 - Zones are drawn exactly as the source defines them: the outline, the name, and the zone type.
 - Zone tint is a **neutral colour per zone type**, taken from the support palette, with the type name in the legend. It is not a status. There are no red or green zones.
 - Click a zone: it is outlined in Aqua, and the "Selected" box lists its name, type, building, level and the things linked to it (equipment, cameras, materials), each with the status its own source reports.
 - A zone with no outline is listed in the tab only, with "No outline".
 
-**Model element selection**
+**Model element selection:**
 
 - Click an element: the "Selected" box shows its name, category and properties **as the model holds them**. No Nexus wording.
 - If the element is linked to a live asset (a generator, a crane), the box shows a link "Open equipment card" and the asset's DATOMS status tag.
 - No measuring, no sectioning, no mark-up in the first version.
 
-**Navigation in 3D**
+**Navigation in 3D:**
 
 - Orbit, pan, zoom. A "Home" button returns to the default camera. On a phone: one finger orbits, two fingers pan and zoom.
 - The 3D model view can be heavy. It loads only when the user picks it. While it loads, show a determinate progress bar if the viewer reports progress, else a skeleton with "Loading model…".
 - If the device cannot draw the model (no WebGL 2, or the model is too large for a phone), show "The 3D model can't be shown on this device. Floor plans are available." with a button to the Floor plans view. Never a blank stage.
 
-**Data this tab needs (all new)**
+**Data this tab needs (all new):**
 
 | Element | Data |
 |---|---|
@@ -476,7 +476,7 @@ TAB: Site layout
 | Pins by level | For every asset, camera, gate and tracked material: building, level, zone and a position on the plan or model, when known. These are the nullable links phase 1 already keeps on assets. |
 | Element details | Properties of a picked element, as stored in the model. A link from an element to a Nexus asset, when one exists. |
 
-**Special states**
+**Special states:**
 
 | State | What the user sees |
 |---|---|
@@ -505,7 +505,7 @@ TAB: Site layout
 
 Source: the biometric attendance system (name comes from the API).
 
-```
+```text
 +--------------------------------------------------------------------------------------+
 | On site now        Checked in today     Checked out today     Source: <name>         |
 |   412                  455                   43               Updated 13:55          |
@@ -537,7 +537,7 @@ Rules:
 
 Data (all new): the source name and newest data time; current and daily headcount figures as reported; breakdowns by each grouping field the source has (company, trade, labour type, gate), with the field's display name from data; a daily series for a date range; per reader or gate: name, counts, last record time, and its position or level if mapped.
 
-Headline in the overview box: the headcount figure the source reports for today, with "as reported by <source>".
+Headline in the overview box: the headcount figure the source reports for today, with "as reported by \<source>".
 
 Special states: "No attendance records yet today" (source connected, zero rows today, last record time shown). Source stale: figures greyed with "Stale · last data hh:mm".
 
@@ -545,7 +545,7 @@ Special states: "No attendance records yet today" (source connected, zero rows t
 
 Source: SkadAI (name comes from the API). The email asks for daily, weekly and monthly movement.
 
-```
+```text
 +--------------------------------------------------------------------------------------+
 | Range: [Day] [Week] [Month]     < 14 Jan 2027 >          Source: <name>  Upd. 14:00  |
 +--------------------------------------------------------------------------------------+
@@ -588,7 +588,7 @@ Special states: "No trips recorded in this period." when the source answered wit
 
 Source: not chosen yet (see section 12 and O-4). The design works for a tracker, a system feed or entry by an admin.
 
-```
+```text
 +--------------------------------------------------------------------------------------+
 | Tracked materials: 6        By status (as reported / as entered)                     |
 |                             On time 3 · Possible delay 2 · Delayed 1                 |
@@ -610,7 +610,7 @@ Rules:
 - The columns are the ones on the structure sheet: Serial No, Package description, Supplier, LPO number, Order date, Required on site date, Current status, Last update, Status.
 - **The Status (on time, possible delay, delayed) is never worked out by Nexus.** It is the value the source sends or the value a person entered. Nexus does not compare today's date with the required date. If nobody set a status, it shows "—".
 - The status labels and their colours come from data, the same way DATOMS status labels are mapped to display buckets. An unmapped label is drawn hollow.
-- Each row says where its values came from when sources are mixed: "entered by <name>, 12 Jan" or the source name.
+- Each row says where its values came from when sources are mixed: "entered by \<name>, 12 Jan" or the source name.
 - If a material has a tracker, "Last known position" shows the place and its time, and "show" puts a pin on the Map view. The portfolio map can also show it when it is far from the site (later; not in the first version).
 - **Add / edit** is offered to admins only, and only if the orchestrator decides materials are entered in Nexus (O-4). This would be the first write screen in Nexus. It is a plain form with the columns above. Every change is kept in the material's timeline and in the audit log. Viewers never see the buttons.
 - On a phone the table becomes cards: package, status tag, required date, last update.
@@ -625,7 +625,7 @@ Special states: "No materials are tracked for this project." (module enabled, no
 
 Source: Hikvision (name comes from the API).
 
-```
+```text
 +--------------------------------------------------------------------------------------+
 | Cameras: 12     online 10 · offline 2 (as reported by <source>)      Updated 14:02   |
 | Layout: [1] [4] [9]        Filter: building v  level v  zone v        [ List | Grid ]|
@@ -712,7 +712,7 @@ Breakpoints are the existing ones: phone under 768, tablet 768 to 1279, desktop 
 
 Phone sketch:
 
-```
+```text
 +---------------------------+      pull up      +---------------------------+
 | [ Map ] [ List ]          |                   | Ghaf Woods  [Active]  [x] |
 |                           |                   | Live · updated 14:02      |
@@ -1029,7 +1029,7 @@ Marked **orchestrator** for app decisions and **Ahmed** for access, people, host
 | O-2 | orchestrator | Does the project page move from "map left, boxes right" to "stage on top, tabs under"? This changes a built phase 1 layout. | Yes. The model and floor plans need the width, and it is what Ahmed asked for. Keep the phase 1 components; only the frame changes. |
 | O-3 | orchestrator | Which model viewer sits behind the stage wrapper: ArcGIS scene layers in the existing 3D view, the Autodesk viewer, or an in-browser IFC viewer? | An architect decision with an ADR (`docs/13` already lists the first two). This brief works with any of them. The design needs: a level list, isolate one level, pick an element and read its properties, pins at positions, zone tints. |
 | O-4 | orchestrator | Are tracked materials entered in Nexus by admins? That would be the first write feature in a read-only product. | Decide after G-13 is known. If entry is chosen, keep it to admins, keep every change in a timeline and in the audit log, and never compute the status. |
-| O-5 | orchestrator | May Nexus count reported rows (trips per day, workers per company) and show the count labelled "counted by Nexus from <source>"? | Yes. It matches the equipment counts of phase 1 and the "observed by Nexus" label. No ratios, averages or scores. |
+| O-5 | orchestrator | May Nexus count reported rows (trips per day, workers per company) and show the count labelled "counted by Nexus from \<source>"? | Yes. It matches the equipment counts of phase 1 and the "observed by Nexus" label. No ratios, averages or scores. |
 | O-6 | orchestrator | With only two roles, may every viewer of a project watch live CCTV and see number plates? Are worker names ever shown? | Viewers may watch video and it is logged. Plates are shown only if the source reports them and can be hidden by one setting. Worker names are not shown at all in this phase. |
 | O-7 | orchestrator | Stream limits: how many videos at once, and the idle time before a stream pauses. | 4 on desktop, 1 on a phone, pause after 5 minutes. Make them settings. |
 | O-8 | orchestrator | Do events from the new sources (a SkadAI event, a camera going offline) appear in Notifications with DATOMS events? | Yes, later, as reported and with the source named. Not needed for the demo. |

@@ -852,36 +852,36 @@ Steps 1 to 4 and the gateway spike need nothing from any vendor. They can start 
 
 Official:
 
-- HikCentral Professional OpenAPI Developer Guide (V2.5.1, Jan 2024), PDF: https://enpinfo.hikvision.com/hkwsen/unzip/20240201150721_74009_doc/pdf.pdf
-- HikCentral Professional OpenAPI Developer Guide V2.6.1 (Aug 2024), listed but not readable at research time: https://pinfo.hikvision.com/hkwsen/unzip/20240806113350_60387_doc/
-- Hikvision partner portal, HikCentral Professional integration: https://tpp.hikvision.com/tpp/HCPIntegration
-- Hikvision partner portal, Hik-Connect for Teams integration: https://tpp.hikvision.com/tpp/HCIntegration
-- Hikvision partner portal, open capabilities: https://tpp.hikvision.com/tpp/OpenCapabilities
-- Hikvision ISAPI, RTSP authentication: https://enpinfo.hikvision.com/hkwsen/unzip/20230410194813_20373_doc/GUID-713900AA-F980-43B0-8F5F-9FE1816DC1B2.html
-- Hikvision technical bulletin, RTSP and HTTP URLs: https://us-legacy.hikvision.com/sites/default/files/tb/tb_rtsp_and_http_urls_120915us.pdf
-- Hikvision, browser and plug-in support: https://supportusa.hikvision.com/support/solutions/articles/17000107875-browser-and-plugin-support-of-hikvision-products
-- Hik-Connect team mode: https://www.hikvision.com/en/products/software/hik-connect/team-mode/
-- Suprema BioStar 2 API, login: https://support.supremainc.com/en/support/solutions/articles/24000072553--biostar-2-api-how-to-login-
-- Suprema BioStar 2 API, retrieve log data: https://support.supremainc.com/en/support/solutions/articles/24000072557-biostar-2-new-local-api-quick-start-guide-5-retrieve-log-data
-- Suprema BioStar 2 API, device time in event logs: https://support.supremainc.com/en/support/solutions/articles/24000090878--biostar-2-api-how-to-interpret-time-in-device-timezone-from-event-log-api
-- ZKTeco ZKBio Time product page: https://www.zkteco.com/en/ZKBio_Time/ZKBioTime
-- MediaMTX authentication: https://mediamtx.org/docs/features/authentication
-- MediaMTX project: https://github.com/bluenviron/mediamtx
-- Azure Container Apps ingress (HTTP and TCP): https://learn.microsoft.com/azure/container-apps/ingress
-- Azure Media Services retirement (so it is not an option): https://learn.microsoft.com/azure/media-services/latest/azure-media-services-retirement
-- UAE Federal Decree-Law 45 of 2021 (official text): https://uaelegislation.gov.ae/en/legislations/1972/download
+- HikCentral Professional OpenAPI Developer Guide (V2.5.1, Jan 2024), PDF: <https://enpinfo.hikvision.com/hkwsen/unzip/20240201150721_74009_doc/pdf.pdf>
+- HikCentral Professional OpenAPI Developer Guide V2.6.1 (Aug 2024), listed but not readable at research time: <https://pinfo.hikvision.com/hkwsen/unzip/20240806113350_60387_doc/>
+- Hikvision partner portal, HikCentral Professional integration: <https://tpp.hikvision.com/tpp/HCPIntegration>
+- Hikvision partner portal, Hik-Connect for Teams integration: <https://tpp.hikvision.com/tpp/HCIntegration>
+- Hikvision partner portal, open capabilities: <https://tpp.hikvision.com/tpp/OpenCapabilities>
+- Hikvision ISAPI, RTSP authentication: <https://enpinfo.hikvision.com/hkwsen/unzip/20230410194813_20373_doc/GUID-713900AA-F980-43B0-8F5F-9FE1816DC1B2.html>
+- Hikvision technical bulletin, RTSP and HTTP URLs: <https://us-legacy.hikvision.com/sites/default/files/tb/tb_rtsp_and_http_urls_120915us.pdf>
+- Hikvision, browser and plug-in support: <https://supportusa.hikvision.com/support/solutions/articles/17000107875-browser-and-plugin-support-of-hikvision-products>
+- Hik-Connect team mode: <https://www.hikvision.com/en/products/software/hik-connect/team-mode/>
+- Suprema BioStar 2 API, login: <https://support.supremainc.com/en/support/solutions/articles/24000072553--biostar-2-api-how-to-login->
+- Suprema BioStar 2 API, retrieve log data: <https://support.supremainc.com/en/support/solutions/articles/24000072557-biostar-2-new-local-api-quick-start-guide-5-retrieve-log-data>
+- Suprema BioStar 2 API, device time in event logs: <https://support.supremainc.com/en/support/solutions/articles/24000090878--biostar-2-api-how-to-interpret-time-in-device-timezone-from-event-log-api>
+- ZKTeco ZKBio Time product page: <https://www.zkteco.com/en/ZKBio_Time/ZKBioTime>
+- MediaMTX authentication: <https://mediamtx.org/docs/features/authentication>
+- MediaMTX project: <https://github.com/bluenviron/mediamtx>
+- Azure Container Apps ingress (HTTP and TCP): <https://learn.microsoft.com/azure/container-apps/ingress>
+- Azure Media Services retirement (so it is not an option): <https://learn.microsoft.com/azure/media-services/latest/azure-media-services-retirement>
+- UAE Federal Decree-Law 45 of 2021 (official text): <https://uaelegislation.gov.ae/en/legislations/1972/download>
 
 Secondary (check on the real system):
 
-- BioTime 8.5 API user manual (copy): https://www.scribd.com/document/444766270/BioTime-8-5-API-User-Manual
-- Odoo documentation, BioTime integration: https://www.odoo.com/documentation/master/applications/hr/attendances/biotime_integration.html
-- ZKTeco API integration guide (third party): https://ampletrails.com/zkteco-api-integration-guide/e-learning-blog
-- Anviz community, CrossChex Cloud API: https://community.anviz.com/t/how-to-use-api-to-get-the-records-from-the-crosschex-cloud/726
-- Hikvision ISAPI access-control event paging (forum): https://ipcamtalk.com/threads/hikvision-ds-k1t804amf-isapi-accesscontrol-event-retrieval-fails-with-invalid-content-error.80201
-- Hikvision ISAPI alarm server (third party): https://soporte.syscom.mx/en/articles/12248649-for-developers-configure-alarm-server-on-hikvision-ip-camera-to-receive-alerts-via-http-post-from-isapi
-- HikCentral stream URL lifetime, about 5 minutes (blog, unverified): https://blog.csdn.net/zzchances/article/details/124056913
-- UAE data protection law, biometric data as sensitive data (law-firm summaries): https://www.twobirds.com/en/insights/2021/uae/how-does-the-new-uae-federal-decree-law-on-personal-data-protection-compare-against-the-gdpr and https://www.clydeco.com/en/insights/2021/11/uae-issues-landmark-personal-data-protection-law
-- Azure Container Apps and UDP (Microsoft Q&A): https://learn.microsoft.com/en-us/answers/questions/5876546/can-azure-container-apps-receive-udp-packets
+- BioTime 8.5 API user manual (copy): <https://www.scribd.com/document/444766270/BioTime-8-5-API-User-Manual>
+- Odoo documentation, BioTime integration: <https://www.odoo.com/documentation/master/applications/hr/attendances/biotime_integration.html>
+- ZKTeco API integration guide (third party): <https://ampletrails.com/zkteco-api-integration-guide/e-learning-blog>
+- Anviz community, CrossChex Cloud API: <https://community.anviz.com/t/how-to-use-api-to-get-the-records-from-the-crosschex-cloud/726>
+- Hikvision ISAPI access-control event paging (forum): <https://ipcamtalk.com/threads/hikvision-ds-k1t804amf-isapi-accesscontrol-event-retrieval-fails-with-invalid-content-error.80201>
+- Hikvision ISAPI alarm server (third party): <https://soporte.syscom.mx/en/articles/12248649-for-developers-configure-alarm-server-on-hikvision-ip-camera-to-receive-alerts-via-http-post-from-isapi>
+- HikCentral stream URL lifetime, about 5 minutes (blog, unverified): <https://blog.csdn.net/zzchances/article/details/124056913>
+- UAE data protection law, biometric data as sensitive data (law-firm summaries): <https://www.twobirds.com/en/insights/2021/uae/how-does-the-new-uae-federal-decree-law-on-personal-data-protection-compare-against-the-gdpr> and <https://www.clydeco.com/en/insights/2021/11/uae-issues-landmark-personal-data-protection-law>
+- Azure Container Apps and UDP (Microsoft Q&A): <https://learn.microsoft.com/en-us/answers/questions/5876546/can-azure-container-apps-receive-udp-packets>
 
 Not found: any public page for SkadAI.
 
