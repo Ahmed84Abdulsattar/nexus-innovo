@@ -79,13 +79,22 @@ jobs:
           docker save "nexus-$APP:$GITHUB_SHA" --output "out/$APP.tar"
           sum=$(sha256sum "out/$APP.tar" | cut -d ' ' -f 1)
           echo "$APP=$sum" >> "$GITHUB_OUTPUT"
-      # Fails on a known high or critical problem that has a fix, and on any secret in a layer or setting.
-      - name: Scan
+      # Fails on a known high or critical problem that has a fix.
+      - name: Scan for known problems
         run: >-
           docker run --rm --volume "$PWD/out:/in:ro"
           aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
-          image --input "/in/$APP.tar" --scanners vuln,secret --image-config-scanners secret
+          image --input "/in/$APP.tar" --scanners vuln
           --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+      # Security review L5: secrets in a step of their own. No severity filter: any secret in a layer or in
+      # a setting of the image fails. .github/trivy-secret.yaml adds the rule for the DATOMS token.
+      - name: Scan for secrets
+        run: >-
+          docker run --rm --volume "$PWD/out:/in:ro"
+          --volume "$PWD/.github/trivy-secret.yaml:/trivy-secret.yaml:ro"
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --input "/in/$APP.tar" --scanners secret --image-config-scanners secret
+          --secret-config /trivy-secret.yaml --exit-code 1 --no-progress
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: image-${{ matrix.app }}

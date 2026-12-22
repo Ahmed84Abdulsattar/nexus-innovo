@@ -319,8 +319,45 @@ test('M2: every action is pinned, and so is every container', () => {
       assert.match(uses, /^(\.\/.*\.yml|[\w./-]+@[0-9a-f]{40})$/, `${file}: ${uses}`);
     }
     const runs = text.split('docker run').length - 1;
-    const pinned = text.match(/^\s+(mcr\.microsoft\.com|aquasec)\/\S+@sha256:[0-9a-f]{64}$/gm);
+    const pinned = text.match(/^\s+(mcr\.microsoft\.com|aquasec|zricethezav|rhysd)\/\S+@sha256:[0-9a-f]{64}$/gm);
     assert.equal(pinned?.length ?? 0, runs, `${file}: a container without a digest`);
     if (text.includes('id-token: write')) assert.ok(!text.includes('static-web-apps-deploy@'));
   }
+});
+
+test('L5: the DATOMS token rules find a written token and leave the code alone', () => {
+  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  // Go syntax to JavaScript: (?i) becomes the flag, (?P<name> becomes (?<name>.
+  const js = (go) => new RegExp(go.replace('(?i)', '').replaceAll('(?P<', '(?<'), 'i');
+  const gitleaks = /id = "nexus-datoms-token"[^]*?regex = '''(.+)'''/.exec(read('.gitleaks.toml'));
+  const trivy = [...read('.github/trivy-secret.yaml').matchAll(/^ {4}regex: '(.+)'$/gm)];
+  assert.equal(trivy.length, 2);
+  const image = trivy.map(([, go]) => js(go.replaceAll("''", "'")));
+  const rules = { repository: [js(gitleaks[1])], image };
+  // Made up here, so that no token-like text is written in this file.
+  const value = 'Zx9'.repeat(8);
+  const written = [
+    `DATOMS_TOKEN=${value}`,
+    `datomsToken: '${value}'`,
+    `"datoms-token": "${value}"`,
+    `datoms_api_key = "${value}"`,
+  ];
+  const harmless = [
+    'DATOMS_TOKEN=',
+    "token: env['DATOMS_TOKEN'] ?? '',",
+    "if (!config.token) throw new Error('DATOMS_TOKEN is not set.');",
+    "envFromVault('DATOMS_TOKEN', 'datoms-token')",
+    'az keyvault secret set --name datoms-token --file /dev/stdin',
+  ];
+  for (const [where, list] of Object.entries(rules)) {
+    for (const line of written) assert.ok(list.some((r) => r.test(line)), `${where}: ${line}`);
+    for (const line of harmless) assert.ok(!list.some((r) => r.test(line)), `${where}: ${line}`);
+  }
+  // No severity filter on a secret scan, and none of the rule files is switched off.
+  const deploy = read('.github/workflows/deploy-dev.yml');
+  const step = /- name: Scan for secrets\n([^]*?)\n {6}- /.exec(deploy)[1];
+  assert.ok(step.includes('--secret-config /trivy-secret.yaml') && !step.includes('--severity'));
+  const ci = read('.github/workflows/ci.yml');
+  assert.match(ci, /git --config \/repo\/\.gitleaks\.toml --redact --no-banner --exit-code 1 \/repo/);
+  assert.match(read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
 });
