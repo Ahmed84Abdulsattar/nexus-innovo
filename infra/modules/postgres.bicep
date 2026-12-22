@@ -7,8 +7,9 @@
 // Authentication (Q103 (a), docs/runbooks/database-entra-auth.md): Entra on, and the apps and the migrate
 // job sign in with Entra tokens of their managed identities. `entraAdmins` are the Entra administrators of
 // the server: the migrate identity (runs the migrations), the ops identity (creates the database roles of
-// the api and worker identities) and, when Q107 names one, a group of people for break-glass. Password
-// logins stay on while an environment is being set up and are turned off afterwards (localLogins = false).
+// the api and worker identities; only during the set-up window, main.bicep postgresOpsAdmin) and, when
+// Q107 names one, a group of people for break-glass. Password logins are off in prod (localLogins = false);
+// the administrator login name is sent only while they are on.
 // The administrator password is optional after creation: an empty value leaves it unchanged, so routine
 // deploys never touch it.
 param location string
@@ -29,13 +30,15 @@ param adminPassword string
 @description('Password logins (the administrator, and the app logins of the password mode). False once the Entra sign-in of the apps and the migrate job has been checked (docs/runbooks/database-entra-auth.md section 6).')
 param localLogins bool
 
-@description('Entra administrators of the server: [{ objectId, principalName, principalType }], principalType being ServicePrincipal (a managed identity), Group or User.')
+@description('Entra administrators of the server: [{ objectId, principalName, principalType }]. main.bicep passes only ServicePrincipal (the migrate identity, the ops identity during set-up) and Group (break-glass).')
 param entraAdmins array
 
 param logAnalyticsWorkspaceId string
 
 // The password is sent only when a new one is given (union keeps it out of the request otherwise).
 var passwordProperty = empty(adminPassword) ? {} : { administratorLoginPassword: adminPassword }
+// No password administrator on a server that accepts no password (an Entra-only server has none).
+var adminLoginProperty = localLogins ? { administratorLogin: adminLogin } : {}
 
 resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   name: name
@@ -48,7 +51,6 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
   properties: union(
     {
       version: '16'
-      administratorLogin: adminLogin
       authConfig: {
         activeDirectoryAuth: 'Enabled'
         passwordAuth: localLogins ? 'Enabled' : 'Disabled'
@@ -70,6 +72,7 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
         publicNetworkAccess: 'Disabled'
       }
     },
+    adminLoginProperty,
     passwordProperty
   )
 }

@@ -98,14 +98,16 @@ param postgresAdminLogin string = 'nexusadmin'
 @secure()
 param postgresAdminPassword string = ''
 
-@description('Password logins on the server (the administrator, and the app logins of the password mode). On while an environment is set up; set false once the Entra sign-in has been checked (docs/runbooks/database-entra-auth.md section 6). Prod runs with false.')
+@description('Password logins on the server (the administrator, and the app logins of the password mode). The default is true only so that the password mode (the way back) and a dev set-up with a bootstrap password keep working; every parameter file states its value. prod.bicepparam says false: the prod server never accepts a password (docs/runbooks/database-entra-auth.md section 6), and infra/scripts/release.mjs refuses a prod release while it does.')
 param postgresLocalLogins bool = true
 
-@description('Optional extra Entra administrator of the server: a group of people, for break-glass (Q107). Empty objectId = none. The migrate and ops identities are always administrators.')
+@description('Makes the ops identity an Entra administrator of the PostgreSQL server. Only for the set-up window in which the ops container creates the database roles of the api and worker identities (docs/runbooks/database-entra-auth.md section 4); false at all other times (security review L4). Bicep does not remove an administrator: after the window, delete it as that runbook says.')
+param postgresOpsAdmin bool = false
+
+@description('Optional extra Entra administrator of the server for break-glass (Q107): { objectId, principalName } of an Entra GROUP. Always registered as a group, never a single user or a service principal. Empty objectId = none.')
 param postgresEntraAdmin object = {
   objectId: ''
   principalName: ''
-  principalType: 'Group'
 }
 
 // ---------------------------------------------------------------------
@@ -315,9 +317,12 @@ module containerRegistry 'modules/acr.bicep' = {
   }
 }
 
-// Entra administrators of the server. The migrate job runs the migrations as its identity, and the ops
-// container creates the database roles of the api and worker identities as the ops identity
-// (docs/runbooks/database-entra-auth.md). Neither is a person; the optional group is for break-glass.
+// Entra administrators of the server.
+//   migrate  always: the migrate job runs the migrations as its identity (a standing administrator;
+//            docs/08 section 6 records it and who may use it).
+//   ops      only while postgresOpsAdmin is true: the ops container creates the database roles of the api
+//            and worker identities (docs/runbooks/database-entra-auth.md section 4).
+//   group    optional, for break-glass (Q107). The type is forced to Group (security review L5).
 var postgresEntraAdmins = concat(
   [
     {
@@ -325,13 +330,25 @@ var postgresEntraAdmins = concat(
       principalName: names.migrateIdentity
       principalType: 'ServicePrincipal'
     }
-    {
-      objectId: identities.outputs.opsPrincipalId
-      principalName: names.opsIdentity
-      principalType: 'ServicePrincipal'
-    }
   ],
-  empty(postgresEntraAdmin.objectId) ? [] : [postgresEntraAdmin]
+  postgresOpsAdmin
+    ? [
+        {
+          objectId: identities.outputs.opsPrincipalId
+          principalName: names.opsIdentity
+          principalType: 'ServicePrincipal'
+        }
+      ]
+    : [],
+  empty(postgresEntraAdmin.objectId)
+    ? []
+    : [
+        {
+          objectId: postgresEntraAdmin.objectId
+          principalName: postgresEntraAdmin.principalName
+          principalType: 'Group'
+        }
+      ]
 )
 
 module postgres 'modules/postgres.bicep' = {
@@ -659,6 +676,7 @@ output workerIdentityPrincipalId string = identities.outputs.workerPrincipalId
 output migrateIdentityName string = names.migrateIdentity
 output migrateIdentityPrincipalId string = identities.outputs.migratePrincipalId
 output databaseAuth string = databaseAuth
+output postgresOpsAdmin bool = postgresOpsAdmin
 output opsIdentityName string = names.opsIdentity
 output opsIdentityClientId string = identities.outputs.opsClientId
 output opsIdentityPrincipalId string = identities.outputs.opsPrincipalId

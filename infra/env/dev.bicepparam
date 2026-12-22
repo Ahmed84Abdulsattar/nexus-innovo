@@ -52,7 +52,12 @@ param databaseAuth = 'entra'
 param postgresLocalLogins = true
 
 // Who administers the database through Entra: Q107.
-// param postgresEntraAdmin = { objectId: '<group object id>', principalName: '<group name>', principalType: 'Group' }
+// Always a group (the template forces the type).
+// param postgresEntraAdmin = { objectId: '<group object id>', principalName: '<group name>' }
+
+// The ops identity is an Entra administrator of the database only during the set-up window
+// (docs/runbooks/database-entra-auth.md section 4): export NEXUS_PG_OPS_ADMIN=true for that deploy only.
+param postgresOpsAdmin = readEnvironmentVariable('NEXUS_PG_OPS_ADMIN', 'false') == 'true'
 
 // Hand-made secrets to create with a random placeholder (comma-separated; empty on routine runs). Set
 // only by infra/scripts/deploy-with-placeholders.sh (runbook section 4.1).

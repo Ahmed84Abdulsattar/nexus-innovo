@@ -43,9 +43,13 @@ param postgresHighAvailability = true
 param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
 // Sign-in (Q103 (a)): the api, the worker and the migrate job use Entra tokens of their managed identities.
 param databaseAuth = 'entra'
-// Password logins stay on while the environment is set up. Set false once the Entra sign-in has been
-// checked (docs/runbooks/database-entra-auth.md section 6): prod must run with false.
-param postgresLocalLogins = true
+// The prod server never accepts a password: it is created Entra-only (so NEXUS_PG_ADMIN_PASSWORD is not
+// needed), and release.mjs refuses a prod release while password logins are on. Only the emergency way
+// back turns this on, for as long as it lasts (docs/runbooks/database-entra-auth.md section 7).
+param postgresLocalLogins = false
+// The ops identity is an Entra administrator of the database only during the set-up window
+// (docs/runbooks/database-entra-auth.md section 4): export NEXUS_PG_OPS_ADMIN=true for that deploy only.
+param postgresOpsAdmin = readEnvironmentVariable('NEXUS_PG_OPS_ADMIN', 'false') == 'true'
 
 // No standing Key Vault grant for people (N5): the ops identity writes the hand-made secrets.
 var placeholderList = readEnvironmentVariable('NEXUS_VAULT_PLACEHOLDERS', '')
