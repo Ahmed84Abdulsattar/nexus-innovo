@@ -322,3 +322,16 @@ export function describeDatabaseAuth(auth: DatabaseAuth): string {
   if (auth.mode === 'password') return 'connection string';
   return `Microsoft Entra token (${auth.clientId === undefined ? 'system-assigned' : 'user-assigned'} managed identity)`;
 }
+
+/**
+ * A warning for the start-up log, or undefined. Prod is meant to sign in with Entra only (security review
+ * M2); the password mode there is the emergency way back of docs/runbooks/database-entra-auth.md section 7,
+ * and must be visible in the log for as long as it lasts.
+ */
+export function databaseAuthWarning(auth: DatabaseAuth, appEnv: string): string | undefined {
+  if (appEnv !== 'prod' || auth.mode !== 'password') return undefined;
+  return (
+    'APP_ENV=prod signs in to PostgreSQL with a password (DATABASE_AUTH is not entra). This is only for the ' +
+    'emergency way back; return to Entra sign-in and turn password logins off (docs/runbooks/database-entra-auth.md sections 6 and 7).'
+  );
+}

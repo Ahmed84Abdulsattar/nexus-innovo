@@ -16,6 +16,7 @@ export {
   assertEntraUrl,
   createEntraTokenProvider,
   databaseAuthEnvShape,
+  databaseAuthWarning,
   databaseAuthFromEnv,
   describeDatabaseAuth,
   parseDatabaseAuth,

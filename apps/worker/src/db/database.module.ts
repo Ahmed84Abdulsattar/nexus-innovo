@@ -7,7 +7,13 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { sanitizeErrorText } from '@nexus/connectors-core';
-import { createDatabase, describeDatabaseAuth, describeDatabaseUrl, type Database } from '@nexus/db';
+import {
+  createDatabase,
+  databaseAuthWarning,
+  describeDatabaseAuth,
+  describeDatabaseUrl,
+  type Database,
+} from '@nexus/db';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 
 /** The typed Kysely query builder (connects as WORKER_DATABASE_URL, the nexus_worker role). */
@@ -34,9 +40,12 @@ class DatabaseLifecycle implements OnApplicationShutdown {
       inject: [WORKER_CONFIG],
       useFactory: (config: WorkerConfig): Database => {
         const logger = new Logger('Database');
+        const auth = config.database.auth ?? { mode: 'password' };
         logger.log(
-          `database ${describeDatabaseUrl(config.database.url)}${config.database.fellBack ? ' (from DATABASE_URL: APP_ENV=local fallback)' : ''}, sign-in: ${describeDatabaseAuth(config.database.auth ?? { mode: 'password' })}`,
+          `database ${describeDatabaseUrl(config.database.url)}${config.database.fellBack ? ' (from DATABASE_URL: APP_ENV=local fallback)' : ''}, sign-in: ${describeDatabaseAuth(auth)}`,
         );
+        const warning = databaseAuthWarning(auth, config.appEnv);
+        if (warning !== undefined) logger.warn(warning);
         return createDatabase({
           url: config.database.url,
           auth: config.database.auth,

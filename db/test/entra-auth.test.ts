@@ -5,6 +5,7 @@ import {
   assertEntraUrl,
   createEntraTokenProvider,
   DatabaseAuthError,
+  databaseAuthWarning,
   describeDatabaseAuth,
   ENTRA_DATABASE_SCOPE,
   ENTRA_MIN_REMAINING_MS,
@@ -78,6 +79,12 @@ describe('parseDatabaseAuth', () => {
     const b = wrong({ DATABASE_AUTH: 'entra', AZURE_CLIENT_ID: 'made-up-value' });
     expect(b).toMatch(/AZURE_CLIENT_ID/);
     expect(b).not.toContain('made-up-value');
+  });
+
+  it('M2: warns only when prod signs in with a password', () => {
+    expect(databaseAuthWarning({ mode: 'password' }, 'prod')).toMatch(/APP_ENV=prod signs in to PostgreSQL with a password/);
+    expect(databaseAuthWarning({ mode: 'entra', clientId: CLIENT_ID }, 'prod')).toBeUndefined();
+    for (const env of ['local', 'dev']) expect(databaseAuthWarning({ mode: 'password' }, env)).toBeUndefined();
   });
 
   it('describes the mode without an id', () => {
