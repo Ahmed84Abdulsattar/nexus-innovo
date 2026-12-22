@@ -899,6 +899,210 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/admin/bim-source/projects:
+    get:
+      tags: [bim]
+      operationId: adminListBimSourceProjects
+      summary: The projects the bim connector found in the BIM team's storage (admin).
+      x-permission: admin.projects.manage
+      x-scope: all-projects
+      x-feature-flag: project.bim
+      description: |
+        Proposed, pending the Autodesk API research. Read from Nexus's own catalogue, which the worker keeps in
+        step with the source. The API never calls the source. Names are as the source reports them.
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+        - name: linked
+          in: query
+          description: Only linked, or only not linked, source projects.
+          schema: { type: boolean }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: A page of source projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BimSourceProject'
+                  nextCursor:
+                    type: [string, 'null']
+              example:
+                items:
+                  - id: 0193a7c2-0000-7000-8000-0000000000a7
+                    sourceSystem: autodesk_acc
+                    sourceName: Autodesk Construction Cloud
+                    hubName: Example Hub
+                    name: Ghaf Woods
+                    region: null
+                    projectId: null
+                    rootFolderId: null
+                    lastSeenAt: '2027-01-05T06:00:00Z'
+                    retiredAt: null
+                nextCursor: null
+
+  /v1/admin/projects/{projectId}/bim-source:
+    get:
+      tags: [bim]
+      operationId: adminGetProjectBimSource
+      summary: The source project linked to a Nexus project, and the sync state (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          description: The link, or `sourceProject` null when none is linked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sourceProject]
+                properties:
+                  sourceProject:
+                    oneOf:
+                      - $ref: '#/components/schemas/BimSourceProject'
+                      - type: 'null'
+                  lastSyncAt: { type: [string, 'null'], format: date-time }
+                  lastSyncOk: { type: [boolean, 'null'] }
+    put:
+      tags: [bim]
+      operationId: adminLinkProjectBimSource
+      summary: Link a Nexus project to a source project, or remove the link (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: bim.source_linked
+      description: |
+        Proposed, pending the Autodesk API research. `sourceProjectId` null removes the link. Tracked models keep
+        their published versions. `rootFolderId` limits the walk to one folder and what is under it.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceProjectId]
+              additionalProperties: false
+              properties:
+                sourceProjectId: { type: [string, 'null'], format: uuid }
+                rootFolderId: { type: [string, 'null'], format: uuid }
+            example: { sourceProjectId: 0193a7c2-0000-7000-8000-0000000000a7, rootFolderId: null }
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BimSourceProject'
+        '409':
+          description: '`bim_source_already_linked` (the source project belongs to another Nexus project) or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /v1/admin/projects/{projectId}/bim-source/items:
+    get:
+      tags: [bim]
+      operationId: adminListBimSourceItems
+      summary: Folders and model files found in the linked source project (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      description: |
+        One folder level at a time (`parentId`), or a search over file names (`q`). A file carries its versions
+        count, its latest version and whether it is tracked as a model.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+        - name: parentId
+          in: query
+          description: A folder. Left out means the top level.
+          schema: { type: string, format: uuid }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: tracked
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: A page of folders and files.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BimSourceItem'
+                  nextCursor:
+                    type: [string, 'null']
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/admin/projects/{projectId}/bim-source/items/{itemId}:
+    patch:
+      tags: [bim]
+      operationId: adminTrackBimSourceItem
+      summary: Track a model file as a Nexus model, or stop tracking it (admin).
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: bim.source_item_tracked
+      description: |
+        Proposed, pending the Autodesk API research. Tracking a file creates a model in the registry (or links an
+        existing one with `modelId`). Each new source version then becomes a `draft` version with
+        `origin` set to `source`. Nothing is published by itself. Stopping does not retire the model.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tracked]
+              additionalProperties: false
+              properties:
+                tracked: { type: boolean }
+                modelId: { type: string, format: uuid }
+                modelName: { type: string, maxLength: 120 }
+                kind: { type: string, enum: [building, site], default: building }
+            example: { tracked: true, modelName: Ghaf Woods Building A, kind: building }
+      responses:
+        '200':
+          description: The item.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BimSourceItem'
+        '409':
+          description: '`bim_source_item_not_file`, `model_name_taken`, `model_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
   /v1/projects/{projectId}/trips/summary:
     get:
       tags: [trips]
@@ -1924,6 +2128,8 @@ components:
         - model_version_not_ready
         - model_version_changed
         - model_version_already_retired
+        - bim_source_already_linked
+        - bim_source_item_not_file
         - model_files_missing
         - model_file_incomplete
         - model_file_hash_mismatch
@@ -2227,6 +2433,8 @@ components:
         files:
           type: array
           items: { $ref: '#/components/schemas/ModelFile' }
+        origin: { type: string, enum: [upload, source] }
+        sourceVersionId: { type: [string, 'null'], format: uuid }
         checkReport:
           type: [object, 'null']
           description: Written by the worker. Counts, per-file results and warning codes. Never file content.
@@ -2236,6 +2444,44 @@ components:
         checkedAt: { type: [string, 'null'], format: date-time }
         publishedAt: { type: [string, 'null'], format: date-time }
         publishedByName: { type: [string, 'null'] }
+        retiredAt: { type: [string, 'null'], format: date-time }
+    BimSourceProject:
+      type: object
+      required: [id, sourceSystem, sourceName, hubName, name, projectId]
+      properties:
+        id: { type: string, format: uuid }
+        sourceSystem: { type: string }
+        sourceName: { type: string }
+        hubName: { type: string }
+        name: { type: string }
+        region: { type: [string, 'null'] }
+        projectId: { type: [string, 'null'], format: uuid }
+        rootFolderId: { type: [string, 'null'], format: uuid }
+        lastSeenAt: { type: [string, 'null'], format: date-time }
+        retiredAt: { type: [string, 'null'], format: date-time }
+    BimSourceItem:
+      type: object
+      required: [id, kind, name, path, tracked]
+      properties:
+        id: { type: string, format: uuid }
+        parentId: { type: [string, 'null'], format: uuid }
+        kind: { type: string, enum: [folder, file] }
+        name: { type: string }
+        path: { type: string }
+        fileType: { type: [string, 'null'] }
+        versionCount: { type: [integer, 'null'] }
+        latestVersion:
+          type: [object, 'null']
+          properties:
+            id: { type: string, format: uuid }
+            versionNo: { type: integer }
+            sourceCreatedAt: { type: string, format: date-time }
+            sizeBytes: { type: [integer, 'null'] }
+            authoringVersion: { type: [string, 'null'] }
+            modelVersionId: { type: [string, 'null'], format: uuid }
+        tracked: { type: boolean }
+        modelId: { type: [string, 'null'], format: uuid }
+        lastSeenAt: { type: [string, 'null'], format: date-time }
         retiredAt: { type: [string, 'null'], format: date-time }
     AdminModel:
       type: object

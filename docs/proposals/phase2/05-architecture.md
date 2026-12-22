@@ -37,7 +37,7 @@ Management asked for a mid-January demo, built as production work. This is each 
 |---|---|---|---|---|
 | 1 | UAE map with blinking pins | `modules` (new), `portfolio` (built) | Nexus's own database | Nothing |
 | 2 | Ghaf Woods project view | `modules` (new) and the built modules | Nexus's own database | Nothing |
-| 3 | 3D site layout, zoning, floor plans, model | `bim` (new), `spatial` (tables exist, now filled) | Files from the BIM team, uploaded by an admin | Files from David and Marwan. For the scene layer: an ArcGIS Pro seat and an ArcGIS Online organisation (items to buy). |
+| 3 | 3D site layout, zoning, floor plans, model | `bim` (new), `spatial` (tables exist, now filled) | The BIM team's own storage (Autodesk Construction Cloud), read by a bim connector. An admin upload as the second door. | Read access to the BIM team's Autodesk account, approved by its administrator. For the scene layer: an ArcGIS Pro seat and an ArcGIS Online organisation (items to buy). |
 | 4 | Live equipment | `equipment` (built) | DATOMS | Nothing |
 | 5 | Live energy | `energy` (built) | DATOMS | Nothing |
 | 6 | Trips: day, week, month | `trips` (new) | SkadAI, through the worker | SkadAI documents and a key |
@@ -45,7 +45,7 @@ Management asked for a mid-January demo, built as production work. This is each 
 | 8 | Manpower | `manpower` (new) | The biometric system, through the worker | The vendor name, an account |
 | 9 | Long-lead materials | `materials` (new) | The site store's sheet, uploaded by an admin | The store's sheet and an owner |
 
-Phase 2 adds **six API modules, four worker jobs, two connector interfaces, five database schemas and one new deployable** (the media gateway). It adds no new database technology, no queue product and no new language.
+Phase 2 adds **six API modules, five worker jobs, three connector interfaces, five database schemas and one new deployable** (the media gateway). It adds no new database technology, no queue product and no new language.
 
 ---
 
@@ -436,6 +436,65 @@ A catalogue or a static module never makes a pin blink. A camera list or an uplo
 
 ### 7.2 `spatial` and `bim`: site layout, zones, floor plans and the model
 
+> **Status of this section: Proposed, pending the Autodesk API research.** Ahmed, 2026-12-22: Nexus cannot ask the BIM team to rename or prepare files. Nexus must read the models where the team keeps them, most likely Autodesk Construction Cloud (Autodesk Docs, now under the Autodesk Forma name), through the Autodesk Platform Services (APS) APIs. A separate researcher is checking access, cost and regions. The parts marked "pending" below change when that arrives. The registry, versions, element links, zones and floor plans do not.
+
+**Two steps, kept apart.**
+
+| Step | Question | Answer in this design |
+|---|---|---|
+| 1. Source | Where do models and their new versions come from? | A **bim connector** in the worker reads the BIM team's own storage. An admin upload stays as the second door. |
+| 2. Delivery | How does a version reach the SceneView? | A delivery kind per version: an ArcGIS scene layer, or files we convert and host. |
+
+The model registry sits between the two. Neither step knows about the other.
+
+```mermaid
+flowchart LR
+  ACC["Autodesk Construction Cloud, the BIM team's folders"]
+  UP["Admin upload"]
+  subgraph NEXUS["Nexus"]
+    CONN["bim connector in the worker"]
+    CAT[("Source catalogue: hubs, projects, folders, files, versions")]
+    REG[("Model registry: model, version, levels, zones, plans, element links")]
+    DEL["Delivery of a version"]
+  end
+  A1["ArcGIS scene layer"]
+  OWN["Our own converted files in Blob"]
+  SV["SceneView in the browser"]
+  ACC -->|"poll, or a webhook"| CONN
+  CONN --> CAT
+  CAT -->|"an admin tracks a file as a model"| REG
+  UP --> REG
+  REG --> DEL
+  DEL --> A1
+  DEL --> OWN
+  A1 --> SV
+  OWN --> SV
+```
+
+**The bim connector (step 1).**
+
+- A third connector interface, `ModelSourceConnector`, beside the others (section 11.1): `listHubs`, `listProjects`, `listFolderTree`, `listItems`, `listVersions`, `readVersionMeta`, `health`. All Autodesk knowledge lives in `packages/connectors/autodesk-aps`. Only the worker calls it (hard rule 2).
+- A worker job, `bim-source-sync`, walks hubs, projects, folders, model files and their versions, and stores them in a **source catalogue** (section 8.6a). It runs on a timer (`bim.source_poll_minutes`, 15). Folders and files are stored as they are named. Nexus needs no naming rule and no special folder.
+- **New versions.** The timer finds them. A webhook from Autodesk can make it faster: it needs a public HTTPS address, so it comes with the Azure stage and never on the demo laptop. The webhook only wakes the sync job. It carries no data we trust.
+- **An admin links and tracks.** An admin links a Nexus project to a source project (and, if wanted, to one folder under it). Nexus then lists the model files it found. The admin marks a file as "tracked", which makes a model in the registry. Nothing is shown to viewers until then, as with cameras.
+- **A new version of a tracked file** becomes a `draft` version in the registry, marked `origin = source` and linked to the source version. It then goes through the same steps as an uploaded one: delivery attached, check, publish. An admin publishes. Nexus does not publish a new design by itself (setting `bim.auto_publish`, off).
+- **What the connector reads about a version:** its id, number, time, size, file type and the Revit version. Not the name of the person who saved it.
+- **Never deleted.** A file or folder that is gone from the source is retired in the catalogue (hard rule 8). Its model keeps its published version until an admin retires it.
+- **Read-only.** Nexus never writes to the BIM team's storage.
+
+**From a source version to the SceneView (step 2). Pending the research.**
+
+| Way | How | Open point |
+|---|---|---|
+| Scene layer (routes A1, A2 below) | ArcGIS Pro can open a Revit file straight from Autodesk Construction Cloud through its BIM cloud connection. A person publishes the building scene layer and the admin attaches it to the draft version. | A person is still in the loop for each new version. Can it be scripted on a schedule? |
+| Our own conversion (route B below) | The worker asks the Autodesk Model Derivative service for a derived format, converts it to GLB or 3D Tiles, and stores the result in `bim-served`. | Which formats Model Derivative gives for Revit, its cost per job, and the quality of the result. |
+| Levels and rooms as data | The AEC Data Model API can list levels and rooms of a Revit model. That would fill `core.level` and `core.zone` with no file from anyone. | Whether it is available for Innovo's hub and region, and whether room outlines come with it. |
+| Floor plans | From the model's own 2D views or sheets, through Model Derivative. | Whether a vector plan with real coordinates can be got this way. If not, plans come from the scene layer's floorplan dataset or from an upload. |
+
+**What needs Autodesk's side.** An APS application, and an Autodesk account administrator at Innovo who adds it to the account as a custom integration with read access. Where the data sits is where Innovo's Autodesk hub already sits. Nexus copies metadata, and derived files only for the versions it shows.
+
+**The file checklist in `02` section 4 is now "nice to have".** If the BIM team happens to give GeoJSON plans or zones, the upload door takes them. Nothing depends on it.
+
 **One registry, three ways to deliver the 3D part (ADR 0018).** Two things were settled by Ahmed on 2026-12-22. Licences are not a limit. And data should sit in Azure UAE North where it can, in a nearby region where it cannot, and outside when there is no choice. So the routes are compared on technical merit.
 
 | | A1 · scene layer in ArcGIS Online | A2 · scene layer in ArcGIS Enterprise on Azure UAE North | B · files we host in Azure Blob |
@@ -454,7 +513,7 @@ A catalogue or a static module never makes a pin blink. A camera list or an uplo
 
 - **Why A1.** A building scene layer is the technically best way to show a Revit model in the map we already have: levels, picking, streaming on phones, and no viewer of our own. ArcGIS Online hosts it with nothing for us to run. Residency is not a blocker (Ahmed, 2026-12-22): the model sits in Esri's cloud, in the nearest region Esri offers. Models are confidential business data, not personal data.
 - **Why not A2 now.** It gives the same picture in-country, but it means running a server product with a team of two. Keep it as the documented move if a client contract ever demands in-country hosting, or before the 100th model. The same scene layer package publishes to either, so moving from A1 to A2 is a republish, not a rebuild.
-- **Route B is still built, and built first.** It needs nothing from anyone, so it proves the registry, upload, zones, floor plans and access end to end in the first days. It stays in production for small site objects and whole-site meshes. It is also the demo's safety net: if the ArcGIS Pro seat, the ArcGIS Online organisation or a Revit file in real coordinates is not in hand by **Monday 4 January**, the demo shows the GLB model through route B. Zones and floor plans are the same in both cases.
+- **Route B is still built, and built first.** It needs nothing from anyone, so it proves the registry, upload, zones, floor plans and access end to end in the first days. It stays in production for small site objects and whole-site meshes. It is also the demo's safety net: if the ArcGIS Pro seat, the ArcGIS Online organisation or access to the model is not in hand by **Monday 4 January**, the demo shows the GLB model through route B. Zones and floor plans are the same in both cases.
 
 **The switch.** A version records its `delivery`: `arcgis_scene_layer` (A1 and A2; the host is in `provider_ref` and in the setting `bim.arcgis_host`), `blob_glb` or `blob_3dtiles` (B), or `none`. The setting `bim.delivery_allowed` lists what admins may use. A scene layer version can be published once the ArcGIS OAuth secret is in Key Vault. No code changes between routes.
 
@@ -470,7 +529,7 @@ Everything else is the same for all three: the model registry, versions, the lev
 
 **Zones are GeoJSON polygons in `core.zone.boundary`.** `kind` holds the zone type as the file gives it (a DWG layer name, a room category). Nexus colours by type only, never by a status.
 
-**Who converts the files.** For a scene layer, a person with ArcGIS Pro runs the conversion script of `02` section 6 and publishes the layer. For route B, the BIM team exports GLB. In both cases the plans and zones arrive as GeoJSON (the checklist in `02` section 4, with the extra list in section 12.7 below). Nexus itself does not convert Revit or IFC in phase 2. The worker only **checks** files: size, type, hash, a bounded parse.
+**Who converts the files.** For a scene layer, a person with ArcGIS Pro runs the conversion script of `02` section 6 and publishes the layer, reading the Revit file from the BIM team's storage. For route B, the worker converts (pending the research), or an admin uploads GLB files. In both cases the plans and zones arrive as GeoJSON (the checklist in `02` section 4, with the extra list in section 12.7 below). Nexus itself does not convert Revit or IFC in phase 2. The worker only **checks** files: size, type, hash, a bounded parse.
 
 ### 7.3 `trips`: vehicle movement
 
@@ -720,6 +779,7 @@ erDiagram
 | `0029_materials` | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
 | `0030_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (monthly partitions). `integration.daily_fact_day`. Source system `skadai`, not enabled. Settings `trips.*` and `manpower.*`. | Trips, manpower |
 | `0031_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Source system `hikvision`, not enabled. Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
+| `0032_bim_source` | *Proposed, pending the Autodesk API research.* Source system `autodesk_acc`, not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version`. `bim.model_version` gains `origin` and `source_version_id`. Settings `bim.source_*` and `bim.auto_publish`. The number is the next free one when it is written. | The bim connector |
 
 Each migration also adds its exact grants to `db/roles.sql` (section 8.11). The source system row of a biometric vendor is added by the migration that comes with that vendor's connector, because the vendor is not known yet.
 
@@ -857,6 +917,71 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 **Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb","blob_3dtiles"]`, `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 5000, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"` (`"enterprise"` if route A2 is ever chosen).
 
 **Partitioning:** none. **Retention:** every version is kept while the project is live. A retired version keeps its rows and its blobs. Return or deletion at project hand-over is a contract question for Ahmed (section 17.5).
+
+### 8.6a `bim` source catalogue (migration `0032_bim_source`)
+
+*Proposed, pending the Autodesk API research. Column names follow what the Data Management API is known to return. They are checked against a real hub before the migration is written.*
+
+The catalogue is a copy of what the source lists. The registry (8.6) is what Nexus shows. They are linked by two nullable columns, so either can exist without the other.
+
+**`bim.source_project`**: one row per project in the source (for Autodesk: one hub and one project).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | |
+| `source_system` | text FK `core.source_system` | `autodesk_acc` |
+| `external_id` | text | The source's project id |
+| `hub_external_id` | text | The source's hub (account) id |
+| `hub_name`, `name` | text | As reported |
+| `region` | text null | As reported by the source |
+| `project_id` | uuid null FK `core.project` | Set by an admin. Null = seen, not linked. |
+| `root_folder_external_id` | text null | Set by an admin to limit the walk to one folder |
+| `first_seen_at`, `last_seen_at`, `retired_at` | timestamptz | |
+
+Unique: (`source_system`, `external_id`). Index: (`project_id`) where not null.
+
+**`bim.source_item`**: one row per folder or model file.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | |
+| `source_project_id` | uuid FK | |
+| `external_id` | text | The source's lineage id of the folder or file |
+| `parent_id` | uuid null FK `bim.source_item` | The folder above |
+| `kind` | text | `folder` or `file` |
+| `name` | text | As named by the BIM team |
+| `path` | text | Folder path as text, for display and search |
+| `file_type` | text null | The extension as reported (`rvt`, `ifc`, `nwd`, `dwg`) |
+| `latest_version_no` | integer null | |
+| `tracked` | boolean default false | Set by an admin |
+| `model_id` | uuid null FK `bim.model` | The registry model made when it was tracked |
+| `first_seen_at`, `last_seen_at`, `retired_at` | timestamptz | |
+
+Unique: (`source_project_id`, `external_id`). Indexes: (`source_project_id`, `parent_id`), (`model_id`) where not null.
+
+**`bim.source_version`**: one row per version of a file.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | |
+| `source_item_id` | uuid FK | |
+| `external_id` | text | The source's version id |
+| `version_no` | integer | |
+| `source_created_at` | timestamptz | When the BIM team saved it |
+| `size_bytes` | bigint null | |
+| `authoring_version` | text null | For example the Revit release, as reported |
+| `model_version_id` | uuid null FK `bim.model_version` | The draft made from it, for a tracked file |
+| `first_seen_at` | timestamptz | |
+
+Unique: (`source_item_id`, `external_id`). No person name or email is stored.
+
+**Changes to the registry tables:** `bim.model_version` gains `origin` (`upload` or `source`, default `upload`) and `source_version_id` (uuid null FK). `integration.link_todo` gains the entity type `bim_source_project`.
+
+**Settings:** `bim.source_poll_minutes` 15, `bim.source_file_types` `["rvt","ifc"]`, `bim.source_max_depth` 12, `bim.auto_publish` false.
+
+**Partitioning:** none. **Retention:** kept while the source project is linked; rows are retired, never deleted. **Roles:** the worker reads and writes the catalogue. The API reads it and writes only the admin columns (`project_id`, `root_folder_external_id`, `tracked`, `model_id`).
+
+**Size:** 500 projects × about 2,000 folders and files × a few versions is a few million small rows at the design target. The walk is limited by file type, depth and folder.
 
 ### 8.7 `materials` schema
 
@@ -1048,7 +1173,7 @@ Camera status colours reuse `telemetry.status_map`, which is already keyed by so
 | `integration.sync_run`, `integration.cursor`, `integration.api_call` | Every run, read mark and outbound call of the new jobs. `sync_run.details` holds counts only, never a name, a plate or an id of a person. |
 | `integration.link_todo` | An unknown site, camera, status label or material status word. |
 | `events.event` | Camera events later, as reported. Not in this build. |
-| `audit.log` | New actions: `bim.model_created`, `bim.version_submitted`, `bim.version_published`, `bim.version_retired`, `bim.original_downloaded`, `bim.element_links_changed`, `materials.imported`, `materials.import_rejected`, `materials.status_labels_changed`, `cctv.stream_started`, `cctv.camera_changed`. |
+| `audit.log` | New actions: `bim.source_linked`, `bim.source_item_tracked`, `bim.model_created`, `bim.version_submitted`, `bim.version_published`, `bim.version_retired`, `bim.original_downloaded`, `bim.element_links_changed`, `materials.imported`, `materials.import_rejected`, `materials.status_labels_changed`, `cctv.stream_started`, `cctv.camera_changed`. |
 | `core.feature_flag` | `project.bim`, `project.materials`, `project.manpower` exist. `project.trips` and `project.cctv` are new. |
 
 ### 8.11 Database roles
@@ -1345,6 +1470,40 @@ sequenceDiagram
   API->>DB: one transaction, see the note
   Note over API,DB: Lock the project's materials. Upsert rows by serial number. Retire missing rows. Restore returning rows. Write package_history. Insert materials.import applied. Upsert core.project_module. Write audit materials.imported with the counts.
   API-->>WEB: 201 with the import and its counts
+```
+
+### 9.8a BIM: syncing models from the BIM team's storage
+
+*Proposed, pending the Autodesk API research.*
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant T as Timer or webhook
+  participant W as Worker job bim-source-sync
+  participant C as ModelSourceConnector
+  participant S as Autodesk Construction Cloud
+  participant DB as PostgreSQL
+  participant AD as Admin
+  participant API as Nexus API
+  T->>W: run, under the leader lock
+  W->>C: listHubs and listProjects
+  C->>S: read hubs and projects
+  S-->>C: hubs and projects
+  W->>DB: upsert bim.source_project
+  loop each linked source project
+    W->>C: listFolderTree, listItems, listVersions
+    C->>S: read folders, files, versions
+    S-->>C: pages
+    W->>DB: upsert source_item and source_version, retire what is gone
+    opt a tracked file has a new version
+      W->>DB: insert model_version as draft, origin source
+    end
+  end
+  W->>DB: write sync_run
+  AD->>API: link a project, track a file
+  API->>DB: set project_id, tracked, create bim.model, audit
+  AD->>API: attach delivery to the draft, submit, publish
 ```
 
 ### 9.9 The project panel under the map
@@ -1812,7 +1971,7 @@ Build one wrapper, like `<MapView>`. Pages never import a viewer library.
 
 ### 12.7 Files the BIM team hands over
 
-The checklist in `02` section 4 stands for the scene layer (route A1). Two things are added for Nexus itself, whatever the route:
+**Nothing here is required** (Ahmed, 2026-12-22). Nexus reads the models where the BIM team keeps them (section 7.2). The checklist in `02` section 4 and the list below are "nice to have": if the team can give any of it, the upload door takes it and the result is better sooner.
 
 - **Floor plans as GeoJSON**, one file per level, WGS 84, lines and polygons only. Exported from the Revit Floorplan dataset by the conversion script, or from the plan DWG.
 - **Zones as GeoJSON**, one file per model, WGS 84, one closed polygon per zone, with the properties `key` (stable), `name`, `kind` (the layer or room category as it is) and `level` (a level name, or empty for a site zone).
@@ -1850,6 +2009,9 @@ Each line is a fact the design leans on that no document or test has proved. Eac
 | V-6 | What SkadAI is and what it returns | The connector. The table and the API are built for the smallest useful shape. | P2-19 |
 | V-7 | The biometric vendor and whether it has a daily report | Counting in memory, or stored as reported | P2-20 |
 | V-8 | Whether the site has HikCentral or recorders only | Which half of the Hikvision connector is built first | P2-17 |
+| V-10 | That Innovo's Autodesk account can add an APS application with read access, and what it costs | The bim connector cannot run. The admin upload door still works. | The Autodesk API research, then P2-29 |
+| V-11 | Which derived formats Model Derivative gives for Revit, and whether levels, rooms and plans can be read through APS (AEC Data Model) for Innovo's hub and region | Levels, zones and plans come from the scene layer or an upload instead | The Autodesk API research |
+| V-12 | That ArcGIS Pro can read the team's Revit files straight from Autodesk Construction Cloud | The person converting downloads the file first | P2-21 |
 | V-9 | That the ArcGIS JS SDK sends our header for GLB and 3D Tiles requests through a request interceptor | The content route also accepts the ticket as a query value for those two kinds, with `Referrer-Policy: no-referrer` and no logging of the query | P2-09 |
 
 ---
@@ -1921,6 +2083,7 @@ Proposed text only. Nothing below is applied by this plan. Apply each change in 
 | `docs/04-tech-stack.md` | Add: Azure Blob SDK, `hls.js` (web), the media server image and its pinned version, an xlsx reader for the materials parser (chosen in P2-11 with a zip-size guard), `jose` for tickets (already used). |
 | `docs/05-file-structure.md` | Add `apps/media-gateway/`, `packages/connectors/skadai`, `hikvision`, `biometric-<vendor>`, `materials-sheet`, the new API module folders, the new worker jobs, `scripts/bim/` (the ArcGIS Pro conversion script), and the routes `/projects/:projectId/layout`, `/trips`, `/manpower`, `/materials`, `/cctv`. |
 | `docs/06-database.md` and `db/schema.sql` | Section 8 of this file, table by table, with each migration. Remove the matching lines from FUTURE TABLES. |
+| `docs/05`, `docs/06` (BIM source) | Add `packages/connectors/autodesk-aps`, the job `bim-source-sync` and the tables of section 8.6a, once the Autodesk research is in. |
 | `docs/07-datoms-integration.md` | No change. A new `docs/07b-other-sources.md` holds the shared connector behaviour of `03` section 3.4 and one section per source. |
 | `docs/08-auth-and-access.md` | Section 3: `cctv.view` leaves "Reserved" and is ticked for all five roles. `bim.view` and `media.read` stay reserved. Add the two-role rule and the ticket design. Section 6: "data is held only in Azure UAE North" becomes "data is held in Azure UAE North, except model scene layers, which are hosted in ArcGIS Online in the nearest region offered (Ahmed, 2026-12-22)". |
 | `docs/09-map-arcgis.md` | Section 6 "Future" becomes "Models, plans and zones": the viewer wrapper, the two access shapes, the level filter. |
@@ -1944,18 +2107,20 @@ Until each answer comes, the matching part is built on synthetic fixtures and it
 
 | # | Question to pass on | Needed by | Unblocks |
 |---|---|---|---|
-| Q-1 | **SkadAI.** What is it? We found nothing public. We need a contact, the API documents or a sample export, and a read-only key for Ghaf Woods. | 4 January | Real trips |
-| Q-2 | **Hikvision at Ghaf Woods.** Which product is on site (HikCentral and its version, recorders only, or Hik-Connect)? Who is the installer? Can they make a view-only account for Nexus and set each camera's sub-stream to H.264? Which cameras should be shown? | 4 January | CCTV |
-| Q-3 | **The network path to the site recorder.** Who runs the site network or VPN? For the laptop demo: can the laptop reach the recorder, from the site or office network or through a VPN client? For production: a site-to-site VPN, a small outbound agent box on site, or a path through an HQ HikCentral? What is the site's upload speed? | 4 January | CCTV. This is the one thing CCTV waits for. |
-| Q-4 | **Biometric system.** Which vendor and version? Where does its server run (site, HQ or cloud)? Does it have a daily attendance report by API? Which fields hold company and trade? Can we have a read-only account that cannot read templates? | 4 January | Real manpower |
-| Q-5 | **Materials.** Who at the site store owns the list (Royston's contact)? Can we have the current list as it is today, in its own format, and the status words they use? | 30 December | Real materials |
+| Q-1 | **SkadAI.** (1) What is it, and who is the contact? We found nothing public. (2) The API documents, or one sample export. (3) A read-only key for Ghaf Woods. | 4 January | Real trips |
+| Q-2 | **Hikvision at Ghaf Woods.** (1) Which product is on site (HikCentral, recorders only, or Hik-Connect)? (2) Who can give Nexus a view-only account? | 4 January | CCTV |
+| Q-3 | **The site network.** (1) Who runs the site network or VPN? (2) Can the demo laptop reach the recorder, from the site or office network or through a VPN client? | 4 January | CCTV. This is the one thing CCTV waits for. |
+| Q-4 | **Biometric system.** (1) Which product? (2) Where does its server run: site, HQ or cloud? (3) Who can give Nexus a read-only account? | 4 January | Real manpower |
+| Q-5 | **Materials.** (1) Who at the site store owns the long-lead list? (2) A copy of the list as it is today, in its own format. | 30 December | Real materials |
+
+Everything else (fields, formats, camera lists, stream settings, report types) we find out ourselves from the documents and by reading the systems once we have access.
 
 ### 17.2 Still needed from Ahmed for 15 January
 
 | # | Question | Needed by | Unblocks |
 |---|---|---|---|
-| Q-6 | **Model files.** Can David and Marwan send one sample building as Revit (2021 to 2026), with the project base point in real coordinates, plus the level list, the zoning DWG and the floor plan DWGs? Which coordinate system and vertical datum does Ghaf Woods use? Use the checklist in `02` section 4. | 30 December | The 3D model, plans and zones in the demo |
-| Q-7 | **Who runs ArcGIS Pro** to convert the model: David, Marwan or you? They need a Windows PC and the seat of 17.4. | 4 January | The scene layer |
+| Q-6 | **BIM team: three things only.** (1) Which Autodesk product and account hold the models (Autodesk Construction Cloud, Docs, BIM 360, Forma)? (2) Which project in it is Ghaf Woods? (3) Who can approve read-only access for the Nexus application on that account? Everything else (folders, files, versions, Revit release, coordinates, levels) Nexus reads from the project through the API. Nobody is asked to rename or prepare a file. | 30 December | The bim connector and the model in the demo |
+| Q-7 | **Who will run ArcGIS Pro** to publish the scene layer? They need a Windows PC and the seat of 17.4. | 4 January | The scene layer |
 | Q-8 | **Sample data in the demo.** If SkadAI or the biometric vendor has not answered by 8 January, the Trips and Manpower tabs have no real numbers. Two choices. (a) The demo shows no Trips and Manpower tabs. (b) The demo laptop shows them with made-up numbers and a clear "Sample data" label. Production never shows made-up numbers. Which one? We plan (b). | 8 January | What the demo shows |
 | Q-9 | **A go for live DATOMS on the demo laptop**, on the rehearsal day and the demo day. | 13 January | Live equipment and energy, and the blinking pins |
 
@@ -1979,6 +2144,7 @@ Ahmed confirmed these will be bought. None of them blocks the first build group.
 |---|---|---|---|
 | B-1 | **ArcGIS Pro**, one seat, on a Windows PC | Converting Revit models to building scene layers | 4 January for the demo model |
 | B-2 | **ArcGIS Online organisation** with one Creator (publisher) user and storage credits. Pick the nearest region offered when it is created. If Innovo already has one, the name of its administrator instead. | Hosting the scene layers (route A1) | 4 January |
+| B-10 | **Autodesk Platform Services access** for the Nexus application, and any paid usage it needs (for example Model Derivative jobs). The cost is being researched. | Reading models from the BIM team's storage | When the research arrives |
 | B-3 | **HikCentral Professional with the OpenAPI licence**, if the site has recorders only and more sites will follow | One camera API for all sites, instead of one connection per recorder | Not needed for the demo. Before the second site. |
 | B-4 | **SkadAI API access**, if their API is a paid tier | Trips | With Q-1 |
 | B-5 | **The biometric vendor's API module or licence**, if the API is licensed | Manpower | With Q-4 |
@@ -1990,7 +2156,6 @@ Ahmed confirmed these will be bought. None of them blocks the first build group.
 ### 17.5 Good to know, not blocking
 
 - Does the Ghaf Woods contract say anything about returning or deleting the design model at hand-over?
-- Are the Ghaf Woods models already in Autodesk Construction Cloud? If yes, ArcGIS Pro can read them from there.
 - Is there an ERP that holds purchase orders for long-lead items? It would be the later source for materials.
 - Who should be called if viewing data is ever leaked (a privacy contact)?
 
@@ -2019,6 +2184,7 @@ Ahmed confirmed these will be bought. None of them blocks the first build group.
 | Ahmed, 2026-12-22 | The map shows every project that comes from DATOMS. Nothing is picked by hand. A blink means live data. | Section 7.1. No project list or coordinates are typed in for the demo. |
 | Ahmed, 2026-12-22 | ArcGIS Pro, ArcGIS Online and any other licence will be bought. | Section 17.4 |
 | Ahmed, 2026-12-22 | Ahmed is asking the vendors (SkadAI, Hikvision and the site network, the biometric product, the materials list). Until they answer, build on synthetic fixtures and keep the connector tasks small, marked "waiting on vendor info". | Section 17.1, `docs/sprints/P2.md` |
+| Ahmed, 2026-12-22 | The BIM team is not asked to rename or prepare files. Nexus reads the models where they are kept, through a bim connector in the worker (hubs, projects, folders, versions; poll, and a webhook later). The registry stays independent of the delivery. The file checklist of `02` section 4 is "nice to have". The questions for the BIM team are general ones. The BIM route is marked "Proposed, pending the Autodesk API research". | Sections 7.2, 8.6a, 9.8a, 12.7, 17.2, ADR 0018, tasks P2-28 to P2-30 |
 | Ahmed, 2026-12-22 | Legal is fine. The safety rules stay: counts only, no templates, video only through the gateway with tickets and audit, no recording copies, recorder never on the internet, synthetic fixtures. | Sections 2, 13, proposed hard rules 14 to 16 |
 
 ### 18.2 Research questions for the orchestrator, resolved here
@@ -2081,4 +2247,7 @@ Ahmed confirmed these will be bought. None of them blocks the first build group.
 | A-11 | `materials.status_label` lets an admin pick a tone for a status word. | Like `telemetry.status_map`. Nexus never guesses what a word means. |
 | A-12 | Playback is in the contract and switched off. | It follows a person through a day. Turn it on by a setting when it is wanted. |
 | A-13 | Each camera has an `enabled` switch, off at first. | A per-camera stop, and cameras with an H.265 sub-stream would not play. |
+| A-15 | Synced source files are a catalogue. A file becomes a model only when an admin tracks it, and a new source version becomes a draft that an admin publishes. | The BIM team's folders hold work in progress. Nexus should not show a half-done design by itself. |
+| A-16 | The Autodesk webhook only wakes the sync job, and comes with the Azure stage. The timer is the base. | A webhook needs a public address, which the demo laptop does not have, and a poll is needed anyway to catch missed calls. |
+| A-17 | The catalogue stores no name or email of the person who saved a version. | It is not needed to show a model. |
 | A-14 | Manpower counting happens inside the connector package, and the worker job receives counts only. | The page type cannot carry a person, so a later change cannot leak one into the job, the logs or `sync_run`. |
