@@ -83,7 +83,7 @@ export const KNOWN_SETTINGS = {
     ...['WORKER_DATABASE_URL', 'DATOMS_LIVE', 'DATOMS_ORG_ID', 'DATOMS_MAX_SHARE_CEILING'],
     ...['DATOMS_TOKEN', 'DATOMS_MONTHLY_CREDIT_ALLOWANCE'],
   ],
-  job: [...SHARED, 'DATABASE_ADMIN_URL', 'PGPASSWORD'],
+  job: [...SHARED, 'DATABASE_ADMIN_URL', 'PGPASSWORD', 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID'],
 };
 /** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
 const FROM_VAULT = [
@@ -148,6 +148,22 @@ export function settingProblems(environment, { api, worker, job }) {
   expect(
     adminUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
     'job: DATABASE_ADMIN_URL must use sslmode=verify-full and hold no password',
+  );
+
+  // Optional (Q340): the first admin group of a new database. An id in small letters, never a name.
+  const bootstrapGroup = entry(job.env, 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID');
+  expect(
+    bootstrapGroup === undefined ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(bootstrapGroup.value ?? ''),
+    'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters',
+  );
+  // The tenant, the API registration and the web registration are three different ids (docs/08 section 2).
+  const ids = ['TENANT_ID', 'API_CLIENT_ID', 'WEB_CLIENT_ID'].map((n) =>
+    String(value(api.env, `ENTRA_${n}`) ?? '').toLowerCase(),
+  );
+  expect(
+    ids.some((id) => id === '') || new Set(ids).size === ids.length,
+    'api: ENTRA_TENANT_ID, ENTRA_API_CLIENT_ID and ENTRA_WEB_CLIENT_ID must be three different ids',
   );
 
   expect(

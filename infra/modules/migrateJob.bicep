@@ -31,6 +31,13 @@ param adminLoginItemName string
 @description('Password logins on the server (main.bicep postgresLocalLogins).')
 param localLogins bool
 
+@description('Object id of the Entra group of the Nexus administrators (main.bicep bootstrapAdminGroupId). Empty = not set.')
+param bootstrapAdminGroupId string = ''
+
+// The first admin group mapping of a new database (Q340, db/src/admin/bootstrap-admin.ts). An id, not a secret.
+var bootstrapEnv = empty(bootstrapAdminGroupId)
+  ? []
+  : [envValue('NEXUS_BOOTSTRAP_ADMIN_GROUP_ID', toLower(bootstrapAdminGroupId))]
 var vaultRefs = localLogins ? [kvReference(adminLoginItemName, keyVaultUri, identityId)] : []
 var passwordEnv = localLogins ? [envFromVault('PGPASSWORD', adminLoginItemName)] : []
 
@@ -84,7 +91,8 @@ resource job 'Microsoft.App/jobs@2024-03-01' = {
                 'postgresql://${uriComponent(postgresAdminLogin)}@${postgresFqdn}:5432/${databaseName}?sslmode=verify-full'
               )
             ],
-            passwordEnv
+            passwordEnv,
+            bootstrapEnv
           )
         }
       ]
