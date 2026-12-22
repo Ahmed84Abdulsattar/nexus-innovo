@@ -149,6 +149,7 @@
   4. Test with a user outside the Nexus groups: they must be refused.
   5. On sign-out: `queryClient.clear()` (drops the previous user's cached data) and `esriConfig.apiKey = undefined` through the map adapter (security review of S0-09, item I3, 2026-10-14).
   **State 2026-12-16:** not started. The web app has no MSAL package or code, only the local demo sign-in (`AUTH_MODE=dev`). Steps 1, 3 and 5 can be built and tested with a mocked MSAL before S0-04; steps 2 and 4 need the real app registration.
+  **State 2026-12-22 (branch `OPS-D-entra-signin`):** the server side is audited and finished (`docs/08` section 2, `apps/api/test/entra-signin.test.ts`). The web part is still not started; what to build is in `docs/proposals/web-signin-for-frontend.md`, the setup for Innovo IT in `docs/runbooks/entra-app-registration.md`.
 - **Output when done:** Users sign in with their Innovo Microsoft account
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Innovo: permissions

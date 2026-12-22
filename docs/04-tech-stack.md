@@ -85,7 +85,7 @@ Versions: use the current stable major at project start and pin exact versions i
 | `DATABASE_POOL_MAX` | api, worker | `10` |
 | `TEST_DATABASE_ADMIN_URL` | tests (`@nexus/db/testing`) | Administrator login of a throw-away server, e.g. `postgres://nexus@localhost:5432/postgres`. Each test file creates and drops its own database. When unset, the PostgreSQL integration tests are skipped with a warning. CI sets it for the `postgres:16` service. |
 | `PG_DUMP` | `pnpm db:check` | Optional full path to `pg_dump` (PostgreSQL 16 client). Otherwise found through `NEXUS_PG_BIN`, the portable install of `scripts/pg-local.ps1`, then `PATH`. |
-| `ENTRA_TENANT_ID` | api, web (`VITE_ENTRA_TENANT_ID`) | Innovo tenant GUID (public identifier, not a secret) |
+| `ENTRA_TENANT_ID` | api, web (`VITE_ENTRA_TENANT_ID`) | Innovo tenant GUID (public identifier, not a secret). Where the Entra values come from: `docs/runbooks/entra-app-registration.md` section 6. When `APP_ENV` is dev or prod, the tenant id and the two client ids must be the real ones: the placeholder ids of local sign-in are a startup error |
 | `ENTRA_API_CLIENT_ID` / `ENTRA_API_AUDIENCE` | api | `nexus-api` app id / `api://nexus-api` |
 | `ENTRA_JWKS_URL` | api | Optional, and an override is accepted **only when `APP_ENV=local`**; elsewhere it must be unset or exactly the default. Default: `https://login.microsoftonline.com/<ENTRA_TENANT_ID>/discovery/v2.0/keys`. The API accepts both `ENTRA_API_AUDIENCE` and `ENTRA_API_CLIENT_ID` as the token `aud` (see Q29). |
 | `VITE_ENTRA_API_SCOPE` | web | `api://nexus-api/access_as_user` (the scope MSAL requests; matches `ENTRA_API_AUDIENCE`) |
