@@ -32,14 +32,14 @@ One release per environment runs at a time; a second one waits. A running releas
 1. **Protect `main` and the name `main`** (repository rulesets):
    - branch `main`: changes only by pull request with at least one review, the checks `ci`, `bicep`, `secrets`, `audit` and `workflows` must pass, no force push, no deletion, no bypass;
    - tags: nobody may create a tag named `main`.
-2. **Two GitHub environments**, `dev` and `prod`. Both: "Deployment branches and tags" = "Selected branches and tags" with exactly one rule, the branch `main`. `prod` also: at least one **required reviewer**, "Prevent self-review" on, and "Allow administrators to bypass" off. The workflows check all of this and refuse to start otherwise. So a prod release always needs **two people**. On a private repository, required reviewers need a GitHub plan that has them (Q293).
-3. **One Entra app registration per environment** for the pipeline, with a **federated credential** and no client secret: issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, subject `repo:<owner>/<repository>:environment:dev` (or `prod`).
+2. **Three GitHub environments**, `dev`, `prod` and `scan`. All three: "Deployment branches and tags" = "Selected branches and tags" with exactly one rule, the branch `main`. `scan` is only for the weekly image scan (`weekly-scan.yml`): it needs no reviewer, and its identity can only pull images (step 6). `prod` also: at least one **required reviewer**, "Prevent self-review" on, and "Allow administrators to bypass" off. The workflows check all of this and refuse to start otherwise. So a prod release always needs **two people**. On a private repository, required reviewers need a GitHub plan that has them (Q293).
+3. **One Entra app registration per environment** for the pipeline (three: dev, prod, scan), with a **federated credential** and no client secret: issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, subject `repo:<owner>/<repository>:environment:dev` (or `prod`, or `scan`). Never give one registration two subjects: the scan must not be able to sign in as the dev pipeline.
 4. **Variables of each GitHub environment** (ids and names, not secrets):
 
    | Variable | Value |
    |---|---|
-   | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | The pipeline identity of step 3 |
-   | `REGISTRY_NAME` | The registry of this environment, for example `crnexusdev` |
+   | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | The pipeline identity of step 3. `scan` needs only these three and `REGISTRY_NAME` |
+   | `REGISTRY_NAME` | The registry of this environment, for example `crnexusdev`. For `scan`: the **dev** registry |
    | `SOURCE_REGISTRY_NAME` | **prod only:** the exact name of the dev registry, the only one prod copies from |
    | `EXPECTED_API_ORIGIN`, `EXPECTED_SIGN_IN_ORIGIN`, `EXPECTED_ENTRA_TENANT_ID`, `EXPECTED_ENTRA_API_SCOPE`, `EXPECTED_ENTRA_WEB_CLIENT_ID` | The same values as in step 5. The release compares the finished web app with them, so a wrong or changed repository variable stops the release |
 
@@ -57,6 +57,7 @@ One release per environment runs at a time; a second one waits. A running releas
    - AcrPush on the registry;
    - read the deployment token of the Static Web App (`Microsoft.Web/staticSites/listSecrets/action` and `read`), through a small custom role;
    - prod only: AcrPull on the **dev** registry and `Microsoft.ContainerRegistry/registries/importImage/action` on the prod registry.
+   - **The identity of `scan` gets none of the rights above.** Its only right is **AcrPull on the dev registry** (scope: the registry, not the resource group). It cannot push, change an app or read a secret.
 
    These rights are close to the rights of the apps themselves: who can change an app's image can read what the app reads. So a release needs `main`, and prod needs an approval. The exact role list is **reasoned, not tested**.
 
@@ -67,7 +68,11 @@ One release per environment runs at a time; a second one waits. A running releas
    1. Run `azure-environment.md` 4.1 step 1 with `NEXUS_MIGRATE_IMAGE` unset (dev starts with the placeholder image). This creates the registry.
    2. Start `deploy-dev` with **push_only** ticked. It builds, scans, pushes and stops. The summary page of the run shows the three image names.
    3. Export the three names and run the template again as in 4.2, **with `NEXUS_DEPLOY_APPS=false`**, so the migrate job gets its image.
-3. Go on with `azure-environment.md` 4.1 from step 2: run the migrate job (without arguments it migrates, then seeds), create the logins, deploy the apps.
+3. Go on with `azure-environment.md` 4.1 in this order (the database is signed in to with Entra identities, Q103; no app login and no database password is created):
+   1. check the Entra administrators of the database server (step 2);
+   2. open the ops container (step 3);
+   3. create the database roles, then run the migrate job (step 4; without arguments it migrates, then seeds);
+   4. deploy the apps (step 7).
 4. Start `deploy-dev` again, normally. From now on section 4 is all you need.
 5. Do the checks of `azure-environment.md` section 7 and of `runbook.md` section 8.
 
@@ -149,6 +154,9 @@ While the worker is stopped, no DATOMS value is read. The live map shows old val
 - The worker image holds the recorded DATOMS answers, also in prod. Accepted in the security review (L6): prod must run the very image that ran in dev, the recordings hold no token, and the worker refuses to use them in prod.
 - The way back also uses today's checks and today's health address. When `HEALTH_PATH` changes, an image from before that change fails the smoke test.
 - `.dockerignore` keeps every `.env` file out of a build, and the Dockerfiles still stop when they find one. A new file that an image needs must not match a line of `.dockerignore`: read its comments first.
+- **Update pull requests of Renovate are reviewed by a person, always.** Nothing merges by itself. Two kinds need a closer look, because the 7-day waiting time does not protect them:
+  - a **security fix** is proposed at once, without the 7 days. Read what changed in the package before you merge. If pnpm refuses it as too young, name the package under `minimumReleaseAgeExclude` in `pnpm-workspace.yaml` in the same pull request, and remove the entry afterwards;
+  - a **digest-only** update (Microsoft's upload client, the Node and distroless base images, an action) has no version number and no release notes. Check the new digest at its publisher before you merge, then release to dev first.
 - **When `weekly-scan` or the `audit` job fails:** a problem became known in a package or in a released image. Read the log: it names the package and the fixed version. Take the Renovate pull request for it, or add an override in `pnpm-workspace.yaml`, then release. A secret found in an image is an incident: `runbook.md` 7.6.
 - **The web app may reach only the ArcGIS hosts named in `staticwebapp.config.json`** (section 7.4 has the table). A new map layer on another host shows nothing until its host is added there.
 
@@ -163,9 +171,9 @@ In plain words: what must exist, and who gives it. Nothing here can be done by a
 - [ ] **Azure subscription and access.** A subscription for Nexus in the region UAE North, and a person with the Owner role on it for the first set-up (`azure-environment.md` section 2). Tell us who that person is.
 - [ ] **Sizes and cost (Q106).** Say yes to the sizes of dev and prod in Q106, or change them. They decide the monthly bill; the database of prod is the largest part.
 - [ ] **GitHub plan and a second approver (Q293).** The repository must be in a GitHub organisation whose plan has "required reviewers" for a private repository. Name a second person who approves a prod release: the person who starts a release cannot approve it.
-- [ ] **GitHub settings, once** (section 2): protect `main`, create the environments `dev` and `prod`, and make the checks `ci`, `bicep`, `secrets`, `audit` and `workflows` required for a pull request.
+- [ ] **GitHub settings, once** (section 2): protect `main`, create the environments `dev`, `prod` and `scan`, and make the checks `ci`, `bicep`, `secrets`, `audit` and `workflows` required for a pull request.
 - [ ] **Renovate.** Install the Renovate GitHub app on the repository (free). It then opens update pull requests every Monday (`renovate.json`).
-- [ ] **Entra app registrations by Innovo IT** (Q25, Q26): the Nexus web app and API (`entra-app-registration.md`), and one pipeline identity per environment (section 2 step 3). The web app needs two redirect addresses: the site itself and `/auth-redirect.html`, written exactly so.
+- [ ] **Entra app registrations by Innovo IT** (Q25, Q26): the Nexus web app and API (`entra-app-registration.md`), and three pipeline identities: dev, prod and the pull-only `scan` (section 2 step 3). The web app needs two redirect addresses: the site itself and `/auth-redirect.html`, written exactly so.
 - [ ] **ArcGIS key** (Q4, Q23): one key per environment from Innovo's ArcGIS account, with basemaps, elevation and 3D only (`arcgis-key.md`).
 - [ ] **DATOMS production key.** The contract key, for prod only. Dev never gets a key (ADR 0005). It goes straight into Key Vault (`azure-environment.md` 4.1), never into a mail or a chat.
 - [ ] **Alerts (Q294).** Decided for now: no alerts. When they are wanted, give a shared mailbox, not personal addresses (L10 below).
@@ -177,10 +185,12 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 
 - [x] **L4, `.dockerignore`** (Q295, Ahmed: block them all): `.env` files in every folder, keys, `.npmrc`, `.claude`, `.husky`, `infra`, `tests` and the web sources stay out of a build. No test: no image was built.
 - [x] **L5, secret scan:** a CI job `secrets` (gitleaks, whole history, `.gitleaks.toml`) and a step "Scan for secrets" in `deploy-dev` (Trivy, `.github/trivy-secret.yaml`). Both without a severity filter, both with a rule for the DATOMS token.
-- [x] **L7, CSP:** `*.arcgis.com` is replaced by nine named hosts.
+- [x] **L7, CSP:** `*.arcgis.com` is replaced by seven named hosts. `www` and `cdn` are left out on purpose (7.4).
 - [x] **L8, sign-in:** `/auth-redirect.html` is an empty page with its own `frame-ancestors 'self'`. The general rule is still `'none'`.
 - [x] **L11, packages:** `renovate.json`, a CI job `audit` (`pnpm audit --audit-level high`), and `weekly-scan.yml` (every Monday: the audit, and a scan of the released images by digest).
-- [x] **L3, the rest:** the settings check refuses an app or job with more than one container, or with an init container, and every CORS origin that is not the web app of the same environment.
+- [x] **L3, the rest:** the settings check refuses an app or job with more than one container, or with an init container, and every CORS origin that is not the web app of the same environment. Since the second review also: a CORS policy on the ingress, a secret that is not a Key Vault reference, Dapr, and any volume.
+- [x] **Second review (2026-12-22), in the files:** the weekly scan signs in through its own environment `scan` with a pull-only identity; pnpm takes no version younger than 7 days (`minimumReleaseAge`); the secret scan allow-list names exact files and one exact line of `ci.yml`; a release checks that `auth-redirect.html` is there, holds no script and answers with its own headers.
+- [x] **Q103, database sign-in with Entra identities: built, pending a real run** (7.4, "Database sign-in"). `database-entra-auth.md` is its runbook.
 - [x] **actionlint:** a CI job `workflows` runs it on every pull request. The workflows were read by hand for the same faults; none was found.
 
 ### 7.3 Open: needs a decision by a person
@@ -188,6 +198,7 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 - [ ] **L10, alert receivers:** their addresses stay readable in the deployment history of the resource group. Use a shared mailbox, not personal addresses. Waits for Q294.
 - [ ] **Info, emergency path** ("Without GitHub", section 4): whoever has the Azure rights can release without an approval and without the checks of the workflows. Decide who has these rights, and whether an alert on changes outside the pipeline is wanted.
 - [ ] **Info, deployment token of the Static Web App:** it does not expire, and whoever can read it can replace the whole web app. The pipeline reads it for each release and stores it nowhere. Decide who may read it. Renew it after any suspicion: `az staticwebapp secrets reset-api-key`.
+- [ ] **Weekly scan: the environment `scan` and its identity exist** (section 2 steps 2, 3, 4 and 6), and somebody has looked at the role list of that identity: AcrPull on the dev registry, nothing else. Until then `weekly-scan` fails after the first release, on purpose.
 - [ ] **Sign-in: the Entra registrations exist and `entra-app-registration.md` section 7 passed on dev.**
 - [ ] **Sign-in: the first admin mapping is in the database (Q340).**
 - [ ] **Sign-in: `aud` narrowed to the form the real token has (Q29).**
@@ -207,8 +218,12 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 - [ ] **actionlint:** the job `workflows` passes. It was never run on these files.
 - [ ] **`pnpm audit`:** the job `audit` passes. It was not run here. A finding without a fix needs an override in `pnpm-workspace.yaml` or a decision.
 - [ ] **Renovate:** its first run accepts `renovate.json` (it opens an issue when the file has a fault) and finds the tool images in the `docker run` lines.
-- [ ] **`weekly-scan`:** after the first release, start it by hand once: it finds the records, pulls from the dev registry and scans. It uses the GitHub environment `dev`, so each run shows as a deployment of dev in GitHub; nothing is deployed.
-- [ ] **L3:** `az staticwebapp show` answers with `defaultHostname` and `customDomains` as the check expects, and the `length(...)` queries work on a real app.
+- [ ] **`weekly-scan`:** after the first release, start it by hand once: it finds the records, pulls from the dev registry and scans. It uses the GitHub environment `scan`, so each run shows as a deployment of `scan` in GitHub; nothing is deployed. Prove that AcrPull alone is enough for `az acr login`; if Azure asks for more, add Reader on the registry only.
+- [ ] **L3:** `az staticwebapp show` answers with `defaultHostname` and `customDomains` as the check expects, and the `length(...)` queries work on a real app. The fields `corsPolicy`, `dapr.enabled`, `volumes` and `secrets[].keyVaultUrl` come back as the check expects for the apps the template creates (no CORS policy, no Dapr, no volume, every secret with a Key Vault address).
+- [ ] **Every pinned action commit and image digest is the one its publisher shows**, before the first run: the `uses:` lines of the workflows, the `FROM` lines of the three Dockerfiles, and the Trivy, gitleaks, actionlint and upload-client images in the `docker run` lines. They were written without a run; a wrong one fails at its first use, a forged one would not.
+- [ ] **`postgres:16-bookworm` in `ci.yml` has no digest.** No file of the repository held one to copy. Take Renovate's first pull request that pins it (`docker:pinDigests`), after checking the digest at Docker Hub. The container holds test data only.
+- [ ] **`az bicep install --version v0.49.2` in `ci.yml`** downloads the Bicep program at each run, by version and without a checksum. The job has no Azure sign-in and no secret. Decide whether that is enough, or add a checksum of the download.
+- [ ] **`minimumReleaseAge`:** `pnpm install --frozen-lockfile` passes in CI and in the image builds with the 7-day rule. On a laptop it passed for all 1012 entries of the lockfile.
 - [ ] **L7, the ArcGIS hosts.** With a real key, open the portfolio map and a project map in 2D, Satellite and 3D, with the browser console open. A line "Refused to connect to ..." or "Refused to load the image ..." names a missing host: add it to `staticwebapp.config.json` and to the test. Then compare the network list with this table and remove what was never called.
 
   | Host (`.arcgis.com`) | Used for | State |
@@ -220,10 +235,22 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
   | `elevation3d` | 3D ground | named in the SDK code; **confirm** |
   | `basemaps3d` | 3D buildings (`settings.ts`) | in our code; **confirm with the key's 3D right** |
   | `basemaps-api` | 2D vector tiles of older style addresses | **may be unused: confirm or remove** |
-  | `cdn` | style files and icons of Esri's basemap items | **may be unused: confirm or remove** |
-  | `www` | the ArcGIS portal (`sharing/rest`) | **may be unused: confirm or remove** |
+  | `cdn` | style files and icons of Esri's basemap items | **not allowed. Add back only if the real-key run needs it** |
+  | `www` | the ArcGIS portal (`sharing/rest`) | **not allowed. Add back only if the real-key run needs it** |
 
-- [ ] **L8:** a silent renewal works in a browser: the hidden frame ends on `/auth-redirect.html` and the console shows no frame error. If the MSAL version that S0-08 installs needs a script on that page, add only that script, and give the route `script-src 'self'`.
+  `cdn.arcgis.com` and `www.arcgis.com` also serve the items of every other ArcGIS customer, so they stay out unless the map does not work without them. If one must come back, add it to `connect-src` only (and `cdn` to `img-src` only if an image is refused), and change the test with it.
+
+- [ ] **L8:** a silent renewal works in a browser: the hidden frame ends on `/auth-redirect.html` and the console shows no frame error. The header check at the end of a release (`release.yml`) passes on the real host for `/` and for `/auth-redirect.html`. If the MSAL version that S0-08 installs needs a script on that page, add only that script, and give the route `script-src 'self'`.
+
+**Database sign-in with Entra identities (Q103), built and never run**
+
+- [ ] Both parameter files have `databaseAuth='entra'`; the api, the worker and the migrate job have `DATABASE_AUTH=entra`; there is no `PGPASSWORD` and no `database-url-*` secret.
+- [ ] `az postgres flexible-server ad-admin list` shows only `id-nexus-<env>-migrate` and `id-nexus-<env>-ops` (plus the break-glass group, if Q107 names one).
+- [ ] `db-entra-principals.sh <env> check` prints `ready:`.
+- [ ] The logs of the migrate job and of the worker show the sign-in with an Entra token; `pg_stat_activity` shows the identity names and no `nexusadmin`.
+- [ ] In prod, password logins are off: `postgresLocalLogins=false`, `passwordAuth` is `Disabled`, and the old grant on the administrator password is removed (`database-entra-auth.md` section 6).
+- [ ] The points of `database-entra-auth.md` section 10 are confirmed on dev.
+- [ ] The settings check of a release (`release.mjs`) accepts the apps with these settings: its lists of known settings and of Key Vault secrets must match what the Entra templates write.
 
 **Closed in the files on 2026-12-17, to be proven**
 
