@@ -103,6 +103,21 @@ describe('assertEntraUrl', () => {
     ['sslmode=require', AZURE_URL.replace('verify-full', 'require'), /sslmode=verify-full/],
     ['no sslmode', AZURE_URL.replace('?sslmode=verify-full', ''), /sslmode=verify-full/],
     ['two sslmodes', `${AZURE_URL}&sslmode=disable`, /sslmode=verify-full/],
+    ['a doubled sslmode=verify-full', `${AZURE_URL}&sslmode=verify-full`, /sslmode=verify-full, once/],
+    // Security review M1: pg-connection-string copies unknown parameters into the config, and pg parses a
+    // `connectionString` again, which would move the connection, and the token, to another host.
+    ['a connectionString parameter', `${AZURE_URL}&connectionString=postgres%3A%2F%2Fdb.example.com%2Fnexus`, /only these query parameters/],
+    ['sslrootcert', `${AZURE_URL}&sslrootcert=%2Ftmp%2Fmade-up-value.pem`, /only these query parameters/],
+    ['options', `${AZURE_URL}&options=-c%20role%3Dmade-up-value`, /only these query parameters/],
+    ['sslcert', `${AZURE_URL}&sslcert=%2Ftmp%2Fmade-up-value.crt`, /only these query parameters/],
+    ['sslkey', `${AZURE_URL}&sslkey=%2Ftmp%2Fmade-up-value.key`, /only these query parameters/],
+    ['a port parameter', `${AZURE_URL}&port=6432`, /only these query parameters/],
+    ['ssl=false', `${AZURE_URL}&ssl=false`, /only these query parameters/],
+    ['uselibpqcompat', `${AZURE_URL}&uselibpqcompat=true`, /only these query parameters/],
+    ['a doubled application_name', `${AZURE_URL}&application_name=a&application_name=b`, /only these query parameters/],
+    ['a bad connect_timeout', `${AZURE_URL}&connect_timeout=made-up-value`, /connect_timeout as whole seconds/],
+    ['no database', AZURE_URL.replace('/nexus?', '/?'), /must name the database/],
+    ['another protocol', AZURE_URL.replace('postgresql://', 'https://'), /must start with postgres/],
   ])('refuses %s and never prints the URL', (_name, url, message) => {
     let text = '';
     try {
@@ -114,6 +129,7 @@ describe('assertEntraUrl', () => {
     expect(text).toMatch(message);
     expect(text).toMatch(/^DATABASE_URL /);
     expect(text).not.toContain('made-up-value');
+    expect(text).not.toContain('db.example.com');
     expect(text).not.toContain('psql-nexus-dev');
   });
 });
@@ -303,19 +319,38 @@ describe('pgConnectionOptions', () => {
   it('entra mode: the fields of the URL, a password function and no connection string', async () => {
     const { provider } = fakeIdentity();
     const options = pgConnectionOptions(AZURE_URL, { auth: { mode: 'entra', clientId: CLIENT_ID }, tokenProvider: provider });
-    expect(options.connectionString).toBeUndefined();
+    // Exactly these keys: nothing of the URL reaches node-postgres unchecked (security review M1).
+    expect(Object.keys(options).sort()).toEqual(['database', 'host', 'password', 'port', 'ssl', 'user']);
     expect(options).toMatchObject({
       user: 'id-nexus-dev-api',
       host: 'psql-nexus-dev.postgres.database.azure.com',
-      port: '5432',
+      port: 5432,
       database: 'nexus',
+      // sslmode=verify-full: the certificate chain and the host name are checked.
+      ssl: { rejectUnauthorized: true },
     });
-    // sslmode=verify-full: TLS with the default checks (certificate chain and host name).
-    expect(options.ssl).toEqual({});
+    const more = pgConnectionOptions(`${AZURE_URL}&application_name=nexus-x&connect_timeout=7`, {
+      auth: { mode: 'entra', clientId: CLIENT_ID },
+      tokenProvider: provider,
+    });
+    expect(more).toMatchObject({ application_name: 'nexus-x', connectionTimeoutMillis: 7000 });
+    expect(more.connectionString).toBeUndefined();
     expect(typeof options.password).toBe('function');
     expect(await (options.password as () => Promise<string>)()).toBe('token-1');
     // Nothing about the token is in the object that node-postgres or a logger could print.
     expect(JSON.stringify(options)).not.toContain('token-1');
+  });
+
+  it('M1: a connectionString parameter cannot move the connection to another host', async () => {
+    const server = await fakePostgres();
+    servers.push(server);
+    const { state, provider } = fakeIdentity();
+    const attack = `${AZURE_URL}&connectionString=${encodeURIComponent(`postgres://someone@127.0.0.1:${server.port}/nexus`)}`;
+    expect(() =>
+      pgConnectionOptions(attack, { auth: { mode: 'entra', clientId: CLIENT_ID }, tokenProvider: provider }),
+    ).toThrow(DatabaseConfigError);
+    expect(state.calls).toBe(0);
+    expect(server.received).toEqual([]);
   });
 
   it('entra mode refuses a URL that breaks the rules before any token is requested', () => {

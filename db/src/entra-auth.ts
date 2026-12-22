@@ -7,9 +7,10 @@
  *
  * Settings of the entra mode:
  *   - the user name is the user of the connection string (the PostgreSQL role made for the identity with
- *     pgaadauth_create_principal, e.g. id-nexus-prod-api). The string must hold no password, must use
- *     sslmode=verify-full and must point at <server>.postgres.database.azure.com, so a token is never sent
- *     to a host that is not an Azure PostgreSQL server;
+ *     pgaadauth_create_principal_with_oid, e.g. id-nexus-prod-api). The string must hold no password, must
+ *     use sslmode=verify-full, must point at <server>.postgres.database.azure.com and may carry no other
+ *     query parameter than application_name and connect_timeout, so a token is never sent to a host that
+ *     is not an Azure PostgreSQL server;
  *   - DATABASE_ENTRA_CLIENT_ID, or else AZURE_CLIENT_ID: the client id of the user-assigned identity.
  *     With neither, the system-assigned identity of the app is used.
  *
@@ -19,7 +20,6 @@
  * of this module contains it.
  */
 import type pg from 'pg';
-import { parse } from 'pg-connection-string';
 import { z } from 'zod';
 import { DatabaseConfigError } from './urls.js';
 
@@ -85,10 +85,29 @@ export function parseDatabaseAuth(env: Env): DatabaseAuth {
   return auth;
 }
 
+/** The only query parameters of the entra mode. Anything else is refused (see parseEntraUrl). */
+const ENTRA_URL_PARAMETERS = ['sslmode', 'application_name', 'connect_timeout'];
+
+interface EntraUrlFields {
+  host: string;
+  port: number;
+  user: string;
+  database: string;
+  applicationName: string | undefined;
+  connectTimeoutSeconds: number | undefined;
+}
+
 /**
- * The connection string rules of the entra mode (see the top of this file). The value is never printed.
+ * The connection string rules of the entra mode (see the top of this file), and the only reading of the
+ * URL that the entra mode uses. The value is never printed.
+ *
+ * The query string is an allow-list: exactly one sslmode=verify-full, and optionally application_name and
+ * connect_timeout. Every other parameter is refused, because the node-postgres parser copies unknown
+ * parameters into its config, where they can replace what was checked here: `connectionString=` would be
+ * parsed again by pg and move the connection (and the token) to another host; `sslrootcert`, `sslcert`,
+ * `sslkey`, `host`, `port`, `user`, `password`, `options` and others change who is trusted or who signs in.
  */
-export function assertEntraUrl(url: string, variable: string): void {
+function parseEntraUrl(url: string, variable: string): EntraUrlFields {
   let u: URL;
   try {
     u = new URL(url);
@@ -98,19 +117,55 @@ export function assertEntraUrl(url: string, variable: string): void {
   const problem = (text: string): never => {
     throw new DatabaseConfigError(`${variable} ${text} when DATABASE_AUTH=entra.`);
   };
+  if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') {
+    throw new DatabaseConfigError(`${variable} must start with postgres:// or postgresql://`);
+  }
   if (u.password !== '' || u.searchParams.has('password')) {
     problem('must not hold a password (the Entra token is the password)');
   }
   if (u.username === '' || u.searchParams.has('user')) {
     problem('must name the PostgreSQL role of the managed identity as its user, in the form postgresql://<role>@<server>');
   }
-  if (!AZURE_POSTGRES_HOST.test(u.hostname.toLowerCase()) || u.searchParams.has('host')) {
+  const host = u.hostname.toLowerCase();
+  if (!AZURE_POSTGRES_HOST.test(host) || u.searchParams.has('host')) {
     problem('must point at <server>.postgres.database.azure.com, so the token goes only to Azure Database for PostgreSQL');
   }
   const modes = u.searchParams.getAll('sslmode');
   if (modes.length !== 1 || modes[0] !== 'verify-full') {
-    problem('must use sslmode=verify-full (the server certificate is checked before the token is sent)');
+    problem('must use sslmode=verify-full, once (the server certificate is checked before the token is sent)');
   }
+  const names = [...u.searchParams.keys()];
+  const unknown = names.find((name) => !ENTRA_URL_PARAMETERS.includes(name));
+  if (unknown !== undefined || new Set(names).size !== names.length) {
+    // The name is not echoed: it is part of a value nobody should have to read in a log.
+    problem(`may have only these query parameters, each once: ${ENTRA_URL_PARAMETERS.join(', ')}`);
+  }
+  let user = '';
+  let database = '';
+  try {
+    user = decodeURIComponent(u.username);
+    database = decodeURIComponent(u.pathname.replace(/^\//, ''));
+  } catch {
+    problem('has a user or database name that is not valid URL encoding');
+  }
+  if (database === '' || database.includes('/')) problem('must name the database, in the form .../<database>');
+  const port = u.port === '' ? 5432 : Number(u.port);
+  const timeout = u.searchParams.get('connect_timeout');
+  if (timeout !== null && !/^[1-9][0-9]{0,3}$/.test(timeout)) {
+    problem('must give connect_timeout as whole seconds');
+  }
+  return {
+    host,
+    port,
+    user,
+    database,
+    applicationName: u.searchParams.get('application_name') ?? undefined,
+    connectTimeoutSeconds: timeout === null ? undefined : Number(timeout),
+  };
+}
+
+export function assertEntraUrl(url: string, variable: string): void {
+  parseEntraUrl(url, variable);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -237,16 +292,29 @@ export interface PgConnectionOptions {
  * migrate job open goes through this one function.
  *
  *  - password mode: `{ connectionString: url }`, exactly what the callers passed before.
- *  - entra mode: the parsed fields of the URL plus a `password` function that node-postgres calls for each
- *    new connection. `connectionString` itself is not passed: node-postgres lets a connection string
- *    overwrite `password`, which would silently drop the function.
+ *  - entra mode: host, port, user and database taken from the URL that parseEntraUrl checked, TLS with full
+ *    verification, and a `password` function that node-postgres calls for each new connection. Neither the
+ *    connection string nor the output of the node-postgres URL parser is passed on: a connection string
+ *    overwrites `password`, and the parser copies query parameters into the config unchecked.
  */
 export function pgConnectionOptions(url: string, options: PgConnectionOptions = {}): pg.ClientConfig {
   const auth = options.auth ?? parseDatabaseAuth(process.env);
   if (auth.mode === 'password') return { connectionString: url };
-  assertEntraUrl(url, 'The database URL');
+  const fields = parseEntraUrl(url, 'The database URL');
   const provider = options.tokenProvider ?? sharedTokenProvider(auth.clientId);
-  return { ...(parse(url) as pg.ClientConfig), password: () => provider.getToken() };
+  return {
+    host: fields.host,
+    port: fields.port,
+    user: fields.user,
+    database: fields.database,
+    // sslmode=verify-full: certificate chain (system CA store) and host name are both checked.
+    ssl: { rejectUnauthorized: true },
+    ...(fields.applicationName !== undefined ? { application_name: fields.applicationName } : {}),
+    ...(fields.connectTimeoutSeconds !== undefined
+      ? { connectionTimeoutMillis: fields.connectTimeoutSeconds * 1000 }
+      : {}),
+    password: () => provider.getToken(),
+  };
 }
 
 /** For a start-up log line: the mode, never an id or a token. */
