@@ -2750,7 +2750,11 @@ components:
         levelRef: { type: [string, 'null'] }
         contentType: { type: string }
         sizeBytes: { type: integer, minimum: 1 }
-        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          # P2-34: the mock makes an answer without an example from the schema and cannot follow a pattern.
+          example: 3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a
         state: { type: string, enum: [pending, uploaded, clean, rejected] }
         rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `bad_glb_header`, `too_large`, `hash_mismatch`.' }
     ModelVersionManifest:
