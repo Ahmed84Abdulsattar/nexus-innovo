@@ -237,6 +237,39 @@ test('unsafe settings stop the release before anything changes', async () => {
   assert.equal(settingProblems('prod', variables('dev')).length, 6);
 });
 
+test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings without a password', () => {
+  const role = (name) => `postgresql://id-nexus-dev-${name}@db.example:5432/nexus?sslmode=verify-full`;
+  const entra = () => {
+    const state = variables('dev');
+    const swap = (list, name, value) => {
+      list.splice(list.findIndex((v) => v.name === name), 1, { name, value });
+      list.push({ name: 'DATABASE_AUTH', value: 'entra' });
+    };
+    swap(state.api.env, 'DATABASE_URL', role('api'));
+    swap(state.worker.env, 'WORKER_DATABASE_URL', role('worker'));
+    swap(state.job.env, 'DATABASE_ADMIN_URL', role('migrate'));
+    state.job.env = state.job.env.filter((v) => v.name !== 'PGPASSWORD');
+    state.job.env.push({ name: 'AZURE_CLIENT_ID', value: 'client-id' });
+    return state;
+  };
+  assert.deepEqual(settingProblems('dev', entra()), []);
+
+  const find = (list, name) => list.find((v) => v.name === name);
+  const cases = [
+    [(s) => (find(s.api.env, 'DATABASE_URL').value = 'postgresql://a:plain-key@db.example/nexus?sslmode=verify-full'), /api: DATABASE_URL must use/],
+    [(s) => (find(s.worker.env, 'WORKER_DATABASE_URL').value = 'postgresql://a@db.example/nexus'), /worker: WORKER_DATABASE_URL must use/],
+    [(s) => s.job.env.push({ name: 'PGPASSWORD', secretRef: 'postgres-admin-password' }), /job: PGPASSWORD must not be set/],
+    [(s) => (find(s.api.env, 'DATABASE_AUTH').value = 'none'), /api: DATABASE_AUTH must be entra or not set/],
+  ];
+  for (const [change, message] of cases) {
+    const state = entra();
+    change(state);
+    const problems = settingProblems('dev', state);
+    assert.ok(problems.some((p) => message.test(p)), `${message} not in: ${problems.join(' | ')}`);
+    assert.ok(!problems.join(' ').includes('plain-key'), 'a problem names the setting, not its value');
+  }
+});
+
 test('bad input stops the release before anything changes', async () => {
   const cases = [
     { apiImage: 'crnexusdev.azurecr.io/nexus-api:latest' },

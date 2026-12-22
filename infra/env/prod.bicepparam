@@ -41,6 +41,10 @@ param postgresStorageGb = 256
 param postgresBackupRetentionDays = 35
 param postgresHighAvailability = true
 param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
+// Sign-in (Q103 (a)): the api, the worker and the migrate job use Entra tokens of their managed identities.
+param databaseAuth = 'entra'
+// Password logins stay on while the environment is set up. Set false once the Entra sign-in has been
+// checked (docs/runbooks/database-entra-auth.md section 6): prod must run with false.
 param postgresLocalLogins = true
 
 // No standing Key Vault grant for people (N5): the ops identity writes the hand-made secrets.

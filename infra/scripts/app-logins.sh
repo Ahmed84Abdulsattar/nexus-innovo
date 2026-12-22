@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Creates or rotates the interim PostgreSQL logins of the api and worker (Q103) and writes their
-# database URLs to Key Vault. Runs INSIDE the ops container, signed in as the ops managed identity
-# (docs/runbooks/azure-environment.md 4.1 steps 3 and 4, section 6):
+# ONLY FOR THE WAY BACK (docs/runbooks/database-entra-auth.md section 7). Normally the api and the worker
+# sign in to PostgreSQL with Entra tokens of their managed identities and have no password (Q103 (a)).
+# Creates or rotates the password logins of the api and worker (databaseAuth = 'password') and writes
+# their database URLs to Key Vault. Runs INSIDE the ops container, signed in as the ops managed identity
+# (docs/runbooks/azure-environment.md 4.1 step 3 and section 6 "The password mode"):
 #
 #   bash /mnt/ops/app-logins.sh <env> create            # first run: both logins
 #   bash /mnt/ops/app-logins.sh <env> rotate api|worker  # new password for one login

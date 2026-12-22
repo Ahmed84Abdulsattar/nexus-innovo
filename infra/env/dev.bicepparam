@@ -45,7 +45,10 @@ param postgresStorageGb = 32
 param postgresBackupRetentionDays = 7
 param postgresHighAvailability = false
 param postgresAdminPassword = readEnvironmentVariable('NEXUS_PG_ADMIN_PASSWORD', '')
-// Password logins until @nexus/db can use Entra tokens (Q103 (a)); then false.
+// Sign-in (Q103 (a)): the api, the worker and the migrate job use Entra tokens of their managed identities.
+param databaseAuth = 'entra'
+// Password logins stay on while the environment is set up. Set false once the Entra sign-in has been
+// checked (docs/runbooks/database-entra-auth.md section 6).
 param postgresLocalLogins = true
 
 // Who administers the database through Entra: Q107.

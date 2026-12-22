@@ -75,20 +75,26 @@ export const KNOWN_SETTINGS = {
     ...SHARED,
     ...SHARED_APPS,
     ...['ENTRA_TENANT_ID', 'ENTRA_API_CLIENT_ID', 'ENTRA_API_AUDIENCE', 'ENTRA_WEB_CLIENT_ID'],
-    ...['DATABASE_URL', 'CORS_ALLOWED_ORIGINS', 'TRUST_PROXY', 'ARCGIS_API_KEY'],
+    ...['DATABASE_URL', 'DATABASE_AUTH', 'CORS_ALLOWED_ORIGINS', 'TRUST_PROXY', 'ARCGIS_API_KEY'],
   ],
   worker: [
     ...SHARED,
     ...SHARED_APPS,
-    ...['WORKER_DATABASE_URL', 'DATOMS_LIVE', 'DATOMS_ORG_ID', 'DATOMS_MAX_SHARE_CEILING'],
+    ...['WORKER_DATABASE_URL', 'DATABASE_AUTH', 'DATOMS_LIVE', 'DATOMS_ORG_ID'],
+    ...['DATOMS_MAX_SHARE_CEILING'],
     ...['DATOMS_TOKEN', 'DATOMS_MONTHLY_CREDIT_ALLOWANCE'],
   ],
-  job: [...SHARED, 'DATABASE_ADMIN_URL', 'PGPASSWORD'],
+  job: [...SHARED, 'DATABASE_ADMIN_URL', 'DATABASE_AUTH', 'AZURE_CLIENT_ID', 'PGPASSWORD'],
 };
 /** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
 const FROM_VAULT = [
   ...['DATABASE_URL', 'WORKER_DATABASE_URL', 'ARCGIS_API_KEY', 'DATOMS_TOKEN', 'PGPASSWORD'],
 ];
+/**
+ * With DATABASE_AUTH=entra (Q103 (a)) the app signs in with a token of its managed identity, so its
+ * database URL holds a role name and no password: it is a plain setting, and must pass adminUrlIsSafe.
+ */
+const DATABASE_URLS = ['DATABASE_URL', 'WORKER_DATABASE_URL'];
 
 const entry = (variables, name) => variables.find((v) => v.name === name);
 
@@ -116,12 +122,24 @@ export function settingProblems(environment, { api, worker, job }) {
 
   for (const [app, container] of Object.entries({ api, worker, job })) {
     const { env: variables, command, args } = container;
+    const auth = value(variables, 'DATABASE_AUTH');
+    expect(auth === undefined || auth === 'entra', `${app}: DATABASE_AUTH must be entra or not set`);
+    const entra = auth === 'entra';
+    expect(
+      !entra || entry(variables, 'PGPASSWORD') === undefined,
+      `${app}: PGPASSWORD must not be set with DATABASE_AUTH=entra`,
+    );
     expect(value(variables, 'APP_ENV') === environment, `${app}: APP_ENV must be ${environment}`);
     expect(value(variables, 'NODE_ENV') === 'production', `${app}: NODE_ENV must be production`);
     for (const { name, secretRef } of variables) {
       // AUTH_MODE and DATOMS_EVENTS_NONPROD are refused here too: no template writes them.
       expect(KNOWN_SETTINGS[app].includes(name), `${app}: ${name} must not be set`);
-      if (FROM_VAULT.includes(name)) {
+      if (entra && DATABASE_URLS.includes(name)) {
+        expect(
+          !secretRef && adminUrlIsSafe(value(variables, name)),
+          `${app}: ${name} must use sslmode=verify-full and hold no password with DATABASE_AUTH=entra`,
+        );
+      } else if (FROM_VAULT.includes(name)) {
         expect(Boolean(secretRef), `${app}: ${name} must be a Key Vault reference`);
       }
     }
