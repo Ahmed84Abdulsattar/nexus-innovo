@@ -7,7 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fillConfig } from './fill-web-config.mjs';
-import { checkImages, checkWeb, createChecks, devImages, webInfo } from './release-checks.mjs';
+import {
+  checkImages,
+  checkWeb,
+  createChecks,
+  devImages,
+  releasedImages,
+  webInfo,
+} from './release-checks.mjs';
 
 const REPO = 'owner/nexus';
 const OLD = 'a'.repeat(40);
@@ -319,7 +326,7 @@ test('M2: every action is pinned, and so is every container', () => {
       assert.match(uses, /^(\.\/.*\.yml|[\w./-]+@[0-9a-f]{40})$/, `${file}: ${uses}`);
     }
     const runs = text.split('docker run').length - 1;
-    const pinned = text.match(/^\s+(mcr\.microsoft\.com|aquasec|zricethezav|rhysd)\/\S+@sha256:[0-9a-f]{64}$/gm);
+    const pinned = text.match(/^\s+(mcr\.microsoft\.com|aquasec|zricethezav|rhysd)\/\S+@sha256:[0-9a-f]{64}(?: \\)?$/gm);
     assert.equal(pinned?.length ?? 0, runs, `${file}: a container without a digest`);
     if (text.includes('id-token: write')) assert.ok(!text.includes('static-web-apps-deploy@'));
   }
@@ -360,4 +367,53 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
   const ci = read('.github/workflows/ci.yml');
   assert.match(ci, /git --config \/repo\/\.gitleaks\.toml --redact --no-banner --exit-code 1 \/repo/);
   assert.match(read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
+});
+
+test('L11: the weekly scan reads the released digests, always from the registry of dev', () => {
+  const name = (registry, app, digit) =>
+    `${registry}.azurecr.io/nexus-${app}@sha256:${String(digit).repeat(64)}`;
+  const record = (registry, digits) =>
+    JSON.stringify({
+      sha: SHA,
+      images: {
+        api: name(registry, 'api', digits[0]),
+        worker: name(registry, 'worker', digits[1]),
+        migrate: name(registry, 'migrate', digits[2]),
+      },
+    });
+  // Prod runs an older api than dev; the worker and the migrate image are the same.
+  const found = releasedImages([record('crnexusdev', '123'), record('crnexusprod', '423')], 'crnexusdev');
+  assert.deepEqual(found, [
+    ['api', name('crnexusdev', 'api', 1)],
+    ['worker', name('crnexusdev', 'worker', 2)],
+    ['migrate', name('crnexusdev', 'migrate', 3)],
+    ['api', name('crnexusdev', 'api', 4)],
+  ]);
+  const good = JSON.parse(record('crnexusdev', '123'));
+  const refused = [
+    set(good, 'images.api', 'docker.io/library/nexus-api:latest'),
+    set(good, 'images.api', good.images.worker),
+    set(good, 'images.worker', `${good.images.worker}; rm -rf /`),
+    set(good, 'images.migrate', undefined),
+    { sha: SHA },
+  ];
+  for (const bad of refused) {
+    assert.throws(() => releasedImages([JSON.stringify(bad)], 'crnexusdev'), /no valid/);
+  }
+  assert.throws(() => releasedImages([], 'crnexusdev'), /no release record/);
+  assert.throws(() => releasedImages([record('crnexusdev', '123')], undefined), /registry/);
+
+  // Every scheduled or weekly check that the docs promise is really in a workflow.
+  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const weekly = read('.github/workflows/weekly-scan.yml');
+  assert.match(weekly, /schedule:\n(\s+#.*\n)?\s+- cron: /);
+  assert.ok(weekly.includes('release-checks.mjs released'));
+  assert.ok(weekly.includes('--secret-config /trivy-secret.yaml'));
+  for (const file of ['.github/workflows/ci.yml', '.github/workflows/weekly-scan.yml']) {
+    assert.ok(read(file).includes('pnpm audit --audit-level high'), file);
+  }
+  const renovate = JSON.parse(read('renovate.json'));
+  assert.ok(renovate.extends.includes('helpers:pinGitHubActionDigests'));
+  assert.ok(renovate.extends.includes('docker:pinDigests'));
+  assert.equal(renovate.automerge, false);
 });

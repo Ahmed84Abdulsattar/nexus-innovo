@@ -8,6 +8,7 @@
 //   images <folder>           release to dev: are the image files the ones that were scanned?
 //   sources <release.json>    release to prod: the images of the dev release, one "<app> <image>" per line
 //   direction                 release: an older commit never runs its migrations
+//   released <folder>...      weekly scan: the images of the release records, in the registry to scan
 //
 // Every check stops the workflow when an answer is missing or unexpected. No secret is read or printed.
 import { execFileSync } from 'node:child_process';
@@ -278,6 +279,27 @@ export function devImages(text, variables) {
   ]);
 }
 
+/**
+ * The images to scan every week (L11): those of the newest release record of dev and of prod. Prod runs the
+ * very digests that ran in dev, so all of them are read from one registry, the one of dev. A record is
+ * release.json, written by release.yml. Returns each image once, as [app, image].
+ */
+export function releasedImages(texts, registry) {
+  need(texts.length > 0, 'there is no release record');
+  const found = new Map();
+  for (const text of texts) {
+    const { images } = JSON.parse(text);
+    for (const app of APPS) {
+      const image = String(images?.[app] ?? '');
+      const match = /^(crnexus[a-z0-9]{1,40})\.azurecr\.io\/nexus-([a-z]+)@(sha256:[0-9a-f]{64})$/.exec(image);
+      need(match?.[2] === app, `a release record holds no valid ${app} image`);
+      const here = assertImage(app, `${registry}.azurecr.io/nexus-${app}@${match[3]}`, registry);
+      found.set(here, [app, here]);
+    }
+  }
+  return [...found.values()];
+}
+
 if (import.meta.url === pathToFileURL(argv[1] ?? '').href) {
   const run = (command) => (args) =>
     execFileSync(command, args, {
@@ -310,6 +332,9 @@ if (import.meta.url === pathToFileURL(argv[1] ?? '').href) {
       console.log('image files: the ones that were scanned');
     } else if (command === 'sources') {
       for (const pair of devImages(readFileSync(first, 'utf8'), env)) console.log(pair.join(' '));
+    } else if (command === 'released') {
+      const records = argv.slice(3).map((folder) => readFileSync(join(folder, 'release.json'), 'utf8'));
+      for (const pair of releasedImages(records, env.REGISTRY_NAME)) console.log(pair.join(' '));
     } else if (command === 'direction') checks.direction();
     else throw new CheckError('unknown command');
   } catch (error) {

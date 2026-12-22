@@ -110,6 +110,21 @@ jobs:
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 /repo
 
+  # Security review L11: known problems in the packages of pnpm-lock.yaml, the web bundle included (Trivy
+  # sees only the images). High and critical fail. weekly-scan.yml repeats it without a commit.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm audit --audit-level high
+
   # actionlint (with shellcheck) on every workflow: syntax, expressions, unknown inputs and outputs, shell
   # quoting, and text of an event used inside a script. The container has no network.
   workflows:

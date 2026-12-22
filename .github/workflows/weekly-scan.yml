@@ -1,0 +1,163 @@
+# Every Monday: are the packages and the released images still free of known problems? (security review L11)
+# A problem can become known long after a release, so a scan at build time is not enough.
+#   audit:   `pnpm audit` on main, as in ci.yml, but without waiting for a commit.
+#   images:  the images that dev and prod run, by digest, from the release records (release.json) that
+#            release.yml keeps for 90 days. Prod runs the very digests that ran in dev, so all of them are
+#            read from the dev registry. The job needs no approval and changes nothing.
+# Before the first release there is no record: the run says so, skips the image job and ends green.
+# A failed run sends GitHub's usual mail to the person who last changed this file. What to do then:
+# docs/runbooks/release.md section 6.
+name: weekly-scan
+
+on:
+  schedule:
+    # Monday 03:17 UTC, 07:17 in Dubai.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly-scan
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm audit --audit-level high
+
+  # Reads GitHub only. It has no environment: GitHub would create a missing environment `dev` by itself,
+  # without protection (release.md section 2). The image job below starts only when a release exists, and a
+  # release exists only when the environment is protected (deploy-dev.yml checks it).
+  records:
+    # A schedule always runs on the default branch; a run by hand from another branch does nothing.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      found: ${{ steps.find.outputs.found }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The newest successful run of each deploy workflow that kept a record. A push-only run keeps none.
+      - name: Find the release records
+        id: find
+        run: |
+          set -euo pipefail
+          found=false
+          for workflow in deploy-dev deploy-prod; do
+            list=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow.yml" --branch main --status success --limit 30 --json databaseId --jq '.[].databaseId')
+            mapfile -t runs <<< "$list"
+            for run in "${runs[@]}"; do
+              [ -n "$run" ] || continue
+              if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name release --dir "records/$workflow" 2> /dev/null; then
+                echo "$workflow: the record of run $run"
+                found=true
+                break
+              fi
+            done
+          done
+          if [ "$found" = false ]; then
+            echo "::notice::No release record yet: nothing is released, so there is no image to scan."
+          fi
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ steps.find.outputs.found == 'true' }}
+        with:
+          name: records
+          path: records
+          if-no-files-found: error
+          retention-days: 1
+
+  images:
+    needs: records
+    if: ${{ needs.records.outputs.found == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The pipeline identity of dev (OIDC, no stored credential). It is used to pull, nothing else.
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REGISTRY_NAME: ${{ vars.REGISTRY_NAME }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: records
+          path: records
+      # Only digests of Nexus images pass, and every name is rewritten to the registry of dev.
+      - name: The images to scan
+        run: |
+          set -euo pipefail
+          node infra/scripts/release-checks.mjs released records/*/ > images.txt
+          cat images.txt
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # The scanner below runs after the sign-out, and gets the image files only.
+      - name: Pull the images by digest, then sign out
+        run: |
+          set -euo pipefail
+          mkdir scan
+          az acr login --name "$REGISTRY_NAME"
+          number=0
+          while read -r app image; do
+            number=$((number + 1))
+            docker pull --quiet "$image" < /dev/null
+            docker save "$image" --output "scan/$number-$app.tar" < /dev/null
+          done < images.txt
+          docker logout "$REGISTRY_NAME.azurecr.io"
+          az logout
+      # Every image is scanned, also after a finding; the step fails at the end.
+      - name: Scan for known problems
+        run: |
+          set -euo pipefail
+          failed=0
+          for file in scan/*.tar; do
+            echo "::group::$file"
+            docker run --rm --volume "$PWD/scan:/in:ro" \
+              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+              image --input "/in/${file#scan/}" --scanners vuln \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      # No severity filter, with the rule for the DATOMS token (L5).
+      - name: Scan for secrets
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for file in scan/*.tar; do
+            echo "::group::$file"
+            docker run --rm --volume "$PWD/scan:/in:ro" \
+              --volume "$PWD/.github/trivy-secret.yaml:/trivy-secret.yaml:ro" \
+              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+              image --input "/in/${file#scan/}" --scanners secret --image-config-scanners secret \
+              --secret-config /trivy-secret.yaml --exit-code 1 --no-progress || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
