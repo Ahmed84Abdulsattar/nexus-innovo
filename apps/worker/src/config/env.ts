@@ -1,14 +1,18 @@
 import { DatabaseConfigError, assertDirectConnection, resolveDatabaseUrl } from '@nexus/db';
+import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
 /**
  * Environment of the worker, validated once at startup (docs/04 "Environment variables").
- * Only what the worker uses today; later tasks add their own (DATOMS, Key Vault ...).
+ * Only what the worker uses today. In Azure the secrets arrive as variables too: Container Apps fills them
+ * from Key Vault references (infra/modules/containerApps.bicep), so no code reads the vault.
  */
 const blankToUndefined = (v: unknown): unknown => (v === '' ? undefined : v);
 
 const envSchema = z.object({
   APP_ENV: z.enum(['local', 'dev', 'prod']),
+  // info (default), debug or verbose; never below info (packages/shared log-level.ts).
+  LOG_LEVEL: logLevelEnvSchema,
   // Hard ceiling on budget.max_share (ADR 0005). Blank counts as unset. Range checked in [0.001, 1]
   // (a tiny value such as 5e-324 would silently stop all polling, so it fails at start-up instead).
   DATOMS_MAX_SHARE_CEILING: z.preprocess(
@@ -33,6 +37,8 @@ const envSchema = z.object({
 
 export interface WorkerConfig {
   appEnv: 'local' | 'dev' | 'prod';
+  /** `LOG_LEVEL`: which lines the process writes. `info` unless set. */
+  logLevel: LogLevel;
   database: {
     /** The worker's own login (nexus_worker role). Contains credentials when the URL has them: never log it. */
     url: string;
@@ -97,6 +103,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
     appEnv: parsed.data.APP_ENV,
+    logLevel: parsed.data.LOG_LEVEL,
     database: {
       url: database.url,
       poolMax: parsed.data.DATABASE_POOL_MAX,

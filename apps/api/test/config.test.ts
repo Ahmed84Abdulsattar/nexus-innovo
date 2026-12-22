@@ -109,6 +109,73 @@ describe('loadConfig', () => {
     });
   });
 
+  it('LOG_LEVEL is info by default and can only add detail (the alerts read info lines)', () => {
+    expect(loadConfig({ ...TEST_ENV }).logLevel).toBe('info');
+    expect(loadConfig({ ...TEST_ENV, LOG_LEVEL: '' }).logLevel).toBe('info');
+    expect(loadConfig({ ...TEST_ENV, LOG_LEVEL: 'debug' }).logLevel).toBe('debug');
+    expect(loadConfig({ ...TEST_ENV, LOG_LEVEL: 'Verbose' }).logLevel).toBe('verbose');
+    for (const bad of ['warn', 'error', 'silent', 'trace']) {
+      expect(() => loadConfig({ ...TEST_ENV, LOG_LEVEL: bad })).toThrow(
+        /LOG_LEVEL: use info \(default\), debug or verbose/,
+      );
+    }
+  });
+
+  describe('APPLICATIONINSIGHTS_CONNECTION_STRING', () => {
+    const key = 'InstrumentationKey=00000000-0000-4000-8000-00000000a111';
+    const good = `${key};IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com/;LiveEndpoint=https://uaenorth.livediagnostics.monitor.azure.com/;ApplicationId=00000000-0000-4000-8000-00000000a222`;
+
+    it('unset or blank means no telemetry at all', () => {
+      expect(loadConfig({ ...TEST_ENV }).telemetry).toBeUndefined();
+      expect(
+        loadConfig({ ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: '  ' }).telemetry,
+      ).toBeUndefined();
+      // The identity alone switches nothing on.
+      expect(
+        loadConfig({ ...TEST_ENV, AZURE_CLIENT_ID: '00000000-0000-4000-8000-00000000c333' })
+          .telemetry,
+      ).toBeUndefined();
+    });
+
+    it('takes the string Azure gives, with or without the identity of the app', () => {
+      expect(
+        loadConfig({ ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: good }).telemetry,
+      ).toEqual({ connectionString: good, managedIdentityClientId: undefined });
+      expect(
+        loadConfig({
+          ...TEST_ENV,
+          APPLICATIONINSIGHTS_CONNECTION_STRING: good,
+          AZURE_CLIENT_ID: '00000000-0000-4000-8000-00000000C333',
+        }).telemetry?.managedIdentityClientId,
+      ).toBe('00000000-0000-4000-8000-00000000c333');
+      expect(() => loadConfig({ ...TEST_ENV, AZURE_CLIENT_ID: 'not-a-guid' })).toThrow(
+        /AZURE_CLIENT_ID/,
+      );
+    });
+
+    it('refuses a string that would send telemetry anywhere but Azure Monitor, without printing it', () => {
+      for (const bad of [
+        'not a connection string',
+        key,
+        `${key};IngestionEndpoint=http://uaenorth-0.in.applicationinsights.azure.com/`,
+        `${key};IngestionEndpoint=https://collector.example.test/`,
+        `${key};IngestionEndpoint=https://applicationinsights.azure.com.example.test/`,
+        `${key};IngestionEndpoint=https://evil-applicationinsights.azure.com/`,
+        'InstrumentationKey=abc;IngestionEndpoint=https://uaenorth-0.in.applicationinsights.azure.com/',
+      ]) {
+        let message = '';
+        try {
+          loadConfig({ ...TEST_ENV, APPLICATIONINSIGHTS_CONNECTION_STRING: bad });
+        } catch (error) {
+          message = (error as Error).message;
+        }
+        expect(message, bad).toContain('APPLICATIONINSIGHTS_CONNECTION_STRING: must look like');
+        expect(message, bad).not.toContain('00000000-0000-4000-8000-00000000a111');
+        expect(message, bad).not.toContain('example.test');
+      }
+    });
+  });
+
   it('defaults AUTH_MODE to entra', () => {
     const env: Record<string, string> = { ...TEST_ENV };
     delete env['AUTH_MODE'];

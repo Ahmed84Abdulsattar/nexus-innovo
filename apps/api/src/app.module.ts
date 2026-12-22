@@ -4,6 +4,7 @@ import { APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ZodSerializerInterceptor, ZodValidationPipe } from 'nestjs-zod';
 import { AuthModule } from './common/auth/auth.module.js';
 import { DatabaseModule } from './common/db/database.module.js';
+import { ObservabilityModule } from './common/observability/observability.module.js';
 import { ConfigModule } from './config/config.module.js';
 import { AdminAccessModule } from './modules/admin-access/admin-access.module.js';
 import { AdminIntegrationsModule } from './modules/admin-integrations/admin-integrations.module.js';
@@ -26,6 +27,7 @@ import { TrendsModule } from './modules/trends/trends.module.js';
   imports: [
     ConfigModule,
     DatabaseModule,
+    ObservabilityModule,
     AuthModule,
     HealthModule,
     AccessModule,
