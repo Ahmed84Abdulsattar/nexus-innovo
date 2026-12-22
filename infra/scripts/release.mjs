@@ -43,6 +43,7 @@ export function names(environment) {
     api: `ca-${base}-api`,
     worker: `ca-${base}-worker`,
     job: `caj-${base}-migrate`,
+    web: `stapp-${base}`,
   };
 }
 
@@ -107,7 +108,7 @@ function adminUrlIsSafe(text) {
  * A problem names the setting and never its value. Dev must never poll the full DATOMS fleet (ADR 0005): cloud
  * dev runs on recorded answers, with at most a tenth of the quota.
  */
-export function settingProblems(environment, { api, worker, job }) {
+export function settingProblems(environment, { api, worker, job, web }) {
   const problems = [];
   const expect = (ok, text) => {
     if (!ok) problems.push(text);
@@ -116,6 +117,12 @@ export function settingProblems(environment, { api, worker, job }) {
 
   for (const [app, container] of Object.entries({ api, worker, job })) {
     const { env: variables, command, args } = container;
+    // L3: the checks below read one container. A second one, or an init container, would run unchecked
+    // with the identity of the app, so it is refused, whatever it is.
+    expect(
+      container.containers === 1 && container.initContainers === 0,
+      `${app}: it must have exactly one container and no init container`,
+    );
     expect(value(variables, 'APP_ENV') === environment, `${app}: APP_ENV must be ${environment}`);
     expect(value(variables, 'NODE_ENV') === 'production', `${app}: NODE_ENV must be production`);
     for (const { name, secretRef } of variables) {
@@ -134,6 +141,16 @@ export function settingProblems(environment, { api, worker, job }) {
   expect(
     origins.every((o) => /^https:\/\/[a-z0-9.-]+$/.test(o) && !o.includes('localhost')),
     'api: CORS_ALLOWED_ORIGINS must hold exact https origins',
+  );
+  // L3: only the web app of this environment may call its api from a browser. The dev web address in the
+  // list of prod would let every page of dev read prod with the token of a signed-in user.
+  const webOrigins = [web?.host, ...(web?.customDomains ?? [])]
+    .filter((host) => typeof host === 'string' && host !== '')
+    .map((host) => `https://${host}`);
+  expect(webOrigins.length > 0, 'web: the address of the Static Web App cannot be read');
+  expect(
+    origins.every((o) => webOrigins.includes(o)),
+    `api: CORS_ALLOWED_ORIGINS must hold only the web address of ${environment} (its Static Web App or a custom domain of it)`,
   );
   expect(value(api.env, 'TRUST_PROXY') === '1', 'api: TRUST_PROXY must be 1');
   expect(Boolean(entry(api.env, 'DATABASE_URL')), 'api: DATABASE_URL is missing');
@@ -203,14 +220,30 @@ export function createRelease({ az, request, sleep, log, now = Date.now }, envir
       'show',
       ...app(name),
       '--query',
-      '{env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
+      '{containers: length(properties.template.containers), initContainers: length(properties.template.initContainers || `[]`), env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
     ]);
   const readJob = () =>
     json(['containerapp', 'job', 'show', ...app(n.job), '--query', 'properties.template']);
 
+  /** The address of the web app of this environment, and the custom domains bound to it. */
+  const readWeb = () =>
+    json([
+      ...['staticwebapp', 'show', ...app(n.web)],
+      ...['--query', '{host: defaultHostname, customDomains: customDomains}'],
+    ]);
+
   function readState() {
     const job = readJob();
-    return { api: readApp(n.api), worker: readApp(n.worker), job: job.containers[0] };
+    return {
+      api: readApp(n.api),
+      worker: readApp(n.worker),
+      job: {
+        ...job.containers[0],
+        containers: job.containers.length,
+        initContainers: (job.initContainers ?? []).length,
+      },
+      web: readWeb(),
+    };
   }
 
   function check() {

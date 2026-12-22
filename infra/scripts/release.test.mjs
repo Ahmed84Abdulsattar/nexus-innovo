@@ -30,6 +30,8 @@ const variables = (environment) => ({
       { name: 'DATABASE_URL', secretRef: 'database-url-api' },
     ],
     image: image('api', 0),
+    containers: 1,
+    initContainers: 0,
     targetPort: 3000,
     fqdn: 'api.example',
     customDomains: null,
@@ -44,6 +46,8 @@ const variables = (environment) => ({
       { name: 'DATOMS_MAX_SHARE_CEILING', value: environment === 'prod' ? '1' : '0.1' },
     ],
     image: image('worker', 0),
+    containers: 1,
+    initContainers: 0,
     minReplicas: 1,
     maxReplicas: 1,
   },
@@ -59,7 +63,12 @@ const variables = (environment) => ({
       { name: 'PGPASSWORD', secretRef: 'postgres-admin-password' },
     ],
     image: image('migrate', 0),
+    // readState counts these two from the job template; a direct call of settingProblems needs them here.
+    containers: 1,
+    initContainers: 0,
   },
+  // What Azure answers for the Static Web App of this environment.
+  web: { host: 'web.example', customDomains: [] },
 });
 
 /** Answers the az calls of release.mjs and keeps the changing ones, in order. */
@@ -78,7 +87,11 @@ function fake({ environment = 'dev', jobs = {}, restarts = 0, me = 401, change, 
     const flag = (f) => args[args.indexOf(f) + 1];
     const fails = broken.find((words) => is(...words.split(' ')));
     if (fails) throw new Error(`Command failed: az ${args.join(' ')}`);
-    if (is('job', 'show')) return JSON.stringify({ containers: [state.job], volumes: null });
+    if (args[0] === 'staticwebapp') return JSON.stringify(state.web);
+    if (is('job', 'show')) {
+      const containers = [state.job, ...(state.jobSidecars ?? [])];
+      return JSON.stringify({ containers, initContainers: state.jobInit ?? null, volumes: null });
+    }
     if (is('job', 'execution', 'show')) return jobs[state.last] ?? 'Succeeded\n';
     if (is('job', 'update')) return (calls.push('job image'), '');
     if (is('job', 'start')) {
@@ -224,6 +237,16 @@ test('unsafe settings stop the release before anything changes', async () => {
     [(s) => set(s.api.env, 'DATABASE_URL', 'postgres://x'), /Key Vault reference/],
     [(s) => (s.worker.maxReplicas = 2), /exactly 1 replica/],
     [(s) => (s.api.targetPort = 80), /placeholder image/],
+    // L3: a second container would run unchecked with the identity of the app.
+    [(s) => (s.api.containers = 2), /api: it must have exactly one container/],
+    [(s) => (s.worker.initContainers = 1), /worker: it must have exactly one container/],
+    [(s) => (s.jobSidecars = [{ name: 'extra', image: 'docker.io/library/busybox' }]), /job: it must have/],
+    [(s) => (s.jobInit = [{ name: 'first', image: 'docker.io/library/busybox' }]), /job: it must have/],
+    // L3: only the web app of this environment, never another origin, however well it is written.
+    [(s) => set(s.api.env, 'CORS_ALLOWED_ORIGINS', `${ORIGIN},https://web-dev.example`), /only the web address of dev/],
+    [(s) => set(s.api.env, 'CORS_ALLOWED_ORIGINS', 'https://web.example.evil.example'), /only the web address/],
+    [(s) => (s.web = null), /Static Web App cannot be read/],
+    [(s) => (s.web = { host: '', customDomains: null }), /Static Web App cannot be read/],
   ];
   for (const [change, message] of cases) {
     const { release, calls } = fake({ change });
@@ -235,6 +258,30 @@ test('unsafe settings stop the release before anything changes', async () => {
     assert.deepEqual(calls, []);
   }
   assert.equal(settingProblems('prod', variables('dev')).length, 6);
+  // A state read by an older script, without the container counts, is refused too.
+  const old = variables('dev');
+  delete old.api.containers;
+  assert.match(settingProblems('dev', old).join(), /api: it must have exactly one container/);
+});
+
+test('L3: prod refuses the web address of dev, and accepts a custom domain of its own web app', async () => {
+  const setCors = (value) => (s) => {
+    s.api.env.find((v) => v.name === 'CORS_ALLOWED_ORIGINS').value = value;
+  };
+  const devWeb = 'https://stapp-dev.example';
+  const mixed = fake({ environment: 'prod', change: setCors(`${ORIGIN},${devWeb}`) });
+  await assert.rejects(mixed.release.deploy(options), /only the web address of prod/);
+  assert.deepEqual(mixed.calls, []);
+
+  const own = fake({
+    environment: 'prod',
+    change: (s) => {
+      setCors(`${ORIGIN},https://nexus.example`)(s);
+      s.web.customDomains = ['nexus.example'];
+    },
+  });
+  await own.release.deploy(options);
+  assert.equal(own.calls.at(-1), 'new api');
 });
 
 test('bad input stops the release before anything changes', async () => {
