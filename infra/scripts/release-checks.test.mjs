@@ -348,6 +348,8 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
     `datomsToken: '${value}'`,
     `"datoms-token": "${value}"`,
     `datoms_api_key = "${value}"`,
+    `DATOMS_PROD_SECRET=${value}`,
+    `datoms.contract.key: "${value}:${value}"`,
   ];
   const harmless = [
     'DATOMS_TOKEN=',
@@ -416,4 +418,112 @@ test('L11: the weekly scan reads the released digests, always from the registry 
   assert.ok(renovate.extends.includes('helpers:pinGitHubActionDigests'));
   assert.ok(renovate.extends.includes('docker:pinDigests'));
   assert.equal(renovate.automerge, false);
+});
+
+/** A stand-in for gitleaks: the Nexus rules of .gitleaks.toml with their allow-lists, in JavaScript. */
+function nexusSecretRules() {
+  const text = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8');
+  const entropy = (s) => {
+    const counts = new Map();
+    for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
+    return [...counts.values()].reduce((h, n) => h - (n / s.length) * Math.log2(n / s.length), 0);
+  };
+  const quoted = (block) => [...block.matchAll(/'''(.+?)'''/g)].map((m) => m[1]);
+  const js = (go) => new RegExp(go.replace('(?i)', ''), go.startsWith('(?i)') ? 'i' : '');
+  const rules = text
+    .split('[[rules]]')
+    .slice(1)
+    .map((block) => {
+      const [head, ...lists] = block.split('[[rules.allowlists]]');
+      const allow = lists.map((list) => ({
+        paths: quoted(/paths = \[([^]*?)\]/.exec(list)?.[1] ?? '').map(js),
+        regexes: quoted(/regexes = \[([^]*?)\]/.exec(list)?.[1] ?? '').map(js),
+        target: /regexTarget = "(\w+)"/.exec(list)?.[1] ?? 'secret',
+      }));
+      return {
+        id: /id = "([\w-]+)"/.exec(head)[1],
+        regex: js(quoted(head)[0]),
+        minEntropy: Number(/entropy = ([\d.]+)/.exec(head)?.[1] ?? 0),
+        allow,
+      };
+    });
+  /** The ids of the rules that report this line of this file. */
+  const findings = (path, line) =>
+    rules
+      .filter(({ regex, minEntropy, allow }) => {
+        const match = regex.exec(line);
+        if (!match || entropy(match[1]) < minEntropy) return false;
+        const texts = { secret: match[1], match: match[0], line };
+        return !allow.some(
+          (a) => a.paths.some((p) => p.test(path)) || a.regexes.some((r) => r.test(texts[a.target])),
+        );
+      })
+      .map((rule) => rule.id);
+  return { rules, findings };
+}
+
+test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-list is narrow', () => {
+  const { rules, findings } = nexusSecretRules();
+  assert.deepEqual(rules.map((r) => r.id).sort(), [
+    'nexus-bearer-token',
+    'nexus-database-url-password',
+    'nexus-datoms-token',
+    'nexus-high-entropy-key',
+  ]);
+  // An allow-list names its files: no entry for a whole kind of file.
+  for (const { allow } of rules) {
+    for (const path of allow.flatMap((a) => a.paths)) {
+      assert.match(path.source, /^\^.*\$$/, `not one exact file: ${path.source}`);
+      assert.doesNotMatch(path.source, /\.\*|\[\^|\(\?:/, `not one exact file: ${path.source}`);
+    }
+  }
+
+  const root = new URL('../../', import.meta.url);
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
+  const found = [];
+  for (const file of files.filter(Boolean)) {
+    if (/\.(png|jpe?g|pdf|docx|xlsx|woff2?|ico)$/i.test(file)) continue;
+    let text;
+    try {
+      text = readFileSync(new URL(file, root), 'utf8');
+    } catch {
+      continue; // deleted in the work folder
+    }
+    text.split('\n').forEach((line, index) => {
+      if (line.length > 5000) return;
+      for (const id of findings(file, line)) found.push(`${file}:${index + 1} ${id}`);
+    });
+  }
+  // Locations only: a finding is never printed with its text.
+  assert.deepEqual(found, []);
+
+  // M1: the two lines of ci.yml with the login of the throw-away database are allowed as whole lines...
+  const ci = readFileSync(new URL('.github/workflows/ci.yml', root), 'utf8').split('\n');
+  const database = { regexTarget: 'line' };
+  const login = ci.filter((line) => line.includes('postgres://postgres:'));
+  assert.equal(login.length, 2);
+  assert.match(ci[36], /TEST_DATABASE_ADMIN_URL: postgres:/);
+  assert.match(ci[55], /DATABASE_ADMIN_URL: postgres:/);
+  const dbRule = rules.find((r) => r.id === 'nexus-database-url-password');
+  assert.equal(dbRule.allow.find((a) => a.regexes.length > 0).target, database.regexTarget);
+  for (const line of login) {
+    assert.match(line, dbRule.regex);
+    assert.deepEqual(findings('.github/workflows/ci.yml', line), []);
+  }
+  // ...and nothing else is: another password, another host, another port, another file.
+  const word = ['made', 'up', 'word'].join('-');
+  // Put together here, so that this file holds no such address itself.
+  const ciLogin = ['postgres://postgres', 'postgres@localhost'].join(':');
+  const refused = [
+    `DATABASE_URL: postgres://nexus_api:${word}@psql-nexus-prod.example:5432/nexus`,
+    `DATABASE_ADMIN_URL: postgres://postgres:${word}@localhost:5432/postgres`,
+    `DATABASE_ADMIN_URL: ${ciLogin}.evil.example:5432/postgres`,
+    `DATABASE_ADMIN_URL: ${ciLogin}:6543/postgres`,
+    `url = "postgresql://nexusadmin:${word}@db.example/nexus?sslmode=verify-full"`,
+  ];
+  for (const line of refused) {
+    for (const file of ['.github/workflows/ci.yml', 'apps/api/src/config/env.ts', 'apps/api/test/new.test.ts']) {
+      assert.deepEqual(findings(file, line), ['nexus-database-url-password'], `${file}: ${line}`);
+    }
+  }
 });

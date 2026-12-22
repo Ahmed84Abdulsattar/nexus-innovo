@@ -12,12 +12,13 @@ title = "Nexus secret scan"
 useDefault = true
 
 # DATOMS gives no fixed token format, so the rule goes by the name: DATOMS_TOKEN, datoms-token,
-# datomsToken, datoms_api_key and the like, set to a value of 16 or more characters. The token is only
+# datomsToken, datoms_api_key, DATOMS_PROD_SECRET and the like (up to 20 characters between "datoms" and
+# "token", "key" or "secret"), set to a value of 16 or more characters. The token is only
 # ever read from the environment (packages/datoms-client/src/config.ts), so the code holds no such line.
 [[rules]]
 id = "nexus-datoms-token"
 description = "A value is written next to the name of the DATOMS token"
-regex = '''(?i)datoms[_-]?(?:api[_-]?)?(?:token|key)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9+/_=.~-]{16,})'''
+regex = '''(?i)datoms[\w.-]{0,20}(?:token|key|secret)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9+/_=.~:-]{16,})'''
 secretGroup = 1
 entropy = 3.0
 keywords = ["datoms"]
@@ -60,10 +61,21 @@ secretGroup = 1
 keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
 
   [[rules.allowlists]]
-  description = "Made-up passwords in test files, which check that a password is never logged"
-  paths = ['''\.test\.(?:ts|tsx|mjs)$''']
+  description = "Made-up passwords in these test files, which check that a password is never logged"
+  paths = [
+    '''^apps/api/test/audit-db\.test\.ts$''',
+    '''^apps/api/test/audit-sanitize\.test\.ts$''',
+    '''^apps/api/test/config\.test\.ts$''',
+    '''^apps/api/test/offline\.test\.ts$''',
+    '''^apps/api/test/startup-error\.test\.ts$''',
+    '''^apps/web/test/e2e-api-db-guard\.test\.ts$''',
+    '''^apps/worker/test/security-review\.test\.ts$''',
+    '''^apps/worker/test/worker\.test\.ts$''',
+    '''^db/test/urls\.test\.ts$''',
+    '''^infra/scripts/release\.test\.mjs$''',
+  ]
 
   [[rules.allowlists]]
   description = "The throw-away PostgreSQL container of the CI job (ci.yml); it protects nothing"
-  regexTarget = "match"
-  regexes = ['''://postgres:postgres@localhost''']
+  regexTarget = "line"
+  regexes = ['''postgres://postgres:postgres@localhost:5432/''']
