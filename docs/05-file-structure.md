@@ -52,7 +52,15 @@ nexus/
 │
 ├── scripts/                          # repo tools, not app code
 │   ├── gen-backlog.py                # regenerates docs/source/backlog.md from the sprint sheet
-│   └── pg-local.ps1                  # start/stop a portable PostgreSQL 16 on Windows (no Docker, no admin)
+│   ├── pg-local.ps1                  # start/stop a portable PostgreSQL 16 on Windows (no Docker, no admin)
+│   └── mock-api/                     # P2-34: the phase 2 mock API for the frontend (Stoplight Prism). A developer tool only:
+│       │                             # never started by pnpm dev, dev:local, a demo script, an image or a deployment (docs/11)
+│       ├── start.mjs                 # pnpm mock:api: serves docs/proposals/phase2/openapi-phase2.yaml on 127.0.0.1:4010
+│       ├── smoke.mjs                 # pnpm mock:api:smoke: starts the mock, calls every operation, checks each answer against the file
+│       ├── lint.mjs, redocly.yaml    # pnpm mock:api:lint: the Redocly CLI check of the file (CI) and its rules
+│       ├── known-issues.json         # problems of the file already reported to the architect: the smoke script expects them
+│       ├── .redocly.lint-ignore.yaml # the same for the lint. Remove an entry in the PR that fixes the file (docs/11)
+│       └── lib.mjs                   # shared: the port rules, the served copy of the file, starting and stopping Prism
 │
 ├── db/
 │   ├── package.json                  # workspace package @nexus/db (runtime: urls + createDatabase + types; admin tools; test databases)
