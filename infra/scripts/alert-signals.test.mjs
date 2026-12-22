@@ -104,3 +104,25 @@ test('L7: the web app may reach only the named ArcGIS hosts', () => {
   const used = [...settings.matchAll(/https:\/\/([a-z0-9.-]+)\//g)].map((m) => m[1]);
   assert.ok(used.length > 0 && used.every((host) => esri('connect-src').includes(host)));
 });
+
+test('L8: only the empty redirect page may be framed, and only by Nexus itself', () => {
+  const config = JSON.parse(read('apps/web/public/staticwebapp.config.json'));
+  assert.match(config.globalHeaders['Content-Security-Policy'], /; frame-ancestors 'none';/);
+  assert.equal(config.globalHeaders['X-Frame-Options'], 'DENY');
+  const framed = config.routes.filter((r) => /frame-ancestors|X-Frame-Options/.test(JSON.stringify(r)));
+  assert.equal(framed.length, 1);
+  const [{ route, headers }] = framed;
+  assert.equal(route, '/auth-redirect.html');
+  assert.equal(
+    headers['Content-Security-Policy'],
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+  );
+  // The general header would still forbid the frame, so the route replaces it too.
+  assert.equal(headers['X-Frame-Options'], 'SAMEORIGIN');
+  assert.equal(headers['Cache-Control'], 'no-store');
+  // The page must be served as it is, never replaced by the app.
+  assert.ok(config.navigationFallback.exclude.includes(route));
+  const page = read('apps/web/public/auth-redirect.html').replace(/<!--[^]*?-->/g, '');
+  assert.doesNotMatch(page, /<script|<link|<style|<img|<iframe|<form|<a |\son\w+=|javascript:/i);
+  assert.match(page, /<body><\/body>/);
+});
