@@ -1,5 +1,11 @@
 // Tools for migrations, seeds and checks. Used by the db scripts and the tests, never by the api or worker at runtime.
 export { adminTarget, explainAdminError, runScript } from './cli.js';
+export {
+  BOOTSTRAP_ADMIN_GROUP_ENV,
+  bootstrapAdminGroup,
+  parseBootstrapAdminGroupId,
+  type BootstrapAdminOutcome,
+} from './bootstrap-admin.js';
 export { checkSchema, diffLines, normalizeDump, type CheckResult } from './check.js';
 export { runCodegen, TYPES_FILE } from './codegen.js';
 export {

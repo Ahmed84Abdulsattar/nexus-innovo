@@ -465,3 +465,26 @@ test('L6: the migrate image holds exactly the seeds that dev and prod run', () =
   assert.ok(cloud.length > 0 && seeds.length > cloud.length);
   assert.deepEqual(copied.sort(), cloud.sort());
 });
+
+test('Q340: the admin bootstrap setting of the migrate job is optional and must be a group id', () => {
+  const withGroup = (value) => {
+    const state = variables('dev');
+    state.job.env.push({ name: 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID', value });
+    return settingProblems('dev', state);
+  };
+  assert.deepEqual(settingProblems('dev', variables('dev')), []);
+  assert.deepEqual(withGroup('1b2c3d4e-0000-4000-8000-123456789abc'), []);
+  for (const bad of ['Nexus-Admins', '', '1B2C3D4E-0000-4000-8000-123456789ABC']) {
+    assert.deepEqual(withGroup(bad), [
+      'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters',
+    ]);
+  }
+});
+
+test('Q341: the tenant id and the two client ids of the api must be three different ids', () => {
+  const state = variables('prod');
+  state.api.env.find((v) => v.name === 'ENTRA_WEB_CLIENT_ID').value = 'API';
+  assert.deepEqual(settingProblems('prod', state), [
+    'api: ENTRA_TENANT_ID, ENTRA_API_CLIENT_ID and ENTRA_WEB_CLIENT_ID must be three different ids',
+  ]);
+});

@@ -341,6 +341,37 @@ const envSchema = z
         message: 'AUTH_MODE=dev is allowed only with a database on this machine (localhost)',
       });
     }
+    // Outside local the three ids must be real and three different things (docs/08 section 2):
+    //  - the fake ids of local sign-in and the nil GUID are not a tenant or an app: with them every
+    //    request would end in 503 or 401, so a deploy with placeholders fails here, where it is seen;
+    //  - two equal ids mean a value was pasted into the wrong setting (the azp check would then
+    //    accept tokens issued to the API registration itself, or nothing at all).
+    if (env.APP_ENV !== 'local') {
+      const fake = new Set<string>(Object.values(DEV_ENTRA_DEFAULTS).map((v) => v.toLowerCase()));
+      fake.add(NIL_GUID);
+      const names = ['ENTRA_TENANT_ID', 'ENTRA_API_CLIENT_ID', 'ENTRA_WEB_CLIENT_ID'] as const;
+      for (const name of names) {
+        if (fake.has(env[name].toLowerCase())) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [name],
+            message:
+              'is a placeholder id (local sign-in or all zeros); when APP_ENV is dev or prod it must be the real id from the Entra app registration (docs/runbooks/entra-app-registration.md)',
+          });
+        }
+      }
+      names.forEach((name, i) => {
+        for (const other of names.slice(i + 1)) {
+          if (env[name].toLowerCase() === env[other].toLowerCase()) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [other],
+              message: `must differ from ${name} when APP_ENV is dev or prod: the tenant, the API registration and the web registration are three different ids`,
+            });
+          }
+        }
+      });
+    }
     if (
       env.ENTRA_JWKS_URL !== undefined &&
       env.APP_ENV !== 'local' &&
@@ -353,6 +384,8 @@ const envSchema = z
       });
     }
   });
+
+const NIL_GUID = '00000000-0000-0000-0000-000000000000';
 
 /** The Vite dev server (apps/web, strictPort 5173): the CORS default when APP_ENV=local. */
 const LOCAL_WEB_ORIGIN = 'http://localhost:5173';

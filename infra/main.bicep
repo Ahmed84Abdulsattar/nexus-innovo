@@ -174,6 +174,9 @@ param entraApiAudience string = ''
 @description('nexus-web application (client) id, from S0-04.')
 param entraWebClientId string = ''
 
+@description('Object id of the Entra security group of the Nexus administrators (docs/runbooks/entra-app-registration.md section 6, Q340). The migrate job maps it to the admin role when the database has no admin group mapping, and never changes an existing one. Empty = no bootstrap.')
+param bootstrapAdminGroupId string = ''
+
 @description('Extra exact https origins for CORS (a custom domain later). The Static Web App origin is always added.')
 param extraCorsOrigins array = []
 
@@ -548,6 +551,7 @@ module migrateJob 'modules/migrateJob.bicep' = {
     databaseName: databaseName
     adminLoginItemName: vaultItems.postgresAdminPassword
     localLogins: postgresLocalLogins
+    bootstrapAdminGroupId: bootstrapAdminGroupId
   }
 }
 

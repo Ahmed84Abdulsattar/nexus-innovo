@@ -27,6 +27,17 @@ export const JWT_KEY_RESOLVER = Symbol('JWT_KEY_RESOLVER');
 const CLOCK_TOLERANCE_SECONDS = 30;
 
 /**
+ * The one detail text of every 401 for a token that was sent (docs/08 section 2): a caller never learns
+ * which check failed. The cause goes to the debug log. Only a missing header has its own text.
+ */
+export const INVALID_TOKEN_DETAIL = 'Invalid or expired token.';
+
+/** The overage warning is written at most once per user in this time, so one user cannot flood the log. */
+export const OVERAGE_LOG_INTERVAL_MS = 5 * 60 * 1000;
+/** Upper bound of remembered users; beyond it the oldest entries go. */
+const OVERAGE_LOG_MAX_ENTRIES = 1000;
+
+/**
  * Global guard, first step of docs/08 section 2. It
  *  1. refuses handlers without exactly one of @Public / @AnySignedIn / @RequirePermission,
  *  2. lets @Public handlers through without a token,
@@ -37,6 +48,8 @@ const CLOCK_TOLERANCE_SECONDS = 30;
 @Injectable()
 export class EntraJwtGuard implements CanActivate {
   private readonly logger = new Logger(EntraJwtGuard.name);
+  /** oid (lower case) to the time its last overage warning was written. */
+  private readonly overageLogged = new Map<string, number>();
 
   constructor(
     private readonly reflector: Reflector,
@@ -61,9 +74,11 @@ export class EntraJwtGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest<AuthRequest>();
     const payload = await this.verifyToken(bearerToken(request));
-    const identity = this.identityFrom(payload, request);
-    // Before any database work: keyed on the validated oid, and it counts deactivated users too.
-    this.userRateLimit.check(identity.oid);
+    const oid = this.oidOf(payload);
+    // Before any database work and before any log line a caller could cause: keyed on the validated
+    // oid, and it counts deactivated users and refused (overage) tokens too.
+    this.userRateLimit.check(oid);
+    const identity = this.identityFrom(payload, oid, request);
 
     let access;
     try {
@@ -97,8 +112,7 @@ export class EntraJwtGuard implements CanActivate {
     } catch (err) {
       if (err instanceof errors.JOSEError) {
         // Detail is for our logs only; the client just learns the token is not acceptable.
-        this.logger.debug(`Token rejected: ${err.code}`);
-        throw new UnauthorizedException('Invalid or expired token.');
+        throw this.invalidToken(err.code);
       }
       // KeySetUnavailableError or anything unexpected: not the caller's fault.
       this.logger.error(err instanceof Error ? err.message : String(err));
@@ -106,7 +120,7 @@ export class EntraJwtGuard implements CanActivate {
     }
 
     if (typeof payload['tid'] !== 'string' || payload['tid'].toLowerCase() !== auth.tenantId) {
-      throw new UnauthorizedException('Token is from another tenant.');
+      throw this.invalidToken('tid is missing or of another tenant');
     }
     // Only tokens issued to the Nexus SPA. Other apps of the tenant must not reach the API even
     // if they obtained the scope. (S0-04 also sets "assignment required" on the enterprise app.)
@@ -122,24 +136,53 @@ export class EntraJwtGuard implements CanActivate {
     return payload;
   }
 
-  private identityFrom(payload: JWTPayload, request: AuthRequest): SignedInIdentity {
+  /** 401 with the constant text; the cause is for our debug log only. */
+  private invalidToken(cause: string): UnauthorizedException {
+    this.logger.debug(`Token rejected: ${cause}`);
+    return new UnauthorizedException(INVALID_TOKEN_DETAIL);
+  }
+
+  private oidOf(payload: JWTPayload): string {
     const oid = payload['oid'];
-    if (typeof oid !== 'string' || !GUID.test(oid)) {
-      throw new UnauthorizedException('Token has no valid user object id.');
+    if (typeof oid !== 'string' || !GUID.test(oid)) throw this.invalidToken('oid is not a GUID');
+    return oid;
+  }
+
+  /** True when the warning for this user is due; remembers that it was written. */
+  private overageLogDue(oid: string): boolean {
+    const key = oid.toLowerCase();
+    const now = Date.now();
+    const last = this.overageLogged.get(key);
+    if (last !== undefined && now - last < OVERAGE_LOG_INTERVAL_MS) return false;
+    // Re-insert so the map stays ordered by time, then drop the oldest beyond the bound.
+    this.overageLogged.delete(key);
+    this.overageLogged.set(key, now);
+    for (const old of this.overageLogged.keys()) {
+      if (this.overageLogged.size <= OVERAGE_LOG_MAX_ENTRIES) break;
+      this.overageLogged.delete(old);
     }
+    return true;
+  }
+
+  private identityFrom(payload: JWTPayload, oid: string, request: AuthRequest): SignedInIdentity {
     // verifyToken already proved tid equals the configured tenant, which is validated as a GUID.
     const tenantId = this.config.auth.tenantId;
 
     // ADR 0008: groups come only from the "groups assigned to the application" claim. A token
     // with an overage marker instead of `groups` is refused and logged for an admin. No Graph call.
     const claimNames = payload['_claim_names'];
+    // Fail closed: without a `groups` claim, any `hasgroups` other than an explicit false is a marker
+    // (true, "true", 1, "1" ...). Entra sends a JSON boolean; nothing else is given the benefit of doubt.
+    const hasGroups = payload['hasgroups'];
     const overage =
       (typeof claimNames === 'object' && claimNames !== null && 'groups' in claimNames) ||
-      (payload['hasgroups'] === true && payload['groups'] === undefined);
+      (payload['groups'] === undefined && hasGroups !== undefined && hasGroups !== false);
     if (overage) {
-      this.logger.warn(
-        `Group overage in token of user ${oid}: refused (403). Assign fewer groups to the app registration (ADR 0008).`,
-      );
+      if (this.overageLogDue(oid)) {
+        this.logger.warn(
+          `Group overage in token of user ${oid}: refused (403). Assign fewer groups to the app registration (ADR 0008).`,
+        );
+      }
       throw new ForbiddenException('Token carries a group overage marker instead of groups.');
     }
 
@@ -148,7 +191,7 @@ export class EntraJwtGuard implements CanActivate {
       rawGroups !== undefined &&
       !(Array.isArray(rawGroups) && rawGroups.every((g) => typeof g === 'string'))
     ) {
-      throw new UnauthorizedException('Malformed groups claim.');
+      throw this.invalidToken('groups is not an array of strings');
     }
     const email = firstString(payload['email'], payload['preferred_username'], payload['upn']);
     const displayName = firstString(payload['name']);

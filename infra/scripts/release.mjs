@@ -90,6 +90,7 @@ export const KNOWN_SETTINGS = {
     ...SHARED,
     ...['DATABASE_ADMIN_URL', 'DATABASE_AUTH', 'AZURE_CLIENT_ID', 'PGPASSWORD'],
     ...['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN', 'DATABASE_PASSWORD_ADMIN_LOGIN'],
+    'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID',
   ],
 };
 /** These must come from Key Vault: a plain value is readable for everyone who can see the app. */
@@ -249,6 +250,22 @@ export function settingProblems(environment, { api, worker, job }, { allowPasswo
   expect(
     new Set(modes).size === 1,
     'api, worker and job must sign in to PostgreSQL the same way (DATABASE_AUTH on all three, or on none)',
+  );
+
+  // Optional (Q340): the first admin group of a new database. An id in small letters, never a name.
+  const bootstrapGroup = entry(job.env, 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID');
+  expect(
+    bootstrapGroup === undefined ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(bootstrapGroup.value ?? ''),
+    'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters',
+  );
+  // The tenant, the API registration and the web registration are three different ids (docs/08 section 2).
+  const ids = ['TENANT_ID', 'API_CLIENT_ID', 'WEB_CLIENT_ID'].map((n) =>
+    String(value(api.env, `ENTRA_${n}`) ?? '').toLowerCase(),
+  );
+  expect(
+    ids.some((id) => id === '') || new Set(ids).size === ids.length,
+    'api: ENTRA_TENANT_ID, ENTRA_API_CLIENT_ID and ENTRA_WEB_CLIENT_ID must be three different ids',
   );
 
   expect(
