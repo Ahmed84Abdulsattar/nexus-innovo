@@ -1,6 +1,6 @@
 // The checks around a release (S0-03; security review H1, M1, M3, M5, L2). Used by the workflows only.
 //
-//   environment <dev|prod>    is the GitHub environment protected as release.md section 2 says?
+//   environment <dev|prod|scan>  is the GitHub environment protected as release.md section 2 says?
 //   dev-commit                deploy-dev: started from main, commit on main, CI passed
 //   prod-run                  deploy-prod: the dev run is real; prints what the approver must know
 //   web-info <folder>         build-web: writes down which addresses the web app was built with
@@ -8,6 +8,7 @@
 //   images <folder>           release to dev: are the image files the ones that were scanned?
 //   sources <release.json>    release to prod: the images of the dev release, one "<app> <image>" per line
 //   direction                 release: an older commit never runs its migrations
+//   released <folder>...      weekly scan: the images of the release records, in the registry to scan
 //
 // Every check stops the workflow when an answer is missing or unexpected. No secret is read or printed.
 import { execFileSync } from 'node:child_process';
@@ -36,7 +37,8 @@ export function createChecks({ gh, az, variables, log }) {
   const api = (path) => gh(`repos/${repository}/${path}`);
 
   function environment(name) {
-    names(name); // dev or prod, nothing else
+    // dev and prod release; scan only reads the dev registry for the weekly scan. Nothing else exists.
+    need(['dev', 'prod', 'scan'].includes(name), 'the environment must be dev, prod or scan');
     let found;
     try {
       found = api(`environments/${name}`);
@@ -217,6 +219,15 @@ export function checkWeb(folder, template, variables) {
       fillConfig(readFileSync(template, 'utf8'), expected),
     'the header file of the web app is not the one of this environment',
   );
+  // The one page that may be shown in a frame (L8) must stay empty: a script there would run in a frame of
+  // Nexus with the answer of the sign-in in its address.
+  let redirectPage;
+  try {
+    redirectPage = readFileSync(join(site, 'auth-redirect.html'), 'utf8');
+  } catch {
+    throw new CheckError('the web app has no auth-redirect.html');
+  }
+  need(!/<script/i.test(redirectPage), 'auth-redirect.html holds a script');
   const assets = join(site, 'assets');
   const holdsOrigin = (file) =>
     file.endsWith('.js') && readFileSync(join(assets, file), 'utf8').includes(expected.apiOrigin);
@@ -278,6 +289,27 @@ export function devImages(text, variables) {
   ]);
 }
 
+/**
+ * The images to scan every week (L11): those of the newest release record of dev and of prod. Prod runs the
+ * very digests that ran in dev, so all of them are read from one registry, the one of dev. A record is
+ * release.json, written by release.yml. Returns each image once, as [app, image].
+ */
+export function releasedImages(texts, registry) {
+  need(texts.length > 0, 'there is no release record');
+  const found = new Map();
+  for (const text of texts) {
+    const { images } = JSON.parse(text);
+    for (const app of APPS) {
+      const image = String(images?.[app] ?? '');
+      const match = /^(crnexus[a-z0-9]{1,40})\.azurecr\.io\/nexus-([a-z]+)@(sha256:[0-9a-f]{64})$/.exec(image);
+      need(match?.[2] === app, `a release record holds no valid ${app} image`);
+      const here = assertImage(app, `${registry}.azurecr.io/nexus-${app}@${match[3]}`, registry);
+      found.set(here, [app, here]);
+    }
+  }
+  return [...found.values()];
+}
+
 if (import.meta.url === pathToFileURL(argv[1] ?? '').href) {
   const run = (command) => (args) =>
     execFileSync(command, args, {
@@ -310,6 +342,9 @@ if (import.meta.url === pathToFileURL(argv[1] ?? '').href) {
       console.log('image files: the ones that were scanned');
     } else if (command === 'sources') {
       for (const pair of devImages(readFileSync(first, 'utf8'), env)) console.log(pair.join(' '));
+    } else if (command === 'released') {
+      const records = argv.slice(3).map((folder) => readFileSync(join(folder, 'release.json'), 'utf8'));
+      for (const pair of releasedImages(records, env.REGISTRY_NAME)) console.log(pair.join(' '));
     } else if (command === 'direction') checks.direction();
     else throw new CheckError('unknown command');
   } catch (error) {

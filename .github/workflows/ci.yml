@@ -37,6 +37,8 @@ jobs:
       TEST_DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -72,6 +74,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Bicep build, lint and build-params
         run: |
           az bicep install --version v0.49.2
@@ -86,3 +90,52 @@ jobs:
       # The release order, the alert texts and the web config (S0-03, S8-02); no Azure needed.
       - name: Ops script tests
         run: node --test infra/scripts/*.test.mjs
+
+  # Security review L5: a secret scan of its own. gitleaks reads every commit of the history with its own
+  # rules and with the Nexus rules in .gitleaks.toml (DATOMS token, Bearer token, long random keys, database
+  # passwords). No severity filter: every finding fails. The log shows file, line and rule, never the value.
+  # The container has no network and reads the repository read-only.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Secret scan of the whole history (gitleaks)
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 /repo
+
+  # Security review L11: known problems in the packages of pnpm-lock.yaml, the web bundle included (Trivy
+  # sees only the images). High and critical fail. weekly-scan.yml repeats it without a commit.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm audit --audit-level high
+
+  # actionlint (with shellcheck) on every workflow: syntax, expressions, unknown inputs and outputs, shell
+  # quoting, and text of an event used inside a script. The container has no network.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color

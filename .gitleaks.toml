@@ -1,0 +1,84 @@
+# Secret scan of the repository and its whole history (security review L5). Run by the job `secrets` in
+# .github/workflows/ci.yml with a pinned gitleaks image. Every finding fails the job: there is no severity
+# filter. A finding prints the file, the line and the rule, never the value (--redact).
+#
+# The rules of gitleaks itself stay on. The four rules below are Nexus's own.
+# A real secret that was committed is NOT repaired by an entry here: the secret must be replaced at its
+# owner first (docs/runbooks/runbook.md section 7.6). Add an allow-list entry only for a test value, name
+# the file, and keep it on the one rule it belongs to.
+title = "Nexus secret scan"
+
+[extend]
+useDefault = true
+
+# DATOMS gives no fixed token format, so the rule goes by the name: DATOMS_TOKEN, datoms-token,
+# datomsToken, datoms_api_key, DATOMS_PROD_SECRET and the like (up to 20 characters between "datoms" and
+# "token", "key" or "secret"), set to a value of 16 or more characters. The token is only
+# ever read from the environment (packages/datoms-client/src/config.ts), so the code holds no such line.
+[[rules]]
+id = "nexus-datoms-token"
+description = "A value is written next to the name of the DATOMS token"
+regex = '''(?i)datoms[\w.-]{0,20}(?:token|key|secret)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9+/_=.~:-]{16,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["datoms"]
+
+# The worker sends the DATOMS token, and the browser the Entra token, as "Authorization: Bearer <token>".
+[[rules]]
+id = "nexus-bearer-token"
+description = "A token is written after the word Bearer"
+regex = '''(?i)\bbearer\s+([A-Za-z0-9+/_=.~-]{20,})'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["bearer"]
+
+  [[rules.allowlists]]
+  description = "A made-up token in one API test"
+  paths = ['''^apps/api/test/qa-di-03-create\.test\.ts$''']
+
+# Any long random text, whatever its name: an ArcGIS key, a storage key, a Web PubSub key, a JWT.
+# Hex text (commit ids, image digests) stays below this entropy and is left to the named rules.
+[[rules]]
+id = "nexus-high-entropy-key"
+description = "A long random text that looks like a key"
+regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+_-]{32,})={0,2}(?:$|[^A-Za-z0-9+/_-])'''
+secretGroup = 1
+entropy = 4.5
+
+  [[rules.allowlists]]
+  description = "Package checksums of the lockfile, and a made-up id in one API test"
+  paths = [
+    '''^pnpm-lock\.yaml$''',
+    '''^apps/api/test/qa-di-02-data-issue-db\.test\.ts$''',
+  ]
+
+# A database address with the password in it. In Azure the address holds no password (Key Vault).
+[[rules]]
+id = "nexus-database-url-password"
+description = "A database address holds a password"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s:@/"'`]+:([^\s@/"'`$<{]{3,})@'''
+secretGroup = 1
+keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
+
+  [[rules.allowlists]]
+  description = "Made-up passwords in these test files, which check that a password is never logged"
+  paths = [
+    '''^apps/api/test/audit-db\.test\.ts$''',
+    '''^apps/api/test/audit-sanitize\.test\.ts$''',
+    '''^apps/api/test/config\.test\.ts$''',
+    '''^apps/api/test/database-sign-in-log\.test\.ts$''',
+    '''^apps/api/test/offline\.test\.ts$''',
+    '''^apps/api/test/startup-error\.test\.ts$''',
+    '''^apps/web/test/e2e-api-db-guard\.test\.ts$''',
+    '''^apps/worker/test/database-sign-in-log\.test\.ts$''',
+    '''^apps/worker/test/security-review\.test\.ts$''',
+    '''^apps/worker/test/worker\.test\.ts$''',
+    '''^db/test/entra-auth\.test\.ts$''',
+    '''^db/test/urls\.test\.ts$''',
+    '''^infra/scripts/release\.test\.mjs$''',
+  ]
+
+  [[rules.allowlists]]
+  description = "The throw-away PostgreSQL container of the CI job (ci.yml); it protects nothing"
+  regexTarget = "line"
+  regexes = ['''postgres://postgres:postgres@localhost:5432/''']

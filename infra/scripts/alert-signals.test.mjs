@@ -148,3 +148,48 @@ test('the web config takes plain https origins only', () => {
     assert.throws(() => fillConfig(template, { ...good, signInOrigin }), /SIGN_IN_ORIGIN/);
   }
 });
+
+test('L7: the web app may reach only the named ArcGIS hosts', () => {
+  const config = JSON.parse(read('apps/web/public/staticwebapp.config.json'));
+  const csp = config.globalHeaders['Content-Security-Policy'];
+  // A star would also allow the services of every other ArcGIS customer.
+  assert.ok(!csp.includes('*'), 'no wildcard host');
+  // Review L7: these two also serve the content of every other ArcGIS customer.
+  assert.doesNotMatch(csp, /(www|cdn)\.arcgis\.com/);
+  const rules = Object.fromEntries(csp.split('; ').map((rule) => rule.split(/ (.*)/).slice(0, 2)));
+  const esri = (rule) => (rules[rule].match(/https:\/\/\S+/g) ?? []).map((url) => url.slice(8)).sort();
+  // The list of docs/runbooks/release.md section 7 (L7). Change both together.
+  const tiles = ['basemaps-api', 'basemaps3d', 'basemapstyles-api',  'ibasemaps-api', 'js', 'static'];
+  const hosts = (names) => names.map((name) => `${name}.arcgis.com`).sort();
+  assert.deepEqual(esri('img-src'), hosts(tiles));
+  assert.deepEqual(esri('connect-src'), hosts([...tiles, 'elevation3d', ]));
+  for (const rule of ['script-src', 'style-src', 'font-src']) {
+    assert.deepEqual(esri(rule), ['js.arcgis.com'], rule);
+  }
+  // The 3D buildings layer of the map code is on one of them.
+  const settings = read('apps/web/src/components/map/arcgis/settings.ts');
+  const used = [...settings.matchAll(/https:\/\/([a-z0-9.-]+)\//g)].map((m) => m[1]);
+  assert.ok(used.length > 0 && used.every((host) => esri('connect-src').includes(host)));
+});
+
+test('L8: only the empty redirect page may be framed, and only by Nexus itself', () => {
+  const config = JSON.parse(read('apps/web/public/staticwebapp.config.json'));
+  assert.match(config.globalHeaders['Content-Security-Policy'], /; frame-ancestors 'none';/);
+  assert.equal(config.globalHeaders['X-Frame-Options'], 'DENY');
+  const framed = config.routes.filter((r) => /frame-ancestors|X-Frame-Options/.test(JSON.stringify(r)));
+  assert.equal(framed.length, 1);
+  const [{ route, headers }] = framed;
+  assert.equal(route, '/auth-redirect.html');
+  assert.equal(
+    headers['Content-Security-Policy'],
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+  );
+  // The general header would still forbid the frame, so the route replaces it too.
+  assert.equal(headers['X-Frame-Options'], 'SAMEORIGIN');
+  assert.equal(headers['Cache-Control'], 'no-store');
+  // The page must be served as it is, never replaced by the app.
+  assert.ok(config.navigationFallback.exclude.includes(route));
+  const page = read('apps/web/public/auth-redirect.html').replace(/<!--[^]*?-->/g, '');
+  assert.doesNotMatch(page, /<script|<link|<style|<img|<iframe|<form|<a |\son\w+=|javascript:/i);
+  assert.match(page, /<body><\/body>/);
+});

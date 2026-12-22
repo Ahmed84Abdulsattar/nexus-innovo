@@ -9,3 +9,12 @@
 /infra/                 @Ahmed84Abdulsattar
 /.github/               @Ahmed84Abdulsattar
 # /apps/web/            @<frontend-developer>
+# Security-relevant: an entry in these files can switch a check off without any other trace. A change needs
+# the review of the owner, also when it comes with a test "that needs it".
+#   .gitleaks.toml              rules and allow-list of the secret scan of the repository
+#   .github/trivy-secret.yaml   rules and allow-list of the secret scan of the images (covered by /.github/)
+#   .dockerignore               what never enters an image build
+#   renovate.json               what is updated, when, and that nothing merges by itself
+/.gitleaks.toml         @Ahmed84Abdulsattar
+/.dockerignore          @Ahmed84Abdulsattar
+/renovate.json          @Ahmed84Abdulsattar

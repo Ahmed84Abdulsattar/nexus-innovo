@@ -15,14 +15,21 @@ const options = {
   apiOrigin: 'https://api.example',
 };
 const ORIGIN = 'https://web.example';
+const VAULT = 'https://kv-nexus-dev.vault.azure.net';
 
 const HOST = 'psql-nexus-dev.postgres.database.azure.com';
 const role = (name) => `postgresql://id-nexus-dev-${name}@${HOST}:5432/nexus?sslmode=verify-full`;
+const vaultSecret = (name) => ({ name, keyVaultUrl: `${VAULT}/secrets/${name}` });
 
-/** The settings the templates write: password sign-in (the way back), or Entra (Q103 (a), the default). */
+/**
+ * The state the templates write and readState reads: password sign-in (the way back), or Entra (Q103 (a),
+ * the default). With Entra no container holds PGPASSWORD or a database-url-* secret: the URLs are plain.
+ */
 const variables = (environment, auth = environment === 'prod' ? 'entra' : 'password') => {
   const entra = auth === 'entra';
   const mode = entra ? [{ name: 'DATABASE_AUTH', value: 'entra' }] : [];
+  // One container, no init container, volume, Dapr or ingress CORS policy (security review L2, L3).
+  const plain = { containers: 1, initContainers: 0, volumes: 0, dapr: null, corsPolicy: null };
   return {
     api: {
       env: [
@@ -40,6 +47,8 @@ const variables = (environment, auth = environment === 'prod' ? 'entra' : 'passw
         ...mode,
       ],
       image: image('api', 0),
+      ...plain,
+      secrets: entra ? [] : [vaultSecret('database-url-api')],
       targetPort: 3000,
       fqdn: 'api.example',
       customDomains: null,
@@ -57,6 +66,11 @@ const variables = (environment, auth = environment === 'prod' ? 'entra' : 'passw
         { name: 'DATOMS_MAX_SHARE_CEILING', value: environment === 'prod' ? '1' : '0.1' },
       ],
       image: image('worker', 0),
+      ...plain,
+      secrets: [
+        ...(entra ? [] : [vaultSecret('database-url-worker')]),
+        ...(environment === 'prod' ? [vaultSecret('datoms-token')] : []),
+      ],
       minReplicas: 1,
       maxReplicas: 1,
     },
@@ -82,7 +96,14 @@ const variables = (environment, auth = environment === 'prod' ? 'entra' : 'passw
             ]),
       ],
       image: image('migrate', 0),
+      // readState counts these from the job template; a direct call of settingProblems needs them here.
+      containers: 1,
+      initContainers: 0,
+      volumes: 0,
+      secrets: entra ? [] : [vaultSecret('postgres-admin-password')],
     },
+    // What Azure answers for the Static Web App of this environment.
+    web: { host: 'web.example', customDomains: [] },
   };
 };
 
@@ -117,7 +138,15 @@ function fake({
       reads.push('password logins');
       return JSON.stringify([{ name: 'psql-nexus-prod', passwordAuth }]);
     }
-    if (is('job', 'show')) return JSON.stringify({ containers: [state.job], volumes: null });
+    if (args[0] === 'staticwebapp') return JSON.stringify(state.web);
+    if (is('job', 'show')) {
+      if (flag('--query').startsWith('properties.configuration.secrets')) {
+        return JSON.stringify(state.job.secrets);
+      }
+      const containers = [state.job, ...(state.jobSidecars ?? [])];
+      const volumes = state.jobVolumes ?? null;
+      return JSON.stringify({ containers, initContainers: state.jobInit ?? null, volumes });
+    }
     if (is('job', 'execution', 'show')) return jobs[state.last] ?? 'Succeeded\n';
     if (is('job', 'update')) return (calls.push('job image'), '');
     if (is('job', 'start')) {
@@ -264,6 +293,27 @@ test('unsafe settings stop the release before anything changes', async () => {
     [(s) => set(s.api.env, 'DATABASE_URL', 'postgres://x'), /Key Vault reference/],
     [(s) => (s.worker.maxReplicas = 2), /exactly 1 replica/],
     [(s) => (s.api.targetPort = 80), /placeholder image/],
+    // L3: a second container would run unchecked with the identity of the app.
+    [(s) => (s.api.containers = 2), /api: it must have exactly one container/],
+    [(s) => (s.worker.initContainers = 1), /worker: it must have exactly one container/],
+    [(s) => (s.jobSidecars = [{ name: 'extra', image: 'docker.io/library/busybox' }]), /job: it must have/],
+    [(s) => (s.jobInit = [{ name: 'first', image: 'docker.io/library/busybox' }]), /job: it must have/],
+    // Review L2: the ingress must not answer CORS by itself, and a secret must point to Key Vault.
+    [(s) => (s.api.corsPolicy = { allowedOrigins: ['*'] }), /api: the ingress must have no CORS policy/],
+    [(s) => (s.api.secrets[0].keyVaultUrl = null), /api: the secret behind DATABASE_URL must come from Key Vault/],
+    [(s) => (s.api.secrets = []), /api: the secret behind DATABASE_URL must come from Key Vault/],
+    [(s) => (s.api.secrets[0].keyVaultUrl = 'https://kv.example/secrets/x'), /must come from Key Vault/],
+    [(s) => s.worker.secrets.push({ name: 'by-hand', keyVaultUrl: null }), /worker: a secret holds a value/],
+    [(s) => (s.job.secrets = null), /job: the secret behind PGPASSWORD must come from Key Vault/],
+    // Review L3: no Dapr sidecar and no volume.
+    [(s) => (s.api.dapr = true), /api: Dapr must be off/],
+    [(s) => (s.worker.volumes = 1), /worker: it must have no volume/],
+    [(s) => (s.jobVolumes = [{ name: 'files', storageType: 'AzureFile' }]), /job: it must have no volume/],
+    // L3: only the web app of this environment, never another origin, however well it is written.
+    [(s) => set(s.api.env, 'CORS_ALLOWED_ORIGINS', `${ORIGIN},https://web-dev.example`), /only the web address of dev/],
+    [(s) => set(s.api.env, 'CORS_ALLOWED_ORIGINS', 'https://web.example.evil.example'), /only the web address/],
+    [(s) => (s.web = null), /Static Web App cannot be read/],
+    [(s) => (s.web = { host: '', customDomains: null }), /Static Web App cannot be read/],
   ];
   for (const [change, message] of cases) {
     const { release, calls } = fake({ change });
@@ -277,6 +327,10 @@ test('unsafe settings stop the release before anything changes', async () => {
   // The six differences between dev and prod settings (both with Entra sign-in; M2 adds three without).
   assert.equal(settingProblems('prod', variables('dev', 'entra')).length, 6);
   assert.equal(settingProblems('prod', variables('dev')).length, 9);
+  // A state read by an older script, without the container counts, is refused too.
+  const old = variables('dev');
+  delete old.api.containers;
+  assert.match(settingProblems('dev', old).join(), /api: it must have exactly one container/);
 });
 
 test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings without a password', () => {
@@ -343,6 +397,21 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
       (s) => s.job.env.push({ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: 'id-nexus-dev-api' }),
       /job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login/,
     ],
+    // The rules of the build-safety review hold with Entra sign-in too: one container, no volume, no Dapr,
+    // no ingress CORS policy, and no secret with a value of its own (a database URL typed in by hand).
+    [(s) => (s.api.containers = 2), /api: it must have exactly one container/],
+    [(s) => (s.job.initContainers = 1), /job: it must have exactly one container/],
+    [(s) => (s.job.volumes = 1), /job: it must have no volume/],
+    [(s) => (s.worker.dapr = true), /worker: Dapr must be off/],
+    [(s) => (s.api.corsPolicy = { allowedOrigins: ['*'] }), /api: the ingress must have no CORS policy/],
+    [
+      (s) => s.api.secrets.push({ name: 'database-url-api', keyVaultUrl: null }),
+      /api: a secret holds a value of its own/,
+    ],
+    [
+      (s) => s.job.secrets.push({ name: 'postgres-admin-password', keyVaultUrl: null }),
+      /job: a secret holds a value of its own/,
+    ],
     // M2: one mode for all three.
     [
       (s) => (s.worker.env = s.worker.env.filter((v) => v.name !== 'DATABASE_AUTH')),
@@ -359,6 +428,15 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
     );
     assert.ok(!problems.join(' ').includes('plain-key'), 'a problem names the setting, not its value');
   }
+  // With Entra the only secret left in prod is the DATOMS token, and it must still point to Key Vault.
+  const token = variables('prod');
+  assert.deepEqual(token.worker.secrets.map((secret) => secret.name), ['datoms-token']);
+  assert.deepEqual([token.api.secrets, token.job.secrets], [[], []]);
+  token.worker.secrets[0].keyVaultUrl = null;
+  assert.match(
+    settingProblems('prod', token).join(),
+    /worker: the secret behind DATOMS_TOKEN must come from Key Vault/,
+  );
   const withAdmin = entra();
   withAdmin.job.env.push({ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: 'nexusadmin' });
   assert.deepEqual(settingProblems('dev', withAdmin), []);
@@ -417,6 +495,26 @@ test('M2: prod signs in with Entra and its server refuses passwords, unless the 
   const dev = fake();
   dev.release.check();
   assert.deepEqual(dev.reads, []);
+});
+
+test('L3: prod refuses the web address of dev, and accepts a custom domain of its own web app', async () => {
+  const setCors = (value) => (s) => {
+    s.api.env.find((v) => v.name === 'CORS_ALLOWED_ORIGINS').value = value;
+  };
+  const devWeb = 'https://stapp-dev.example';
+  const mixed = fake({ environment: 'prod', change: setCors(`${ORIGIN},${devWeb}`) });
+  await assert.rejects(mixed.release.deploy(options), /only the web address of prod/);
+  assert.deepEqual(mixed.calls, []);
+
+  const own = fake({
+    environment: 'prod',
+    change: (s) => {
+      setCors(`${ORIGIN},https://nexus.example`)(s);
+      s.web.customDomains = ['nexus.example'];
+    },
+  });
+  await own.release.deploy(options);
+  assert.equal(own.calls.at(-1), 'new api');
 });
 
 test('bad input stops the release before anything changes', async () => {

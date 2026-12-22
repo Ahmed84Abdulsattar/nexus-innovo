@@ -44,6 +44,7 @@ export function names(environment) {
     api: `ca-${base}-api`,
     worker: `ca-${base}-worker`,
     job: `caj-${base}-migrate`,
+    web: `stapp-${base}`,
   };
 }
 
@@ -134,6 +135,16 @@ function databaseUrlIsSafe(text) {
 const SAFE_URL =
   'must name a role at <server>.postgres.database.azure.com, use sslmode=verify-full once, and hold no password and no other parameter';
 
+/** A secret of an app or job is a pointer to Key Vault, never a value kept in the app itself. */
+function isVaultReference(secret) {
+  try {
+    const url = new URL(secret?.keyVaultUrl ?? '');
+    return url.protocol === 'https:' && url.hostname.endsWith('.vault.azure.net');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The settings docs/12 section 6 wants asserted at deploy time. Returns the problems, empty when all is well.
  * A problem names the setting and never its value. Dev must never poll the full DATOMS fleet (ADR 0005): cloud
@@ -143,7 +154,7 @@ const SAFE_URL =
  * DATABASE_AUTH=entra. `allowPasswordMode` (ALLOW_DATABASE_PASSWORD_MODE=true) lifts only that prod rule,
  * for the emergency way back.
  */
-export function settingProblems(environment, { api, worker, job }, { allowPasswordMode = false } = {}) {
+export function settingProblems(environment, { api, worker, job, web }, { allowPasswordMode = false } = {}) {
   const problems = [];
   const expect = (ok, text) => {
     if (!ok) problems.push(text);
@@ -152,6 +163,12 @@ export function settingProblems(environment, { api, worker, job }, { allowPasswo
 
   for (const [app, container] of Object.entries({ api, worker, job })) {
     const { env: variables, command, args } = container;
+    // L3: the checks below read one container. A second one, or an init container, would run unchecked
+    // with the identity of the app, so it is refused, whatever it is.
+    expect(
+      container.containers === 1 && container.initContainers === 0,
+      `${app}: it must have exactly one container and no init container`,
+    );
     const auth = value(variables, 'DATABASE_AUTH');
     expect(auth === undefined || auth === 'entra', `${app}: DATABASE_AUTH must be entra or not set`);
     const entra = auth === 'entra';
@@ -176,6 +193,27 @@ export function settingProblems(environment, { api, worker, job }, { allowPasswo
       } else if (FROM_VAULT.includes(name)) {
         expect(Boolean(secretRef), `${app}: ${name} must be a Key Vault reference`);
       }
+      // Review L2: a secretRef only names a secret of the app. That secret must itself point to Key Vault,
+      // or its value was typed in by hand and stays readable for everyone who can manage the app.
+      if (secretRef) {
+        const secret = (container.secrets ?? []).find((s) => s.name === secretRef);
+        expect(isVaultReference(secret), `${app}: the secret behind ${name} must come from Key Vault`);
+      }
+    }
+    expect(
+      (container.secrets ?? []).every(isVaultReference),
+      `${app}: a secret holds a value of its own instead of a Key Vault reference`,
+    );
+    // Review L3: a volume can bring files into the container, and Dapr adds a sidecar with its own ports.
+    // No template uses either.
+    expect(container.volumes === 0, `${app}: it must have no volume`);
+    if (app !== 'job') {
+      expect(container.dapr == null || container.dapr === false, `${app}: Dapr must be off`);
+      // Review L2: a CORS policy of the ingress answers before the api does, with its own list of origins.
+      expect(
+        container.corsPolicy == null,
+        `${app}: the ingress must have no CORS policy of its own`,
+      );
     }
     const different = new Set(variables.map((v) => v.name)).size;
     expect(different === variables.length, `${app}: a setting is there twice`);
@@ -186,6 +224,16 @@ export function settingProblems(environment, { api, worker, job }, { allowPasswo
   expect(
     origins.every((o) => /^https:\/\/[a-z0-9.-]+$/.test(o) && !o.includes('localhost')),
     'api: CORS_ALLOWED_ORIGINS must hold exact https origins',
+  );
+  // L3: only the web app of this environment may call its api from a browser. The dev web address in the
+  // list of prod would let every page of dev read prod with the token of a signed-in user.
+  const webOrigins = [web?.host, ...(web?.customDomains ?? [])]
+    .filter((host) => typeof host === 'string' && host !== '')
+    .map((host) => `https://${host}`);
+  expect(webOrigins.length > 0, 'web: the address of the Static Web App cannot be read');
+  expect(
+    origins.every((o) => webOrigins.includes(o)),
+    `api: CORS_ALLOWED_ORIGINS must hold only the web address of ${environment} (its Static Web App or a custom domain of it)`,
   );
   expect(value(api.env, 'TRUST_PROXY') === '1', 'api: TRUST_PROXY must be 1');
   expect(Boolean(entry(api.env, 'DATABASE_URL')), 'api: DATABASE_URL is missing');
@@ -324,14 +372,39 @@ export function createRelease(
       'show',
       ...app(name),
       '--query',
-      '{env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
+      '{containers: length(properties.template.containers), initContainers: length(properties.template.initContainers || `[]`), volumes: length(properties.template.volumes || `[]`), dapr: properties.configuration.dapr.enabled, corsPolicy: properties.configuration.ingress.corsPolicy, secrets: properties.configuration.secrets[].{name: name, keyVaultUrl: keyVaultUrl}, env: properties.template.containers[0].env, command: properties.template.containers[0].command, args: properties.template.containers[0].args, image: properties.template.containers[0].image, minReplicas: properties.template.scale.minReplicas, maxReplicas: properties.template.scale.maxReplicas, targetPort: properties.configuration.ingress.targetPort, fqdn: properties.configuration.ingress.fqdn, customDomains: properties.configuration.ingress.customDomains[].name, latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}',
     ]);
   const readJob = () =>
     json(['containerapp', 'job', 'show', ...app(n.job), '--query', 'properties.template']);
 
+  /** The address of the web app of this environment, and the custom domains bound to it. */
+  const readWeb = () =>
+    json([
+      ...['staticwebapp', 'show', ...app(n.web)],
+      ...['--query', '{host: defaultHostname, customDomains: customDomains}'],
+    ]);
+
+  /** Names and Key Vault addresses only: Azure never returns the value of a secret here. */
+  const readJobSecrets = () =>
+    json([
+      ...['containerapp', 'job', 'show', ...app(n.job)],
+      ...['--query', 'properties.configuration.secrets[].{name: name, keyVaultUrl: keyVaultUrl}'],
+    ]);
+
   function readState() {
     const job = readJob();
-    return { api: readApp(n.api), worker: readApp(n.worker), job: job.containers[0] };
+    return {
+      api: readApp(n.api),
+      worker: readApp(n.worker),
+      job: {
+        ...job.containers[0],
+        containers: job.containers.length,
+        initContainers: (job.initContainers ?? []).length,
+        volumes: (job.volumes ?? []).length,
+        secrets: readJobSecrets() ?? [],
+      },
+      web: readWeb(),
+    };
   }
 
   /**
