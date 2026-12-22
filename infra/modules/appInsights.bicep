@@ -1,9 +1,9 @@
 // Log Analytics workspace + workspace-based Application Insights (docs/03 section 7: pino and
 // OpenTelemetry to Azure Monitor). Every other module sends its diagnostic settings to this workspace.
 // Local authentication is off: telemetry is accepted only with an Entra token, so the connection string
-// is not a secret (it is passed as a plain setting). The api and worker identities get Monitoring
-// Metrics Publisher. The exporter must therefore be given the managed identity credential when it is
-// wired (`@azure/monitor-opentelemetry`, `azureMonitorExporterOptions.credential`; runbook section 9).
+// is not a secret (it is passed as a plain setting). Only the api identity gets Monitoring Metrics
+// Publisher: the api is the only sender (apps/api/src/common/observability/telemetry.ts, which gives the
+// exporter the managed identity credential). The worker sends no telemetry and has no such right.
 param location string
 param tags object
 param logAnalyticsName string

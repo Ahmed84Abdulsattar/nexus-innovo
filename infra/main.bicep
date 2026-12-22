@@ -254,9 +254,10 @@ module monitoring 'modules/appInsights.bicep' = {
     appInsightsName: names.appInsights
     retentionDays: logRetentionDays
     dailyCapGb: logDailyCapGb
+    // Only the api sends telemetry (Q292). The worker gets no connection string, so it gets no right to
+    // publish either: its health signal is a log line.
     publisherPrincipalIds: [
       identities.outputs.apiPrincipalId
-      identities.outputs.workerPrincipalId
     ]
   }
 }
