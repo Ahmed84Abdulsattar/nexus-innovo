@@ -171,7 +171,7 @@ nexus/
 │   │   │       ├── live/             # DEFERRED (ADR 0017): Web PubSub client token
 │   │   │       ├── config/           # /v1/config: feature flags, ArcGIS settings, enums
 │   │   │       ├── admin/            # /v1/admin/projects, settings, feature flags (combines other modules' services)
-│   │   │       └── health/           # /health/live (/health/ready is not built yet)
+│   │   │       └── health/           # /health/live, /health/ready (database check)
 │   │   │       # each module: <name>.module.ts, <name>.controller.ts, <name>.service.ts,
 │   │   │       #              <name>.repository.ts (Kysely), dto/, <name>.spec.ts
 │   │   ├── test/                     # integration tests (Testcontainers Postgres)
