@@ -1,3 +1,5 @@
+// Types only: erased when compiled, so nothing of the package is loaded by this line.
+import type { AzureMonitorOpenTelemetryOptions } from '@azure/monitor-opentelemetry';
 import type { AppConfig } from '../../config/env.js';
 
 /** One finished request, as it is sent to Application Insights. Nothing else about a request is sent. */
@@ -17,8 +19,18 @@ export interface StartedTelemetry {
   stop(): Promise<void>;
 }
 
+/**
+ * For the tests only; the app passes none. `spanProcessors` see every span the SDK records, and
+ * `tracesPerSecond: 0` switches the rate limit off, so a test sees all of them.
+ */
+export type TelemetryProbes = Pick<
+  AzureMonitorOpenTelemetryOptions,
+  'spanProcessors' | 'tracesPerSecond'
+>;
+
 export type TelemetryStarter = (
   telemetry: NonNullable<AppConfig['telemetry']>,
+  probes?: TelemetryProbes,
 ) => Promise<StartedTelemetry>;
 
 /** The role name the api shows under in Application Insights. */
@@ -43,7 +55,7 @@ export const TRACES_PER_SECOND = 5;
  * used; it holds "Monitoring Metrics Publisher". Without it no credential is sent, which works only against a
  * developer's own resource that still allows keys.
  */
-export const startAzureMonitor: TelemetryStarter = async (telemetry) => {
+export const startAzureMonitor: TelemetryStarter = async (telemetry, probes) => {
   const [monitor, identity, api] = await Promise.all([
     import('@azure/monitor-opentelemetry'),
     import('@azure/identity'),
@@ -68,7 +80,8 @@ export const startAzureMonitor: TelemetryStarter = async (telemetry) => {
             }),
           }),
     },
-    tracesPerSecond: TRACES_PER_SECOND,
+    ...(probes?.spanProcessors === undefined ? {} : { spanProcessors: probes.spanProcessors }),
+    tracesPerSecond: probes?.tracesPerSecond ?? TRACES_PER_SECOND,
     enableLiveMetrics: false,
     enablePerformanceCounters: false,
     enableStandardMetrics: true,
