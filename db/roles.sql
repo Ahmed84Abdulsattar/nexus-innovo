@@ -32,7 +32,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
 -- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
--- access.admin_wide_role_guard, core.api_site_retire_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
@@ -174,6 +174,16 @@ GRANT INSERT (source_system, external_id, name, site_type_id, site_type_name, la
   ON core.source_site TO nexus_worker;
 GRANT UPDATE (name, site_type_id, site_type_name, latitude, longitude, last_seen_at, retired_at)
   ON core.source_site TO nexus_worker;
+-- Modules of a project (migration 0026, phase 2; docs/proposals/phase2/05-architecture.md section 8.11). The worker
+-- writes every row (one set-based statement per run). The API feeds only two modules itself, materials (an applied
+-- import) and site_layout (a published model version): it inserts a row and later changes only last_data_at and
+-- retired_at, never connected_at, the poll interval or the key of a row. A grant cannot name rows, so the trigger
+-- project_module_api_guard refuses an API session any other module, any feed kind but static, and a last_data_at
+-- that is cleared or moved back. Nobody has DELETE. The REVOKE also removes any older, wider column grant.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON core.project_module FROM nexus_api, nexus_worker;
+GRANT INSERT (project_id, module_key, source_system, feed_kind, last_data_at) ON core.project_module TO nexus_api;
+GRANT UPDATE (last_data_at, retired_at) ON core.project_module TO nexus_api;
+GRANT INSERT, UPDATE ON core.project_module TO nexus_worker;
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
 -- events.event: events never change (ADR 0015 section 3.3, migration 0015). The worker inserts an event once and may
