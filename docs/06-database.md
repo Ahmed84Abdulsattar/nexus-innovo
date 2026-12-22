@@ -294,8 +294,6 @@ Same command, dataset and laptop as 6c (PostgreSQL 16, shared_buffers 128 MB, ot
 
 Closed-bucket rollups, 300 assets: a 5-minute bucket 463 ms (median of 5, 409 to 519), the hourly close 970 ms, a Dubai day close 1.5 s; scaled linearly to 5,000 assets about 7.7 s, 16.2 s and 25.6 s, under the 30 s trigger of `12` §2. Sizes: `packet` 3.0 M rows 2.93 GB (1,041 bytes a row), `rollup_5m` 1,014 MB, `rollup_1h` 1.16 GB, `rollup_1d` 604 MB, `event` 543 MB; `packet_ts_idx` 20 MB.
 
-To run it today the benchmark database needs `GRANT TEMPORARY ON DATABASE <name> TO nexus_migrator` after `pnpm db:migrate`: `migrate.ts` revokes `TEMPORARY` from `PUBLIC` and the seed makes its temporary tables as `nexus_migrator` (a seed fix is planned).
-
 ## 6a. Sizing estimates (from the benchmark's measured row sizes)
 
 Measured on 7 Oct 2026: about **1.37 KB per raw packet row** (591 MB for 432,000 rows) and about **4.05 KB per rollup row** (5-minute: 2.8 GB for 691,200 rows; hourly: 5.3 GB for 1,296,000 rows). Rollup rows are larger because each of the ~103 parameters stores min, max, avg, last and n. Per asset per day: raw ≈ 1.97 MB, 5-minute ≈ 1.17 MB, hourly ≈ 98 KB.
