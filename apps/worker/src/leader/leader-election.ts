@@ -40,6 +40,8 @@ const silent: LeaderLogger = { log() {}, warn() {} };
 export class LeaderElection {
   private client: pg.Client | undefined;
   private held = false;
+  /** Set by `release()` (shutdown): from then on this instance never takes the lock again. */
+  private released = false;
   private controller = new AbortController();
   private checking: Promise<boolean> | undefined;
   /** The connection being opened right now; destroyed when the check times out. */
@@ -76,6 +78,9 @@ export class LeaderElection {
    * different session), and that job would be skipped as "not leader" for a whole retry cycle.
    */
   ensureLeader(): Promise<boolean> {
+    // After release() the answer is always "not leader", without a connection: a job tick or a heartbeat
+    // that still fires while the worker stops must not take the lock back and keep the next worker out.
+    if (this.released) return Promise.resolve(false);
     this.checking ??= this.boundedCheck().finally(() => {
       this.checking = undefined;
     });
@@ -118,9 +123,18 @@ export class LeaderElection {
     return this.acquire();
   }
 
-  /** Gives the lock up (shutdown). */
+  /**
+   * Gives the lock up for good (shutdown). Final: `ensureLeader()` answers false from now on. A check that
+   * is running at this moment is waited for, and a lock it took meanwhile is given back too.
+   */
   async release(): Promise<void> {
+    this.released = true;
+    const running = this.checking;
     await this.drop();
+    if (running !== undefined) {
+      await running.catch(() => undefined);
+      await this.drop();
+    }
   }
 
   private async acquire(): Promise<boolean> {
@@ -166,6 +180,11 @@ export class LeaderElection {
       return false;
     }
     this.opening = undefined;
+    if (this.released) {
+      // release() came while this connection was opening: closing the session gives the lock back.
+      await this.close(client);
+      return false;
+    }
     this.client = client;
     this.controller = new AbortController(); // a new term
     this.held = true;
