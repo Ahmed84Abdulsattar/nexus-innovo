@@ -2099,7 +2099,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 
 - **Freshness comes from the API.** Each module entry has `lastDataAt` and `stale`. Never work out staleness in the browser.
 - **Source name comes from the API** (`sourceName`). Never type "DATOMS", "SkadAI" or "Autodesk" in the web code.
-- **`valueOrigin`** on trips and manpower answers is `source` or `counted`. Show "as reported by <source>" or "counted by Nexus from \<source> records".
+- **`valueOrigin`** on trips and manpower answers is `source` or `counted`. Show "as reported by \<source>" or "counted by Nexus from \<source> records".
 - **Gap or zero.** A series point has `value: null` with `state: "no_data"` for a day that was never read. It has `value: 0` only when the source reported an empty day. Leave gaps empty in charts.
 - **A summary can fail alone.** In `overview.summaries`, an entry with `state: "error"` means only that box shows "Could not load".
 - **Never add headcounts.** The day's `headcount` is the source's own distinct total, or null. Do not add `byCompany` or `byTrade` to make it: a person in two trades would count twice. A week or month has man-hours as one figure (or null) and headcount as daily points only.
