@@ -5,6 +5,10 @@ import { Test } from '@nestjs/testing';
 import { type JWK, SignJWT } from 'jose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAppModule } from '../src/app.module.js';
+import {
+  INVALID_TOKEN_DETAIL,
+  OVERAGE_LOG_INTERVAL_MS,
+} from '../src/common/auth/entra-jwt.guard.js';
 import { createKeyResolver } from '../src/common/auth/key-resolver.js';
 import { ConfigModule } from '../src/config/config.module.js';
 import { ConfigError, DEV_ENTRA_DEFAULTS, loadConfig } from '../src/config/env.js';
@@ -252,11 +256,49 @@ describe('token claims, checked with keys from the JWKS endpoint', () => {
     expect(await status(v1Shape)).toBe(403);
   });
 
-  it('401 answers carry the Bearer challenge and never say which check failed', async () => {
-    const res = await t.get(ROUTE, await t.token({ audience: 'api://someone-else' }));
-    expect(res.statusCode).toBe(401);
-    expect(res.headers['www-authenticate']).toBe('Bearer');
-    expect(res.json<{ detail: string }>().detail).toBe('Invalid or expired token.');
+  it('every 401 for a token that was sent has the same body: the cause is never told', async () => {
+    const debug = vi.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+    const forged = await signToken({ keys: await makeKeys(t.keys.kid) });
+    const cases: Record<string, string> = {
+      audience: await t.token({ audience: 'api://someone-else' }),
+      issuer: await t.token({ issuer: 'https://evil.example/v2.0' }),
+      expired: await t.token({ expiresIn: now() - 3600 }),
+      signature: forged,
+      'unknown kid': await t.token({ kid: 'made-up' }),
+      'not a JWT': 'not-a-jwt',
+      'tid of another tenant': await t.token({ claims: { tid: OTHER_TENANT } }),
+      'no tid': await t.token({ claims: { tid: undefined } }),
+      'no oid': await t.token({ claims: { oid: undefined } }),
+      'oid not a GUID': await t.token({ claims: { oid: 'someone' } }),
+      'groups as text': await t.token({ claims: { groups: 'not-an-array' } }),
+      'groups with a number': await t.token({ claims: { groups: [1] } }),
+    };
+    for (const [name, token] of Object.entries(cases)) {
+      debug.mockClear();
+      const res = await t.get(ROUTE, token);
+      expect(res.statusCode, name).toBe(401);
+      expect(res.headers['www-authenticate'], name).toBe('Bearer');
+      const { correlationId, ...body } = res.json<Record<string, unknown>>();
+      expect(correlationId, name).toEqual(expect.any(String));
+      expect(body, name).toEqual({
+        type: 'about:blank',
+        title: 'Unauthorized',
+        status: 401,
+        detail: INVALID_TOKEN_DETAIL,
+      });
+      // The cause is in the debug log, without the token.
+      const lines = debug.mock.calls.map((c) => String(c[0]));
+      expect(
+        lines.some((l) => l.startsWith('Token rejected: ')),
+        name,
+      ).toBe(true);
+      expect(lines.join('\n'), name).not.toContain(token);
+    }
+    debug.mockRestore();
+    // Only "no token at all" says so: there is nothing to hide.
+    const none = await t.get(ROUTE);
+    expect(none.statusCode).toBe(401);
+    expect(none.json<{ detail: string }>().detail).toBe('Missing bearer token.');
   });
 });
 
@@ -278,6 +320,7 @@ describe('group overage (ADR 0008): refused, logged, never resolved through Micr
   });
 
   const OID = 'aaaaaaaa-0000-4000-8000-0000000000f1';
+  let caseNumber = 0;
   const GRAPH = 'https://graph.microsoft.com/v1.0/users/x/getMemberObjects';
 
   it.each([
@@ -291,7 +334,14 @@ describe('group overage (ADR 0008): refused, logged, never resolved through Micr
     ],
     ['hasgroups: true', { hasgroups: true }],
     ['hasgroups: "true"', { hasgroups: 'true' }],
+    ['hasgroups: 1', { hasgroups: 1 }],
+    ['hasgroups: "1"', { hasgroups: '1' }],
+    ['hasgroups: "yes"', { hasgroups: 'yes' }],
+    ['hasgroups: null', { hasgroups: null }],
+    ['hasgroups: "false" (text, not the boolean)', { hasgroups: 'false' }],
   ])('403 for %s', async (_name, claims) => {
+    caseNumber += 1;
+    const OID = `aaaaaaaa-0000-4000-8000-0000000001${String(caseNumber).padStart(2, '0')}`;
     const fetched: string[] = [];
     const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
@@ -325,10 +375,81 @@ describe('group overage (ADR 0008): refused, logged, never resolved through Micr
     }
   });
 
+  it('writes the warning once per user in 5 minutes, however often the token is sent', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const overageLines = (): number =>
+        warn.mock.calls.filter((c) => String(c[0]).includes('Group overage')).length;
+      const first = 'aaaaaaaa-0000-4000-8000-0000000002a1';
+      const second = 'aaaaaaaa-0000-4000-8000-0000000002a2';
+      const send = async (oid: string): Promise<number> =>
+        (await t.get(ROUTE, await t.token({ claims: { oid, hasgroups: true } }))).statusCode;
+
+      for (let i = 0; i < 5; i += 1) expect(await send(first)).toBe(403);
+      expect(overageLines()).toBe(1);
+      // The same user in other letter case is the same user.
+      expect(await send(first.toUpperCase())).toBe(403);
+      expect(overageLines()).toBe(1);
+      // Another user has their own line.
+      expect(await send(second)).toBe(403);
+      expect(overageLines()).toBe(2);
+      // After the interval the first user is logged again.
+      vi.setSystemTime(Date.now() + OVERAGE_LOG_INTERVAL_MS + 1000);
+      expect(await send(first)).toBe(403);
+      expect(overageLines()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a token with no groups at all signs in with no role: 200 on /me routes, 403 on permissions', async () => {
     const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-0000000000f3' } });
     expect((await t.get(ROUTE, token)).statusCode).toBe(200);
     expect((await t.get('/v1/test-auth/asset', token)).statusCode).toBe(403);
+  });
+});
+
+describe('order of the checks after the signature: oid, per-user limit, then overage', () => {
+  const jwks = new FakeJwks();
+  let t: TestApp;
+
+  beforeAll(async () => {
+    await jwks.start();
+    t = await createTestApp({
+      withTestRoutes: true,
+      resolver: createKeyResolver(jwks.url),
+      env: { RATE_LIMIT_USER_PER_MINUTE: '3' },
+    });
+    jwks.published = [t.keys.publicJwk];
+  });
+  afterAll(async () => {
+    await t.app.close();
+    await jwks.stop();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a user who repeats an overage token is stopped by the limit (429) and logged once', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const oid = 'aaaaaaaa-0000-4000-8000-0000000003b1';
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const token = await t.token({ claims: { oid, hasgroups: true } });
+      statuses.push((await t.get(ROUTE, token)).statusCode);
+    }
+    expect(statuses).toEqual([403, 403, 403, 429, 429, 429]);
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes('Group overage'))).toHaveLength(1);
+  });
+
+  it('a token without a valid oid is 401 before the limit and before the overage check', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    for (let i = 0; i < 6; i += 1) {
+      const token = await t.token({ claims: { oid: 'not-a-guid', hasgroups: true } });
+      expect((await t.get(ROUTE, token)).statusCode).toBe(401);
+    }
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes('Group overage'))).toHaveLength(0);
   });
 });
 
@@ -413,10 +534,39 @@ describe('local sign-in (AUTH_MODE=dev) cannot start when APP_ENV is dev or prod
       ] as const) {
         expect(() =>
           loadConfig({ ...deployed(appEnv), [name]: DEV_ENTRA_DEFAULTS[name].toUpperCase() }),
-        ).toThrow(new RegExp(`${name}: is the placeholder id of local sign-in`));
+        ).toThrow(new RegExp(`${name}: is a placeholder id`));
+        expect(() =>
+          loadConfig({ ...deployed(appEnv), [name]: '00000000-0000-0000-0000-000000000000' }),
+        ).toThrow(new RegExp(`${name}: is a placeholder id`));
       }
     },
   );
+
+  it.each(['dev', 'prod'] as const)(
+    'APP_ENV=%s: the tenant id, the API client id and the web client id must be three different ids',
+    (appEnv) => {
+      const env = deployed(appEnv);
+      const pairs = [
+        ['ENTRA_API_CLIENT_ID', 'ENTRA_TENANT_ID'],
+        ['ENTRA_WEB_CLIENT_ID', 'ENTRA_TENANT_ID'],
+        ['ENTRA_WEB_CLIENT_ID', 'ENTRA_API_CLIENT_ID'],
+      ] as const;
+      for (const [copy, from] of pairs) {
+        // Also when only the letter case differs.
+        for (const value of [env[from] as string, (env[from] as string).toUpperCase()]) {
+          expect(() => loadConfig({ ...env, [copy]: value })).toThrow(
+            new RegExp(`${copy}: must differ from ${from}`),
+          );
+        }
+      }
+      expect(loadConfig(env).auth.webClientId).toBe(WEB_CLIENT_ID);
+    },
+  );
+
+  it('APP_ENV=local does not apply the two rules (tests and local Entra trials use any ids)', () => {
+    const same = TEST_ENV.ENTRA_API_CLIENT_ID;
+    expect(loadConfig({ ...TEST_ENV, ENTRA_WEB_CLIENT_ID: same }).auth.webClientId).toBe(same);
+  });
 
   it('APP_ENV=local still accepts them (that is what local sign-in uses)', () => {
     const config = loadConfig({
