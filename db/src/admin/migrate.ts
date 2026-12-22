@@ -37,6 +37,11 @@ export interface MigrateOptions {
    * database (public.nexus_environment), which the dev seeds check (docs/06 section 8).
    */
   appEnv?: string | undefined;
+  /**
+   * DATABASE_AUTH=entra only: the PostgreSQL logins of the api and worker identities. Defaults to
+   * DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN of process.env (set by infra/modules/migrateJob.bicep).
+   */
+  appLogins?: AppLogins;
   log?: (message: string) => void;
 }
 
@@ -69,14 +74,22 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       : undefined;
   if (options.direction === 'up') assertNoServerWide();
   // DATABASE_AUTH=entra: the migrate job signs in as its managed identity, an Entra administrator of the server.
+  // The names of the two app logins are checked before anything connects.
+  const appLogins =
+    parseDatabaseAuth(process.env).mode === 'entra'
+      ? (options.appLogins ?? parseAppLogins(process.env))
+      : undefined;
   const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-migrate' });
   await client.connect();
   try {
-    if (parseDatabaseAuth(process.env).mode === 'entra') {
-      const problem = await entraRolesProblem(client);
+    if (appLogins !== undefined) {
+      const problem = await entraRolesProblem(client, appLogins);
       if (problem !== null) throw new Error(problem);
     }
     await bootstrapRoles(client);
+    if (appLogins !== undefined) {
+      for (const granted of await grantAppRoles(client, appLogins)) log(`granted ${granted}`);
+    }
     await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
     if (upEnv !== undefined) {
       // Read (and the first-use checks) under the same lock as the role bootstrap; see markEnvironment for the write.
@@ -136,25 +149,117 @@ async function appliedMigrations(client: pg.Client): Promise<string[]> {
   return res.rows.map((r) => r.name);
 }
 
+/** The PostgreSQL logins of the api and worker managed identities (DATABASE_AUTH=entra). */
+export interface AppLogins {
+  api: string;
+  worker: string;
+}
+
+/** The settings of the migrate job that name the two logins (infra/modules/migrateJob.bicep). */
+export const APP_LOGIN_SETTINGS = { api: 'DATABASE_API_LOGIN', worker: 'DATABASE_WORKER_LOGIN' } as const;
+
+/** Which Nexus role each app login is a member of. Nothing else is ever granted to them here. */
+const APP_ROLES = { api: 'nexus_api', worker: 'nexus_worker' } as const;
+
+/** An identity name as Azure allows it, and short enough to be a PostgreSQL role name. */
+const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+const RESERVED_LOGIN = /^(nexus_(migrator|api|worker)|pg_.*|azure.*|postgres|public)$/i;
+
 /**
- * DATABASE_AUTH=entra (Azure): the three Nexus roles must exist and this login must be a member of
- * nexus_migrator BEFORE the first migration, both done once by infra/scripts/db-entra-principals.sh. If the
- * migrate job created the roles itself, its identity would be the only one that may grant them (PostgreSQL 16:
- * the creator holds ADMIN OPTION), and nobody could make the api and worker identities members any more.
+ * Reads and checks DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN. The names end up in GRANT statements (quoted
+ * with format('%I')), so only plain identity names are accepted, they must differ, and they must not be a Nexus
+ * role or a role of the server itself. A message names the setting, never its value.
+ */
+export function parseAppLogins(env: Record<string, string | undefined>): AppLogins {
+  const read = (setting: string): string => {
+    const value = env[setting];
+    if (value === undefined || value === '') {
+      throw new Error(
+        `${setting} is required with DATABASE_AUTH=entra: the PostgreSQL login of the app's managed identity (docs/runbooks/database-entra-auth.md section 4).`,
+      );
+    }
+    if (!LOGIN_NAME.test(value) || RESERVED_LOGIN.test(value)) {
+      throw new Error(
+        `${setting} must be the name of a managed identity: letters, digits, - and _ only, at most 63 characters, and not a Nexus or server role.`,
+      );
+    }
+    return value;
+  };
+  const logins = { api: read(APP_LOGIN_SETTINGS.api), worker: read(APP_LOGIN_SETTINGS.worker) };
+  if (logins.api.toLowerCase() === logins.worker.toLowerCase()) {
+    throw new Error(
+      `${APP_LOGIN_SETTINGS.api} and ${APP_LOGIN_SETTINGS.worker} must name two different logins.`,
+    );
+  }
+  return logins;
+}
+
+/**
+ * DATABASE_AUTH=entra (Azure): the login roles of the api and worker identities must exist BEFORE a migration.
+ * They are created once per environment by infra/scripts/db-entra-principals.sh (only an Entra administrator
+ * can create them, and it is a server-wide step that names one environment's identities, so it is not in db/).
+ * Everything else is done here, by the migrate identity: it creates the Nexus roles (bootstrapRoles) and grants
+ * the memberships (grantAppRoles), so it is the only grantor and the ops identity is never one.
  * Returns the problem as text, or null when all is ready.
  */
-export async function entraRolesProblem(client: pg.Client): Promise<string | null> {
-  const res = await client.query<{ roles: number; member: boolean }>(`
-    SELECT (SELECT count(*)::int FROM pg_roles WHERE rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')) AS roles,
-           CASE WHEN to_regrole('nexus_migrator') IS NULL THEN false
-                ELSE pg_has_role(current_user, 'nexus_migrator', 'MEMBER') END AS member`);
-  const row = res.rows[0];
-  if (row?.roles === 3 && row.member) return null;
-  return (
-    'DATABASE_AUTH=entra: the database roles of the managed identities are not set up yet ' +
-    (row?.roles !== 3 ? '(the Nexus roles are missing)' : '(this login is not a member of nexus_migrator)') +
-    '. Run infra/scripts/db-entra-principals.sh once, before the first migration (docs/runbooks/database-entra-auth.md section 4).'
+export async function entraRolesProblem(client: pg.Client, logins: AppLogins): Promise<string | null> {
+  const res = await client.query<{ setting: string; state: string }>(
+    `SELECT e.setting,
+            CASE WHEN r.oid IS NULL THEN 'missing'
+                 WHEN NOT r.rolcanlogin THEN 'nologin'
+                 WHEN r.rolname = current_user THEN 'self'
+                 ELSE 'ok' END AS state
+     FROM (VALUES ($1::text, $2::text), ($3, $4)) AS e(setting, login)
+     LEFT JOIN pg_roles r ON r.rolname = e.login`,
+    [APP_LOGIN_SETTINGS.api, logins.api, APP_LOGIN_SETTINGS.worker, logins.worker],
   );
+  const reasons = { missing: 'does not exist', nologin: 'cannot log in', self: 'is this login itself' };
+  const problems = res.rows
+    .filter((row) => row.state !== 'ok')
+    .map((row) => `the role named by ${row.setting} ${reasons[row.state as keyof typeof reasons]}`);
+  if (problems.length === 0) return null;
+  return (
+    `DATABASE_AUTH=entra: the database logins of the managed identities are not set up yet (${problems.join('; ')}). ` +
+    'Run infra/scripts/db-entra-principals.sh once, before the first migration (docs/runbooks/database-entra-auth.md section 4).'
+  );
+}
+
+/**
+ * DATABASE_AUTH=entra: makes the api login a member of nexus_api and the worker login a member of nexus_worker,
+ * when they are not yet. Run after bootstrapRoles, as the administrator connection (before SET ROLE), so the
+ * migrate identity is the grantor. Idempotent: a second run grants nothing. It grants these two memberships
+ * and nothing else. Returns what it granted, for the log.
+ */
+export async function grantAppRoles(client: pg.Client, logins: AppLogins): Promise<string[]> {
+  const granted: string[] = [];
+  await client.query('SELECT pg_advisory_lock($1)', [BOOTSTRAP_LOCK.toString()]);
+  try {
+    for (const app of ['api', 'worker'] as const) {
+      const role = APP_ROLES[app];
+      // A direct membership, whoever granted it. format('%I') quotes both names.
+      const res = await client.query<{ statement: string | null }>(
+        `SELECT CASE WHEN EXISTS (
+                  SELECT 1 FROM pg_auth_members m
+                  WHERE m.roleid = to_regrole($1) AND m.member = (SELECT oid FROM pg_roles WHERE rolname = $2))
+                THEN NULL ELSE format('GRANT %I TO %I', $1::text, $2::text) END AS statement`,
+        [role, logins[app]],
+      );
+      const statement = res.rows[0]?.statement;
+      if (statement == null) continue;
+      try {
+        await client.query(statement);
+      } catch (error) {
+        throw new Error(
+          `Could not make the login named by ${APP_LOGIN_SETTINGS[app]} a member of ${role}: ${error instanceof Error ? error.message : String(error)}. ` +
+            'This login must hold ADMIN OPTION on the Nexus roles: it has it when it created them (docs/runbooks/database-entra-auth.md section 5).',
+        );
+      }
+      granted.push(`${role} to the ${app} login`);
+    }
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);
+  }
+  return granted;
 }
 
 /**

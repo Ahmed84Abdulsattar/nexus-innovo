@@ -1,6 +1,6 @@
 import net from 'node:net';
 import pg from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertEntraUrl,
   createEntraTokenProvider,
@@ -14,9 +14,7 @@ import {
   pgConnectionOptions,
   type DatabaseTokenCredential,
 } from '../src/entra-auth.js';
-import { entraRolesProblem } from '../src/admin/migrate.js';
 import { createDatabase } from '../src/kysely.js';
-import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 import { DatabaseConfigError } from '../src/urls.js';
 
 // No Azure and no database here: the credential is a fake, and the PostgreSQL server of the wire tests is
@@ -440,35 +438,5 @@ describe('pgConnectionOptions', () => {
       tokenProvider: provider,
     });
     await db.destroy();
-  });
-});
-
-describe.skipIf(testDatabaseAdminUrl === undefined)('entraRolesProblem (the migrate job with DATABASE_AUTH=entra)', () => {
-  let db: TestDatabase;
-  let client: pg.Client;
-  beforeAll(async () => {
-    db = await createTestDatabase();
-    client = new pg.Client({ connectionString: db.adminUrl });
-    await client.connect();
-  });
-  afterAll(async () => {
-    await client?.end();
-    await db?.drop();
-  });
-
-  it('is ready when the Nexus roles exist and the login is a member of nexus_migrator', async () => {
-    expect(await entraRolesProblem(client)).toBeNull();
-  });
-
-  it('refuses a login that is not a member of nexus_migrator, and points at the runbook', async () => {
-    await client.query('SET ROLE nexus_api');
-    try {
-      const problem = await entraRolesProblem(client);
-      expect(problem).toMatch(/not a member of nexus_migrator/);
-      expect(problem).toMatch(/db-entra-principals\.sh/);
-      expect(problem).toMatch(/database-entra-auth\.md section 4/);
-    } finally {
-      await client.query('RESET ROLE');
-    }
   });
 });
