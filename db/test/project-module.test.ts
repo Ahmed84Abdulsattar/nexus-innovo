@@ -308,7 +308,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
     expect((await row(b, 'trips'))!.retired_at).not.toBeNull();
   });
 
-  it('backfills equipment and energy for every project with a source, from phase 1 data; down takes it all away', async () => {
+  it('backfills a module row only where a project has assets of that kind, from phase 1 data; down takes it all away', async () => {
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
@@ -318,12 +318,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
           `SELECT to_regclass('core.project_module') IS NOT NULL AS tbl,
                   to_regproc('core.project_module_api_guard') IS NOT NULL AS fn,
                   (SELECT array_agg(key ORDER BY key) FROM core.feature_flag WHERE key IN ('project.trips', 'project.cctv')) AS flags,
-                  (SELECT description FROM core.feature_flag WHERE key = 'project.bim') AS bim`,
+                  (SELECT description FROM core.feature_flag WHERE key = 'project.bim') AS bim,
+                  (SELECT description FROM core.feature_flag WHERE key = 'project.gallery') AS gallery`,
         )
       ).rows[0] as unknown;
     try {
       await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0026.length, confirmDatabase: fresh.name });
-      expect(await state()).toEqual({ tbl: false, fn: false, flags: null, bim: 'BIM digital twin (phase 3)' });
+      expect(await state()).toEqual({
+        tbl: false,
+        fn: false,
+        flags: null,
+        bim: 'BIM digital twin (phase 3)',
+        gallery: 'Gallery, drone library, CCTV overlay (phase 2)',
+      });
 
       // ---- Phase 1 data, as the catalogue sync, the poll and an admin leave it ----
       await c.query(`INSERT INTO core.source_system (code, name, enabled) VALUES ('sample', 'Sample', false)`);
@@ -371,24 +378,29 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
       await asset(p1, { energy: true, packetAt: T_OLD });
       await asset(p1, { retired: true, packetAt: T_NEW });
       await asset(p1, { kind: 'site_metric', energy: true, packetAt: T_NEW });
-      // 2: a linked project with equipment only. An asset that moved in from project 1 brings no time with it: its
-      //    last reading was taken in project 1 ("history stays with its project").
+      // 2: an energy asset moved in from project 1. It is an asset of project 2 now, so both rows exist, but it
+      //    brings no time with it: its last reading was taken in project 1 ("history stays with its project").
       const p2 = await project(c);
       await link(p2);
       await asset(p2, { packetAt: T_OLD });
       const moved = await asset(p1, { energy: true, packetAt: T_MID });
       await c.query(`UPDATE core.asset SET project_id = $2 WHERE id = $1`, [moved, p2]);
-      // 3: a linked project with no asset yet: connected, no data.
+      // 3: equipment only, so no energy row: a module with nothing behind it gets no tab (Q375).
       const p3 = await project(c);
       await link(p3);
-      // 4: no link; an admin placed an asset in it by hand, and the asset has not reported.
+      await asset(p3, { packetAt: T_NEW });
+      // 4: no link; an admin placed an energy asset in it by hand, and the asset has not reported. An energy asset is
+      //    a physical asset, so it is equipment too. Connected, no data yet.
       const p4 = await project(c);
       await asset(p4, { energy: true });
-      // Not connected: a retired project, an unlinked site, a retired link, a source that is not enabled, no source at
-      // all, and a project whose only asset is retired.
+      // No row at all: a link but no asset, a retired project, an unlinked site and a retired link (no asset either), a
+      // source that is not enabled, no source at all, a project whose only asset is retired, and one that has only a
+      // site-level record.
+      const linkOnly = await project(c);
+      await link(linkOnly);
       const retired = await project(c);
       await link(retired);
-      await asset(retired, { packetAt: T_NEW });
+      await asset(retired, { energy: true, packetAt: T_NEW });
       await c.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [retired]);
       const unlinked = await project(c);
       await link(unlinked, { unlinked: true });
@@ -396,23 +408,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
       await link(linkRetired, { retired: true });
       const sample = await project(c);
       await link(sample, { source: 'sample' });
-      await asset(sample, { source: 'sample', packetAt: T_NEW });
+      await asset(sample, { source: 'sample', energy: true, packetAt: T_NEW });
       const noSource = await project(c);
       const assetRetired = await project(c);
-      await asset(assetRetired, { retired: true, packetAt: T_NEW });
+      await asset(assetRetired, { retired: true, energy: true, packetAt: T_NEW });
+      const siteMetricOnly = await project(c);
+      await link(siteMetricOnly);
+      await asset(siteMetricOnly, { kind: 'site_metric', energy: true, packetAt: T_NEW });
 
-      // Counted on its own, before the migration: the projects with a source, and among them those with assets.
-      const expected = await c.query<{ id: string; has_assets: boolean }>(
-        `SELECT p.id,
-                EXISTS (SELECT 1 FROM core.asset a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.source_system = 'datoms') AS has_assets
+      // Counted on its own, before the migration: the projects with assets of each kind.
+      const expected = await c.query<{ id: string; energy: boolean }>(
+        `SELECT p.id, bool_or(coalesce(t.category = 'energy', false)) AS energy
            FROM core.project p
+           JOIN core.asset a ON a.project_id = p.id AND a.retired_at IS NULL AND a.kind = 'physical'
+           JOIN core.source_system s ON s.code = a.source_system AND s.enabled
+           LEFT JOIN core.asset_type t ON t.id = a.asset_type_id
           WHERE p.retired_at IS NULL
-            AND (EXISTS (SELECT 1 FROM core.asset a WHERE a.project_id = p.id AND a.retired_at IS NULL AND a.source_system = 'datoms')
-                 OR EXISTS (SELECT 1 FROM core.project_source s WHERE s.project_id = p.id AND s.source_system = 'datoms'
-                                                                  AND s.unlinked_at IS NULL AND s.retired_at IS NULL))`,
+          GROUP BY p.id`,
       );
-      expect(expected.rows.map((r) => r.id).sort()).toEqual([p1, p2, p3, p4].sort());
-      expect(expected.rows.filter((r) => r.has_assets).map((r) => r.id).sort()).toEqual([p1, p2, p4].sort());
+      const withEquipment = expected.rows.map((r) => r.id).sort();
+      const withEnergy = expected.rows.filter((r) => r.energy).map((r) => r.id).sort();
+      expect(withEquipment).toEqual([p1, p2, p3, p4].sort());
+      expect(withEnergy).toEqual([p1, p2, p4].sort());
 
       const before = Date.now();
       await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
@@ -421,6 +438,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         fn: true,
         flags: ['project.cctv', 'project.trips'],
         bim: 'Site layout: model, floor plans, zones (phase 2)',
+        gallery: 'Gallery, drone library (phase 2)',
       });
 
       const rows = await c.query<{
@@ -440,16 +458,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         [`${p1} energy`]: T_OLD,
         [`${p2} equipment`]: T_OLD,
         [`${p2} energy`]: null,
-        [`${p3} equipment`]: null,
-        [`${p3} energy`]: null,
+        [`${p3} equipment`]: T_NEW,
         [`${p4} equipment`]: null,
         [`${p4} energy`]: null,
       });
-      // The counts: one equipment and one energy row per project with a source; every project with assets has both.
-      for (const key of ['equipment', 'energy']) {
-        const ids = rows.rows.filter((r) => r.module_key === key).map((r) => r.project_id);
-        expect(ids.sort(), key).toEqual(expected.rows.map((r) => r.id).sort());
-      }
+      // The counts match the projects with assets: one equipment row per project with a physical asset, one energy
+      // row per project with an energy asset, and nothing else.
+      const projectsOf = (key: string) => rows.rows.filter((r) => r.module_key === key).map((r) => r.project_id).sort();
+      expect(projectsOf('equipment')).toEqual(withEquipment);
+      expect(projectsOf('energy')).toEqual(withEnergy);
+      expect(rows.rowCount).toBe(withEquipment.length + withEnergy.length);
       for (const r of rows.rows) {
         expect(r.source_system).toBe('datoms');
         expect(r.feed_kind).toBe('live');
@@ -458,7 +476,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         expect(r.retired_at).toBeNull();
         expect(r.connected_at.getTime()).toBeGreaterThan(before - 60_000);
       }
-      for (const id of [retired, unlinked, linkRetired, sample, noSource, assetRetired]) {
+      for (const id of [linkOnly, retired, unlinked, linkRetired, sample, noSource, assetRetired, siteMetricOnly]) {
         expect(rows.rows.some((r) => r.project_id === id)).toBe(false);
       }
 

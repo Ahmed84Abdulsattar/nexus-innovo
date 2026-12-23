@@ -28,23 +28,32 @@
 --     Worker, migrator and superuser sessions pass untouched. A login must not be a member of both app roles: the
 --     trigger would treat it as the API.
 --
--- Feature flags: project.trips and project.cctv (off). project.bim now names what it turns on in phase 2.
+-- Feature flags: project.trips and project.cctv (off). project.bim now names what it turns on in phase 2, and
+-- project.gallery no longer names CCTV, which has its own flag.
 --
--- Backfill (phase 1 data): an 'equipment' and an 'energy' row for every project that has a source: a link in force
--- (core.project_source, not unlinked and not retired) or an asset of that source placed in it (an admin can place an
--- asset by hand, so a project can show equipment without a link). Only projects that are not retired and source
--- systems that are enabled (the local 'sample' source has no feed). last_data_at comes from the stored packets:
---   - equipment: the newest reading (telemetry.latest_packet.ts, the newest stored packet of an asset) of the project's
---     physical assets (core.asset.kind = 'physical', ADR 0009), retired ones left out;
---   - energy: the same over its energy assets (asset type category 'energy', the rule of the phase 1 energy box).
--- A reading counts only when the asset's open project period owns it (S3-09, "history stays with its project": taken
--- since the period started, or the period is the asset's first), so a project never shows the time of a reading an
--- asset sent while it belonged to another project. No reading = NULL (connected, no data yet).
--- poll_interval_seconds stays NULL: the worker writes it with its first run (P2-03).
--- telemetry.packet is not read: latest_packet already holds the newest packet time of every asset.
+-- Backfill (phase 1 data; Q375, orchestrator 2026-12-22): a module row exists only where the project has real data of
+-- that kind, so a module with nothing behind it gets no tab. A link alone (core.project_source) makes no row.
+--   - equipment: the project has at least one physical asset that is not retired (core.asset.kind = 'physical',
+--     ADR 0009; energy assets are physical assets too, 05 section 7.1);
+--   - energy: it has at least one energy asset that is not retired (a physical asset whose asset type has category
+--     'energy', the rule of the phase 1 energy box). Site-level records (kind = 'site_metric') never count.
+-- One row per project, module and source system of those assets. Only projects that are not retired and source
+-- systems that are enabled (the local 'sample' source has no feed).
+-- last_data_at is the newest reading of those assets (telemetry.latest_packet.ts, the newest stored packet of an
+-- asset; telemetry.packet is not read). A reading counts only when the asset's open project period owns it (S3-09,
+-- "history stays with its project": taken since the period started, or the period is the asset's first), so a project
+-- never shows the time of a reading an asset sent while it belonged to another project. No such reading = NULL
+-- (connected, no data yet). poll_interval_seconds stays NULL: the worker writes it with its first run.
+--
+-- Rules the worker's freshness step (P2-03) shares with this backfill (Q377, accepted; docs/06 section 3 item 20):
+--   1. the same two definitions of equipment and energy assets, and the same "not retired, enabled source" rules;
+--   2. the same period condition on every reading;
+--   3. a NULL poll_interval_seconds means "no interval known": the reader uses display.stale_after_seconds alone;
+--   4. last_data_at is a device time and GREATEST keeps it for ever, so a reading the poll refuses as too far in the
+--      future (isTooFarInFuture) must never reach it.
 --
 -- Down: drops the table (its grants and triggers go with it) and the guard function, removes the two flags and puts
--- the old description of project.bim back. Lossy only for what the worker can write again from the stored data.
+-- the old descriptions of project.bim and project.gallery back. Lossy only for what the worker can write again from the stored data.
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -122,39 +131,31 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.cctv',  false, 'CCTV: camera list and live view (phase 2)')
 ON CONFLICT (key) DO NOTHING;
 UPDATE core.feature_flag SET description = 'Site layout: model, floor plans, zones (phase 2)' WHERE key = 'project.bim';
+UPDATE core.feature_flag SET description = 'Gallery, drone library (phase 2)' WHERE key = 'project.gallery';
 
-WITH connected AS (
-  SELECT ps.project_id, ps.source_system
-    FROM core.project_source ps
-   WHERE ps.unlinked_at IS NULL AND ps.retired_at IS NULL
-  UNION
-  SELECT a.project_id, a.source_system
-    FROM core.asset a
-   WHERE a.project_id IS NOT NULL AND a.retired_at IS NULL
-),
-newest AS (
+WITH placed AS (
   SELECT a.project_id, a.source_system,
-         max(lp.ts)                                      AS equipment_at,
-         max(lp.ts) FILTER (WHERE t.category = 'energy') AS energy_at
+         coalesce(t.category = 'energy', false) AS is_energy,
+         (SELECT lp.ts
+            FROM telemetry.latest_packet lp
+            JOIN core.asset_project_period cur
+              ON cur.asset_id = lp.asset_id AND cur.valid_to IS NULL AND cur.project_id = a.project_id
+           WHERE lp.asset_id = a.id
+             AND (lp.ts >= cur.valid_from
+                  OR NOT EXISTS (SELECT 1 FROM core.asset_project_period old
+                                  WHERE old.asset_id = a.id AND old.valid_to IS NOT NULL))) AS owned_ts
     FROM core.asset a
-    JOIN telemetry.latest_packet lp ON lp.asset_id = a.id
-    JOIN core.asset_project_period cur
-      ON cur.asset_id = a.id AND cur.valid_to IS NULL AND cur.project_id = a.project_id
+    JOIN core.project p       ON p.id = a.project_id AND p.retired_at IS NULL
+    JOIN core.source_system s ON s.code = a.source_system AND s.enabled
     LEFT JOIN core.asset_type t ON t.id = a.asset_type_id
-   WHERE a.project_id IS NOT NULL AND a.retired_at IS NULL AND a.kind = 'physical'
-     AND (lp.ts >= cur.valid_from
-          OR NOT EXISTS (SELECT 1 FROM core.asset_project_period old
-                          WHERE old.asset_id = a.id AND old.valid_to IS NOT NULL))
-   GROUP BY a.project_id, a.source_system
+   WHERE a.retired_at IS NULL AND a.kind = 'physical'
 )
 INSERT INTO core.project_module (project_id, module_key, source_system, feed_kind, last_data_at)
-SELECT c.project_id, m.module_key, c.source_system, 'live',
-       CASE m.module_key WHEN 'equipment' THEN n.equipment_at ELSE n.energy_at END
-  FROM connected c
-  JOIN core.project p        ON p.id = c.project_id AND p.retired_at IS NULL
-  JOIN core.source_system s  ON s.code = c.source_system AND s.enabled
+SELECT pl.project_id, m.module_key, pl.source_system, 'live', max(pl.owned_ts)
+  FROM placed pl
   CROSS JOIN (VALUES ('equipment'), ('energy')) AS m(module_key)
-  LEFT JOIN newest n         ON n.project_id = c.project_id AND n.source_system = c.source_system;
+ WHERE m.module_key = 'equipment' OR pl.is_energy
+ GROUP BY pl.project_id, m.module_key, pl.source_system;
 
 -- Back to the session values, so later migrations of the same run (one transaction) do not inherit these limits.
 SET LOCAL statement_timeout = DEFAULT;
@@ -167,3 +168,4 @@ DROP TABLE core.project_module;
 DROP FUNCTION core.project_module_api_guard();
 DELETE FROM core.feature_flag WHERE key IN ('project.trips', 'project.cctv');
 UPDATE core.feature_flag SET description = 'BIM digital twin (phase 3)' WHERE key = 'project.bim';
+UPDATE core.feature_flag SET description = 'Gallery, drone library, CCTV overlay (phase 2)' WHERE key = 'project.gallery';

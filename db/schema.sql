@@ -1909,7 +1909,7 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),
   ('project.manpower',    false, 'Info box 1 manpower / HSE (phase 2)'),
   ('project.materials',   false, 'Info box 4 tracked materials (phase 2)'),
-  ('project.gallery',     false, 'Gallery, drone library, CCTV overlay (phase 2)'),
+  ('project.gallery',     false, 'Gallery, drone library (phase 2)'),
   ('project.bim',         false, 'Site layout: model, floor plans, zones (phase 2)'),
   ('explorer.csv_export', true,  'CSV export in data explorer'),
   ('project.trips',       false, 'Trips: vehicle movement (phase 2)'),
