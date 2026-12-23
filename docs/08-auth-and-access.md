@@ -14,6 +14,10 @@
 - **No group overage path:** because the claim lists only the few assigned groups, the 200-group overage case doesn't arise, and Nexus does **not** call Microsoft Graph (no `GroupMember.Read.All`, no Graph secret). If a token ever arrives with an overage marker instead of `groups`, the API refuses with 403 and logs it for an admin.
 
 ## 2. Request flow in the API
+**Open visibility (ADR 0024, Ahmed 2026-12-23, migration 0033).** Every signed-in, active user currently sees every project and all project data, read-only. It is data, not code: every role has `access.role.all_projects = true`, and a user with no role gets the default role (`access.role.is_default`, set on `viewer`) from `access.user_roles()`. Everything below about project scope, 404 for out-of-scope projects, project grants and "history stays with its project" describes the mechanism, which is unchanged and tested, but with all projects it hides no project from anybody. What still holds for everyone: sign-in is required, permissions per role (§3), admin screens and changes are admin-only, and assets with no project and retired projects are for the all-projects admin only (that also needs `admin.projects.manage`). To limit roles to their projects again, set `all_projects` back to false in a migration (ADR 0024 "How to reverse").
+
+**How a user gets a role.** Only from Nexus's database: a direct row in `access.user_role`, or a group of the token's `groups` claim mapped in `access.group_role` (admin screen, §2a). Entra app roles are not used. Entra decides only who can sign in (assignment required, §1). A signed-in user with neither is a `viewer` (the default role); before 0033 such a user got 403 on every data route.
+
 1. **EntraJwtGuard** (global). It validates the signature against the tenant JWKS (cached), plus `iss`, `aud = api://nexus-api`, `exp`/`nbf`, `tid = Innovo tenant` and `scp` contains `access_as_user`.
    - Built in S1-02 (`apps/api/src/common/auth/`): the JWKS URL comes from config (`ENTRA_JWKS_URL`, default derived from the tenant id; an override is accepted only when `APP_ENV=local`). Keys are cached for 6 h and an unknown `kid` triggers a refetch. A bad or expired token gives 401, a valid token without `access_as_user` gives 403, an unreachable JWKS gives 503. `exp`/`nbf` allow 30 s of clock skew. `aud` may be the identifier URI or the API client id until S0-04 confirms the real token, then only that one is accepted (Q29). `AUTH_MODE=dev` is accepted only with `APP_ENV=local` and is not implemented yet. The user, role and scope lookup sits behind the `AccessDirectory` interface: `PostgresAccessDirectory` in the API (S1-01, done), an in-memory one in tests.
 2. **Load the user.** Upsert `access.app_user` by `oid` (name, email, last_seen_at). An inactive user gets 403. Users are matched by `oid` only; email is never used for authorisation.
@@ -70,7 +74,8 @@ Endpoints are in `10` (all need `admin.users.manage`); the code is `apps/api/src
 | data_issue.report | ✔ | ✔ | ✔ | ✔ | ✔ |
 | data_issue.read | ✔ | ✔ | ✔ | | |
 | data_issue.resolve | ✔ | ✔ | ✔ | | |
-| All projects without assignment | ✔ | ✔ | | | |
+| All projects without assignment (`all_projects`) | ✔ | ✔ | ✔ (ADR 0024) | ✔ (ADR 0024) | ✔ (ADR 0024) |
+| Default role of a user without a role (`is_default`, ADR 0024) | | | | | ✔ |
 | *Reserved:* cctv.view, media.read, bim.view | ✔ | (later) | (later) | (later) | |
 
 Permission keys live in `packages/shared/src/permissions.ts`, the single source of truth used by the API decorators and the frontend `<Can>` component. A migration adds any new key to `access.permission`.
@@ -81,7 +86,7 @@ Permission keys live in `packages/shared/src/permissions.ts`, the single source 
 - `admin.users.manage`: `/admin/users*`, `/admin/group-roles*`, `/admin/project-access*` show every project's grants, and project grants are part of this key, so a holder can grant itself any project.
 - `audit.read`: `/admin/audit` shows every project's audit rows (`audit.log` has no project column).
 
-**Only a role with `all_projects = true` may hold them.** Today only admin holds them, and admin has all projects. Three layers:
+**Only a role with `all_projects = true` may hold them.** Today only admin holds them, and admin has all projects. Since ADR 0024 every role has all projects, so this rule binds nothing until a role is limited again; meanwhile the same database check refuses an admin-wide key on the **default** role (it would make every account an administrator), and a grant of an admin key to any role is a reviewed migration. Three layers:
 1. **The database** refuses it for every writer (migrations, manual SQL, the owner, a superuser, replica mode): constraint triggers on `access.role_permission`, `access.role` and `access.permission` refuse a grant of such a key to a role without all projects, a change of `all_projects` to false on a role that holds one, a role inserted without all projects after its grants, and a rename away from a listed key (SQLSTATE 23514, message starting `Q115:`). A write to those tables at an isolation level other than READ COMMITTED is refused (55000). The list is `access.admin_wide_permission_keys()`; a new admin-wide key is added there by a migration (`06` §3 item 18).
 2. **The API** (runtime backstop, `postgres-access-directory.ts`): when it loads a user's access, it drops every admin-wide key unless the user's roles give all projects, and logs a warning that names only the role codes. So even with the triggers disabled, a scoped role given `audit.read` gets 403 on `/admin/audit`. The list in code is `ADMIN_WIDE_PERMISSION_KEYS` (`@nexus/shared`); a test keeps it equal to the database function.
 3. **The S7-04 permission matrix** checks the same rule from the routes' side (option (c)).

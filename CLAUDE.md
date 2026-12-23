@@ -26,7 +26,7 @@ Read `docs/00-README.md` first, then the docs it lists for your role. The docs a
 3. **Nothing hard-coded:** no site lists, asset types, parameter names or status labels. Read them from data (`asset_type`, `parameter`, `status_map`).
 4. **User count must never change DATOMS call volume.** Screens read Nexus's DB and Web PubSub only.
 5. **Respect the DATOMS limits** (`docs/07-datoms-integration.md`): the budget tracker, 422 halving, 429 Retry-After, and never `data/latest` in the poll loop.
-6. **Every endpoint has `@RequirePermission` (or `@AnySignedIn` / `@Public` where `docs/10` says so), and every project-data query uses `withProjectScope`.** Default deny. Out-of-scope gives 404.
+6. **Every endpoint has `@RequirePermission` (or `@AnySignedIn` / `@Public` where `docs/10` says so), and every project-data query uses `withProjectScope`.** Default deny. Out-of-scope gives 404. **Every signed-in user currently sees all projects (ADR 0024, migration 0033: every role has `all_projects`, and a user without a role is a viewer); `withProjectScope` and the decorators stay**, so per-project access can come back by data. Admin changes stay admin-only.
 7. **ArcGIS (`@arcgis/*`) is imported only in `apps/web/src/components/map/arcgis/`.** Pages use `<MapView>` from `components/map/`.
 8. **Never delete synced rows.** Set `retired_at`. Keep `source_system` + `external_id` and the building/level/zone links (BIM-ready). `db/migrations/0001_init.sql` is frozen (Ahmed, 2026-10-19): every schema change is a new migration plus the `db/schema.sql` update, and `pnpm db:check` must pass.
 9. **Time:** store UTC (`timestamptz`), display Asia/Dubai. Daily rollups use Dubai days.
