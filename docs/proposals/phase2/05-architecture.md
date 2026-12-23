@@ -901,12 +901,20 @@ erDiagram
 | `0027_spatial_phase2` | Source system `bim`. `core.zone`, `core.building` and `core.level`: each unique name rule becomes a unique index among rows that are not retired (section 8.5). `core.zone` gains `created_by`, `updated_by`, `updated_at`. `integration.link_todo.entity_type` also accepts `camera`, `material_status` and `bim_source_project`. | Zones, levels |
 | `0028_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
 | `0029_materials` | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
-| `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version`. `bim.model_version` gains `source_version_id`. (`bim.floor_plan` moved to `0034`, ADR 0025.) Settings `bim.source_*`. | The bim connector, floor plans |
-| `0034`, name given by P2-37 (ADR 0025; `0033` is taken by the open-visibility task) | `bim.model_version.delivery` also accepts `aps_viewable`. The catalogue gains the views and the levels of a tracked file. `bim.source_version` gains the viewable state. `bim.floor_plan` is created here, as a link. Settings `bim.delivery_allowed` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer, floor plan links |
+| `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level`, and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. Settings `bim.source_*`. | The bim connector, floor plans |
+| The P2-37 migration (ADR 0025). No number here: it takes the next free one when it merges. It needs only `0028_bim`. | `bim.model_version.delivery` also accepts `aps_viewable`. Settings `bim.delivery_allowed` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
 | `0031_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (plain tables). `integration.daily_fact_day`. Settings `trips.*` and `manpower.*`. No source system row: each vendor's row comes with its connector. | Trips, manpower |
 | `0032_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
 
 The order is the order the demo needs. No migration names a project or a site.
+
+**Migration numbers (orchestrator, 2026-12-23).**
+
+- A migration takes **the next free number when it merges into `p2-main`**, not when it is written.
+- The numbers in this table and in `docs/sprints/P2.md` are **names, not reservations**.
+- The person who merges renames the file, updates `db/schema.sql` and the tests that name the file, and runs `pnpm db:check`.
+- The reason: node-pg-migrate runs with `checkOrder: true`, so a migration with a lower number than one already applied is refused.
+- The open-visibility migration (provisionally `0033`) follows this rule too.
 
 Each migration also adds its exact grants to `db/roles.sql` (section 8.11). The source system row of each vendor (`skadai`, `hikvision`, the biometric product) is added by the migration that comes with that vendor's connector, because the products are not confirmed yet.
 
@@ -978,7 +986,7 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 | `model_id`, `project_id` | uuid NOT NULL | FK (`model_id`, `project_id`) → `bim.model` (`id`, `project_id`). The project is copied so every query can use `withProjectScope` without a join. |
 | `version_no` | int NOT NULL | 1, 2, 3 … per model. |
 | `status` | text NOT NULL | CHECK in (`draft`, `submitted`, `checking`, `ready`, `failed`, `published`, `superseded`, `retired`, `expired`). Section 10.1. |
-| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`, `blob_glb`, `none`). `aps_viewable` is added by migration `0034` (ADR 0025). |
+| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`, `blob_glb`, `none`). `aps_viewable` is added by the P2-37 migration (ADR 0025). |
 | `provider_ref` | jsonb | Scene layer versions only: `{"host", "itemId", "serviceUrl", "credentialRef"}`. `credentialRef` is the name of the project's ArcGIS credential in Key Vault. Never a token or a secret. **`aps_viewable` versions (ADR 0025):** `{"urn", "region"}`, copied from the source version at creation. For this kind `source_version_id` must be set (CHECK). |
 | `source_version_id` | uuid → `bim.source_version` | Optional. The Forma version this one shows. Added by migration 0030. |
 | `georeference` | jsonb | GLB versions only: `{"anchor": {"latitude", "longitude", "heightM"}, "headingDeg", "scale"}`. A scene layer carries its own position. |
@@ -1015,11 +1023,11 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 
 **`bim.floor_plan`**: one drawing shown for one level. It follows a drawing file in the source catalogue.
 
-**ADR 0025: a floor plan is a link.** The table is created by migration `0034` (P2-37), not `0030`. The exact columns are fixed by P2-37; the shape is:
+**ADR 0025: a floor plan is a link.** The table is created by `0030_bim_source` (P2-28), with the catalogue it points at. The shape is:
 
 - `kind` text NOT NULL, CHECK in (`link`, `pdf_copy`). `link` is what is built. `pdf_copy` is the stored PDF of the table below, built only when asked (P2-32).
 - For a `link`: `source_view_id` → `bim.source_view` (section 8.6a), NOT NULL. It names a sheet or a 2D view. `source_item_id` is the file it belongs to: a model file or a drawing file. The columns `page_no`, `format`, `plan_version`, `state`, `reject_reason`, `blob_path`, `size_bytes` and `sha256` are null: nothing is stored.
-- Unique index on (`level_id`, `source_view_id`) `WHERE retired_at IS NULL AND kind = 'link'`.
+- **One plan per level:** a unique index on (`level_id`) `WHERE retired_at IS NULL AND kind = 'link'`. So `level.plan` in the API is one object, never a list. To change a level's plan, the admin retires the link and makes a new one, in one transaction.
 - When the linked view is retired in the catalogue, the link stays readable and the admin screen says so. Nothing is deleted (hard rule 8).
 
 | Column | Type | Notes |
@@ -1062,7 +1070,7 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 - **Indexes:** (`asset_id`) `WHERE asset_id IS NOT NULL`. (`zone_id`) `WHERE zone_id IS NOT NULL`.
 - The table and its read endpoint are built with the registry. The admin screen that makes links waits for test T4 of `02` (are element ids stable between publishes).
 
-**Settings added by ADR 0025 (migration `0034`):** `bim.delivery_allowed` becomes `["aps_viewable","blob_glb"]` (`arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
+**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable","blob_glb"]` (`arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
 
 **Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb"]`, `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 200, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"`, `bim.arcgis_token_timeout_ms` = 5000, `bim.draft_expiry_days` = 7, `bim.max_plan_bytes` = 52428800.
 
@@ -1131,15 +1139,16 @@ Unique: (`source_project_id`, `external_id`). Indexes: (`source_project_id`, `pa
 
 Unique: (`source_item_id`, `external_id`). No name or email of a person is stored.
 
-**Added by ADR 0025 (migration `0034`, P2-37; filled by P2-39).** The names and columns are proposed here and fixed by P2-37.
+**Added by ADR 0025, in `0030_bim_source` (P2-28; filled by P2-39).**
 
 - **`bim.source_version`** gains `derivative_state` (text, as the manifest reports it) beside `has_derivative`. Nexus reads it and never asks for a conversion.
 - **`bim.source_view`**: one row per sheet or view of a tracked file. `id`, `source_item_id` (FK), `external_id` (the view's id in the manifest), `name` (as the model has it), `kind` CHECK in (`sheet`, `view`), `dimension` CHECK in (`2d`, `3d`), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique: (`source_item_id`, `external_id`).
-- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation_m`, `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique among live rows: (`source_item_id`, `name`).
+- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation` (numeric, exactly as the source reports it), `elevation_unit` (text, as reported or as the source documents it; P2-41a confirms the unit), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique among live rows: (`source_item_id`, `name`).
 - A view or a level that is gone from a newer version is retired, never deleted. Whether a view's id stays the same between versions is not verified (P2-41b). If it does not, the match is by name and kind.
+- Publishing writes `core.level.elevation_m` from `elevation` only when the unit is known. With an unknown unit it stays null.
 - The worker writes these tables. The API reads them and writes none of them.
 
-**Other changes in 0030:** `bim.model_version` gains `source_version_id`. `bim.floor_plan` was created here in the first design; since ADR 0025 it is created by `0034`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
+**Other changes in 0030:** `bim.model_version` gains `source_version_id`. `bim.floor_plan` is created here, as a link (section 8.6), with `bim.source_view` and `bim.source_level`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
 
 **Settings:** `bim.source_poll_minutes` = 15, `bim.source_walk_hour_local` = 3, `bim.source_file_types` = `["rvt","ifc","nwd","dwg","pdf"]`, `bim.source_max_depth` = 12, `bim.source_budget_share` = 0.5 (the share of each Autodesk limit Nexus may use).
 

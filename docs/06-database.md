@@ -2,6 +2,7 @@
 
 - **Reference SQL:** `db/schema.sql`. It was tested on PostgreSQL 16 and runs as-is on Azure Database for PostgreSQL Flexible Server 16 and on on-premise PostgreSQL 16.
 - **Migrations:** `db/migrations/NNNN_name.sql` (node-pg-migrate, with up and down). The schema file and the migrations must always describe the same state.
+- **Migration numbers (orchestrator, 2026-12-23):** a migration takes the next free number when it merges into `p2-main`. A number in a plan or a design document is a name, not a reservation. The person who merges renames the file, updates `db/schema.sql` and the tests that name the file, and runs `pnpm db:check`. Reason: node-pg-migrate runs with `checkOrder: true` (`db/src/admin/migrate.ts`). The open-visibility migration (provisionally `0033`) follows this rule too.
 - **Why no TimescaleDB:** see `adr/0003-database-time-series.md` (amended by `adr/0007-sql-rollups-per-closed-bucket.md`).
 
 ## 1. Schemas and ownership
