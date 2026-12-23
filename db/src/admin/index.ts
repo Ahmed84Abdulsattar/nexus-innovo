@@ -9,23 +9,31 @@ export {
 export { checkSchema, diffLines, normalizeDump, type CheckResult } from './check.js';
 export { runCodegen, TYPES_FILE } from './codegen.js';
 export {
-  ADMIN_LOGIN_SETTING,
-  APP_LOGIN_SETTINGS,
   applyRoles,
-  bootstrapRoles,
-  entraRolesProblem,
-  grantAdminOption,
-  grantAppRoles,
   migrate,
-  MIGRATOR_ROLE,
-  parseAdminLogin,
-  parseAppLogins,
-  type AppLogins,
   type MigrateDirection,
   type MigrateOptions,
   type MigrateResult,
 } from './migrate.js';
-export { assertMayMigrate, ENVIRONMENT_TABLE, markEnvironment, readEnvironmentMarker } from './environment.js';
+export {
+  ADMIN_LOGIN_SETTING,
+  APP_LOGIN_SETTINGS,
+  bootstrapRoles,
+  entraRolesProblem,
+  grantAdminOption,
+  grantAppRoles,
+  MIGRATOR_ROLE,
+  parseAdminLogin,
+  parseAppLogins,
+  type AppLogins,
+} from './role-bootstrap.js';
+export {
+  assertMayMigrate,
+  assertMayMigrateBeforeRoles,
+  ENVIRONMENT_TABLE,
+  markEnvironment,
+  readEnvironmentMarker,
+} from './environment.js';
 export { DB_ROOT, MIGRATIONS_DIR, ROLES_FILE, SCHEMA_FILE, SEEDS_DIR } from './paths.js';
 export { findPgTool, pgDump, postgresEnvironment } from './pg-tools.js';
 export { parseAppEnv, seed, SEEDS, type AppEnv, type SeedResult } from './seed.js';

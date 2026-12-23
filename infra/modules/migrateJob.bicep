@@ -8,7 +8,7 @@
 //     an Entra token as the password; there is no PGPASSWORD and no Key Vault reference. The job is also the
 //     only grantor of role memberships: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN name the PostgreSQL
 //     logins of the api and worker identities, which it makes members of nexus_api and nexus_worker
-//     (db/src/admin/migrate.ts). They are names, not secrets.
+//     (db/src/admin/role-bootstrap.ts). They are names, not secrets.
 //   databaseAuth 'password' (the way back, docs/runbooks/database-entra-auth.md section 7): the job signs
 //     in as the administrator login; the pg client takes the password from PGPASSWORD, a Key Vault
 //     reference to postgres-admin-password. Needs password logins on.
@@ -75,7 +75,7 @@ var entraEnv = databaseAuth == 'entra'
   : []
 // While the server has a password administrator (password logins on) and the job signs in with Entra, the job
 // gives that login ADMIN OPTION on the three Nexus roles, so the emergency way back can grant them
-// (db/src/admin/migrate.ts, grantAdminOption). No password administrator (prod): nothing extra is granted.
+// (db/src/admin/role-bootstrap.ts, grantAdminOption). No password administrator (prod): nothing extra is granted.
 var adminLoginEnv = databaseAuth == 'entra' && localLogins
   ? [envValue('DATABASE_PASSWORD_ADMIN_LOGIN', postgresAdminLogin)]
   : []

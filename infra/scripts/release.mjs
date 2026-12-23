@@ -250,7 +250,7 @@ export function settingProblems(environment, { api, worker, job, web }, { allowP
     databaseUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
     `job: DATABASE_ADMIN_URL ${SAFE_URL}`,
   );
-  // DATABASE_AUTH=entra: the job grants the role memberships to the logins it is told (db/src/admin/migrate.ts).
+  // DATABASE_AUTH=entra: the job grants the role memberships to the logins it is told (db/src/admin/role-bootstrap.ts).
   // They must be the very logins the api and the worker sign in with, so nothing else can be made a member.
   if (value(job.env, 'DATABASE_AUTH') === 'entra') {
     const user = (text) => {

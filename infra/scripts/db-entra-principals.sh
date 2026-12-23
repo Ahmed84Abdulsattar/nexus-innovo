@@ -17,7 +17,7 @@
 # (pgaadauth_create_principal_with_oid: not an administrator). It grants nothing and creates no other role,
 # so the ops identity is never the grantor of anything and can stop being an administrator afterwards
 # without any loss. The migrate job does the rest as its own identity: it creates the three Nexus roles
-# and makes each login a member of its ONE role (db/src/admin/migrate.ts, grantAppRoles).
+# and makes each login a member of its ONE role (db/src/admin/role-bootstrap.ts, grantAppRoles).
 # `check` (after the first run of the migrate job, and any time the set-up window is open) fails unless each
 # app login exists, can log in, is bound to the expected object id, is not an administrator, has none of
 # SUPERUSER, CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS, and is a member of its one Nexus role and of

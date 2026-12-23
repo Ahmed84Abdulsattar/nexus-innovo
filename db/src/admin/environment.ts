@@ -36,6 +36,13 @@ function mismatch(marker: string, env: AppEnv): Error {
   );
 }
 
+function localOnRemoteHost(): Error {
+  return new Error(
+    'APP_ENV=local is for a database on this machine, but DATABASE_ADMIN_URL points to another host and the database has no environment marker. ' +
+      'Use APP_ENV=dev or prod for a shared database.',
+  );
+}
+
 /**
  * Checks done before the first migration of a run (S8-01 review M1, trust on first use), as nexus_migrator:
  *  - a marker that differs from APP_ENV is refused;
@@ -56,10 +63,7 @@ export async function assertMayMigrate(
   }
   const local = isLocalHost(options.url);
   if (options.env === 'local' && !local) {
-    throw new Error(
-      'APP_ENV=local is for a database on this machine, but DATABASE_ADMIN_URL points to another host and the database has no environment marker. ' +
-        'Use APP_ENV=dev or prod for a shared database.',
-    );
+    throw localOnRemoteHost();
   }
   if (!(options.env === 'local' && local)) {
     const applied = await client.query<{ t: string | null }>(`SELECT to_regclass('public.pgmigrations') AS t`);
@@ -74,6 +78,47 @@ export async function assertMayMigrate(
     }
   }
   return null;
+}
+
+/**
+ * The same checks BEFORE the server-wide steps of a run (the role bootstrap and the grants, role-bootstrap.ts), so
+ * a wrong APP_ENV or a missing --confirm-database stops the run with nothing changed. Run as the administrator
+ * connection; it leaves the connection in the role it had.
+ *
+ * The marker table and pgmigrations belong to nexus_migrator, and the administrator of a managed server is not a
+ * superuser: it reads them by working as nexus_migrator for the read. Returns true when the checks ran.
+ *
+ * Returns false when this login cannot do that yet, and has then changed nothing and read nothing:
+ *  - nexus_migrator does not exist (the first run on a new server). No marker can exist either: only a table
+ *    owned by nexus_migrator counts. The one rule that needs no read is applied (APP_ENV=local is for a
+ *    database on this machine);
+ *  - this login may not SET ROLE to nexus_migrator yet (its first run on a server whose roles it created itself
+ *    or another login created). The role bootstrap gives it that right.
+ * In both cases the caller runs assertMayMigrate right after the role bootstrap, as nexus_migrator. The role
+ * bootstrap is idempotent and names nothing of APP_ENV, so a refusal that comes only then leaves the three
+ * roles and the database rights of every Nexus database, and nothing else.
+ */
+export async function assertMayMigrateBeforeRoles(
+  client: pg.Client,
+  options: { env: AppEnv; url: string; confirmDatabase?: string | undefined },
+): Promise<boolean> {
+  const can = await client.query<{ exists: boolean; may_set: boolean }>(
+    `SELECT r.oid IS NOT NULL AS exists, coalesce(pg_has_role(current_user, r.oid, 'SET'), false) AS may_set
+       FROM (SELECT 1) AS one LEFT JOIN pg_roles r ON r.rolname = 'nexus_migrator'`,
+  );
+  const row = can.rows[0];
+  if (row?.exists !== true) {
+    if (options.env === 'local' && !isLocalHost(options.url)) throw localOnRemoteHost();
+    return false;
+  }
+  if (!row.may_set) return false;
+  await client.query('SET ROLE nexus_migrator');
+  try {
+    await assertMayMigrate(client, options);
+  } finally {
+    await client.query('RESET ROLE');
+  }
+  return true;
 }
 
 /**
