@@ -384,7 +384,7 @@ What this needs from Ahmed's stage (names only, no choices made here):
 
 | Need | For | When |
 |---|---|---|
-| Two Blob containers (`bim-incoming`, `bim-served`) and role assignments for the API and worker identities | Models, drawings | Before the first upload in the cloud. Local development uses Azurite. |
+| Two Blob containers (`bim-incoming`, `bim-served`) and role assignments for the API and worker identities | Models, drawings | Before the first upload in the cloud. Local development uses the local folder store (`BLOB_STORE=local`, only when `APP_ENV=local`); there is no Azurite, because it needs an account key (Q385). |
 | Two Key Vault secrets for the API: the ticket secret and the gateway hook secret | Model tickets, the gateway hook | Before the first cloud deploy of `bim` or `media` |
 | A third Container App for the gateway, with HTTPS ingress | CCTV | When CCTV is switched on |
 | The private path to the site (the hexagon above) | CCTV, and manpower if the biometric server is on site | When CCTV is switched on |
@@ -405,7 +405,7 @@ flowchart LR
     WRK["Worker"]
     GW["Media gateway in a container"]
     PG[("Local PostgreSQL 16, database nexus_demo")]
-    BLOB[("Azurite, local blob storage")]
+    BLOB[("Local folder store, BLOB_STORE=local")]
     ENV["Secrets from .env.demo"]
   end
   DATOMS["DATOMS"]
@@ -428,9 +428,9 @@ flowchart LR
 | In Azure | On the demo laptop |
 |---|---|
 | Azure Database for PostgreSQL | A separate database named `nexus_demo` in the PostgreSQL 16 instance that is already on the laptop. Never `nexus` or `nexus_preview`: the scripts refuse those names. |
-| Blob Storage | Azurite, with the same two containers |
+| Blob Storage | The local folder store of `@nexus/blob-store` (`BLOB_STORE=local`, `BLOB_LOCAL_DIR`), with the same two containers as folders. No Azurite (Q385). |
 | Key Vault | `.env.demo`, read through the same configuration code. The file is never committed. |
-| `APP_ENV=prod` | `APP_ENV=demo`: the production checks on secrets apply (a missing or short ticket secret stops the API), while local addresses are allowed. Nothing switches on `NODE_ENV`. |
+| `APP_ENV=prod` | `APP_ENV=local`: there is no `demo` value (Q386). The demo sets a real `TICKET_SECRET` in `.env.demo`; a short one or a placeholder stops the API in every environment. Nothing switches on `NODE_ENV`. |
 | Container App for the gateway | The same pinned image in a local container, next to the API. This needs Docker Desktop, which needs a paid licence at Innovo's size (item to buy). |
 | Entra sign-in | The same Entra sign-in (it needs the internet), as local development does today |
 | The private path to a site | The laptop itself must reach the recorder: on the site or office network, or through a VPN client. If it cannot, the CCTV flag stays off. |
@@ -2000,7 +2000,7 @@ flowchart LR
 | Model ticket (GLB files) | `base64url(user, version, expiry)` plus an HMAC-SHA-256 with the ticket secret | The `model_3d` files of one model version | 10 minutes | User, version id | The API's own content route. No database call. | No (not personal data). Publishes and retirements are. |
 | Stream ticket | 256 random bits. Only its SHA-256 is stored, in `media.stream_session`. | One camera path, read only | 60 s to start, session at most 10 minutes | User, camera, session | The gateway, through the API's authorize hook | Yes, every ticket |
 
-- **The ticket secret** is a plain secret of at least 32 bytes, from Key Vault in Azure and from `.env.demo` on the laptop. The API refuses to start without it unless `APP_ENV` is `local` or `test`. Two secrets are accepted at once, so it can be rotated without logging anyone out.
+- **The ticket secret** is a plain secret of at least 32 bytes, from Key Vault in Azure and from `.env.demo` on the laptop. The API refuses to start without it unless `APP_ENV` is `local` (there is no `test` or `demo` value, Q386); a short one is refused everywhere. Two secrets are accepted at once, so it can be rotated without logging anyone out.
 - **A stream ticket can be revoked** at once, because checking it is a database look-up. A model ticket cannot, so it is short.
 - For a scene layer the pass is an ArcGIS app token of the project's own credential, which the API hands out after the same scope check.
 

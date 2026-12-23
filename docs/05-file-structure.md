@@ -15,7 +15,7 @@ nexus/
 ├── .editorconfig
 ├── .nvmrc                            # Node 22
 ├── .env.example                      # every env var, no real values
-├── docker-compose.yml                # local PostgreSQL 16 (+ Azurite / Web PubSub emulator later)
+├── docker-compose.yml                # local PostgreSQL 16 (+ Web PubSub emulator later; files use the local folder store, no Azurite)
 ├── GETTING-STARTED.md                # VS Code + Claude Code setup and first steps
 ├── PROMPTS.md                        # prompts for each step of the build
 ├── .gitignore

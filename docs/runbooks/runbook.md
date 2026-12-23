@@ -340,6 +340,17 @@ Key Vault has no public endpoint, so the portal and a laptop cannot reach its se
 
 ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOMS see section 12.
 
+**The ticket secret (phase 2, `ticket-secret`, read by the API only; the Key Vault secret is created by P2-06b).** It signs the model tickets (`docs/08` section 6a). A ticket lives at most one hour, so the change is done in two deploys:
+
+1. Write the new value as a new version (`openssl rand -base64 48`, from the ops container). Deploy the API with `TICKET_SECRET` = the new value and `TICKET_SECRET_PREVIOUS` = the old value. Tickets already handed out stay valid.
+2. During this rollout, replicas of the old revision do not know the new secret, so a ticket made by a new replica gets a 404 from an old one. Choose one:
+   - **Single-revision mode** (the default of the Container App): the old revision is switched off when the new one is ready, so the overlap is seconds. Do not split traffic between two revisions during this change.
+   - **Accept short 404s** on model content for the minute of the rollout. The web app asks for a new ticket on a 404 and loads the file again; nobody is signed out.
+3. After one hour (the longest ticket life), deploy again without `TICKET_SECRET_PREVIOUS` and disable the old version of the secret.
+4. Check: a 3D model loads for a signed-in user, before and after step 3.
+
+If the secret leaked, skip `TICKET_SECRET_PREVIOUS`: deploy the new value alone. Every open model viewer gets a 404 once and asks for a new ticket.
+
 ### 7.7 Restoring a backup [waiting for Azure; to be proven by S8-02]
 
 **Plan** (`docs/06` §9): prod uses point-in-time restore (PITR) with 35 days of backups, and a restore test every quarter (steps that touch nothing live: `docs/runbooks/alerts.md` section 5). S8-02 sets this up and does the first restore test. Until then, these steps are a plan, not a tested procedure.
