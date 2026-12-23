@@ -6,8 +6,8 @@
 //    and packages/testing may use the core interface for its fake connector).
 //
 //  - The connector test kit (`@nexus/connectors-core/testing`, packages/connectors/core/testing/) only in
-//    test files: never from the `src` folder of an app or a package, and never from a script
-//    (ADR 0020 decision 15, P2-04).
+//    test files (`**/test/**`, `*.test.ts`) and the kit itself: banned in every other file of the
+//    repository (ADR 0020 decision 15, P2-04).
 //
 // Flat config applies the LAST matching block's `no-restricted-imports` option, so every
 // group below lists its full set of bans. The test kit ban uses two OTHER rule ids
@@ -71,26 +71,25 @@ const kitRules = (specifier, selector) => ({
 });
 
 /**
- * Everything that can run outside a test: the `src` folder of every app and every package, and every script
- * folder (the demo CLI included: no made-up data on the demo laptop). Tests live in `test/`, beside `src`.
+ * The ONLY places that may import the kit: test folders, test files and the kit itself. The ban is on every other
+ * file of the repository, so a new folder (an app, a package, a script folder) is covered the day it is made,
+ * with no list to keep up to date.
  */
-export const RUN_TIME_FOLDERS = [
-  'apps/*/src/**',
-  'packages/*/src/**',
-  'packages/connectors/*/src/**',
-  'db/src/**',
-  'scripts/**',
-  'apps/*/scripts/**',
-  'packages/*/scripts/**',
-  'packages/connectors/*/scripts/**',
-  'db/scripts/**',
-  'infra/**',
+export const TEST_KIT_ALLOWED = [
+  '**/test/**',
+  '**/*.test.ts',
+  'packages/connectors/core/testing/**',
 ];
 
 export const testKit = [
-  { files: RUN_TIME_FOLDERS, rules: kitRules(KIT_SPECIFIER, KIT_SELECTOR) },
   {
-    files: ['packages/connectors/core/src/**'],
+    files: ['**/*.{ts,tsx,js,jsx,mjs,cjs}'],
+    ignores: TEST_KIT_ALLOWED,
+    rules: kitRules(KIT_SPECIFIER, KIT_SELECTOR),
+  },
+  {
+    files: ['packages/connectors/core/**'],
+    ignores: TEST_KIT_ALLOWED,
     rules: kitRules(KIT_SPECIFIER_IN_CORE, KIT_SELECTOR_IN_CORE),
   },
 ];

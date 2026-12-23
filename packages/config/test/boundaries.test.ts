@@ -127,9 +127,17 @@ describe('import boundary rules', () => {
       'db/src/index.ts',
       'scripts/demo/import-materials.mjs',
       'packages/datoms-client/scripts/check.ts',
+      // The ban is on every file that is not a test or the kit: config files and folders nobody listed too.
+      'apps/worker/vitest.config.ts',
+      'packages/connectors/core/vitest.config.ts',
+      'eslint.config.js',
+      'tests/load/worker-5000-assets.js',
+      'apps/media-gateway/src/main.ts',
+      'apps/worker/bin/run.mjs',
+      'tools/anything/new.ts',
     ];
 
-    it('fails in the src folder of every app and package, and in scripts', async () => {
+    it('fails in every file that is not a test or the kit itself: src, scripts, config, new folders', async () => {
       for (const file of SOURCE_FILES) {
         const found = await kitMessages(file, staticImport);
         expect(found, file).toHaveLength(1);
@@ -175,6 +183,9 @@ describe('import boundary rules', () => {
         'apps/worker/test/daily-facts-sync.test.ts',
         'packages/connectors/core/test/contract-synthetic.test.ts',
         'packages/connectors/skadai/test/contract.test.ts',
+        // A test file beside its source, and the kit's own files.
+        'packages/connectors/skadai/src/mapping.test.ts',
+        'packages/connectors/core/testing/contract/daily-fact.ts',
       ]) {
         expect(await kitMessages(file, staticImport), file).toHaveLength(0);
       }
