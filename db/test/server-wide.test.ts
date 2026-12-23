@@ -14,31 +14,115 @@ import {
 
 const texts = (sql: string): string[] => findServerWide(sql).map((s) => s.text);
 
+/** What the final stage of db/Dockerfile copies that is not from `db/`: tini and the built package (pnpm deploy). */
+const KNOWN_OTHER_SOURCES = ['/usr/bin/tini-static', '/out/package.json', '/out/node_modules', '/out/dist'];
+
+/**
+ * The COPY lines of the final stage of a Dockerfile like db/Dockerfile, as `from` (a path below `db/`) and `to`.
+ * It fails closed: a line it does not fully understand throws, so that no file can get into the image without
+ * `copyAsTheImage` putting it in front of the guard. Every COPY must be `COPY --from=build <sources> <to>`, and every
+ * source either a plain path below `/repo/db/` or one of KNOWN_OTHER_SOURCES. ADD is refused: it reads the build context.
+ */
+function finalStageDbCopies(dockerfileText: string): { from: string; to: string }[] {
+  const lines = dockerfileText.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
+  const start = lines.findLastIndex((l) => /^\s*FROM\s/i.test(l));
+  if (start < 0) throw new Error('The Dockerfile has no FROM line.');
+  const copies: { from: string; to: string }[] = [];
+  for (const raw of lines.slice(start + 1)) {
+    const line = raw.trim();
+    const words = line.split(/\s+/);
+    const instruction = words[0]!.toUpperCase();
+    if (instruction === 'ADD') throw new Error(`ADD is not allowed in the final stage: ${line}`);
+    if (instruction !== 'COPY') continue;
+    const flags = words.slice(1).filter((w) => w.startsWith('--'));
+    const paths = words.slice(1).filter((w) => !w.startsWith('--'));
+    if (flags.length !== 1 || flags[0] !== '--from=build') {
+      throw new Error(`Every COPY of the final stage must have --from=build and no other flag: ${line}`);
+    }
+    const to = paths.pop();
+    if (to === undefined || paths.length === 0) throw new Error(`COPY without a source and a destination: ${line}`);
+    for (const from of paths) {
+      if (KNOWN_OTHER_SOURCES.includes(from)) continue;
+      const below = from.startsWith('/repo/db/') ? from.slice('/repo/db/'.length).replace(/\/$/, '') : '';
+      // No `.` or `..` part, no pattern, no quotes: the path is exactly what it reads as.
+      if (below === '' || !below.split('/').every((part) => /^[\w-][\w.-]*$/.test(part))) {
+        throw new Error(
+          `COPY source ${from} is neither a plain path below /repo/db/ nor one of ${KNOWN_OTHER_SOURCES.join(', ')}: ${line}`,
+        );
+      }
+      copies.push({ from: below, to });
+    }
+  }
+  return copies;
+}
+
 /**
  * Builds in `target` what the final stage of db/Dockerfile copies from `db/` (its `/app`), by reading the COPY lines.
  * Not a list written here: a change of the Dockerfile that breaks the guard in the image must fail this test.
  */
 function copyAsTheImage(target: string): string[] {
-  const dockerfile = readFileSync(join(DB_ROOT, 'Dockerfile'), 'utf8').replace(/\\\r?\n/g, ' ');
-  const finalStage = dockerfile.slice(dockerfile.lastIndexOf('\nFROM '));
-  const copied: string[] = [];
-  for (const line of finalStage.split(/\r?\n/)) {
-    const words = line.trim().split(/\s+/);
-    if (words[0] !== 'COPY') continue;
-    const paths = words.slice(1).filter((w) => !w.startsWith('--'));
-    const to = paths.pop()!;
-    for (const from of paths) {
-      if (!from.startsWith('/repo/db/')) continue; // tini and the built package
-      const source = join(DB_ROOT, from.slice('/repo/db/'.length));
-      // As Docker does: into a folder when the destination ends with a slash, the content when the source is a folder.
-      const destination = join(target, to.endsWith('/') ? join(to, basename(from)) : to);
-      mkdirSync(join(destination, '..'), { recursive: true });
-      cpSync(source, destination, { recursive: statSync(source).isDirectory() });
-      copied.push(from.slice('/repo/db/'.length));
-    }
+  const copies = finalStageDbCopies(readFileSync(join(DB_ROOT, 'Dockerfile'), 'utf8'));
+  for (const { from, to } of copies) {
+    const source = join(DB_ROOT, from);
+    // As Docker does: into a folder when the destination ends with a slash, the content when the source is a folder.
+    const destination = join(target, to.endsWith('/') ? join(to, basename(from)) : to);
+    mkdirSync(join(destination, '..'), { recursive: true });
+    cpSync(source, destination, { recursive: statSync(source).isDirectory() });
   }
-  return copied;
+  return copies.map((c) => c.from);
 }
+
+describe('the reader of db/Dockerfile fails closed', () => {
+  const stage = (...copies: string[]): string =>
+    ['FROM node AS build', 'COPY . .', 'FROM distroless', 'WORKDIR /app', ...copies, 'USER 65532:65532'].join('\n');
+
+  it('reads the COPY lines of the final stage only, with line continuations', () => {
+    expect(
+      finalStageDbCopies(
+        stage(
+          'COPY --from=build /usr/bin/tini-static /usr/bin/tini',
+          'COPY --from=build /out/dist ./dist',
+          'COPY --from=build /repo/db/migrations ./migrations',
+          'COPY --from=build \\\n  /repo/db/seeds/a.sql \\\r\n  /repo/db/seeds/b.sql \\\n  ./seeds/',
+          'copy --from=build /repo/db/roles.sql ./roles.sql',
+        ),
+      ),
+    ).toEqual([
+      { from: 'migrations', to: './migrations' },
+      { from: 'seeds/a.sql', to: './seeds/' },
+      { from: 'seeds/b.sql', to: './seeds/' },
+      { from: 'roles.sql', to: './roles.sql' },
+    ]);
+  });
+
+  it.each([
+    ['the whole of db/', 'COPY --from=build /repo/db ./'],
+    ['the whole of db/ with a slash', 'COPY --from=build /repo/db/ ./'],
+    ['the whole repository', 'COPY --from=build /repo ./'],
+    ['a path with a dot part', 'COPY --from=build /repo/./db/seeds ./seeds'],
+    ['a path that climbs', 'COPY --from=build /repo/db/../db/seeds ./seeds'],
+    ['a pattern', 'COPY --from=build /repo/db/seeds/*.sql ./seeds/'],
+    ['a relative source', 'COPY --from=build db/seeds ./seeds'],
+    ['an unknown source beside a known one', 'COPY --from=build /out/dist /out/extra ./'],
+    ['the list form', 'COPY --from=build ["/repo/db/seeds", "./seeds"]'],
+    ['a line continuation that hides a source', 'COPY --from=build /repo/db/roles.sql \\\n  /repo/db ./'],
+    ['no --from (the build context)', 'COPY db/seeds ./seeds'],
+    ['no --from with a source below /repo/db/', 'COPY /repo/db/seeds ./seeds'],
+    ['another stage', 'COPY --from=other /repo/db/seeds ./seeds'],
+    ['an image as the source', 'COPY --from=docker.io/library/busybox /repo/db/seeds ./seeds'],
+    ['a second flag', 'COPY --from=build --parents /repo/db/seeds ./seeds'],
+    ['a source only', 'COPY --from=build /repo/db/seeds'],
+    ['ADD', 'ADD db/seeds ./seeds'],
+  ])('refuses %s', (_name, line) => {
+    expect(() => finalStageDbCopies(stage('COPY --from=build /repo/db/migrations ./migrations', line))).toThrow(
+      /COPY|ADD/,
+    );
+  });
+
+  it('a Dockerfile without FROM is refused', () => {
+    expect(() => finalStageDbCopies('COPY --from=build /repo/db/roles.sql ./roles.sql')).toThrow('no FROM');
+  });
+});
 
 describe('db:check refuses server-wide statements (Q73)', () => {
   it('the files in db/ have only allowed ones, and every allow-list entry is still needed', () => {
