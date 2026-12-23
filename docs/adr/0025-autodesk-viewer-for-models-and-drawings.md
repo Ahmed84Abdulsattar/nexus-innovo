@@ -1,6 +1,6 @@
 # 0025 · Models and floor plans are streamed from Autodesk, in the Autodesk viewer, on the project page
 
-- **Status:** Proposed
+- **Status:** Accepted (orchestrator, 2026-12-23), together with ADR 0024 (open visibility, branch OPEN-VIEW)
 - **Date:** 2026-12-23
 - **Deciders:** Ahmed
 - **Depends on:** ADR 0024 (open visibility: every signed-in user sees every project and model; on branch OPEN-VIEW).
@@ -51,12 +51,12 @@
 
 **Where the model is shown:**
 
-| Option                                                            | Device load                                   | Work for Innovo per version      | Decision                    |
-| ----------------------------------------------------------------- | --------------------------------------------- | -------------------------------- | --------------------------- |
-| ArcGIS building scene layer on the map, a PDF panel for plans     | Heavy: the 3D layer is drawn for every visit  | A person publishes in ArcGIS Pro | Deferred, optional          |
-| **Autodesk viewer panel on the project page, 3D and 2D flip**     | **Only when the panel is opened**             | **None**                         | **Chosen**                  |
-| The same, and a click on a building's zone opens the panel        | The same                                      | None                             | **Chosen** (frontend only)  |
-| The same, plus a drawn building outline on the map                | A polygon more                                | An admin draws it once           | Later, if wanted            |
+| Option                                                        | Device load                                  | Work for Innovo per version      | Decision                   |
+| ------------------------------------------------------------- | -------------------------------------------- | -------------------------------- | -------------------------- |
+| ArcGIS building scene layer on the map, a PDF panel for plans | Heavy: the 3D layer is drawn for every visit | A person publishes in ArcGIS Pro | Deferred, optional         |
+| **Autodesk viewer panel on the project page, 3D and 2D flip** | **Only when the panel is opened**            | **None**                         | **Chosen**                 |
+| The same, and a click on a building's zone opens the panel    | The same                                     | None                             | **Chosen** (frontend only) |
+| The same, plus a drawn building outline on the map            | A polygon more                               | An admin draws it once           | Later, if wanted           |
 
 **How the model's picture is made:**
 
@@ -69,8 +69,8 @@
 
 **How the browser's token is limited:**
 
-| Option                                       | Load on Nexus             | Decision                             |
-| -------------------------------------------- | ------------------------- | ------------------------------------ |
+| Option                                              | Load on Nexus             | Decision                                           |
+| --------------------------------------------------- | ------------------------- | -------------------------------------------------- |
 | **The one-file scope alone, service account token** | A token call              | **First choice, to prove on real Autodesk**        |
 | A two-legged token with the one-file scope          | A token call              | Second                                             |
 | `viewables:read` alone, service account token       | A token call              | Accepted for the demo and while visibility is open |
@@ -81,7 +81,7 @@
 
 - **The demo needs one outside thing for the model and the plans: Forma access (Q357) by 2 January.** It no longer needs the ArcGIS Pro seat, the ArcGIS Online organisation or a named publisher.
 - **Nobody publishes a model version by hand.** An admin picks the Forma version to show. "Newer source version available" works as before.
-- **New work:** a spike on day one or two (P2-41a, on a sample file that is not Innovo's, converted by a dev-only script), then P2-37, P2-38, P2-39, P2-40 and P2-41b before the freeze, with P2-29 amended and moved before P2-39. 3.5 new lane days against 4 freed (the P2-21 code and publish parts, P2-32, and the trim of P2-28 less the growth of P2-29). With the plan's one slack day, the slack is 1.5 lane days. P2-41b runs on the spike page the day Forma access arrives and depends only on P2-41a and Q357. P2-42 to P2-47 after the demo.
+- **New work:** a spike on day one or two (P2-41a, on a sample file that is not Innovo's, converted by a dev-only script), then P2-37, P2-38, P2-39, P2-40 and P2-41b before the freeze, with P2-29 amended and moved before P2-39. In the build lanes: 3 new days (P2-37, P2-38, P2-39) against 3 freed (the P2-21 code part, P2-32, and the trim of P2-28 less the growth of P2-29). So the lanes still use 25 of their 26 days. The one free day was also the day held for the A1 publish, which is no longer needed before the freeze, so it is real slack now. P2-41a, P2-40 and P2-41b are in the QA slot (2.5 days). P2-41b runs on the spike page the day Forma access arrives and depends only on P2-41a and Q357. P2-42 to P2-47 after the demo.
 - **Day one needs Ahmed:** he creates the APS application and its service account, and sends Q357.
 - **One request to the BIM team:** add each floor plan view to the Revit publish set. By default only sheets and the default 3D view are published.
 - **The demo depends on the network to Autodesk, and on WebSockets.** It is tested on the demo network and a hotspot, the device cache is warmed, and one small GLB through route B and a screen recording are the fallback. The fallback file is at most 15 MB as uploaded. The fallback also needs the GLB part of the frontend's F-3 and the test TV-8 (`06` section 9.2) before the freeze, with TV-8 run in the spike days. Without them the only fallback is the screen recording.

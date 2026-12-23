@@ -1,6 +1,6 @@
 # 0023 · Model and floor plan delivery: budgets, a checked cache, and a worker step that scans now and repacks later
 
-- **Status:** Proposed. Revised 2026-12-23 after the independent review. The orchestrator accepts it once the fixes pass the re-review, before P2-09 starts on 28 December.
+- **Status:** Accepted (orchestrator, 2026-12-23). Revised the same day after the independent review and the re-review.
 - **Date:** 2026-12-23
 - **Deciders:** the orchestrator (application decisions). Ahmed keeps the two hosting cost questions, Q406 and Q410.
 - **Amends:** ADR 0018, decisions 7, 11 and 15 (what the worker does with a GLB file and a drawing, and how content is cached). `docs/proposals/phase2/05-architecture.md` sections 7.2, 8.6, 9.6, 11.5, 12.4 and 14 (V-13).
@@ -27,6 +27,7 @@
 ## Decision
 
 1. **Loading speed has budgets, and they are acceptance criteria.** `06` section 2 sets them at the 75th and 95th percentile for an office profile and a common site 4G profile, with a weak site profile that is reported and not gated. The headline numbers: a model is first visible within 3 s (office) and 6 s (site 4G); a floor plan within 1 s and 2.5 s once its tiles exist. The first picture of anything needs at most 3 MB.
+   - The budgets cover the Autodesk viewer too (route D, ADR 0025). They are stated for the user, not for a technology. For route D they are measured in P2-41a and P2-41b (`06` section 4a).
    - Before the 12 January freeze only bytes, requests and "not changed" answers are gated. The time rows are first measured when the frontend's viewer exists, and are gated at the 75th percentile. The frame rate and memory rows for tablets are measured on a real tablet only.
 2. **Before any library opens an uploaded GLB file, the worker scans its JSON part** and refuses a file over fixed limits (size, triangles, nodes, textures, texture sizes) or with a thing we do not serve (an outside address, a sparse accessor, more than one scene, a required extension the SDK does not read). P2-08 builds this as a check-only step with no new dependency. Until repacking exists, a file is served as uploaded, so the served limits (15 MB, 4 MB for a level file) apply to the upload.
 3. **From P2-36b the worker repacks the file before it can be published:** clean, resize textures, an optional preview copy, Draco mesh compression, a size report. The uploaded file is then never served, and an upload may be up to 200 MB.
