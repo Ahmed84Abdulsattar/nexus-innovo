@@ -1,12 +1,12 @@
 # Phase 2 · 06 · Fast loading of 3D models and floor plans
 
-- **Status:** proposal for review, 2026-12-23. Nothing here is built.
+- **Status:** proposal, 2026-12-23. Revised the same day after the independent review and the orchestrator's decisions (section 10.2). Nothing here is built.
 - **Why:** Ahmed, 2026-12-23: "we want also to make sure that the models will work and read fast and we will not find it slow in loading".
 - **Scope:** every Innovo project. Route A1 (ArcGIS building scene layer), route B (an uploaded GLB file), the floor plans, and a note for the later route D (the Autodesk viewer).
 - **Author:** architect.
-- **Goes with:** `05-architecture.md` sections 7.2, 9.5, 9.6, 11.5, 12.4 and 14 (V-13), ADR 0018, ADR draft 0023, the task P2-36 in `docs/sprints/P2.md`, questions Q400 to Q411 in `docs/open-questions.md`.
+- **Goes with:** `05-architecture.md` sections 7.2, 9.5, 9.6, 11.5, 12.4 and 14 (V-13), ADR 0018, ADR draft 0023, the tasks P2-36a, P2-36b and P2-36c in `docs/sprints/P2.md`, questions Q400 to Q411 in `docs/open-questions.md`.
 - **Who reads what:** Ahmed: sections 1, 2 and 9. Backend and worker builders: sections 3 to 8. The named person who publishes models: section 4. Frontend engineers: sections 4.4, 5.6, 6.6, 7.5 and 8.5. These are guidance for the frontend team. No agent writes `apps/web` code in this plan.
-- **Rule:** if this file disagrees with `05-architecture.md`, the architecture file wins, except for the three points that ADR 0023 changes (section 10).
+- **Rule:** if this file disagrees with `05-architecture.md`, the architecture file wins, except for the points that ADR 0023 changes (section 10).
 
 Contents
 
@@ -14,7 +14,7 @@ Contents
 2. Budgets
 3. Where the time goes
 4. Route A1: the building scene layer
-5. Route B: the GLB upload pipeline
+5. Route B: the GLB file, checked now and repacked later
 6. Delivery
 7. Floor plans
 8. Measurement
@@ -26,76 +26,98 @@ Contents
 
 ## 1. The short version
 
-- **We set numbers.** Section 2 has a budget for each thing a user waits for, at the 75th and the 95th percentile, on office broadband and on a slow site 4G profile. The headline: a model is visible within 3 seconds in the office and 6 seconds on site, and a floor plan within 1 second and 2.5 seconds.
+- **We set numbers.** Section 2 has a budget for each thing a user waits for, at the 75th and the 95th percentile, in the office and on a common site 4G profile. The headline: a model is visible within 3 seconds in the office and 6 seconds on site, and a floor plan within 1 second and 2.5 seconds.
 - **We make the numbers reachable by limiting what is sent.** The first picture of anything must need at most 3 MB. That one rule drives most of the design.
 - **Route A1.** Esri streams the model in small pieces, so speed depends on how the layer is published and on what the web app asks for. Section 4 is a publishing checklist and a list of rules for the viewer. Several facts about ArcGIS Online are not verified yet. Each one is marked "to verify" with the way to verify it.
-- **Route B.** The worker no longer only checks an uploaded GLB file. It also makes it smaller before it is published: Draco mesh compression, smaller textures, an optional light preview. It refuses a file that is too heavy and writes a size report for the admin.
-- **Delivery.** V-13 is resolved. The GLB address is stable and has the version in it. The ticket travels only in a header, on a download that our own viewer wrapper makes. The browser cache then works. The ticket is never in an address.
-- **Floor plans.** The worker draws each drawing page once into small WebP tiles. The browser loads a dozen tiles, not a 30 MB PDF. The original PDF is kept and can be opened or downloaded.
-- **We measure.** One new task, P2-36, adds a repeatable test with made-up models and drawings, a small check in CI, a full run on demand, and timing marks from real sessions.
+- **Route B, before the demo.** The worker checks an uploaded GLB file against size limits before any library opens it, and refuses a file that is too heavy. The file is served as it was uploaded, so the limit is 15 MB.
+- **Route B, from 18 January.** The worker also repacks the file: Draco mesh compression, smaller textures, an optional light preview, a size report. Uploads of up to 200 MB are then possible.
+- **Delivery.** V-13 is resolved. The GLB address is stable and has the version in it. The ticket travels only in a header. The browser keeps the file and **asks the server before every use**: the server checks the ticket and answers "not changed" with no body. So the bytes travel once, and access is checked every time.
+- **Floor plans, from 18 January.** The worker draws each drawing page once into small WebP tiles. The browser loads a dozen tiles, not a 30 MB PDF. The original PDF is kept. Until the tiles exist, a drawing is opened as the original PDF, and the floor plan budgets do not apply yet.
+- **We measure.** P2-36a adds a repeatable test with made-up files, a small check in CI and a full run on demand. Before the 12 January freeze it gates bytes, requests and the "not changed" answers. The headline times are first measured when the frontend's viewer exists.
 - **A CDN is not recommended now.** The users and the hosting are both in the UAE, and Azure Front Door does not cache private content. This is a hosting cost question for Ahmed (Q406).
 
 ---
 
 ## 2. Budgets
 
-### 2.1 The two profiles
+### 2.1 The profiles
 
-Every budget is given for two profiles. The test (section 8) sets them exactly, so a run can be repeated.
+Every budget is given for two profiles. A third is reported and not gated. The test (section 8) sets them exactly, so a run can be repeated.
 
-| Profile    | Network                                         | Device                                                                                                                                        | Stands for                                     |
-| ---------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| **Office** | 50 Mbit/s down, 10 Mbit/s up, 20 ms round trip  | A business laptop with built-in graphics and 16 GB of memory. No slow-down.                                                                   | Office broadband, and the demo laptop          |
-| **Site**   | 9 Mbit/s down, 1.5 Mbit/s up, 170 ms round trip | A mid-range tablet: 3 to 4 GB of memory, a 2021 or newer mid-range chip. In the test: the reference laptop with the processor slowed 4 times. | A tablet on site 4G with a weak or busy signal |
+| Profile       | Network                                           | Device                                                                                                                                        | Stands for                                                                | Gated                           |
+| ------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------- |
+| **Office**    | 50 Mbit/s down, 10 Mbit/s up, 20 ms round trip    | A business laptop with built-in graphics and 16 GB of memory. No slow-down.                                                                   | Office broadband, and the demo laptop                                     | Yes                             |
+| **Site 4G**   | 9 Mbit/s down, 1.5 Mbit/s up, 170 ms round trip   | A mid-range tablet: 3 to 4 GB of memory, a 2021 or newer mid-range chip. In the test: the reference laptop with the processor slowed 4 times. | A tablet on ordinary site 4G. This is the common case, not the worst one. | Yes                             |
+| **Weak site** | 1.6 Mbit/s down, 750 kbit/s up, 300 ms round trip | The same                                                                                                                                      | A cabin, a basement or a tower core with a weak signal                    | No. Reported in every full run. |
 
-- The site profile is slow on purpose. Mobile networks in the UAE are usually much faster than this. A site cabin, a basement or a tower core is not.
-- "Slowed 4 times" is a stand-in until one real tablet has been measured once (Q409). The tablet's own numbers then replace the stand-in.
+- Mobile networks in the UAE are often faster than the site 4G profile. We do not design for the best case.
+- On the weak profile a 3 MB first picture alone takes about 15 seconds. No design of ours can make that fast. The report shows the numbers so nobody is surprised.
+- "Slowed 4 times" stands in for a tablet's processor only. It does not stand in for a tablet's graphics chip, memory or heat (section 8.1). The rows that depend on those are marked "real tablet only".
 
 ### 2.2 What the words mean
 
-| Word              | Meaning                                                                                                                                                          |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Start**         | The user picks "3D model", picks a level, or opens a drawing. The project page is already open and the user is signed in.                                        |
-| **First visible** | The first frame in which the model can be seen: the Overview of a scene layer, or the preview or the shell of a GLB version.                                     |
-| **Full detail**   | Everything for the view the user asked for is drawn and nothing is still loading: the default view, or the chosen level.                                         |
-| **Cold**          | The browser has nothing of this model or drawing in its cache. The 3D part of the app has not been used in this browser before.                                  |
-| **Warm**          | The same user opened the same version before, in the same browser. For route A1: within the life of the same ArcGIS token, until TV-4 is answered (section 4.3). |
-| **75th, 95th**    | Of 100 loads, 75 are at least this good, and 95 are at least this good. In the test: of 20 runs. In production: of the sessions of a week.                       |
+| Word              | Meaning                                                                                                                                                                                                                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Start**         | The user picks "3D model", picks a level, or opens a drawing. The project page is already open and the user is signed in.                                                                                                                                                    |
+| **First visible** | The first frame in which the model can be seen: the Overview of a scene layer, or the preview or the shell of a GLB version.                                                                                                                                                 |
+| **Full detail**   | Everything for the view the user asked for is drawn and nothing is still loading: the default view, or the chosen level.                                                                                                                                                     |
+| **Cold**          | The app's own code, the 3D part included, is already in the browser's cache. Nothing of this model or drawing is.                                                                                                                                                            |
+| **Warm**          | The bytes of this version are in the browser's cache. Each file still costs one short question to our server ("not changed", no body), because access is checked at every use (section 6.1). For route A1: within the life of the same ArcGIS token, until TV-4 is answered. |
+| **First 3D use**  | The very first time this browser opens any 3D view. The 3D part of the app and the SDK files it needs are downloaded once. Budgeted on its own (section 2.3).                                                                                                                |
+| **75th, 95th**    | Of 100 loads, 75 are at least this good, and 95 are at least this good.                                                                                                                                                                                                      |
 
 ### 2.3 Time budgets
 
 Each cell is "75th percentile / 95th percentile".
 
-| What the user waits for                            | Office, cold | Office, warm  | Site, cold  | Site, warm  |
-| -------------------------------------------------- | ------------ | ------------- | ----------- | ----------- |
-| **Model: first visible**                           | 3 s / 5 s    | 1.5 s / 2.5 s | 6 s / 10 s  | 3 s / 5 s   |
-| **Model: full detail of the default view**         | 8 s / 12 s   | 4 s / 6 s     | 20 s / 30 s | 8 s / 12 s  |
-| **Model: another level picked, to full detail**    | 2 s / 4 s    | 1 s / 2 s     | 5 s / 8 s   | 2 s / 4 s   |
-| **Floor plan: the whole sheet readable on screen** | 1 s / 2 s    | 0.5 s / 1 s   | 2.5 s / 4 s | 1 s / 2 s   |
-| **Floor plan: one zoom or pan step, sharp again**  | 0.5 s / 1 s  | 0.3 s / 0.5 s | 1.5 s / 3 s | 0.5 s / 1 s |
+| What the user waits for                                          | Office, cold | Office, warm  | Site 4G, cold | Site 4G, warm |
+| ---------------------------------------------------------------- | ------------ | ------------- | ------------- | ------------- |
+| **Model: first visible**                                         | 3 s / 5 s    | 1.5 s / 2.5 s | 6 s / 10 s    | 3 s / 5 s     |
+| **Model: full detail of the default view**                       | 8 s / 12 s   | 4 s / 6 s     | 20 s / 30 s   | 8 s / 12 s    |
+| **Model: another level picked, to full detail**                  | 2 s / 4 s    | 1 s / 2 s     | 5 s / 8 s     | 2 s / 4 s     |
+| **Floor plan: the whole sheet readable on screen** (from P2-36c) | 1 s / 2 s    | 0.5 s / 1 s   | 2.5 s / 4 s   | 1 s / 2 s     |
+| **Floor plan: one zoom or pan step, sharp again** (from P2-36c)  | 0.5 s / 1 s  | 0.3 s / 0.5 s | 1.5 s / 3 s   | 0.5 s / 1 s   |
 
 Why these numbers:
 
 - **3 seconds in the office** is stricter than test T3 of `02`, which asked for a first view under 5 seconds on office Wi-Fi. T3's 5 seconds is our 95th percentile.
 - **6 seconds on site** is what the byte budget allows. At 9 Mbit/s about 1.1 MB arrives each second. One second goes to the access call and the first answers. That leaves about 4 seconds of download before a slow device needs its last second to draw, so the first picture may cost at most **3 MB**.
-- **20 seconds for full detail on site** allows about 15 MB after the first picture, plus unpacking. That is where the 15 MB file limit of route B comes from.
-- **A floor plan in 1 second** is possible because the first view is about a dozen small tiles (section 7), not the file.
+- **20 seconds for full detail on site** allows about 15 MB after the first picture, plus unpacking. That is where the 15 MB limit of a served file comes from.
+- **5 seconds for another level on site** allows about 3.5 seconds of download, which is about 4 MB. So **a level file is capped at 4 MB**. We chose the cap over "the preview counts as the level": the row promises full detail, and a preview is not that. Counting it would hide the real wait.
+- **Warm is not zero.** A warm load still asks the server once per file. On site 4G that is one round trip of about 170 ms, and several files share it over HTTP/2.
+- **A floor plan in 1 second** is possible because the first view is about a dozen small tiles (section 7), not the file. The two floor plan rows apply only once P2-36c is built. Before that a drawing is the original PDF, and no budget is promised for it.
 - The same budgets apply to a later route D. They are stated for the user, not for a technology.
+
+**First 3D use, budgeted apart.** The first time a browser opens a 3D view, the lazy 3D part of the app and the SDK files it needs come down once. That wait is the frontend build's, not the model's, so it is not hidden inside "cold".
+
+| Measure                                                                     | Budget                                          | Status                                                                                                      |
+| --------------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Bytes for the 3D part of the app and the SDK files needed for a first frame | 5 MB transferred                                | A target. The real number is not known until the frontend's build exists. Measured and reported in stage 2. |
+| Time it adds to "first visible", once per browser                           | 3 s office, 6 s site 4G, at the 75th percentile | The same                                                                                                    |
+
+**What is gated when.**
+
+| When                                        | Gated                                                                                                   | Reported only                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Before the freeze (stage 1, no viewer)      | Bytes and requests for a first view, the headers, and that a repeat use gets "not changed" with no body | Transfer times under each profile                              |
+| When the frontend's viewer exists (stage 2) | The 75th percentile of every row above                                                                  | The 95th percentile, the weak site profile, first 3D use       |
+| In production                               | Nothing is gated                                                                                        | Both percentiles per week, from the timing marks (section 8.5) |
 
 ### 2.4 Frame rate and memory
 
-| Measure                                                                     | Office laptop                   | Site tablet                     |
-| --------------------------------------------------------------------------- | ------------------------------- | ------------------------------- |
-| **Frame rate while orbiting** (the average over a 10 second scripted orbit) | 50 fps or more / 30 fps or more | 30 fps or more / 20 fps or more |
-| **Longest single frame during the orbit**                                   | 100 ms / 250 ms                 | 200 ms / 500 ms                 |
-| **Memory the SceneView reports as used** (`performanceInfo.usedMemory`)     | not a limit                     | 500 MB or less / 700 MB or less |
-| **Quality the SceneView reports** (`performanceInfo.quality`, 1 is full)    | 1 / 1                           | 1 / 0.8 or more                 |
-| **Reloaded tabs or lost graphics contexts in a 5 minute session**           | none                            | none                            |
+| Measure                                                                     | Office laptop                   | Site tablet                                            |
+| --------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------ |
+| **Frame rate while orbiting** (the average over a 10 second scripted orbit) | 50 fps or more / 30 fps or more | 30 fps or more / 20 fps or more. **Real tablet only.** |
+| **Longest single frame during the orbit**                                   | 100 ms / 250 ms                 | 200 ms / 500 ms. **Real tablet only.**                 |
+| **Memory the SceneView reports as used** (`performanceInfo.usedMemory`)     | not a limit                     | 500 MB or less / 700 MB or less. **Real tablet only.** |
+| **Quality the SceneView reports** (`performanceInfo.quality`, 1 is full)    | 1 / 1                           | 1 / 0.8 or more. **Real tablet only.**                 |
+| **Reloaded tabs or lost graphics contexts in a 5 minute session**           | none                            | none. **Real tablet only.**                            |
 
 - Each cell is again "75th / 95th percentile". For a frame rate, the 95th percentile is the slow end: 95 of 100 sessions reach at least that rate.
-- The SDK holds its own memory limit and lowers the detail when it is reached. `quality` below 1 says that happened (source S6). So the memory budget is checked together with `quality`.
+- **"Real tablet only"** means the row is measured on a real tablet (Q409) and from production telemetry. A slowed laptop has a laptop's graphics chip and a laptop's memory, so it cannot fail these rows honestly. Until a tablet has been measured they are targets, not results.
+- The SDK holds its own memory limit and lowers the detail when it is reached. `quality` below 1 says that happened (S6). So the memory budget is read together with `quality`.
 - `performanceInfo` is marked experimental by Esri and is meant for debugging (S6). We read it in tests and as a telemetry number. Nothing in the app depends on it.
-- The 500 MB figure is our working number for a tablet with 3 to 4 GB of memory. It is not from Esri. `02` (risk R4) notes that the SDK asks for 4 GB on mobile. It is checked on a real tablet (Q409).
+- The 500 MB figure is our working number for a tablet with 3 to 4 GB of memory. It is not from Esri. `02` (risk R4) notes that the SDK asks for 4 GB on mobile.
 
 ### 2.5 Size limits for each route
 
@@ -110,34 +132,41 @@ These are the limits that make the time budgets reachable. "Refuse" means the ve
 | Sublayers in the layer                          | Over 150                       | No                                             |
 | Bytes before first visible, measured in test T3 | Over 3 MB                      | No. A finding for the publisher (section 4.1). |
 
-**Route B, an uploaded GLB file.** The settings are deploy-only, like the other `bim.*` settings.
+**Route B, an uploaded GLB file.** The settings are deploy-only, like the other `bim.*` settings. The column "From" says which task starts to enforce the line.
 
-| What                                               | Setting                          | Warn         | Refuse                            |
-| -------------------------------------------------- | -------------------------------- | ------------ | --------------------------------- |
-| Uploaded file                                      | `bim.max_file_bytes`             | —            | Over 200 MB                       |
-| Served file, after the pipeline                    | `bim.glb_max_served_bytes`       | Over 8 MB    | Over 15 MB                        |
-| Preview file                                       | `bim.glb_preview_max_bytes`      | —            | Never over 2 MB                   |
-| Triangles in one file                              | `bim.glb_max_triangles`          | Over 500,000 | Over 1,500,000                    |
-| One texture, longest side, as uploaded             | `bim.glb_max_texture_px_in`      | —            | Over 8,192 px                     |
-| One texture, longest side, as served               | `bim.glb_texture_px`             | —            | Resized to 2,048                  |
-| All textures of one file together, as served       | `bim.glb_max_texture_megapixels` | —            | Over 16 megapixels after resizing |
-| Nodes in one file                                  | `bim.glb_max_nodes`              | —            | Over 50,000                       |
-| Draw calls (primitives) in one file, after joining | `bim.glb_warn_primitives`        | Over 1,000   | No                                |
+| What                                                 | Setting                          | Warn         | Refuse              | From   |
+| ---------------------------------------------------- | -------------------------------- | ------------ | ------------------- | ------ |
+| Served file: the shell, or a whole model in one file | `bim.glb_max_served_bytes`       | Over 8 MB    | Over 15 MB          | P2-08  |
+| Served file: one level                               | `bim.glb_max_level_served_bytes` | Over 2 MB    | Over 4 MB           | P2-08  |
+| The JSON part of the file                            | `bim.glb_max_json_bytes`         | —            | Over 32 MB          | P2-08  |
+| Triangles in one file                                | `bim.glb_max_triangles`          | Over 500,000 | Over 1,500,000      | P2-08  |
+| Nodes in one file                                    | `bim.glb_max_nodes`              | —            | Over 50,000         | P2-08  |
+| Textures in one file                                 | `bim.glb_max_textures`           | —            | Over 64             | P2-08  |
+| One texture, longest side, as uploaded               | `bim.glb_max_texture_px_in`      | —            | Over 8,192 px       | P2-08  |
+| All textures of one file together, as uploaded       | `bim.glb_max_input_megapixels`   | —            | Over 256 megapixels | P2-08  |
+| All textures of one file together, as served         | `bim.glb_max_texture_megapixels` | —            | Over 16 megapixels  | P2-08  |
+| Uploaded file                                        | `bim.max_file_bytes`             | —            | Over 200 MB         | P2-36b |
+| One texture, longest side, as served                 | `bim.glb_texture_px`             | —            | Resized to 2,048    | P2-36b |
+| Preview file                                         | `bim.glb_preview_max_bytes`      | —            | Never over 2 MB     | P2-36b |
+| Draw calls (primitives) in one file, after joining   | `bim.glb_warn_primitives`        | Over 1,000   | No                  | P2-36b |
 
-- `bim.max_file_bytes` goes down from 500 MB to 200 MB. Route B is for small site objects (ADR 0018). A file that needs more than 200 MB is a building, and a building goes through route A1.
+- **Until P2-36b lands, a file is served as it was uploaded.** So the served limits are checked on the upload itself: 15 MB for a shell, 4 MB for a level, 16 megapixels of texture. An admin who has a heavier file compresses it first (the SDK reads Draco files, section 5.2) or waits for P2-36b.
+- **From P2-36b**, an upload may be up to 200 MB (`bim.max_file_bytes` goes down from 500 MB), and the served limits are checked after repacking.
+- Route B is for small site objects (ADR 0018). A file that needs more than this is a building, and a building goes through route A1.
 - `bim.max_version_bytes` (2 GiB) and `bim.max_files_per_version` (200) do not change. The viewer never loads a whole version at once: it loads the shell, then one level at a time.
-- The numbers are starting values. P2-36 measures them and may change a setting. It does not change the budgets of section 2.3.
+- The numbers are starting values. The full run measures them and may change a setting. It does not change the budgets of section 2.3.
 
-**Floor plans.**
+**Floor plans.** The first line applies from P2-32. The rest apply from P2-36c.
 
-| What                                       | Setting                         | Limit                                     |
-| ------------------------------------------ | ------------------------------- | ----------------------------------------- |
-| The PDF file                               | `bim.max_plan_bytes` (existing) | 50 MB. Over it: refused, `too_large`.     |
-| Bytes for the first view                   | —                               | 500 KB, in at most 14 requests            |
-| One tile                                   | `bim.plan_tile_px`              | 512 × 512 px, WebP                        |
-| The sharpest level of a page, longest side | `bim.plan_max_px`               | 16,384 px                                 |
-| Drawing resolution of the sharpest level   | `bim.plan_render_dpi`           | 200 dots per inch of paper                |
-| Time to draw one page in the worker        | `bim.plan_render_timeout_s`     | 300 s. Over it: refused, `render_failed`. |
+| What                                       | Setting                         | Limit                                                                                                                 |
+| ------------------------------------------ | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| The PDF file                               | `bim.max_plan_bytes` (existing) | 50 MB. Over it: refused, `too_large`.                                                                                 |
+| Bytes for the first view                   | —                               | 500 KB, in at most 14 requests. A browser may add one preflight per address (section 6.2), so at most 27 on the wire. |
+| One tile                                   | `bim.plan_tile_px`              | 512 × 512 px, WebP                                                                                                    |
+| The sharpest level of a page, longest side | `bim.plan_max_px`               | 16,384 px                                                                                                             |
+| Drawing resolution of the sharpest level   | `bim.plan_render_dpi`           | 200 dots per inch of paper                                                                                            |
+| Time to draw one page in the worker        | `bim.plan_render_timeout_s`     | 300 s. Over it: refused, `render_failed`.                                                                             |
+| Memory of the drawing process              | `bim.plan_render_max_rss_mb`    | 1,536 MB. Over it: killed, then `render_failed`.                                                                      |
 
 **Route D, later.** No limits are set now. Its ADR must show how it meets section 2.3 before it is built.
 
@@ -147,16 +176,16 @@ These are the limits that make the time budgets reachable. "Refuse" means the ve
 
 A load has five parts. Each part has one owner and one lever.
 
-| Part                             | Route A1                                            | Route B                                                 | Floor plan                          |
-| -------------------------------- | --------------------------------------------------- | ------------------------------------------------------- | ----------------------------------- |
-| 1. Our API says "you may"        | `POST …/access`: one cached ArcGIS token (ADR 0018) | `POST …/access`: one HMAC, no database call for content | The Entra token and one scope query |
-| 2. The 3D part of the app starts | The frontend loads the SceneView only when asked    | The same                                                | Not needed                          |
-| 3. Bytes travel                  | From ArcGIS Online, in small nodes. Esri's servers. | From our API, which reads private Blob storage          | From our API, small tiles           |
-| 4. The device unpacks            | Draco and textures, done by the SDK                 | Draco and textures, done by the SDK                     | The browser's own image decoder     |
-| 5. The device draws              | The SDK, with levels of detail                      | The SDK, with no levels of detail                       | A tile viewer                       |
+| Part                             | Route A1                                            | Route B                                                 | Floor plan                                                     |
+| -------------------------------- | --------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------- |
+| 1. Our API says "you may"        | `POST …/access`: one cached ArcGIS token (ADR 0018) | `POST …/access`: one HMAC, no database call for content | The Entra token and one scope query, remembered for 30 seconds |
+| 2. The 3D part of the app starts | The frontend loads the SceneView only when asked    | The same                                                | Not needed                                                     |
+| 3. Bytes travel                  | From ArcGIS Online, in small nodes. Esri's servers. | From our API, which reads private Blob storage          | From our API, small tiles                                      |
+| 4. The device unpacks            | Draco and textures, done by the SDK                 | Draco and textures, done by the SDK                     | The browser's own image decoder                                |
+| 5. The device draws              | The SDK, with levels of detail                      | The SDK, with no levels of detail                       | A tile viewer                                                  |
 
 - For route A1 we control parts 1 and 2, and we influence 3 to 5 through the publishing settings and through what the viewer switches on.
-- For route B and the plans we control all five. Section 5 makes parts 3 and 4 small. Section 6 makes part 3 happen once.
+- For route B and the plans we control all five. Section 5 makes parts 3 and 4 small. Section 6 makes the bytes of part 3 travel once.
 - A model loaded directly as glTF has no levels of detail: Esri says "the geometry is loaded and rendered at maximum detail" and that this can slow navigation when many models are drawn (S3). That is why route B has hard limits and route A1 has only warnings.
 
 ---
@@ -223,82 +252,107 @@ Nothing below is proved. Each line says how to prove it. All are done in P2-21 (
 
 ---
 
-## 5. Route B: the GLB upload pipeline
+## 5. Route B: the GLB file, checked now and repacked later
 
-### 5.1 What changes
+### 5.1 Two steps, two dates
 
-Today the plan says "Nexus only checks" a GLB file (`05` section 7.2). That stays true for what the model **is**: Nexus never makes a GLB from a Revit file. It changes for how the file is **packed**: the worker's `bim-check` job repacks an uploaded GLB file before it can be published. The uploaded file is never served. ADR 0023 records this.
+| Step           | Task   | When              | What the worker does                                                                                                                                                                                    |
+| -------------- | ------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Check only** | P2-08  | Before the freeze | Reads the file's JSON part and the first bytes of each texture, with no library, and refuses a file over the limits of section 2.5. A file that passes is served as it was uploaded. No new dependency. |
+| **Repack**     | P2-36b | From 18 January   | After the same scan, makes the file smaller before it can be published: clean, resize textures, optional preview, Draco. The uploaded file is then never served.                                        |
+
+"Nexus only checks" (`05` section 7.2) stays true until P2-36b. From then it stays true for what the model **is**: Nexus never makes a GLB from a Revit file. It changes for how the file is **packed**. ADR 0023 records this.
 
 ```mermaid
 flowchart LR
-  UP["Uploaded GLB in bim-incoming"] --> R["1 Read with limits"]
-  R --> M["2 Measure: the size report, part one"]
-  M --> G{"3 Over a refuse limit?"}
+  UP["Uploaded GLB in bim-incoming"] --> R["1 Scan the JSON part. No library."]
+  R --> G{"2 Over a refuse limit, or a thing we do not serve?"}
   G -->|yes| F["Failed with a fixed code. Nothing is served."]
-  G -->|no| C["4 Clean: remove duplicates and unused parts, weld, join"]
-  C --> T["5 Textures: resize to the limit"]
-  T --> P["6 Optional preview: simplified copy, small textures"]
-  P --> D["7 Draco mesh compression"]
-  D --> S["8 Measure again: the size report, part two"]
-  S --> H{"9 Served file within the limits?"}
+  G -->|"no, P2-08"| W["Write to bim-served as uploaded. Purge bim-incoming."]
+  G -->|"no, from P2-36b"| C["3 Child process: clean, weld, join"]
+  C --> T["4 Textures: resize to the limit"]
+  T --> P["5 Optional preview"]
+  P --> D["6 Draco mesh compression"]
+  D --> S["7 Measure again: the size report"]
+  S --> H{"8 Served file within the limits?"}
   H -->|no| F
-  H -->|yes| W["Write to bim-served. Purge bim-incoming."]
+  H -->|yes| W2["Write the repacked file to bim-served. Purge bim-incoming."]
 ```
 
-### 5.2 Mesh compression: Draco
+### 5.2 Step 1: the scan before any library opens the file
+
+A GLB file is a 12-byte header, one JSON part and one binary part. The JSON part says everything the limits need. So the worker's own code reads it first, and no parser library sees a file that is too heavy or oddly built.
+
+| The scan reads                                                                   | From                                                                                                                                                                        | Refuses when                                                                                                                 | Code                                 |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| The header: the magic word, version 2, the stated length against the real length | The first 12 bytes                                                                                                                                                          | Any is wrong                                                                                                                 | `bad_glb_header`                     |
+| The size of the JSON part                                                        | The part's own header                                                                                                                                                       | Over `bim.glb_max_json_bytes`, or longer than the file                                                                       | `too_complex`, `bad_glb_header`      |
+| Nodes                                                                            | The count of `nodes`                                                                                                                                                        | Over `bim.glb_max_nodes`                                                                                                     | `too_complex`                        |
+| Triangles                                                                        | The sum, over every primitive, of its index accessor's `count` divided by 3 (its position count when it has no indices). A mesh used by several nodes counts once per node. | Over `bim.glb_max_triangles`                                                                                                 | `too_complex`                        |
+| Accessors                                                                        | Every accessor's `count`, type and buffer view                                                                                                                              | A count or a view that points outside the binary part                                                                        | `bad_glb_header`                     |
+| Sparse accessors                                                                 | The `sparse` key of any accessor                                                                                                                                            | Any is present. A small file can swell into a huge one through them.                                                         | `unsupported_feature`                |
+| Textures                                                                         | The count of `images`                                                                                                                                                       | Over `bim.glb_max_textures`                                                                                                  | `too_complex`                        |
+| Texture sizes                                                                    | The first bytes of each image inside the binary part: the PNG, JPEG or KTX2 header gives the width and height. The picture itself is not decoded.                           | One side over `bim.glb_max_texture_px_in`, all together over `bim.glb_max_input_megapixels`, or a header that cannot be read | `too_complex`, `unsupported_feature` |
+| Outside addresses                                                                | A `uri` on any buffer or image                                                                                                                                              | Any is present. A served GLB is one self-contained file, and the worker follows no address.                                  | `unsupported_feature`                |
+| Scenes                                                                           | The count of `scenes`                                                                                                                                                       | More than one. The SDK needs a single scene (S1).                                                                            | `unsupported_feature`                |
+| Required extensions                                                              | `extensionsRequired`                                                                                                                                                        | Any that the SDK's list does not name (S1). Meshopt is one of them.                                                          | `unsupported_feature`                |
+
+- The JSON is parsed with the platform's own `JSON.parse`, after the size check, inside a size and depth guard.
+- The scan is the whole of the check-only step of P2-08. It needs no new package.
+- Before P2-36b, the served limits (15 MB, 4 MB for a level, 16 megapixels) are applied to the scanned numbers of the upload itself.
+- The scan trusts nothing it reads further than counting. A file that lies in its JSON (says 10 triangles, holds a million) is caught again in step 7, because the repacked file is measured from real data. Before P2-36b such a file can pass the triangle count. Its byte limit of 15 MB still holds, and that bounds what a browser can be sent.
+
+### 5.3 Mesh compression: Draco (P2-36b)
 
 **Decision: Draco (`KHR_draco_mesh_compression`). Not meshopt.**
 
-| Question                                                        | Draco                                                                                                 | Meshopt (`EXT_meshopt_compression`)                       |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Does the ArcGIS Maps SDK for JavaScript read it in a glTF file? | **Yes.** The SDK's list of supported glTF features names `KHR_draco_mesh_compression` (S1).           | **Not listed** (S1). A file that needs it would not load. |
-| Since when                                                      | Reported by Esri staff as new in version 4.34 (S2). Nexus pins `@arcgis/core` 5.1.27, which is later. | —                                                         |
-| Used elsewhere in our stack                                     | I3S compresses its geometry with Draco too (S9), so the SDK's decoder is the same kind of work.       | —                                                         |
-| Other differences                                               | Not weighed. Only one of the two can be read.                                                         | —                                                         |
-| Cost on the device                                              | The geometry is unpacked on the device. It does **not** lower memory use (S2).                        | —                                                         |
+| Question                                                        | Draco                                                                                                                                   | Meshopt (`EXT_meshopt_compression`)                                                  |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Does the ArcGIS Maps SDK for JavaScript read it in a glTF file? | **Yes. Verified** (the reviewer, 2026-12-23, against S1): the SDK's list of supported glTF features names `KHR_draco_mesh_compression`. | **Not listed. Verified** against the same list. A file that needs it would not load. |
+| Since when                                                      | Reported by Esri staff as new in version 4.34 (S2). Nexus pins `@arcgis/core` 5.1.27, which is later.                                   | —                                                                                    |
+| Used elsewhere in our stack                                     | I3S compresses its geometry with Draco too (S9).                                                                                        | —                                                                                    |
+| Cost on the device                                              | The geometry is unpacked on the device. It does **not** lower memory use (S2).                                                          | —                                                                                    |
+| Other differences                                               | Not weighed. Only one of the two can be read.                                                                                           | —                                                                                    |
 
-- So Draco is the only one of the two the viewer can read. The choice is made by the SDK, not by taste.
-- Because Draco does not lower memory, the triangle limit of section 2.5 is counted on the unpacked mesh.
-- Settings: `bim.glb_draco_position_bits` = 14, normals 10 bits, texture coordinates 12 bits. Fourteen bits on a 200 m object is a step of about 12 mm, which is finer than a site object needs. P2-36 checks the look on the test models.
-- If a later SDK version lists meshopt, nothing forces a change. Draco stays.
+- Because Draco does not lower memory, the triangle limit is counted on the unpacked mesh.
+- **Draco quantises over the whole scene, not per mesh.** One grid for all parts means neighbouring parts keep touching: per-mesh grids can open hairline gaps between them.
+- Settings: `bim.glb_draco_position_bits` = 14, normals 10 bits, texture coordinates 12 bits. Fourteen bits over a scene 200 m wide is a step of about 12 mm. A wider scene has a coarser step, and the size report states the step it got.
+- A file that an admin compressed with Draco already (allowed before and after P2-36b) is unpacked and packed again with our settings.
 
-### 5.3 Textures
+### 5.4 Textures (P2-36b)
 
-| Step                         | Decision                                                                                                                                                                                                                                                                                                      |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Resize**                   | Every PNG and JPEG texture with a side over `bim.glb_texture_px` (2,048) is made smaller, keeping its shape. If all textures of a file together are still over 16 megapixels, the limit for that file drops to 1,024, then 512. If it is still over, the file is refused with `too_complex`.                  |
-| **Format**                   | A texture stays what it was: JPEG stays JPEG, PNG stays PNG. A PNG with no transparency is written as JPEG. WebP and AVIF are not used: the SDK's list does not name them (S1).                                                                                                                               |
-| **KTX2 / Basis, made by us** | **Not in the first version.** The SDK does read `KHR_texture_basisu` (S1), and KTX2 keeps textures compressed in graphics memory, which helps a tablet. But making KTX2 needs an encoder that is not a plain npm package on Windows and Linux alike, and the demo laptop runs the worker without a container. |
-| **KTX2 / Basis, uploaded**   | **Accepted as it is.** A file that already carries KTX2 textures keeps them. They are measured from their headers and must already be within the size limits, because the worker does not unpack them.                                                                                                        |
-| **Later**                    | The setting `bim.glb_ktx2` (off) is the switch. It is turned on only after TV-10 shows a real saving on a tablet and one encoder is pinned and licence-checked (Q404).                                                                                                                                        |
+| Step                         | Decision                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Resize**                   | Every PNG and JPEG texture with a side over `bim.glb_texture_px` (2,048) is made smaller, keeping its shape. If all textures of a file together are still over 16 megapixels, the limit for that file drops to 1,024, then 512. If it is still over, the file is refused with `too_complex`.                                          |
+| **Format**                   | A texture stays what it was. The one change: a **colour** texture (base colour or emissive) that is a PNG with no transparency is written as JPEG. Normal, roughness, metal and occlusion textures stay PNG, because JPEG's losses show as lighting faults there. WebP and AVIF are not used: the SDK's list does not name them (S1). |
+| **KTX2 / Basis, made by us** | **Not in the first version.** The SDK reads `KHR_texture_basisu` (verified, S1), and KTX2 keeps textures compressed in graphics memory, which helps a tablet. But making KTX2 needs an encoder that is not a plain npm package on Windows and Linux alike, and the demo laptop runs the worker without a container.                   |
+| **KTX2 / Basis, uploaded**   | **Accepted as it is.** A file that already carries KTX2 textures keeps them. They are measured from their headers and must already be within the size limits, because the worker does not unpack them.                                                                                                                                |
+| **Later**                    | The setting `bim.glb_ktx2` (off) is the switch. It is turned on only after TV-10 shows a real saving on a tablet and one encoder is pinned and licence-checked (Q404).                                                                                                                                                                |
 
-### 5.4 The optional preview
+### 5.5 The optional preview (P2-36b)
 
-- A file with more than 200,000 triangles, or a served size over 3 MB, also gets a **preview**: a copy simplified to at most 100,000 triangles, with textures of at most 512 px, Draco-compressed, never over 2 MB.
-- The viewer shows the preview first and swaps in the full file when it has arrived (section 6.6). This is what lets a 15 MB file meet "first visible in 6 seconds" on the site profile.
-- The full file is **never** simplified. Its triangles are the uploaded ones, welded and quantised. The preview is a loading aid, shown for seconds, and the viewer must never leave it as the final picture without saying so (hard rule 1: we do not show a changed model as the real one).
+- A shell with more than 200,000 triangles, or a served size over 3 MB, also gets a **preview**: a copy simplified to at most 100,000 triangles, with textures of at most 512 px, Draco-compressed, never over 2 MB.
+- On a cold load the viewer shows the preview first and swaps in the full file when it has arrived. On a **warm** load it skips the preview: the full file is already in the cache (section 6.6).
+- This is what lets a 15 MB file meet "first visible in 6 seconds" on site 4G. Before P2-36b there is no preview, so a shell over 3 MB cannot meet that row on site 4G. The check report says so with the warning `first_view_slow_on_site`.
+- The full file is **never** simplified. Its triangles are the uploaded ones, welded and quantised. The preview is a loading aid, shown for seconds, and the viewer must never leave it as the final picture without saying so (hard rule 1).
 - If the simplifier cannot reach 2 MB, there is no preview and the report carries the warning `no_preview`.
+- A level file gets no preview. It is capped at 4 MB instead (section 2.3).
 - Setting: `bim.glb_preview` (on).
 
-### 5.5 What is refused, what is removed
+### 5.6 What is refused, what is removed, and the size report
 
-| Found in the file                                                       | What happens                                                                                       | Code                                           |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Not glTF 2.0 binary, or the hash or size is wrong                       | Refused (as planned in P2-08)                                                                      | `bad_glb_header`, `hash_mismatch`, `too_large` |
-| A buffer or an image that lives outside the file (an address or a path) | Refused. A served GLB is one self-contained file.                                                  | `unsupported_feature`                          |
-| More than one scene                                                     | Refused. The SDK needs a single scene (S1).                                                        | `unsupported_feature`                          |
-| A required extension the SDK's list does not name (meshopt among them)  | Refused                                                                                            | `unsupported_feature`                          |
-| Over a refuse limit of section 2.5, before or after the pipeline        | Refused                                                                                            | `too_complex`                                  |
-| The pipeline fails on the file                                          | Refused. If the job runs out of attempts instead, the version ends with `check_timeout`, as today. | `optimise_failed`                              |
-| Animations, skins, cameras                                              | Removed, with a warning. The SDK does not support them (S1).                                       | warning `removed_unsupported`                  |
-| Points and lines                                                        | Removed, with a warning. The SDK does not draw them from glTF (S1).                                | warning `removed_points_lines`                 |
-| Unused nodes, materials, textures, duplicate data                       | Removed silently. The picture does not change.                                                     | —                                              |
+| Found in the file                                                            | What happens                                                                                       | Code                           | From                                                         |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------ |
+| Anything in the table of section 5.2                                         | Refused                                                                                            | As listed there                | P2-08                                                        |
+| The hash or the size differs from what was declared                          | Refused (as planned)                                                                               | `hash_mismatch`, `too_large`   | P2-08                                                        |
+| Over a served limit after repacking                                          | Refused                                                                                            | `too_complex`                  | P2-36b                                                       |
+| The repacking fails on the file, or its process is killed for memory or time | Refused. If the job runs out of attempts instead, the version ends with `check_timeout`, as today. | `optimise_failed`              | P2-36b                                                       |
+| Animations, skins, cameras                                                   | Removed, with a warning. The SDK does not support them (S1).                                       | warning `removed_unsupported`  | P2-36b. Before it: a warning only, and the SDK ignores them. |
+| Points and lines                                                             | Removed, with a warning. The SDK does not draw them from glTF (S1).                                | warning `removed_points_lines` | The same                                                     |
+| Unused nodes, materials, textures, duplicate data                            | Removed silently. The picture does not change.                                                     | —                              | P2-36b                                                       |
 
-The three new reject codes (`unsupported_feature`, `too_complex`, `optimise_failed`) are added to `MODEL_REJECT_REASONS` in `@nexus/shared` and to the OpenAPI file by P2-36. They are fixed words. No file content is ever put into a code or a log.
-
-### 5.6 The size report
-
-The worker writes it into the version's `check_report` (the column exists). The admin sees it before publishing. P2-36 also prints it in the demo CLI.
+- New fixed codes: `unsupported_feature` and `too_complex` are added to `MODEL_REJECT_REASONS` by **P2-08**. `optimise_failed` is added by P2-36b. No file content is ever put into a code or a log.
+- **The size report** is written into the version's `check_report` (the column exists), and the admin sees it before publishing. P2-08 writes the `uploaded` block from the scan. P2-36b adds the rest.
 
 ```json
 {
@@ -308,197 +362,222 @@ The worker writes it into the version's `check_report` (the column exists). The 
       "uploaded": {
         "bytes": 148200344,
         "triangles": 912340,
-        "vertices": 1630022,
-        "primitives": 4310,
         "nodes": 5120,
-        "materials": 38,
+        "primitives": 4310,
         "textures": 12,
         "textureMegapixels": 88.1
       },
       "served": {
         "bytes": 9120344,
-        "sha256": "…",
         "triangles": 912340,
-        "vertices": 688120,
         "primitives": 38,
         "textures": 12,
         "textureMegapixels": 15.2,
+        "quantisationStepMm": 9.4,
         "brotliBytes": null
       },
       "preview": { "bytes": 1380112, "triangles": 99870 },
-      "steps": ["dedup", "prune", "weld", "join", "textureResize:2048", "preview", "draco"],
+      "steps": ["scan", "dedup", "prune", "weld", "join", "textureResize:2048", "preview", "draco"],
       "warnings": ["served_over_8mb"],
-      "durationMs": 41200
+      "durationMs": 41200,
+      "peakRssMb": 1210
     }
   ],
-  "limits": { "servedBytes": 15728640, "triangles": 1500000, "textureMegapixels": 16 },
-  "tools": { "gltfTransform": "4.5.1", "draco3dgltf": "1.5.9", "sharp": "0.35.6" }
+  "limits": { "servedBytes": 15728640, "triangles": 1500000, "textureMegapixels": 16 }
 }
 ```
 
-- The numbers in the example are made up.
-- **No new database column for route B.** The served size and hash, and the preview, are in `check_report`. The viewer answer (`parts[]`) gains `sizeBytes` (the served size) and `preview { sizeBytes } | null`, read from the report, so the frontend can draw a real progress bar.
-- `bim.file.sha256` stays the hash of the uploaded file, as the admin declared it. The served file has its own hash in the report and as the blob's ETag.
+- The numbers in the example are made up. Before P2-36b, `served` equals `uploaded` and `preview` is null.
+- **No new database column for route B.** The viewer answer (`parts[]`) already has `sizeBytes` in the OpenAPI file. It is the served size. P2-36b adds `preview { sizeBytes } | null`.
+- `bim.file.sha256` stays the hash of the uploaded file, as the admin declared it.
 
-### 5.7 Libraries
+### 5.7 Libraries (P2-36b)
 
-All are added to the worker only. Versions are the newest on the npm registry on 2026-12-23. P2-36 pins the exact versions in the pnpm catalogue, lists them in `docs/04-tech-stack.md`, and checks advisories first.
+All are added to the worker only, and only with P2-36b.
 
-| Library                      | Version | Licence    | Used for                                                                                  |
-| ---------------------------- | ------- | ---------- | ----------------------------------------------------------------------------------------- |
-| `@gltf-transform/core`       | 4.5.1   | MIT        | Read and write GLB in Node (S11)                                                          |
-| `@gltf-transform/extensions` | 4.5.1   | MIT        | The glTF extensions, Draco among them                                                     |
-| `@gltf-transform/functions`  | 4.5.1   | MIT        | `dedup`, `prune`, `weld`, `join`, `simplify`, `textureCompress`, `draco`, `inspect` (S11) |
-| `draco3dgltf`                | 1.5.9   | Apache-2.0 | The Draco encoder and decoder that glTF Transform calls                                   |
-| `meshoptimizer`              | 1.3.0   | MIT        | Only its simplifier, for the preview. Not its compression.                                |
-| `sharp`                      | 0.35.6  | Apache-2.0 | Resize textures (S11, S12). Also cuts the floor plan tiles (section 7).                   |
+| Library                      | Newest on 2026-12-23 | Licence    | Used for                                                                                  |
+| ---------------------------- | -------------------- | ---------- | ----------------------------------------------------------------------------------------- |
+| `@gltf-transform/core`       | 4.5.1                | MIT        | Read and write GLB in Node (S11)                                                          |
+| `@gltf-transform/extensions` | 4.5.1                | MIT        | The glTF extensions, Draco among them                                                     |
+| `@gltf-transform/functions`  | 4.5.1                | MIT        | `dedup`, `prune`, `weld`, `join`, `simplify`, `textureCompress`, `draco`, `inspect` (S11) |
+| `draco3dgltf`                | 1.5.9                | Apache-2.0 | The Draco encoder and decoder that glTF Transform calls                                   |
+| `meshoptimizer`              | 1.3.0                | MIT        | Only its simplifier, for the preview. Not its compression.                                |
+| `sharp`                      | 0.35.6               | Apache-2.0 | Resize textures (S11, S12). Also cuts the floor plan tiles (section 7).                   |
 
-- `sharp` ships a prebuilt copy of the image library libvips, which is under LGPL-3.0. It is used as a separate library and is not changed. P2-36 writes this into the licence list.
+- **Which version is pinned.** The table shows the newest version on the registry on the day of writing. The repository's package rule decides the pin: **the newest version that is at least 7 days old on the day it is installed, with no exclusions, and the same for every package it pulls in.** So the pinned versions may be older than the table. The task records what it pinned in `docs/04-tech-stack.md`, with the advisories checked.
+- **Two systems.** `sharp` (and `@napi-rs/canvas` in section 7) ship one prebuilt binary per system. `supportedArchitectures` in `pnpm-workspace.yaml` must list Windows x64 and Linux x64, so one lockfile serves the demo laptop and the worker image.
+- `sharp` ships a prebuilt copy of the image library libvips, which is under LGPL-3.0. It is used as a separate library and is not changed. The task writes this into the licence list.
 - No library here is copyleft in a way that reaches our code. `mupdf` (AGPL-3.0) was looked at for section 7 and is **not** used.
 - The glTF Transform command-line tool is not used. The worker calls the functions.
 
-### 5.8 Running it safely
+### 5.8 Running it safely (P2-36b, and the same rules for the PDF process of section 7.4)
 
-- The file is untrusted, even from an admin. The pipeline runs in a **child process** of the worker with a memory limit (`--max-old-space-size=2048`), a time limit (`bim.glb_optimise_timeout_s` = 600) and no network. One file at a time.
-- The Draco code is WebAssembly and runs inside the JavaScript sandbox. `sharp` is native code that reads the PNG and JPEG textures inside the file. That is the reason for the separate process.
-- A crash or a kill leaves the version to be picked up again from `bim-incoming`. After three attempts it fails with `check_timeout`. Both are the existing rule of `05` section 11.3.
-- A version with many files takes longer than the 10-minute claim of that rule. So the job renews its claim (`check_claimed_at`) after each file.
-- A 200 MB GLB needs roughly three times its size in memory while it is open. So the worker needs 2 GiB free for this job. That is a hosting item (Q410). On the demo laptop the job is run with nothing else heavy.
-- The same input and the same pinned versions should give the same output bytes. P2-36 tests that (TV-12). If it does not hold, nothing breaks: the served hash is whatever the run produced.
+The file is untrusted, even from an admin. The repacking runs in a **child process** of the worker.
+
+| Rule                                  | How                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **No credentials**                    | The child gets an **empty environment**: no database address, no storage setting, no identity variable, no token. It could not reach our data if it tried.                                                                                                                                           |
+| **No addresses followed**             | The scan already refused a file with an outside address. The child's code never fetches. We say "no credentials and no addresses followed", not "no network": a child process on the laptop or in a container is not cut off from the network by the system, and we do not claim it is.              |
+| **Files only**                        | The parent copies the upload from Blob storage into a fresh temporary folder and passes two file paths: read this, write that. The child sees nothing else of ours. The parent uploads the result and removes the folder, also after a crash.                                                        |
+| **Memory, watched from outside**      | The parent reads the child's resident memory every second and kills it over `bim.glb_optimise_max_rss_mb` (2,048). The Node heap flag (`--max-old-space-size`) is set too, but it does not count the native memory of `sharp` or the WebAssembly memory of Draco, so it is not the limit we rely on. |
+| **Time**                              | Killed after `bim.glb_optimise_timeout_s` (600) per file.                                                                                                                                                                                                                                            |
+| **Attempts counted before the start** | The attempt number is written to the row **before** the child starts (the existing claim of `05` section 11.3 does this). So a file that kills the process every time is counted each time, and fails with `check_timeout` after three attempts and does not loop.                                   |
+| **The claim is renewed on a timer**   | The parent renews `check_claimed_at` every 60 seconds while a child runs. A version with many files, or one slow file, then never looks abandoned at the 10-minute mark.                                                                                                                             |
+| **One at a time**                     | One child at a time, per worker.                                                                                                                                                                                                                                                                     |
+
+- The Draco code is WebAssembly and runs inside the JavaScript sandbox. `sharp` is native code that reads the PNG and JPEG textures. That is the reason for the separate process and the outside memory watch.
+- A 200 MB GLB needs roughly three times its size in memory while it is open. So the process needs about 2 GiB and one processor core for minutes. In production the right home is **its own Container Apps job**, started per file, so a heavy file never starves the poll loop. That is a hosting decision for Ahmed (Q410). On the demo laptop it is a child process, run with nothing else heavy.
+- The same input and the same pinned versions should give the same output bytes. P2-36b tests that (TV-12). If it does not hold, nothing breaks: the cache key is the address, not the bytes (section 6.2).
 
 ---
 
 ## 6. Delivery
 
-### 6.1 V-13 is resolved
+### 6.1 V-13 is resolved, and access is checked at every use
 
-**The problem.** `05` planned that the SDK sends our ticket in a header, through a request interceptor. Nobody had proved the SDK does that for GLB files (V-13, Q366). The fallback put the ticket in the address. A ticket lasts 10 minutes, so the address changed every 10 minutes and the browser threw its copy away. "Immutable" was true on paper only.
+**The problem.** `05` planned that the SDK sends our ticket in a header, through a request interceptor. Nobody had proved the SDK does that for GLB files (V-13, Q366). The fallback put the ticket in the address. A ticket lasts 10 minutes, so the address changed every 10 minutes and the browser threw its copy away.
 
 **The options.**
 
-| #   | Option                                                                                                                                                      | Cache                                                                              | Security                                                                                                                                    | Verdict    |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| 1   | Ticket in the address (the old fallback)                                                                                                                    | Lost every 10 minutes                                                              | A ticket in addresses ends up in history, logs and proxies                                                                                  | Refused    |
-| 2   | A signed address that stays the same for a longer window (for example a day)                                                                                | Works inside the window only. A new download every day.                            | A longer-lived secret in an address. Leaks the same ways as option 1, for longer.                                                           | Refused    |
-| 3   | A cookie for the content path, set by the access call                                                                                                       | Works                                                                              | The API has no cookies today. It needs the web app and the API on one site, which is a hosting decision. Safari blocks third-party cookies. | Refused    |
-| 4   | A link straight to Blob storage (a shared access signature)                                                                                                 | Lost: the signature is part of the address                                         | Storage would need a public endpoint. ADR 0018 keeps storage private.                                                                       | Refused    |
-| 5   | An unguessable address with no check at all                                                                                                                 | Works                                                                              | Anyone who gets the address has the file for ever. Access can never be taken away.                                                          | Refused    |
-| 6   | **A stable address with the version in it. The ticket only in the `Authorization` header. The download is made by our own viewer wrapper, not by the SDK.** | **Works.** The address never changes for a version, so the browser keeps the file. | **The ticket is never in an address.** Every download from the server is checked. Storage stays private.                                    | **Chosen** |
+| #   | Option                                                                                                                                                                                          | Cache                                                                      | Security                                                                                                                                      | Verdict                                                                                     |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 1   | Ticket in the address (the old fallback)                                                                                                                                                        | Lost every 10 minutes                                                      | A ticket in addresses ends up in history, logs and proxies                                                                                    | Refused                                                                                     |
+| 2   | A signed address that stays the same for a longer window                                                                                                                                        | Works inside the window only                                               | A longer-lived secret in an address                                                                                                           | Refused                                                                                     |
+| 3   | A cookie for the content path, set by the access call                                                                                                                                           | Works                                                                      | The API has no cookies today. It needs the web app and the API on one site, which is a hosting decision.                                      | Refused                                                                                     |
+| 4   | A link straight to Blob storage (a shared access signature)                                                                                                                                     | Lost: the signature is part of the address                                 | Storage would need a public endpoint. ADR 0018 keeps storage private.                                                                         | Refused                                                                                     |
+| 5   | An unguessable address with no check at all                                                                                                                                                     | Works                                                                      | Access can never be taken away                                                                                                                | Refused                                                                                     |
+| 6   | A stable address, the ticket in a header, and a year-long "immutable" cache                                                                                                                     | Works, with no request at all on a repeat                                  | A copy in the cache is handed out **without any check**: to a user whose access was removed, and to the next person on a shared tablet.       | Refused (the first draft of this file chose it; the review and the orchestrator refused it) |
+| 7   | **A stable address with the version in it. The ticket only in the `Authorization` header. The browser keeps the bytes but must ask before every use (`private, no-cache` with a strong ETag).** | **Works.** The bytes travel once. Each later use costs one short question. | **Every use is checked.** The ticket is never in an address. A user with no valid ticket gets 401 and the browser does not hand out its copy. | **Chosen** (orchestrator, 2026-12-23)                                                       |
 
-**How option 6 works.**
+**How option 7 works.**
 
 1. The wrapper calls `POST …/access` as today and gets `baseUrl`, `ticket` and `expiresAt`. Nothing changes in that answer.
-2. The wrapper itself downloads `baseUrl + part.path` with the browser's `fetch`, sending `Authorization: Bearer <ticket>`. The address has no ticket and no query. It is the same for every user and every day, for as long as the version exists.
-3. The wrapper hands the bytes to the SDK as a local object address (`blob:`). A served GLB is one self-contained file (section 5.5), so the SDK needs nothing else from the network.
-4. The API answers with `Cache-Control: private, max-age=31536000, immutable`. On the next visit the browser's own cache answers the `fetch` without touching the network.
+2. The file is asked for at `baseUrl + part.path`, with `Authorization: Bearer <ticket>`. The address has no ticket and no query that changes. It is the same for every user and every day, for as long as the version exists.
+3. The first answer carries the bytes, `Cache-Control: private, no-cache` and an `ETag`. The browser keeps the bytes.
+4. On every later use the browser sends `If-None-Match` with the ETag, and the wrapper's request carries a fresh ticket. The API checks the ticket first. Then it compares the ETag and answers **304, with no body**. The browser uses its own copy.
+5. If the ticket is missing, wrong or expired, the answer is 401 with `Cache-Control: no-store`, and the browser does not release its copy to the page.
 
-So the SDK never has to send our header, and V-13 no longer matters. Two ways exist to give the SDK the bytes, and the frontend team picks by a ten-minute test (TV-8):
+**How the bytes reach the SDK.** The SDK does not have to send our header.
 
-- **The object address**, as in step 3. Simple. Not documented by Esri for this use, so it is "to verify".
-- **A request interceptor whose `before` function returns the bytes.** Esri documents this: "A returned value will be used as the response data, which would prevent the request from being sent" (S13). It works only if the SDK's glTF loader goes through the SDK's request function, which is the same doubt as V-13 itself.
+- **Primary: a request interceptor whose `before` function returns the bytes.** The wrapper registers an interceptor for the content address. Its `before` downloads the file itself (with the header, through the browser's `fetch`, so the browser cache and the 304 work) and returns the bytes. Esri documents that a value returned from `before` "will be used as the response data, which would prevent the request from being sent". **Verified** (the reviewer, 2026-12-23, against S13). The content security policy does not change.
+- **The gap.** This works only if the SDK's glTF loader asks through the SDK's own request function. That is still not proved (TV-8). The frontend team proves it with a ten-minute test before F-3 builds on it.
+- **If the loader does not use the request function:** the other way is to hand the SDK a local object address (`blob:`). That needs `blob:` in the `connect-src` of the content security policy. **It is not allowed without a change to the policy that the security reviewer has reviewed.** Until then route B would wait (risk R-3). The query ticket does not come back in any case.
 
-If neither worked, the wrapper could not hand its own download to the SDK, and route B would wait for a fix (risk R-3). We do not expect this. The query ticket does not come back in any case.
-
-**What the content route does now.** It accepts the ticket **only** in the `Authorization` header. The "ticket as a query value" fallback is removed from the design and from the OpenAPI file.
+**What the content route does now.** It accepts the ticket **only** in the `Authorization` header. A ticket in the query is refused with 401. The fallback is removed from the design and from the OpenAPI file.
 
 **The weighing.**
 
-- **Gained:** the cache works, and a ticket can no longer leak through an address, a log line, a `Referer` header or browser history.
-- **Kept:** every request that reaches the server is checked: HMAC, expiry, version. A user who lost access gets no new ticket, so they get no new download.
-- **Accepted:** a file that is already in a browser's cache stays there until the browser drops it. A person who had access keeps the bytes they already downloaded. That is true of every file any system ever sends, and the old design had it too for 10 minutes at a time.
-- **Accepted, with a note:** on a **shared tablet with one shared browser profile**, a second person could read the first person's cached file with the browser's developer tools, if they know the version's address. The address holds a random version id that only people in the project's scope are ever given. The same shared profile would also share the first person's sign-in, which is the bigger problem. `docs/guide/user-guide.md` gets one line for site tablets: one browser profile per person, or sign out and clear site data on shared devices. A model is project information, not personal data.
-- **Not done:** `Vary: Authorization`. It would tie the cached copy to one ticket and bring the 10-minute loss back.
+- **Gained against the old fallback:** the bytes are cached, and a ticket can no longer leak through an address, a log line, a `Referer` header or browser history.
+- **Gained against a year-long cache:** removing a user's access works at the next use, not when the browser happens to drop a file. A second person on the same tablet gets nothing from the first person's cache through the app.
+- **The price:** one short request per file per use. On site 4G that is about one round trip (170 ms) for all files of a view together, with HTTP/2 (section 6.4). The warm budgets of section 2.3 include it.
+- **What remains:** the bytes still sit in the first person's browser cache on the device's disk. Someone with the device and the right tools could read the cache store directly. Two things answer that: the sign-out call that empties the cache (section 6.6, rule C-7), and one line in `docs/guide/user-guide.md` for site tablets (one browser profile per person, sign out on a shared device). A model is project information, not personal data.
 
 ### 6.2 Response headers of the content routes
 
 One table for the three kinds of file our API serves.
 
-| Header or behaviour         | GLB (`/v1/model-content/{versionId}/{path}`)                                                                            | Plan tile                                     | Original PDF                                           |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------ |
-| Who may                     | Model ticket in the header                                                                                              | Entra token, `project.read`, project scope    | Entra token, `project.read`, project scope             |
-| `Cache-Control`             | `private, max-age=31536000, immutable`                                                                                  | The same (the plan version is in the address) | The same with `?v=`. Without it `private, max-age=60`. |
-| `ETag`                      | Strong: the SHA-256 of the served bytes                                                                                 | Strong: from the blob                         | Strong: the stored SHA-256                             |
-| `If-None-Match`             | 304 with no body                                                                                                        | 304                                           | 304                                                    |
-| `Accept-Ranges: bytes`, 206 | Yes                                                                                                                     | Not needed. Tiles are small.                  | **Yes. Needed** by a PDF reader that loads in parts.   |
-| `Content-Length`            | Always. Never chunked.                                                                                                  | Always                                        | Always                                                 |
-| `Content-Encoding`          | None, or `br` from a stored copy (section 6.3)                                                                          | **Never**                                     | **Never**                                              |
-| `Content-Type`              | `model/gltf-binary`                                                                                                     | `image/webp`                                  | `application/pdf`                                      |
-| `X-Content-Type-Options`    | `nosniff`                                                                                                               | `nosniff`                                     | `nosniff`                                              |
-| `Content-Disposition`       | None                                                                                                                    | None                                          | `inline`, or `attachment` with `?download=1`           |
-| Cross-origin                | The web origin only. `Access-Control-Max-Age: 7200`. Expose `Content-Length`, `Content-Range`, `Accept-Ranges`, `ETag`. | The same                                      | The same                                               |
-| `Server-Timing`             | `blob;dur=<ms>` (how long the storage read took)                                                                        | The same                                      | The same                                               |
-| `?variant=preview`          | Serves the preview copy. Stable, so it caches.                                                                          | —                                             | —                                                      |
+| Header or behaviour                                            | GLB (`/v1/model-content/{versionId}/{path}`)                                                             | Plan tile (from P2-36c)                                                                                | Original PDF                                                                                                   |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| Who may                                                        | Model ticket in the header                                                                               | Entra token, `project.read`, project scope                                                             | Entra token, `project.read`, project scope                                                                     |
+| `Cache-Control` on 200 and 304                                 | **`private, no-cache`**                                                                                  | **`private, no-cache`**                                                                                | **`private, no-cache`**                                                                                        |
+| `Cache-Control` on 401, 403 and 404                            | **`no-store`**                                                                                           | **`no-store`**                                                                                         | **`no-store`**                                                                                                 |
+| `ETag`                                                         | Strong. Made from the address alone: the version id, the path and the variant.                           | Strong. Made from the address alone: the plan id, the plan version, the level, the column and the row. | Strong. Made from the plan id and the plan version.                                                            |
+| `If-None-Match`                                                | 304, no body, **no storage call**                                                                        | 304, no body, no storage call                                                                          | 304, no body, no storage call                                                                                  |
+| Byte ranges                                                    | **No.** The wrapper always fetches the whole file. `Accept-Ranges: none`.                                | No                                                                                                     | **Yes.** `Accept-Ranges: bytes`, 206. For a reader that loads in parts and for a broken download that resumes. |
+| `Content-Length`                                               | Always. Never chunked.                                                                                   | Always                                                                                                 | Always                                                                                                         |
+| `Content-Encoding`                                             | None, or `br` from a stored copy (section 6.3)                                                           | **Never**                                                                                              | **Never**                                                                                                      |
+| `Content-Type`                                                 | `model/gltf-binary`                                                                                      | `image/webp`                                                                                           | `application/pdf`                                                                                              |
+| `X-Content-Type-Options`                                       | `nosniff`                                                                                                | `nosniff`                                                                                              | `nosniff`                                                                                                      |
+| `Content-Disposition`                                          | None                                                                                                     | None                                                                                                   | `inline`, or `attachment` with `?download=1`                                                                   |
+| Cross-origin, on 200, 206, **304** and the error answers alike | The web origin only. Expose `Content-Length`, `Content-Range`, `Accept-Ranges`, `ETag`, `Server-Timing`. | The same                                                                                               | The same                                                                                                       |
+| Preflight answer                                               | `Access-Control-Max-Age: 7200`, `Access-Control-Allow-Headers: Authorization, If-None-Match`             | The same                                                                                               | The same, with `Range`                                                                                         |
+| `Timing-Allow-Origin`                                          | The web origin                                                                                           | The web origin                                                                                         | The web origin                                                                                                 |
+| `Server-Timing`                                                | `auth;dur=<ms>`, `blob;dur=<ms>` (absent on a 304)                                                       | The same                                                                                               | The same                                                                                                       |
+| `?variant=preview`                                             | Serves the preview copy (from P2-36b). Its own ETag.                                                     | —                                                                                                      | —                                                                                                              |
 
-- **`private`** is deliberate. A shared cache or a CDN must never keep these files, because the check is per user.
-- **`immutable`** is honest now: a version's file never changes. A new version is a new address.
-- **The preflight.** A request with an `Authorization` header from another origin makes the browser ask first. `Access-Control-Max-Age` lets it remember the answer for two hours, so a view of twelve tiles costs one extra request, not twelve.
-- **The API streams.** It never holds a whole file in memory. A read is one storage call.
-- **Tiles check the scope on every request** (hard rule 6). It is one indexed query. If P2-36 measures it as a cost, the fix is a 30-second in-memory memo of "this user may read this plan", decided then, not now.
+Rules that go with the table:
+
+- **Never `must-revalidate`, `public` or `s-maxage`** on any of these answers. Each of them tells a shared cache it may keep an answer to a request that carried `Authorization` (Front Door says so in as many words, S15). `private, no-cache` is the whole header.
+- **Why the ETag comes from the address.** A version's file never changes, and the version is in the address. So the address names the bytes. The API can answer 304 by comparing two short strings, after the access check, without asking storage for anything. A stored Brotli copy has its own ETag (the same with `-br`), because it is a different set of bytes.
+- **Why the old `?v=` trick is gone.** `05` gave the PDF a year-long cache when the address carried `?v=<planVersion>`. `?v=` stays in the address, because it names the version, but the answer is `private, no-cache` like the others.
+- **The 30-second scope memo, built with the tile route.** A plan request checks the project scope (hard rule 6). One view asks for a dozen tiles at once. So the API remembers "this user may read this plan, and its current version is N" for 30 seconds, per process, keyed by user and plan. A dozen tile questions then cost one scope query. The memo holds only a yes, never a no: a refusal is always asked again. Losing access takes effect within 30 seconds.
+- **A tile of a version that is not the plan's current one is 404**, and so is a GLB path that is not a checked file of the ticket's version.
+- **Preflights.** A request from the web origin with an `Authorization` header makes the browser ask permission first. The browser remembers the answer **per address**, not per site. So the first time a browser sees a tile's address, it sends two requests for it. A cold first view of 13 tiles is up to 27 requests on the wire. Over HTTP/2 they share one connection and cost about one extra round trip, not thirteen. A revisit within two hours sends no preflight.
+- **Preflights could be removed entirely** by serving the API under the web app's own origin. That is a hosting choice, listed in Q410.
+- **`Timing-Allow-Origin`** lets the web app read how many bytes really travelled. Without it the browser hides that for another origin, and the `cache` field of the timing marks (section 8.5) could not be filled.
+- **The API streams.** It never holds a whole file in memory. A 200 answer is one storage read.
+
+**The fallback for tiles only.** If the full run shows the warm "zoom or pan step" row missing on site 4G because of the questions, tiles (and only tiles) change to `Cache-Control: private, max-age=600`: ten minutes with no question, then a question again. Access removed would then take up to ten minutes to reach tiles already loaded. It is not switched on now. ADR 0023 lists it under "To reverse".
 
 ### 6.3 Compression
 
-| File                                 | Decision                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GLB**                              | **Brotli, made once, only if it pays.** After the pipeline the worker also makes a Brotli copy (level 11). It is kept only if it is at least 5% smaller. The API serves it when the browser sends `Accept-Encoding: br`, with `Vary: Accept-Encoding` and its own ETag. A Draco file with JPEG textures is already packed, so for most files no copy is kept. The size report says which. |
-| **GLB, on the fly**                  | **Never.** Compressing 15 MB per request costs processor time on the API, removes `Content-Length`, and makes byte ranges mean something else.                                                                                                                                                                                                                                            |
-| **gzip for GLB**                     | Not stored. Every browser Nexus supports sends `br`. A client that does not gets the plain file.                                                                                                                                                                                                                                                                                          |
-| **PDF**                              | **Never compressed in transit.** A PDF is already compressed inside, and a reader that loads in parts asks for byte ranges of the real file.                                                                                                                                                                                                                                              |
-| **WebP tiles**                       | **Never.** Already compressed.                                                                                                                                                                                                                                                                                                                                                            |
-| **JSON** (models, plan descriptions) | As the rest of the API. Small.                                                                                                                                                                                                                                                                                                                                                            |
+| File                                 | Decision                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GLB** (from P2-36b)                | **Brotli, made once, only if it pays.** After repacking, the worker also makes a Brotli copy (level 11). It is kept only if it is at least 5% smaller. The API serves it when the browser sends `Accept-Encoding: br`, with `Vary: Accept-Encoding` and its own ETag. A Draco file with JPEG textures is already packed, so for most files no copy is kept. The size report says which. |
+| **GLB, on the fly**                  | **Never.** Compressing 15 MB per request costs processor time on the API and removes `Content-Length`.                                                                                                                                                                                                                                                                                  |
+| **gzip for GLB**                     | Not stored. Every browser Nexus supports sends `br`. A client that does not gets the plain file.                                                                                                                                                                                                                                                                                        |
+| **PDF**                              | **Never compressed in transit.** A PDF is already compressed inside, and a reader that loads in parts asks for byte ranges of the real file.                                                                                                                                                                                                                                            |
+| **WebP tiles**                       | **Never.** Already compressed.                                                                                                                                                                                                                                                                                                                                                          |
+| **JSON** (models, plan descriptions) | As the rest of the API. Small.                                                                                                                                                                                                                                                                                                                                                          |
 
-The API has no response compression plugin today. If one is added later, these three routes must be excluded from it, and P2-36 adds a test that fails when a content answer arrives with a `Content-Encoding` it should not have.
+The API has no response compression plugin today. If one is added later, these routes must be excluded from it. `pnpm perf:check` fails when a content answer arrives with a `Content-Encoding` it should not have.
 
-### 6.4 HTTP/2
+### 6.4 HTTP/2 is required at the ingress
 
-- **In Azure:** the Container Apps ingress should serve browsers over HTTP/2, so a dozen tiles travel together on one connection. This is to verify when Ahmed opens the hosting stage (TV-11, Q410). Nothing in the app depends on a setting we cannot check today.
-- **On the demo laptop:** the API is reached over plain HTTP/1.1 on the same machine. A browser opens six connections to one host, and a first plan view is at most 14 requests. It is fast enough, and the test of section 8 runs exactly this.
-- **So the design does not lean on HTTP/2.** The first view of anything is kept to few requests.
+- **In Azure, HTTP/2 from the browser to the ingress is a requirement, not a hope.** Asking before every use means a view of a dozen tiles sends a dozen short questions. Over HTTP/2 they travel together on one connection in one round trip. Over HTTP/1.1 a browser sends six at a time, so the same view takes two or three round trips, and the warm rows of section 2.3 are at risk on site 4G.
+- It is checked on the first Azure deployment (TV-11) and it is an item of the hosting stage (Q410). If the ingress cannot do it, the tile fallback of section 6.2 is switched on.
+- **On the demo laptop** the API is reached over HTTP/1.1 on the same machine. A round trip there costs almost nothing, so the demo is not affected. The full run measures exactly this set-up, and also the site profile with its 170 ms.
 
 ### 6.5 A CDN or Azure Front Door: a proposal for Ahmed (Q406)
 
 **Recommendation: not now.** The reasons:
 
-| Point                             | Fact                                                                                                                                                                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Where the users are               | In the UAE, on office networks and UAE phone networks. The hosting is Azure UAE North, in Dubai.                                                                                                                                |
-| Where the nearest edge is         | Azure Front Door lists one metro in the UAE: Dubai (S14). So the edge would sit in the same city as the origin. There is no distance to save.                                                                                   |
-| Can it cache our files            | **No.** Front Door does not cache an answer marked `private`, and does not cache a request that carries an `Authorization` header unless the answer says it is shared (S15). Our files are both, on purpose.                    |
-| Could we make the files cacheable | Only by taking the per-user check off the file, or by moving the check to the edge. Front Door has no built-in check of our ticket. That is option 5 of section 6.1, which we refused.                                          |
-| What it would still give          | A web application firewall, one public entry point, and caching for the public parts of the web app (scripts, styles, the ArcGIS SDK assets). Those are reasons for Q20, not for model speed.                                   |
-| Cost                              | A monthly base fee for the profile, plus fees per request and per GB sent. The price differs by tier. The prices must be read from the Azure price list when the question is opened. We did not look them up for this proposal. |
-| Route A1                          | Not affected either way. Esri serves scene layers from ArcGIS Online. Our CDN would not be in that path.                                                                                                                        |
+| Point                             | Fact                                                                                                                                                                                                                                                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where the users are               | In the UAE, on office networks and UAE phone networks. The hosting is Azure UAE North, in Dubai.                                                                                                                                                                                                                |
+| Where the nearest edge is         | Azure Front Door lists one metro in the UAE: Dubai. **Verified** (the reviewer, 2026-12-23, against S14). So the edge would sit in the same city as the origin. There is no distance to save.                                                                                                                   |
+| Can it cache our files            | **No. Verified** (the reviewer, 2026-12-23, against S15): Front Door does not cache an answer marked `private`, and does not cache a request that carries an `Authorization` header unless the answer carries `must-revalidate`, `public` or `s-maxage`. Our answers are `private` and never carry those three. |
+| Could we make the files cacheable | Only by taking the per-user check off the file, or by moving the check to the edge. Front Door has no built-in check of our ticket. That is option 5 of section 6.1, which we refused.                                                                                                                          |
+| What it would still give          | A web application firewall, one public entry point, HTTP/2 and HTTP/3 to browsers, and caching for the public parts of the web app (scripts, styles, the ArcGIS SDK assets). Those are reasons for Q20, not for model speed.                                                                                    |
+| Cost                              | A monthly base fee for the profile, plus fees per request and per GB sent. The price differs by tier. The prices must be read from the Azure price list when the question is opened. We did not look them up for this proposal.                                                                                 |
+| Route A1                          | Not affected either way. Esri serves scene layers from ArcGIS Online. Our CDN would not be in that path.                                                                                                                                                                                                        |
 
-**When to look again:** if users outside the UAE get access, if the telemetry of section 8.5 shows the site 95th percentile missing its budget because of network time to our API, or if Front Door arrives anyway for the firewall (Q20, deferred by ADR 0008). In the last case the static web app and the SDK assets should use its cache. The model content routes still should not.
+**When to look again:** if users outside the UAE get access, if the telemetry of section 8.5 shows the site 95th percentile missing its budget because of network time to our API, if the ingress cannot serve HTTP/2, or if Front Door arrives anyway for the firewall (Q20, deferred by ADR 0008). In the last case the static web app and the SDK assets should use its cache. The model content routes still must not.
 
 ### 6.6 The browser cache (guidance for the frontend team)
 
 **Decision: the browser's own HTTP cache is the cache. No IndexedDB and no Cache API in the first version.**
 
-| Choice                  | For                                                                                                                     | Against                                                                                                                                                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **HTTP cache** (chosen) | No code. Works for `fetch`, for images and for byte ranges. The browser manages the space. Section 6.2 is all it needs. | The browser decides when to drop a file. We cannot list or clear it from code.                                                                          |
-| Cache API               | We decide what is kept, and can clear it at sign-out.                                                                   | Code to write and test in the wrapper. Its own space limits, and some browsers remove script-written storage of sites that are not visited for a while. |
-| IndexedDB               | The same control                                                                                                        | The same cost, and large binary values are slower to read back than a cache entry                                                                       |
+| Choice                  | For                                                                                                            | Against                                                                                                                                           |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **HTTP cache** (chosen) | No code. It does the asking and the 304 by itself. The browser manages the space. Section 6.2 is all it needs. | The browser decides when to drop a file.                                                                                                          |
+| Cache API               | We decide what is kept.                                                                                        | Code to write and test. Its own space limits. **It would hand out bytes with no question to the server**, unless we rebuild the asking ourselves. |
+| IndexedDB               | The same control                                                                                               | The same cost and the same hole                                                                                                                   |
 
-- The Cache API is the next step **only if** the telemetry shows that fewer than 80% of repeat visits are warm. The cache state is one of the telemetry fields for exactly this reason.
-- Whether tablet browsers keep a 15 MB entry between sessions is TV-9. The 15 MB limit was also chosen to stay far below any single-entry limit we know of.
+- The Cache API is looked at again **only if** the telemetry shows that fewer than 80% of repeat visits are warm, and then only with the same ask-first rule.
+- Whether tablet browsers keep a 15 MB entry between sessions is TV-9.
 
-**What the wrapper does for a GLB version:**
+**Rules for the wrapper and the app:**
 
-1. `POST …/access`. Keep the ticket in memory only. Never in the page address, in storage or in a log (`05` section 12.4, unchanged).
-2. If a part has a preview, download `…?variant=preview` first and show it. Count "first visible" here.
-3. Download the full file with `fetch` and read the body as a stream, so the progress bar is real: the answer has `Content-Length`, and `parts[].sizeBytes` says the same before the download starts.
-4. Give the SDK the bytes (section 6.1), swap the preview out, and release the object address so the browser can free the memory.
-5. Load the shell first, then the level the user picked. Never every level.
-6. Ask for access again one minute before `expiresAt`, as today. A file already shown is not downloaded again.
+| #   | Rule                                                                                                                                                                                                                                                                                                                                                                              |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C-1 | `POST …/access` first. Keep the ticket in memory only. Never in the page address, in storage or in a log (`05` section 12.4, unchanged).                                                                                                                                                                                                                                          |
+| C-2 | Download with the browser's `fetch` and the default cache mode. Do not set `cache: "force-cache"` or `"only-if-cached"`: they skip the question. Do not add a cache-busting query.                                                                                                                                                                                                |
+| C-3 | Cold, and the part has a preview (from P2-36b): download `…?variant=preview` first and show it. Count "first visible" here. **Warm: skip the preview.** The wrapper knows it is warm when the full file's answer arrives within the first moments with nothing but headers on the wire. A simple way: start both downloads, and drop the preview if the full file finishes first. |
+| C-4 | Read the full file's body as a stream, so the progress bar is real: the answer has `Content-Length`, and `parts[].sizeBytes` says the same before the download starts.                                                                                                                                                                                                            |
+| C-5 | Give the SDK the bytes through the interceptor (section 6.1). Load the shell first, then the level the user picked. Never every level.                                                                                                                                                                                                                                            |
+| C-6 | Ask for access again one minute before `expiresAt`, as today. A file already shown is not downloaded again. A 401 or 404 on a later use means access is gone: remove the model from the view.                                                                                                                                                                                     |
+| C-7 | **At sign-out, call `POST /v1/session/sign-out` before the Microsoft sign-out.** The API answers 204 with `Clear-Site-Data: "cache"`, and the browser empties its cache for the API's origin: every model, tile and PDF. It is one call. Browsers that do not know the header ignore it, so the user-guide line for shared tablets stays.                                         |
 
 ---
 
 ## 7. Floor plans
 
-### 7.1 The problem
+### 7.1 The problem, and what is true before P2-36c
 
 A floor plan is a PDF sheet from Forma, often A1 or A0 paper, drawn as tens or hundreds of thousands of lines. Two things can be slow: getting the file, and drawing it. A browser that draws the PDF itself draws it again at every zoom step, on the user's device.
+
+**Until P2-36c is built (from 18 January), a drawing is shown as the original PDF only**, through "Open original". The floor plan rows of section 2.3 do not apply in that time, and nothing is promised for them. P2-32 builds the PDF route with the headers of section 6.2.
 
 ### 7.2 The two ways
 
@@ -513,116 +592,183 @@ A floor plan is a PDF sheet from Forma, often A1 or A0 paper, drawn as tens or h
 | Select or search text    | Yes                                                                                                                                                                                                                                                                      | No. The original PDF gives that.                                                                                                                            |
 | Work for us              | None in the worker. A viewer in the frontend.                                                                                                                                                                                                                            | A drawing step in the worker and a tile route. A tile viewer in the frontend.                                                                               |
 | Risk on our side         | A script parses the PDF in every user's browser                                                                                                                                                                                                                          | The worker parses the PDF once, in a child process with limits                                                                                              |
-| Storage                  | The PDF                                                                                                                                                                                                                                                                  | The PDF plus roughly 5 to 15 MB of tiles for an A0 page                                                                                                     |
+| Storage                  | The PDF                                                                                                                                                                                                                                                                  | The PDF plus roughly 5 to 15 MB of tiles for an A0 page (section 7.6)                                                                                       |
 
 ### 7.3 Decision
 
 **B: the worker draws each plan page once into a pyramid of WebP tiles. The original PDF is kept and offered as "Open original" and "Download".**
 
 - The reason is the word "make sure". Way A is fast for most sheets and slow for some, and nobody can say which before a user on site opens one. Way B costs the same for every sheet, and that cost fits the budget.
-- The original PDF is still stored exactly as today (`bim.floor_plan.blob_path`), with range requests (section 6.2). "Open original" gives it to the browser's own PDF reader. That covers text search, printing and very deep zoom.
-- A plan becomes `ready` only when its tiles exist. Until then the old version of the plan keeps being shown. A user never waits for a drawing step.
+- The original PDF is still stored exactly as today (`bim.floor_plan.blob_path`).
+- From P2-36c a plan becomes `ready` only when its tiles exist. Until then the earlier version of the plan keeps being shown. A user never waits for a drawing step.
 
-### 7.4 How the worker draws
+### 7.4 How the worker draws (P2-36c)
 
 1. The worker has the PDF (the existing fetch step of P2-32). It checks the header and the size as planned.
-2. In a **child process** with a memory and a time limit, it opens the PDF and draws **only the page the admin gave to the level** (`page_no`).
-3. The top level is the page at 200 dots per inch of paper, capped at 16,384 px on the long side. It is drawn in strips, so no picture of the whole page at full size is ever held in memory.
-4. `sharp` cuts the pyramid: each level is half the one above, down to a level that fits one tile. Tiles are 512 px WebP. Blank tiles are not stored.
-5. It writes the tiles and a small description to `bim-served`, next to the PDF, under the plan's version:
+2. In a **child process** under the rules of section 5.8, it opens the PDF and draws **only the page the admin gave to the level** (`page_no`).
+3. The top level is the page at 200 dots per inch of paper, capped at 16,384 px on the long side.
+4. **Strips.** The page is drawn in horizontal strips of at most 2,048 px, one at a time, so no picture of the whole page at full size is ever held in memory. Each strip is written to the temporary folder as a plain uncompressed picture file.
+5. **Joining.** `sharp` reads the strips one after another, **streamed from the files**, joins them top to bottom into one temporary picture file on disk, and cuts the pyramid from that file, also streamed. Each level is half the one above, down to a level that fits one tile. Tiles are 512 px WebP. Blank tiles are not stored. Peak memory is a few strips, not the page.
+6. The parent uploads the tiles and a small description to `bim-served`, next to the PDF, under the plan's version:
    `projects/<project id>/plans/<plan id>/v<plan version>/original.pdf`, `…/tiles.json`, `…/p<page>/<level>/<column>_<row>.webp`.
-6. It sets the plan `ready`, raises `plan_version`, and writes a short render record (the page size in points, the levels, the tile count, the bytes, the time).
+7. It sets the plan `ready`, raises `plan_version`, and writes a short render record (the page size in points, the levels, the tile count, the bytes, the time, the peak memory).
+
+**The drawing process: settings and limits.**
+
+| Setting                                                       | Value                                | Why                                                             |
+| ------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------- |
+| Script evaluation in the PDF engine (`isEvalSupported`)       | Off                                  | A PDF must never make the engine build code.                    |
+| Forms and scripts inside the PDF (`enableXfa`, any scripting) | Off                                  | A drawing needs none.                                           |
+| Fonts loaded from the system (`useSystemFonts`)               | Off                                  | The result must be the same on the laptop and in the container. |
+| Fonts from the PDF as browser fonts (`disableFontFace`)       | On (so: not used)                    | There is no browser. The engine draws the glyphs itself.        |
+| Standard fonts and character maps                             | Only from the package's own folder   | No address is followed (section 5.8).                           |
+| Pages opened                                                  | The one page asked for               | A 40-page file costs one page.                                  |
+| Time                                                          | `bim.plan_render_timeout_s` (300)    | Then killed, `render_failed`.                                   |
+| Memory, watched by the parent                                 | `bim.plan_render_max_rss_mb` (1,536) | Then killed, `render_failed`.                                   |
+| Environment, files, attempts, the claim timer                 | As section 5.8                       | The same reasons.                                               |
+
+These option names are PDF.js's own, as we know them. The task checks each against the pinned version before relying on it.
 
 **Libraries.**
 
-| Library           | Version | Licence    | Used for                                                                                                  |
-| ----------------- | ------- | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `pdfjs-dist`      | 6.5.438 | Apache-2.0 | Open and draw the PDF page in Node. The same engine a browser reader would use.                           |
-| `@napi-rs/canvas` | 1.2.1   | MIT        | The canvas that `pdfjs-dist` draws on in Node. Prebuilt for Windows and Linux.                            |
-| `sharp`           | 0.35.6  | Apache-2.0 | Cut and encode the tiles. Its `tile` output takes the size and layout, and WebP as the tile format (S12). |
+| Library           | Newest on 2026-12-23 | Licence    | Used for                                                                                                                   |
+| ----------------- | -------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `pdfjs-dist`      | 6.5.438              | Apache-2.0 | Open and draw the PDF page in Node. The same engine a browser reader would use.                                            |
+| `@napi-rs/canvas` | 1.2.1                | MIT        | The canvas that `pdfjs-dist` draws on in Node. Prebuilt for Windows and Linux.                                             |
+| `sharp`           | 0.35.6               | Apache-2.0 | Join the strips, cut and encode the tiles. Its `tile` output takes the size and layout, and WebP as the tile format (S12). |
 
+- The pin and the two-system rule of section 5.7 apply here too.
 - Both run as plain npm packages on the Windows demo laptop and in the Linux worker image. No system program is installed. That is why Poppler and Ghostscript (system programs, GPL and AGPL) were not chosen, and `mupdf` (AGPL-3.0) was refused.
-- **To verify (TV-14, Q408):** the drawing time and the look of `pdfjs-dist` on a dense A0 sheet, on both systems. The second candidate is PDFium through `@hyzyla/pdfium` (3.0.1, MIT; PDFium itself is BSD-style). P2-36 draws the test sheet with both and keeps one. The tile layout and the API do not depend on which.
-- Drawing settings that matter for safety: no script evaluation, no network, fonts and character maps only from the package's own folder.
-- WebP quality starts at 80 (`bim.plan_tile_quality`). Line drawings may be smaller and cleaner as lossless WebP. P2-36 compares the two on the test sheet and sets the default.
+- **To verify (TV-14, Q408):** the drawing time and the look of `pdfjs-dist` on a dense A0 sheet, on both systems, **and what it draws when a PDF does not carry its own fonts.** The engine then uses a substitute font, and letter widths can differ from the original. Construction sheets usually carry their fonts, but not always. The test sheet set has one page without them. The second candidate is PDFium through `@hyzyla/pdfium` (3.0.1, MIT; PDFium itself is BSD-style). The task draws the test sheets with both and keeps one. The tile layout and the API do not depend on which.
+- WebP quality starts at 80 (`bim.plan_tile_quality`). Line drawings may be smaller and cleaner as lossless WebP. The task compares the two on the test sheet and sets the default.
 
-**Contract additions** (made by P2-36 in the shared package and the OpenAPI file):
+**Contract additions** (made by P2-36c in the shared package and the OpenAPI file):
 
-| Where                       | Addition                                                                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `FloorPlan` answer          | `tiles { tileSize, format, widthPx, heightPx, levels[] { level, columns, rows } }`, or null for a plan stored before tiles existed                                       |
-| New route                   | `GET /v1/projects/{projectId}/plans/{planId}/tiles/{planVersion}/{level}/{column}_{row}.webp`, `project.read`, project scope, flag `project.bim`                         |
-| `FLOOR_PLAN_REJECT_REASONS` | `render_failed`                                                                                                                                                          |
-| `bim.floor_plan`            | A column `render` (jsonb, null until tiles exist), written by the worker. It goes into migration `0030_bim_source` if that is not merged yet. Otherwise a new migration. |
-| Plan content route          | `?download=1` for the attachment form                                                                                                                                    |
+| Where                       | Addition                                                                                                                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FloorPlan` answer          | `tiles { tileSize, format, widthPx, heightPx, levels[] { level, columns, rows } }`, or null for a plan with no tiles yet                                                        |
+| New route                   | `GET /v1/projects/{projectId}/plans/{planId}/tiles/{planVersion}/{level}/{column}_{row}.webp`, `project.read`, project scope, flag `project.bim`, with the 30-second scope memo |
+| `FLOOR_PLAN_REJECT_REASONS` | `render_failed`                                                                                                                                                                 |
+| `bim.floor_plan`            | A column `render` (jsonb, null until tiles exist), written by the worker. P2-28 creates it with the table, so P2-36c needs no migration for it.                                 |
+
+`?download=1` on the plan content route is built by P2-32.
 
 ### 7.5 What the web app does (guidance for the frontend team)
+
+**Before P2-36c, and always for "Open original":**
+
+- "Open original" downloads the **whole** PDF with the Entra token (a plain `fetch`, the whole file, with a progress bar from `Content-Length`; up to 50 MB) and opens it in the browser's own PDF reader **in a new tab**. A new tab is a navigation, so the content security policy needs no change. Do not show it in a frame inside the page.
+- **Safari and other browsers that block pop-ups:** a tab opened after a download has finished is no longer "from the user's click", and it is blocked. Open the new tab **at once, inside the click**, with a short "Loading drawing…" page, and point it at the file when the download is done.
+- "Download" uses `?download=1`.
+- The byte ranges of the PDF route are not used by this path. They are there for a broken download that resumes, and for a reader that loads in parts if one is ever added.
+
+**From P2-36c:**
 
 - Show a plan with a **deep-zoom image viewer** in the drawing panel. It is not a map and not ArcGIS (hard rule 7 is not touched: the panel has no coordinates).
 - A suitable library is OpenSeadragon (6.1.1, BSD-3-Clause). It can load tiles with requests that carry headers (`loadTilesWithAjax`, `ajaxHeaders`), which the Entra token needs, and it takes a custom tile source from a function that builds the tile address (S18). The frontend team chooses the library. Any viewer that can send a header works.
 - First draw the level that fits the panel. Never start at the top level.
 - The token is renewed during a long session. How the chosen viewer takes a new header without reloading the picture is for the frontend team to check (TV-13).
-- "Open original" downloads the PDF with the Entra token and opens it in the browser's own reader. "Download" uses `?download=1`.
 - A plan with `tiles: null` shows only "Open original".
 - Send the timing marks of section 8.5.
+
+### 7.6 Storage, old versions and plans from before the tiles
+
+**How much.** `05` section 8.12 counts about 10 plans per building.
+
+| Item                           | Estimate at the design target (500 sites)                                                                                           |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Plans                          | 500 sites × about 2 buildings × about 10 plans = about 10,000                                                                       |
+| Tiles, current version only    | 10,000 × 5 to 15 MB = **50 to 150 GB**                                                                                              |
+| Original PDFs, current version | 10,000 × about 5 MB (at most 50 MB each) = about **50 GB**                                                                          |
+| Together                       | **Roughly 100 to 200 GB** of Blob storage. The buildings-per-site figure is a guess. The real number comes from the first projects. |
+
+It is a hosting cost line, small beside the database, and it is named in Q410.
+
+**Old tiles are purged.** When a plan gets a new version, the tiles of the version before it are deleted after 7 days (`bim.plan_tiles_keep_days`), by the maintenance job. This does not touch hard rule 8: a tile is a **derived file** that the worker can draw again from the PDF, not a synced row. No row is deleted. What happens to the PDFs of older plan versions is as `05` already has it and is not changed here.
+
+**Plans stored before P2-36c.** They are `ready` with `render` null. A backfill step in the maintenance job draws them, oldest first, one at a time, a few per run, and fills `render`. Nothing changes for the user until a plan's tiles exist: it keeps showing "Open original", then shows tiles. The step ends by itself when no such plan is left.
 
 ---
 
 ## 8. Measurement
 
-### 8.1 Principles
+### 8.1 Principles, and what the test cannot show
 
 - **No real Innovo data in the repository.** Every test model and drawing is made by a script, from a fixed seed, at test time. Nothing large is committed.
-- **CI gates on things that do not wobble:** bytes, request counts, headers, cache hits, limits. A shared CI machine cannot time a frame honestly.
-- **Times are gated in the full run**, on the reference machine (the demo laptop), with the network and processor slowed exactly as section 2.1 says.
+- **CI gates on things that do not wobble:** bytes, request counts, headers, 304 answers, limits. A shared CI machine cannot time a frame honestly.
+- **Times are gated in the full run**, on the reference machine (the demo laptop), at the 75th percentile only. With 20 runs per case the 95th percentile is the second-worst run, which is too few to gate on. It is reported. A reported 95th percentile over its budget is a finding, not a failure. The 95th percentile is judged from production telemetry, where there are enough loads.
 - **One set of timing marks** serves the test and production (section 8.5).
+
+**What slowing a laptop does not show.** The full run slows the network and the processor through the browser's own debugging tools. That is honest about some things only:
+
+| The throttle              | Shows                                                  | Does not show                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network (speed and delay) | Download time, the cost of many small requests         | Lost packets, a signal that comes and goes, a phone network's own delays                                                                       |
+| Processor, 4 times slower | Slower script work: parsing, Draco unpacking in script | A tablet's graphics chip, its memory limit, its heat. The browser's own picture decoding and the graphics work are not slowed in the same way. |
+
+So: download and unpacking times on the site profile are estimates until one tablet has been measured (Q409). Frame rate, memory and tab reloads are **not measured at all** on a slowed laptop (section 2.4).
 
 ### 8.2 The made-up test files
 
-Made by `tests/perf/generate/` with the same libraries the pipeline uses, plus `pdf-lib` (1.17.1, MIT) for drawings.
+Made by `tests/perf/generate/`. The GLB files for stage 1 are written by a small script of our own (a GLB is a header, a JSON part and a binary part), so **P2-36a adds no dependency**. The files that need a library come with the task that brings the library.
 
-| Name            | What                                                                                                      | Size, roughly   | Used in      |
-| --------------- | --------------------------------------------------------------------------------------------------------- | --------------- | ------------ |
-| `glb-small`     | A site object: 50,000 triangles, two 1,024 px textures                                                    | 3 MB uploaded   | CI           |
-| `glb-large`     | A heavy object: 1,200,000 triangles in 4,000 parts, eight 4,096 px textures, a shell and five level files | 150 MB uploaded | Full run     |
-| `glb-too-heavy` | 2,000,000 triangles                                                                                       | —               | CI (refused) |
-| `glb-bad`       | One file each: an outside image address, two scenes, a required meshopt extension, a 10,000 px texture    | Small           | CI (refused) |
-| `plan-small`    | One A1 page, 20,000 line segments and 500 text labels                                                     | 1 MB            | CI           |
-| `plan-large`    | Forty A0 pages, 250,000 line segments and 5,000 labels on each                                            | 40 MB           | Full run     |
-| `plan-bad`      | Not a PDF. A PDF with no page 3 when page 3 is asked.                                                     | Small           | CI (refused) |
+| Name            | What                                                                                                                          | Size, roughly | Used in      | From                                         |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------ | -------------------------------------------- |
+| `glb-small`     | A site object: 50,000 triangles, two 1,024 px textures                                                                        | 3 MB          | CI           | P2-36a                                       |
+| `glb-limit`     | A shell just under 15 MB and a level file just under 4 MB                                                                     | 19 MB         | Full run     | P2-36a                                       |
+| `glb-too-heavy` | One file each: over 15 MB, 2,000,000 triangles, 60,000 nodes, 70 textures, a 10,000 px texture                                | —             | CI (refused) | P2-36a                                       |
+| `glb-bad`       | One file each: an outside image address, two scenes, a required meshopt extension, a sparse accessor, a JSON length that lies | Small         | CI (refused) | P2-36a                                       |
+| `glb-large`     | A heavy object for repacking: 1,200,000 triangles in 4,000 parts, eight 4,096 px textures                                     | 150 MB        | Full run     | P2-36b                                       |
+| `plan-small`    | One A1 page, 20,000 line segments and 500 text labels                                                                         | 1 MB          | CI           | P2-36c                                       |
+| `plan-large`    | Forty A0 pages, 250,000 line segments and 5,000 labels on each, one page with no fonts inside                                 | 40 MB         | Full run     | P2-36c                                       |
+| `plan-bad`      | Not a PDF. A PDF with no page 3 when page 3 is asked.                                                                         | Small         | CI (refused) | P2-36a for the PDF route, P2-36c for drawing |
+
+`plan-*` files are made with `pdf-lib` (1.17.1, MIT), a development dependency of `tests/perf` only, under the same pin rule.
 
 **An I3S test service.** A building scene layer cannot be made by a script: it needs ArcGIS Pro. So:
 
-- **The full run** uses a public sample building scene layer that Esri hosts for its SDK samples. Its address is a test setting. It holds no Innovo data and needs no credential. This run needs the internet and is not a CI gate.
+- **The full run, stage 2,** uses a public sample building scene layer that Esri hosts for its SDK samples. Its address is a test setting. It holds no Innovo data and needs no credential. This part needs the internet and is not a CI gate.
 - **Real numbers** for Innovo's own layers come from test T3 in P2-21 (the first published model) and from production telemetry.
 - **CI** tests the access path against the fake ArcGIS of P2-21 only: one token call for many viewers, and the time of the access answer.
 - Serving an unpacked scene layer from a plain file server (test T11 of `02`) is not verified, so the plan does not lean on it.
 
 ### 8.3 The two runs
 
-| Run           | Command           | When                                                                                              | Time             | What it does                                                                                                                                                                                                                                                                                                                  |
-| ------------- | ----------------- | ------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CI, small** | `pnpm perf:check` | Every PR that touches `bim`, the content routes or the pipeline                                   | Under 4 minutes  | Makes the small files. Runs the pipeline and the plan drawing against Azurite. Checks every limit and reject code of sections 2.5 and 5.5, every header of section 6.2, that a second read is served from the browser cache, that no content answer is compressed wrongly, and the byte and request budgets for a first view. |
-| **Full**      | `pnpm perf:full`  | On demand. Before the freeze, at each rehearsal, and before any release that touches these parts. | About 30 minutes | Makes the large files. Loads them through the real API and, once it exists, the real web app, 20 times per case, cold and warm, on both profiles. Measures every row of sections 2.3 and 2.4. Writes the report.                                                                                                              |
+| Run           | Command           | When                                                                                              | Time             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------- | ----------------- | ------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **CI, small** | `pnpm perf:check` | On every push, in its own CI job. Part of the definition of done of every `bim` task.             | Under 4 minutes  | Makes the small files. Runs the check (and later the repacking and the drawing) against Azurite. Gates on: every limit and reject code of sections 2.5, 5.2 and 5.6; every header of section 6.2; **a repeat request gets 304 with no body and makes no storage call**; a missing or wrong ticket gets 401 with `no-store`, also when the browser already holds the file; no content answer is compressed wrongly; the byte and request budgets for a first view. |
+| **Full**      | `pnpm perf:full`  | On demand. Before the freeze, at each rehearsal, and before any release that touches these parts. | About 30 minutes | Loads the larger files through the real API 20 times per case, cold and warm, on the office and site 4G profiles, and once more on the weak site profile. Gates on the 75th percentile, reports the 95th. Writes the report.                                                                                                                                                                                                                                      |
+
+**The CI job.**
+
+- It is its own job in `.github/workflows/ci.yml`, so it does not slow the main job.
+- It is **skipped only when the very same inputs have already passed**, with the content-hash marker pattern that the mock API checks use (P2-34): an empty marker in the Actions cache whose key is the hash of the inputs, looked up by exact key only, and saved by the last step of a green run. The inputs here are `apps/api/src/modules/bim/**`, `apps/api/src/common/blob/**`, `apps/api/src/common/tickets/**`, `apps/worker/src/jobs/bim-check/**`, `apps/worker/src/jobs/bim-source-sync/**`, `packages/shared/src/schemas/bim.ts`, `tests/perf/**`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.nvmrc` and the workflow file.
+- A changed input is another key, so a change can never look unchanged. A miss runs the checks.
 
 **Tools.**
 
 - **Playwright** (already in the repository) drives Chromium. Through the browser's own debugging protocol the run sets the network profile and the processor slow-down of section 2.1. A Playwright trace is saved for every failed case.
 - **Not Lighthouse.** Lighthouse scores a page load. Our waits start at a click inside a page that is already open, and end at an event of the 3D view. Timing marks measure that directly.
-- **Two stages**, because the viewer is the frontend team's work:
-  - **Stage 1, with P2-36, before the freeze.** No viewer is needed. A bare test page with no ArcGIS downloads the GLB files and the tiles through the real routes under both profiles. It measures bytes, requests, cache hits and transfer time, and adds the worker's own pipeline times. Rule 7 is kept: nothing outside `apps/web/src/components/map/arcgis/` imports ArcGIS.
-  - **Stage 2, when F-3 lands.** The same run drives the real web app (a production build) and reads the timing marks, the frame times during a scripted orbit, and `performanceInfo`. This is the run that measures "first visible", "full detail", frame rate and memory.
+- `tests/perf` becomes a workspace package (one line in `pnpm-workspace.yaml`) when P2-36a builds it.
+
+**Two stages**, because the viewer is the frontend team's work:
+
+| Stage       | When                      | Needs                                                                                                                                                                                                        | Measures                                                                                                      | Gates                                                                                                                           |
+| ----------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Stage 1** | P2-36a, before the freeze | No viewer. A bare test page with no ArcGIS downloads the GLB files (and later the tiles) through the real routes. Hard rule 7 is kept: nothing outside `apps/web/src/components/map/arcgis/` imports ArcGIS. | Bytes, requests, preflights, 304 answers, transfer times per profile                                          | **Bytes, requests and 304 answers only.** The headline rows of section 2.3 are not measured yet, because nothing draws a model. |
+| **Stage 2** | When F-3 lands            | The real web app, a production build                                                                                                                                                                         | Every row of section 2.3 through the timing marks, first 3D use, and on the office laptop the frame rate rows | The 75th percentile of section 2.3. The tablet rows of section 2.4 stay "real tablet only".                                     |
 
 ### 8.4 The report
 
 `pnpm perf:full` writes `tests/perf/out/report.md` and `report.json` (not committed; kept as a CI artifact when run there).
 
-| Case                 | Profile | Cache | Measure       | Budget 75th / 95th | Got 75th / 95th | Result |
-| -------------------- | ------- | ----- | ------------- | ------------------ | --------------- | ------ |
-| `glb-large`, shell   | Site    | Cold  | First visible | 6 s / 10 s         | …               | …      |
-| `plan-large`, page 1 | Site    | Cold  | Whole sheet   | 2.5 s / 4 s        | …               | …      |
+| Case               | Profile   | Cache | Measure                | Budget 75th / 95th | Got 75th / 95th | Result |
+| ------------------ | --------- | ----- | ---------------------- | ------------------ | --------------- | ------ |
+| `glb-limit`, shell | Site 4G   | Cold  | Bytes to first visible | 3 MB               | …               | …      |
+| `glb-limit`, shell | Site 4G   | Warm  | Body bytes on a repeat | 0 (a 304)          | …               | …      |
+| `glb-limit`, shell | Weak site | Cold  | Transfer time          | reported           | …               | —      |
 
-- A row fails when either percentile is over its budget.
+- A row fails when its gated value is over its budget.
 - The summary of the newest full run is copied into `docs/14-testing-quality.md` by the person who ran it, with the date, the machine and the commit.
 - A failed row before the freeze is a finding for the orchestrator, with the trace.
 
@@ -641,25 +787,29 @@ Made by `tests/perf/generate/` with the same libraries the pipeline uses, plus `
 | `plan.first_view`     | The tiles of the fitting level are all drawn     |
 | `plan.zoom`           | A zoom or pan step is sharp again                |
 
-Sent with each: the time since the matching `open` in milliseconds, and these fields only:
+Sent with each: the time since the matching `open`, and these fields only. Every number has a bound, and a value outside it is refused.
 
-| Field                            | Values                                                                                                                                      |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delivery`                       | `arcgis_scene_layer`, `blob_glb`, `plan`                                                                                                    |
-| `cache`                          | `cold`, `warm` (from the browser's own resource timing: nothing was transferred)                                                            |
-| `network`                        | The browser's own network class when it gives one, else `unknown`                                                                           |
-| `device`                         | `phone`, `tablet`, `desktop` (the existing breakpoints)                                                                                     |
-| `bytes`                          | Bytes transferred until the mark                                                                                                            |
-| `fps`, `usedMemoryMb`, `quality` | Once per model session: the average frame rate of the user's own first 10 seconds of movement, and the two SceneView numbers of section 2.4 |
-| `resource`                       | The model version id, or the plan id and version. Random ids, no names.                                                                     |
-| `app`                            | The web app's build version                                                                                                                 |
+| Field                     | Values and bounds                                                                                                                                                                      |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ms`                      | A whole number, 0 to 600,000                                                                                                                                                           |
+| `delivery`                | `arcgis_scene_layer`, `blob_glb`, `plan`                                                                                                                                               |
+| `cache`                   | `cold`, `warm`, `first_3d_use`. Warm means the browser's resource timing shows that fewer bytes travelled than the body holds (a 304). This needs `Timing-Allow-Origin` (section 6.2). |
+| `network`                 | The browser's own network class when it gives one, else `unknown`. One of a fixed list.                                                                                                |
+| `device`                  | `phone`, `tablet`, `desktop` (the existing breakpoints)                                                                                                                                |
+| `bytes`                   | Bytes transferred until the mark. A whole number, 0 to 2,147,483,647.                                                                                                                  |
+| `fps`                     | Once per model session: the average frame rate of the user's own first 10 seconds of movement. 0 to 240.                                                                               |
+| `usedMemoryMb`, `quality` | Once per model session, from the SceneView. 0 to 16,384, and 0 to 1.                                                                                                                   |
+| `resource`                | The model version id, or the plan id and version. A UUID and a whole number. No names.                                                                                                 |
+| `app`                     | The web app's build version. At most 40 characters of a fixed pattern.                                                                                                                 |
 
 **How they travel.**
 
-- The web app has no App Insights script today, and it does not get one. The marks go to our own API: `POST /v1/client-timings`, for any signed-in user, at most 20 marks a call, with its own small rate limit. The body is checked against a strict schema: unknown fields are refused.
-- The API writes each mark as a metric to App Insights (or to its own log on the demo laptop). **It does not record who sent it.** No user id, no name, no email, no address of the device, no project name.
+- The web app has no App Insights script today, and it does not get one. The marks go to our own API: `POST /v1/client-timings`, at most 20 marks a call, with its own small rate limit. The body is checked against a strict schema: an unknown field is refused, and so is a number outside its bound.
+- The route is `@AnySignedIn`. `docs/10-api-design.md` lists which routes may be that, so P2-36a adds this route to that list, with the reason: a timing mark belongs to no project.
+- **The API does not record who sent a mark.** No user id, no name, no email, no address of the device, no project name: not in the metric, **not in the request log line of this route, and not in the log lines of its rate limit**. The rate limit counts per user in memory and logs only that a limit was hit.
+- The API writes each mark as a metric to App Insights (or to its own log on the demo laptop).
 - This keeps the browser's content security policy unchanged and works the same on the laptop and in Azure.
-- The API and the worker add their own numbers: the storage read time of each content answer (the `Server-Timing` value), the time of each pipeline and drawing step, and the sizes of every published file.
+- The API and the worker add their own numbers: the `Server-Timing` values of each content answer, how many answers were 304, the time and peak memory of each repacking and drawing step, and the sizes of every published file.
 
 **How they are used.** One saved query per budget row gives the 75th and 95th percentile per week, per `delivery` and `device`. A row over its budget for a week is a finding. No alert is built now (Ahmed, 2026-12-22: no alerts yet).
 
@@ -669,72 +819,93 @@ Sent with each: the time since the matching `open` in milliseconds, and these fi
 
 ### 9.1 Risks
 
-| #    | Risk                                                                                                                  | Effect                                                                            | What we do                                                                                                                                                        |
-| ---- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R-1  | ArcGIS Online is slower from the UAE than we hope (region, TV-6), or its cache does not survive a token change (TV-4) | Route A1 misses the site budgets. We cannot fix Esri's servers.                   | Measure with the first real layer (P2-21). Overview first. If a contract needs it: route A2, in-country.                                                          |
-| R-2  | A real Revit model has no exterior shell elements, so the layer has no Overview                                       | A slow first view for that model                                                  | The check job warns. The publisher fixes it in the model or accepts the warning.                                                                                  |
-| R-3  | The SDK accepts neither a `blob:` address nor interceptor bytes for a GLB file (TV-8)                                 | Route B cannot show a file from our own download                                  | Tested in ten minutes by the frontend team before F-3 builds on it. If it fails, route B waits for a fix and route A1 is not affected. Route B is the small door. |
-| R-4  | `pdfjs-dist` in Node is too slow or draws a real sheet wrongly (TV-14)                                                | Plans take long to become ready, or look wrong                                    | The second candidate (PDFium). "Open original" always shows the true PDF.                                                                                         |
-| R-5  | The 4-times processor slow-down does not match a real tablet                                                          | The site numbers are too kind or too harsh                                        | Measure one real tablet once (Q409) and correct the factor.                                                                                                       |
-| R-6  | The pipeline changes how a model looks (quantising, texture resize)                                                   | A site object looks coarser than the upload                                       | The limits are settings. The size report shows what was done. The full mesh is never simplified.                                                                  |
-| R-7  | The pipeline's libraries read untrusted files with native code (`sharp`)                                              | A crafted texture could crash or attack the worker                                | A child process with limits and no network. Pinned versions. Security review of P2-36. Uploads are admin-only.                                                    |
-| R-8  | The lane has no slack left after P2-36 (section 10)                                                                   | Any slip moves the Forma connector past the demo                                  | The plan's own rule: P2-29 gives way first. Nothing shown in the demo depends on it unless Forma access has arrived.                                              |
-| R-9  | The demo room's network is slow                                                                                       | Route A1 is slow in the demo. GLB files and plans are local and are not affected. | The pre-demo checklist: test on the room's network, and open every model once so it is warm.                                                                      |
-| R-10 | A shared tablet with one browser profile keeps another person's cached model                                          | A person with physical access and the tools could read it                         | Section 6.1. One line in the site tablet guidance.                                                                                                                |
+| #    | Risk                                                                                                                  | Effect                                                                                                                                             | What we do                                                                                                                                                                                                                 |
+| ---- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1  | ArcGIS Online is slower from the UAE than we hope (region, TV-6), or its cache does not survive a token change (TV-4) | Route A1 misses the site budgets. We cannot fix Esri's servers.                                                                                    | Measure with the first real layer (P2-21). Overview first. If a contract needs it: route A2, in-country.                                                                                                                   |
+| R-2  | A real Revit model has no exterior shell elements, so the layer has no Overview                                       | A slow first view for that model                                                                                                                   | The check job warns. The publisher fixes it in the model or accepts the warning.                                                                                                                                           |
+| R-3  | The SDK's glTF loader does not ask through the SDK's request function, so the interceptor never runs (TV-8)           | Route B cannot show a file from our own download until the content security policy allows `blob:`, after a security review                         | Tested in ten minutes by the frontend team before F-3 builds on it. Route A1 is not affected. Route B is the small door.                                                                                                   |
+| R-4  | `pdfjs-dist` in Node is too slow, draws a real sheet wrongly, or swaps fonts visibly (TV-14)                          | Plans take long to become ready, or look wrong                                                                                                     | The second candidate (PDFium). "Open original" always shows the true PDF.                                                                                                                                                  |
+| R-5  | The slowed laptop does not match a real tablet                                                                        | The site numbers are too kind or too harsh, and the tablet rows of section 2.4 are not measured at all                                             | Measure one real tablet once (Q409) and correct the factor. Until then those rows are targets.                                                                                                                             |
+| R-6  | Repacking changes how a model looks (quantising, texture resize)                                                      | A site object looks coarser than the upload                                                                                                        | The limits are settings. The size report shows what was done, with the quantisation step. The full mesh is never simplified.                                                                                               |
+| R-7  | The repacking and drawing libraries read untrusted files, partly with native code                                     | A crafted file could crash or attack the process                                                                                                   | Section 5.8: the scan first, a child process with no credentials, memory watched from outside, attempts counted first. Pinned versions under the 7-day rule. Security review of P2-36b and P2-36c. Uploads are admin-only. |
+| R-8  | Before P2-36b a shell over 3 MB has no preview                                                                        | "First visible in 6 seconds" on site 4G is missed for such a file                                                                                  | The check report warns (`first_view_slow_on_site`). The demo runs on the laptop, where it does not show. P2-36b fixes it.                                                                                                  |
+| R-9  | The demo room's network is slow                                                                                       | Route A1 is slow in the demo. GLB files and plans are local and are not affected.                                                                  | The pre-demo checklist: test on the room's network, and open every model once so it is warm.                                                                                                                               |
+| R-10 | A shared tablet with one browser profile                                                                              | Through the app, the second person gets nothing: every use is checked. With the device and the tools, the cache store on disk could still be read. | The sign-out call clears the cache (rule C-7). One line in the site tablet guidance.                                                                                                                                       |
+| R-11 | Asking before every use costs too much on a slow network or without HTTP/2                                            | The warm rows miss, most likely "zoom or pan step"                                                                                                 | HTTP/2 is required (section 6.4). The tile-only fallback of section 6.2.                                                                                                                                                   |
+| R-12 | A study of the Autodesk viewer (route D) started on 2026-12-23 and may change routes A1 and B                         | Parts of sections 4 and 5 may be replaced                                                                                                          | The budgets, the delivery rules and the test are stated for the user and hold for any route. P2-36b starts on 18 January, after the study's result.                                                                        |
 
 ### 9.2 To verify: route B, delivery and the plans
 
 Section 4.3 has TV-1 to TV-7 for route A1. These are the rest. They are written into Q408 and Q410.
 
-| #     | Not verified                                                                                                                                         | How to verify                                                                                      | If the answer is bad                                         |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| TV-8  | That the SDK loads a GLB file from a `blob:` address, or from bytes that a request interceptor returns, under the production content security policy | A ten-minute test page by the frontend team, with a file from `glb-small`                          | Risk R-3                                                     |
-| TV-9  | That tablet browsers keep a 15 MB cache entry between sessions                                                                                       | The warm case of the full run on one real tablet, a day apart                                      | The Cache API of section 6.6                                 |
-| TV-10 | That a KTX2 texture in a GLB file lowers memory on a tablet in the SDK                                                                               | Load one public sample glTF file that exists with and without KTX2 textures, and read `usedMemory` | `bim.glb_ktx2` stays off for good                            |
-| TV-11 | That the Container Apps ingress serves HTTP/2 to browsers and passes `Range`, `ETag` and `Content-Length` untouched                                  | One request of each kind against the first Azure deployment                                        | Section 6.4 already assumes HTTP/1.1 is enough               |
-| TV-12 | That the pipeline gives the same bytes for the same input                                                                                            | Run it twice in the CI check and compare the hashes                                                | Nothing breaks. The served hash is per run.                  |
-| TV-13 | How the chosen tile viewer takes a renewed token without reloading the picture                                                                       | The frontend team, with the viewer they choose                                                     | Tiles already drawn stay. Only new tiles need the new token. |
-| TV-14 | The drawing time and the look of `pdfjs-dist` in Node on a dense A0 sheet, on Windows and Linux                                                      | Draw `plan-large` with both candidates in P2-36                                                    | The second candidate, PDFium                                 |
+| #     | Not verified                                                                                                                                                                                           | How to verify                                                                                                           | If the answer is bad                                            |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| TV-8  | That the SDK's glTF loader asks for a GLB address through the SDK's request function, so an interceptor's `before` runs. (That a value returned from `before` is used as the answer is verified, S13.) | A ten-minute test page by the frontend team, with a file from `glb-small`, under the production content security policy | Risk R-3                                                        |
+| TV-9  | That tablet browsers keep a 15 MB cache entry between sessions under `private, no-cache`                                                                                                               | The warm case of the full run on one real tablet, a day apart                                                           | The Cache API of section 6.6, with the same ask-first rule      |
+| TV-10 | That a KTX2 texture in a GLB file lowers memory on a tablet in the SDK. (That the SDK reads `KHR_texture_basisu` is verified, S1.)                                                                     | Load one public sample glTF file that exists with and without KTX2 textures, and read `usedMemory`                      | `bim.glb_ktx2` stays off for good                               |
+| TV-11 | That the Container Apps ingress serves **HTTP/2** to browsers, and passes `ETag`, `If-None-Match`, a 304, `Range` and `Content-Length` untouched. **Required.**                                        | One request of each kind against the first Azure deployment                                                             | The tile fallback of section 6.2, and Q410 is reopened          |
+| TV-12 | That repacking gives the same bytes for the same input                                                                                                                                                 | Run it twice in the CI check and compare the hashes                                                                     | Nothing breaks. The cache key is the address.                   |
+| TV-13 | How the chosen tile viewer takes a renewed token without reloading the picture                                                                                                                         | The frontend team, with the viewer they choose                                                                          | Tiles already drawn stay. Only new tiles need the new token.    |
+| TV-14 | The drawing time, the look and the font substitution of `pdfjs-dist` in Node on dense A0 sheets, on Windows and Linux                                                                                  | Draw `plan-large` with both candidates in P2-36c                                                                        | The second candidate, PDFium                                    |
+| TV-15 | That `Clear-Site-Data: "cache"` empties the HTTP cache of the API's origin in the browsers Nexus supports                                                                                              | One sign-out per browser in stage 2, then a repeat load that must be cold                                               | The user-guide line for shared tablets carries the weight alone |
 
 ### 9.3 Questions
 
 They are in `docs/open-questions.md` under the same numbers.
 
-| #    | Question                                                                                                                                                                                                                               | For                      | Status                                    |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------------------------- |
-| Q400 | V-13 and Q366: how is a GLB file fetched so that the cache works? Option 6 of section 6.1.                                                                                                                                             | Architect                | Answered (architect, 2026-12-23)          |
-| Q401 | Which budgets and size limits apply? Section 2.                                                                                                                                                                                        | Architect                | Answered (architect, 2026-12-23)          |
-| Q402 | Draco or meshopt? Draco: the SDK lists it and does not list meshopt.                                                                                                                                                                   | Architect                | Answered (architect, 2026-12-23)          |
-| Q403 | PDF.js in the browser or tiles from the worker? Tiles. The PDF is kept.                                                                                                                                                                | Architect                | Answered (architect, 2026-12-23)          |
-| Q404 | Does the pipeline make KTX2 textures? Not in the first version. Uploaded KTX2 passes through.                                                                                                                                          | Architect                | Answered (architect, 2026-12-23)          |
-| Q405 | Which browser cache? The HTTP cache. The Cache API only if under 80% of repeat visits are warm.                                                                                                                                        | Architect                | Answered (architect, 2026-12-23)          |
-| Q406 | **A CDN or Azure Front Door in front of the API for model content?** Recommended: no (section 6.5). It costs a monthly fee and cannot cache private files.                                                                             | **Ahmed (hosting cost)** | Open                                      |
-| Q407 | Not verified for route A1: TV-1 to TV-7 of section 4.3.                                                                                                                                                                                | Team (P2-21)             | Open. Answered with the first real layer. |
-| Q408 | Not verified for route B and the plans: TV-8 (bytes into the SDK), TV-9 (15 MB cache entries on tablets), TV-10 (KTX2 on a tablet), TV-12 (same output twice), TV-13 (a new token in the tile viewer), TV-14 (the PDF drawing engine). | Team (P2-36), frontend   | Open                                      |
-| Q409 | Which device is the reference tablet? Any one mid-range tablet the team can borrow for an hour. Until then: the laptop slowed 4 times.                                                                                                 | Architect                | Answered (architect, 2026-12-23)          |
-| Q410 | **Hosting stage, when Ahmed opens it:** the worker needs 2 GiB of memory for the GLB pipeline, and the ingress should serve HTTP/2 and pass byte ranges and ETags untouched (TV-11). Both may change the monthly cost a little.        | **Ahmed (hosting cost)** | Open. Not needed for the laptop demo.     |
-| Q411 | How do timing marks reach App Insights? Through `POST /v1/client-timings` on our API, with no user data.                                                                                                                               | Architect                | Answered (architect, 2026-12-23)          |
+| #    | Question                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | For                           | Status                                    |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------------------------- |
+| Q400 | V-13 and Q366: how is a GLB file fetched so that the cache works? Option 7 of section 6.1: a stable address, the ticket in a header, `private, no-cache` and a 304 at every use.                                                                                                                                                                                                                                                                                                                                     | Orchestrator                  | Answered (orchestrator, 2026-12-23)       |
+| Q401 | Which budgets and size limits apply? Section 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Architect                     | Answered (architect, 2026-12-23)          |
+| Q402 | Draco or meshopt? Draco: the SDK lists it and does not list meshopt.                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Architect                     | Answered (architect, 2026-12-23)          |
+| Q403 | PDF.js in the browser or tiles from the worker? Tiles, from P2-36c. The PDF is kept.                                                                                                                                                                                                                                                                                                                                                                                                                                 | Architect                     | Answered (architect, 2026-12-23)          |
+| Q404 | Does the repacking make KTX2 textures? Not in the first version. Uploaded KTX2 passes through.                                                                                                                                                                                                                                                                                                                                                                                                                       | Architect                     | Answered (architect, 2026-12-23)          |
+| Q405 | Which browser cache? The HTTP cache, asking before every use. The Cache API only if under 80% of repeat visits are warm, and then with the same rule.                                                                                                                                                                                                                                                                                                                                                                | Architect                     | Answered (architect, 2026-12-23)          |
+| Q406 | **A CDN or Azure Front Door in front of the API for model content?** Recommended: no (section 6.5). It costs a monthly fee and cannot cache private files.                                                                                                                                                                                                                                                                                                                                                           | **Ahmed (hosting cost)**      | Open                                      |
+| Q407 | Not verified for route A1: TV-1 to TV-7 of section 4.3.                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Team (P2-21)                  | Open. Answered with the first real layer. |
+| Q408 | Not verified for route B and the plans: TV-8, TV-9, TV-10, TV-12, TV-13, TV-14 and TV-15 of section 9.2.                                                                                                                                                                                                                                                                                                                                                                                                             | Team (P2-36a, b, c), frontend | Open                                      |
+| Q409 | Which device is the reference tablet? Any one mid-range tablet the team can borrow for an hour. Until then the site processor is the laptop slowed 4 times, and the tablet rows of section 2.4 are targets.                                                                                                                                                                                                                                                                                                          | Architect                     | Answered (architect, 2026-12-23)          |
+| Q410 | **Hosting stage, when Ahmed opens it.** (1) HTTP/2 at the ingress is required (TV-11). (2) Repacking and drawing need about 2 GiB of memory and one processor core for minutes: proposed as their own Container Apps job, started per file, not inside the polling worker. (3) The worker image may need the jemalloc allocator for `sharp`, to be checked. (4) Roughly 100 to 200 GB of Blob storage for plans at 500 sites. (5) Optional: serve the API under the web app's origin, which removes every preflight. | **Ahmed (hosting cost)**      | Open. Not needed for the laptop demo.     |
+| Q411 | How do timing marks reach App Insights? Through `POST /v1/client-timings` on our API, with no user data.                                                                                                                                                                                                                                                                                                                                                                                                             | Architect                     | Answered (architect, 2026-12-23)          |
 
 ---
 
 ## 10. What changes in other documents
 
-| Document                               | Change                                                                                                                                                                       | Done by              |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| `05-architecture.md`                   | A pointer to this file in section 7.2, and V-13 marked resolved in section 14                                                                                                | This change          |
-| ADR 0023 (new, proposed)               | Three decisions: the worker repacks GLB files and draws plan tiles; the ticket travels only in a header on a download the wrapper makes; the budgets are acceptance criteria | This change          |
-| `docs/sprints/P2.md`                   | Performance lines on P2-08, P2-09, P2-12, P2-21, P2-24, P2-28, P2-30 and P2-32. The new task P2-36. The schedule and the estimate.                                           | This change          |
-| `docs/open-questions.md`               | Q400 to Q411. Q366 answered.                                                                                                                                                 | This change          |
-| `openapi-phase2.yaml`, `@nexus/shared` | The additions of sections 5.5, 5.6, 6.2, 7.4 and 8.5. The query ticket removed from the content route.                                                                       | P2-36                |
-| `05-architecture.md`, the rest         | Sections 7.2 ("Nexus only checks"), 8.6 (settings, `bim.floor_plan.render`), 9.6 and 12.4 (the wrapper downloads; drawings are tiles) follow ADR 0023 once it is accepted    | P2-36, with the code |
-| `docs/04-tech-stack.md`                | The libraries of sections 5.7 and 7.4, pinned                                                                                                                                | P2-36                |
-| `docs/14-testing-quality.md`           | The two runs and the newest report                                                                                                                                           | P2-36                |
-| `docs/runbooks/bim-conversion.md`      | The checklist of section 4.1                                                                                                                                                 | P2-21                |
-| `docs/runbooks/laptop-demo.md`         | The pre-demo lines of P2-24                                                                                                                                                  | P2-24                |
+### 10.1 The list
 
-**A note on the task number.** The request for this design named the new task P2-35. `P2.md` already has a P2-35 ("BIM team answers, then design check"), and P2-29 and Q356 point at it. So the new task is **P2-36**.
+| Document                          | Change                                                                                                                                                                                                  | Done by              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| `05-architecture.md`              | A pointer in section 7.2. V-13 marked resolved in section 14. **Sections 9.6 and 12.4: the delivery parts** (the cache header, the header-only ticket, who downloads the file). ADR 0023 in section 15. | This change          |
+| `openapi-phase2.yaml`             | **The delivery parts:** the cache header of the two content routes, `sizeBytes` described as the served size, no ticket in the query, `no-store` on the error answers, no byte ranges for GLB.          | This change          |
+| ADR 0023 (new, proposed)          | The decisions of this file                                                                                                                                                                              | This change          |
+| `docs/sprints/P2.md`              | Performance lines on P2-08, P2-09, P2-12, P2-21, P2-24, P2-28, P2-30 and P2-32. The tasks P2-36a, b and c. The schedule and the estimate.                                                               | This change          |
+| `docs/open-questions.md`          | Q400 to Q411. Q366 answered.                                                                                                                                                                            | This change          |
+| `@nexus/shared` (the zod schemas) | The same delivery parts. **Left for P2-09**, which builds the routes, and noted there. `unsupported_feature` and `too_complex` by P2-08.                                                                | P2-09, P2-08         |
+| `openapi-phase2.yaml`, the rest   | The sign-out route (P2-09), the timing route (P2-36a), `preview` and `optimise_failed` (P2-36b), `tiles`, the tile route and `render_failed` (P2-36c)                                                   | Each task            |
+| `05-architecture.md`, the rest    | Sections 7.2 ("Nexus only checks") and 8.6 (settings, `bim.floor_plan.render`) follow ADR 0023                                                                                                          | P2-08, P2-28, P2-36b |
+| `docs/04-tech-stack.md`           | The libraries of sections 5.7 and 7.4, as pinned                                                                                                                                                        | P2-36b, P2-36c       |
+| `docs/10-api-design.md`           | The timing route in the `@AnySignedIn` list. The sign-out route.                                                                                                                                        | P2-36a, P2-09        |
+| `docs/14-testing-quality.md`      | `pnpm perf:check` in the definition of done of `bim` tasks. The two runs and the newest report.                                                                                                         | P2-36a               |
+| `docs/guide/user-guide.md`        | One line for shared site tablets                                                                                                                                                                        | P2-27                |
+| `docs/runbooks/bim-conversion.md` | The checklist of section 4.1                                                                                                                                                                            | P2-21                |
+| `docs/runbooks/laptop-demo.md`    | The pre-demo lines of P2-24                                                                                                                                                                             | P2-24                |
 
-**A note on the schedule.** P2-36 has three parts (`P2.md` section 5). Two are before the 12 January freeze: the measurement (in the QA slot) and the GLB pipeline (one lane day, which uses the plan's last day of slack). The third, the plan tiles, starts on 18 January, or earlier in place of P2-29 if Forma access arrives by 2 January. Until it lands, a plan is shown through "Open original" only.
+### 10.2 What the review changed (2026-12-23)
+
+The first draft of this file was reviewed the day it was written. The orchestrator decided the points below.
+
+| Point             | Before                        | Now                                                                                                                                                                                     |
+| ----------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cache rule        | A year-long `immutable` cache | `private, no-cache` with a strong ETag from the address: asked and checked at every use (sections 6.1, 6.2)                                                                             |
+| HTTP/2            | Nice to have                  | Required at the ingress (section 6.4)                                                                                                                                                   |
+| The child process | "No network", a heap limit    | No credentials, memory watched from outside, attempts counted first, a claim timer, a Container Apps job proposed (section 5.8)                                                         |
+| The first step    | A library read the file       | Our own scan of the JSON part before any library (section 5.2)                                                                                                                          |
+| The schedule      | Repacking before the freeze   | Repacking (P2-36b) on 18 January with the tiles (P2-36c). Before the freeze: the headers, the scan with check-only limits in P2-08, and the stage 1 test. The lane's slack day is back. |
+| What is gated     | Every row, both percentiles   | Before the freeze: bytes, requests and 304 answers. Later: the 75th percentile. Tablet rows: a real tablet only.                                                                        |
+| Who decides       | Ahmed                         | The orchestrator decides application ADRs. Ahmed keeps the two hosting cost questions, Q406 and Q410.                                                                                   |
+
+**A note on the task number.** The request for this design named the new task P2-35. `P2.md` already has a P2-35 ("BIM team answers, then design check"). So the tasks are **P2-36a, P2-36b and P2-36c**.
 
 ---
 
@@ -742,24 +913,24 @@ They are in `docs/open-questions.md` under the same numbers.
 
 Read on 2026-12-23. Where a line in this file rests on something that is not in these pages, it is marked "to verify".
 
-| #   | Source                                                                                                                                                                                                                                                                          | Used for                                                                                                                                         |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| S1  | Esri, ArcGIS Maps SDK for JavaScript, `meshUtils`, "Supported glTF features": <https://developers.arcgis.com/javascript/latest/references/core/geometry/support/meshUtils/>                                                                                                     | glTF 2.0 only, a single scene, Draco, KTX2 / Basis, texture transform, unlit; no animations, skins, cameras, points or lines; meshopt not listed |
-| S2  | Esri Community, "Rendering Draco Compressed GLTF models" (staff reply): <https://community.esri.com/t5/arcgis-online-questions/rendering-draco-compressed-gltf-models/m-p/1660922>                                                                                              | Draco in glTF since version 4.34; it does not lower memory use. Read through a search result, not the page itself.                               |
-| S3  | Esri, "3D object workflows": <https://developers.arcgis.com/javascript/latest/3d-object-workflows/>                                                                                                                                                                             | Only glTF loads directly; a directly loaded model has no levels of detail                                                                        |
-| S4  | Esri, ArcGIS Pro, "Create Building Scene Layer Content": <https://doc.esri.com/en/arcgis-pro/latest/tool-reference/data-management/create-building-scene-layer-package.html>                                                                                                    | The tool's parameters, the four texture choices, filters in the package, empty categories removed                                                |
-| S5  | Esri, ArcGIS Maps SDK for JavaScript, `BuildingSceneLayer`: <https://developers.arcgis.com/javascript/latest/references/core/layers/BuildingSceneLayer/> and `BuildingFilter`: <https://developers.arcgis.com/javascript/latest/references/core/layers/support/BuildingFilter/> | Overview and Full Model, disciplines and categories, filters, `outFields`, `loadAll`                                                             |
-| S6  | Esri, `SceneView`: <https://developers.arcgis.com/javascript/latest/references/core/views/SceneView/> and `SceneViewPerformanceInfo`: <https://developers.arcgis.com/javascript/latest/references/core/views/3d/support/SceneViewPerformanceInfo/>                              | Quality profiles, the memory limit, `usedMemory`, `totalMemory`, `quality`; marked experimental                                                  |
-| S7  | Esri, ArcGIS Pro, "Create 3D Object Scene Layer Content": <https://doc.esri.com/en/arcgis-pro/latest/tool-reference/data-management/create-3d-object-scene-layer-package.html>                                                                                                  | The same texture choices; the KTX2 time warning                                                                                                  |
-| S8  | Esri, ArcGIS Pro help, "Building scene layer": <https://doc.esri.com/en/arcgis-pro/3.8/help/mapping/layer-properties/building-scene-layer-in-arcgis-pro.html>                                                                                                                   | The Overview is optional and comes from exterior shell elements; category layers are 3D object layers. Read through a search result.             |
-| S9  | Esri, I3S specification: <https://github.com/Esri/i3s-spec> and its building scene layer page: <https://github.com/Esri/i3s-spec/blob/master/docs/1.8/BSL_ReadMe.md>                                                                                                            | Sublayers, node pages, per-node resources, Draco geometry, Basis textures in KTX2                                                                |
-| S10 | Esri, ArcGIS Online, "Best practices for scene performance": <https://doc.esri.com/en/arcgis-online/latest/reference/best-practices-scene-performance.html>                                                                                                                     | A dozen layers or fewer, do not split a layer, shadows, memory per layer                                                                         |
-| S11 | glTF Transform: <https://gltf-transform.dev/>, its functions: <https://gltf-transform.dev/functions.html>, its source: <https://github.com/donmccurdy/glTF-Transform>                                                                                                           | The function list, MIT licence, Draco, texture resize with sharp                                                                                 |
-| S12 | sharp, output options: <https://sharp.pixelplumbing.com/api-output/>                                                                                                                                                                                                            | The `tile` output and the WebP options                                                                                                           |
-| S13 | Esri, request types (`RequestInterceptor`): <https://developers.arcgis.com/javascript/latest/references/core/request/types/> and `config`: <https://developers.arcgis.com/javascript/latest/references/core/config/>                                                            | What an interceptor's `before` may return; headers on a request                                                                                  |
-| S14 | Microsoft, "Azure Front Door POP locations by region": <https://learn.microsoft.com/en-us/azure/frontdoor/edge-locations-by-region>                                                                                                                                             | Dubai is the listed metro in the UAE                                                                                                             |
-| S15 | Microsoft, "Caching with Azure Front Door": <https://learn.microsoft.com/en-us/azure/frontdoor/front-door-caching>                                                                                                                                                              | `private` is not cached; requests with an `Authorization` header are not cached                                                                  |
-| S16 | Mozilla, PDF.js, "Frequently Asked Questions": <https://github.com/mozilla/pdf.js/wiki/Frequently-Asked-Questions>                                                                                                                                                              | Range requests; a document can be shown before it is fully loaded                                                                                |
-| S17 | Mozilla, PDF.js API (`getDocument` parameters): <https://mozilla.github.io/pdf.js/api/draft/module-pdfjsLib.html>                                                                                                                                                               | `rangeChunkSize` (65,536), `disableRange`, `disableStream`, `disableAutoFetch`                                                                   |
-| S18 | OpenSeadragon, options: <https://openseadragon.github.io/docs/OpenSeadragon.html>                                                                                                                                                                                               | `loadTilesWithAjax`, `ajaxHeaders`, custom tile sources                                                                                          |
-| —   | The npm registry (`npm view`, 2026-12-23)                                                                                                                                                                                                                                       | Versions and licences in sections 5.7, 7.4, 7.5 and 8.2                                                                                          |
+| #   | Source                                                                                                                                                                                                                                                                          | Used for                                                                                                                                                                                         |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S1  | Esri, ArcGIS Maps SDK for JavaScript, `meshUtils`, "Supported glTF features": <https://developers.arcgis.com/javascript/latest/references/core/geometry/support/meshUtils/>                                                                                                     | glTF 2.0 only, a single scene, Draco, KTX2 / Basis, texture transform, unlit; no animations, skins, cameras, points or lines; meshopt not listed. **Checked again by the reviewer, 2026-12-23.** |
+| S2  | Esri Community, "Rendering Draco Compressed GLTF models" (staff reply): <https://community.esri.com/t5/arcgis-online-questions/rendering-draco-compressed-gltf-models/m-p/1660922>                                                                                              | Draco in glTF since version 4.34; it does not lower memory use. Read through a search result, not the page itself.                                                                               |
+| S3  | Esri, "3D object workflows": <https://developers.arcgis.com/javascript/latest/3d-object-workflows/>                                                                                                                                                                             | Only glTF loads directly; a directly loaded model has no levels of detail                                                                                                                        |
+| S4  | Esri, ArcGIS Pro, "Create Building Scene Layer Content": <https://doc.esri.com/en/arcgis-pro/latest/tool-reference/data-management/create-building-scene-layer-package.html>                                                                                                    | The tool's parameters, the four texture choices, filters in the package, empty categories removed                                                                                                |
+| S5  | Esri, ArcGIS Maps SDK for JavaScript, `BuildingSceneLayer`: <https://developers.arcgis.com/javascript/latest/references/core/layers/BuildingSceneLayer/> and `BuildingFilter`: <https://developers.arcgis.com/javascript/latest/references/core/layers/support/BuildingFilter/> | Overview and Full Model, disciplines and categories, filters, `outFields`, `loadAll`                                                                                                             |
+| S6  | Esri, `SceneView`: <https://developers.arcgis.com/javascript/latest/references/core/views/SceneView/> and `SceneViewPerformanceInfo`: <https://developers.arcgis.com/javascript/latest/references/core/views/3d/support/SceneViewPerformanceInfo/>                              | Quality profiles, the memory limit, `usedMemory`, `totalMemory`, `quality`; marked experimental                                                                                                  |
+| S7  | Esri, ArcGIS Pro, "Create 3D Object Scene Layer Content": <https://doc.esri.com/en/arcgis-pro/latest/tool-reference/data-management/create-3d-object-scene-layer-package.html>                                                                                                  | The same texture choices; the KTX2 time warning                                                                                                                                                  |
+| S8  | Esri, ArcGIS Pro help, "Building scene layer": <https://doc.esri.com/en/arcgis-pro/3.8/help/mapping/layer-properties/building-scene-layer-in-arcgis-pro.html>                                                                                                                   | The Overview is optional and comes from exterior shell elements; category layers are 3D object layers. Read through a search result.                                                             |
+| S9  | Esri, I3S specification: <https://github.com/Esri/i3s-spec> and its building scene layer page: <https://github.com/Esri/i3s-spec/blob/master/docs/1.8/BSL_ReadMe.md>                                                                                                            | Sublayers, node pages, per-node resources, Draco geometry, Basis textures in KTX2                                                                                                                |
+| S10 | Esri, ArcGIS Online, "Best practices for scene performance": <https://doc.esri.com/en/arcgis-online/latest/reference/best-practices-scene-performance.html>                                                                                                                     | A dozen layers or fewer, do not split a layer, shadows, memory per layer                                                                                                                         |
+| S11 | glTF Transform: <https://gltf-transform.dev/>, its functions: <https://gltf-transform.dev/functions.html>, its source: <https://github.com/donmccurdy/glTF-Transform>                                                                                                           | The function list, MIT licence, Draco, texture resize with sharp                                                                                                                                 |
+| S12 | sharp, output options: <https://sharp.pixelplumbing.com/api-output/>                                                                                                                                                                                                            | The `tile` output and the WebP options                                                                                                                                                           |
+| S13 | Esri, request types (`RequestInterceptor`): <https://developers.arcgis.com/javascript/latest/references/core/request/types/> and `config`: <https://developers.arcgis.com/javascript/latest/references/core/config/>                                                            | What an interceptor's `before` may return; headers on a request. **Checked again by the reviewer, 2026-12-23.**                                                                                  |
+| S14 | Microsoft, "Azure Front Door POP locations by region": <https://learn.microsoft.com/en-us/azure/frontdoor/edge-locations-by-region>                                                                                                                                             | Dubai is the listed metro in the UAE. **Checked again by the reviewer, 2026-12-23.**                                                                                                             |
+| S15 | Microsoft, "Caching with Azure Front Door": <https://learn.microsoft.com/en-us/azure/frontdoor/front-door-caching>                                                                                                                                                              | `private` is not cached; a request with an `Authorization` header is not cached unless the answer has `must-revalidate`, `public` or `s-maxage`. **Checked again by the reviewer, 2026-12-23.**  |
+| S16 | Mozilla, PDF.js, "Frequently Asked Questions": <https://github.com/mozilla/pdf.js/wiki/Frequently-Asked-Questions>                                                                                                                                                              | Range requests; a document can be shown before it is fully loaded                                                                                                                                |
+| S17 | Mozilla, PDF.js API (`getDocument` parameters): <https://mozilla.github.io/pdf.js/api/draft/module-pdfjsLib.html>                                                                                                                                                               | `rangeChunkSize` (65,536), `disableRange`, `disableStream`, `disableAutoFetch`                                                                                                                   |
+| S18 | OpenSeadragon, options: <https://openseadragon.github.io/docs/OpenSeadragon.html>                                                                                                                                                                                               | `loadTilesWithAjax`, `ajaxHeaders`, custom tile sources                                                                                                                                          |
+| —   | The npm registry (`npm view`, 2026-12-23)                                                                                                                                                                                                                                       | Versions and licences in sections 5.7, 7.4, 7.5 and 8.2                                                                                                                                          |
