@@ -879,9 +879,10 @@ One row per project, module and source. The read model behind the blink and the 
 | `connected_at` | timestamptz NOT NULL DEFAULT now() | |
 | `last_data_at` | timestamptz | Null means connected, no data yet. It only moves forward. |
 | `last_checked_at` | timestamptz | The last complete run that looked at this project. |
-| `retired_at` | timestamptz | Set when the source link is removed. Never deleted. |
+| `retired_at` | timestamptz | Set when the project no longer has data of this kind from this source (for equipment and energy: no asset left that is not retired, Q375); for a static module, the API retired it. Never deleted. **Changed by Q375 (orchestrator, 2026-12-22):** it was "set when the source link is removed". |
 | `updated_at` | timestamptz NOT NULL DEFAULT now() | |
 
+- **Which rows exist (changed by Q375, orchestrator 2026-12-22):** a row exists only where the project has data of that kind from that source, so a module with nothing behind it gets no tab. `equipment`: the project has a physical asset that is not retired. `energy`: it has an energy asset that is not retired. A source link alone makes no row. Details and the rules the freshness step follows: `docs/06-database.md` section 3 item 20.
 - **Key:** PRIMARY KEY (`project_id`, `module_key`, `source_system`).
 - **Indexes:** the key is enough. The table has at most 500 projects × 7 modules.
 - **Partitioning:** none. **Retention:** kept.
@@ -1753,13 +1754,13 @@ A revoked session ends at the gateway's next authorize call that reaches the dat
 ```mermaid
 stateDiagram-v2
   [*] --> not_connected: no row in core.project_module
-  not_connected --> no_data_yet: the source link exists, first run found the project
+  not_connected --> no_data_yet: the project has data of this kind from the source, none stored yet
   no_data_yet --> fresh: first data stored
   fresh --> stale: age is over the stale limit
   stale --> fresh: newer data stored
-  fresh --> not_connected: link removed, row retired
-  stale --> not_connected: link removed, row retired
-  no_data_yet --> not_connected: link removed, row retired
+  fresh --> not_connected: no data of this kind left, row retired
+  stale --> not_connected: no data of this kind left, row retired
+  no_data_yet --> not_connected: no data of this kind left, row retired
 
   note right of fresh
     Live feeds only. A fresh live feed makes the pin blink.
@@ -1770,6 +1771,8 @@ stateDiagram-v2
 ```
 
 `static` and `catalogue` modules use only `not_connected`, `no_data_yet` and `fresh`. They never go stale and never blink.
+
+**Changed by Q375 (orchestrator, 2026-12-22):** the diagram said a row appears when "the source link exists" and is retired when the "link [is] removed". A row now exists only while the project has data of that kind from that source. For `equipment` and `energy` that is an asset that is not retired (so `no_data_yet` is "an asset, no reading stored yet"), and the row is retired when no such asset is left. A static module is retired by the API.
 
 ---
 
