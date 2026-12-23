@@ -1,0 +1,24 @@
+# Rules for `pnpm mock:api:lint` (P2-34): the check of docs/proposals/phase2/openapi-phase2.yaml in CI.
+# The recommended set of Redocly CLI, with the changes below. A problem that is already reported to the
+# architect is listed in .redocly.lint-ignore.yaml next to this file, so only new problems fail.
+extends:
+  - recommended
+
+rules:
+  # Nexus is an internal API; there is no licence to name.
+  info-license: off
+  # The file lists 401, 403, 404, 422, 429 and 5xx only where a path adds a `code` (its own "Conventions").
+  operation-4xx-response: off
+  # An example that does not match its schema would give the frontend a wrong sample answer.
+  # A property the schema does not name counts as a mismatch (the shared zod schemas refuse unknown keys).
+  no-invalid-media-type-examples:
+    severity: error
+    allowAdditionalProperties: false
+  no-invalid-schema-examples: error
+  no-invalid-parameter-examples: error
+  # Left as warnings by the recommended set; the mock and the generated client need them to hold.
+  operation-operationId: error
+  no-unused-components: error
+
+# The linter sends nothing out: no usage data (the update check is turned off in lint.mjs).
+telemetry: off

@@ -45,6 +45,53 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
+      # P2-34: the phase 2 API proposal (docs/proposals/phase2/openapi-phase2.yaml) must stay a valid OpenAPI
+      # file that the frontend's mock can serve. The tools are pinned dev dependencies. These steps use no
+      # secret and no database.
+      # The safety rules of the mock (ports, developer machine only) take about a second, so they always run.
+      - name: Phase 2 mock API rules (unit tests)
+        run: pnpm mock:api:test
+      # The lint and the smoke take about a minute. They are skipped only when the very same inputs have
+      # already passed both: the proposal, the mock scripts, the dependencies, the Node version and this file.
+      # The proof is an empty marker in the Actions cache whose key is the hash of those inputs.
+      # Why a skip can never let a broken file through:
+      #   - The key is the content, not a commit or a push. Nothing is compared with "the run before", so a
+      #     red or cancelled earlier run, a force-push or a rebase cannot make a change look unchanged.
+      #   - The marker is saved by the last step below, which runs only when the lint and the smoke of this
+      #     run have both passed. A red run fails before it and a cancelled run never reaches it.
+      #   - Only an exact key match skips (no restore-keys). A changed input is another key. A cache that
+      #     was evicted or cannot be read is a miss, and a miss runs the checks.
+      #   - A cache saved by a pull request, also from a fork, is visible to that pull request only, never to
+      #     main or to another branch. A fork that weakens the scripts changes the key and gains nothing.
+      # The cache needs no permission beyond the workflow's contents: read.
+      - name: Have these mock API inputs already passed?
+        id: mock_api_checked
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/mock-api-checked
+          key: mock-api-checked-${{ runner.os }}-${{ hashFiles('docs/proposals/phase2/**', 'scripts/mock-api/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.nvmrc', '.github/workflows/ci.yml') }}
+          lookup-only: true
+      # Redocly CLI with scripts/mock-api/redocly.yaml. Anything but an exact hit runs it.
+      - name: Phase 2 API proposal is valid (lint)
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        run: pnpm mock:api:lint
+      # Starts Prism on a free loopback port of the runner, calls every operation, checks each answer against
+      # the file and stops Prism.
+      - name: Phase 2 mock API serves every path (smoke)
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        run: pnpm mock:api:smoke
+      # Reached only when the lint and the smoke above ran and passed (a failed step skips what follows).
+      - name: Write the passed marker
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mock-api-checked"
+          echo "lint and smoke passed" > "$RUNNER_TEMP/mock-api-checked/passed"
+      - name: Remember that these mock API inputs passed
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/mock-api-checked
+          key: ${{ steps.mock_api_checked.outputs.cache-primary-key }}
       - run: pnpm typecheck
       - run: pnpm test
       # S1-01: migrations applied to an empty database must equal db/schema.sql (and db/src/types.ts).
