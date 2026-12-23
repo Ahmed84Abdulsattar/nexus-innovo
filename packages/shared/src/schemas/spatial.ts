@@ -1,15 +1,19 @@
 import { z } from 'zod';
 import { safeLabel } from '../safe-text.js';
+import { boundedText, int4, lowerUuid, orNull } from './phase2-common.js';
 
 /**
  * Phase 2 `spatial` contract (05-architecture.md sections 7.2 and 8.5, ADR 0018, openapi-phase2.yaml tag `spatial`):
  * buildings and levels as the model gives them, and zones an admin draws. Request schemas are strict; answer schemas
  * drop a key they do not name.
+ *
+ * Open objects, on purpose: the stored `boundary` of a zone answer is a `looseObject` (GeoJSON as stored, which may
+ * carry members such as `bbox`), and the `boundary` of a zone body is any object until the API checks it with
+ * `zoneBoundarySchema`.
  */
 
-const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
-const lowerUuid = z.uuid().toLowerCase();
-const boundedText = z.string().max(600);
+/** The largest elevation or height, in metres, above or below zero. A bound, not a meaning. */
+export const ELEVATION_M_MAX = 100_000;
 
 // ---- GET /v1/projects/{projectId}/buildings ----
 
@@ -17,12 +21,12 @@ const boundedText = z.string().max(600);
 export const levelSchema = z.object({
   id: z.uuid(),
   name: z.string(),
-  elevationM: orNull(z.number()).optional(),
-  sortOrder: z.number().int(),
+  elevationM: orNull(z.number().min(-ELEVATION_M_MAX).max(ELEVATION_M_MAX)).optional(),
+  sortOrder: int4,
   /** Drawings of this level that are ready to show. */
   planCount: z.number().int().min(0),
   /** The value for the scene layer's level filter. */
-  arcgisLevelValue: orNull(z.number().int()).optional(),
+  arcgisLevelValue: orNull(int4).optional(),
 });
 export type Level = z.infer<typeof levelSchema>;
 
@@ -56,7 +60,7 @@ const position = z
   .rest(z.number())
   .refine((p) => p.length <= 3, { message: 'A position has two or three numbers.' });
 
-// A linear ring: at least four positions, the last equal to the first.
+// A linear ring: at least four positions, the last equal to the first, with the same number of numbers.
 const linearRing = z
   .array(position)
   .min(4)
@@ -64,11 +68,14 @@ const linearRing = z
     (ring) => {
       const first = ring[0];
       const last = ring[ring.length - 1];
-      return first !== undefined && last !== undefined && first.every((n, i) => n === last[i]);
+      if (first === undefined || last === undefined) return false;
+      return first.length === last.length && first.every((n, i) => n === last[i]);
     },
     { message: 'A ring must be closed.' },
   );
 
+// The arrays have no length bound of their own: the request body limit of the API bounds what is parsed, and the
+// point limit below is checked on the parsed rings.
 const polygonCoordinates = z.array(linearRing).min(1);
 
 const withinPointLimit = (rings: readonly (readonly unknown[])[]): boolean =>
@@ -116,11 +123,20 @@ export const ZONE_SCOPES = ['all', 'site', 'level'] as const;
 export type ZoneScope = (typeof ZONE_SCOPES)[number];
 
 /** Query of GET /v1/projects/{projectId}/zones. */
-export const zoneListQuerySchema = z.strictObject({
-  /** Only zones of this level. */
-  levelId: lowerUuid.optional(),
-  scope: z.enum(ZONE_SCOPES).default('all'),
-});
+export const zoneListQuerySchema = z
+  .strictObject({
+    /** Only zones of this level. Needed with `scope=level`, refused with `scope=site`. */
+    levelId: lowerUuid.optional(),
+    scope: z.enum(ZONE_SCOPES).default('all'),
+  })
+  .superRefine((query, ctx) => {
+    if (query.scope === 'level' && query.levelId === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['levelId'], message: 'Required with scope=level.' });
+    }
+    if (query.scope === 'site' && query.levelId !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['levelId'], message: 'Not allowed with scope=site.' });
+    }
+  });
 export type ZoneListQuery = z.infer<typeof zoneListQuerySchema>;
 
 const zoneInputShape = {

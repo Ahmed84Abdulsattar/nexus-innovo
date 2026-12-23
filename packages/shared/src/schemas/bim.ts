@@ -1,6 +1,17 @@
 import { z } from 'zod';
 import { cursorPageQuerySchema, pageSchema } from '../paging.js';
 import { hasNoControlCharacters, safeLabel, safeText } from '../safe-text.js';
+import { ELEVATION_M_MAX } from './spatial.js';
+import {
+  INT4_MAX,
+  boundedText,
+  count,
+  digits,
+  int4,
+  lowerUuid,
+  orNull,
+  webUrl,
+} from './phase2-common.js';
 
 /**
  * Phase 2 `bim` contract (05-architecture.md sections 7.2, 8.6 and 8.6a, ADR 0018, openapi-phase2.yaml tag `bim`):
@@ -9,12 +20,10 @@ import { hasNoControlCharacters, safeLabel, safeText } from '../safe-text.js';
  *
  * The checks the contract answers with a `code` (`model_manifest_invalid`, `model_delivery_not_allowed`,
  * `plan_item_not_pdf`, ...) are the API's own and are not made here: these schemas hold the shape only.
+ *
+ * Open object, on purpose: `checkReport` of a version is a `looseObject` (the worker's report; its shape is fixed in
+ * P2-08). Names of people (`createdByName`, `publishedByName`) are on admin answers only.
  */
-
-const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
-const lowerUuid = z.uuid().toLowerCase();
-const boundedText = z.string().max(600);
-const count = z.number().int().min(0);
 
 // ---- The contract enums ----
 
@@ -137,27 +146,35 @@ export const modelRelativePathSchema = z
     message: 'Must be a relative path with no empty, "." or ".." segment.',
   });
 
+/** The largest scale factor of a model. A bound, not a meaning. */
+export const MODEL_SCALE_MAX = 1_000_000;
+export const VERTICAL_DATUM_MAX = 60;
+
 const georeferenceShape = {
   headingDeg: z.number().min(0).lt(360),
-  scale: z.number().gt(0),
+  scale: z.number().gt(0).max(MODEL_SCALE_MAX),
   /** As the BIM team stated it. For the record only. */
-  statedCrsEpsg: orNull(z.number().int()).optional(),
-  statedVerticalDatum: orNull(boundedText).optional(),
+  statedCrsEpsg: orNull(z.number().int().min(1).max(INT4_MAX)).optional(),
 };
 const anchorShape = {
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
-  heightM: z.number(),
+  heightM: z.number().min(-ELEVATION_M_MAX).max(ELEVATION_M_MAX),
 };
 
 /** Where a GLB model sits. A scene layer carries its own position, so its version has null here. */
-export const georeferenceSchema = z.object({ anchor: z.object(anchorShape), ...georeferenceShape });
+export const georeferenceSchema = z.object({
+  anchor: z.object(anchorShape),
+  ...georeferenceShape,
+  statedVerticalDatum: orNull(boundedText).optional(),
+});
 export type Georeference = z.infer<typeof georeferenceSchema>;
 
 /** The same, as an admin sends it: an unknown key is refused. */
 export const georeferenceInputSchema = z.strictObject({
   anchor: z.strictObject(anchorShape),
   ...georeferenceShape,
+  statedVerticalDatum: orNull(safeText(VERTICAL_DATUM_MAX)).optional(),
 });
 
 // ---- Path parameters ----
@@ -170,7 +187,7 @@ export const projectModelFileParamsSchema = projectModelVersionParamsSchema.exte
   fileId: lowerUuid,
 });
 export const projectModelFileBlockParamsSchema = projectModelFileParamsSchema.extend({
-  blockNo: z.coerce.number().int().min(0).max(MODEL_FILE_MAX_BLOCK_NO),
+  blockNo: digits(0, MODEL_FILE_MAX_BLOCK_NO),
 });
 export const projectLevelParamsSchema = z.object({ projectId: lowerUuid, levelId: lowerUuid });
 export const projectPlanParamsSchema = z.object({ projectId: lowerUuid, planId: lowerUuid });
@@ -224,7 +241,7 @@ export type ModelList = z.infer<typeof modelListSchema>;
 export const modelAccessArcgisSchema = z.object({
   delivery: z.literal('arcgis_scene_layer'),
   versionId: z.uuid(),
-  serviceUrl: z.url(),
+  serviceUrl: webUrl,
   token: z.string().min(1),
   expiresAt: z.iso.datetime(),
 });
@@ -234,7 +251,7 @@ export type ModelAccessArcgis = z.infer<typeof modelAccessArcgisSchema>;
 export const modelAccessBlobSchema = z.object({
   delivery: z.literal('blob_glb'),
   versionId: z.uuid(),
-  baseUrl: z.url(),
+  baseUrl: webUrl,
   ticket: z.string().min(1),
   expiresAt: z.iso.datetime(),
 });
@@ -309,11 +326,14 @@ export type AdminModelCreate = z.infer<typeof adminModelCreateSchema>;
 /**
  * Where a scene layer version is hosted (`bim.model_version.provider_ref`). `credentialRef` is the name of the
  * project's own ArcGIS credential in the secret store, one per project. Never a token or a secret.
+ *
+ * `serviceUrl` is checked for its form only (https, no user name or password, a length limit). Which hosts a scene
+ * layer may live on is an allow-list the API keeps (task P2-21): the API sends the project's token there.
  */
 export const modelArcgisRefSchema = z.strictObject({
   host: arcgisHostSchema,
   itemId: z.string().regex(/^[0-9a-f]{32}$/),
-  serviceUrl: z.url({ protocol: /^https$/ }),
+  serviceUrl: webUrl,
   credentialRef: z.string().regex(/^[a-z0-9-]{3,80}$/),
 });
 export type ModelArcgisRef = z.infer<typeof modelArcgisRefSchema>;
@@ -327,9 +347,9 @@ const levelName = z
 
 const manifestLevelSchema = z.strictObject({
   name: levelName,
-  elevationM: orNull(z.number()).optional(),
-  sortOrder: z.number().int(),
-  arcgisLevelValue: orNull(z.number().int()).optional(),
+  elevationM: orNull(z.number().min(-ELEVATION_M_MAX).max(ELEVATION_M_MAX)).optional(),
+  sortOrder: int4,
+  arcgisLevelValue: orNull(int4).optional(),
 });
 
 const manifestFileSchema = z.strictObject({
@@ -462,15 +482,18 @@ export type ModelVersionPublished = z.infer<typeof modelVersionPublishedSchema>;
 
 // ---- Floor plans ----
 
-/** One drawing of a level, ready to show. `planVersion` goes in `?v=` so the drawing can be cached for good. */
+/**
+ * One drawing of a level, ready to show: a stored copy exists, so `planVersion` is at least 1. It goes in `?v=` so
+ * the drawing can be cached for good.
+ */
 export const floorPlanSchema = z.object({
   id: z.uuid(),
   levelId: z.uuid(),
   /** As the source names the file, unless the admin typed one. */
   title: z.string(),
   format: floorPlanFormatSchema,
-  pageNo: z.number().int().min(1),
-  planVersion: z.number().int().min(0),
+  pageNo: z.number().int().min(1).max(INT4_MAX),
+  planVersion: z.number().int().min(1).max(INT4_MAX),
   sizeBytes: orNull(count).optional(),
   sourceName: z.string().optional(),
   /** When the source version was made. */
@@ -481,13 +504,17 @@ export type FloorPlan = z.infer<typeof floorPlanSchema>;
 export const floorPlanListSchema = z.object({ items: z.array(floorPlanSchema) });
 export type FloorPlanList = z.infer<typeof floorPlanListSchema>;
 
-/** A drawing in any state, as an admin sees it. `rejectReason` is one of FLOOR_PLAN_REJECT_REASONS. */
+/**
+ * A drawing in any state, as an admin sees it. `rejectReason` is one of FLOOR_PLAN_REJECT_REASONS. `planVersion` is
+ * 0 while nothing is stored yet (a `pending` or `rejected` drawing that never had a copy, 05 section 8.6).
+ */
 export const adminFloorPlanSchema = floorPlanSchema.extend({
+  planVersion: z.number().int().min(0).max(INT4_MAX),
   state: floorPlanStateSchema,
   rejectReason: orNull(floorPlanRejectReasonSchema).optional(),
   sourceItemId: z.uuid(),
   sourcePath: z.string().optional(),
-  sortOrder: z.number().int().optional(),
+  sortOrder: int4.optional(),
   retiredAt: orNull(z.iso.datetime()).optional(),
 });
 export type AdminFloorPlan = z.infer<typeof adminFloorPlanSchema>;
@@ -500,14 +527,14 @@ export const floorPlanAssignSchema = z.strictObject({
   levelId: lowerUuid,
   sourceItemId: lowerUuid,
   title: safeLabel(FLOOR_PLAN_TITLE_MAX).optional(),
-  pageNo: z.number().int().min(1).default(1),
+  pageNo: z.number().int().min(1).max(INT4_MAX).default(1),
   sortOrder: z.number().int().min(0).max(FLOOR_PLAN_SORT_ORDER_MAX).optional(),
 });
 export type FloorPlanAssign = z.infer<typeof floorPlanAssignSchema>;
 
 /** Query of GET …/plans/{planId}/content: `v` is the `planVersion`. */
 export const floorPlanContentQuerySchema = z.strictObject({
-  v: z.coerce.number().int().min(1).optional(),
+  v: digits(1, INT4_MAX).optional(),
 });
 export type FloorPlanContentQuery = z.infer<typeof floorPlanContentQuerySchema>;
 

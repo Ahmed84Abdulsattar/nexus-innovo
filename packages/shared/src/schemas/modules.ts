@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { PermissionKey } from '../permissions.js';
 import { safeText } from '../safe-text.js';
 import { projectDetailSchema, projectItemSchema } from './projects.js';
+import { boundedText, orNull } from './phase2-common.js';
 
 /**
  * Phase 2 `modules` contract (docs/proposals/phase2/05-architecture.md section 7.1, openapi-phase2.yaml tag
@@ -9,12 +10,10 @@ import { projectDetailSchema, projectItemSchema } from './projects.js';
  *
  * Request schemas (queries, bodies) are strict: an unknown key is 422. Answer schemas follow the phase 1 style: a key
  * the schema does not name is dropped by the parse, so it never reaches a caller.
+ *
+ * Viewer answers never show the name of the person who did an action (imported, published, created). The
+ * `managerName` of the project header is project information from phase 1, not an action, and stays (Q371).
  */
-
-// A property that can be null is written as a union, not `.nullable()`: that renders as `anyOf` in OpenAPI (see
-// apps/api common/http/dto.ts). A length bound on a string in that union keeps `anyOf` too.
-const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
-const boundedText = z.string().max(600);
 
 /**
  * The module keys: a short technical list owned by Nexus, like `core.asset.kind` (05 section 7.1, the CHECK of

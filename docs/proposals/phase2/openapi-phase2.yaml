@@ -114,6 +114,7 @@ paths:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/ProjectListItemPhase1'
+                  - $ref: '#/components/schemas/ProjectDetailPhase1'
                   - $ref: '#/components/schemas/ProjectLiveFields'
               example:
                 id: 0193a7c2-0000-7000-8000-000000000001
@@ -314,7 +315,7 @@ paths:
         - name: scope
           in: query
           schema: { type: string, enum: [all, site, level], default: all }
-          description: '`site` = zones with no level.'
+          description: '`site` = zones with no level (`levelId` is then refused). `level` needs `levelId`.'
       responses:
         '200':
           description: Zones.
@@ -2097,8 +2098,8 @@ paths:
                   type: string
                   format: uuid
                   description: The session this ticket continues. It must be the caller's own and still open.
-                from: { type: string, format: date-time, description: 'Playback only.' }
-                to: { type: string, format: date-time, description: 'Playback only. At most 60 minutes after `from`.' }
+                from: { type: string, format: date-time, description: 'Playback only, and then required.' }
+                to: { type: string, format: date-time, description: 'Playback only, and then required. After `from`, and at most 60 minutes after it.' }
             example: { mode: live }
       responses:
         '201':
@@ -2534,6 +2535,18 @@ components:
         latitude: { type: [number, 'null'] }
         longitude: { type: [number, 'null'] }
         equipmentCount: { type: integer }
+    ProjectDetailPhase1:
+      type: object
+      description: What the phase 1 detail adds to the item, unchanged (docs/10).
+      required: [address, timezone, boundary, clientName, consultantName, managerName, updatedAt]
+      properties:
+        address: { type: [string, 'null'] }
+        timezone: { type: string }
+        boundary: { type: [object, 'null'], description: 'Optional GeoJSON polygon of the site, as stored.' }
+        clientName: { type: [string, 'null'] }
+        consultantName: { type: [string, 'null'] }
+        managerName: { type: [string, 'null'], description: 'Project information, not who did an action.' }
+        updatedAt: { type: string, format: date-time }
     ProjectLiveFields:
       type: object
       required: [live, lastDataAt, liveSources]
@@ -2631,10 +2644,10 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
-        elevationM: { type: [number, 'null'] }
-        sortOrder: { type: integer }
+        elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
+        sortOrder: { type: integer, format: int32 }
         planCount: { type: integer, description: 'Drawings of this level that are ready to show.' }
-        arcgisLevelValue: { type: [integer, 'null'], description: 'The value for the scene layer''s level filter.' }
+        arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
     Building:
       type: object
       required: [id, name, levels]
@@ -2689,7 +2702,7 @@ components:
         title: { type: string }
         format: { type: string, enum: [pdf] }
         pageNo: { type: integer }
-        planVersion: { type: integer, description: 'Send as `?v=` to cache the drawing for good.' }
+        planVersion: { type: integer, minimum: 1, description: 'Send as `?v=` to cache the drawing for good. A listed drawing has a stored copy, so it is at least 1.' }
         sizeBytes: { type: [integer, 'null'] }
         sourceName: { type: string }
         sourceUpdatedAt: { type: [string, 'null'], format: date-time, description: 'When the source version was made.' }
@@ -2699,6 +2712,7 @@ components:
         - type: object
           required: [state, sourceItemId]
           properties:
+            planVersion: { type: integer, minimum: 0, description: '0 while no copy is stored yet (pending, or rejected before a first copy).' }
             state: { type: string, enum: [pending, ready, rejected] }
             rejectReason:
               description: A fixed code. `fetch_failed` = the drawing could not be fetched from the source.
@@ -2707,7 +2721,7 @@ components:
                 - type: 'null'
             sourceItemId: { type: string, format: uuid }
             sourcePath: { type: string }
-            sortOrder: { type: integer }
+            sortOrder: { type: integer, format: int32 }
             retiredAt: { type: [string, 'null'], format: date-time }
 
     FloorPlanRejectReason:
@@ -2730,11 +2744,11 @@ components:
           properties:
             latitude: { type: number, minimum: -90, maximum: 90 }
             longitude: { type: number, minimum: -180, maximum: 180 }
-            heightM: { type: number }
+            heightM: { type: number, minimum: -100000, maximum: 100000 }
         headingDeg: { type: number, minimum: 0, exclusiveMaximum: 360 }
-        scale: { type: number, exclusiveMinimum: 0 }
-        statedCrsEpsg: { type: [integer, 'null'], description: 'As the BIM team stated it. For the record only.' }
-        statedVerticalDatum: { type: [string, 'null'] }
+        scale: { type: number, exclusiveMinimum: 0, maximum: 1000000 }
+        statedCrsEpsg: { type: [integer, 'null'], minimum: 1, maximum: 2147483647, description: 'As the BIM team stated it. For the record only.' }
+        statedVerticalDatum: { type: [string, 'null'], maxLength: 60 }
     ModelDelivery:
       type: string
       enum: [arcgis_scene_layer, blob_glb, none]
@@ -2774,7 +2788,7 @@ components:
       properties:
         delivery: { const: arcgis_scene_layer }
         versionId: { type: string, format: uuid }
-        serviceUrl: { type: string, format: uri }
+        serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters.' }
         token: { type: string, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
         expiresAt: { type: string, format: date-time }
     ModelAccessBlob:
@@ -2783,7 +2797,7 @@ components:
       properties:
         delivery: { const: blob_glb }
         versionId: { type: string, format: uuid }
-        baseUrl: { type: string, format: uri }
+        baseUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters.' }
         ticket: { type: string, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
         expiresAt: { type: string, format: date-time }
     ElementLink:
@@ -2831,7 +2845,7 @@ components:
           properties:
             host: { type: string, enum: [online, enterprise] }
             itemId: { type: string, pattern: '^[0-9a-f]{32}$' }
-            serviceUrl: { type: string, format: uri }
+            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. The API keeps the allow-list of hosts (P2-21).' }
             credentialRef:
               type: string
               pattern: '^[a-z0-9-]{3,80}$'
@@ -2847,9 +2861,9 @@ components:
             additionalProperties: false
             properties:
               name: { type: string, minLength: 1, maxLength: 60 }
-              elevationM: { type: [number, 'null'] }
-              sortOrder: { type: integer }
-              arcgisLevelValue: { type: [integer, 'null'] }
+              elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
+              sortOrder: { type: integer, format: int32 }
+              arcgisLevelValue: { type: [integer, 'null'], format: int32 }
         files:
           type: array
           description: GLB files only. Empty or left out for a scene layer.
@@ -2966,7 +2980,7 @@ components:
       type: object
       required: [dimension, values]
       properties:
-        dimension: { type: string }
+        dimension: { type: string, enum: [vehicleClass, direction, gate] }
         values:
           type: array
           items:
@@ -3010,7 +3024,7 @@ components:
         projectId: { type: string, format: uuid }
         sourceName: { type: string }
         bucket: { type: string, enum: [day, week, month] }
-        groupBy: { type: [string, 'null'] }
+        groupBy: { type: [string, 'null'], enum: [vehicleClass, direction, gate, company, trade, null] }
         valueOrigin: { type: string, enum: [source, counted] }
         points:
           type: array
@@ -3039,7 +3053,7 @@ components:
             type: object
             required: [key, values]
             properties:
-              key: { type: string }
+              key: { type: string, enum: [vehicleClass, direction, gate, company, trade] }
               values:
                 type: array
                 maxItems: 500
@@ -3113,11 +3127,15 @@ components:
         sourceUpdatedAt: { type: [string, 'null'], format: date }
         changedFields:
           type: [object, 'null']
+          description: Keyed by a field of the column map (`serialNo`, `package`, `status`, ...). Values as text.
+          propertyNames:
+            enum: [serialNo, package, status, description, supplier, lpoNumber, orderDate, requiredOnSiteDate, expectedDeliveryDate, sourceUpdatedAt, remarks]
           additionalProperties:
             type: object
+            required: [before, after]
             properties:
-              before: {}
-              after: {}
+              before: { type: [string, 'null'], maxLength: 2000 }
+              after: { type: [string, 'null'], maxLength: 2000 }
         importId: { type: string, format: uuid }
     MaterialsSummary:
       type: object
@@ -3135,7 +3153,7 @@ components:
               status: { type: string }
               statusTone: { $ref: '#/components/schemas/StatusTone' }
               count: { type: integer }
-        lastImportAt: { type: [string, 'null'], format: date-time, description: 'No name of who imported: a viewer route never shows a staff name.' }
+        lastImportAt: { type: [string, 'null'], format: date-time, description: 'No name of who imported: a viewer route never shows the name of the person who did an action.' }
     ImportCounts:
       type: object
       required: [rows, created, changed, retired, restored, unchanged]
@@ -3171,21 +3189,21 @@ components:
           required: [serialNo, package, status]
           additionalProperties: false
           properties:
-            serialNo: { type: string, maxLength: 120 }
-            package: { type: string, maxLength: 120 }
-            status: { type: string, maxLength: 120 }
-            description: { type: string, maxLength: 120 }
-            supplier: { type: string, maxLength: 120 }
-            lpoNumber: { type: string, maxLength: 120 }
-            orderDate: { type: string, maxLength: 120 }
-            requiredOnSiteDate: { type: string, maxLength: 120 }
-            expectedDeliveryDate: { type: string, maxLength: 120 }
-            sourceUpdatedAt: { type: string, maxLength: 120 }
-            remarks: { type: string, maxLength: 120 }
+            serialNo: { type: string, minLength: 1, maxLength: 120 }
+            package: { type: string, minLength: 1, maxLength: 120 }
+            status: { type: string, minLength: 1, maxLength: 120 }
+            description: { type: string, minLength: 1, maxLength: 120 }
+            supplier: { type: string, minLength: 1, maxLength: 120 }
+            lpoNumber: { type: string, minLength: 1, maxLength: 120 }
+            orderDate: { type: string, minLength: 1, maxLength: 120 }
+            requiredOnSiteDate: { type: string, minLength: 1, maxLength: 120 }
+            expectedDeliveryDate: { type: string, minLength: 1, maxLength: 120 }
+            sourceUpdatedAt: { type: string, minLength: 1, maxLength: 120 }
+            remarks: { type: string, minLength: 1, maxLength: 120 }
         ignoredColumns:
           type: array
           maxItems: 50
-          items: { type: string, maxLength: 120 }
+          items: { type: string, minLength: 1, maxLength: 120 }
     MaterialStatusLabel:
       type: object
       required: [sourceSystem, status, statusTone, inUse]
@@ -3193,7 +3211,7 @@ components:
         sourceSystem: { type: string }
         status: { type: string }
         statusTone: { $ref: '#/components/schemas/StatusTone' }
-        sortOrder: { type: integer }
+        sortOrder: { type: integer, format: int32 }
         inUse: { type: integer, description: 'Live rows that carry this word.' }
 
     Camera:
@@ -3230,7 +3248,7 @@ components:
       properties:
         sessionId: { type: string, format: uuid }
         protocol: { type: string, enum: [hls] }
-        url: { type: string, format: uri, description: 'The gateway playlist address. It holds a random path, never a camera or recorder address.' }
+        url: { type: string, format: uri, maxLength: 2000, description: 'The gateway playlist address, https only (http for localhost). It holds a random path, never a camera or recorder address.' }
         nativeUrl:
           type: [string, 'null']
           format: uri
