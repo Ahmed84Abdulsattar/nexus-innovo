@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   contentResponseHeaders,
+  etagMatches,
   SERVED_CONTENT_TYPES,
 } from '../src/common/blob/content-headers.js';
 
@@ -12,30 +13,66 @@ describe('content answer headers', () => {
       'application/octet-stream',
       '',
     ]) {
-      for (const cache of ['immutable', 'no-store'] as const) {
-        const headers = contentResponseHeaders({ contentType, sizeBytes: 10, cache });
+      for (const cache of ['revalidate', 'immutable', 'no-store'] as const) {
+        const headers = contentResponseHeaders({ contentType, sizeBytes: 10, etag: '"t"', cache });
         expect(headers['x-content-type-options']).toBe('nosniff');
+        expect(headers['content-security-policy']).toBe("default-src 'none'; sandbox");
       }
     }
   });
 
-  it('a model file: its type, a download when opened as a page, kept privately', () => {
+  it('a model file: its type, a download when opened as a page, asked about before every reuse', () => {
     expect(
       contentResponseHeaders({
         contentType: 'model/gltf-binary',
         sizeBytes: 1234,
         etag: '"abc"',
-        cache: 'immutable',
+        cache: 'revalidate',
       }),
     ).toEqual({
       'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox",
       'content-type': 'model/gltf-binary',
       'content-disposition': 'attachment',
       'content-length': '1234',
       'accept-ranges': 'bytes',
-      'cache-control': 'private, max-age=31536000, immutable',
+      'cache-control': 'private, no-cache',
       etag: '"abc"',
     });
+  });
+
+  it('the revalidate mode needs a strong ETag, or the file would never get a 304', () => {
+    const base = { contentType: 'model/gltf-binary', sizeBytes: 1, cache: 'revalidate' as const };
+    for (const etag of [undefined, null, '', 'abc', 'W/"abc"', '""', '"a"\r\nx: 1']) {
+      expect(() => contentResponseHeaders({ ...base, etag }), String(etag)).toThrow(RangeError);
+    }
+    expect(contentResponseHeaders({ ...base, etag: '"0x8DC"' })['etag']).toBe('"0x8DC"');
+  });
+
+  it('the immutable mode is still there, and an unknown mode is refused', () => {
+    const base = { contentType: 'model/gltf-binary', sizeBytes: 1 };
+    expect(contentResponseHeaders({ ...base, cache: 'immutable' })['cache-control']).toBe(
+      'private, max-age=31536000, immutable',
+    );
+    for (const cache of ['public', '', 'toString', undefined]) {
+      expect(() =>
+        contentResponseHeaders({ ...base, cache: cache as unknown as 'no-store' }),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it('If-None-Match: the tag, one of a list, the weak form or the star', () => {
+    for (const header of ['"abc"', 'W/"abc"', '"x", "abc"', ' "x" ,W/"abc" ', '*']) {
+      expect(etagMatches(header, '"abc"'), header).toBe(true);
+    }
+    for (const header of ['"abd"', 'abc', '', '"ab', undefined, null, 5, ['"abc"'], '"abc" "x"']) {
+      expect(etagMatches(header, '"abc"'), String(header)).toBe(false);
+    }
+    // No 304 for a file whose own tag is missing or weak.
+    for (const etag of [null, undefined, '', 'W/"abc"', 'abc']) {
+      expect(etagMatches('"abc"', etag)).toBe(false);
+      expect(etagMatches('*', etag)).toBe(false);
+    }
   });
 
   it('a drawing: a PDF shown inline', () => {
@@ -85,6 +122,9 @@ describe('content answer headers', () => {
       { start: 5, end: 4 },
       { start: 0, end: 10 },
       { start: -1, end: 2 },
+      { start: 0, end: 2.5 },
+      { start: 0, end: Number.NaN },
+      { start: 1.5, end: 2 },
     ]) {
       expect(() => contentResponseHeaders({ ...base, sizeBytes: 10, range })).toThrow(RangeError);
     }

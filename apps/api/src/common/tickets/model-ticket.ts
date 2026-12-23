@@ -22,6 +22,11 @@ export const MODEL_TICKET_MIN_SECONDS = 30;
 export const MODEL_TICKET_MAX_SECONDS = 3600;
 /** Longest ticket text read at all (a real one has 164 characters). */
 export const MODEL_TICKET_MAX_LENGTH = 256;
+/**
+ * How far the clock of the replica that checks a ticket may be behind the one that made it. Only the upper
+ * bound of the expiry gets this slack; a ticket is never accepted after its own end.
+ */
+export const MODEL_TICKET_CLOCK_SKEW_SECONDS = 60;
 
 const FORMAT = 'v1';
 const LABEL = 'nexus.model-ticket.v1\n';
@@ -131,7 +136,10 @@ export class ModelTickets {
       return refused('malformed');
 
     const given = Buffer.from(signature, 'base64url');
-    if (given.length !== 32) return refused('malformed');
+    // Only the canonical text of a signature is taken: the last character of base64url holds unused bits, so
+    // without this check several texts would be the same ticket.
+    if (given.length !== 32 || given.toString('base64url') !== signature)
+      return refused('malformed');
     let signed = false;
     // Every key is tried, with no early exit, so the time does not say which key matched.
     for (const key of this.#keys) {
@@ -145,10 +153,16 @@ export class ModelTickets {
     const expiry = Number(expiryText);
     const nowSeconds = this.#now() / 1000;
     if (!(nowSeconds < expiry)) return refused('expired');
-    // A ticket of ours never ends later than this. One that does was made by something else that holds the key.
-    if (expiry > nowSeconds + MODEL_TICKET_MAX_SECONDS + 1) return refused('malformed');
-    if (versionId !== expected.versionId.toLowerCase()) return refused('wrong_version');
-    if (expected.userId !== undefined && userId !== expected.userId.toLowerCase())
+    // A ticket of ours never ends later than this (the slack is for the clocks of two replicas). One that does
+    // was made by something else that holds the key.
+    if (expiry > nowSeconds + MODEL_TICKET_MAX_SECONDS + MODEL_TICKET_CLOCK_SKEW_SECONDS)
+      return refused('malformed');
+    // The expectation comes from a request. A value that is not text is a refusal, never an exception.
+    const wanted: unknown = (expected as { versionId?: unknown } | null | undefined)?.versionId;
+    if (typeof wanted !== 'string' || versionId !== wanted.toLowerCase())
+      return refused('wrong_version');
+    const asking: unknown = (expected as { userId?: unknown }).userId;
+    if (asking !== undefined && (typeof asking !== 'string' || userId !== asking.toLowerCase()))
       return refused('wrong_user');
     return { ok: true, userId, versionId, expiresAt: new Date(expiry * 1000) };
   }

@@ -3,6 +3,7 @@ import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   MODEL_TICKET_DEFAULT_SECONDS,
+  MODEL_TICKET_CLOCK_SKEW_SECONDS,
   MODEL_TICKET_MAX_LENGTH,
   MODEL_TICKET_MAX_SECONDS,
   ModelTicketError,
@@ -122,10 +123,28 @@ describe('model ticket: expiry', () => {
 
   it('refuses a signed ticket that ends later than any ticket of ours could', () => {
     const { service } = tickets();
-    const far = forge(`${USER}.${VERSION}.${T0 / 1000 + MODEL_TICKET_MAX_SECONDS + 60}`);
+    const limit = T0 / 1000 + MODEL_TICKET_MAX_SECONDS + MODEL_TICKET_CLOCK_SKEW_SECONDS;
+    const far = forge(`${USER}.${VERSION}.${limit + 1}`);
     expect(service.verify(far, { versionId: VERSION })).toEqual({ ok: false, reason: 'malformed' });
     const edge = forge(`${USER}.${VERSION}.${T0 / 1000 + MODEL_TICKET_MAX_SECONDS}`);
     expect(service.verify(edge, { versionId: VERSION }).ok).toBe(true);
+  });
+
+  it('accepts a longest ticket from a replica whose clock is up to 60 s ahead', () => {
+    expect(MODEL_TICKET_CLOCK_SKEW_SECONDS).toBe(60);
+    const issuer = tickets([KEY], { now: T0 + 60_000 });
+    const { ticket } = issuer.service.issue(
+      { userId: USER, versionId: VERSION },
+      MODEL_TICKET_MAX_SECONDS,
+    );
+    const checker = tickets([KEY], { now: T0 });
+    expect(checker.service.verify(ticket, { versionId: VERSION }).ok).toBe(true);
+    // The slack is only on that bound: the end of the ticket itself is exact.
+    checker.clock.now = T0 + 60_000 + MODEL_TICKET_MAX_SECONDS * 1000;
+    expect(checker.service.verify(ticket, { versionId: VERSION })).toEqual({
+      ok: false,
+      reason: 'expired',
+    });
   });
 });
 
@@ -158,14 +177,26 @@ describe('model ticket: tampering', () => {
       if (ticket[i] === '.') continue;
       const changed = ticket.slice(0, i) + flip(ticket[i] as string) + ticket.slice(i + 1);
       if (changed === ticket) continue;
-      // The last character of base64url holds unused bits: such a flip may decode to the same signature.
-      const sameBytes =
-        i >= ticket.length - 1 &&
-        Buffer.from(changed.split('.')[2] as string, 'base64url').equals(
-          Buffer.from(signature, 'base64url'),
-        );
-      if (sameBytes) continue;
       expect(service.verify(changed, { versionId: VERSION }).ok, `character ${i}`).toBe(false);
+    }
+  });
+
+  it('takes one text per signature: the unused bits of the last character must be zero', () => {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = alphabet.indexOf(signature.slice(-1));
+    // 32 bytes are 43 characters, and the last one carries 4 bits of signature and 2 unused bits.
+    expect(last % 4).toBe(0);
+    for (const extra of [1, 2, 3]) {
+      const same = `${format}.${payload}.${signature.slice(0, -1)}${alphabet[last + extra]}`;
+      expect(
+        Buffer.from(same.split('.')[2] as string, 'base64url').equals(
+          Buffer.from(signature, 'base64url'),
+        ),
+      ).toBe(true);
+      expect(service.verify(same, { versionId: VERSION })).toEqual({
+        ok: false,
+        reason: 'malformed',
+      });
     }
   });
 
@@ -243,6 +274,26 @@ describe('model ticket: wrong version or user', () => {
       ok: false,
       reason: 'wrong_version',
     });
+  });
+
+  it('refuses an expectation that is not text, with no exception', () => {
+    for (const versionId of [undefined, null, 5, {}, [VERSION], true]) {
+      expect(service.verify(ticket, { versionId: versionId as unknown as string })).toEqual({
+        ok: false,
+        reason: 'wrong_version',
+      });
+    }
+    for (const expected of [undefined, null]) {
+      expect(service.verify(ticket, expected as unknown as { versionId: string })).toEqual({
+        ok: false,
+        reason: 'wrong_version',
+      });
+    }
+    for (const userId of [null, 5, {}, [USER]]) {
+      expect(
+        service.verify(ticket, { versionId: VERSION, userId: userId as unknown as string }),
+      ).toEqual({ ok: false, reason: 'wrong_user' });
+    }
   });
 
   it('is only for its own user when the caller says who is asking', () => {
