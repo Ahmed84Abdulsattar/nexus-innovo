@@ -221,6 +221,15 @@ nexus/
 │   │   └── src/
 │   │       ├── types/                # Project, Asset, Reading, Event, Status, Permission …
 │   │       ├── schemas/              # zod schemas (DTOs) shared by API and web
+│   │       │   ├── modules.ts        # phase 2: module keys, live fields, modules list, overview
+│   │       │   ├── spatial.ts        # phase 2: buildings, levels, zones (zone boundary shape rules)
+│   │       │   ├── bim.ts            # phase 2: model registry, model access, floor plans, source catalogue
+│   │       │   ├── daily-facts.ts    # phase 2: trips and manpower (counts only, dimension allow-lists)
+│   │       │   ├── materials.ts      # phase 2: materials table, import, column map, status tones
+│   │       │   ├── media.ts          # phase 2: cameras, stream tickets, the internal gateway routes
+│   │       │   ├── phase2-common.ts  # internal helpers of the six phase 2 files (orNull, lowerUuid, webUrl …)
+│   │       │   ├── problem-codes.ts  # PROBLEM_CODES (phase 1 and PHASE2_PROBLEM_CODES)
+│   │       │   └── audit.ts          # AUDIT_ACTIONS (phase 1 and PHASE2_AUDIT_ACTIONS), audit list DTOs
 │   │       ├── sync-run.ts           # integration.sync_run.details: SyncRunDetails (zod union per job), sync warnings
 │   │       ├── events-settings.ts    # events.* settings (ADR 0015): parseEventsSettings, ranges, safe fallbacks
 │   │       ├── event-redaction.ts    # redactEventPositions: position rule_params and messages of events (ADR 0015 §7)
