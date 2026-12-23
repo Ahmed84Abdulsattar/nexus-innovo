@@ -40,7 +40,8 @@ export const MIN_MAX_RUN_MS = 1_000;
  * - `cancelled`: the leader lock was lost or the worker is shutting down, and the body stopped.
  * - `failed`: the body threw.
  * - `abandoned`: the body did not stop within the grace time after its signal aborted. It may still be running.
- * - `skipped_overlap`: an abandoned body of an earlier tick is still running, so this tick did not start one.
+ * - `skipped_overlap`: an abandoned body of an earlier tick is still running, so this tick did not start one. From
+ *   the third such tick in a row the run also throws `JobStuckError`, so the scheduler logs an error.
  */
 export type JobRunStatus =
   'completed' | 'partial' | 'cancelled' | 'failed' | 'abandoned' | 'skipped_overlap';
@@ -52,12 +53,17 @@ export interface JobRunResult {
   durationMs: number;
   /** The limit this run had; absent when no body was started. */
   maxRunMs?: number;
+  /** `skipped_overlap` only: how many ticks in a row were skipped, this one included. */
+  consecutiveSkips?: number;
   /** Cleaned text (`sanitizeErrorText`): safe for a log line and for `sync_run.error`. */
   error?: string;
 }
 
 export interface JobCallOptions {
-  /** Default: the job's `callTimeoutMs`. Never longer than what is left of the run. */
+  /**
+   * Default: the job's `callTimeoutMs`. When the run has less time left than this, the run's limit ends the call
+   * (with `JobRunTimeoutError`), not a call timeout.
+   */
   timeoutMs?: number;
 }
 
@@ -154,10 +160,33 @@ export class JobAbandonedError extends Error {
   }
 }
 
-const REPORT_TIMEOUT_MS = 5_000;
+/**
+ * A tick found an abandoned body still running for the third time in a row, or more: the job is stuck. Thrown to
+ * the scheduler, which logs it at error level.
+ */
+export class JobStuckError extends Error {
+  override readonly name = 'JobStuckError';
+  constructor(
+    readonly job: string,
+    readonly consecutiveSkips: number,
+  ) {
+    super(`${job}: an abandoned run is still going, ${consecutiveSkips} ticks skipped in a row`);
+  }
+}
 
-function clampTimer(ms: number, min: number): number {
-  return Number.isFinite(ms) ? Math.min(MAX_TIMER_MS, Math.max(min, Math.floor(ms))) : min;
+const REPORT_TIMEOUT_MS = 5_000;
+/** Skipped ticks in a row from which the job is reported as stuck. */
+export const STUCK_AFTER_SKIPS = 3;
+
+/**
+ * A timer length within what `setTimeout` takes. A value that is not a finite number (NaN from a broken setting,
+ * Infinity) is refused: silently turning it into the shortest or the longest time would hide the mistake.
+ */
+function clampTimer(ms: number, min: number, what: string): number {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) {
+    throw new RangeError(`${what} is not a finite number of milliseconds`);
+  }
+  return Math.min(MAX_TIMER_MS, Math.max(min, Math.floor(ms)));
 }
 
 /** A timer as a promise that can be cleared. `unref` keeps a waiting timer from holding the process open. */
@@ -189,14 +218,25 @@ function aborted(signal: AbortSignal): { promise: Promise<void>; stop: () => voi
 /**
  * Wraps a job body with the isolation rules. Register the result with `SchedulerService.register`, like any job.
  * The returned `run` resolves for `completed`, `partial`, `cancelled` and `skipped_overlap`, and throws for
- * `failed` (the body's own error) and `abandoned` (`JobAbandonedError`): the scheduler logs a thrown run as failed.
+ * `failed` (the body's own error), `abandoned` (`JobAbandonedError`) and a third skipped tick in a row
+ * (`JobStuckError`): the scheduler logs a thrown run as failed, at error level.
  */
 export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
   const now = spec.now ?? Date.now;
-  const callTimeoutMs = clampTimer(spec.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS, 1);
-  const abortGraceMs = clampTimer(spec.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS, 0);
-  /** The body of an abandoned run that has not settled yet. While it is set, no new body starts. */
+  const callTimeoutMs = clampTimer(
+    spec.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
+    1,
+    'callTimeoutMs',
+  );
+  const abortGraceMs = clampTimer(spec.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS, 0, 'abortGraceMs');
+  /**
+   * The body of an abandoned run that has not settled yet. While it is set, no new body starts. It is state of
+   * THIS process: after a restart or a change of leader nothing of the old body is left running, so it starts
+   * empty, and a second instance is kept out by the leader lock, not by this.
+   */
   let zombie: Promise<void> | undefined;
+  /** Ticks in a row that found the abandoned body still running. */
+  let consecutiveSkips = 0;
 
   const report = async (result: JobRunResult): Promise<void> => {
     if (!spec.onResult) return;
@@ -220,9 +260,21 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
   const run = async (leaderSignal: AbortSignal): Promise<void> => {
     const startedAt = now();
     if (zombie) {
-      await report({ job: spec.name, status: 'skipped_overlap', startedAt, durationMs: 0 });
+      consecutiveSkips += 1;
+      await report({
+        job: spec.name,
+        status: 'skipped_overlap',
+        startedAt,
+        durationMs: 0,
+        consecutiveSkips,
+      });
+      // One or two skipped ticks are a slow stop. More means the job is stuck: say so at error level (the
+      // scheduler logs a thrown run as an error), on this tick and on every later one, until the body ends.
+      if (consecutiveSkips >= STUCK_AFTER_SKIPS)
+        throw new JobStuckError(spec.name, consecutiveSkips);
       return;
     }
+    consecutiveSkips = 0;
 
     if (leaderSignal.aborted) {
       await report({ job: spec.name, status: 'cancelled', startedAt, durationMs: 0 });
@@ -232,7 +284,11 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
     let maxRunMs: number;
     try {
       // Reading a setting is a call like any other: it may not hang the job.
-      maxRunMs = clampTimer(await settle(() => spec.maxRunMs(), callTimeoutMs), MIN_MAX_RUN_MS);
+      maxRunMs = clampTimer(
+        await settle(() => spec.maxRunMs(), callTimeoutMs),
+        MIN_MAX_RUN_MS,
+        'maxRunMs',
+      );
     } catch (error) {
       await report({
         job: spec.name,
@@ -245,7 +301,11 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
     }
 
     const controller = new AbortController();
-    const deadlineAt = startedAt + maxRunMs;
+    // The run's time starts HERE, after the limit was read (that read is awaited and can take time), and on the
+    // same tick the limit timer below is armed. A deadline counted from `startedAt` would lie before that timer
+    // fires, and a call cut to "what is left of the run" would end with a call timeout while the run goes on.
+    const deadlineAt = now() + maxRunMs;
+    const limit = timer(maxRunMs);
     let timedOut = false;
     const onLeaderAbort = (): void => controller.abort(new JobCancelledError(spec.name));
     // The limit may have been read from the database: the lock can be gone by now.
@@ -259,12 +319,15 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
       get timedOut() {
         return timedOut;
       },
-      call: (fn, options) =>
-        callWithTimeout(fn, controller.signal, () =>
-          Math.min(
-            clampTimer(options?.timeoutMs ?? callTimeoutMs, 1),
-            Math.max(1, deadlineAt - now()),
-          ),
+      // async: a bad `timeoutMs` rejects the call, it does not throw past the caller's `.catch`.
+      call: async (fn, options) =>
+        callWithTimeout(
+          fn,
+          controller.signal,
+          options?.timeoutMs === undefined
+            ? callTimeoutMs
+            : clampTimer(options.timeoutMs, 1, 'timeoutMs'),
+          () => deadlineAt - now(),
         ),
     };
 
@@ -277,7 +340,6 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
         (error: unknown): Settled => ({ ok: false, error }),
       );
 
-    const limit = timer(maxRunMs);
     const stop = aborted(controller.signal);
     const result: JobRunResult = {
       job: spec.name,
@@ -376,16 +438,23 @@ async function settle<T>(read: () => T | Promise<T>, timeoutMs: number): Promise
 /**
  * Runs `fn` with a signal that aborts at the timeout and when `runSignal` aborts. Settles by then even when `fn`
  * never does.
+ *
+ * When what is left of the run is not longer than the call's own timeout, NO call timer is armed: the run's limit
+ * comes first, and the run's abort ends the call with `JobRunTimeoutError`. One clock decides, so a call is never
+ * reported as "the source did not answer" when in truth the run's time was up.
  */
 async function callWithTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   runSignal: AbortSignal,
-  timeoutMs: () => number,
+  ms: number,
+  remainingMs: () => number,
 ): Promise<T> {
   runSignal.throwIfAborted();
-  const ms = timeoutMs();
   const controller = new AbortController();
-  const limit = timer(ms);
+  // The placeholder never settles and holds no timer: it only keeps the race below the same shape. It cannot
+  // leak, because the run's own limit timer (armed with `deadlineAt`) fires first and settles the race.
+  const limit =
+    remainingMs() > ms ? timer(ms) : { promise: new Promise<void>(() => {}), clear() {} };
   const stop = aborted(runSignal);
   const work = Promise.resolve().then(() => fn(controller.signal));
   work.catch(() => {}); // a rejection after the race was lost must not become an unhandled one
