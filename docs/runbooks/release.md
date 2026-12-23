@@ -10,7 +10,7 @@
 ## 1. How a release works
 
 1. You start `deploy-dev` by hand on `main`. It refuses a commit that is not on `main`, or whose `ci.yml` run after the push to `main` did not pass (a run cancelled by a newer push counts as not passed: start it again), and a GitHub environment that is not protected as in section 2.
-2. It builds the three images and scans them. A known high or critical problem that has a fix, or a secret in an image, stops it. It builds the web app with the addresses of dev.
+2. It builds the three images and scans them. A known high or critical problem that has a fix, or a secret in an image, stops it. The migrate image is also run once, as the release runs it, against an empty PostgreSQL 16 that lives for that step only (migrate, then seed, with `APP_ENV=dev`); without its `nexus.migrate.done` line nothing is pushed. It builds the web app with the addresses of dev.
 3. One job checks that the image files are the scanned ones and that the web app was built for this environment. Only then it signs in to Azure (OIDC, no stored credential), pushes the images and runs `infra/scripts/release.mjs`:
    1. checks the deployed settings (`docs/12` section 6). Dev must be on recorded DATOMS answers with at most a tenth of the quota (ADR 0005). An unsafe setting, or a setting that no template writes, stops the release before anything changes;
    2. prints the images that run now (the way back);

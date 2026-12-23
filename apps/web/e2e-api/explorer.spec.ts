@@ -211,8 +211,9 @@ for (const viewport of [
       expect(download.suggestedFilename()).toMatch(/^nexus-explorer-\d{4}-\d{2}-\d{2}\.csv$/);
       const file = await download.path();
       const text = readFileSync(file, 'utf8');
+      // readFileSync keeps the UTF-8 byte order mark the API puts first.
       expect(text.split('\r\n')[0]).toBe(
-        'asset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,resolution,min,avg,max,last,count,packets,expected_packets',
+        '\uFEFFasset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,resolution,min,avg,max,last,count,packets,expected_packets',
       );
       expect(text).toContain(`"${DG_NAME}"`);
       expect(text).toContain('"previous_period"');

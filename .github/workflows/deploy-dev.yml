@@ -71,6 +71,71 @@ jobs:
         run: docker build --file "$DOCKERFILE" --tag "nexus-$APP:$GITHUB_SHA" .
       - name: The image does not run as root
         run: test "$(docker image inspect --format '{{.Config.User}}' "nexus-$APP:$GITHUB_SHA")" = '65532:65532'
+      # The migrate image as the release runs it (no argument: migrate, then seed; APP_ENV=dev; TLS with the
+      # certificate checked; the password from PGPASSWORD), once, against an empty PostgreSQL 16 that lives for this
+      # step only. So an image that cannot do its job (a file missing from it, a seed that fails, the guard of
+      # server-wide statements) stops here, before anything is pushed. Nothing here is a real secret: the password
+      # and the certificate are made in this step and go away with the runner. The database is a container on its
+      # own network and not a `services:` entry, because it needs the certificate, and so that the api and worker
+      # builds do not start one.
+      - name: The migrate image migrates and seeds an empty database
+        if: matrix.app == 'migrate'
+        env:
+          POSTGRES_IMAGE: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        run: |
+          set -euo pipefail
+          tls="$RUNNER_TEMP/smoke-tls"
+          mkdir "$tls"
+          cleanup() {
+            docker rm --force --volumes smoke-migrate smoke-db > /dev/null 2>&1 || true
+            docker network rm nexus-smoke > /dev/null 2>&1 || true
+            sudo rm -rf "$tls"
+          }
+          trap cleanup EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=smoke-db' \
+            -addext 'subjectAltName=DNS:smoke-db' -keyout "$tls/server.key" -out "$tls/server.crt" 2> /dev/null
+          chmod 644 "$tls/server.crt"
+          # PostgreSQL wants its key owned by its own user (999 in the Debian image) and closed to others.
+          sudo chown 999:999 "$tls/server.key"
+          sudo chmod 600 "$tls/server.key"
+          # Read by name from the environment below, so it is on no command line and in no log.
+          POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export POSTGRES_PASSWORD
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          docker network create nexus-smoke > /dev/null
+          docker run --detach --name smoke-db --network nexus-smoke \
+            --env POSTGRES_PASSWORD --env POSTGRES_DB=nexus_smoke \
+            --volume "$tls/server.crt:/tls/server.crt:ro" --volume "$tls/server.key:/tls/server.key:ro" \
+            "$POSTGRES_IMAGE" \
+            -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key > /dev/null
+          # The server of the set-up phase does not listen on TCP, so this is true only for the real one.
+          ready=false
+          for _ in $(seq 1 60); do
+            if docker exec smoke-db pg_isready --quiet --host 127.0.0.1 --dbname nexus_smoke; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            docker logs smoke-db
+            echo 'The throw-away PostgreSQL did not start.' >&2
+            exit 1
+          fi
+          # The variables of infra/modules/migrateJob.bicep. NODE_EXTRA_CA_CERTS makes the certificate of this step
+          # a trusted one, so sslmode=verify-full is checked for real.
+          docker run --name smoke-migrate --network nexus-smoke \
+            --env NODE_ENV=production --env APP_ENV=dev --env PGPASSWORD \
+            --env 'DATABASE_ADMIN_URL=postgresql://postgres@smoke-db:5432/nexus_smoke?sslmode=verify-full' \
+            --env NODE_EXTRA_CA_CERTS=/tls/ca.crt --volume "$tls/server.crt:/tls/ca.crt:ro" \
+            "nexus-$APP:$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/smoke-migrate.log"
+          # The last line of a good run (db/docker/migrate-job.mjs); the alert "migrate job failed" reads the same.
+          tail -n 1 "$RUNNER_TEMP/smoke-migrate.log" | jq --exit-status '.event == "nexus.migrate.done"' > /dev/null
+          # And it did its work: the migrations are recorded and the database is marked as dev.
+          test "$(docker exec smoke-db psql --username postgres --dbname nexus_smoke --tuples-only --no-align \
+            --command "SELECT environment FROM public.nexus_environment")" = dev
+          test "$(docker exec smoke-db psql --username postgres --dbname nexus_smoke --tuples-only --no-align \
+            --command "SELECT count(*) > 0 FROM public.pgmigrations")" = t
       - name: Save
         id: save
         run: |

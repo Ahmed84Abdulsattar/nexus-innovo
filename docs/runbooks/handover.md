@@ -58,7 +58,8 @@ scripts/                 dev-local.mjs (pnpm dev:local), pg-local.ps1 (Windows P
                          gen-backlog.py, check-api-dist.mjs
 tests/                   load tests (k6)
 infra/                   Bicep for Azure dev and prod (runbooks/azure-environment.md); not deployed yet
-.github/workflows/ci.yml lint, format, typecheck, test, db:check, build, OpenAPI drift
+.github/workflows/ci.yml lint, format, typecheck, db:check, build, OpenAPI drift; the tests run in
+                         four parallel jobs (web, db, api, rest)
 .claude/agents/          the agent roles: architect, backend-api, database, datoms-integration,
                          devops, frontend, qa, security-reviewer
 ```
