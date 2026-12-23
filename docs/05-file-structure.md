@@ -245,6 +245,19 @@ nexus/
 │   ├── connectors/
 │   │   ├── core/                     # SourceConnector interface + Source* types
 │   │   └── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
+│   │   └── materials-sheet/          # the site store's materials list (ADR 0021): bytes in, rows or fixed codes out; no network, no fs
+│   │       ├── src/
+│   │       │   ├── column-map.ts     # MaterialsSheetColumnMap, the default map (= the template), checkMaterialsColumnMap
+│   │       │   ├── parse.ts          # parseMaterialsSheet: parsed | rejected (all row errors) | refused (fixed reason)
+│   │       │   ├── zip-guard.ts      # reads the .xlsx archive itself, with caps, BEFORE exceljs sees it (zip bombs, macros, DTD)
+│   │       │   ├── read-xlsx.ts      # exceljs: first visible sheet, stored values of formulas, no merged copies
+│   │       │   ├── read-csv.ts       # csv-parse: UTF-8 only, comma unless the caller gives a delimiter
+│   │       │   ├── validate.ts       # header row, columns, row checks → MATERIAL_ROW_ERROR_CODES
+│   │       │   ├── dates.ts          # date cells and ISO text → Dubai days; never guessed
+│   │       │   ├── template.ts       # buildMaterialsTemplate (.xlsx, .csv) from a column map
+│   │       │   ├── row-errors.ts     # capRowErrors, countRowErrorCodes (for the 422 answer and the audit row)
+│   │       │   └── limits.ts, raw-sheet.ts, types.ts
+│   │       └── test/                 # every fixture is made in the test run (helpers.ts); nothing real is stored
 │   ├── config/                       # shared eslint/tsconfig/vitest presets
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │

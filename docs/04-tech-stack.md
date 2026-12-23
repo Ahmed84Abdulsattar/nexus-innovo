@@ -48,6 +48,7 @@ Versions: use the current stable major at project start and pin exact versions i
 | Live push | `@azure/web-pubsub` (server SDK) | |
 | Logging / telemetry | **pino** (`nestjs-pino`) + **OpenTelemetry** → Azure Monitor (`@azure/monitor-opentelemetry`) | Correlation IDs. Not in the code yet (S8-02): the API and the worker use Nest's default logger |
 | Config | zod-validated env, `@azure/identity` + `@azure/keyvault-secrets` | The app fails fast if config is wrong |
+| Spreadsheet upload (materials, ADR 0021) | **exceljs 4.4.0** (`.xlsx`: read and the template) and **csv-parse 7.0.3** (`.csv`), both MIT and pinned exactly, only in `packages/connectors/materials-sheet`. Not the npm `xlsx` package (no longer updated on npm) | Untrusted input. The package reads the zip archive itself first, with caps (entries, unpacked size, rows, cells, shared strings, macros, DOCTYPE), and exceljs only sees a file that passed. Formulas are never evaluated. exceljs has had no release since 2023-10: an upgrade or a replacement is a reviewed change, and only `read-xlsx.ts` and `template.ts` import it |
 | Tests | **Vitest** (SWC), supertest, **Testcontainers** (real Postgres in tests), **k6** for load. `yaml` (dev only, `packages/shared`): the contract test reads the examples of `docs/proposals/phase2/openapi-phase2.yaml` | |
 
 ## Data
