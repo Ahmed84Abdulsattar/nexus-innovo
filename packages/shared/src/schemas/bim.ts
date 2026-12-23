@@ -334,8 +334,8 @@ export type AdminModelCreate = z.infer<typeof adminModelCreateSchema>;
  * Where a scene layer version is hosted (`bim.model_version.provider_ref`). `credentialRef` is the name of the
  * project's own ArcGIS credential in the secret store, one per project. Never a token or a secret.
  *
- * `serviceUrl` is checked for its form only: https, with no exception for this machine, no user name or password
- * and a length limit (`httpsUrl`). Which hosts a scene
+ * `serviceUrl` is checked for its form only: https, a named host (never localhost or an IP address), no user name
+ * or password and a length limit (`httpsUrl`). Which hosts a scene
  * layer may live on is an allow-list the API keeps (task P2-21): the API sends the project's token there.
  */
 export const modelArcgisRefSchema = z.strictObject({

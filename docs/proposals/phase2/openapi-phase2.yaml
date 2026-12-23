@@ -2714,7 +2714,7 @@ components:
         title: { type: string }
         format: { type: string, enum: [pdf] }
         pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
-        planVersion: { type: integer, format: int32 }
+        planVersion: { type: integer, format: int32, maximum: 2147483647 }
         sizeBytes: { type: [integer, 'null'] }
         sourceName: { type: string }
         sourceUpdatedAt: { type: [string, 'null'], format: date-time, description: 'When the source version was made.' }
@@ -2807,7 +2807,7 @@ components:
       properties:
         delivery: { const: arcgis_scene_layer }
         versionId: { type: string, format: uuid }
-        serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters.' }
+        serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
         token: { type: string, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
         expiresAt: { type: string, format: date-time }
     ModelAccessBlob:
@@ -2816,7 +2816,7 @@ components:
       properties:
         delivery: { const: blob_glb }
         versionId: { type: string, format: uuid }
-        baseUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters.' }
+        baseUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
         ticket: { type: string, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
         expiresAt: { type: string, format: date-time }
     ElementLink:
@@ -2864,7 +2864,7 @@ components:
           properties:
             host: { type: string, enum: [online, enterprise] }
             itemId: { type: string, pattern: '^[0-9a-f]{32}$' }
-            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only, with no exception for localhost. No user name or password. At most 2,000 characters. The API keeps the allow-list of hosts (P2-21).' }
+            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only, and the host is a name: never localhost or an IP address (IPv4 or IPv6). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused. The API keeps the allow-list of hosts (P2-21).' }
             credentialRef:
               type: string
               pattern: '^[a-z0-9-]{3,80}$'
@@ -3146,7 +3146,7 @@ components:
         sourceUpdatedAt: { type: [string, 'null'], format: date }
         changedFields:
           type: [object, 'null']
-          description: Keyed by a field of the column map, in camelCase (`package`, `status`, ...). Never `serialNo`, which is the identity of the row. Values as text.
+          description: Keyed by a field of the column map, in camelCase (`package`, `status`, ...). Never `serialNo`, which is the identity of the row. Values as text. A client drops any other key.
           propertyNames:
             enum: [package, status, description, supplier, lpoNumber, orderDate, requiredOnSiteDate, expectedDeliveryDate, sourceUpdatedAt, remarks]
           additionalProperties:
@@ -3267,7 +3267,7 @@ components:
       properties:
         sessionId: { type: string, format: uuid }
         protocol: { type: string, enum: [hls] }
-        url: { type: string, format: uri, maxLength: 2000, description: 'The gateway playlist address, https only (http for localhost). It holds a random path, never a camera or recorder address.' }
+        url: { type: string, format: uri, maxLength: 2000, description: 'The gateway playlist address, https only (http for localhost). It holds a random path, never a camera or recorder address. Printable ASCII only, and never trimmed: white space around it is refused.' }
         nativeUrl:
           type: [string, 'null']
           format: uri

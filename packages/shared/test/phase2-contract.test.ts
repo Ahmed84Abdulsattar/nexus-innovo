@@ -1396,7 +1396,37 @@ describe('fixes from the review of P2-01', () => {
       'http://127.0.0.1:8888/a',
       'HTTP://LOCALHOST:3001/a',
     ];
+    const TOO_LONG = `https://host.example/${'a'.repeat(2001 - 'https://host.example/'.length)}`;
+    // Refused only where an admin stores the address: this machine and every IP address.
+    const notANamedHost = [
+      'https://localhost/a',
+      'https://LOCALHOST:8443/a',
+      'https://fake.localhost/a',
+      'https://127.0.0.1/a',
+      'https://0.0.0.0/a',
+      'https://10.0.0.5/a',
+      'https://192.168.1.10:6443/a',
+      'https://169.254.169.254/latest/meta-data',
+    ];
     const bad = [
+      // Not printable ASCII: a Kelvin sign for a K, NEL, a zero-width space, a right-to-left override.
+      'https://\u212aost.example/a',
+      'https://host.example/a\u0085b',
+      'https://host.example/a\u200bb',
+      'https://host.example/a\u202eb',
+      'https://host.example/caf\u00e9',
+      // A host is letters, digits, dots and hyphens, with no empty label.
+      'https://host.example,evil.example/a',
+      'https://host_name.example/a',
+      'https://./a',
+      'https://a..b/a',
+      'https://.host.example/a',
+      'https://host.example./a',
+      // A port is 1 to 5 digits, up to 65535.
+      'https://host.example:/a',
+      'https://host.example:123456/a',
+      'https://host.example:99999/a',
+      'https://host.example:80a/a',
       'javascript:alert(1)',
       'data:text/html,<script>alert(1)</script>',
       'file:///etc/passwd',
@@ -1443,20 +1473,23 @@ describe('fixes from the review of P2-01', () => {
       'https://host.example/a b',
       'https://host.example/\ta',
       'https://host\u0000.example/a',
-      // 2,001 characters.
-      `https://host.example/${'a'.repeat(2001 - 'https://host.example/'.length)}`,
+      TOO_LONG,
       '//host.example/a',
       'not a url',
     ];
     expect(https[4]).toHaveLength(2000);
-    expect(bad.at(-3)).toHaveLength(2001);
+    expect(TOO_LONG).toHaveLength(2001);
     for (const [schema, value, key] of answers) {
-      for (const url of [...https, ...loopback]) accepts(schema, { ...value, [key]: url });
+      for (const url of [...https, ...loopback, ...notANamedHost]) {
+        accepts(schema, { ...value, [key]: url });
+      }
       for (const url of bad) refuses(schema, { ...value, [key]: url });
     }
     for (const [schema, value, key] of stored) {
       for (const url of https) accepts(schema, { ...value, [key]: url });
-      for (const url of [...bad, ...loopback]) refuses(schema, { ...value, [key]: url });
+      for (const url of [...bad, ...loopback, ...notANamedHost]) {
+        refuses(schema, { ...value, [key]: url });
+      }
     }
     refuses(shared.modelVersionManifestSchema, {
       ...sceneLayer,
@@ -1472,6 +1505,9 @@ describe('fixes from the review of P2-01', () => {
     expect(shared.modelArcgisRefSchema.parse(sent).serviceUrl).toBe(sent.serviceUrl);
     expect(
       at(z.toJSONSchema(shared.streamTicketSchema, { io: 'input' }), 'properties', 'url'),
+    ).toMatchObject({ type: 'string', format: 'uri', maxLength: 2000 });
+    expect(
+      at(z.toJSONSchema(shared.modelArcgisRefSchema, { io: 'input' }), 'properties', 'serviceUrl'),
     ).toMatchObject({ type: 'string', format: 'uri', maxLength: 2000 });
   });
 
@@ -1494,6 +1530,7 @@ describe('fixes from the review of P2-01', () => {
     };
     expect(own('FloorPlan')).toBe(1);
     expect(own('AdminFloorPlan')).toBe(0);
+    expect(base['maximum']).toBe(2147483647);
   });
 
   it('a page number, a version number and a file size have an upper limit, here and in the plan', () => {
