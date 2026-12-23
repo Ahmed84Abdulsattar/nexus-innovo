@@ -46,9 +46,13 @@ type Env = Readonly<Record<string, string | undefined>>;
 const blankToUndefined = (v: unknown): unknown => (typeof v === 'string' && v.trim() === '' ? undefined : v);
 
 /**
- * The zod fields of the settings above. The API spreads them into its own environment schema; the worker
- * and the db scripts use `parseDatabaseAuth`. AZURE_CLIENT_ID is read as plain text here because other
- * Azure libraries own it: it is checked only when the entra mode really uses it.
+ * The zod fields of the settings above. The worker and the db scripts read all three through
+ * `parseDatabaseAuth`. AZURE_CLIENT_ID is plain text here because other Azure libraries own it: this module
+ * checks that it is a GUID only when the entra mode really uses it (databaseAuthFromEnv).
+ *
+ * The API takes DATABASE_AUTH and DATABASE_ENTRA_CLIENT_ID from here and defines AZURE_CLIENT_ID itself, once,
+ * as an optional GUID (apps/api/src/config/env.ts): it also signs the telemetry in with it. Both definitions
+ * accept the same good values; the API only refuses a non-GUID earlier, in every mode.
  */
 export const databaseAuthEnvShape = {
   DATABASE_AUTH: z.preprocess(blankToUndefined, z.enum(['password', 'entra']).default('password')),

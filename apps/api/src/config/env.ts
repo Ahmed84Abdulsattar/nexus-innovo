@@ -196,10 +196,18 @@ const envSchema = z
     ),
     /**
      * DATABASE_AUTH (`password`, the default: DATABASE_URL as it is; `entra` in Azure: a Microsoft Entra
-     * token of the app's managed identity is the password), DATABASE_ENTRA_CLIENT_ID and AZURE_CLIENT_ID
-     * (docs/06 section 9; the rules are in @nexus/db entra-auth.ts).
+     * token of the app's managed identity is the password) and DATABASE_ENTRA_CLIENT_ID (docs/06 section 9; the
+     * rules are in @nexus/db entra-auth.ts).
      */
-    ...databaseAuthEnvShape,
+    DATABASE_AUTH: databaseAuthEnvShape.DATABASE_AUTH,
+    DATABASE_ENTRA_CLIENT_ID: databaseAuthEnvShape.DATABASE_ENTRA_CLIENT_ID,
+    /**
+     * Client id of the app's user-assigned identity in Container Apps (the templates set it). The one definition
+     * of this setting in the API, and stricter than the plain text of databaseAuthEnvShape: here it must be a
+     * GUID whenever it is set, because two things use it. It signs the telemetry in, and with DATABASE_AUTH=entra
+     * it is the identity of the database sign-in when DATABASE_ENTRA_CLIENT_ID is not set.
+     */
+    AZURE_CLIENT_ID: z.preprocess(blankToUndefined, z.guid().optional()),
     /** Comma-separated browser origins allowed by CORS (docs/04). Unset: local gets the Vite dev server, elsewhere none. */
     CORS_ALLOWED_ORIGINS: z.preprocess(blankToUndefined, z.string().optional()),
     /** Requests per user (Entra oid) per minute, and per client address per minute (flood guard). */
@@ -224,11 +232,6 @@ const envSchema = z
       z.string().optional(),
     ),
     /**
-     * The referrer-restricted ArcGIS browser key (docs/09 section 1), served to signed-in users by
-     * GET /v1/config. Optional: unset means the web shows "Map key not configured". The only
-     * credential the API ever returns to a browser. Key Vault in Azure.
-     */
-    /**
      * Optional. Set: request records go to Application Insights (common/observability/telemetry.ts).
      * Unset or blank: no telemetry code is loaded. Not a secret in Azure (the resource takes Entra tokens only).
      */
@@ -236,8 +239,11 @@ const envSchema = z
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().trim().optional(),
     ),
-    /** Client id of the app's user-assigned identity in Container Apps; signs the telemetry in. */
-    AZURE_CLIENT_ID: z.preprocess(blankToUndefined, z.guid().optional()),
+    /**
+     * The referrer-restricted ArcGIS browser key (docs/09 section 1), served to signed-in users by
+     * GET /v1/config. Optional: unset means the web shows "Map key not configured". The only
+     * credential the API ever returns to a browser. Key Vault in Azure.
+     */
     ARCGIS_API_KEY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().trim().optional(),
