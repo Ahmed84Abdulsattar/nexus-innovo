@@ -19,6 +19,18 @@ async function messages(filePath: string, code: string): Promise<string[]> {
     .map((m) => m.message);
 }
 
+/** Messages of the two rule ids that carry the connector test kit ban. */
+async function kitMessages(filePath: string, code: string): Promise<string[]> {
+  const [result] = await eslint.lintText(code, { filePath: root + filePath });
+  return (result?.messages ?? [])
+    .filter(
+      (m) =>
+        m.ruleId === '@typescript-eslint/no-restricted-imports' ||
+        m.ruleId === 'no-restricted-syntax',
+    )
+    .map((m) => m.message);
+}
+
 describe('import boundary rules', () => {
   describe('@arcgis/*', () => {
     const code = "import Map from '@arcgis/core/Map';\nexport const m = Map;\n";
@@ -95,6 +107,107 @@ describe('import boundary rules', () => {
       expect(await messages('packages/connectors/datoms/src/index.ts', core)).toHaveLength(0);
       expect(await messages('packages/testing/src/index.ts', core)).toHaveLength(0);
       expect(await messages('packages/testing/src/index.ts', code)).toHaveLength(1);
+    });
+  });
+  describe('the connector test kit (@nexus/connectors-core/testing, P2-04)', () => {
+    const KIT = '@nexus/connectors-core/testing';
+    const staticImport = `import { SyntheticCameraConnector } from '${KIT}';\nexport const c = SyntheticCameraConnector;\n`;
+    const SOURCE_FILES = [
+      'apps/worker/src/jobs/daily-facts-sync.job.ts',
+      'apps/worker/src/main.ts',
+      'apps/api/src/app.module.ts',
+      'apps/web/src/app/App.tsx',
+      'apps/web/src/components/map/arcgis/view.ts',
+      'packages/shared/src/index.ts',
+      'packages/testing/src/index.ts',
+      'packages/datoms-client/src/client.ts',
+      'packages/connectors/datoms/src/index.ts',
+      'packages/connectors/core/src/index.ts',
+      'packages/connectors/skadai/src/index.ts',
+      'db/src/index.ts',
+      'scripts/demo/import-materials.mjs',
+      'packages/datoms-client/scripts/check.ts',
+    ];
+
+    it('fails in the src folder of every app and package, and in scripts', async () => {
+      for (const file of SOURCE_FILES) {
+        const found = await kitMessages(file, staticImport);
+        expect(found, file).toHaveLength(1);
+        expect(found[0], file).toContain('test-only');
+      }
+    });
+
+    it('fails for every way of loading it: export from, a deeper path, import(), require(), a type import', async () => {
+      const file = 'apps/worker/src/jobs/camera-catalogue.job.ts';
+      const ways = [
+        `export * from '${KIT}';\n`,
+        `export { SyntheticCameraConnector } from '${KIT}';\n`,
+        `import type { SyntheticDailyFactDay } from '${KIT}';\nexport type T = SyntheticDailyFactDay;\n`,
+        `import { AUTODESK_SHAPED_FIXTURE } from '${KIT}/fixtures/autodesk.js';\nexport const f = AUTODESK_SHAPED_FIXTURE;\n`,
+        `export const kit = await import('${KIT}');\n`,
+        `export const load = () => import('${KIT}/index.js');\n`,
+        `export const kit = require('${KIT}');\n`,
+        `export type T = import('${KIT}').SyntheticDailyFactDay;\n`,
+        // A relative path into the folder is the same thing.
+        `import { drain } from '../../../../packages/connectors/core/testing/index.js';\nexport const d = drain;\n`,
+        `export const kit = await import('../../../../packages/connectors/core/testing/index.js');\n`,
+      ];
+      for (const code of ways) expect(await kitMessages(file, code), code).toHaveLength(1);
+    });
+
+    it('fails from the core package own src, by a relative path', async () => {
+      const file = 'packages/connectors/core/src/index.ts';
+      for (const code of [
+        "export * from '../testing/index.js';\n",
+        "import { drain } from '../testing/contract/checks.js';\nexport const d = drain;\n",
+        "export const kit = await import('../testing/index.js');\n",
+      ]) {
+        expect(await kitMessages(file, code), code).toHaveLength(1);
+      }
+      const deeper = 'packages/connectors/core/src/catalogue/sync.ts';
+      expect(await kitMessages(deeper, "export * from '../../testing/index.js';\n")).toHaveLength(
+        1,
+      );
+    });
+
+    it('passes in test files, where the kit is meant to be used', async () => {
+      for (const file of [
+        'apps/worker/test/daily-facts-sync.test.ts',
+        'packages/connectors/core/test/contract-synthetic.test.ts',
+        'packages/connectors/skadai/test/contract.test.ts',
+      ]) {
+        expect(await kitMessages(file, staticImport), file).toHaveLength(0);
+      }
+      const relative = "import { drain } from '../testing/index.js';\nexport const d = drain;\n";
+      expect(
+        await kitMessages('packages/connectors/core/test/contract-synthetic.test.ts', relative),
+      ).toHaveLength(0);
+    });
+
+    it('does not catch other imports: the core package itself, @nexus/testing, a local testing file', async () => {
+      const ok = [
+        [
+          'apps/worker/src/jobs/x.job.ts',
+          "import type { DailyFactConnector } from '@nexus/connectors-core';\nexport type T = DailyFactConnector;\n",
+        ],
+        [
+          'apps/api/src/app.module.ts',
+          "import { createTestDatabase } from '@nexus/db/testing';\nexport const c = createTestDatabase;\n",
+        ],
+        ['db/src/index.ts', "export * from './testing.js';\n"],
+        ['apps/web/src/app/App.tsx', "export const m = await import('./pages/Home');\n"],
+        ['packages/shared/src/index.ts', "export * from './schemas/index.js';\n"],
+      ] as const;
+      for (const [file, code] of ok) expect(await kitMessages(file, code), file).toHaveLength(0);
+    });
+
+    it('keeps the other bans of a folder: the kit rule adds to them', async () => {
+      const arcgis = "import Map from '@arcgis/core/Map';\nexport const m = Map;\n";
+      expect(await messages('apps/worker/src/main.ts', arcgis)).toHaveLength(1);
+      const datoms =
+        "import { DatomsClient } from '@nexus/datoms-client';\nexport const c = DatomsClient;\n";
+      expect(await messages('packages/connectors/core/src/index.ts', datoms)).toHaveLength(1);
+      expect(await messages('packages/connectors/datoms/src/index.ts', datoms)).toHaveLength(0);
     });
   });
 });
