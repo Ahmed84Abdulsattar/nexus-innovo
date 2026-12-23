@@ -1843,12 +1843,12 @@ classDiagram
 
 Used in: `packages/connectors/core` (interfaces), `packages/connectors/skadai`, `biometric-<vendor>`, `hikvision`, `autodesk-forma`, `apps/worker/src/jobs/daily-facts-sync.job.ts`, `camera-catalogue.job.ts`, `bim-source-sync.job.ts`. The same idea serves model delivery: one `ModelDelivery` strategy per `delivery` value inside the `bim` module, so the registry does not care where the 3D files live.
 
-Interface sketch (the final names are fixed in task P2-04; ADR 0020 uses the same ones):
+The interfaces as built in task P2-04 (`packages/connectors/core/src/`; ADR 0020 uses the same names). The full types, and where they differ from the first sketch of this section, are in `docs/07b-other-sources.md` sections 1 and 2.
 
 ```ts
 export interface ConnectorHealth {
   ok: boolean;
-  checkedAt: string;
+  checkedAt: Date;
   code?: string; // a fixed code, never a vendor message
 }
 
@@ -1859,8 +1859,16 @@ export interface DailyFactConnector {
   readDailyFacts(
     window: { fromDay: string; toDay: string; siteExternalId?: string },
     options?: { signal?: AbortSignal },
-  ): AsyncIterable<SourceDailyFactPage>; // each page says whether the day's read is complete
+  ): AsyncIterable<SourceDailyFactPage>;
   health(options?: { signal?: AbortSignal }): Promise<ConnectorHealth>;
+}
+
+export interface SourceDailyFactPage {
+  timeZone: string; // the IANA zone the days are in
+  facts: SourceDailyFact[];
+  completedDays: SourceDailyFactDay[]; // the site and day pairs whose read became complete with this page
+  invalidRows: number;
+  attempts: number;
 }
 
 export interface SourceDailyFact {
@@ -1868,17 +1876,23 @@ export interface SourceDailyFact {
   day: string; // YYYY-MM-DD in the page's time zone
   metric: string; // as the source names it
   grain: string; // manpower: total | company | trade | company_trade. trips: the dimension set
-  dims: Record<string, string>; // as reported; keys must be in the module's allow-list
+  dims: { vehicleClass?: string; direction?: string; gate?: string; company?: string; trade?: string }; // a closed type
   value: number;
-  extra?: { manHours?: number }; // only from the source's own report
-  origin: 'source' | 'counted';
-  final: boolean;
-  sourceUpdatedAt?: string; // the source's own update time, when it has one
+  manHours?: number; // only from the source's own report
+  valueOrigin: 'source' | 'counted';
+  sourceUpdatedAt?: Date; // the source's own update time, when it has one
+}
+
+export interface SourceDailyFactDay {
+  siteExternalId: string;
+  day: string;
+  final?: boolean; // only when the source itself says the day is closed
+  sourceUpdatedAt?: Date;
 }
 
 export interface CameraConnector {
   readonly sourceSystem: string;
-  // each camera carries its streamRef (recorder reference and channel); there is no separate call
+  // each camera carries its streamRef ({ recorderRef, channel }: no address, no account); there is no separate call
   listCameras(options?: { signal?: AbortSignal }): Promise<SourceCameraCatalogue>;
   health(options?: { signal?: AbortSignal }): Promise<ConnectorHealth>;
   readEvents?(window: SourceEventWindow, options?: ReadEventsOptions): AsyncIterable<SourceEventPage>;
@@ -1890,19 +1904,22 @@ export interface ModelSourceConnector {
   walkFolders(
     project: { externalId: string; hubExternalId: string; region?: string },
     from?: { folderExternalId: string },
-    options?: { signal?: AbortSignal; maxDepth?: number; fileTypes?: string[] },
+    options?: { signal?: AbortSignal; maxDepth?: number; fileTypes?: readonly string[] },
   ): AsyncIterable<SourceModelItemPage>; // the last page says whether the walk was complete
-  listVersions(item: { externalId: string }, options?: { signal?: AbortSignal }): Promise<SourceModelVersion[]>;
+  listVersions(
+    item: { externalId: string; project: SourceModelProjectRef },
+    options?: { signal?: AbortSignal },
+  ): Promise<SourceModelVersion[]>;
   downloadVersion(
-    version: { externalId: string },
+    version: { externalId: string; project: SourceModelProjectRef },
     options: { signal?: AbortSignal; maxBytes: number },
   ): Promise<NodeJS.ReadableStream>;
   health(options?: { signal?: AbortSignal }): Promise<ConnectorHealth>;
 }
 ```
 
-- `SourceDailyFact` has no field that can hold a person. That is the type-level guard for manpower.
-- `dims` is an open record, so the type alone is not enough. **A contract test in the kit checks that every key a connector returns is inside the module's allow-list** (`vehicleClass`, `direction`, `gate` for trips; `company`, `trade` for manpower), and the job drops and counts any other key.
+- `SourceDailyFact`, `SourceDailyFactDay` and `SourceDailyFactPage` have no field that can hold a person or a plate. A type-level guard test pins their keys (`packages/connectors/core/test/daily-fact-page.guard.test.ts`).
+- `dims` is a closed type whose keys are the allow-lists (`vehicleClass`, `direction`, `gate` for trips; `company`, `trade` for manpower). A type cannot stop an object with an extra key at run time, so **a contract test in the kit checks that every key a connector returns is inside the module's allow-list**, and the job drops and counts any other key.
 - `ModelSourceConnector` has no method that writes and none that starts a conversion.
 
 ### 11.2 Repository with `withProjectScope`

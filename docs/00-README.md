@@ -12,6 +12,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 05 | `05-file-structure.md` | Where every file goes, routes, naming, ownership |
 | 06 | `06-database.md` + `../db/schema.sql` | Schema, partitions, rollups, queries, sizing |
 | 07 | `07-datoms-integration.md` | DATOMS endpoints, limits, credit math, client behaviour, worker jobs |
+| 07b | `07b-other-sources.md` | Phase 2 sources other than DATOMS: the connector interfaces, counts-only rule, request budget, job isolation, the test-only kit, how to add a connector |
 | 08 | `08-auth-and-access.md` | Entra ID, roles, permissions, project scope, security |
 | 09 | `09-map-arcgis.md` | ArcGIS map: portfolio and project maps, 2D/satellite/3D, wrapper |
 | 10 | `10-api-design.md` | REST endpoints, conventions, live push messages |
