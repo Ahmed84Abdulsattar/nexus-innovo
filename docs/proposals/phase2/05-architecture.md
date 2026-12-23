@@ -1905,13 +1905,13 @@ export interface ModelSourceConnector {
   listProjects(options?: { signal?: AbortSignal }): AsyncIterable<SourceModelProjectPage>;
   walkFolders(
     project: { externalId: string; hubExternalId: string; region?: string },
-    from?: { folderExternalId: string },
+    from?: { folderExternalId: string; path: string }, // path: the start folder's own absolute path
     options?: { signal?: AbortSignal; maxDepth?: number; fileTypes?: readonly string[] },
-  ): AsyncIterable<SourceModelItemPage>; // the last page says whether the walk was complete
+  ): AsyncIterable<SourceModelItemPage>; // every page: completedFolders; the last page: whether the walk was complete
   listVersions(
     item: { externalId: string; project: SourceModelProjectRef },
     options?: { signal?: AbortSignal },
-  ): Promise<SourceModelVersion[]>;
+  ): Promise<SourceModelVersionList>; // { versions, skippedInvalid }
   downloadVersion(
     version: { externalId: string; project: SourceModelProjectRef },
     options: { signal?: AbortSignal; maxBytes: number },

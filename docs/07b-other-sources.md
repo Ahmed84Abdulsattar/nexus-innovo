@@ -67,7 +67,7 @@ A fact (`SourceDailyFact`):
 | `siteExternalId`  | The source's own site id. Linked to a project through `core.project_source`; an unknown site becomes a linking to-do item.      |
 | `day`             | `YYYY-MM-DD` in the page's time zone.                                                                                           |
 | `metric`          | The figure as the source names it (`trips`, `headcount`).                                                                       |
-| `grain`           | Manpower: `total`, `company`, `trade` or `company_trade`. Trips: `total` or the dimension keys joined with `_`.                 |
+| `grain`           | Manpower: `total`, `company`, `trade` or `company_trade`. Trips: `total` when `dims` is empty, otherwise the keys of `dims` as written here (**camelCase**: `vehicleClass`, `direction`, `gate`), in that order, joined with `_`: `vehicleClass_direction_gate`, `direction_gate`, `gate`. The grain always matches `dims`; the contract test checks it. |
 | `dims`            | The dimension values. Keys come from the module's allow-list only (below).                                                      |
 | `value`           | A whole number, 0 or more.                                                                                                      |
 | `manHours`        | Only when the source's own report gives it. Nexus never works it out.                                                           |
@@ -91,7 +91,7 @@ What the types cannot stop: a connector that puts a person's name into a text va
 
 ### 1.2 `CameraConnector`: the list only
 
-`listCameras()` returns one whole walk: `{ cameras, total?, complete, invalidRows, capped, incompleteReason? }`. `complete` follows the rule of the site list: the whole list was read, no row was invalid, nothing was capped, and the cameras seen equal the total. A camera is counted as missed, and later retired, only after a complete walk.
+`listCameras()` returns one whole walk: `{ cameras, total?, complete, invalidRows, capped, incompleteReason?, attempts }`. `attempts` is the HTTP requests the walk took, retries included, for a per-run call budget. `complete` follows the rule of the site list: the whole list was read, no row was invalid, nothing was capped, and the cameras seen equal the total. A camera is counted as missed, and later retired, only after a complete walk.
 
 A camera carries `externalId`, `name`, `siteExternalId?`, `sourceState?` (as reported), `canPlayback?` and `streamRef?`.
 
@@ -104,8 +104,8 @@ A camera carries `externalId`, `name`, `siteExternalId?`, `sourceState?` (as rep
 | Method                                     | Returns                                                                                                    |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `listProjects()`                           | Pages of projects over all hubs. The last page has `last: true` and says whether the list was `complete`.  |
-| `walkFolders(project, from?, options?)`    | Pages of folders and files below `from` (or the project's root), a parent always before its children. `options`: `maxDepth`, `fileTypes`. The last page says whether the walk was `complete`; a walk cut by `maxDepth` is not. |
-| `listVersions(item)`                       | The versions of one file.                                                                                  |
+| `walkFolders(project, from?, options?)`    | Pages of folders and files, a parent always before its children. Without `from`: the whole project, and the top folders are items too (no parent). With `from` (`{ folderExternalId, path }`): what is below that folder; the folder itself is not returned again. `options`: `maxDepth`, `fileTypes`. Every page has `completedFolders`; the last page says whether the walk was `complete`. |
+| `listVersions(item)`                       | `{ versions, skippedInvalid }`: the versions of one file, and how many rows of the answer were dropped as unusable. When it is not 0 the list may miss a version, and the job does not move "the newest version" on from it. |
 | `downloadVersion(version, { maxBytes })`   | The stored bytes as a stream. `maxBytes` is required; a larger file is refused.                            |
 | `health()`                                 | As above.                                                                                                  |
 
@@ -113,6 +113,9 @@ A camera carries `externalId`, `name`, `siteExternalId?`, `sourceState?` (as rep
 - **No person is carried.** A version has `externalId`, `versionNo`, `sourceCreatedAt?`, `sizeBytes?`, `authoringVersion?`, `hasDerivative?`. Who saved it is dropped inside the connector. The guard test pins these keys too.
 - **Items are retired only after a complete walk.** The job never inserts a model version (ADR 0018).
 - `listVersions` and `downloadVersion` take the project with the item (`{ externalId, project }`): the source needs the project id and the hub's region for both calls.
+- **`path` is always absolute from the project's root**, the item's own name included, parts joined with `/` (`Project Files/Models/Tower.rvt`). It is the same in a walk of the whole project and in a walk from one folder: that is why `from` carries the start folder's own `path`.
+- **`completedFolders` says which folders were read to the end**, page by page, like `completedDays` of a daily fact page. It lists a folder when the items directly in it (not what lies below them) have all been yielded. A walk that is cut by `maxDepth`, by the run's time limit or by an error is not `complete`, but the folders it lists are finished: what is missing from one of them may be counted as missed. A folder that is not listed changes nothing. A walk that ends with an error hands over its held-back page first, so nothing finished is lost.
+- **`maxDepth` counts levels below the start.** The items directly below the start are level 1 (in a walk of the whole project: the top folders). A folder on level `maxDepth` is listed and not opened.
 
 ## 2. Where the code differs from the sketch in `05` section 11.1
 
@@ -127,6 +130,9 @@ ADR 0020 names the interfaces and their methods; the code uses exactly those nam
 | "each page says whether the day's read is complete"      | `completedDays: SourceDailyFactDay[]` on the page                  | A page can hold several sites and days, and an empty day must be reportable.                                               |
 | `checkedAt: string`, `sourceUpdatedAt?: string`          | `Date`                                                             | As every other time in `packages/connectors/core` (`SourceReading.ts`, `SourceEvent.occurredAt`).                          |
 | `listVersions(item: { externalId })`, same for download  | `{ externalId, project }`                                          | The source's versions and download calls need the project id and the region.                                               |
+| `listVersions` returns `SourceModelVersion[]`            | `{ versions, skippedInvalid }`                                     | A dropped row must be visible: a list that silently misses a version would move "newest version" wrongly.                  |
+| `walkFolders(…, from?: { folderExternalId })`            | `from?: { folderExternalId, path }`, and `completedFolders` on every page | Paths are absolute from the project's root in every walk, and a cut walk can still say which folders it finished.    |
+| "It is a dev dependency" (ADR 0020 decision 15, `05` section 5.2) | A sub-path export of `@nexus/connectors-core`, `./testing`, not a package of its own | P2-04 asks for the kit inside `packages/connectors/core/testing`, and the worker needs the core package at run time, so a dev-only dependency on the whole package is not possible. What the ADR wants still holds, by other means: the entry points at TypeScript source outside `dist`, `files` ships only `dist`, the folder is in `.dockerignore`, it needs `vitest`, and lint bans it outside tests (section 6). |
 | No field for the time zone                               | `timeZone` on the page                                             | The sketch says "in the page's time zone"; the page now says which.                                                        |
 
 ## 3. Counting rule
@@ -154,14 +160,14 @@ budget.noteRateLimited('folders', response.headers.get('retry-after'));
 
 | Rule                 | How                                                                                                                                                              |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Classes              | Each endpoint class has its own limits and its own count. A used-up class does not stop another. A source with no classes uses one class.                        |
+| Classes              | Each endpoint class has its own limits and its own count. A used-up class does not stop another (a 429 does, see below). A source with no classes uses one class. |
 | Per-minute rate      | A sliding 60-second window per class.                                                                                                                            |
 | Daily limit          | A sliding 24-hour window per class, kept as one counter per minute and counted on the safe side (a request counts for up to one minute longer than exact).       |
 | Share                | Every limit is multiplied by `share` (more than 0, at most 1), rounded down, never below 1. `setShare` applies a changed setting to the next request.            |
-| 429 with Retry-After | `noteRateLimited(class, header)` pauses the class for as long as the header says: seconds or an HTTP date. A missing or unusable header pauses for 60 s. A value above 24 hours is cut to 24 hours. A later, smaller value never shortens a running pause. `{ allClasses: true }` pauses the whole source. **A connector pauses the whole key on every 429 until the vendor's documents say its limits are per endpoint** (Q383, answered 2026-12-23). |
-| Asking               | `check` (counts nothing), `tryAcquire` (counts when allowed), `acquire` (waits up to `maxWaitMs`, default 0, and honours a `signal`).                            |
+| 429 with Retry-After | `noteRateLimited(class, header)` pauses **every class of the source** for as long as the header says: seconds or an HTTP date. A 429 may be for the whole key, and that is the safe reading (Q383, answered 2026-12-23). `{ scope: 'class' }` pauses only the class named: an opt-in, for a vendor whose documents say its limits are counted per endpoint. A missing or unusable header pauses for 60 s. The pause is never shorter than 1 s (a header of 0 or a past date still pauses), and a value above 24 hours is cut to 24 hours. A later, smaller value never shortens a running pause. |
+| Asking               | `check` (counts nothing), `tryAcquire` (counts when allowed), `acquire` (counts when there is room; otherwise waits only if room appears within `maxWaitMs` of the call, default 0, else throws at once; honours a `signal`). |
 | Refusal              | `RequestBudgetExceededError` (recognised by `name`) with the class, the reason (`per_minute`, `per_day`, `retry_after`) and the time room appears. The job skips the step and tries on a later tick. It is not a failure of the source. |
-| Restart              | `snapshot()` gives the counts of the last 24 hours and the running pauses as JSON; `restore()` takes them back. **The job keeps the snapshot in `integration.cursor`, per source and endpoint class**, after each run, and restores it at start, so a restart does not forget the day (Q381, answered 2026-12-23). |
+| Restart              | `snapshot()` gives the counts of the last 24 hours and the running pauses as JSON; `restore()` takes them back, **once per budget** (counts are added, so a second snapshot is ignored and `restore` returns false). A minute up to one minute in the future is accepted, for a clock that ran ahead. **The job keeps the snapshot in `integration.cursor`, per source and endpoint class**, after each run, and restores it at start, so a restart does not forget the day (Q381, answered 2026-12-23). |
 
 The budget knows no vendor. The class names and the source's limits are written in the connector's own package. **DATOMS does not use it:** its credit budget stays in `packages/datoms-client` (`07` section 4).
 
@@ -172,9 +178,9 @@ All jobs run in the leader, side by side as async tasks. `apps/worker/src/common
 | Rule             | How                                                                                                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Own schedule     | Each job has its own interval on its own scheduler timer. No job waits for another to finish.                                                                                       |
-| No overlap       | A job that is still running is not started again. This holds even for a body the runner gave up on: the next ticks are skipped (`skipped_overlap`) until that body really ends.      |
-| Per-call timeout | `context.call(fn, { timeoutMs })` gives `fn` an `AbortSignal` and settles at the timeout whatever `fn` does. Default 10 s; pass 60 s (`DOWNLOAD_CALL_TIMEOUT_MS`) for a file download. A call is never longer than what is left of the run. |
-| Maximum run time | Each job has a limit, read at the start of every run: a default in code beside the job, which the setting `job.<name>.max_run_seconds` can override. The task that registers the job adds the setting (Q382, answered 2026-12-23). At the limit the run's signal aborts. The job stops, keeps what is complete, and the run is `partial`. |
+| No overlap       | A job that is still running is not started again. This holds even for a body the runner gave up on: the next ticks are skipped (`skipped_overlap`, with `consecutiveSkips`) until that body really ends. **From the third skipped tick in a row the run throws `JobStuckError`, so the scheduler logs it at error level**, on that tick and every later one. |
+| Per-call timeout | `context.call(fn, { timeoutMs })` gives `fn` an `AbortSignal` and settles at the timeout whatever `fn` does. Default 10 s; pass 60 s (`DOWNLOAD_CALL_TIMEOUT_MS`) for a file download. When the run has less time left than the call's timeout, the run's limit ends the call (`JobRunTimeoutError`), not a call timeout: one clock decides. A timeout that is not a finite number is refused. |
+| Maximum run time | Each job has a limit, read at the start of every run: a default in code beside the job, which the setting `job.<name>.max_run_seconds` can override. The task that registers the job adds the setting (Q382, answered 2026-12-23). The run's time starts once the limit has been read. At the limit the run's signal aborts. The job stops, keeps what is complete, and the run is `partial`. A limit that is not a finite number fails the run before any body starts. |
 | Never stuck | A body that ignores the abort is abandoned after a grace time (5 s). The scheduler is free again and logs the run as failed. Reading the job's own settings (the interval, the run limit) has the call timeout too. |
 | Own budget       | Each source has its own `RequestBudget` (section 4).                                                                                                                                |
 | Complete reads   | A day of facts, a camera list or a folder is replaced or retired only after its read was complete (section 1).                                                                      |
@@ -201,9 +207,11 @@ this.scheduler.register(
 );
 ```
 
-How a tick can end (`JobRunResult.status`): `completed`, `partial` (time limit reached, work kept), `cancelled` (leader lost or shutdown), `failed` (the body threw), `abandoned` (the body ignored the abort), `skipped_overlap`. `onResult` is called once per tick with the status, the duration and cleaned error text (`sanitizeErrorText`).
+How a tick can end (`JobRunResult.status`): `completed`, `partial` (time limit reached, work kept), `cancelled` (leader lost or shutdown), `failed` (the body threw), `abandoned` (the body ignored the abort), `skipped_overlap`. From the third `skipped_overlap` in a row the run also throws `JobStuckError`. `onResult` is called once per tick with the status, the duration and cleaned error text (`sanitizeErrorText`).
 
 **The DATOMS jobs are not changed.** `catalogue-sync`, `live-poll`, `asset-state`, `events-sync`, `rollup` and `maintenance` are registered as before and do not use the runner. A test registers a hanging job beside a 60-second job on the real scheduler and checks that the 60-second job runs on every minute for an hour.
+
+**Database work needs its own timeout.** `context.call` watches what is inside it. A database statement a job runs outside `context.call` is not watched, and the job shares the connection pool with `live-poll`: a statement that hangs holds a connection the 60-second poll may need. Every phase 2 job therefore sets `statement_timeout` (and `lock_timeout`) on its transactions, or runs its database work inside `context.call`. The time limit of the run aborts the signal, but only a statement timeout frees the connection.
 
 **A limit of the design.** Nothing inside one Node process can stop code that blocks the event loop (a long loop with no `await`). Connectors do I/O only, and anything heavy is done page by page. Reading a stream to its end belongs inside `context.call`: a stream handed out of the call is no longer watched by its timeout.
 
@@ -221,10 +229,10 @@ How a tick can end (`JobRunResult.status`): `completed`, `partial` (time limit r
 
 **The kit cannot reach run time** (ADR 0020 decision 15: no sample data in any running Nexus):
 
-1. **Lint.** `packages/config/eslint/boundaries.js` forbids importing the kit from the `src` folder of every app and every package, and from every script folder (the demo CLI included). It covers `import`, `export … from`, `import()`, `require()` and type imports, by package name and by relative path. Tests: `packages/config/test/boundaries.test.ts`.
-2. **Not shipped.** The kit is outside `dist`, and the package's `files` list holds only `dist`. `pnpm deploy`, which builds the worker image, copies only `files`. The image has no kit.
+1. **Lint.** `packages/config/eslint/boundaries.js` bans importing the kit in **every file of the repository** and allows it in three places only: `**/test/**`, `**/*.test.ts` and the kit's own folder. There is no list of folders to keep up to date: a new app, package or script folder is covered the day it is made. The ban covers `import`, `export … from`, `import()`, `require()` and type imports, by package name and by relative path. Tests: `packages/config/test/boundaries.test.ts`.
+2. **Not shipped.** The kit is outside `dist`, and the package's `files` list holds only `dist`. `pnpm deploy`, which builds the worker image, copies only `files`. The folder is also in `.dockerignore`, so it is not even in the build context. The image has no kit.
 3. **Not loadable.** The kit is TypeScript source that imports `vitest`, a dev dependency no image has.
-4. **No switch.** No setting, no environment variable and no feature flag names the kit or a synthetic connector. `packages/config/test/test-kit-isolation.test.ts` reads every run-time source file and fails if one mentions the kit in any form.
+4. **No switch.** No setting, no environment variable and no feature flag names the kit or a synthetic connector. `packages/config/test/test-kit-isolation.test.ts` reads every code and configuration file of the repository except tests and the kit, and fails if one mentions the kit in any form. Only two files may name it, to keep it out: the lint rule and `.dockerignore`.
 
 A module with no real source connected has no tab. The demo runs real connectors against a throwaway database, or does not show the module.
 
@@ -233,15 +241,16 @@ A module with no real source connected has no tab. The demo runs real connectors
 1. **One package per source:** `packages/connectors/<source>/` (workspace name `@nexus/connectors-<source>`). All knowledge of the source lives there: URLs, field names, limits, error codes, the mapping to the `Source*` types. Only `apps/worker` may import it (lint).
 2. **Implement one interface** from `@nexus/connectors-core`. Do not widen an interface for one source; if a source needs something new, that is an ADR.
 3. **Map in one file** (`src/mapping.ts`), built against the vendor's document or sample. For a daily fact source: drop every field that names a person or a vehicle in that file, count there when the source has no total, and set `valueOrigin`.
-4. **Budget:** create one `RequestBudget` with the source's classes and limits, written in the package. Ask before every request; report every 429 with its `Retry-After`. Retry 5xx with backoff and jitter; never retry 400, 401 or 403.
+4. **Budget:** create one `RequestBudget` with the source's classes and limits, written in the package. Ask before every request; report every 429 with its `Retry-After` (it pauses the whole source unless the vendor's documents say limits are per endpoint, section 4). Retry 5xx with backoff and jitter; never retry 400, 401 or 403.
 5. **Timeouts and signals:** every request takes the `signal` it was given. Never start a request after the signal aborted.
-6. **Health:** one cheap read-only request, a fixed code on failure.
-7. **Tests in the package:**
+6. **Errors carry fixed messages, never the vendor's text.** A connector throws its own error classes with a fixed message and a fixed code (the HTTP status, a short reason). It never copies the body, a header or a message of the vendor's answer into an error: the text of an error is stored (`sync_run.error`) and shown on the admin health screen, and a vendor's error body can hold a person's name, a plate, an address or a token. `sanitizeErrorText` is the second line of defence, not the first.
+7. **Health:** one cheap read-only request, a fixed code on failure.
+8. **Tests in the package:**
    - run the kit's contract test against the connector with a fake transport: `describeDailyFactConnectorContract('<source>', () => ({ connector, window }))`;
    - unit tests of the mapping against recorded answers in `fixtures/` (tokens, headers and personal data removed);
    - no live call in a test.
-8. **Wire it in the worker** through a provider, as `worker-connector.ts` does for DATOMS. The job is written against the interface and registered with `isolatedJob`. The connector is chosen by configuration and by which sources are enabled in `core.source_system`; a job never names a connector package.
-9. **Sites are linked by data:** add the source to `core.source_system` in a migration (not enabled), and let admins link its sites through `core.project_source`. No site or project is named in code, configuration or a migration.
-10. **Docs:** add a section for the source to this document (endpoints, limits, access model, what is not verified), and its secrets to `.env.example` by name only.
+9. **Wire it in the worker** through a provider, as `worker-connector.ts` does for DATOMS. The job is written against the interface and registered with `isolatedJob`. The connector is chosen by configuration and by which sources are enabled in `core.source_system`; a job never names a connector package.
+10. **Sites are linked by data:** add the source to `core.source_system` in a migration (not enabled), and let admins link its sites through `core.project_source`. No site or project is named in code, configuration or a migration.
+11. **Docs:** add a section for the source to this document (endpoints, limits, access model, what is not verified), and its secrets to `.env.example` by name only.
 
-A review fails a connector that: returns a person or a plate in any field, names a project or a site, writes to the source, imports the kit from `src`, or runs outside the job runner.
+A review fails a connector that: returns a person or a plate in any field, puts a vendor's message into an error, names a project or a site, writes to the source, imports the kit from `src`, or runs outside the job runner.
