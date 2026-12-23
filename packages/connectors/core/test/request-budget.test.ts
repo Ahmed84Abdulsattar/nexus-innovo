@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_RETRY_AFTER_MS,
   MAX_RETRY_AFTER_MS,
+  MIN_PAUSE_MS,
   RequestBudget,
   RequestBudgetExceededError,
   parseRetryAfter,
@@ -205,9 +206,23 @@ describe('RequestBudget: endpoint classes', () => {
 });
 
 describe('RequestBudget: 429 with Retry-After', () => {
-  it('pauses the class for the seconds the header says, although the counts have room', () => {
-    const r = rig({ folders: { perMinute: 300 }, versions: { perMinute: 800 } });
+  it('pauses every class by default: a 429 may be for the whole key (Q383)', () => {
+    const r = rig({ projects: {}, folders: {}, versions: {} });
     expect(r.budget.noteRateLimited('folders', '30')).toBe(T0 + 30_000);
+    for (const cls of ['projects', 'folders', 'versions'] as const) {
+      expect(r.budget.check(cls), cls).toMatchObject({
+        allowed: false,
+        reason: 'retry_after',
+        retryAtMs: T0 + 30_000,
+      });
+    }
+    r.advance(30_000);
+    for (const cls of r.budget.classNames) expect(r.budget.tryAcquire(cls).allowed).toBe(true);
+  });
+
+  it('with scope class it pauses only that class, for the seconds the header says, although the counts have room', () => {
+    const r = rig({ folders: { perMinute: 300 }, versions: { perMinute: 800 } });
+    expect(r.budget.noteRateLimited('folders', '30', { scope: 'class' })).toBe(T0 + 30_000);
     expect(r.budget.tryAcquire('folders')).toEqual({
       allowed: false,
       reason: 'retry_after',
@@ -255,10 +270,34 @@ describe('RequestBudget: 429 with Retry-After', () => {
     expect(r.budget.noteRateLimited('api', '300')).toBe(T0 + 300_000);
   });
 
-  it('can pause every class when the 429 was for the whole key', () => {
+  it('a Retry-After of 0 or a past date still pauses for the minimum of one second (S4)', () => {
+    for (const header of [
+      '0',
+      0,
+      new Date(T0 - 60_000).toUTCString(),
+      new Date(T0).toUTCString(),
+    ]) {
+      const r = rig({ a: {}, b: {} });
+      expect(r.budget.noteRateLimited('a', header), String(header)).toBe(T0 + MIN_PAUSE_MS);
+      expect(r.budget.check('a')).toMatchObject({
+        allowed: false,
+        reason: 'retry_after',
+        waitMs: 1_000,
+      });
+      expect(r.budget.check('b').allowed).toBe(false);
+      r.advance(999);
+      expect(r.budget.check('a').allowed).toBe(false);
+      r.advance(1);
+      expect(r.budget.check('a').allowed).toBe(true);
+    }
+    expect(MIN_PAUSE_MS).toBe(1_000);
+  });
+
+  it('a pause of one class and a pause of all keep the longer end for each class', () => {
     const r = rig({ a: {}, b: {} });
-    r.budget.noteRateLimited('a', 10, { allClasses: true });
-    expect(r.budget.check('a').allowed).toBe(false);
+    r.budget.noteRateLimited('a', 120, { scope: 'class' });
+    expect(r.budget.noteRateLimited('b', 10)).toBe(T0 + 10_000);
+    expect(r.budget.check('a')).toMatchObject({ retryAtMs: T0 + 120_000 });
     expect(r.budget.check('b')).toMatchObject({ reason: 'retry_after', retryAtMs: T0 + 10_000 });
   });
 
@@ -374,7 +413,7 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
     expect(r.take('api', 5)).toBe(5);
     r.advance(MINUTE);
     expect(r.take('api', 5)).toBe(3);
-    r.budget.noteRateLimited('other', '600');
+    r.budget.noteRateLimited('other', '600', { scope: 'class' });
     const saved = JSON.parse(JSON.stringify(r.budget.snapshot())) as ReturnType<
       typeof r.budget.snapshot
     >;
@@ -384,7 +423,7 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
       classes: { api: { perMinute: 5, perDay: 8 }, other: { perMinute: 5 } },
       now: r.now,
     });
-    fresh.restore(saved);
+    expect(fresh.restore(saved)).toBe(true);
     expect(fresh.check('api')).toMatchObject({ allowed: false, reason: 'per_day' });
     expect(fresh.usage('api')).toMatchObject({ lastDay: 8 });
     expect(fresh.check('other')).toMatchObject({ allowed: false, reason: 'retry_after' });
@@ -403,7 +442,7 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
   });
 
   it('ignores a broken or hostile snapshot', () => {
-    const r = rig({ api: { perMinute: 5, perDay: 50 } });
+    const fresh = () => rig({ api: { perMinute: 5, perDay: 50 } });
     const bad = [
       null,
       'text',
@@ -416,15 +455,53 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
         },
       },
     ];
-    for (const snapshot of bad) r.budget.restore(snapshot as never);
-    expect(r.budget.usage('api')).toMatchObject({ lastMinute: 0, lastDay: 0 });
-    expect(r.budget.check('api').allowed).toBe(true);
+    for (const snapshot of bad) {
+      const r = fresh();
+      r.budget.restore(snapshot as never);
+      expect(r.budget.usage('api'), JSON.stringify(snapshot)).toMatchObject({
+        lastMinute: 0,
+        lastDay: 0,
+      });
+      expect(r.budget.check('api').allowed).toBe(true);
+    }
     // A pause from stored data is bounded like a header.
+    const r = fresh();
     r.budget.restore({
       takenAtMs: T0,
       classes: { api: { minuteCounts: [], pausedUntilMs: T0 + 900 * DAY } },
     });
     expect(r.budget.usage('api').pausedUntilMs).toBe(T0 + MAX_RETRY_AFTER_MS);
+  });
+
+  it('restores once only: a second snapshot would count the same requests twice (N3)', () => {
+    const r = rig({ api: { perDay: 10 } });
+    const snapshot = {
+      takenAtMs: T0,
+      classes: { api: { minuteCounts: [[T0, 4]] as [number, number][] } },
+    };
+    // An unusable snapshot is not "the one": a good one may still follow.
+    expect(r.budget.restore(null as never)).toBe(false);
+    expect(r.budget.restore(snapshot)).toBe(true);
+    expect(r.budget.restore(snapshot)).toBe(false);
+    expect(r.budget.restore(snapshot)).toBe(false);
+    expect(r.budget.usage('api').lastDay).toBe(4);
+  });
+
+  it('accepts a minute up to one minute in the future (clock skew), and nothing later (S4)', () => {
+    const count = (minute: number): number => {
+      const r = rig({ api: { perDay: 100 } });
+      r.budget.restore({ takenAtMs: T0, classes: { api: { minuteCounts: [[minute, 7]] } } });
+      return r.budget.usage('api').lastDay;
+    };
+    expect(count(T0)).toBe(7);
+    expect(count(T0 + MINUTE)).toBe(7);
+    expect(count(T0 + 2 * MINUTE)).toBe(0);
+    // The skewed minute still counts toward the day, and leaves the window like any other.
+    const r = rig({ api: { perDay: 7 } });
+    r.budget.restore({ takenAtMs: T0, classes: { api: { minuteCounts: [[T0 + MINUTE, 7]] } } });
+    expect(r.budget.check('api')).toMatchObject({ allowed: false, reason: 'per_day' });
+    r.advance(DAY + 2 * MINUTE);
+    expect(r.budget.check('api').allowed).toBe(true);
   });
 
   it('a huge stored count costs no memory and no time', () => {

@@ -21,6 +21,13 @@ const DAY_MS = 86_400_000;
 export const MAX_RETRY_AFTER_MS = DAY_MS;
 /** The pause after a 429 that carries no usable `Retry-After`. */
 export const DEFAULT_RETRY_AFTER_MS = MINUTE_MS;
+/**
+ * The shortest pause after any 429. A `Retry-After` of 0, or a date already past, would otherwise be no pause at
+ * all, and a connector that retries at once after a 429 hammers a source that has just said "too many".
+ */
+export const MIN_PAUSE_MS = 1_000;
+/** How far in the future a restored minute may lie: the clock of the process that wrote the snapshot may run ahead. */
+const RESTORE_CLOCK_SKEW_MS = MINUTE_MS;
 
 /** The source's own limits of one endpoint class. An absent limit is not enforced. */
 export interface RequestBudgetClassLimits {
@@ -80,15 +87,20 @@ export interface RequestBudgetSnapshot {
 export interface AcquireOptions {
   signal?: AbortSignal;
   /**
-   * The longest the caller is willing to wait. Default 0: do not wait, throw at once. A refusal that would take
-   * longer throws `RequestBudgetExceededError` without waiting at all.
+   * The longest the whole `acquire` call may wait, counted from the moment it was called (not per attempt).
+   * Default 0: never wait. When room would appear only after this time, the call throws
+   * `RequestBudgetExceededError` at once: it does not wait first and then give up.
    */
   maxWaitMs?: number;
 }
 
 export interface RateLimitedOptions {
-  /** The 429 was for the whole key, not for one class: pause every class. */
-  allClasses?: boolean;
+  /**
+   * What the 429 pauses. Default `all`: EVERY class of the source, because a 429 may be for the whole key and
+   * that is the safe reading (Q383). `class` pauses only the class named: use it only when the vendor's documents
+   * say its limits are counted per endpoint.
+   */
+  scope?: 'all' | 'class';
 }
 
 /**
@@ -106,6 +118,12 @@ export class RequestBudgetExceededError extends Error {
   }
 }
 
+/**
+ * Two windows, two forms. The minute window keeps exact times, so room appears at the exact millisecond the
+ * oldest request turns 60 s old. The day window keeps one count per minute (at most 1,440 numbers per class
+ * whatever the volume); a whole bucket leaves the window only when its END is 24 h old, so the day count is
+ * never too low: a request counts up to one minute longer than exact, never shorter.
+ */
 interface ClassState {
   limits: RequestBudgetClassLimits;
   /** Start times of the requests of the last 60 s, oldest first. At most `perMinute` long when that limit is set. */
@@ -146,6 +164,7 @@ export class RequestBudget<C extends string = string> {
   private readonly now: () => number;
   private readonly defaultRetryAfterMs: number;
   private currentShare = 1;
+  private restored = false;
 
   constructor(options: RequestBudgetOptions<C>) {
     this.now = options.now ?? Date.now;
@@ -204,9 +223,11 @@ export class RequestBudget<C extends string = string> {
   }
 
   /**
-   * Counts one request, waiting for room when the wait is at most `maxWaitMs`. Throws
-   * `RequestBudgetExceededError` when it is longer (a used-up daily limit, a long pause), and the signal's reason
-   * when the signal aborts.
+   * Counts one request. When the class has room now, it returns at once. When it has none, it waits until room
+   * appears, but only if that moment is at most `maxWaitMs` after this call started; otherwise it throws
+   * `RequestBudgetExceededError` without waiting (with the default `maxWaitMs` of 0: on every refusal). If another
+   * caller took the room while this one waited, the check is made again against the same total. It rejects with
+   * the signal's reason when the signal aborts, before or during the wait. A refused or aborted call counts nothing.
    */
   async acquire(endpointClass: C, options: AcquireOptions = {}): Promise<void> {
     const state = this.state(endpointClass);
@@ -228,9 +249,11 @@ export class RequestBudget<C extends string = string> {
   }
 
   /**
-   * Call on every 429. Pauses the class (or every class) for as long as `Retry-After` says: seconds or an HTTP
-   * date, as the header value. A missing or unusable value pauses for the default. A pause is never shortened by a
-   * later, smaller value. Returns the time (epoch ms) the pause ends.
+   * Call on every 429. Pauses EVERY class of the source (or, with `scope: 'class'`, only the one named) for as
+   * long as `Retry-After` says: seconds or an HTTP date, as the header value. A missing or unusable value pauses
+   * for the default. The pause is never shorter than `MIN_PAUSE_MS` (a value of 0 or a past date still pauses for
+   * 1 s) and is never shortened by a later, smaller value. Returns the time (epoch ms) the pause of the named
+   * class ends.
    */
   noteRateLimited(
     endpointClass: C,
@@ -239,8 +262,9 @@ export class RequestBudget<C extends string = string> {
   ): number {
     const own = this.state(endpointClass);
     const now = this.now();
-    const until = now + (parseRetryAfter(retryAfter, now) ?? this.defaultRetryAfterMs);
-    for (const state of options.allClasses ? this.states.values() : [own]) {
+    const wait = parseRetryAfter(retryAfter, now) ?? this.defaultRetryAfterMs;
+    const until = now + Math.max(MIN_PAUSE_MS, wait);
+    for (const state of options.scope === 'class' ? [own] : this.states.values()) {
       state.pausedUntilMs = Math.max(state.pausedUntilMs, until);
     }
     return own.pausedUntilMs;
@@ -283,12 +307,18 @@ export class RequestBudget<C extends string = string> {
    * and unusable entries are ignored (the snapshot is stored data, not trusted input). The minute window is rebuilt
    * on the safe side: every request of a restored minute counts until that minute is 60 s old. `usage().lastMinute`
    * of a class with no per-minute limit starts again at 0.
+   *
+   * ONCE per budget: counts are added, so a second snapshot would count the same requests twice. Returns true
+   * when the snapshot was taken, false when it was not usable or one was taken before (nothing changes then).
+   * A minute up to one minute in the future is accepted (the clock that wrote it may run ahead).
    */
-  restore(snapshot: RequestBudgetSnapshot): void {
+  restore(snapshot: RequestBudgetSnapshot): boolean {
     const now = this.now();
-    if (typeof snapshot !== 'object' || snapshot === null) return;
+    if (this.restored) return false;
+    if (typeof snapshot !== 'object' || snapshot === null) return false;
     const classes: unknown = snapshot.classes;
-    if (typeof classes !== 'object' || classes === null) return;
+    if (typeof classes !== 'object' || classes === null) return false;
+    this.restored = true;
     for (const [name, saved] of Object.entries(classes as Record<string, unknown>)) {
       const state = this.states.get(name);
       if (!state || typeof saved !== 'object' || saved === null) continue;
@@ -301,7 +331,7 @@ export class RequestBudget<C extends string = string> {
           if (!Array.isArray(entry)) continue;
           const [minute, count] = entry as unknown[];
           if (!isCount(minute) || !isCount(count) || count === 0) continue;
-          if (minute > now || minute % MINUTE_MS !== 0) continue;
+          if (minute > now + RESTORE_CLOCK_SKEW_MS || minute % MINUTE_MS !== 0) continue;
           state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + count);
           // The exact times are not kept: place them at the end of their minute (the safe side).
           const at = Math.min(now, minute + MINUTE_MS - 1);
@@ -325,6 +355,7 @@ export class RequestBudget<C extends string = string> {
       }
       this.prune(state, now);
     }
+    return true;
   }
 
   private state(endpointClass: string): ClassState {
@@ -415,6 +446,8 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
       },
       Math.min(MAX_TIMER_MS, ms),
     );
+    // A wait for room must not keep the process alive at shutdown: the job's own signal ends it.
+    timer.unref?.();
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
