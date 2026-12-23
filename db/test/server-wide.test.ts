@@ -22,11 +22,29 @@ const KNOWN_OTHER_SOURCES = ['/usr/bin/tini-static', '/out/package.json', '/out/
  * It fails closed: a line it does not fully understand throws, so that no file can get into the image without
  * `copyAsTheImage` putting it in front of the guard. Every COPY must be `COPY --from=build <sources> <to>`, and every
  * source either a plain path below `/repo/db/` or one of KNOWN_OTHER_SOURCES. ADD is refused: it reads the build context.
+ * So are an `# escape=` directive (it changes what ends a line), a final stage built on an earlier stage (its files
+ * come without a COPY) and a destination with a `..` part.
  */
 function finalStageDbCopies(dockerfileText: string): { from: string; to: string }[] {
-  const lines = dockerfileText.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
+  if (/^\s*#\s*escape\s*=/im.test(dockerfileText)) {
+    throw new Error('A `# escape=` directive is not allowed: this reader knows only the backslash.');
+  }
+  // Comment lines go first, as Docker does it: one inside a continued instruction does not end it.
+  const text = dockerfileText
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*#/.test(l))
+    .join('\n');
+  const lines = text.replace(/\\\n/g, ' ').split('\n');
   const start = lines.findLastIndex((l) => /^\s*FROM\s/i.test(l));
   if (start < 0) throw new Error('The Dockerfile has no FROM line.');
+  // `FROM [--platform=x] <image> [AS <name>]`. An earlier stage is named by its AS name or by its number.
+  const fromWords = (l: string): string[] => l.trim().split(/\s+/).slice(1).filter((w) => !w.startsWith('--'));
+  const earlier = lines.slice(0, start).filter((l) => /^\s*FROM\s/i.test(l)).map(fromWords);
+  const stageNames = earlier.flatMap((w, i) => [String(i), ...(w[1]?.toUpperCase() === 'AS' && w[2] ? [w[2].toLowerCase()] : [])]);
+  const base = fromWords(lines[start]!)[0];
+  if (base === undefined || stageNames.includes(base.toLowerCase())) {
+    throw new Error(`The final stage must start from an image, not from an earlier stage: ${lines[start]!.trim()}`);
+  }
   const copies: { from: string; to: string }[] = [];
   for (const raw of lines.slice(start + 1)) {
     const line = raw.trim();
@@ -41,6 +59,7 @@ function finalStageDbCopies(dockerfileText: string): { from: string; to: string 
     }
     const to = paths.pop();
     if (to === undefined || paths.length === 0) throw new Error(`COPY without a source and a destination: ${line}`);
+    if (to.split(/[\\/]/).includes('..')) throw new Error(`COPY destination with a \`..\` part: ${line}`);
     for (const from of paths) {
       if (KNOWN_OTHER_SOURCES.includes(from)) continue;
       const below = from.startsWith('/repo/db/') ? from.slice('/repo/db/'.length).replace(/\/$/, '') : '';
@@ -85,6 +104,8 @@ describe('the reader of db/Dockerfile fails closed', () => {
           'COPY --from=build /repo/db/migrations ./migrations',
           'COPY --from=build \\\n  /repo/db/seeds/a.sql \\\r\n  /repo/db/seeds/b.sql \\\n  ./seeds/',
           'copy --from=build /repo/db/roles.sql ./roles.sql',
+          '# COPY /repo ./',
+          'COPY --from=build \\\n  # a comment inside a continued instruction does not end it\n  /repo/db/docker/a.mjs ./docker/a.mjs',
         ),
       ),
     ).toEqual([
@@ -92,6 +113,7 @@ describe('the reader of db/Dockerfile fails closed', () => {
       { from: 'seeds/a.sql', to: './seeds/' },
       { from: 'seeds/b.sql', to: './seeds/' },
       { from: 'roles.sql', to: './roles.sql' },
+      { from: 'docker/a.mjs', to: './docker/a.mjs' },
     ]);
   });
 
@@ -113,10 +135,37 @@ describe('the reader of db/Dockerfile fails closed', () => {
     ['a second flag', 'COPY --from=build --parents /repo/db/seeds ./seeds'],
     ['a source only', 'COPY --from=build /repo/db/seeds'],
     ['ADD', 'ADD db/seeds ./seeds'],
+    ['a source hidden behind a comment line', 'COPY --from=build /repo/db/roles.sql \\\n# note\n  /repo/db ./'],
+    ['a destination that climbs', 'COPY --from=build /repo/db/roles.sql ../roles.sql'],
+    ['a destination that climbs in the middle', 'COPY --from=build /out/dist ./a/../../dist'],
   ])('refuses %s', (_name, line) => {
     expect(() => finalStageDbCopies(stage('COPY --from=build /repo/db/migrations ./migrations', line))).toThrow(
       /COPY|ADD/,
     );
+  });
+
+  it.each([
+    ['at the top', '# escape=`\nFROM node AS build\nFROM distroless\nCOPY --from=build /repo/db/roles.sql ./roles.sql'],
+    ['spaced and in capitals', '#  ESCAPE = `\nFROM distroless'],
+  ])('an escape directive is refused: %s', (_name, text) => {
+    expect(() => finalStageDbCopies(text)).toThrow('escape=');
+  });
+
+  it.each([
+    ['by its name', 'FROM node AS build\nCOPY . .\nFROM build'],
+    ['by its name in another case, with a platform', 'FROM node AS Build\nFROM --platform=linux/amd64 build AS final'],
+    ['by its number', 'FROM node\nFROM 0'],
+    ['a middle stage', 'FROM node AS build\nFROM build AS all\nFROM all'],
+  ])('a final stage built on an earlier stage is refused: %s', (_name, text) => {
+    expect(() => finalStageDbCopies(`${text}\nCOPY --from=build /repo/db/roles.sql ./roles.sql`)).toThrow(
+      'not from an earlier stage',
+    );
+  });
+
+  it('a final stage from an image whose name is no earlier stage is read', () => {
+    expect(finalStageDbCopies('FROM node AS build\nFROM build-base:1\nCOPY --from=build /repo/db/roles.sql ./r.sql')).toEqual([
+      { from: 'roles.sql', to: './r.sql' },
+    ]);
   });
 
   it('a Dockerfile without FROM is refused', () => {
