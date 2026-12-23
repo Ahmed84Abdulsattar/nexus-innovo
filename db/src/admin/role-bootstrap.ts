@@ -396,11 +396,65 @@ export async function grantAdminOption(
   return granted;
 }
 
+/**
+ * The other direction of grantAdminOption (review S-2): takes ADMIN OPTION on the three Nexus roles back from
+ * every login this login gave it to. migrate() runs it when the job signs in with Entra and names no password
+ * administrator any more, which is the state after the way back is closed and password logins are off again
+ * (docs/runbooks/database-entra-auth.md section 7, step 3). Only the grantor can take a grant back, and nobody
+ * can sign in as the migrate identity by hand, so the job does it.
+ *
+ * It touches nothing but its own grants: memberships granted by another role stay, and so does the plain
+ * membership (only the right to grant the role goes). It never uses CASCADE: when the login has itself granted a
+ * role (the password logins of the apps still exist), PostgreSQL refuses, nothing changes, and a line says what to
+ * do. That is not an error of the migration. Idempotent. Returns the roles it was taken back on.
+ */
+export async function revokeAdminOption(
+  client: pg.Client,
+  options: RoleBootstrapSeams & { log?: ((message: string) => void) | undefined } = {},
+): Promise<string[]> {
+  const roles = options.roles ?? NEXUS_ROLES;
+  const log = options.log ?? ((): void => undefined);
+  const revoked: string[] = [];
+  await withBootstrapLock(client, async () => {
+    const res = await client.query<{ role: string; statement: string }>(
+      `SELECT r.rolname AS role,
+              format('REVOKE ADMIN OPTION FOR %I FROM %I GRANTED BY %I', r.rolname, m.rolname, current_user) AS statement
+       FROM pg_auth_members a
+       JOIN pg_roles r ON r.oid = a.roleid
+       JOIN pg_roles m ON m.oid = a.member
+       JOIN pg_roles g ON g.oid = a.grantor
+       WHERE r.rolname = ANY ($1::text[]) AND a.admin_option
+         AND g.rolname = current_user AND m.rolname <> current_user
+       ORDER BY r.rolname, m.rolname`,
+      [[roles.migrator, roles.api, roles.worker]],
+    );
+    for (const row of res.rows) {
+      try {
+        await client.query(row.statement);
+      } catch (error) {
+        log(
+          `NOT taken back: ADMIN OPTION on ${row.role}, held by a login that ${ADMIN_LOGIN_SETTING} no longer names (${reasonOf(error)}). ` +
+            'Drop the password logins of the apps first, then run the job again (docs/runbooks/database-entra-auth.md section 7, step 3).',
+        );
+        continue;
+      }
+      revoked.push(row.role);
+      log(`took ADMIN OPTION on ${row.role} back from a login that ${ADMIN_LOGIN_SETTING} no longer names`);
+    }
+  });
+  return revoked;
+}
+
 export interface PrepareRolesOptions extends RoleBootstrapSeams {
   /** DATABASE_AUTH=entra, `up` only: the two app logins that become members of nexus_api and nexus_worker. */
   appLogins?: AppLogins | undefined;
   /** DATABASE_AUTH=entra, `up` only: the password administrator login of the server, when it has one. */
   adminLogin?: string | undefined;
+  /**
+   * DATABASE_AUTH=entra, `up`, and no administrator login named: take back the ADMIN OPTION this login gave
+   * earlier (revokeAdminOption). Ignored when `adminLogin` is set.
+   */
+  takeBackAdminOption?: boolean | undefined;
   log?: ((message: string) => void) | undefined;
 }
 
@@ -411,7 +465,8 @@ export interface PrepareRolesOptions extends RoleBootstrapSeams {
  *      when it exists, is an administrator of the server (adminLoginProblem). A problem stops the run here;
  *   2. bootstrapRoles: the three roles, this login may SET ROLE, the rights on the database;
  *   3. grantAppRoles and grantAdminOption, only when the caller names the logins. migrate() names them only for
- *      `up` with DATABASE_AUTH=entra: taking a migration back grants nothing;
+ *      `up` with DATABASE_AUTH=entra: taking a migration back grants nothing. With no administrator login named
+ *      there, revokeAdminOption takes back what an earlier run gave;
  *   4. SET ROLE nexus_migrator. The caller's connection stays in that role.
  */
 export async function prepareRoles(client: pg.Client, options: PrepareRolesOptions = {}): Promise<void> {
@@ -430,6 +485,8 @@ export async function prepareRoles(client: pg.Client, options: PrepareRolesOptio
   }
   if (adminLogin !== undefined) {
     for (const granted of await grantAdminOption(client, adminLogin, { ...seams, log })) log(`granted ${granted}`);
+  } else if (options.takeBackAdminOption === true) {
+    await revokeAdminOption(client, { ...seams, log });
   }
   await client.query(`SET ROLE ${quoteIdent((options.roles ?? NEXUS_ROLES).migrator)}`);
 }

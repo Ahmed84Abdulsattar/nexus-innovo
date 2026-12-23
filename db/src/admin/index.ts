@@ -26,6 +26,8 @@ export {
   MIGRATOR_ROLE,
   parseAdminLogin,
   parseAppLogins,
+  prepareRoles,
+  revokeAdminOption,
   type AppLogins,
 } from './role-bootstrap.js';
 export {

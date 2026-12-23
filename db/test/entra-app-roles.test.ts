@@ -12,6 +12,7 @@ import {
   parseAdminLogin,
   parseAppLogins,
   prepareRoles,
+  revokeAdminOption,
   type NexusRoleNames,
 } from '../src/admin/role-bootstrap.js';
 import { testDatabaseAdminUrl } from '../src/testing.js';
@@ -531,6 +532,62 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the role steps of the migra
       expect(await memberships([padmin])).toEqual([]);
       // The advisory lock was released.
       expect(await grantAdminOption(migClient, padmin, seams)).toHaveLength(3);
+    });
+  });
+
+  describe('revokeAdminOption (S-2: after the way back)', () => {
+    it('takes back the ADMIN OPTION this login gave, and nothing else', async () => {
+      await grantAppRoles(migClient, logins, seams);
+      await grantAdminOption(migClient, padmin, seams);
+      // A grant by somebody else: the administrator used its right once. It is no dependency of ours once revoked.
+      const lines: string[] = [];
+      const log = (line: string): void => void lines.push(line);
+      expect(await revokeAdminOption(migClient, { ...seams, log })).toEqual(roleList);
+      expect(lines).toEqual(
+        roleList.map((role) => `took ADMIN OPTION on ${role} back from a login that DATABASE_PASSWORD_ADMIN_LOGIN no longer names`),
+      );
+      // The right to grant is gone; the app memberships and the creator's own rows are untouched.
+      expect((await memberships([padmin])).map((m) => m.admin)).toEqual([false, false, false]);
+      expect(await memberships([api, worker])).toEqual(appGrants);
+      const login = await makeRole(`nexus_test_after_${suffix}`, 'LOGIN');
+      await expect(as(padmin, () => su.query(`GRANT "${roles.api}" TO "${login}"`))).rejects.toThrow(
+        /permission denied to grant role/,
+      );
+      expect((await migClient.query<{ ok: boolean }>(`SELECT pg_has_role(current_user, $1, 'SET') AS ok`, [roles.migrator])).rows[0]?.ok).toBe(true);
+
+      // A second run finds nothing.
+      lines.length = 0;
+      expect(await revokeAdminOption(migClient, { ...seams, log })).toEqual([]);
+      expect(lines).toEqual([]);
+    });
+
+    it('never cascades: while the administrator still has grants of its own, nothing changes and a line says what to do', async () => {
+      await grantAdminOption(migClient, padmin, seams);
+      // The way back: the administrator made a password login a member of nexus_api.
+      const appLogin = await makeRole(`nexus_test_pwlogin_${suffix}`, 'LOGIN');
+      await as(padmin, () => su.query(`GRANT "${roles.api}" TO "${appLogin}"`));
+      const lines: string[] = [];
+      const revoked = await revokeAdminOption(migClient, { ...seams, log: (line) => void lines.push(line) });
+      expect(revoked).toEqual([roles.migrator, roles.worker]);
+      expect(lines.filter((line) => line.startsWith('NOT taken back'))).toHaveLength(1);
+      expect(lines.join(' ')).toMatch(/Drop the password logins of the apps first/);
+      expect(lines.join(' ')).not.toContain(padmin);
+      expect(await memberships([appLogin])).toEqual([{ role: roles.api, member: appLogin, grantor: padmin, admin: false }]);
+      // Once that login is gone, the next run finishes the job.
+      await root.query(`REVOKE "${roles.api}" FROM "${appLogin}" GRANTED BY "${padmin}"`);
+      expect(await revokeAdminOption(migClient, seams)).toEqual([roles.api]);
+    });
+
+    it('prepareRoles takes it back only when asked and no administrator login is named', async () => {
+      await grantAdminOption(migClient, padmin, seams);
+      await prepareRoles(migClient, { appLogins: logins, ...seams });
+      await migClient.query('RESET ROLE');
+      expect(await memberships([padmin])).toEqual(adminGrants);
+      await prepareRoles(migClient, { appLogins: logins, adminLogin: padmin, takeBackAdminOption: true, ...seams });
+      await migClient.query('RESET ROLE');
+      expect(await memberships([padmin])).toEqual(adminGrants);
+      await prepareRoles(migClient, { appLogins: logins, takeBackAdminOption: true, ...seams });
+      expect((await memberships([padmin])).map((m) => m.admin)).toEqual([false, false, false]);
     });
   });
 

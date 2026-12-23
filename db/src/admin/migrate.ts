@@ -131,7 +131,9 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       await withBootstrapLock(client, () => assertMayMigrateBeforeRoles(client, { env: upEnv, ...environment }));
     }
     // The roles, the grants, then SET ROLE nexus_migrator (role-bootstrap.ts).
-    await prepareRoles(client, { appLogins, adminLogin, log });
+    // With Entra sign-in and no password administrator named, the job takes back the ADMIN OPTION an earlier run
+    // gave one (after the way back; role-bootstrap.ts revokeAdminOption).
+    await prepareRoles(client, { appLogins, adminLogin, takeBackAdminOption: grants, log });
     if (upEnv !== undefined) {
       // The same checks again as the owner of the marker, which can always read it. Read (and the first-use checks)
       // under the same lock as the role bootstrap; see markEnvironment for the write.
