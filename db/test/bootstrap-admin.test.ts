@@ -1,7 +1,8 @@
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { BOOTSTRAP_ADMIN_GROUP_ENV, parseBootstrapAdminGroupId } from '../src/admin/bootstrap-admin.js';
 import { migrate } from '../src/admin/migrate.js';
+import { seed } from '../src/admin/seed.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /** Q340: the migrate job adds the first admin group mapping of a new environment, and nothing else, ever. */
@@ -56,6 +57,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
   let db: TestDatabase;
   let admin: pg.Client;
   let lines: string[];
+  let leadershipAllProjects: boolean;
 
   const up = (bootstrapAdminGroupId: string | undefined) =>
     migrate({
@@ -81,11 +83,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
       )
     ).rows;
   const bootstrapLines = (): string[] => lines.filter((l) => l.startsWith('admin bootstrap: '));
+  /** The read-back the job logs after its COMMIT: a count, then one line per admin group mapping. */
+  const readBack = (...groups: string[]): string[] => [
+    `admin bootstrap: read-back: ${groups.length} admin group mapping${groups.length === 1 ? '' : 's'} in this database` +
+      (groups.length === 1 ? '.' : ' (exactly 1 is expected after a first set-up).'),
+    ...groups.map((id) => `admin bootstrap: read-back: group ${id} is mapped to "admin"`),
+  ];
 
   beforeAll(async () => {
     db = await createTestDatabase();
     admin = new pg.Client({ connectionString: db.adminUrl });
     await admin.connect();
+    const role = await admin.query<{ all_projects: boolean }>(`SELECT all_projects FROM access.role WHERE code = 'leadership'`);
+    leadershipAllProjects = role.rows[0]!.all_projects;
   });
   afterAll(async () => {
     await admin.end();
@@ -125,8 +135,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
         },
       },
     ]);
-    expect(bootstrapLines()).toHaveLength(1);
+    expect(bootstrapLines()).toHaveLength(3);
     expect(bootstrapLines()[0]).toContain(`group ${ADMINS} is now mapped to "admin"`);
+    // M2: the job itself logs what the database holds now; this is what the second person compares.
+    expect(bootstrapLines().slice(1)).toEqual(readBack(ADMINS));
   });
 
   it('the role is the one that holds admin.users.manage with all projects, and its members become admins', async () => {
@@ -164,7 +176,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
     expect(result.adminBootstrap).toBe('already_mapped');
     expect(await mappings()).toHaveLength(1);
     expect(await auditRows()).toHaveLength(1);
-    expect(bootstrapLines()).toEqual([`admin bootstrap: group ${ADMINS} is already mapped to "admin". Nothing to do.`]);
+    expect(bootstrapLines()).toEqual([
+      `admin bootstrap: group ${ADMINS} is already mapped to "admin". Nothing to do.`,
+      ...readBack(ADMINS),
+    ]);
   });
 
   it('never replaces or adds to an existing admin mapping: another group id is ignored, and the log says so', async () => {
@@ -174,9 +189,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
     expect(result.adminBootstrap).toBe('skipped_admin_exists');
     expect(await mappings()).toEqual([{ entra_group_id: ADMINS, role_code: 'admin' }]);
     expect(await auditRows()).toHaveLength(1);
-    expect(bootstrapLines()).toHaveLength(1);
     expect(bootstrapLines()[0]).toMatch(/IGNORED\. 1 group mapping\(s\) to "admin" already exist/);
     expect(bootstrapLines()[0]).toContain('Nothing was changed');
+    // The read-back shows the group that IS the admin group, so a wrong parameter is seen in the log.
+    expect(bootstrapLines().slice(1)).toEqual(readBack(ADMINS));
   });
 
   it('an admin mapping made in Nexus counts too', async () => {
@@ -195,6 +211,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
     expect(await mappings()).toEqual([{ entra_group_id: ADMINS, role_code: 'viewer' }]);
     expect(await auditRows()).toEqual([]);
     expect(bootstrapLines()[0]).toMatch(/IGNORED\. Group .* is already mapped to "viewer"/);
+    expect(bootstrapLines().slice(1)).toEqual(readBack());
   });
 
   it('mapping and audit row are one transaction: when the audit row cannot be written, no mapping stays', async () => {
@@ -210,6 +227,59 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
     }
     // And the next run works.
     expect((await up(ADMINS)).adminBootstrap).toBe('inserted');
+  });
+
+  it('M2: the read-back holds group ids and role codes only, and lists every admin mapping it finds', async () => {
+    await admin.query(
+      `INSERT INTO access.group_role (entra_group_id, role_code, group_name) VALUES ($1, 'admin', 'Name of a group')`,
+      [OTHER],
+    );
+    await admin.query(`INSERT INTO access.group_role (entra_group_id, role_code) VALUES ($1, 'admin')`, [ADMINS]);
+    expect((await up(ADMINS)).adminBootstrap).toBe('already_mapped');
+    // Two rows: the count says so, and the runbook tells the reader to stop.
+    expect(bootstrapLines().slice(1)).toEqual(readBack(ADMINS, OTHER));
+    expect(bootstrapLines().join(' ')).not.toContain('Name of a group');
+  });
+
+  describe('L2: the "exactly one admin role" rule is asked only when a row would be written', () => {
+    // A second role that may manage users in all projects.
+    beforeEach(async () => {
+      await admin.query(`UPDATE access.role SET all_projects = true WHERE code = 'leadership'`);
+      await admin.query(
+        `INSERT INTO access.role_permission (role_code, permission_key) VALUES ('leadership', 'admin.users.manage')
+         ON CONFLICT DO NOTHING`,
+      );
+    });
+    afterEach(async () => {
+      await admin.query(
+        `DELETE FROM access.role_permission WHERE role_code = 'leadership' AND permission_key = 'admin.users.manage'`,
+      );
+      await admin.query(`UPDATE access.role SET all_projects = $1 WHERE code = 'leadership'`, [leadershipAllProjects]);
+    });
+
+    it('an existing mapping is found first: no error, nothing changed', async () => {
+      await admin.query(`INSERT INTO access.group_role (entra_group_id, role_code) VALUES ($1, 'admin')`, [ADMINS]);
+      expect((await up(ADMINS)).adminBootstrap).toBe('already_mapped');
+      expect((await up(OTHER)).adminBootstrap).toBe('skipped_admin_exists');
+      await admin.query('DELETE FROM access.group_role');
+      await admin.query(`INSERT INTO access.group_role (entra_group_id, role_code) VALUES ($1, 'viewer')`, [ADMINS]);
+      expect((await up(ADMINS)).adminBootstrap).toBe('skipped_group_mapped');
+      expect(await auditRows()).toEqual([]);
+    });
+
+    it('a mapping to the other admin role counts as an admin mapping too', async () => {
+      await admin.query(`INSERT INTO access.group_role (entra_group_id, role_code) VALUES ($1, 'leadership')`, [OTHER]);
+      expect((await up(ADMINS)).adminBootstrap).toBe('skipped_admin_exists');
+      expect(await mappings()).toEqual([{ entra_group_id: OTHER, role_code: 'leadership' }]);
+    });
+
+    it('with nothing mapped it refuses to choose between two roles, and writes nothing', async () => {
+      await expect(up(ADMINS)).rejects.toThrow(
+        /admin bootstrap: expected exactly one role with admin\.users\.manage and all projects, found 2\. Nothing was changed/,
+      );
+      expect(await mappings()).toEqual([]);
+      expect(await auditRows()).toEqual([]);
+    });
   });
 
   it('reads the setting from the environment when the caller passes nothing (the migrate job)', async () => {
@@ -234,5 +304,81 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group mappi
     } finally {
       await admin.query('RESET ROLE');
     }
+  });
+});
+
+/**
+ * M1: on dev the demo seed must not add a second admin group next to the real one, and must not get there first.
+ * The demo admin group (…a001) belongs to APP_ENV=local only; the other demo groups stay on dev.
+ */
+describe.skipIf(testDatabaseAdminUrl === undefined)('the first admin group and the dev seed (M1)', () => {
+  const DEMO_ADMINS = '00000000-0000-4000-8000-00000000a001';
+  let db: TestDatabase;
+  let admin: pg.Client;
+  const mark = (env: string): Promise<unknown> => admin.query('UPDATE public.nexus_environment SET environment = $1', [env]);
+  /** The read-back query of the runbook (entra-app-registration.md section 6, step 3). */
+  const adminGroups = async (): Promise<Array<{ entra_group_id: string; role_code: string }>> =>
+    (
+      await admin.query<{ entra_group_id: string; role_code: string }>(
+        `SELECT gr.entra_group_id::text AS entra_group_id, gr.role_code
+           FROM access.group_role gr
+          WHERE gr.role_code IN (SELECT role_code FROM access.role_permission WHERE permission_key = 'admin.users.manage')
+          ORDER BY 1`,
+      )
+    ).rows;
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+    admin = new pg.Client({ connectionString: db.adminUrl });
+    await admin.connect();
+  });
+  afterAll(async () => {
+    await admin.end();
+    await db.drop();
+  });
+  beforeEach(async () => {
+    await admin.query('DELETE FROM access.group_role');
+  });
+
+  it('dev: bootstrap, then seed (the order of the migrate job) gives exactly the real group as admin', async () => {
+    await mark('dev');
+    const lines: string[] = [];
+    const result = await migrate({
+      url: db.adminUrl,
+      direction: 'up',
+      appEnv: 'dev',
+      bootstrapAdminGroupId: ADMINS,
+      log: (line) => void lines.push(line),
+    });
+    expect(result.adminBootstrap).toBe('inserted');
+    const seeded = await seed({ url: db.adminUrl, appEnv: 'dev' });
+    expect(seeded.ran).toContain('dev-roles.sql');
+    expect(await adminGroups()).toEqual([{ entra_group_id: ADMINS, role_code: 'admin' }]);
+    // The other demo groups are still there for the dev sign-in checks.
+    const demo = await admin.query<{ role_code: string }>(
+      `SELECT role_code FROM access.group_role WHERE entra_group_id::text LIKE '00000000-0000-4000-8000-00000000a00%' ORDER BY 1`,
+    );
+    expect(demo.rows.map((r) => r.role_code)).toEqual(['leadership', 'project_manager', 'site_user', 'viewer']);
+    // A second seed and a second migrate change nothing.
+    await seed({ url: db.adminUrl, appEnv: 'dev' });
+    expect((await migrate({ url: db.adminUrl, direction: 'up', appEnv: 'dev', bootstrapAdminGroupId: ADMINS })).adminBootstrap).toBe(
+      'already_mapped',
+    );
+    expect(await adminGroups()).toEqual([{ entra_group_id: ADMINS, role_code: 'admin' }]);
+  });
+
+  it('dev: seed first, then bootstrap: the seed left no admin group, so the real group is mapped, not IGNORED', async () => {
+    await mark('dev');
+    await seed({ url: db.adminUrl, appEnv: 'dev' });
+    expect(await adminGroups()).toEqual([]);
+    const result = await migrate({ url: db.adminUrl, direction: 'up', appEnv: 'dev', bootstrapAdminGroupId: ADMINS });
+    expect(result.adminBootstrap).toBe('inserted');
+    expect(await adminGroups()).toEqual([{ entra_group_id: ADMINS, role_code: 'admin' }]);
+  });
+
+  it('local: the demo admin group is still seeded, so a developer can sign in as admin', async () => {
+    await mark('local');
+    await seed({ url: db.adminUrl, appEnv: 'local' });
+    expect(await adminGroups()).toEqual([{ entra_group_id: DEMO_ADMINS, role_code: 'admin' }]);
   });
 });

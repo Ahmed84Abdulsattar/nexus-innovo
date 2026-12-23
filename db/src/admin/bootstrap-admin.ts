@@ -48,6 +48,13 @@ export function parseBootstrapAdminGroupId(raw: string | undefined): string | un
 /**
  * Adds the first admin group mapping when there is none. Runs as the current role of `client` (nexus_migrator in
  * migrate()), in one transaction with its audit row: both are written or neither.
+ *
+ * The existing mappings are looked at first, so a database that already has an admin group is left alone whatever
+ * its roles look like. That exactly one role is an admin role is asked only when a row would be written.
+ *
+ * After the COMMIT it reads the admin mappings back and logs them: the group id and the role of each row, nothing
+ * about a person. That line is the evidence a second person compares with the id Innovo IT sent
+ * (docs/runbooks/entra-app-registration.md section 6, step 3). It is logged for every outcome.
  */
 export async function bootstrapAdminGroup(
   client: pg.Client,
@@ -55,6 +62,7 @@ export async function bootstrapAdminGroup(
   log: (message: string) => void,
 ): Promise<BootstrapAdminOutcome> {
   const say = (message: string): void => log(`admin bootstrap: ${message}`);
+  let outcome: BootstrapAdminOutcome;
   await client.query('BEGIN');
   try {
     await client.query('SELECT pg_advisory_xact_lock($1)', [BOOTSTRAP_ADMIN_LOCK.toString()]);
@@ -66,32 +74,26 @@ export async function bootstrapAdminGroup(
         ORDER BY r.code`,
       [ADMIN_PERMISSION],
     );
-    if (roles.rows.length !== 1) {
-      throw new Error(
-        `admin bootstrap: expected exactly one role with ${ADMIN_PERMISSION} and all projects, found ` +
-          `${roles.rows.length}. Nothing was changed; map the admin group by hand.`,
-      );
-    }
-    const roleCode = (roles.rows[0] as { code: string }).code;
-
+    const adminRoles = roles.rows.map((r) => r.code);
     const existing = await client.query<{ entra_group_id: string; role_code: string }>(
       `SELECT entra_group_id::text AS entra_group_id, role_code
          FROM access.group_role
-        WHERE role_code = $1 OR entra_group_id = $2::uuid
+        WHERE role_code = ANY ($1::text[]) OR entra_group_id = $2::uuid
         ORDER BY role_code, entra_group_id`,
-      [roleCode, groupId],
+      [adminRoles, groupId],
     );
-    const adminGroups = existing.rows.filter((r) => r.role_code === roleCode);
+    const adminGroups = existing.rows.filter((r) => adminRoles.includes(r.role_code));
     const ownRoles = existing.rows.filter((r) => r.entra_group_id === groupId);
+    const ownAdminRole = adminGroups.find((r) => r.entra_group_id === groupId);
 
-    let outcome: BootstrapAdminOutcome;
-    if (adminGroups.some((r) => r.entra_group_id === groupId)) {
+    if (ownAdminRole !== undefined) {
       outcome = 'already_mapped';
-      say(`group ${groupId} is already mapped to "${roleCode}". Nothing to do.`);
+      say(`group ${groupId} is already mapped to "${ownAdminRole.role_code}". Nothing to do.`);
     } else if (adminGroups.length > 0) {
       outcome = 'skipped_admin_exists';
+      const named = [...new Set(adminGroups.map((r) => r.role_code))].join('", "');
       say(
-        `IGNORED. ${adminGroups.length} group mapping(s) to "${roleCode}" already exist, and group ${groupId} is not ` +
+        `IGNORED. ${adminGroups.length} group mapping(s) to "${named}" already exist, and group ${groupId} is not ` +
           `one of them. Nothing was changed. Change mappings in Nexus (Admin, Users, Group mappings) and remove ` +
           `${BOOTSTRAP_ADMIN_GROUP_ENV} from the deployment.`,
       );
@@ -102,6 +104,14 @@ export async function bootstrapAdminGroup(
           `existing mapping is never changed here. Nothing was changed.`,
       );
     } else {
+      // Only now: a row would be written, so it must be clear which role it names.
+      const [roleCode] = adminRoles;
+      if (roleCode === undefined || adminRoles.length !== 1) {
+        throw new Error(
+          `admin bootstrap: expected exactly one role with ${ADMIN_PERMISSION} and all projects, found ` +
+            `${adminRoles.length}. Nothing was changed; map the admin group by hand.`,
+        );
+      }
       await client.query(
         `INSERT INTO access.group_role (entra_group_id, role_code, group_name) VALUES ($1::uuid, $2, NULL)`,
         [groupId, roleCode],
@@ -126,13 +136,35 @@ export async function bootstrapAdminGroup(
       outcome = 'inserted';
       say(
         `group ${groupId} is now mapped to "${roleCode}" (the first admin mapping), with an audit row. ` +
-          `Check it with the read-back query of the runbook before anyone signs in.`,
+          `A second person compares the read-back lines below with the id Innovo IT sent, before anyone signs in.`,
       );
     }
     await client.query('COMMIT');
-    return outcome;
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   }
+  for (const line of await readBackAdminGroups(client)) say(line);
+  return outcome;
+}
+
+/**
+ * What the database holds after the run, in the words of the log: every group mapped to a role that may manage
+ * users (the same rows as the read-back query of docs/runbooks/entra-app-registration.md section 6). Group ids and
+ * role codes only: no group name, no user.
+ */
+export async function readBackAdminGroups(client: pg.Client): Promise<string[]> {
+  const rows = await client.query<{ entra_group_id: string; role_code: string }>(
+    `SELECT gr.entra_group_id::text AS entra_group_id, gr.role_code
+       FROM access.group_role gr
+      WHERE gr.role_code IN (SELECT role_code FROM access.role_permission WHERE permission_key = $1)
+      ORDER BY gr.role_code, gr.entra_group_id`,
+    [ADMIN_PERMISSION],
+  );
+  const count = rows.rows.length;
+  return [
+    `read-back: ${count} admin group mapping${count === 1 ? '' : 's'} in this database` +
+      (count === 1 ? '.' : ` (exactly 1 is expected after a first set-up).`),
+    ...rows.rows.map((r) => `read-back: group ${r.entra_group_id} is mapped to "${r.role_code}"`),
+  ];
 }

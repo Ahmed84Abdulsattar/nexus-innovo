@@ -4,6 +4,7 @@ export {
   BOOTSTRAP_ADMIN_GROUP_ENV,
   bootstrapAdminGroup,
   parseBootstrapAdminGroupId,
+  readBackAdminGroups,
   type BootstrapAdminOutcome,
 } from './bootstrap-admin.js';
 export { checkSchema, diffLines, normalizeDump, type CheckResult } from './check.js';

@@ -89,6 +89,9 @@ async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, 
     await setMarker(withDatabaseName(url, building), 'dev');
     await seed({ url: withDatabaseName(url, building), appEnv: 'dev' });
     await setMarker(withDatabaseName(url, building), 'local');
+    // A test database is a local one, and locally dev-roles.sql also maps the demo admin group (on dev it leaves
+    // the admin role to the real group of the migrate job). Run that one file again under the local marker.
+    await runSeedFileAsOwner(withDatabaseName(url, building), 'dev-roles.sql');
   } else {
     await admin.query(`CREATE DATABASE "${building}"`);
     await migrate({ url: withDatabaseName(url, building), direction: 'up', appEnv: 'local' });
@@ -103,6 +106,18 @@ async function setMarker(databaseUrl: string, env: string): Promise<void> {
   await c.connect();
   try {
     await c.query('UPDATE public.nexus_environment SET environment = $1', [env]);
+  } finally {
+    await c.end();
+  }
+}
+
+/** One idempotent seed file, as nexus_migrator (the owner of the tables), the way the seed runner does it. */
+async function runSeedFileAsOwner(databaseUrl: string, file: string): Promise<void> {
+  const c = new pg.Client({ connectionString: databaseUrl });
+  await c.connect();
+  try {
+    await c.query('SET ROLE nexus_migrator');
+    await c.query(readFileSync(`${SEEDS_DIR}/${file}`, 'utf8'));
   } finally {
     await c.end();
   }
