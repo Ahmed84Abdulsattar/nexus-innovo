@@ -55,7 +55,7 @@ The field `Code` names it:
 | `datoms_retry_after` | DATOMS asked for a long pause (`runbook.md` 7.2) |
 | `budget_share_clamped` | `budget.max_share` is higher than this environment allows, so the lower limit was used. The setting or the environment is wrong. It is changed by a migration only (`runbook.md` section 10) |
 | `unit_parked` | A rollup failed repeatedly for one period. It is tried again about once an hour. Read the error of the run; tell a backend developer if it stays |
-| `late_truncated` | More than 100 finished periods got late packets at once, so some averages miss values (Q57). Write down the time and tell a backend developer |
+| `late_truncated` | More than 100 finished periods got late packets at once, so some averages miss values until the hourly repair of the rollup job reaches them (Q57; at most 24 periods an hour, `runbook.md` section 6). Write down the time; tell a backend developer if it repeats or values are still missing a day later |
 
 ### 3.7 API problem that needs a person (severity 2)
 `audit_write_failed`: a sign-in is missing in the audit log, often because of a missing partition (3.6). `group_overage`: a user is in too many groups, so Microsoft sends no list and Nexus refuses with 403; assign fewer groups to the app (ADR 0008). `sign_in_keys`: the api cannot read the keys of Microsoft, so nobody can sign in; check the outgoing network.
