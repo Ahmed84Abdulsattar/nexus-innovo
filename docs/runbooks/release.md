@@ -18,7 +18,7 @@
    4. runs the migrate job: `migrate`, then `seed`;
    5. starts the new worker and watches it for 45 seconds;
    6. starts the new api. The old one answers until the new one is ready;
-   7. tests `/health/live`, a refused `/v1/me` and, in prod, that `/docs` is closed.
+   7. tests `/health/ready` (it asks the database), a refused `/v1/me` and, in prod, that `/docs` is closed.
 4. It deploys the web app and checks its security headers.
 5. It keeps `release.json` with the digests for 90 days.
 6. You check dev. Then you start `deploy-prod` with the number of that dev run. It refuses a run that is not a successful, hand-started `deploy-dev` run of this repository on a commit of `main`. The summary page shows the approver the commit, the dev run, `skip_migrations` and `confirm_database`: **read it before you approve**. After the approval it copies **the same digests** to the prod registry and repeats steps 3 and 4. Only the web app is built again, from the same commit, because it holds the addresses of its environment.
@@ -147,12 +147,10 @@ While the worker is stopped, no DATOMS value is read. The live map shows old val
 ## 6. Known limits
 
 - **Nobody can sign in to a deployed web app yet.** The production build has no sign-in until S0-08 is built.
-- **The api stops hard.** It does not finish running requests when an old revision stops (Q291).
-- `/health/live` does not check the database. When S1-09b adds `/health/ready`, switch it in two places: `HEALTH_PATH` in `infra/scripts/release.mjs`, and a `Readiness` probe in `infra/modules/containerApps.bicep`.
 - A release changes images only. A new setting in `infra/` needs a template run first (`azure-environment.md` 4.2), with the current images exported.
 - The web app is uploaded by Microsoft's client container, pinned by digest in `release.yml`. It gets the deployment token and a read-only copy of the web app, nothing else. Microsoft publishes it without version numbers; `renovate.json` follows the digest of `stable` and proposes the new one. How it is started follows the open source of Microsoft's own command line tool; it was never run here.
 - The worker image holds the recorded DATOMS answers, also in prod. Accepted in the security review (L6): prod must run the very image that ran in dev, the recordings hold no token, and the worker refuses to use them in prod.
-- The way back also uses today's checks and today's health address. When `HEALTH_PATH` changes, an image from before that change fails the smoke test.
+- The way back also uses today's checks and today's health address. `HEALTH_PATH` is `/health/ready` since S1-09b: an image from before that change has no such address and fails the smoke test.
 - `.dockerignore` keeps every `.env` file out of a build, and the Dockerfiles still stop when they find one. A new file that an image needs must not match a line of `.dockerignore`: read its comments first.
 - **Update pull requests of Renovate are reviewed by a person, always.** Nothing merges by itself. Two kinds need a closer look, because the 7-day waiting time does not protect them:
   - a **security fix** is proposed at once, without the 7 days. Read what changed in the package before you merge. If pnpm refuses it as too young, name the package under `minimumReleaseAgeExclude` in `pnpm-workspace.yaml` in the same pull request, and remove the entry afterwards;
@@ -191,22 +189,28 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 - [x] **L3, the rest:** the settings check refuses an app or job with more than one container, or with an init container, and every CORS origin that is not the web app of the same environment. Since the second review also: a CORS policy on the ingress, a secret that is not a Key Vault reference, Dapr, and any volume.
 - [x] **Second review (2026-12-22), in the files:** the weekly scan signs in through its own environment `scan` with a pull-only identity; pnpm takes no version younger than 7 days (`minimumReleaseAge`); the secret scan allow-list names exact files and one exact line of `ci.yml`; a release checks that `auth-redirect.html` is there, holds no script and answers with its own headers.
 - [x] **Q103, database sign-in with Entra identities: built, pending a real run** (7.4, "Database sign-in"). `database-entra-auth.md` is its runbook.
+- [x] **Q291, the api finishes running requests when it stops:** on SIGTERM it stops listening, answers what runs, then closes the database connections. The api gets 75 seconds to stop (`terminationGracePeriodSeconds` in `containerApps.bicep`). Test: `apps/api/test/graceful-shutdown.test.ts`.
+- [x] **S1-09b, `/health/ready`:** it asks the database. The smoke test of a release uses it (`HEALTH_PATH` in `release.mjs`), and the api has a `Readiness` probe on it (`containerApps.bicep`).
+- [x] **Q292, signals:** request times once a minute (`nexus.api.requests`), a worker heartbeat once a minute (`nexus.worker.heartbeat`), telemetry of the api to Application Insights, and a working `LOG_LEVEL`. `KEY_VAULT_URI` is removed, and the worker no longer gets `APPLICATIONINSIGHTS_CONNECTION_STRING`.
+- [x] **Q294, alerts:** off in dev and prod behind one switch (`alertsEnabled`), and no file holds a receiver. Test: `alert-signals.test.mjs`.
+- [x] **Q340, Q341, sign-in:** the migrate job adds the first admin group mapping from `bootstrapAdminGroupId`, and never changes an existing one. The api and the settings check refuse a tenant id, an API id and a web id that are not three different ids.
 - [x] **actionlint:** a CI job `workflows` runs it on every pull request. The workflows were read by hand for the same faults; none was found.
 
 ### 7.3 Open: needs a decision by a person
 
-- [ ] **L10, alert receivers:** their addresses stay readable in the deployment history of the resource group. Use a shared mailbox, not personal addresses. Waits for Q294.
+- [ ] **L10, alert receivers:** their addresses stay readable in the deployment history of the resource group. Use a shared mailbox, not personal addresses. Applies on the day the alerts are switched on (Q294: off for now).
 - [ ] **Info, emergency path** ("Without GitHub", section 4): whoever has the Azure rights can release without an approval and without the checks of the workflows. Decide who has these rights, and whether an alert on changes outside the pipeline is wanted.
 - [ ] **Info, deployment token of the Static Web App:** it does not expire, and whoever can read it can replace the whole web app. The pipeline reads it for each release and stores it nowhere. Decide who may read it. Renew it after any suspicion: `az staticwebapp secrets reset-api-key`.
 - [ ] **Weekly scan: the environment `scan` and its identity exist** (section 2 steps 2, 3, 4 and 6), and somebody has looked at the role list of that identity: AcrPull on the dev registry, nothing else. Until then `weekly-scan` fails after the first release, on purpose.
 - [ ] **Sign-in: the Entra registrations exist and `entra-app-registration.md` section 7 passed on dev.**
-- [ ] **Sign-in: the first admin mapping is in the database (Q340).**
+- [ ] **Sign-in: the first admin mapping is in the database (Q340),** and a second person read it back (`azure-environment.md` 4.1 step 8, `entra-app-registration.md` section 6).
+- [ ] **Sign-in (Q341): before the first prod release, compare by hand that `PROD_ENTRA_WEB_CLIENT_ID` differs from `DEV_ENTRA_WEB_CLIENT_ID` and the prod `entraApiClientId` differs from the dev one.** No check does this: each environment sees only its own ids.
 - [ ] **Sign-in: `aud` narrowed to the form the real token has (Q29).**
-- [ ] **Q290** when dev deploys by itself on a merge.
-- [ ] **Q291** the api cuts running requests when it stops.
-- [ ] **Q292** which missing signals are built before the pilot.
+- [x] **Q290** answered: `deploy-dev` is started by hand until three releases to dev by hand went well, one after the other. Then the trigger on a merge to `main` is added, in its own pull request.
+- [x] **Q291** answered and built (7.2). Its proof in a real container is in 7.4.
+- [x] **Q292** answered: all of them are built before the pilot (7.2). What a real run must show is in 7.4.
 - [ ] **Q293** (Ahmed) GitHub plan, and the second person who approves prod.
-- [ ] **Q294** (Ahmed) who gets the alerts, and their small monthly cost.
+- [x] **Q294** (Ahmed) answered: no alerts yet. Who receives them and their cost are decided on the day they are switched on (`alerts.md` section 2).
 
 ### 7.4 Open: needs a real run on GitHub and Azure
 
@@ -223,7 +227,7 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 - [ ] **Every pinned action commit and image digest is the one its publisher shows**, before the first run: the `uses:` lines of the workflows, the `FROM` lines of the three Dockerfiles, and the Trivy, gitleaks, actionlint and upload-client images in the `docker run` lines. They were written without a run; a wrong one fails at its first use, a forged one would not.
 - [ ] **`postgres:16-bookworm` in `ci.yml` has no digest.** No file of the repository held one to copy. Take Renovate's first pull request that pins it (`docker:pinDigests`), after checking the digest at Docker Hub. The container holds test data only.
 - [ ] **`az bicep install --version v0.49.2` in `ci.yml`** downloads the Bicep program at each run, by version and without a checksum. The job has no Azure sign-in and no secret. Decide whether that is enough, or add a checksum of the download.
-- [ ] **`minimumReleaseAge`:** `pnpm install --frozen-lockfile` passes in CI and in the image builds with the 7-day rule. On a laptop it passed for all 1012 entries of the lockfile.
+- [ ] **`minimumReleaseAge`:** `pnpm install --frozen-lockfile` passes in CI and in the image builds with the 7-day rule. On 2026-12-23 it does **not** pass yet, on a laptop or in CI: of the 1152 entries of the lockfile, 11 are younger than 7 days. They came with `@azure/identity` and `@azure/monitor-opentelemetry`: `@azure/msal-browser` 5.32.0, `@azure/msal-common` 16.18.1 and `@azure/msal-node` 7.2.5 (published 2026-12-18), and eight `@opentelemetry` packages 2.12.2 (published 2026-12-16). The rule accepts all of them from 2026-12-25 09:00 UTC. The rule was not changed.
 - [ ] **L7, the ArcGIS hosts.** With a real key, open the portfolio map and a project map in 2D, Satellite and 3D, with the browser console open. A line "Refused to connect to ..." or "Refused to load the image ..." names a missing host: add it to `staticwebapp.config.json` and to the test. Then compare the network list with this table and remove what was never called.
 
   | Host (`.arcgis.com`) | Used for | State |
@@ -245,9 +249,10 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 **Database sign-in with Entra identities (Q103), built and never run**
 
 - [ ] Both parameter files have `databaseAuth='entra'`; the api, the worker and the migrate job have `DATABASE_AUTH=entra`; there is no `PGPASSWORD` and no `database-url-*` secret.
-- [ ] `az postgres flexible-server ad-admin list` shows only `id-nexus-<env>-migrate` and `id-nexus-<env>-ops` (plus the break-glass group, if Q107 names one).
-- [ ] `db-entra-principals.sh <env> check` prints `ready:`.
-- [ ] The logs of the migrate job and of the worker show the sign-in with an Entra token; `pg_stat_activity` shows the identity names and no `nexusadmin`.
+- [ ] `db-entra-principals.sh <env> check` printed `ready: ... granted by id-nexus-<env>-migrate` after the first migrate run and before the window was closed.
+- [ ] `az postgres flexible-server ad-admin list` shows only the migrate identity (and the break-glass group, if Q107 names one): window closed.
+- [ ] The start-up logs of the api, the worker and the migrate job say `sign-in: Microsoft Entra token`; `pg_stat_activity` shows the identity names and no `nexusadmin`.
+- [ ] Prod: `release.mjs check` passes without `ALLOW_DATABASE_PASSWORD_MODE`.
 - [ ] In prod, password logins are off: `postgresLocalLogins=false`, `passwordAuth` is `Disabled`, and the old grant on the administrator password is removed (`database-entra-auth.md` section 6).
 - [ ] The points of `database-entra-auth.md` section 10 are confirmed on dev.
 - [ ] The settings check of a release (`release.mjs`) accepts the apps with these settings: its lists of known settings and of Key Vault secrets must match what the Entra templates write.
@@ -260,16 +265,19 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 - [ ] **M4:** stop a migrate job on dev: the old worker stays stopped and the `WORKER:` line is right.
 - [ ] **M5, L1:** a wrong `EXPECTED_API_ORIGIN` stops the release before the Azure sign-in.
 - [ ] **L2:** a way back in prod without `skip_migrations` is refused.
-- [ ] **L3:** the settings check accepts the apps as the template creates them. The known names are in `release.mjs`.
+- [ ] **L3:** the settings check accepts the apps as the template creates them. The known names are in `release.mjs`. They changed on 2026-12-22: `KEY_VAULT_URI` is gone; only the api may have `APPLICATIONINSIGHTS_CONNECTION_STRING`; new are `DATABASE_AUTH` (api, worker, job), and on the job `AZURE_CLIENT_ID`, `DATABASE_API_LOGIN`, `DATABASE_WORKER_LOGIN`, `DATABASE_PASSWORD_ADMIN_LOGIN` and `NEXUS_BOOTSTRAP_ADMIN_GROUP_ID`.
 - [ ] **L9:** the columns `ContainerAppName` and `JobName` are filled in the real log, or "Sync stopped" fires all the time and the other log alerts never do.
 
 **Never tested by anyone**
 
-- [ ] The three image builds, the scan, and the start of each image. SIGTERM: the worker gives its leader lock back.
+- [ ] The three image builds, the scan, and the start of each image.
+- [ ] SIGTERM in a real container: the api answers its running requests and ends within its 75 seconds, the worker gives its leader lock back and ends within its 60 seconds. Tests prove both in a plain process only.
+- [ ] The readiness probe: a new api revision gets traffic only after `/health/ready` answers 200, and a revision without a database never gets any.
+- [ ] Request records of the api arrive in Application Insights, sent with the managed identity. The SDK was only run against a stand-in.
 - [ ] The reduced seed list of the migrate image, with `APP_ENV=dev` on a server with TLS.
 - [ ] Every workflow, the OIDC sign-in, and the rights of section 2 step 6.
 - [ ] Every Azure CLI call of `release.mjs`: tests use a stand-in for the CLI.
 - [ ] The template on Azure, and `prod.bicepparam` (it cannot be built before S7-05).
-- [ ] The alert queries on real log lines, and one alert that really arrives.
+- [ ] The alert queries on real log lines, also those that read `nexus.api.requests` and `nexus.worker.heartbeat`, and one alert that really arrives (alerts are off until then, Q294).
 - [ ] The web headers on a real host, with a real ArcGIS key and with Microsoft sign-in.
 - [ ] The way back, the emergency path and the restore test.
