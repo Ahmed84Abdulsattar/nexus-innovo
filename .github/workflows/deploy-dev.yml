@@ -87,13 +87,17 @@ jobs:
           tls="$RUNNER_TEMP/smoke-tls"
           mkdir "$tls"
           cleanup() {
+            status=$?
+            # A run that failed: the last lines of the database's own log, before the container goes.
+            if [ "$status" -ne 0 ]; then docker logs --tail 50 smoke-db || true; fi
             docker rm --force --volumes smoke-migrate smoke-db > /dev/null 2>&1 || true
             docker network rm nexus-smoke > /dev/null 2>&1 || true
             sudo rm -rf "$tls"
+            rm -f "$RUNNER_TEMP/smoke-migrate.log"
           }
           trap cleanup EXIT
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=smoke-db' \
-            -addext 'subjectAltName=DNS:smoke-db' -keyout "$tls/server.key" -out "$tls/server.crt" 2> /dev/null
+            -addext 'subjectAltName=DNS:smoke-db' -keyout "$tls/server.key" -out "$tls/server.crt"
           chmod 644 "$tls/server.crt"
           # PostgreSQL wants its key owned by its own user (999 in the Debian image) and closed to others.
           sudo chown 999:999 "$tls/server.key"

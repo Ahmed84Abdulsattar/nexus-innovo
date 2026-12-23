@@ -311,6 +311,48 @@ test('M5: a web app that was built for other addresses is refused', () => {
   });
 });
 
+/**
+ * Every `docker run` of a workflow with the lines of its command: while a line ends with a backslash, or, in a folded
+ * `run: >-` (no backslashes), the following lines with the same indentation.
+ */
+function dockerRuns(text) {
+  const lines = text.split(/\r?\n/);
+  const blocks = [];
+  lines.forEach((first, at) => {
+    if (!first.includes('docker run')) return;
+    const block = [first];
+    const indent = first.search(/\S/);
+    for (let i = at + 1; i < lines.length; i += 1) {
+      const more = block.at(-1).endsWith('\\')
+        ? true
+        : !first.endsWith('\\') && lines[i].search(/\S/) === indent && !lines[i].trim().startsWith('- ');
+      if (!more) break;
+      block.push(lines[i]);
+    }
+    blocks.push(block.join('\n'));
+  });
+  return blocks;
+}
+
+test('M2: the reader of docker run blocks, and the three ways to name an image', () => {
+  const text = [
+    '      - run: |',
+    '          docker run --rm \\',
+    '            --env A \\',
+    '            aquasec/x@sha256:' + 'a'.repeat(64),
+    '          echo done',
+    '      - run: >-',
+    '          docker run --rm',
+    '          busybox',
+    '          sh',
+    '      - uses: x',
+  ].join('\n');
+  const blocks = dockerRuns(text);
+  assert.equal(blocks.length, 2);
+  assert.ok(blocks[0].endsWith('a'.repeat(64)) && !blocks[0].includes('echo'));
+  assert.ok(blocks[1].endsWith('sh') && !blocks[1].includes('uses'));
+});
+
 test('M2: every action is pinned, and so is every container', () => {
   const folder = new URL('../../.github/workflows/', import.meta.url);
   for (const file of readdirSync(folder)) {
@@ -318,9 +360,30 @@ test('M2: every action is pinned, and so is every container', () => {
     for (const [, uses] of text.matchAll(/uses: (\S+)/g)) {
       assert.match(uses, /^(\.\/.*\.yml|[\w./-]+@[0-9a-f]{40})$/, `${file}: ${uses}`);
     }
-    const runs = text.split('docker run').length - 1;
-    const pinned = text.match(/^\s+(mcr\.microsoft\.com|aquasec)\/\S+@sha256:[0-9a-f]{64}$/gm);
-    assert.equal(pinned?.length ?? 0, runs, `${file}: a container without a digest`);
+    // A `docker run` names its image in one of three ways: a line with a digest, the variable POSTGRES_IMAGE (which
+    // must then hold a digest), or the image this job built itself a few steps earlier.
+    const literal = /^\s+(mcr\.microsoft\.com|aquasec)\/\S+@sha256:[0-9a-f]{64}$/gm;
+    const variable = /^\s+POSTGRES_IMAGE: postgres:[\w.-]+@sha256:[0-9a-f]{64}$/gm;
+    const blocks = dockerRuns(text);
+    assert.equal(blocks.length, text.split('docker run').length - 1, `${file}: a docker run that was not read`);
+    const forms = blocks.map((block) => {
+      const found = [
+        (block.match(literal) ?? []).length,
+        block.split('"$POSTGRES_IMAGE"').length - 1,
+        block.split('"nexus-$APP:$GITHUB_SHA"').length - 1,
+      ];
+      assert.equal(found[0] + found[1] + found[2], 1, `${file}: a container without a digest:\n${block}`);
+      return found.indexOf(1);
+    });
+    // No pinned line that no run uses, and every POSTGRES_IMAGE of the file is a pinned one.
+    assert.equal((text.match(literal) ?? []).length, forms.filter((f) => f === 0).length, `${file}: digest lines`);
+    const variables = text.match(/^\s*POSTGRES_IMAGE:.*$/gm) ?? [];
+    assert.deepEqual(variables, text.match(variable) ?? [], `${file}: POSTGRES_IMAGE without a digest`);
+    if (forms.includes(1)) assert.equal(variables.length, 1, `${file}: POSTGRES_IMAGE is set once`);
+    // Service containers (`image:`) too.
+    for (const [line] of text.matchAll(/^\s*image:.*$/gm)) {
+      assert.match(line, /^\s+image: postgres:[\w.-]+@sha256:[0-9a-f]{64}$/, `${file}: ${line.trim()}`);
+    }
     if (text.includes('id-token: write')) assert.ok(!text.includes('static-web-apps-deploy@'));
   }
 });
