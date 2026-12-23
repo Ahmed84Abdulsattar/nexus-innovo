@@ -297,7 +297,7 @@ flowchart TB
 | Own schedule | Each job has its own timer. No job waits for another to finish. |
 | No overlap | A job that is still running is not started again. The skipped run is counted in `sync_run`. |
 | Per-call timeout | Every outbound call has a timeout (10 s default, 60 s for a file download) and an `AbortSignal`. |
-| Maximum run time | Each job has a limit (`<job>.max_run_seconds`). At the limit it stops, keeps what is complete and records a partial run. |
+| Maximum run time | Each job has a limit: a default in code beside the job, which the setting `job.<name>.max_run_seconds` can override (Q382). At the limit it stops, keeps what is complete and records a partial run. |
 | Own budget | Each source has its own `RequestBudget`, per endpoint class where the source has classes (Autodesk: projects 50 a minute, folders 300, versions 800). Nexus uses a share of each (`bim.source_budget_share`). |
 | Complete reads only | A day of facts, a camera list or a folder is replaced or retired only after its read was complete. A partial read changes nothing that exists. |
 | One leader | All jobs run in the leader. They run side by side as async tasks, not one after another. |
@@ -1209,7 +1209,7 @@ Unique: (`source_item_id`, `external_id`). No name or email of a person is store
 
 **How a day is written.** Only after the day's read is complete. In one transaction the worker deletes the rows of that project, source and day, inserts the new rows and upserts the `daily_fact_day` row. These are aggregates that the source restates, not synced business rows, so rule 8 does not apply to them (ADR 0020 records this).
 
-**Settings:** `trips.poll_interval_minutes` = 60, `trips.close_time_local` = `"00:30"`, `trips.reread_days` = 3, `manpower.poll_interval_minutes` = 15, `manpower.close_time_local` = `"02:00"`, `manpower.reread_days` = 3, and one field map per biometric source, for example `manpower.field_map.<source>` = `{"company": "department", "trade": "position"}`.
+**Settings:** `trips.poll_interval_minutes` = 60, `trips.close_time_local` = `"00:30"`, `trips.reread_days` = 3, `manpower.poll_interval_minutes` = 15, `manpower.close_time_local` = `"02:00"`, `manpower.reread_days` = 3, `trips.settle_days` = 2, `manpower.settle_days` = 2 (per source: how long after the Dubai day ends a provisional day becomes final when the source gives no final marker; Q380, ADR 0020 decision 13 as amended), and one field map per biometric source, for example `manpower.field_map.<source>` = `{"company": "department", "trade": "position"}`.
 
 ### 8.9 `media` schema
 
@@ -1342,7 +1342,9 @@ sequenceDiagram
     W->>DB: unknown site id goes to integration.link_todo, no guess
     W->>DB: only after a complete read of the day, one transaction per project and day, replace trips.daily_count and upsert daily_fact_day
   end
-  W->>DB: at 00:30 Dubai time mark yesterday final
+  W->>DB: at 00:30 Dubai time write yesterday as provisional, is_final false and ledger state open
+  W->>DB: mark a day final when the source says so, or when trips.settle_days (2) have passed
+  Note over W,DB: A late change inside the settle window updates the provisional day. After final, a change is logged as a data issue and is not applied.
   W->>DB: move the cursor only after a complete walk
   W->>DB: upsert core.project_module, last_data_at only moves forward
   W->>DB: insert integration.sync_run, counts only
