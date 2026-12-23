@@ -120,14 +120,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
     expect((await admin.query(`SELECT 1 FROM core.project_module`)).rowCount).toBe(0);
   });
 
-  it('adds the flags project.trips and project.cctv, off, and renames what project.bim turns on', async () => {
+  it('adds the flags project.trips and project.cctv, off, and renames what project.bim and project.gallery turn on', async () => {
     const { rows } = await admin.query(
       `SELECT key, enabled, description FROM core.feature_flag
-        WHERE key IN ('project.trips', 'project.cctv', 'project.bim') ORDER BY key`,
+        WHERE key IN ('project.trips', 'project.cctv', 'project.bim', 'project.gallery') ORDER BY key`,
     );
     expect(rows).toEqual([
       { key: 'project.bim', enabled: false, description: 'Site layout: model, floor plans, zones (phase 2)' },
       { key: 'project.cctv', enabled: false, description: 'CCTV: camera list and live view (phase 2)' },
+      { key: 'project.gallery', enabled: false, description: 'Gallery, drone library (phase 2)' },
       { key: 'project.trips', enabled: false, description: 'Trips: vehicle movement (phase 2)' },
     ]);
   });
@@ -276,6 +277,52 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
     expect((await row(p, 'materials'))!.feed_kind).toBe('static');
   });
 
+  it.each(['nexus_api', 'entra'])('%s cannot set a last_data_at more than 5 minutes in the future (42501)', async (who) => {
+    const p = await project();
+    const q = await project();
+    await insert(admin, p, 'materials', 'static');
+    await connect(who, async (c) => {
+      const update = (at: string) =>
+        sqlState(c.query(`UPDATE core.project_module SET last_data_at = ${at} WHERE project_id = $1 AND module_key = 'materials'`, [p]));
+      expect(await update(`now() + interval '6 minutes'`)).toBe('42501');
+      expect(await update(`'2099-01-01T00:00:00Z'`)).toBe('42501');
+      expect(await sqlState(insert(c, q, 'site_layout', 'static', ', last_data_at', `, now() + interval '1 day'`))).toBe('42501');
+      // A small clock difference passes, and so does now.
+      expect(await update(`now() + interval '4 minutes'`)).toBeUndefined();
+      await insert(c, q, 'materials', 'static', ', last_data_at', ', now()');
+    });
+    expect((await admin.query(`SELECT 1 FROM core.project_module WHERE project_id = $1 AND module_key = 'site_layout'`, [q])).rowCount).toBe(0);
+    expect((await row(p, 'materials'))!.last_data_at!.getTime()).toBeLessThan(Date.now() + 5 * 60_000);
+    // A future time a worker or an administrator wrote does not lock the API out of the row's other column.
+    await admin.query(`UPDATE core.project_module SET last_data_at = '2099-01-01T00:00:00Z' WHERE project_id = $1`, [p]);
+    await connect(who, (c) => c.query(`UPDATE core.project_module SET retired_at = now() WHERE project_id = $1 AND module_key = 'materials'`, [p]));
+    expect((await row(p, 'materials'))!.retired_at).not.toBeNull();
+  });
+
+  it('refuses an API session behind a SECURITY DEFINER function owned by nexus_migrator (session_user is checked)', async () => {
+    const p = await project();
+    const fn = `core.test_pm_definer_${randomBytes(4).toString('hex')}`;
+    await admin.query(
+      `CREATE FUNCTION ${fn}(p uuid, m text, k text) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+       AS $$ INSERT INTO core.project_module (project_id, module_key, source_system, feed_kind) VALUES (p, m, 'datoms', k) $$`,
+    );
+    try {
+      await admin.query(`ALTER FUNCTION ${fn}(uuid, text, text) OWNER TO nexus_migrator`);
+      await admin.query(`GRANT EXECUTE ON FUNCTION ${fn}(uuid, text, text) TO nexus_api, nexus_worker`);
+      // Inside the function current_user is nexus_migrator, who may write any row. The login is still the API's.
+      await connect('entra', async (c) => {
+        expect(await sqlState(c.query(`SELECT ${fn}($1, 'equipment', 'live')`, [p]))).toBe('42501');
+        expect(await sqlState(c.query(`SELECT ${fn}($1, 'materials', 'live')`, [p]))).toBe('42501');
+        await c.query(`SELECT ${fn}($1, 'materials', 'static')`, [p]);
+      });
+      expect((await admin.query(`SELECT module_key FROM core.project_module WHERE project_id = $1`, [p])).rows).toEqual([
+        { module_key: 'materials' },
+      ]);
+    } finally {
+      await admin.query(`DROP FUNCTION ${fn}(uuid, text, text)`);
+    }
+  });
+
   it('lets the worker read and write every module, in one set-based upsert; it cannot delete', async () => {
     const a = await project();
     const b = await project();
@@ -333,7 +380,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
       });
 
       // ---- Phase 1 data, as the catalogue sync, the poll and an admin leave it ----
-      await c.query(`INSERT INTO core.source_system (code, name, enabled) VALUES ('sample', 'Sample', false)`);
+      await c.query(
+        `INSERT INTO core.source_system (code, name, enabled) VALUES ('sample', 'Sample', false), ('other', 'Another source', true)`,
+      );
       const types = await c.query<{ id: string; category: string }>(
         `INSERT INTO core.asset_type (code, display_name, category)
          VALUES ('t_crane_${fresh.name}', 'Crane', 'equipment'), ('t_dg_${fresh.name}', 'DG', 'energy') RETURNING id, category`,
@@ -347,7 +396,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         );
       const asset = async (
         projectId: string,
-        o: { energy?: boolean; kind?: string; retired?: boolean; packetAt?: string; source?: string } = {},
+        o: { energy?: boolean; noType?: boolean; kind?: string; retired?: boolean; packetAt?: string; source?: string } = {},
       ): Promise<string> => {
         const id = (
           await c.query<{ id: string }>(
@@ -355,7 +404,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
              VALUES ($1, $2, $3, 'A', $4, $5, CASE WHEN $6 THEN now() END) RETURNING id`,
             [
               projectId,
-              typeId(o.energy ? 'energy' : 'equipment'),
+              o.noType ? null : typeId(o.energy ? 'energy' : 'equipment'),
               o.kind ?? 'physical',
               o.source ?? 'datoms',
               `a-${randomBytes(5).toString('hex')}`,
@@ -393,6 +442,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
       //    a physical asset, so it is equipment too. Connected, no data yet.
       const p4 = await project(c);
       await asset(p4, { energy: true });
+      // 5: an asset that moved in from project 1 and has reported since: that reading is project 5's own.
+      const p5 = await project(c);
+      await link(p5);
+      const movedIn = await asset(p1);
+      await c.query(`UPDATE core.asset SET project_id = $2 WHERE id = $1`, [movedIn, p5]);
+      const sinceMove = (
+        await c.query<{ ts: Date }>(
+          `INSERT INTO telemetry.latest_packet (asset_id, ts, values, values_ts)
+           VALUES ($1, clock_timestamp(), '{"hz": 50}', clock_timestamp()) RETURNING ts`,
+          [movedIn],
+        )
+      ).rows[0]!.ts.toISOString();
+      // 6: assets of two enabled source systems: one equipment row per source, each with its own time.
+      const p6 = await project(c);
+      await asset(p6, { packetAt: T_OLD });
+      await asset(p6, { source: 'other', packetAt: T_MID });
+      // 7: an asset whose type is not known yet (asset_type_id NULL) is equipment, never energy.
+      const p7 = await project(c);
+      await asset(p7, { noType: true, packetAt: T_MID });
       // No row at all: a link but no asset, a retired project, an unlinked site and a retired link (no asset either), a
       // source that is not enabled, no source at all, a project whose only asset is retired, and one that has only a
       // site-level record.
@@ -418,18 +486,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
 
       // Counted on its own, before the migration: the projects with assets of each kind.
       const expected = await c.query<{ id: string; energy: boolean }>(
-        `SELECT p.id, bool_or(coalesce(t.category = 'energy', false)) AS energy
+        `SELECT p.id || ' ' || a.source_system AS id, bool_or(coalesce(t.category = 'energy', false)) AS energy
            FROM core.project p
            JOIN core.asset a ON a.project_id = p.id AND a.retired_at IS NULL AND a.kind = 'physical'
            JOIN core.source_system s ON s.code = a.source_system AND s.enabled
            LEFT JOIN core.asset_type t ON t.id = a.asset_type_id
           WHERE p.retired_at IS NULL
-          GROUP BY p.id`,
+          GROUP BY p.id, a.source_system`,
       );
       const withEquipment = expected.rows.map((r) => r.id).sort();
       const withEnergy = expected.rows.filter((r) => r.energy).map((r) => r.id).sort();
-      expect(withEquipment).toEqual([p1, p2, p3, p4].sort());
-      expect(withEnergy).toEqual([p1, p2, p4].sort());
+      const datoms = (...ids: string[]) => ids.map((id) => `${id} datoms`);
+      expect(withEquipment).toEqual([...datoms(p1, p2, p3, p4, p5, p6, p7), `${p6} other`].sort());
+      expect(withEnergy).toEqual(datoms(p1, p2, p4).sort());
+
+      // A description an admin changed is kept (the update is conditional on the seeded text).
+      await c.query(`UPDATE core.feature_flag SET description = 'Photos of the site' WHERE key = 'project.gallery'`);
 
       const before = Date.now();
       await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
@@ -438,7 +510,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         fn: true,
         flags: ['project.cctv', 'project.trips'],
         bim: 'Site layout: model, floor plans, zones (phase 2)',
-        gallery: 'Gallery, drone library (phase 2)',
+        gallery: 'Photos of the site',
       });
 
       const rows = await c.query<{
@@ -452,24 +524,33 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         retired_at: Date | null;
         connected_at: Date;
       }>(`SELECT * FROM core.project_module`);
-      const got = Object.fromEntries(rows.rows.map((r) => [`${r.project_id} ${r.module_key}`, r.last_data_at?.toISOString() ?? null]));
+      const got = Object.fromEntries(
+        rows.rows.map((r) => [`${r.project_id} ${r.module_key} ${r.source_system}`, r.last_data_at?.toISOString() ?? null]),
+      );
       expect(got).toEqual({
-        [`${p1} equipment`]: T_MID,
-        [`${p1} energy`]: T_OLD,
-        [`${p2} equipment`]: T_OLD,
-        [`${p2} energy`]: null,
-        [`${p3} equipment`]: T_NEW,
-        [`${p4} equipment`]: null,
-        [`${p4} energy`]: null,
+        [`${p1} equipment datoms`]: T_MID,
+        [`${p1} energy datoms`]: T_OLD,
+        [`${p2} equipment datoms`]: T_OLD,
+        [`${p2} energy datoms`]: null,
+        [`${p3} equipment datoms`]: T_NEW,
+        [`${p4} equipment datoms`]: null,
+        [`${p4} energy datoms`]: null,
+        [`${p5} equipment datoms`]: sinceMove,
+        [`${p6} equipment datoms`]: T_OLD,
+        [`${p6} equipment other`]: T_MID,
+        [`${p7} equipment datoms`]: T_MID,
       });
       // The counts match the projects with assets: one equipment row per project with a physical asset, one energy
       // row per project with an energy asset, and nothing else.
-      const projectsOf = (key: string) => rows.rows.filter((r) => r.module_key === key).map((r) => r.project_id).sort();
+      const projectsOf = (key: string) =>
+        rows.rows
+          .filter((r) => r.module_key === key)
+          .map((r) => `${r.project_id} ${r.source_system}`)
+          .sort();
       expect(projectsOf('equipment')).toEqual(withEquipment);
       expect(projectsOf('energy')).toEqual(withEnergy);
       expect(rows.rowCount).toBe(withEquipment.length + withEnergy.length);
       for (const r of rows.rows) {
-        expect(r.source_system).toBe('datoms');
         expect(r.feed_kind).toBe('live');
         expect(r.poll_interval_seconds).toBeNull();
         expect(r.last_checked_at).toBeNull();
