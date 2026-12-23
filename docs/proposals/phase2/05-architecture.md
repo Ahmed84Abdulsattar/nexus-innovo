@@ -1,11 +1,11 @@
 # Phase 2 · 05 · Architecture, database, API and build plan
 
 - **Status:** proposal for review, 2026-12-22. Nothing here is built. Nothing here changes `docs/01` to `docs/14` or `CLAUDE.md` until the ADRs in section 15 are accepted.
-- **Revised:** 2026-12-22, after the Autodesk API research and the plan review. The orchestrator's answers are in section 18.2.
+- **Revised:** 2026-12-22, after the Autodesk API research and the plan review. The orchestrator's answers are in section 18.2. **Revised 2026-12-23, on the acceptance of ADR 0025:** the Autodesk viewer (route D) is the default for models and floor plans. The changed places are sections 5.1, 7.2, 8.3, 8.6, 8.6a, 9.6, 9.8a, 12.4, 13, 14, 15 and 16, each marked "ADR 0025". Where an older sentence in this file still says that route A1 is the built route, or that a floor plan is a stored PDF, ADR 0025 wins.
 - **Scope:** all Innovo projects. Ghaf Woods is only the demo example.
 - **Author:** lead architect of the phase 2 planning team.
 - **Inputs:** `01-benchmark-and-design-brief.md`, `02-3d-bim-autodesk-arcgis.md`, `03-data-sources-skadai-hikvision-biometric-materials.md`, `04-security-and-privacy.md` (this folder), `docs/00` to `docs/14`, ADRs 0001 to 0017, `db/schema.sql`, `packages/connectors/core`.
-- **Goes with:** `openapi-phase2.yaml` (this folder), ADR drafts 0018 to 0022 (`docs/adr/`), the task plan `docs/sprints/P2.md`.
+- **Goes with:** `openapi-phase2.yaml` (this folder), ADR drafts 0018 to 0022 and the accepted ADRs 0023 and 0025 (`docs/adr/`), `06-model-loading-performance.md`, `08-autodesk-viewer-drawings-captures.md`, the task plan `docs/sprints/P2.md`.
 - **Who reads what:** Ahmed and new hires: sections 1 to 4 and 16 to 18. Builders: everything. Frontend engineers: sections 1, 2, 12 and the OpenAPI file.
 
 Contents
@@ -233,6 +233,7 @@ Rules for these modules:
 - A module reads another module's data only through its exported service (`docs/03` section 3). The `modules` module calls a `summary()` method on each feature module. It never queries their tables.
 - `spatial` owns `core.building`, `core.level` and `core.zone`. `bim` writes buildings and levels only through `spatial`'s service when a version is published. Zones are written by `spatial`'s own admin routes.
 - `ArcGisTokenBroker` is the only code in the API that calls outside. It lives in `apps/api/src/modules/bim/arcgis/` and nothing else may import an HTTP client (a lint rule).
+- **ADR 0025: a second bounded outbound call, built first.** The Autodesk viewer token is asked for in `apps/api/src/modules/bim/autodesk/`, which holds only the cache (one token per model version), the timeout and the 503. The Autodesk sign-in client is imported from `packages/connectors/autodesk-forma`. The same lint rule covers this folder. `ArcGisTokenBroker` is now built after the demo, with route A1 (P2-21).
 - `materials` imports the parser from `packages/connectors/materials-sheet`. It is the only API module that runs connector code, and that code calls no network.
 
 ### 5.2 Worker and connectors
@@ -481,14 +482,29 @@ A catalogue or a static module never makes a pin blink. A camera list or an uplo
 
 This section follows the Autodesk API research of 2026-12-22 and the orchestrator's decisions of the same day (section 18.1). Ghaf Woods is the demo example. Everything here works per project, for every Innovo project.
 
-**Loading speed (added 2026-12-23).** The budgets, the publishing rules for scene layers, the scan and the later repacking of GLB files, the floor plan tiles and the test are in `06-model-loading-performance.md` and ADR draft 0023. Sections 9.6 and 12.4 below already carry its delivery rules (the header-only ticket, the cache that asks before every use). Where the ADR still differs from this section ("Nexus only checks" a GLB file, from P2-36b; a drawing is shown as tiles, from P2-36c), the ADR wins once it is accepted.
+**Loading speed (added 2026-12-23).** The budgets, the publishing rules for scene layers, the scan and the later repacking of GLB files, the floor plan tiles and the test are in `06-model-loading-performance.md` and ADR draft 0023. Sections 9.6 and 12.4 below already carry its delivery rules (the header-only ticket, the cache that asks before every use). Where the ADR still differs from this section ("Nexus only checks" a GLB file, from P2-36b; a drawing is shown as tiles, from P2-36c), the ADR wins. It was accepted on 2026-12-23.
+
+**The Autodesk viewer is the default (ADR 0025, accepted 2026-12-23).** Details: `08-autodesk-viewer-drawings-captures.md`.
+
+| What | Before ADR 0025 | Now |
+|---|---|---|
+| How a model reaches the browser | Route A1, an ArcGIS building scene layer on the map | **Route D:** the delivery kind `aps_viewable`. The browser streams the model from Autodesk, as Forma already converted it, in the Autodesk viewer. Nexus stores and serves no model bytes. |
+| Where it is shown | In the SceneView of the site map | **In a model panel on the project page.** It opens on the building seen from the top. The ArcGIS maps do not change. A click on a zone that belongs to a building opens the same panel. |
+| Levels | Read from the published scene layer | Read from the model's own level data in Forma (`AECModelData.json`), by the worker's source sync |
+| A floor's plan | A PDF copy in our Blob storage, in a drawing panel | **A link, not a file:** a level points at a sheet or a 2D view of the model, or at a drawing file in Forma. The same viewer flips from the floor in 3D to its plan in 2D. |
+| Route A1 | Built, the production and demo route | **Optional per project, after the demo** (P2-21), for a client who wants the real building in 3D on the map |
+| Route B | A small second door | The same, and **the fallback when Autodesk cannot be reached**. At most 15 MB a file (ADR 0023). |
+| Stored PDF copies and tiles (P2-32, P2-36c) | Built | **Built only when asked**, for a project whose drawings are not in Forma |
+| Who may see a model | Roles with `project.read`, in project scope | The rule in force: every signed-in user (ADR 0024). ADR 0025 adds no role and no permission key. |
+
+What does not change: the bim connector and the catalogue (step 1 below), the model registry, "an admin creates and publishes a version", zones, and the rule that Nexus converts nothing and never starts a Model Derivative job.
 
 **Two steps, kept apart.**
 
 | Step | Question | Answer |
 |---|---|---|
 | 1. Source | Where do models, their new versions and the 2D drawings come from? | A **bim connector** in the worker reads the BIM team's own storage, **Autodesk Forma** (the new name of Autodesk Construction Cloud and Autodesk Docs), through the Autodesk Platform Services (APS) APIs. Nobody renames or prepares a file. |
-| 2. Delivery | How does a model version reach the SceneView? | A delivery kind per version. The one that is built for real models is an **ArcGIS building scene layer** (route A1). |
+| 2. Delivery | How does a model version reach the browser? | A delivery kind per version. The default for real models is **`aps_viewable`**: streamed from Autodesk in the Autodesk viewer (route D, ADR 0025). An **ArcGIS building scene layer** (route A1) is optional per project. |
 
 The model registry sits between the two. Neither step knows about the other.
 
@@ -519,11 +535,36 @@ flowchart LR
   PLAN --> DV
 ```
 
+**The same picture with route D (ADR 0025).** The route A1 path above stays for a project that wants it.
+
+```mermaid
+flowchart LR
+  FORMA["Autodesk Forma: the BIM team's folders, and the viewables Forma made"]
+  subgraph NEXUS["Nexus"]
+    CONN["bim connector in the worker"]
+    CAT[("Source catalogue: files, versions, and each version's levels, sheets and views")]
+    REG[("Model registry: model, version, levels")]
+    LINK[("Floor plan links: a level to a sheet or a view")]
+    TOK["API: one short viewer token per model version, cached"]
+  end
+  MV["Model panel on the project page, the Autodesk viewer"]
+  FORMA -->|"read only, timer"| CONN
+  CONN --> CAT
+  CAT -->|"an admin tracks a model file and publishes a version"| REG
+  CAT -->|"an admin gives a sheet or a view to a level"| LINK
+  REG --> MV
+  LINK --> MV
+  TOK -->|"urn, region, token"| MV
+  FORMA -->|"streams the 3D view and the 2D plan, straight to the browser"| MV
+```
+
 #### Step 1: the bim connector
 
 - **Interface.** A third connector interface, `ModelSourceConnector`, beside the others (section 11.1). All Autodesk knowledge lives in `packages/connectors/autodesk-forma`. Only the worker calls it (hard rule 2).
 - **Access (B4 of the review).** One server-to-server APS application plus one **Secure Service Account**. The Forma hub admin adds the application's Client ID as a custom integration. The service account is then invited to each project Nexus should read, with View and Download on the model and drawing folders. It sees nothing else. Without a service account the integration would act as a hub administrator over everything, so **the worker refuses to start the connector when no service account is configured**.
 - **Scope `data:read` only.** Nexus never writes to Forma. It **never starts a Model Derivative job** (that needs `data:write` and is metered). It reads existing manifests only.
+  - **ADR 0025:** the token that reaches a browser carries only the scope chosen in ADR 0025 decision 7: first the one-file scope alone, and `viewables:read` only as the third choice. The connector exports the sign-in client that the API uses for it.
+  - **ADR 0025:** for each tracked file version the connector also reads the manifest state, the sheets and views, and the level data (`AECModelData.json`). It copies no file.
 - **Secrets.** The client id, the client secret, the service account id and its private key sit in Key Vault (in `.env.demo` on the demo laptop). Access tokens are held in worker memory only. They are never written to the database, a log or `sync_run`.
 - **Region.** Every call sends the hub's `region` header, read from the hub list. Forma has no UAE region. The models already sit in the region of Innovo's hub. Nexus copies only metadata, and the drawings it shows, to Azure UAE North.
 - **Many projects.** The connector lists every project the service account was invited to. Nothing names a project in code, configuration or a migration. An admin links each source project to a Nexus project (`bim.source_project.project_id`). A source project that nobody linked gets a linking to-do item.
@@ -540,14 +581,14 @@ flowchart LR
 
 | Route | What it is | Status |
 |---|---|---|
-| **A1 · ArcGIS Online building scene layer** | A named Innovo person signs ArcGIS Pro in to Forma (Pro uses a person's Autodesk login, not the service account), opens the Revit model through the BIM cloud connection, and publishes a building scene layer. An admin attaches the layer to a new version. | **Built. Production and demo route.** |
+| **A1 · ArcGIS Online building scene layer** | A named Innovo person signs ArcGIS Pro in to Forma (Pro uses a person's Autodesk login, not the service account), opens the Revit model through the BIM cloud connection, and publishes a building scene layer. An admin attaches the layer to a new version. | **Optional per project, built after the demo** (ADR 0025). It was the production and demo route. |
 | A2 · the same layer in ArcGIS Enterprise on Azure UAE North | Same picture, in-country, with a server product to run | Documented move. Not built. |
-| B · a ready GLB file uploaded by an admin | For small site objects when somebody already has a GLB. Nexus does not make GLB files and nobody is asked to export one. | Built, small. Not the way real building models arrive. |
-| D · Forma viewables in the Autodesk viewer | The model and its sheets as Forma already converts them, in a second viewer beside the map | **Later option. Not built now.** Needs a new ADR, a second viewer in the web app and a viewer token route. |
+| B · a ready GLB file uploaded by an admin | For small site objects when somebody already has a GLB. Nexus does not make GLB files and nobody is asked to export one. | Built, small. Not the way real building models arrive. Also the fallback when Autodesk cannot be reached (ADR 0025). |
+| D · Forma viewables in the Autodesk viewer | The model and its sheets as Forma already converts them, in a second viewer beside the map | **Built: the default** (ADR 0025, accepted 2026-12-23). A model panel on the project page, a viewer token route, and a wrapper folder of its own in the web app. |
 
 There is **no conversion by Nexus**. Model Derivative gives no glTF, so the worker cannot make a GLB from Revit.
 
-**Why A1.** A building scene layer is the best way to show a Revit model in the map we already have: levels, disciplines, picking, streaming on phones, no second viewer. ArcGIS Online hosts it with nothing for us to run. The data sits in Esri's cloud outside the UAE, in the region chosen when the organisation was created (Ahmed accepted this on 2026-12-22). A2 is the move if a contract ever demands in-country hosting. The same scene layer package publishes to either.
+**Why A1, for a project that wants the building on the map.** A building scene layer is the best way to show a Revit model in the map we already have: levels, disciplines, picking, streaming on phones, no second viewer. ArcGIS Online hosts it with nothing for us to run. The data sits in Esri's cloud outside the UAE, in the region chosen when the organisation was created (Ahmed accepted this on 2026-12-22). A2 is the move if a contract ever demands in-country hosting. The same scene layer package publishes to either.
 
 **What A1 costs in people.** One publish by a person per new model version. Whether ArcGIS Pro can do this on a schedule on a Windows machine is not verified (section 14).
 
@@ -559,23 +600,24 @@ There is **no conversion by Nexus**. Model Derivative gives no glTF, so the work
 
 | Part | Where it comes from | How |
 |---|---|---|
-| **Levels** | The scene layer itself | The check job reads the layer's own level values and writes them into the check report. The admin may rename nothing: names are as the model has them. For a GLB version the admin types the level list in the manifest. |
-| **Floor plans** | The BIM team's published sheets and their PDF and DWG drawings in Forma, read through Data Management (not metered) | The catalogue lists drawing files. An admin gives a drawing (and a page) to a level. The worker downloads it to `bim-served` and follows its new versions. Nexus shows the drawing **as it is, per level, in a drawing panel. It is not placed on the map.** |
+| **Levels** | The model itself | **`aps_viewable` (ADR 0025):** the worker's source sync reads the level names and elevations from the model's `AECModelData.json` into the catalogue, and the check writes them into the check report. Scene layer: the check job reads the layer's own level values. The admin may rename nothing: names are as the model has them. For a GLB version the admin types the level list in the manifest. |
+| **Floor plans** | The sheets and 2D views inside the published model, and the PDF and DWG drawings in Forma | **ADR 0025:** the catalogue lists each tracked version's sheets and views. An admin gives a sheet or a view to a level. That is a link: nothing is downloaded. The Autodesk viewer shows it, flipped from the floor in 3D. **It is not placed on the map.** By default a published model holds its sheets and its default 3D view; a floor plan view is there only if the BIM team adds it to the Revit publish set. Only for a project whose drawings are not in Forma, and when asked (P2-32): the worker downloads a PDF to `bim-served`, as first designed. |
 | **Zones** | An admin draws them once in Nexus | A polygon on the map, with a name, a type word and an optional level. Stored in `core.zone.boundary` as GeoJSON. Nexus colours by type only, never by a status. |
 
+- **ADR 0025: a sheet inside a Revit model and a DWG file can be shown**, because the Autodesk viewer shows what Forma converted. The next sentences describe the stored PDF copy (P2-32), which is built only when asked.
 - **PDF first.** A PDF is shown in the page. A DWG file and a sheet that exists only inside the Revit model cannot be shown by a browser as they are. They are listed in the catalogue and wait for route D or for a PDF. Whether Forma already holds a PDF per sheet in the model's existing manifest is not verified (section 14).
 - **A plan follows its source.** When the drawing gets a new version in Forma, the worker fetches it and the plan's own version number goes up.
 - **Drawn zones are Nexus's own rows.** They have no `source_system`. They are retired, never deleted.
 
 #### What a version holds
 
-- A version records its `delivery`: `arcgis_scene_layer` (the host, item, service address and credential reference are in `provider_ref`), `blob_glb`, or `none`.
-- A scene layer version has no files. A GLB version has its GLB files (a shell and, if wanted, one per level).
+- A version records its `delivery`: `aps_viewable` (ADR 0025: the URN, the region and the source version are in `provider_ref`; `sourceVersionId` is required), `arcgis_scene_layer` (the host, item, service address and credential reference are in `provider_ref`), `blob_glb`, or `none`.
+- An `aps_viewable` version and a scene layer version have no files. A GLB version has its GLB files (a shell and, if wanted, one per level).
 - An optional `sourceVersionId` says which Forma version it shows.
 - The setting `bim.delivery_allowed` lists what admins may use.
 - **Models are of two kinds:** `building` and `site`.
 - **Publishing fills the spatial tables.** One transaction upserts `core.building` and `core.level` by `external_id` (`source_system = 'bim'`), retires what is gone, points the model at the new version and writes the audit row.
-- **Nexus only checks.** The worker checks a GLB's size, type and hash with a bounded parse. For a scene layer it checks that the item exists, is a building scene layer, is not shared publicly, and is owned by the project's credential.
+- **Nexus only checks.** The worker checks a GLB's size, type and hash with a bounded parse. For a scene layer it checks that the item exists, is a building scene layer, is not shared publicly, and is owned by the project's credential. For an `aps_viewable` version it reads only the catalogue: the source version has a finished viewable, and its levels are known.
 
 **The file checklist in `02` section 4 is "nice to have".** Nothing depends on it.
 
@@ -859,7 +901,8 @@ erDiagram
 | `0027_spatial_phase2` | Source system `bim`. `core.zone`, `core.building` and `core.level`: each unique name rule becomes a unique index among rows that are not retired (section 8.5). `core.zone` gains `created_by`, `updated_by`, `updated_at`. `integration.link_todo.entity_type` also accepts `camera`, `material_status` and `bim_source_project`. | Zones, levels |
 | `0028_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
 | `0029_materials` | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
-| `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version`, `bim.floor_plan`. `bim.model_version` gains `source_version_id`. Settings `bim.source_*`. | The bim connector, floor plans |
+| `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version`. `bim.model_version` gains `source_version_id`. (`bim.floor_plan` moved to `0034`, ADR 0025.) Settings `bim.source_*`. | The bim connector, floor plans |
+| `0034`, name given by P2-37 (ADR 0025; `0033` is taken by the open-visibility task) | `bim.model_version.delivery` also accepts `aps_viewable`. The catalogue gains the views and the levels of a tracked file. `bim.source_version` gains the viewable state. `bim.floor_plan` is created here, as a link. Settings `bim.delivery_allowed` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer, floor plan links |
 | `0031_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (plain tables). `integration.daily_fact_day`. Settings `trips.*` and `manpower.*`. No source system row: each vendor's row comes with its connector. | Trips, manpower |
 | `0032_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
 
@@ -935,8 +978,8 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 | `model_id`, `project_id` | uuid NOT NULL | FK (`model_id`, `project_id`) → `bim.model` (`id`, `project_id`). The project is copied so every query can use `withProjectScope` without a join. |
 | `version_no` | int NOT NULL | 1, 2, 3 … per model. |
 | `status` | text NOT NULL | CHECK in (`draft`, `submitted`, `checking`, `ready`, `failed`, `published`, `superseded`, `retired`, `expired`). Section 10.1. |
-| `delivery` | text NOT NULL | CHECK in (`arcgis_scene_layer`, `blob_glb`, `none`). |
-| `provider_ref` | jsonb | Scene layer versions only: `{"host", "itemId", "serviceUrl", "credentialRef"}`. `credentialRef` is the name of the project's ArcGIS credential in Key Vault. Never a token or a secret. |
+| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`, `blob_glb`, `none`). `aps_viewable` is added by migration `0034` (ADR 0025). |
+| `provider_ref` | jsonb | Scene layer versions only: `{"host", "itemId", "serviceUrl", "credentialRef"}`. `credentialRef` is the name of the project's ArcGIS credential in Key Vault. Never a token or a secret. **`aps_viewable` versions (ADR 0025):** `{"urn", "region"}`, copied from the source version at creation. For this kind `source_version_id` must be set (CHECK). |
 | `source_version_id` | uuid → `bim.source_version` | Optional. The Forma version this one shows. Added by migration 0030. |
 | `georeference` | jsonb | GLB versions only: `{"anchor": {"latitude", "longitude", "heightM"}, "headingDeg", "scale"}`. A scene layer carries its own position. |
 | `manifest` | jsonb NOT NULL | The level list (may be empty for a scene layer) and the file list, as submitted. At most 1 MB. |
@@ -971,6 +1014,13 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 - **Keys:** UNIQUE (`model_version_id`, `relative_path`).
 
 **`bim.floor_plan`**: one drawing shown for one level. It follows a drawing file in the source catalogue.
+
+**ADR 0025: a floor plan is a link.** The table is created by migration `0034` (P2-37), not `0030`. The exact columns are fixed by P2-37; the shape is:
+
+- `kind` text NOT NULL, CHECK in (`link`, `pdf_copy`). `link` is what is built. `pdf_copy` is the stored PDF of the table below, built only when asked (P2-32).
+- For a `link`: `source_view_id` → `bim.source_view` (section 8.6a), NOT NULL. It names a sheet or a 2D view. `source_item_id` is the file it belongs to: a model file or a drawing file. The columns `page_no`, `format`, `plan_version`, `state`, `reject_reason`, `blob_path`, `size_bytes` and `sha256` are null: nothing is stored.
+- Unique index on (`level_id`, `source_view_id`) `WHERE retired_at IS NULL AND kind = 'link'`.
+- When the linked view is retired in the catalogue, the link stays readable and the admin screen says so. Nothing is deleted (hard rule 8).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -1011,6 +1061,8 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 - **Keys:** UNIQUE (`model_id`, `key_kind`, `element_key`).
 - **Indexes:** (`asset_id`) `WHERE asset_id IS NOT NULL`. (`zone_id`) `WHERE zone_id IS NOT NULL`.
 - The table and its read endpoint are built with the registry. The admin screen that makes links waits for test T4 of `02` (are element ids stable between publishes).
+
+**Settings added by ADR 0025 (migration `0034`):** `bim.delivery_allowed` becomes `["aps_viewable","blob_glb"]` (`arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
 
 **Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb"]`, `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 200, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"`, `bim.arcgis_token_timeout_ms` = 5000, `bim.draft_expiry_days` = 7, `bim.max_plan_bytes` = 52428800.
 
@@ -1079,7 +1131,15 @@ Unique: (`source_project_id`, `external_id`). Indexes: (`source_project_id`, `pa
 
 Unique: (`source_item_id`, `external_id`). No name or email of a person is stored.
 
-**Other changes in 0030:** `bim.model_version` gains `source_version_id`. `bim.floor_plan` is created here, because it needs the catalogue. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
+**Added by ADR 0025 (migration `0034`, P2-37; filled by P2-39).** The names and columns are proposed here and fixed by P2-37.
+
+- **`bim.source_version`** gains `derivative_state` (text, as the manifest reports it) beside `has_derivative`. Nexus reads it and never asks for a conversion.
+- **`bim.source_view`**: one row per sheet or view of a tracked file. `id`, `source_item_id` (FK), `external_id` (the view's id in the manifest), `name` (as the model has it), `kind` CHECK in (`sheet`, `view`), `dimension` CHECK in (`2d`, `3d`), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique: (`source_item_id`, `external_id`).
+- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation_m`, `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique among live rows: (`source_item_id`, `name`).
+- A view or a level that is gone from a newer version is retired, never deleted. Whether a view's id stays the same between versions is not verified (P2-41b). If it does not, the match is by name and kind.
+- The worker writes these tables. The API reads them and writes none of them.
+
+**Other changes in 0030:** `bim.model_version` gains `source_version_id`. `bim.floor_plan` was created here in the first design; since ADR 0025 it is created by `0034`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
 
 **Settings:** `bim.source_poll_minutes` = 15, `bim.source_walk_hour_local` = 3, `bim.source_file_types` = `["rvt","ifc","nwd","dwg","pdf"]`, `bim.source_max_depth` = 12, `bim.source_budget_share` = 0.5 (the share of each Autodesk limit Nexus may use).
 
@@ -1465,6 +1525,7 @@ sequenceDiagram
   participant KV as Key Vault
   participant AG as ArcGIS Online
   participant BSV as Blob bim-served
+  participant AD as Autodesk
 
   U->>WEB: opens the project and picks 3D model
   WEB->>API: GET /projects/{id}/models
@@ -1495,6 +1556,15 @@ sequenceDiagram
       API-->>WEB: bytes, ETag, nosniff, private and no-cache
     end
     Note over WEB,API: A missing, wrong or expired ticket is 401 with no-store. The wrapper downloads the file and hands the bytes to the SDK.
+  else delivery is aps_viewable, the default, ADR 0025
+    opt no cached token for this model version, or it has less than 15 minutes left
+      API->>AD: viewer token, signed by the connector's sign-in client, with a timeout
+      AD-->>API: token and expiry
+    end
+    API-->>WEB: delivery, urn, region, token, expiresAt, no-store
+    WEB->>AD: the viewer script, then the 3D view from the top
+    AD-->>WEB: the model, straight from Autodesk
+    Note over WEB,AD: A floor click isolates the level. 2D loads that level's sheet or view with the same token. No model byte passes through Nexus.
   end
   U->>WEB: picks level L02 and opens its drawing
   WEB->>API: GET /projects/{id}/levels/{levelId}/plans
@@ -1513,6 +1583,8 @@ sequenceDiagram
 **Cache rule (ADR draft 0023).** Model files and drawings answer `Cache-Control: private, no-cache` with a strong ETag. The browser keeps the bytes and asks before every use; the API checks the ticket or the scope and answers 304. Every 401, 403 and 404 is `no-store`. Details: `06-model-loading-performance.md` section 6.
 
 The ArcGIS token call is the one place where the API calls outside. It is made at most once per credential per token life, never per user (ADR 0018).
+
+**ADR 0025.** The Autodesk token call is the second such place, with the same bounds: at most once per model version per token life, never per user. For an `aps_viewable` model the page shows the floor list from our API and makes no Autodesk call until the model panel is opened. The drawing steps at the end of the diagram (the plan routes and the stored PDF) are only for a project whose drawings are not in Forma (P2-32, when asked): a drawing in Forma is `level.plan`, shown by the same viewer. The cache rule above is for what our API serves. It does not reach the Autodesk viewer's own cache on the device.
 
 ### 9.7 CCTV: opening a stream with a ticket
 
@@ -1647,6 +1719,8 @@ sequenceDiagram
 ```
 
 The worker never creates a model version and never starts a conversion in Forma.
+
+**ADR 0025.** For each tracked file version the job also reads the manifest state, the sheets and views and the levels into the catalogue (P2-39). The steps of the diagram that fetch a drawing and store it in `bim-served` are built only when asked (P2-32), for a project whose drawings are not in Forma. "Give a drawing to a level" is now "link a sheet or a view to a level".
 
 ### 9.9 The project panel under the map
 
@@ -2123,6 +2197,21 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 
 Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapter (hard rule 7). Pages never import a viewer library.
 
+**ADR 0025: the model panel comes first.** The default model is `aps_viewable`, shown by the Autodesk viewer in a panel on the project page (frontend package F-3b). The wrapper above is for a GLB file (the fallback) and, later, a scene layer.
+
+1. One wrapper, `<ModelViewer>`, in `apps/web/src/components/model-viewer/`. **Only its `aps/` folder loads Autodesk's script or uses `Autodesk.*`**, the twin of hard rule 7. The script comes from Autodesk's address, pinned to a version. The version (the 8 preview or a pinned 7) is set by the spike, P2-41a. Use only what is safe in viewer 8.
+2. Load nothing of Autodesk's until the panel is opened. Then call `POST …/access`. The third access shape is `{ urn, region, token, expiresAt }`. Give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
+3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`). The viewer's own levels panel is not shown.
+4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by name and elevation. "2D" loads `level.plan` (a sheet or a view) in the same viewer, with the same token. A level with no plan shows "No plan for this floor yet".
+5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
+6. Do not use `Autodesk.DataVisualization`, `viewer.impl` or three.js objects: version 8 removes them.
+7. A click on a zone that belongs to a building opens the same panel. That is the only tie to the map.
+8. Send the timing marks of `06` section 8.5 for this viewer too.
+
+The full guide is finished in P2-40. The shapes are in the OpenAPI file from P2-37. Until then the mock and the spike's dev URN are the contract.
+
+**The other two access shapes (a GLB file, and a scene layer when a project has one):**
+
 1. `GET /projects/{projectId}/models` gives each model with `currentVersion { id, versionNo, delivery, georeference, parts[] }`.
 2. `POST /projects/{projectId}/models/{modelId}/access` gives one of two shapes. Branch on `delivery` only inside the wrapper.
 
@@ -2136,9 +2225,9 @@ Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapt
 3. A 503 `model_host_unavailable` means ArcGIS did not answer. Show "Could not load the model" with "Try again".
 4. Element picking exists only for `arcgis_scene_layer`. `GET …/models/{modelId}/element-links?keys=` returns the links for picked element keys. With no link, show the element's own attributes from the layer, as the model holds them.
 
-**Drawings.** A level's drawings are PDFs. Until the tiles of P2-36c exist, "Open original" downloads the whole PDF with the Entra token and opens it in the browser's own reader in a new tab (`06` section 7.5). From P2-36c the drawing panel shows tiles in a deep-zoom viewer. Send `?v=<planVersion>`: it names the version. The answer is `private, no-cache`, so the browser keeps the file and asks before each use. Do not try to lay a drawing over the map: it has no coordinates.
+**Drawings that are not in Forma (P2-32, when asked).** A drawing in Forma is `level.plan` in the model panel, above. A level's other drawings are PDFs. Until the tiles of P2-36c exist, "Open original" downloads the whole PDF with the Entra token and opens it in the browser's own reader in a new tab (`06` section 7.5). From P2-36c the drawing panel shows tiles in a deep-zoom viewer. Send `?v=<planVersion>`: it names the version. The answer is `private, no-cache`, so the browser keeps the file and asks before each use. Do not try to lay a drawing over the map: it has no coordinates.
 
-**Sign-out.** Call `POST /v1/session/sign-out` before the Microsoft sign-out. Its answer tells the browser to empty its cache for the API's origin (`06` section 6.6, rule C-7).
+**Sign-out.** Call `POST /v1/session/sign-out` before the Microsoft sign-out. Its answer tells the browser to empty its cache for the API's origin (`06` section 6.6, rule C-7). It does not empty the Autodesk viewer's own cache.
 
 **Zones.** The admin draws a polygon with the map's sketch tool, inside the map adapter folder. Send it as GeoJSON in WGS 84.
 
@@ -2148,9 +2237,10 @@ Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapt
 |---|---|---|
 | 1 | `PUT …/bim-source` | Link the Nexus project to a Forma project (once). |
 | 2 | `GET …/bim-source/items`, `PATCH …/bim-source/items/{itemId}` | Browse the folders as they are. Track a model file. That makes the model. |
-| 3 | `POST …/models/{modelId}/versions` | After the scene layer is published: `delivery`, the `arcgis` block with `credentialRef`, and `sourceVersionId`. |
+| 3 | `POST …/models/{modelId}/versions` | **`aps_viewable` (ADR 0025): `delivery` and `sourceVersionId`. Nothing is uploaded or published elsewhere.** For a scene layer, after it is published: `delivery`, the `arcgis` block with `credentialRef`, and `sourceVersionId`. |
 | 4 | `POST …/versions/{versionId}/submit` | Then poll `GET …/versions/{versionId}` until `status` is `ready` or `failed`. Show `checkReport`, with the levels found. |
 | 5 | `POST …/versions/{versionId}/publish` | Send `expectedCurrentVersionId`. 409 `model_version_changed` means somebody else published: read again. |
+| 6 | The plan link routes of P2-30 | **ADR 0025:** list the sheets and views of the tracked file, and give one to each level. |
 
 For a GLB version, between steps 3 and 4: `PUT …/files/{fileId}/blocks/{blockNo}` (raw bytes, at most 8 MiB a block, work out the SHA-256 while reading the file), then `POST …/files/{fileId}/complete`.
 
@@ -2193,6 +2283,7 @@ From `04`, as changed on 2026-12-22 (legal is not a blocker; residency prefers U
 |---|---|
 | All | No made-up or sample data in any running environment. Test fixtures are synthetic and live in a test-only kit that no app can load at run time. No response body in logs. New audit actions in `AUDIT_ACTIONS`. Exact grants in `db/roles.sql`. Every new route in the permission matrix test. Nothing names a project in code, configuration or a migration. |
 | Autodesk Forma | One application, one service account, `data:read` only. The service account is invited project by project. The worker refuses to start the connector without it. No Model Derivative job is ever started. Tokens stay in memory. |
+| The Autodesk viewer (ADR 0025) | Nothing works without sign-in. The browser token is short-lived and should open one model only: the first choice of ADR 0025 decision 7 that passes on real Autodesk is used, and the pass test is "another URN is refused, and the source file cannot be downloaded". The token is never logged, never in an address and never in browser storage. The API asks Autodesk only from `modules/bim/autodesk/`, once per model version per token life. No code path has `data:write`. Autodesk's hosts are left out of App Insights dependency telemetry. The viewer script is used only in `components/model-viewer/aps/`. User permissions per model: later, when the users are decided (ADR 0024). |
 | Models and drawings | Storage stays private (no public network access, no account keys). Source files (RVT, IFC, DWG) are never uploaded to Nexus or served by it. Uploaded GLB files are checked by the worker, never parsed in the API. The content routes send `X-Content-Type-Options: nosniff`. A scene layer item is never shared publicly. Each project has its own ArcGIS credential, so a token of one project cannot open another's layer. The browser's basemap key cannot open any of them. |
 | Tickets | The model ticket is an HMAC over user, version and expiry, made and checked by the API, with a secret from Key Vault or the environment. The stream ticket is a random value stored only as a hash. The API refuses to start with a missing or short ticket secret unless `APP_ENV` is `local` or `test`. |
 | Trips | Counts only. The connector drops plates and drivers before it returns. A guard test on the table columns and a contract test on the dimension keys. |
@@ -2217,18 +2308,23 @@ Each line is a fact the design leans on that no document or test has proved. Eac
 | V-6 | That ArcGIS Pro can publish on a schedule on a Windows machine | A person publishes each new version by hand | P2-21 | Q363 |
 | V-7 | Which ArcGIS Online regions exist, and that one credential per project has no practical limit | Only "where does the model sit", or credentials are shared per group of projects | P2-21 | Q365 |
 | V-8 | That the service account can list and download with `data:read` as the research says | The connector design is checked again before P2-29 | The design check before P2-29 | Q357 |
-| V-9 | Whether Forma already holds a PDF per sheet in a model's existing manifest, and where the team keeps its 2D drawings | Only separate PDF files are shown as plans | P2-29 | Q356, Q364 |
+| V-9 | Whether Forma already holds a PDF per sheet in a model's existing manifest, and where the team keeps its 2D drawings. **ADR 0025: no longer needed for drawings in Forma.** The viewer shows the sheets of the model itself. | Only separate PDF files are shown as plans | P2-29 | Q356, Q364 |
 | V-10 | What SkadAI is and what it returns | The connector. The table and the API are built for the smallest useful shape. | P2-19 | Q351 |
 | V-11 | The biometric product and whether it has a daily report with a distinct total | Counting in memory, or stored as reported | P2-20 | Q354 |
 | V-12 | Whether the site has HikCentral or recorders only | Which half of the Hikvision connector is built first | P2-17 | Q352 |
 | V-13 | ~~That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor~~ **Resolved (ADR draft 0023, 2026-12-23).** The viewer wrapper downloads a GLB file itself, with the ticket in the `Authorization` header, from a stable address with the version in it, and hands the bytes to the SDK through an interceptor's `before` (documented by Esri). So the SDK does not need to send our header. | None for the cache: the content route takes no ticket as a query value, and the browser keeps the file and asks before every use. What is left to check is small: that the SDK's glTF loader asks through its request function (`06` section 9.2, TV-8). | P2-09 | Q366 (answered), Q400 |
-| V-14 | The Autodesk prices (the pricing pages refused the researcher) | None for the build: Nexus uses only calls that are not metered | — | Q360 |
+| V-14 | The Autodesk prices (the pricing pages refused the researcher) | None for the build: Nexus uses only calls that are not metered. **ADR 0025:** viewing is metered a little; the rate chart was read, the UAE price of a Flex pack was not (`08` section 5). | — | Q360, Q436 |
+| V-15 | **ADR 0025.** Which viewer token keeps a browser to one model (the order of ADR 0025 decision 7) | The next choice in the order is used. The last one brings the load back to Nexus. | P2-41a (two-legged, a bucket file), P2-41b (service account, a Forma file) | Q430 |
+| V-16 | **ADR 0025.** That `AECModelData.json` can be read on the server for a Forma file with the service account | The levels come from the Model Properties index, or the admin screen sends the levels it read in the viewer | P2-41b | Q432 |
+| V-17 | **ADR 0025.** `Autodesk.AEC.LevelsExtension` on viewer 8, and the viewer on tablets | The demo runs on a pinned version 7 | P2-41a | Q434 |
+| V-18 | **ADR 0025.** The time to first picture, and the number of metered Autodesk calls of one opening | A finding for the BIM team and the viewer version; the yearly cost estimate changes | P2-41a, P2-41b | Q433 |
+| V-19 | **ADR 0025.** The full list of Autodesk hosts for the content security policy, and whether Autodesk serves from near the UAE | Only the hosting stage and the measured times | P2-41a, P2-47 | Q438, Q439 |
 
 ---
 
 ## 15. ADR drafts
 
-All are status "Proposed" in `docs/adr/`.
+ADRs 0018 to 0022 are status "Proposed" in `docs/adr/`. ADR 0023 and ADR 0025 were accepted by the orchestrator on 2026-12-23.
 
 | ADR | Decision |
 |---|---|
@@ -2238,6 +2334,8 @@ All are status "Proposed" in `docs/adr/`.
 | 0021 | Materials upload is the first write feature. Admin only, checked whole, audited in the same transaction. |
 | 0022 | Two roles for the new modules, with no new permission keys. `cctv.view` is granted to the viewer roles. |
 | 0023 | Loading speed has budgets. The worker scans GLB files before any library opens them, and later repacks them and draws floor plan tiles. A model ticket travels only in a header. Content is cached but checked at every use (`private, no-cache`, a 304), which resolves V-13. Details in `06-model-loading-performance.md`. |
+| 0024 | Open visibility: every signed-in user sees every project and model. Written on the branch OPEN-VIEW. ADR 0025 depends on it. |
+| 0025 | Models and floor plans are streamed from Autodesk, in the Autodesk viewer, in a panel on the project page. A new delivery kind `aps_viewable`. A floor plan is a link to a sheet or a view. A second bounded outbound call for the viewer token. Route A1 is optional, route B is the fallback. Details in `08-autodesk-viewer-drawings-captures.md`. |
 
 ---
 
@@ -2249,8 +2347,8 @@ Proposed text only. Nothing below is applied by this plan. Apply each change in 
 
 **"What we are building", replace the three bullets on data, future and out of scope with:**
 
-> - **Data:** the **DATOMS Public API v4** (equipment and energy), and from phase 2: **Autodesk Forma** (model files, versions and drawings, read-only), **ArcGIS Online** (hosted building scene layers), **SkadAI** (trip counts), a **biometric attendance system** (manpower counts), **Hikvision** (camera list, live video through the Nexus media gateway) and the **site store's list** (long-lead materials, uploaded by an admin). **Users:** Innovo employees through **Microsoft Entra ID**. **Map:** **Esri ArcGIS**.
-> - **Future** (do not build, never block): HSE figures, weather, gallery and drone, reporting feed, AI, the Autodesk viewer for Forma viewables, more data sources. See `docs/13-roadmap-future.md`.
+> - **Data:** the **DATOMS Public API v4** (equipment and energy), and from phase 2: **Autodesk Forma** (model files, versions and drawings, read-only; models and floor plans are streamed from Autodesk to the browser, ADR 0025), **ArcGIS Online** (hosted building scene layers, optional per project), **SkadAI** (trip counts), a **biometric attendance system** (manpower counts), **Hikvision** (camera list, live video through the Nexus media gateway) and the **site store's list** (long-lead materials, uploaded by an admin). **Users:** Innovo employees through **Microsoft Entra ID**. **Map:** **Esri ArcGIS**.
+> - **Future** (do not build, never block): HSE figures, weather, gallery and drone, reporting feed, AI, more data sources. See `docs/13-roadmap-future.md`.
 > - **Out of scope:** device and camera control, Nexus-made thresholds/statuses/alerts, reports, Arabic, wall screens, external users, storing video or personal data of workers, converting model files.
 
 **"Architecture", replace the `apps/worker` line and add one line after it:**
@@ -2270,13 +2368,17 @@ Proposed text only. Nothing below is applied by this plan. Apply each change in 
 **"Hard rules", replace rules 1, 2, 3 and 4 and add rules 14 to 17:**
 
 > 1. **Show data as the source reports it.** Never invent statuses, thresholds, alarms or calculated values. Missing data means "—" plus a timestamp, never a guess or a zero. Counting rows a source reported is allowed when the answer says so (`valueOrigin: "counted"`, ADR 0020); ratios, scores and man-hours of our own are not. **No sample or made-up data in any running environment**: a module with no real source has no tab.
-> 2. **Each source's details live only in its own package** (`packages/datoms-client`, `packages/connectors/<source>`). The API and browser never call a data source. One written exception: the API asks ArcGIS for a scene layer token, once per credential, cached, with a timeout (ADR 0018).
+> 2. **Each source's details live only in its own package** (`packages/datoms-client`, `packages/connectors/<source>`). The API and browser never call a data source. Two written exceptions, each cached and with a timeout: the API asks Autodesk for a viewer token, once per model version (ADR 0025), and ArcGIS for a scene layer token, once per credential (ADR 0018).
 > 3. **Nothing hard-coded:** no site lists, project names, asset types, parameter names or status labels in code, configuration or migrations. Read them from data. A source's site or project is mapped to a Nexus project by an admin (`core.project_source`, `bim.source_project`).
 > 4. **User count must never change source call volume.** Screens read Nexus's DB only. For video, the gateway pulls each camera once however many people watch.
 > 5. **No personal data from the new sources.** Trips and manpower are counts only: no plates, drivers, worker ids, names, punches, photos or biometric templates in the database, logs or fixtures. Fixtures for these sources are synthetic and test-only.
 > 6. **Video only through the media gateway**, with a ticket from the API and an audit row per ticket. Nexus stores no video and no snapshot. A recorder is never reachable from the internet. Never show recorded or fake video as live.
 > 7. **Nexus is read-only towards sources.** It never writes to DATOMS, Autodesk Forma or any vendor, and never starts a paid conversion job there. The only writes by users are admin set-up and the admin actions of ADR 0018 and ADR 0021, each audited in the same transaction as the change.
 > 8. **One connector cannot hold up another.** Every worker job has its own schedule, a per-call timeout, a maximum run time and a no-overlap guard. A day or a catalogue is replaced only after a complete read.
+
+**"Hard rules", rule 7, add at the end (ADR 0025; only after Ahmed accepts the text, P2-27):**
+
+> The Autodesk viewer script and `Autodesk.*` are used only in `apps/web/src/components/model-viewer/aps/`. Pages use `<ModelViewer>` from `components/model-viewer/`.
 
 **"Hard rules", rule 8, add at the end:**
 
@@ -2298,11 +2400,11 @@ Proposed text only. Nothing below is applied by this plan. Apply each change in 
 | `docs/06-database.md` and `db/schema.sql` | Section 8 of this file, table by table, with each migration. Remove the matching lines from FUTURE TABLES. |
 | `docs/07-datoms-integration.md` | No change. A new `docs/07b-other-sources.md` holds the shared connector behaviour and one section per source, with the Autodesk access model and limits. |
 | `docs/08-auth-and-access.md` | Section 3: `cctv.view` leaves "Reserved" and is ticked for all five roles. `bim.view` and `media.read` stay reserved. Add the two-role rule and the ticket design. Section 6: "data is held only in Azure UAE North" becomes "data is held in Azure UAE North, with two stated exceptions: model scene layers are hosted in ArcGIS Online in the nearest region offered, and the BIM team's models stay in Autodesk Forma in the region of Innovo's hub (Forma has no UAE region). Nexus copies only metadata and the drawings it shows to UAE North (Ahmed, 2026-12-22)". |
-| `docs/09-map-arcgis.md` | Section 6 "Future" becomes "Models and zones": the viewer wrapper in `components/map/arcgis/`, the two access shapes, the level filter, the zone sketch tool. |
+| `docs/09-map-arcgis.md` | Section 6 "Future" becomes "Models and zones": the viewer wrapper in `components/map/arcgis/`, the two access shapes, the level filter, the zone sketch tool. **ADR 0025:** also the model panel (`components/model-viewer/`, not an ArcGIS layer), and the Autodesk hosts for the content security policy, from the spike (P2-41a, Q438). |
 | `docs/10-api-design.md` | The endpoints and problem codes of `openapi-phase2.yaml`. |
 | `docs/11-frontend-guide.md` | The frontend team folds in the design brief (`01`) and section 12 here. |
 | `docs/12-scalability.md` | The sizes of section 8.12, the Autodesk limits, a load test for ticket issue and the authorize hook. |
-| `docs/13-roadmap-future.md` | Move manpower, materials, CCTV and BIM from "future" to "phase 2, see ADRs 0018 to 0022". Phase 3 keeps element-level live data, drone meshes and the Autodesk viewer (route D). |
+| `docs/13-roadmap-future.md` | Move manpower, materials, CCTV and BIM from "future" to "phase 2, see ADRs 0018 to 0022". Phase 3 keeps element-level live data and drone meshes. The Autodesk viewer (route D) is phase 2 since ADR 0025. |
 | `docs/14-testing-quality.md` | Add: guard tests for person columns, the test-only fixture kit and the lint rule that keeps it out of the apps, the permission matrix rows, the gateway test stream. |
 | `docs/runbooks/` | New pages: `laptop-demo.md`, `cctv-gateway.md`, `bim-conversion.md` (the ArcGIS Pro steps and the per-project credential), `materials-import.md`. |
 | `docs/adr/0002`, `0008`, `0009`, `0014` | A one-line "see also": 0002 → 0018; 0008 → 0021 (Graph is still not used); 0009 → 0020 (`site_metric` is for single series only); 0014 → 0020 (counting rule). |
