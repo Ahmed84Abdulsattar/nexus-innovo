@@ -2103,7 +2103,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 - **Gap or zero.** A series point has `value: null` with `state: "no_data"` for a day that was never read. It has `value: 0` only when the source reported an empty day. Leave gaps empty in charts.
 - **A summary can fail alone.** In `overview.summaries`, an entry with `state: "error"` means only that box shows "Could not load".
 - **Never add headcounts.** The day's `headcount` is the source's own distinct total, or null. Do not add `byCompany` or `byTrade` to make it: a person in two trades would count twice. A week or month has man-hours as one figure (or null) and headcount as daily points only.
-- **No staff names on viewer screens.** The viewer routes do not return who published a model or who imported a list. The admin routes do.
+- **Viewer screens never show who did an action.** The viewer routes do not return the name of the person who imported a list, or published or created a model. The admin routes do. The project header's `managerName` is project information, not an action, and stays (Q371).
 
 ### 12.4 The model viewer
 
