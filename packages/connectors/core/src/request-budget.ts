@@ -1,0 +1,420 @@
+/**
+ * A request budget for one source, with one set of limits per endpoint class (ADR 0020 decision 14,
+ * docs/07b-other-sources.md section 4). Generic: it knows no vendor. A connector names its classes and their
+ * limits, asks before every request and reports every 429.
+ *
+ * Per class:
+ * - a **per-minute rate** (a sliding 60 s window);
+ * - a **daily limit** (a sliding 24 h window, kept as one counter per minute, counted on the safe side);
+ * - a **pause** after a 429, for as long as `Retry-After` says.
+ *
+ * Nexus uses only a `share` of every limit (for example `bim.source_budget_share`): the source's quota is for the
+ * whole organisation, so Nexus is never assumed to be its only consumer.
+ *
+ * Not for DATOMS: its credit budget stays in `packages/datoms-client` (docs/07 section 4).
+ */
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/** A pause no `Retry-After` value can exceed: a wrong or hostile header must not stop a source for good. */
+export const MAX_RETRY_AFTER_MS = DAY_MS;
+/** The pause after a 429 that carries no usable `Retry-After`. */
+export const DEFAULT_RETRY_AFTER_MS = MINUTE_MS;
+
+/** The source's own limits of one endpoint class. An absent limit is not enforced. */
+export interface RequestBudgetClassLimits {
+  /** Requests the source allows in any 60 seconds. */
+  perMinute?: number;
+  /** Requests the source allows in any 24 hours. */
+  perDay?: number;
+}
+
+export interface RequestBudgetOptions<C extends string = string> {
+  /** The endpoint classes and the SOURCE'S limits of each. A source with no classes uses one class. */
+  classes: Readonly<Record<C, RequestBudgetClassLimits>>;
+  /**
+   * The part of every limit Nexus may use: more than 0, at most 1. Default 1. An effective limit is
+   * `floor(limit x share)` and never less than 1.
+   */
+  share?: number;
+  /** The clock, in epoch milliseconds. For tests. */
+  now?: () => number;
+  /** The pause after a 429 without a usable `Retry-After`. Default 60 s. */
+  defaultRetryAfterMs?: number;
+}
+
+export type RequestBudgetRefusal = 'per_minute' | 'per_day' | 'retry_after';
+
+export type RequestBudgetDecision =
+  | { allowed: true }
+  | {
+      allowed: false;
+      reason: RequestBudgetRefusal;
+      /** The earliest time (epoch ms) a request of this class may be allowed again. */
+      retryAtMs: number;
+      /** `retryAtMs` minus now, at least 1. */
+      waitMs: number;
+    };
+
+/** What one class has used, for logs and `sync_run.details`. Counts only. */
+export interface RequestBudgetUsage {
+  lastMinute: number;
+  lastDay: number;
+  /** The effective limits (after the share); absent when the class has none. */
+  perMinute?: number;
+  perDay?: number;
+  /** Epoch ms until which the class is paused by a 429; absent when it is not. */
+  pausedUntilMs?: number;
+}
+
+/** The budget's memory in a JSON-safe form, so a job can keep it over a restart (see `snapshot`). */
+export interface RequestBudgetSnapshot {
+  takenAtMs: number;
+  classes: Record<
+    string,
+    { minuteCounts: [minuteStartMs: number, count: number][]; pausedUntilMs?: number }
+  >;
+}
+
+export interface AcquireOptions {
+  signal?: AbortSignal;
+  /**
+   * The longest the caller is willing to wait. Default 0: do not wait, throw at once. A refusal that would take
+   * longer throws `RequestBudgetExceededError` without waiting at all.
+   */
+  maxWaitMs?: number;
+}
+
+export interface RateLimitedOptions {
+  /** The 429 was for the whole key, not for one class: pause every class. */
+  allClasses?: boolean;
+}
+
+/**
+ * The budget refused a request and the caller would not (or could not) wait. Recognised by `name`: the worker skips
+ * the step and tries again on a later tick. It is not a failure of the source.
+ */
+export class RequestBudgetExceededError extends Error {
+  override readonly name = 'RequestBudgetExceededError';
+  constructor(
+    readonly endpointClass: string,
+    readonly reason: RequestBudgetRefusal,
+    readonly retryAtMs: number,
+  ) {
+    super(`request budget: class ${endpointClass} refused (${reason})`);
+  }
+}
+
+interface ClassState {
+  limits: RequestBudgetClassLimits;
+  /** Start times of the requests of the last 60 s, oldest first. At most `perMinute` long when that limit is set. */
+  recent: number[];
+  /** Requests per minute bucket (key: the minute's start, epoch ms) over the last 24 h, oldest first. */
+  minutes: Map<number, number>;
+  pausedUntilMs: number;
+}
+
+/**
+ * Reads a `Retry-After` header: a whole number of seconds, or an HTTP date. Returns the wait in milliseconds
+ * (0 or more, at most `MAX_RETRY_AFTER_MS`), or undefined when the value is missing or unusable.
+ */
+export function parseRetryAfter(
+  value: string | number | null | undefined,
+  nowMs: number = Date.now(),
+): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? clampWait(value * 1000) : undefined;
+  }
+  const text = value.trim();
+  if (text === '' || text.length > 64) return undefined;
+  if (/^\d+$/.test(text)) return clampWait(Number(text) * 1000);
+  // An HTTP date always names a month; this keeps Date.parse away from numbers such as "1.5" or "-3".
+  if (!/[a-z]{3}/i.test(text)) return undefined;
+  const at = Date.parse(text);
+  if (Number.isNaN(at)) return undefined;
+  return clampWait(Math.max(0, at - nowMs));
+}
+
+function clampWait(ms: number): number {
+  return Math.min(MAX_RETRY_AFTER_MS, Math.ceil(ms));
+}
+
+export class RequestBudget<C extends string = string> {
+  private readonly states = new Map<string, ClassState>();
+  private readonly now: () => number;
+  private readonly defaultRetryAfterMs: number;
+  private currentShare = 1;
+
+  constructor(options: RequestBudgetOptions<C>) {
+    this.now = options.now ?? Date.now;
+    this.defaultRetryAfterMs = clampWait(
+      Math.max(1_000, options.defaultRetryAfterMs ?? DEFAULT_RETRY_AFTER_MS),
+    );
+    const entries = Object.entries(options.classes) as [string, RequestBudgetClassLimits][];
+    if (entries.length === 0) throw new RangeError('request budget: at least one endpoint class');
+    for (const [name, limits] of entries) {
+      for (const limit of [limits.perMinute, limits.perDay]) {
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+          throw new RangeError(
+            `request budget: a limit of class ${name} is not a whole number >= 1`,
+          );
+        }
+      }
+      this.states.set(name, {
+        limits: { ...limits },
+        recent: [],
+        minutes: new Map(),
+        pausedUntilMs: 0,
+      });
+    }
+    this.setShare(options.share ?? 1);
+  }
+
+  /** The endpoint classes, as given. */
+  get classNames(): C[] {
+    return [...this.states.keys()] as C[];
+  }
+
+  get share(): number {
+    return this.currentShare;
+  }
+
+  /** Changes the share (a setting read at the start of a run). Used requests stay counted. */
+  setShare(share: number): void {
+    if (!Number.isFinite(share) || share <= 0 || share > 1) {
+      throw new RangeError('request budget: the share must be more than 0 and at most 1');
+    }
+    this.currentShare = share;
+  }
+
+  /** Would a request of this class be allowed now? Counts nothing. */
+  check(endpointClass: C): RequestBudgetDecision {
+    return this.decide(this.state(endpointClass), this.now());
+  }
+
+  /** Counts one request of this class when it is allowed. Call it right before the request is sent. */
+  tryAcquire(endpointClass: C): RequestBudgetDecision {
+    const state = this.state(endpointClass);
+    const now = this.now();
+    const decision = this.decide(state, now);
+    if (decision.allowed) this.record(state, now);
+    return decision;
+  }
+
+  /**
+   * Counts one request, waiting for room when the wait is at most `maxWaitMs`. Throws
+   * `RequestBudgetExceededError` when it is longer (a used-up daily limit, a long pause), and the signal's reason
+   * when the signal aborts.
+   */
+  async acquire(endpointClass: C, options: AcquireOptions = {}): Promise<void> {
+    const state = this.state(endpointClass);
+    const startedAt = this.now();
+    const maxWaitMs = Math.max(0, options.maxWaitMs ?? 0);
+    for (;;) {
+      options.signal?.throwIfAborted();
+      const now = this.now();
+      const decision = this.decide(state, now);
+      if (decision.allowed) {
+        this.record(state, now);
+        return;
+      }
+      if (decision.retryAtMs - startedAt > maxWaitMs) {
+        throw new RequestBudgetExceededError(endpointClass, decision.reason, decision.retryAtMs);
+      }
+      await sleep(decision.waitMs, options.signal);
+    }
+  }
+
+  /**
+   * Call on every 429. Pauses the class (or every class) for as long as `Retry-After` says: seconds or an HTTP
+   * date, as the header value. A missing or unusable value pauses for the default. A pause is never shortened by a
+   * later, smaller value. Returns the time (epoch ms) the pause ends.
+   */
+  noteRateLimited(
+    endpointClass: C,
+    retryAfter?: string | number | null,
+    options: RateLimitedOptions = {},
+  ): number {
+    const own = this.state(endpointClass);
+    const now = this.now();
+    const until = now + (parseRetryAfter(retryAfter, now) ?? this.defaultRetryAfterMs);
+    for (const state of options.allClasses ? this.states.values() : [own]) {
+      state.pausedUntilMs = Math.max(state.pausedUntilMs, until);
+    }
+    return own.pausedUntilMs;
+  }
+
+  usage(endpointClass: C): RequestBudgetUsage {
+    const state = this.state(endpointClass);
+    const now = this.now();
+    this.prune(state, now);
+    const perMinute = this.effective(state.limits.perMinute);
+    const perDay = this.effective(state.limits.perDay);
+    return {
+      lastMinute: state.recent.length,
+      lastDay: sum(state.minutes),
+      ...(perMinute !== undefined ? { perMinute } : {}),
+      ...(perDay !== undefined ? { perDay } : {}),
+      ...(state.pausedUntilMs > now ? { pausedUntilMs: state.pausedUntilMs } : {}),
+    };
+  }
+
+  /**
+   * The counts of the last 24 hours and the running pauses, JSON-safe. A job that must not forget its daily use
+   * over a restart stores this (for example in `integration.cursor`) and gives it back to `restore`.
+   */
+  snapshot(): RequestBudgetSnapshot {
+    const now = this.now();
+    const classes: RequestBudgetSnapshot['classes'] = {};
+    for (const [name, state] of this.states) {
+      this.prune(state, now);
+      classes[name] = {
+        minuteCounts: [...state.minutes.entries()],
+        ...(state.pausedUntilMs > now ? { pausedUntilMs: state.pausedUntilMs } : {}),
+      };
+    }
+    return { takenAtMs: now, classes };
+  }
+
+  /**
+   * Takes back a snapshot: counts are ADDED to what is already counted, pauses only get longer. Unknown classes
+   * and unusable entries are ignored (the snapshot is stored data, not trusted input). The minute window is rebuilt
+   * on the safe side: every request of a restored minute counts until that minute is 60 s old. `usage().lastMinute`
+   * of a class with no per-minute limit starts again at 0.
+   */
+  restore(snapshot: RequestBudgetSnapshot): void {
+    const now = this.now();
+    if (typeof snapshot !== 'object' || snapshot === null) return;
+    const classes: unknown = snapshot.classes;
+    if (typeof classes !== 'object' || classes === null) return;
+    for (const [name, saved] of Object.entries(classes as Record<string, unknown>)) {
+      const state = this.states.get(name);
+      if (!state || typeof saved !== 'object' || saved === null) continue;
+      const { minuteCounts, pausedUntilMs } = saved as {
+        minuteCounts?: unknown;
+        pausedUntilMs?: unknown;
+      };
+      if (Array.isArray(minuteCounts)) {
+        for (const entry of minuteCounts as unknown[]) {
+          if (!Array.isArray(entry)) continue;
+          const [minute, count] = entry as unknown[];
+          if (!isCount(minute) || !isCount(count) || count === 0) continue;
+          if (minute > now || minute % MINUTE_MS !== 0) continue;
+          state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + count);
+          // The exact times are not kept: place them at the end of their minute (the safe side).
+          const at = Math.min(now, minute + MINUTE_MS - 1);
+          // Only a class with a per-minute limit needs them, and never more of them than that limit.
+          const cap = this.effective(state.limits.perMinute);
+          if (cap !== undefined && at > now - MINUTE_MS) {
+            for (let i = 0; i < Math.min(count, cap); i++) state.recent.push(at);
+          }
+        }
+        state.recent.sort((a, b) => a - b);
+        // Keep the map oldest first: `decide` relies on it.
+        const ordered = [...state.minutes.entries()].sort((a, b) => a[0] - b[0]);
+        state.minutes.clear();
+        for (const [minute, count] of ordered) state.minutes.set(minute, count);
+      }
+      if (isCount(pausedUntilMs)) {
+        state.pausedUntilMs = Math.max(
+          state.pausedUntilMs,
+          Math.min(pausedUntilMs, now + MAX_RETRY_AFTER_MS),
+        );
+      }
+      this.prune(state, now);
+    }
+  }
+
+  private state(endpointClass: string): ClassState {
+    const state = this.states.get(endpointClass);
+    if (!state) throw new RangeError(`request budget: unknown endpoint class ${endpointClass}`);
+    return state;
+  }
+
+  private effective(limit: number | undefined): number | undefined {
+    if (limit === undefined) return undefined;
+    return Math.max(1, Math.floor(limit * this.currentShare));
+  }
+
+  private decide(state: ClassState, now: number): RequestBudgetDecision {
+    this.prune(state, now);
+    if (state.pausedUntilMs > now) return refuse('retry_after', state.pausedUntilMs, now);
+
+    const perDay = this.effective(state.limits.perDay);
+    if (perDay !== undefined && sum(state.minutes) >= perDay) {
+      // Room appears when enough of the oldest minutes have left the 24 h window (the map is oldest first).
+      let over = sum(state.minutes) - perDay + 1;
+      let retryAt = now + MINUTE_MS;
+      for (const [minute, count] of state.minutes) {
+        over -= count;
+        retryAt = minute + MINUTE_MS + DAY_MS;
+        if (over <= 0) break;
+      }
+      return refuse('per_day', retryAt, now);
+    }
+
+    const perMinute = this.effective(state.limits.perMinute);
+    if (perMinute !== undefined && state.recent.length >= perMinute) {
+      const freeing = state.recent[state.recent.length - perMinute] ?? now;
+      return refuse('per_minute', freeing + MINUTE_MS, now);
+    }
+    return { allowed: true };
+  }
+
+  private record(state: ClassState, now: number): void {
+    state.recent.push(now);
+    const minute = now - (now % MINUTE_MS);
+    state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + 1);
+  }
+
+  private prune(state: ClassState, now: number): void {
+    const minuteFloor = now - MINUTE_MS;
+    let drop = 0;
+    while (drop < state.recent.length && (state.recent[drop] ?? 0) <= minuteFloor) drop++;
+    if (drop > 0) state.recent.splice(0, drop);
+    // A minute bucket counts until its END is 24 h old: up to one minute longer than exact, never shorter.
+    for (const minute of state.minutes.keys()) {
+      if (minute + MINUTE_MS + DAY_MS <= now) state.minutes.delete(minute);
+    }
+  }
+}
+
+function refuse(
+  reason: RequestBudgetRefusal,
+  retryAtMs: number,
+  now: number,
+): RequestBudgetDecision {
+  return { allowed: false, reason, retryAtMs, waitMs: Math.max(1, retryAtMs - now) };
+}
+
+function sum(minutes: Map<number, number>): number {
+  let total = 0;
+  for (const count of minutes.values()) total += count;
+  return total;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** setTimeout fires at once above this many milliseconds. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error('aborted'));
+    };
+    const timer = setTimeout(
+      () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      Math.min(MAX_TIMER_MS, ms),
+    );
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
