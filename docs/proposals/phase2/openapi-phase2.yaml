@@ -383,9 +383,12 @@ paths:
       x-feature-flag: project.bim
       description: |
         The stored copy of the drawing. Show it in a drawing panel, not on the map: it has no coordinates.
-        With `?v=` (the `planVersion`) the answer is `Cache-Control: private, max-age=31536000, immutable`.
-        Without it: `private, max-age=60` and an ETag. Always `X-Content-Type-Options: nosniff` and
-        `Content-Disposition: inline`. Range requests are supported.
+        `Cache-Control: private, no-cache` with a strong ETag made from the plan id and the plan version, with
+        or without `?v=` (the `planVersion`, which names the version). The browser keeps the file and asks
+        before every use: after the scope check a matching `If-None-Match` answers 304 with no body. Never
+        `must-revalidate`, `public` or `s-maxage`. Every 401, 403 and 404 carries `Cache-Control: no-store`.
+        Always `X-Content-Type-Options: nosniff` and `Content-Disposition: inline` (`attachment` with
+        `?download=1`). Range requests are supported. The answer is never compressed (ADR 0023).
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/planId'
@@ -400,6 +403,8 @@ paths:
               schema: { type: string, format: binary }
         '206':
           description: A byte range.
+        '304':
+          description: "The browser's copy is current. No body. `Cache-Control: private, no-cache`."
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -541,9 +546,13 @@ paths:
         - modelTicket: []
       description: |
         Authorised by a model ticket, not by the Entra token. The ticket is bound to one user and one version and
-        lasts 10 minutes. Only checked files of that version are served. Range requests are supported.
-        `Cache-Control: private, max-age=31536000, immutable` (the version is in the address).
-        `X-Content-Type-Options: nosniff`. Source files (RVT, IFC, DWG) are never held or served. No listing.
+        lasts 10 minutes. It is taken only from the `Authorization` header: a ticket in the query is refused
+        with 401. Only checked files of that version are served, always whole (no byte ranges).
+        `Cache-Control: private, no-cache` with a strong ETag made from the address (the version is in it). The
+        browser keeps the file and asks before every use: the ticket is checked first, then a matching
+        `If-None-Match` answers 304 with no body. Never `must-revalidate`, `public` or `s-maxage`. Every 401
+        and 404 carries `Cache-Control: no-store`. `X-Content-Type-Options: nosniff`. `Content-Length` always.
+        Source files (RVT, IFC, DWG) are never held or served. No listing (ADR 0023).
       parameters:
         - name: versionId
           in: path
@@ -560,10 +569,10 @@ paths:
           content:
             model/gltf-binary:
               schema: { type: string, format: binary }
-        '206':
-          description: A byte range.
+        '304':
+          description: "The browser's copy is current. No body. `Cache-Control: private, no-cache`."
         '401':
-          description: Missing, bad or expired ticket.
+          description: 'Missing, bad or expired ticket, or a ticket sent in the query. `Cache-Control: no-store`.'
           content:
             application/problem+json:
               schema:
@@ -2362,7 +2371,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: opaque
-      description: A model ticket from `POST …/models/{modelId}/access` (an HMAC made by the API). 10 minutes, one user, one version.
+      description: A model ticket from `POST …/models/{modelId}/access` (an HMAC made by the API). 10 minutes, one user, one version. Sent only in the `Authorization` header, never in an address.
     gatewaySecret:
       type: apiKey
       in: header
@@ -2777,7 +2786,7 @@ components:
       properties:
         path: { type: string, description: 'Add to `baseUrl` from the access answer.' }
         levelId: { type: [string, 'null'], format: uuid, description: 'Null = the shell or the whole model.' }
-        sizeBytes: { type: integer }
+        sizeBytes: { type: integer, minimum: 1, description: 'The size of the file as it is served, for a progress bar. It is the `Content-Length` of the content answer.' }
     Model:
       type: object
       required: [id, name, kind, currentVersion]

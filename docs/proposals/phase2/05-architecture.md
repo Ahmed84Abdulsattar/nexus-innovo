@@ -481,7 +481,7 @@ A catalogue or a static module never makes a pin blink. A camera list or an uplo
 
 This section follows the Autodesk API research of 2026-12-22 and the orchestrator's decisions of the same day (section 18.1). Ghaf Woods is the demo example. Everything here works per project, for every Innovo project.
 
-**Loading speed (added 2026-12-23).** The budgets, the publishing rules for scene layers, the GLB repacking step, the floor plan tiles and the test are in `06-model-loading-performance.md` and ADR draft 0023. Where that ADR differs from this section ("Nexus only checks" a GLB file; a drawing is shown as a PDF; how a GLB file is fetched), the ADR wins once it is accepted.
+**Loading speed (added 2026-12-23).** The budgets, the publishing rules for scene layers, the scan and the later repacking of GLB files, the floor plan tiles and the test are in `06-model-loading-performance.md` and ADR draft 0023. Sections 9.6 and 12.4 below already carry its delivery rules (the header-only ticket, the cache that asks before every use). Where the ADR still differs from this section ("Nexus only checks" a GLB file, from P2-36b; a drawing is shown as tiles, from P2-36c), the ADR wins once it is accepted.
 
 **Two steps, kept apart.**
 
@@ -1486,19 +1486,31 @@ sequenceDiagram
   else delivery is blob_glb
     API->>API: make a model ticket, HMAC, 10 minutes, this user, this version
     API-->>WEB: delivery, baseUrl, ticket, expiresAt, no-store
-    WEB->>API: GET /model-content/{versionId}/shell.glb with the ticket
+    WEB->>API: GET /model-content/{versionId}/shell.glb, ticket in the Authorization header only, If-None-Match when the browser holds a copy
     API->>API: verify the HMAC, the expiry and that the path is a model_3d file of the version
-    API->>BSV: read the blob, range requests allowed
-    API-->>WEB: bytes, nosniff, private and immutable cache
+    alt the browser's copy matches the ETag, which is made from the address
+      API-->>WEB: 304, no body, no storage call, private and no-cache
+    else first load
+      API->>BSV: read the whole blob
+      API-->>WEB: bytes, ETag, nosniff, private and no-cache
+    end
+    Note over WEB,API: A missing, wrong or expired ticket is 401 with no-store. The wrapper downloads the file and hands the bytes to the SDK.
   end
   U->>WEB: picks level L02 and opens its drawing
   WEB->>API: GET /projects/{id}/levels/{levelId}/plans
   API-->>WEB: the drawings of the level
-  WEB->>API: GET /projects/{id}/plans/{planId}/content?v=3
-  API->>BSV: read the stored PDF
-  API-->>WEB: application/pdf, inline, nosniff, private and immutable cache
+  WEB->>API: GET /projects/{id}/plans/{planId}/content?v=3, If-None-Match when the browser holds a copy
+  API->>DB: scope check
+  alt the browser's copy matches the ETag
+    API-->>WEB: 304, no body, no storage call, private and no-cache
+  else first load
+    API->>BSV: read the stored PDF
+    API-->>WEB: application/pdf, inline, ETag, nosniff, private and no-cache
+  end
   Note over WEB,API: Before expiresAt the wrapper asks for access again. Removed access ends there.
 ```
+
+**Cache rule (ADR draft 0023).** Model files and drawings answer `Cache-Control: private, no-cache` with a strong ETag. The browser keeps the bytes and asks before every use; the API checks the ticket or the scope and answers 304. Every 401, 403 and 404 is `no-store`. Details: `06-model-loading-performance.md` section 6.
 
 The ArcGIS token call is the one place where the API calls outside. It is made at most once per credential per token life, never per user (ADR 0018).
 
@@ -2117,14 +2129,16 @@ Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapt
 | `delivery` | Answer | What the wrapper does |
 |---|---|---|
 | `arcgis_scene_layer` | `{ serviceUrl, token, expiresAt }` | Add a `BuildingSceneLayer` for `serviceUrl`. Register the token for that one address only. Show the Overview sublayer first. Use the layer's own level filter with `level.arcgisLevelValue`. |
-| `blob_glb` | `{ baseUrl, ticket, expiresAt }` | Load `parts[]` from `baseUrl + part.path`, sending `Authorization: Bearer <ticket>` (a request interceptor for that address prefix). Place them with `georeference`. A part has `levelId` or null (the shell). |
+| `blob_glb` | `{ baseUrl, ticket, expiresAt }` | The wrapper downloads each of `parts[]` itself from `baseUrl + part.path` with the browser's `fetch`, sending `Authorization: Bearer <ticket>`, and hands the bytes to the SDK through a request interceptor whose `before` returns them (`06` section 6.1; TV-8 is the open check). The ticket is never put in the address: the route refuses it there. Use the default cache mode, so the browser asks before every use and gets a 304. `part.sizeBytes` is the served size, for a real progress bar. Place the parts with `georeference`. A part has `levelId` or null (the shell). Load the shell, then the picked level, never every level. |
 
-1. Ask for access again one minute before `expiresAt`. A 404 then means access is gone: remove the model from the view.
+1. Ask for access again one minute before `expiresAt`. A 404 then, or a 401 or 404 on a later content request, means access is gone: remove the model from the view.
 2. Never put a token or a ticket in the page address, in storage or in a log.
 3. A 503 `model_host_unavailable` means ArcGIS did not answer. Show "Could not load the model" with "Try again".
 4. Element picking exists only for `arcgis_scene_layer`. `GET …/models/{modelId}/element-links?keys=` returns the links for picked element keys. With no link, show the element's own attributes from the layer, as the model holds them.
 
-**Drawings.** A level's drawings are PDFs. Show one in a drawing panel (a PDF viewer component), beside or instead of the map. Send `?v=<planVersion>` so the browser can keep it. Do not try to lay it over the map: it has no coordinates.
+**Drawings.** A level's drawings are PDFs. Until the tiles of P2-36c exist, "Open original" downloads the whole PDF with the Entra token and opens it in the browser's own reader in a new tab (`06` section 7.5). From P2-36c the drawing panel shows tiles in a deep-zoom viewer. Send `?v=<planVersion>`: it names the version. The answer is `private, no-cache`, so the browser keeps the file and asks before each use. Do not try to lay a drawing over the map: it has no coordinates.
+
+**Sign-out.** Call `POST /v1/session/sign-out` before the Microsoft sign-out. Its answer tells the browser to empty its cache for the API's origin (`06` section 6.6, rule C-7).
 
 **Zones.** The admin draws a polygon with the map's sketch tool, inside the map adapter folder. Send it as GeoJSON in WGS 84.
 
@@ -2207,7 +2221,7 @@ Each line is a fact the design leans on that no document or test has proved. Eac
 | V-10 | What SkadAI is and what it returns | The connector. The table and the API are built for the smallest useful shape. | P2-19 | Q351 |
 | V-11 | The biometric product and whether it has a daily report with a distinct total | Counting in memory, or stored as reported | P2-20 | Q354 |
 | V-12 | Whether the site has HikCentral or recorders only | Which half of the Hikvision connector is built first | P2-17 | Q352 |
-| V-13 | ~~That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor~~ **Resolved (ADR draft 0023, 2026-12-23).** The viewer wrapper downloads a GLB file itself, with the ticket in the `Authorization` header, from a stable address with the version in it, and hands the bytes to the SDK. So the SDK does not need to send our header. | None. The content route takes no ticket as a query value, so the long cache holds. What is left to check is small: how the wrapper hands the bytes over (`06` section 6.1, TV-8). | P2-09 | Q366 (answered), Q400 |
+| V-13 | ~~That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor~~ **Resolved (ADR draft 0023, 2026-12-23).** The viewer wrapper downloads a GLB file itself, with the ticket in the `Authorization` header, from a stable address with the version in it, and hands the bytes to the SDK through an interceptor's `before` (documented by Esri). So the SDK does not need to send our header. | None for the cache: the content route takes no ticket as a query value, and the browser keeps the file and asks before every use. What is left to check is small: that the SDK's glTF loader asks through its request function (`06` section 9.2, TV-8). | P2-09 | Q366 (answered), Q400 |
 | V-14 | The Autodesk prices (the pricing pages refused the researcher) | None for the build: Nexus uses only calls that are not metered | — | Q360 |
 
 ---
@@ -2223,7 +2237,7 @@ All are status "Proposed" in `docs/adr/`.
 | 0020 | Daily facts get module tables. `DailyFactConnector`, `CameraConnector` and `ModelSourceConnector` are added beside `SourceConnector`. Counting rules. No sample data. |
 | 0021 | Materials upload is the first write feature. Admin only, checked whole, audited in the same transaction. |
 | 0022 | Two roles for the new modules, with no new permission keys. `cctv.view` is granted to the viewer roles. |
-| 0023 | Loading speed has budgets. The worker repacks GLB files and draws floor plan tiles. A model ticket travels only in a header, so the cache works (V-13). Details in `06-model-loading-performance.md`. |
+| 0023 | Loading speed has budgets. The worker scans GLB files before any library opens them, and later repacks them and draws floor plan tiles. A model ticket travels only in a header. Content is cached but checked at every use (`private, no-cache`, a 304), which resolves V-13. Details in `06-model-loading-performance.md`. |
 
 ---
 
