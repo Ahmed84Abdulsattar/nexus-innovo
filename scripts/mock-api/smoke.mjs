@@ -14,7 +14,8 @@
 // It also checks the CORS answer for the web dev server and that no sign-in is asked for.
 //
 // Problems of the contract file that are already reported to the architect are listed in
-// known-issues.json: the check (the line this script prints) and, in `expect`, a piece of the text of each
+// known-issues.json: the check (the line this script prints: `METHOD path status`, or
+// `METHOD path status example=<name>` for a named example) and, in `expect`, a piece of the text of each
 // problem that is expected. Such a check is printed and does not fail the run. It does fail when the
 // check reports a problem that no `expect` text covers (a new problem is never hidden), and when an
 // entry or one of its texts no longer matches anything (the list cannot go stale). Everything else that
@@ -25,7 +26,16 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { findFreePort, loadSpec, sortFailures, SPEC_RELATIVE_PATH, startPrism, WEB_DEV_ORIGIN, writeServedSpec } from './lib.mjs';
+import {
+  findFreePort,
+  loadSpec,
+  sortFailures,
+  SPEC_RELATIVE_PATH,
+  startPrism,
+  STOP_SIGNALS,
+  WEB_DEV_ORIGIN,
+  writeServedSpec,
+} from './lib.mjs';
 
 const METHODS = ['get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'];
 const SPEC_ID = 'https://nexus.invalid/openapi-phase2';
@@ -316,6 +326,9 @@ if (operations.length === 0) {
 const served = writeServedSpec(spec);
 // Whatever way this process ends (also process.exit and an uncaught error), the temporary copy goes.
 process.on('exit', served.cleanup);
+// An interrupted run (Ctrl+C, a stop request, a closed terminal, Ctrl+Break) exits at once with 130. The
+// exit handlers then end Prism (lib.mjs) and remove the temporary copy; nothing is left running.
+for (const signal of STOP_SIGNALS) process.on(signal, () => process.exit(130));
 const port = await findFreePort();
 let prismLog = '';
 const prism = startPrism({ specFile: served.file, port, onOutput: (text) => (prismLog += text) });

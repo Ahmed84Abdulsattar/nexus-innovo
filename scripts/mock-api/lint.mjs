@@ -1,6 +1,7 @@
 // pnpm mock:api:lint
 // Checks docs/proposals/phase2/openapi-phase2.yaml with the pinned Redocly CLI and the rules of
-// redocly.yaml in this folder (P2-34). CI runs it on every pull request. It needs no network.
+// redocly.yaml in this folder (P2-34). CI runs it when the file, these scripts or the dependencies
+// changed (.github/workflows/ci.yml). It needs no network.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';

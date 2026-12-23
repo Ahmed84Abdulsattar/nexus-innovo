@@ -8,10 +8,12 @@ import { test } from 'node:test';
 import {
   DEFAULT_PORT,
   HOST,
+  prismArgs,
   refusalReason,
   reservedPortReason,
   resolvePort,
   sortFailures,
+  STOP_SIGNALS,
   writeServedSpec,
 } from './lib.mjs';
 
@@ -61,6 +63,22 @@ test('the mock starts only on a developer machine', () => {
   assert.match(refusalReason({ APP_ENV: 'anything-else' }), /APP_ENV/);
   assert.match(refusalReason({ NODE_ENV: 'production' }), /NODE_ENV/);
   assert.match(refusalReason({ APP_ENV: 'local', NODE_ENV: 'production' }), /NODE_ENV/);
+});
+
+test('Prism is started on the loopback address, with CORS, as one process', () => {
+  const args = prismArgs({ specFile: '/tmp/spec.json', port: 4010 });
+  assert.deepEqual(args.slice(0, 2), ['mock', '/tmp/spec.json']);
+  assert.equal(args[args.indexOf('--host') + 1], '127.0.0.1');
+  assert.equal(args[args.indexOf('--port') + 1], '4010');
+  assert.ok(args.includes('--cors'));
+  assert.ok(args.includes('--multiprocess=false'));
+  assert.equal(args.filter((arg) => arg.startsWith('--host')).length, 1);
+  assert.equal(args.filter((arg) => arg.startsWith('--multiprocess')).length, 1);
+  assert.ok(!args.includes('0.0.0.0') && !args.includes('::'));
+});
+
+test('an interrupt, a stop request, a closed terminal and Ctrl+Break all end the scripts', () => {
+  assert.deepEqual(STOP_SIGNALS, ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']);
 });
 
 test('the served copy has no security requirement, changes nothing else, and is removed again', () => {

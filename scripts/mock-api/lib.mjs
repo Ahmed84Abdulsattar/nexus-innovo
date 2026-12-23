@@ -123,15 +123,27 @@ function prismEntry() {
 }
 
 /**
+ * The arguments of the Prism mock command (after the entry file). Loopback only, CORS for the web dev
+ * server, and one process: --cors and a single process are Prism's defaults, but both are spelled out,
+ * because the web dev server depends on the first and stop() ends exactly one child.
+ */
+export function prismArgs({ specFile, port }) {
+  return ['mock', specFile, '--host', HOST, '--port', String(port), '--cors', '--multiprocess=false'];
+}
+
+/**
+ * The signals that end a script of this folder. SIGHUP is a closed terminal; SIGBREAK is Ctrl+Break on
+ * Windows. A name the platform does not have is never delivered, so listening for it is harmless.
+ */
+export const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+
+/**
  * Starts Prism in mock mode and resolves once it listens. `onOutput` gets Prism's log text.
  * Returns the child process, the base URL and `stop()`, which ends only this child.
  */
 export function startPrism({ specFile, port, onOutput = () => {}, startTimeoutMs = 120_000 }) {
   const { entry, version } = prismEntry();
-  // --cors and one process are Prism's defaults. Both are spelled out: the web dev server depends on the
-  // first, and stop() ends exactly one child, so Prism must never fork workers of its own.
-  const args = [entry, 'mock', specFile, '--host', HOST, '--port', String(port), '--cors', '--multiprocess=false'];
-  const child = spawn(process.execPath, args, {
+  const child = spawn(process.execPath, [entry, ...prismArgs({ specFile, port })], {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     // Prism 5 calls url.parse(); the deprecation notice of newer Node versions is only noise here.
@@ -140,6 +152,13 @@ export function startPrism({ specFile, port, onOutput = () => {}, startTimeoutMs
   });
 
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  // However this process ends (process.exit, an uncaught error, a signal handler that exits), Prism ends
+  // with it. Only the child this call started is ended.
+  const killOnExit = () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  };
+  process.once('exit', killOnExit);
+  child.once('exit', () => process.removeListener('exit', killOnExit));
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await exited;
