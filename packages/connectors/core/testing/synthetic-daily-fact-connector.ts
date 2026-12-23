@@ -1,4 +1,4 @@
-import type { DailyFactModuleKey } from '@nexus/shared';
+import { DAILY_FACT_DIMENSIONS, type DailyFactModuleKey } from '@nexus/shared';
 import type { ConnectorCallOptions, ConnectorHealth } from '../src/connector-health.js';
 import type { ListSitesOptions } from '../src/connector.js';
 import type {
@@ -7,6 +7,7 @@ import type {
   ReadDailyFactsOptions,
   SourceDailyFact,
   SourceDailyFactDay,
+  SourceDailyFactDims,
   SourceDailyFactPage,
 } from '../src/daily-fact-connector.js';
 import type { SourceSite, SourceSiteCatalogue } from '../src/types.js';
@@ -175,6 +176,12 @@ export class SyntheticDailyFactConnector implements DailyFactConnector {
 
 const present = (value: string | undefined): value is string => value !== undefined && value !== '';
 
+/** The trips grain of a count: the keys of its dims in allow-list order, joined with `_`, or `total`. */
+export function tripGrain(dims: SourceDailyFactDims): string {
+  const keys = DAILY_FACT_DIMENSIONS.trips.filter((key) => dims[key] !== undefined);
+  return keys.length === 0 ? 'total' : keys.join('_');
+}
+
 /** A source that reports trip counts per site and day: figures pass through, `valueOrigin` is `source`. */
 export function tripDaysFromSummary(answer: SyntheticTripsSummaryAnswer): SyntheticDailyFactDay[] {
   return answer.days.map((d) => {
@@ -184,18 +191,21 @@ export function tripDaysFromSummary(answer: SyntheticTripsSummaryAnswer): Synthe
       day: d.date,
       ...(d.closed !== undefined ? { final: d.closed } : {}),
       ...(updatedAt ? { sourceUpdatedAt: updatedAt } : {}),
-      facts: d.rows.map((r) => ({
-        metric: 'trips',
-        grain: 'vehicleClass_direction_gate',
-        dims: {
+      facts: d.rows.map((r) => {
+        const dims: SourceDailyFactDims = {
           ...(present(r.vehicle_class) ? { vehicleClass: r.vehicle_class } : {}),
           ...(present(r.direction) ? { direction: r.direction } : {}),
           ...(present(r.gate) ? { gate: r.gate } : {}),
-        },
-        value: r.trips,
-        valueOrigin: 'source' as const,
-        ...(updatedAt ? { sourceUpdatedAt: updatedAt } : {}),
-      })),
+        };
+        return {
+          metric: 'trips',
+          grain: tripGrain(dims),
+          dims,
+          value: r.trips,
+          valueOrigin: 'source' as const,
+          ...(updatedAt ? { sourceUpdatedAt: updatedAt } : {}),
+        };
+      }),
     };
   });
 }
@@ -229,7 +239,7 @@ export function tripDayFromRecords(answer: SyntheticTripRecordsAnswer): Syntheti
     day: answer.date,
     facts: [...counts.values()].map(({ n, ...dims }) => ({
       metric: 'trips',
-      grain: 'vehicleClass_direction_gate',
+      grain: tripGrain(dims),
       dims,
       value: n,
       valueOrigin: 'counted' as const,

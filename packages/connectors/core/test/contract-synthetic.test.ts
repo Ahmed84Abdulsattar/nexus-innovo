@@ -1,6 +1,7 @@
 import { DAILY_FACT_DIMENSIONS } from '@nexus/shared';
 import { describe, expect, it } from 'vitest';
 import type { SourceDailyFact, SourceDailyFactPage } from '../src/daily-fact-connector.js';
+import type { SourceModelItem, SourceModelItemPage } from '../src/model-source-connector.js';
 import {
   AUTODESK_SHAPED_FIXTURE,
   AUTODESK_SHAPED_IDS,
@@ -29,6 +30,7 @@ import {
   manpowerDayFromReport,
   modelItemPagesViolations,
   modelProjectPagesViolations,
+  modelVersionListViolations,
   modelVersionsViolations,
   tripDayFromRecords,
   tripDaysFromSummary,
@@ -286,6 +288,32 @@ describe('the contract checks refuse a page that breaks the rules', () => {
     );
   });
 
+  it('holds the trips grain: total, or the dims keys in allow-list order, camelCase (N8)', () => {
+    const trips = { moduleKey: 'trips' as const, window: WINDOW };
+    const trip = (grain: string, dims: SourceDailyFact['dims']): string[] =>
+      dailyFactViolations({ ...ok, metric: 'trips', grain, dims }, trips);
+    expect(trip('total', {})).toEqual([]);
+    expect(trip('gate', { gate: 'gate-1' })).toEqual([]);
+    expect(trip('direction_gate', { gate: 'gate-1', direction: 'in' })).toEqual([]);
+    expect(
+      trip('vehicleClass_direction_gate', {
+        vehicleClass: 'truck',
+        direction: 'in',
+        gate: 'gate-1',
+      }),
+    ).toEqual([]);
+    for (const [grain, dims] of [
+      ['total', { gate: 'gate-1' }],
+      ['gate', {}],
+      ['gate_direction', { gate: 'gate-1', direction: 'in' }], // the wrong order
+      ['vehicle_class', { vehicleClass: 'truck' }], // snake case
+      ['VehicleClass', { vehicleClass: 'truck' }],
+      ['by gate', { gate: 'gate-1' }],
+    ] as const) {
+      expect(trip(grain, dims).join(), grain).toContain('does not match its dims');
+    }
+  });
+
   it('refuses a page with raw rows, a bad zone, a repeated day or a late fact', () => {
     const page: SourceDailyFactPage = {
       timeZone: 'Asia/Dubai',
@@ -336,7 +364,13 @@ describe('the contract checks refuse a page that breaks the rules', () => {
 describe('the synthetic camera source', () => {
   it('maps the list and drops the address, the account and the stream URL', () => {
     const catalogue = cameraCatalogueFromPages(SYNTHETIC_CAMERA_PAGES);
-    expect(catalogue).toMatchObject({ total: 4, complete: true, invalidRows: 0, capped: false });
+    expect(catalogue).toMatchObject({
+      total: 4,
+      complete: true,
+      invalidRows: 0,
+      capped: false,
+      attempts: 2, // one request per page (N14)
+    });
     expect(catalogue.cameras[0]).toEqual({
       externalId: 'syn-cam-001',
       name: 'Synthetic gate camera',
@@ -387,15 +421,24 @@ describe('the synthetic camera source', () => {
       'operator@nvr',
       'fe80::1:2',
       'password=x',
+      // A host name with dots is an address too (N11).
+      'nvr1.site.example',
+      'recorder.local',
+      'NVR-2.Source.INVALID:8000',
     ]) {
       expect(
         cameraCatalogueViolations(withRef({ recorderRef, channel: '1' })),
         recorderRef,
       ).toHaveLength(1);
     }
+    // An id with dashes and a dotted channel number are not addresses.
+    expect(
+      cameraCatalogueViolations(withRef({ recorderRef: 'syn-nvr-1', channel: '1.2' })),
+    ).toEqual([]);
     expect(
       cameraCatalogueViolations(withRef({ recorderRef: 'syn-nvr-1', channel: '1', password: 'x' })),
     ).toHaveLength(1);
+    expect(cameraCatalogueViolations({ ...good, attempts: -1 })).toHaveLength(1);
     expect(cameraCatalogueViolations({ ...good, total: 9 })).toHaveLength(1);
     expect(cameraCatalogueViolations({ ...good, capped: true })).toHaveLength(1);
     expect(
@@ -445,70 +488,119 @@ describe('the synthetic, Autodesk-shaped model source', () => {
     ]);
   });
 
-  it('walks the tree parent first, with paths, file types and the newest version number', async () => {
+  it('walks the whole project parent first: top folders are items, paths are absolute from the root (S3)', async () => {
     const pages = await drain(models().walkFolders(project1));
     const items = pages.flatMap((p) => p.items);
     expect(items.map((i) => `${i.kind} ${i.path}`)).toEqual([
-      'folder Models',
-      'folder Drawings',
-      'file Models/Synthetic-Architecture.rvt',
-      'folder Models/Archive',
-      'file Models/Synthetic-Structure.IFC',
-      'file Drawings/Level-01.pdf',
-      'file Drawings/Notes.docx',
-      'file Models/Archive/Synthetic-Old.rvt',
+      'folder Project Files',
+      'folder Project Files/Models',
+      'folder Project Files/Drawings',
+      'file Project Files/Models/Synthetic-Architecture.rvt',
+      'folder Project Files/Models/Archive',
+      'file Project Files/Models/Synthetic-Structure.IFC',
+      'file Project Files/Drawings/Level-01.pdf',
+      'file Project Files/Drawings/Notes.docx',
+      'file Project Files/Models/Archive/Synthetic-Old.rvt',
     ]);
+    // The top folder is an item with no parent; its children name it.
+    expect(items[0]).toEqual({
+      externalId: AUTODESK_SHAPED_IDS.root1,
+      kind: 'folder',
+      name: 'Project Files',
+      path: 'Project Files',
+    });
+    expect(items[1]?.parentExternalId).toBe(AUTODESK_SHAPED_IDS.root1);
     expect(items.find((i) => i.name === 'Synthetic-Structure.IFC')).toMatchObject({
       fileType: 'ifc',
       latestVersionNo: 1,
       parentExternalId: AUTODESK_SHAPED_IDS.modelsFolder,
     });
-    expect(items[0]?.parentExternalId).toBeUndefined();
     expect(pages[pages.length - 1]).toMatchObject({ last: true, complete: true });
   });
 
-  it('a walk from a chosen folder, by file type and with a depth limit', async () => {
+  it('every page says which folders it finished; a complete walk finished them all (S2)', async () => {
+    const pages = await drain(models().walkFolders(project1));
+    // A folder is finished on the page that holds the END of its own contents (Models has two pages).
+    expect(pages.map((p) => p.completedFolders)).toEqual([
+      [],
+      [AUTODESK_SHAPED_IDS.root1],
+      [],
+      [AUTODESK_SHAPED_IDS.modelsFolder],
+      [AUTODESK_SHAPED_IDS.drawingsFolder],
+      [AUTODESK_SHAPED_IDS.archiveFolder],
+    ]);
+    expect(modelItemPagesViolations(pages)).toEqual([]);
+  });
+
+  it('a walk from a chosen folder keeps absolute paths, by file type and with a depth limit (S3)', async () => {
     const connector = models();
-    const from = { folderExternalId: AUTODESK_SHAPED_IDS.modelsFolder };
+    const from = {
+      folderExternalId: AUTODESK_SHAPED_IDS.modelsFolder,
+      path: 'Project Files/Models',
+    };
     const pages = await drain(
       connector.walkFolders(project1, from, { fileTypes: ['RVT'], maxDepth: 1 }),
     );
-    expect(pages.flatMap((p) => p.items).map((i) => i.path)).toEqual([
-      'Synthetic-Architecture.rvt',
-      'Archive',
+    const items = pages.flatMap((p) => p.items);
+    expect(items.map((i) => i.path)).toEqual([
+      'Project Files/Models/Synthetic-Architecture.rvt',
+      'Project Files/Models/Archive',
     ]);
+    // The start folder is not returned again; its children name it as their parent.
+    expect(items.every((i) => i.parentExternalId === from.folderExternalId)).toBe(true);
     expect(pages[pages.length - 1]).toMatchObject({
       complete: false,
       incompleteReason: 'max_depth',
     });
-    expect(
-      modelItemPagesViolations(pages, {
-        fileTypes: ['rvt'],
-        startFolderExternalId: from.folderExternalId,
-      }),
-    ).toEqual([]);
+    // Cut by depth, and still: the start folder itself was read to the end, the folder below it was not opened.
+    expect(pages.flatMap((p) => p.completedFolders)).toEqual([AUTODESK_SHAPED_IDS.modelsFolder]);
+    expect(modelItemPagesViolations(pages, { fileTypes: ['rvt'], from })).toEqual([]);
     // Only the folders class was called, once per page of the one folder.
     expect(connector.calls.map((c) => c.endpointClass)).toEqual(['folders', 'folders']);
   });
 
-  it('a failing folder ends the walk with the error: nothing says complete', async () => {
+  it('a failing folder ends the walk with the error: nothing says complete, the finished folders are kept (S2)', async () => {
     const connector = models();
     connector.failOn(AUTODESK_SHAPED_IDS.drawingsFolder, new Error('synthetic 429'));
-    const seen: boolean[] = [];
+    const seen: { complete: boolean; last: boolean; completedFolders: string[] }[] = [];
     await expect(
       (async () => {
-        for await (const page of connector.walkFolders(project1)) seen.push(page.complete);
+        for await (const page of connector.walkFolders(project1)) seen.push(page);
       })(),
     ).rejects.toThrow('synthetic 429');
-    expect(seen.every((complete) => !complete)).toBe(true);
+    expect(seen.every((page) => !page.complete && !page.last)).toBe(true);
+    // Models was read to its end before Drawings failed: the caller still learns it.
+    expect(seen.flatMap((page) => page.completedFolders)).toEqual([
+      AUTODESK_SHAPED_IDS.root1,
+      AUTODESK_SHAPED_IDS.modelsFolder,
+    ]);
+  });
+
+  it('a walk cut by time (the signal aborts part way) reports the folders finished so far (S2)', async () => {
+    const connector = models();
+    const controller = new AbortController();
+    const finished: string[] = [];
+    await expect(
+      (async () => {
+        for await (const page of connector.walkFolders(project1, undefined, {
+          signal: controller.signal,
+        })) {
+          finished.push(...page.completedFolders);
+          // The run's time is up right after the top folder was read to its end.
+          if (finished.length === 1) controller.abort(new Error('run time limit'));
+        }
+      })(),
+    ).rejects.toThrow('run time limit');
+    expect(finished).toEqual([AUTODESK_SHAPED_IDS.root1]);
   });
 
   it('lists versions with the tool release and the existing derivative, and never who saved them', async () => {
-    const versions = await models().listVersions({
+    const list = await models().listVersions({
       externalId: AUTODESK_SHAPED_IDS.rvtItem,
       project: project1,
     });
-    expect(versions).toEqual([
+    expect(list.skippedInvalid).toBe(0);
+    expect(list.versions).toEqual([
       {
         externalId: AUTODESK_SHAPED_IDS.rvtVersion3,
         versionNo: 3,
@@ -520,12 +612,27 @@ describe('the synthetic, Autodesk-shaped model source', () => {
       expect.objectContaining({ versionNo: 2, hasDerivative: true }),
       expect.objectContaining({ versionNo: 1, authoringVersion: '2024' }),
     ]);
-    expect(JSON.stringify(versions)).not.toContain('Synthetic Person');
-    expect(JSON.stringify(versions)).not.toContain('SYNUSER');
+    expect(JSON.stringify(list)).not.toContain('Synthetic Person');
+    expect(JSON.stringify(list)).not.toContain('SYNUSER');
+  });
+
+  it('listVersions counts the rows it had to drop (N12)', async () => {
+    const list = await models().listVersions({
+      externalId: AUTODESK_SHAPED_IDS.docxItem,
+      project: project1,
+    });
+    // One good version; a row with no version number and one with 2.5 were dropped and counted.
+    expect(list.versions.map((v) => v.versionNo)).toEqual([1]);
+    expect(list.skippedInvalid).toBe(2);
+    expect(modelVersionListViolations(list)).toEqual([]);
+    expect(modelVersionListViolations({ ...list, skippedInvalid: -1 })).toHaveLength(1);
+    expect(
+      modelVersionListViolations({ ...list, dropped: [{}] } as unknown as typeof list),
+    ).toHaveLength(1);
   });
 
   it('the checks refuse a person on a version, a child before its parent and a write method', async () => {
-    const versions = await models().listVersions({
+    const { versions } = await models().listVersions({
       externalId: AUTODESK_SHAPED_IDS.rvtItem,
       project: project1,
     });
@@ -547,6 +654,71 @@ describe('the synthetic, Autodesk-shaped model source', () => {
       'startTranslation',
       'uploadFile',
     ]);
+  });
+
+  it('the checks hold the folder rules: absolute paths, completed folders, top folders (S2, S3)', async () => {
+    const pages = await drain(models().walkFolders(project1));
+    const change = (
+      fn: (
+        items: SourceModelItem[],
+        page: SourceModelItemPage,
+        index: number,
+      ) => Partial<SourceModelItemPage>,
+    ): SourceModelItemPage[] => pages.map((p, i) => ({ ...p, ...fn(p.items, p, i) }));
+    const found = (changed: SourceModelItemPage[]): string =>
+      modelItemPagesViolations(changed).join('\n');
+
+    // A path relative to its folder instead of the project's root.
+    expect(
+      found(
+        change((items) => ({
+          items: items.map((i) => (i.name === 'Level-01.pdf' ? { ...i, path: i.name } : i)),
+        })),
+      ),
+    ).toContain('path is not absolute ("Project Files/Drawings/Level-01.pdf" expected)');
+    // A complete walk that did not say every folder was finished.
+    expect(found(change(() => ({ completedFolders: [] })))).toContain(
+      'the walk is complete although folders were not completed',
+    );
+    // A folder reported as finished twice, and one that was never yielded.
+    expect(
+      found(
+        change((_, p, i) => ({
+          completedFolders: i === 2 ? [AUTODESK_SHAPED_IDS.root1] : p.completedFolders,
+        })),
+      ),
+    ).toContain('completed twice');
+    expect(
+      found(
+        change((_, p, i) => ({ completedFolders: i === 0 ? ['syn-unknown'] : p.completedFolders })),
+      ),
+    ).toContain('was never yielded');
+    // An item that arrives after its folder was reported as finished.
+    const late = pages.map((p) => ({
+      ...p,
+      items: [...p.items],
+      completedFolders: [...p.completedFolders],
+    }));
+    const pdf = late[4]!.items.shift()!;
+    late[5]!.items.push(pdf);
+    expect(found(late)).toContain('yielded after its folder was completed');
+    // A file directly under the project, and a walk from a folder that yields an item with no parent.
+    expect(
+      found(
+        change((items) => ({
+          items: items.map((i) =>
+            i.name === 'Notes.docx'
+              ? { externalId: i.externalId, kind: i.kind, name: i.name, path: i.path }
+              : i,
+          ),
+        })),
+      ),
+    ).toContain('a file with no parent folder');
+    expect(
+      modelItemPagesViolations(pages, {
+        from: { folderExternalId: 'syn-other', path: 'Other' },
+      }).join('\n'),
+    ).toContain('no parent in a walk that started from a folder');
   });
 
   it('downloads the stored bytes as a stream', async () => {

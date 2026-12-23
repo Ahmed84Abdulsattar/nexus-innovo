@@ -5,12 +5,14 @@ import type {
   ListModelProjectsOptions,
   ListVersionsOptions,
   ModelSourceConnector,
+  SourceModelFolderRef,
   SourceModelItem,
   SourceModelItemPage,
   SourceModelProject,
   SourceModelProjectPage,
   SourceModelProjectRef,
   SourceModelVersion,
+  SourceModelVersionList,
   WalkFoldersOptions,
 } from '../src/model-source-connector.js';
 import type { AutodeskResource, AutodeskShapedFixture } from './fixtures/autodesk.js';
@@ -121,7 +123,7 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
 
   async *walkFolders(
     project: SourceModelProjectRef,
-    from?: { folderExternalId: string },
+    from?: SourceModelFolderRef,
     options: WalkFoldersOptions = {},
   ): AsyncIterable<SourceModelItemPage> {
     const fileTypes = options.fileTypes?.map((t) => t.toLowerCase());
@@ -130,51 +132,93 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     let invalidTotal = 0;
     let pending: SourceModelItemPage | undefined;
 
-    // Breadth first: a folder is always yielded before what is in it.
-    const queue: { id: string; path: string; depth: number; parent?: string }[] = [];
+    // Breadth first: a folder is always yielded before what is in it. `level` is the level of the folder's
+    // children below the start (the items directly below the start are level 1).
+    const queue: { id: string; path: string; level: number }[] = [];
     if (from) {
-      queue.push({ id: from.folderExternalId, path: '', depth: 1 });
+      queue.push({ id: from.folderExternalId, path: from.path, level: 1 });
     } else {
+      // The whole project: the top folders are items of level 1, with no parent.
       await this.request('folders', project.externalId, options.signal);
       const top = this.fixture.topFoldersByProject[project.externalId];
       if (!top) throw new Error('synthetic source: unknown project');
-      for (const row of top.data) queue.push({ id: row.id, path: '', depth: 1 });
+      const items: SourceModelItem[] = [];
+      let invalidRows = 0;
+      for (const row of top.data) {
+        const mapped = row.type === 'folders' ? this.mapItem(row, undefined) : undefined;
+        if (!mapped) {
+          invalidRows += 1;
+          continue;
+        }
+        items.push(mapped);
+        if (maxDepth <= 1) incompleteReason = 'max_depth';
+        else queue.push({ id: mapped.externalId, path: mapped.path, level: 2 });
+      }
+      invalidTotal += invalidRows;
+      pending = {
+        items,
+        completedFolders: [],
+        last: false,
+        complete: false,
+        invalidRows,
+        attempts: 1,
+      };
     }
 
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      const pages = this.fixture.contentsByFolder[current.id];
-      if (!pages) throw new Error('synthetic source: unknown folder');
-      for (const page of pages) {
-        await this.request('folders', current.id, options.signal);
-        const items: SourceModelItem[] = [];
-        let invalidRows = 0;
-        for (const row of page.data) {
-          const mapped = this.mapItem(row, current, from === undefined && current.depth === 1);
-          if (!mapped) {
-            invalidRows += 1;
-            continue;
+    try {
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        const pages = this.fixture.contentsByFolder[current.id];
+        if (!pages) throw new Error('synthetic source: unknown folder');
+        let folderInvalid = 0;
+        for (const [index, page] of pages.entries()) {
+          await this.request('folders', current.id, options.signal);
+          const items: SourceModelItem[] = [];
+          let invalidRows = 0;
+          for (const row of page.data) {
+            const mapped = this.mapItem(row, current);
+            if (!mapped) {
+              invalidRows += 1;
+              continue;
+            }
+            if (mapped.kind === 'folder') {
+              if (current.level >= maxDepth) incompleteReason = 'max_depth';
+              else
+                queue.push({ id: mapped.externalId, path: mapped.path, level: current.level + 1 });
+            } else if (
+              fileTypes &&
+              !(mapped.fileType !== undefined && fileTypes.includes(mapped.fileType))
+            ) {
+              continue;
+            }
+            items.push(mapped);
           }
-          if (mapped.kind === 'folder') {
-            if (current.depth >= maxDepth) incompleteReason = 'max_depth';
-            else queue.push({ id: mapped.externalId, path: mapped.path, depth: current.depth + 1 });
-          } else if (
-            fileTypes &&
-            !(mapped.fileType !== undefined && fileTypes.includes(mapped.fileType))
-          ) {
-            continue;
-          }
-          items.push(mapped);
+          folderInvalid += invalidRows;
+          invalidTotal += invalidRows;
+          // One page is held back, so the last one can say so.
+          if (pending) yield pending;
+          // The folder's own contents are complete with its last page, when no row of it had to be dropped.
+          const finished = index === pages.length - 1 && folderInvalid === 0;
+          pending = {
+            items,
+            completedFolders: finished ? [current.id] : [],
+            last: false,
+            complete: false,
+            invalidRows,
+            attempts: 1,
+          };
         }
-        invalidTotal += invalidRows;
-        if (pending) yield pending;
-        pending = { items, last: false, complete: false, invalidRows, attempts: 1 };
       }
+    } catch (error) {
+      // The walk ends with the error, but what the held-back page finished is not lost: it is handed over first
+      // (not as the last page, and not complete), so the caller still learns which folders were read to the end.
+      if (pending) yield pending;
+      throw error;
     }
     const complete = incompleteReason === undefined && invalidTotal === 0;
     const reason = incompleteReason ?? (invalidTotal > 0 ? 'invalid_rows' : undefined);
     yield {
-      ...(pending ?? { items: [], invalidRows: 0, attempts: 1 }),
+      ...(pending ?? { items: [], completedFolders: [], invalidRows: 0, attempts: 1 }),
       last: true,
       complete,
       ...(reason !== undefined ? { incompleteReason: reason } : {}),
@@ -184,15 +228,25 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
   async listVersions(
     item: { externalId: string; project: SourceModelProjectRef },
     options: ListVersionsOptions = {},
-  ): Promise<SourceModelVersion[]> {
+  ): Promise<SourceModelVersionList> {
     await this.request('versions', item.externalId, options.signal);
     const document = this.fixture.versionsByItem[item.externalId];
     if (!document) throw new Error('synthetic source: unknown item');
     const versions: SourceModelVersion[] = [];
+    let skippedInvalid = 0;
     for (const row of document.data) {
       const attributes = row.attributes ?? {};
       const versionNo = attributes.versionNumber;
-      if (row.type !== 'versions' || typeof versionNo !== 'number') continue;
+      if (
+        row.type !== 'versions' ||
+        !row.id ||
+        typeof versionNo !== 'number' ||
+        !Number.isInteger(versionNo) ||
+        versionNo < 1
+      ) {
+        skippedInvalid += 1;
+        continue;
+      }
       const created = text(attributes.createTime);
       const size = attributes.storageSize;
       const data = (attributes.extension as { data?: Record<string, unknown> } | undefined)?.data;
@@ -207,7 +261,7 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
         hasDerivative: row.relationships?.derivatives?.data !== undefined,
       });
     }
-    return versions;
+    return { versions, skippedInvalid };
   }
 
   async downloadVersion(
@@ -230,15 +284,16 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     return Promise.resolve({ ...this.healthAnswer, checkedAt: this.now() });
   }
 
+  /** `parent` undefined = a top folder of the project: no parent, and its name is the whole path. */
   private mapItem(
     row: AutodeskResource,
-    parent: { id: string; path: string },
-    parentIsStart: boolean,
+    parent: { id: string; path: string } | undefined,
   ): SourceModelItem | undefined {
     const name = text(row.attributes?.displayName) ?? text(row.attributes?.name);
     if (!row.id || name === undefined) return undefined;
-    const path = parent.path === '' ? name : `${parent.path}/${name}`;
-    const link = parentIsStart ? {} : { parentExternalId: parent.id };
+    // Absolute from the project's root, whatever folder the walk started from.
+    const path = parent ? `${parent.path}/${name}` : name;
+    const link = parent ? { parentExternalId: parent.id } : {};
     if (row.type === 'folders') return { externalId: row.id, ...link, kind: 'folder', name, path };
     if (row.type !== 'items') return undefined;
     const fileType = extensionOf(name);

@@ -210,7 +210,16 @@ export const AUTODESK_SHAPED_FIXTURE: AutodeskShapedFixture = {
       fileVersion(ITEM_PDF, 2, 'Level-01.pdf', 'pdf', SYNTHETIC_PDF_TEXT.length),
       fileVersion(ITEM_PDF, 1, 'Level-01.pdf', 'pdf', SYNTHETIC_PDF_TEXT.length),
     ]),
-    [ITEM_DOCX]: doc([fileVersion(ITEM_DOCX, 1, 'Notes.docx', 'docx', 12_000)]),
+    // One good row and two the connector must drop and count: no version number, and a number that is not one.
+    [ITEM_DOCX]: doc([
+      fileVersion(ITEM_DOCX, 1, 'Notes.docx', 'docx', 12_000),
+      {
+        type: 'versions',
+        id: `${version(ITEM_DOCX, 2)}`,
+        attributes: { displayName: 'Notes.docx' },
+      },
+      { type: 'versions', id: `${version(ITEM_DOCX, 3)}`, attributes: { versionNumber: 2.5 } },
+    ]),
   },
   bytesByVersion: {
     [version(ITEM_PDF, 2)]: SYNTHETIC_PDF_TEXT,
@@ -225,7 +234,10 @@ export const AUTODESK_SHAPED_IDS = {
   project2: PROJECT_2,
   modelsFolder: MODELS,
   drawingsFolder: DRAWINGS,
+  archiveFolder: ARCHIVE,
   rvtItem: ITEM_RVT,
+  docxItem: ITEM_DOCX,
+  root1: ROOT_1,
   pdfItem: ITEM_PDF,
   pdfVersion2: version(ITEM_PDF, 2),
   rvtVersion3: version(ITEM_RVT, 3),

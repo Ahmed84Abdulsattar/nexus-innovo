@@ -75,6 +75,7 @@ export class SyntheticCameraConnector implements CameraConnector {
       complete: true,
       invalidRows: 0,
       capped: false,
+      attempts: 1,
       ...this.walk,
     };
   }
@@ -123,5 +124,7 @@ export function cameraCatalogueFromPages(
     invalidRows,
     capped: false,
     ...(complete ? {} : { incompleteReason: invalidRows > 0 ? 'invalid_rows' : 'total_mismatch' }),
+    // One request per page.
+    attempts: pages.length,
   };
 }

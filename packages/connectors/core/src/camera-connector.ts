@@ -51,6 +51,8 @@ export interface SourceCameraCatalogue {
   capped: boolean;
   /** Why the walk stopped early, as a short code. For logs and `sync_run.details` only. */
   incompleteReason?: string;
+  /** HTTP requests the whole walk took, retries included: count these against a per-run call budget. */
+  attempts: number;
 }
 
 export type ListCamerasOptions = ConnectorCallOptions;

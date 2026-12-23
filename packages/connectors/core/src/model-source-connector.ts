@@ -45,12 +45,16 @@ export type SourceModelItemKind = 'folder' | 'file';
 export interface SourceModelItem {
   /** The source's lineage id: stable over versions and renames. */
   externalId: string;
-  /** The folder above. Absent directly under the project's root, which is not an item itself. */
+  /** The folder above. Absent for a top folder of the project (the project's root is not an item itself). */
   parentExternalId?: string;
   kind: SourceModelItemKind;
   /** As the BIM team named it. */
   name: string;
-  /** The folder path as text, for display and search. */
+  /**
+   * The path as text, for display and search. ALWAYS ABSOLUTE FROM THE PROJECT'S ROOT, the item's own name
+   * included, parts joined with `/` (`Project Files/Models/Tower.rvt`), whatever folder the walk started from:
+   * the same item has the same path in a walk of the whole project and in a walk of one folder.
+   */
   path: string;
   /** Files only: the extension as reported, lower case, without the dot. */
   fileType?: string;
@@ -61,11 +65,20 @@ export interface SourceModelItem {
 /** One page of a folder walk. */
 export interface SourceModelItemPage {
   items: SourceModelItem[];
+  /**
+   * The folders whose OWN contents (the items directly in them, not what is below those) were read to the end
+   * with this page, by `externalId`; the start folder of the walk can be one of them. Like `completedDays` of a
+   * daily fact page: a walk that is cut by `maxDepth`, by the run's time limit or by an error still says which
+   * folders it finished. What is missing from a completed folder may be counted as missed; a folder not listed
+   * here changes nothing. A folder is listed at most once per walk, and no item of it comes after.
+   */
+  completedFolders: string[];
   /** True on the last page of the walk. */
   last: boolean;
   /**
    * True only on the last page, and only when every folder below the start was read to its end, none was cut by
-   * `maxDepth` or a cap, and no row was invalid. Items are retired only after a complete walk.
+   * `maxDepth` or a cap, and no row was invalid: then every folder of the walk is in some page's
+   * `completedFolders`. A walk of the whole project that is complete also means the list of top folders is.
    */
   complete: boolean;
   /** Rows dropped as invalid on this page (count only). */
@@ -74,6 +87,17 @@ export interface SourceModelItemPage {
   attempts: number;
   /** Why the walk is not complete, as a short code (for example `max_depth`). For logs only. */
   incompleteReason?: string;
+}
+
+/** The versions of one file, as one answer. */
+export interface SourceModelVersionList {
+  /** Any order. The caller sorts by `versionNo`. */
+  versions: SourceModelVersion[];
+  /**
+   * Rows of the source's answer that were dropped as unusable (count only). When it is not 0 the list may miss a
+   * version: the caller does not move "the newest version" on from such a list.
+   */
+  skippedInvalid: number;
 }
 
 /** One version of one file. Who saved it is not carried. */
@@ -96,10 +120,23 @@ export interface SourceModelProjectRef {
   region?: string;
 }
 
+/**
+ * The folder a walk starts from. `path` is that folder's own absolute path (as an earlier walk reported it), so the
+ * items below it get absolute paths without another request.
+ */
+export interface SourceModelFolderRef {
+  folderExternalId: string;
+  path: string;
+}
+
 export type ListModelProjectsOptions = ConnectorCallOptions;
 
 export interface WalkFoldersOptions extends ConnectorCallOptions {
-  /** Folders deeper than this below the start are not opened; the walk is then not complete. */
+  /**
+   * How many levels below the start are listed. The items directly below the start are level 1 (in a walk of the
+   * whole project: the top folders). A folder on level `maxDepth` is listed and not opened; the walk is then not
+   * complete, and that folder is not in `completedFolders`.
+   */
   maxDepth?: number;
   /** Only files of these types are returned (lower case, no dot). Folders are always returned. */
   fileTypes?: readonly string[];
@@ -123,20 +160,23 @@ export interface ModelSourceConnector {
   listProjects(options?: ListModelProjectsOptions): AsyncIterable<SourceModelProjectPage>;
 
   /**
-   * The folders and files below `from` (or below the project's root when `from` is absent), a parent always before
-   * its children. The start folder itself is not returned. The last page says whether the walk was complete.
+   * The folders and files below `from`, or the whole project when `from` is absent, a parent always before its
+   * children. In a walk of the whole project the top folders are items too (with no `parentExternalId`). With
+   * `from`, the start folder itself is not returned again and its direct children name it as their parent.
+   * Every page says which folders were finished (`completedFolders`); the last page says whether the whole walk
+   * was complete.
    */
   walkFolders(
     project: SourceModelProjectRef,
-    from?: { folderExternalId: string },
+    from?: SourceModelFolderRef,
     options?: WalkFoldersOptions,
   ): AsyncIterable<SourceModelItemPage>;
 
-  /** The versions of one file, any order. The caller sorts by `versionNo`. */
+  /** The versions of one file, with the count of rows that had to be dropped. */
   listVersions(
     item: { externalId: string; project: SourceModelProjectRef },
     options?: ListVersionsOptions,
-  ): Promise<SourceModelVersion[]>;
+  ): Promise<SourceModelVersionList>;
 
   /** The bytes of one version, as stored in the source. Never a converted copy the call would have to order. */
   downloadVersion(

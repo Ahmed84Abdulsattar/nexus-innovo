@@ -37,7 +37,9 @@ export type SourceDailyFactDims = { readonly [K in DailyFactDimensionKey]?: stri
  *   manpower: `headcount`).
  * - `grain` says which dimensions the count is split by. Manpower: `total`, `company`, `trade` or `company_trade`
  *   (ADR 0020 decision 9). **The day's distinct total is its own row with grain `total`**, counted or reported on
- *   the source side; nobody adds groups together. Trips: `total` or the dimension keys joined with `_`.
+ *   the source side; nobody adds groups together. Trips: `total` when `dims` is empty, otherwise the keys of `dims`
+ *   as they are written here (camelCase), in the order of the allow-list (`vehicleClass`, `direction`, `gate`),
+ *   joined with `_`: `vehicleClass_direction_gate`, `direction_gate`, `gate`. The grain always matches `dims`.
  * - `value` is a whole number, 0 or more.
  * - `manHours` is set only when the source's own report gives it. Nexus never works it out (decision 8).
  * - `valueOrigin`: `source` = the source reported this figure; `counted` = the connector counted rows the source

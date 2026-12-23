@@ -38,11 +38,19 @@ export const CAMERA_CATALOGUE_KEYS = [
   'invalidRows',
   'capped',
   'incompleteReason',
+  'attempts',
 ] as const satisfies readonly (keyof SourceCameraCatalogue)[];
 
 /** A URL, a user@host, an IPv4 or IPv6 address, or the word a credential is usually called. */
 const ADDRESS_OR_SECRET =
   /:\/\/|@|\b\d{1,3}(\.\d{1,3}){3}\b|(^|[^0-9a-z])([0-9a-f]{0,4}:){2,}[0-9a-f]{0,4}($|[^0-9a-z])|passw|secret|token/i;
+
+/**
+ * A host name written with dots (`nvr1.site.example`, `recorder.local`): labels joined by dots, ending in a label
+ * of letters. A reference is an id the gateway looks up, never a name the network can resolve. A dotted number
+ * such as a channel `1.2` is not caught.
+ */
+const DOTTED_HOST = /(^|[^a-z0-9-])([a-z0-9-]+\.)+[a-z]{2,}($|[^a-z0-9-])/i;
 
 export function cameraCatalogueViolations(catalogue: SourceCameraCatalogue): string[] {
   const out: string[] = [];
@@ -51,6 +59,7 @@ export function cameraCatalogueViolations(catalogue: SourceCameraCatalogue): str
   if (typeof catalogue.complete !== 'boolean') out.push('catalogue: complete is not a boolean');
   if (typeof catalogue.capped !== 'boolean') out.push('catalogue: capped is not a boolean');
   if (!isCount(catalogue.invalidRows)) out.push('catalogue: invalidRows is not a count');
+  if (!isCount(catalogue.attempts)) out.push('catalogue: attempts is not a count');
   if (catalogue.total !== undefined && !isCount(catalogue.total))
     out.push('catalogue: total is not a count');
   if (!Array.isArray(catalogue.cameras)) return [...out, 'catalogue: cameras is not an array'];
@@ -89,7 +98,7 @@ export function cameraCatalogueViolations(catalogue: SourceCameraCatalogue): str
       for (const key of CAMERA_STREAM_REF_KEYS) {
         const value = ref[key];
         if (!isText(value)) out.push(`${where}: streamRef.${key} is empty`);
-        else if (ADDRESS_OR_SECRET.test(value)) {
+        else if (ADDRESS_OR_SECRET.test(value) || DOTTED_HOST.test(value)) {
           out.push(`${where}: streamRef.${key} looks like an address or a credential`);
         }
       }

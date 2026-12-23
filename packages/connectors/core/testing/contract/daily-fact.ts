@@ -120,6 +120,16 @@ export function dailyFactViolations(
       if (!isText(value))
         out.push(`${where}: dims.${key} is not a non-empty string (leave it out)`);
     }
+    if (context.moduleKey === 'trips') {
+      // The trips grain is `total`, or the dims keys present (camelCase, allow-list order) joined with `_`.
+      const keys = DAILY_FACT_DIMENSIONS.trips.filter((key) => key in fact.dims);
+      const expected = keys.length === 0 ? 'total' : keys.join('_');
+      if (fact.grain !== expected) {
+        out.push(
+          `${where}: grain "${fact.grain}" does not match its dims ("${expected}" expected)`,
+        );
+      }
+    }
     if (context.moduleKey === 'manpower') {
       const grainDims = (MANPOWER_GRAIN_DIMS as Record<string, readonly string[] | undefined>)[
         fact.grain
