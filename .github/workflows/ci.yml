@@ -49,7 +49,6 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
-      - run: pnpm test
       # S1-01: migrations applied to an empty database must equal db/schema.sql (and db/src/types.ts).
       - name: Database schema check
         env:
@@ -64,6 +63,52 @@ jobs:
         run: |
           pnpm openapi:generate
           git diff --exit-code -- apps/api/openapi.json apps/web/src/api/schema.d.ts
+
+  # The tests, split over parallel runners: the web and db suites alone take 15 to 20 minutes on
+  # one runner, and all of them together passed the 25-minute limit. Each part builds what it
+  # needs (turbo `^build`). fail-fast is off so one red part does not hide the others.
+  test:
+    name: test (${{ matrix.part.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: web, filter: '--filter=@nexus/web' }
+          - { name: db, filter: '--filter=@nexus/db' }
+          - { name: api, filter: '--filter=@nexus/api' }
+          - { name: rest, filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api' }
+    # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Tests (${{ matrix.part.name }})
+        env:
+          TURBO_FILTER: ${{ matrix.part.filter }}
+        # The filter comes from the fixed matrix above, never from the event.
+        run: pnpm turbo run test $TURBO_FILTER
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to
