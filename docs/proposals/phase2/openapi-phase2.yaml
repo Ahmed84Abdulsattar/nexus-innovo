@@ -1089,7 +1089,7 @@ paths:
                 levelId: { type: string, format: uuid }
                 sourceItemId: { type: string, format: uuid }
                 title: { type: string, maxLength: 160 }
-                pageNo: { type: integer, minimum: 1, default: 1 }
+                pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647, default: 1 }
                 sortOrder: { type: integer, minimum: 0, maximum: 100000 }
             example: { levelId: 0193a7c2-0000-7000-8000-0000000000f2, sourceItemId: 0193a7c2-0000-7000-8000-0000000000aa, pageNo: 1 }
       responses:
@@ -2547,6 +2547,17 @@ components:
         consultantName: { type: [string, 'null'] }
         managerName: { type: [string, 'null'], description: 'Project information, not who did an action.' }
         updatedAt: { type: string, format: date-time }
+        sourceSites:
+          type: array
+          maxItems: 100
+          description: Optional. The source sites of the project, as in phase 1. Never a source id.
+          items:
+            type: object
+            required: [name, siteTypeName]
+            properties:
+              name: { type: [string, 'null'] }
+              siteTypeName: { type: [string, 'null'] }
+              sourceName: { type: [string, 'null'] }
     ProjectLiveFields:
       type: object
       required: [live, lastDataAt, liveSources]
@@ -2693,22 +2704,30 @@ components:
         boundary:
           type: object
           description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
-    FloorPlan:
+    FloorPlanBase:
       type: object
+      description: The fields of a drawing in any state. `planVersion` gets its minimum in FloorPlan and AdminFloorPlan.
       required: [id, levelId, title, format, pageNo, planVersion]
       properties:
         id: { type: string, format: uuid }
         levelId: { type: string, format: uuid }
         title: { type: string }
         format: { type: string, enum: [pdf] }
-        pageNo: { type: integer }
-        planVersion: { type: integer, minimum: 1, description: 'Send as `?v=` to cache the drawing for good. A listed drawing has a stored copy, so it is at least 1.' }
+        pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
+        planVersion: { type: integer, format: int32 }
         sizeBytes: { type: [integer, 'null'] }
         sourceName: { type: string }
         sourceUpdatedAt: { type: [string, 'null'], format: date-time, description: 'When the source version was made.' }
+    FloorPlan:
+      description: A drawing that is ready to show.
+      allOf:
+        - $ref: '#/components/schemas/FloorPlanBase'
+        - type: object
+          properties:
+            planVersion: { type: integer, minimum: 1, description: 'Send as `?v=` to cache the drawing for good. A listed drawing has a stored copy, so it is at least 1.' }
     AdminFloorPlan:
       allOf:
-        - $ref: '#/components/schemas/FloorPlan'
+        - $ref: '#/components/schemas/FloorPlanBase'
         - type: object
           required: [state, sourceItemId]
           properties:
@@ -2774,7 +2793,7 @@ components:
           required: [id, versionNo, delivery, publishedAt, georeference, parts]
           properties:
             id: { type: string, format: uuid }
-            versionNo: { type: integer }
+            versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
             publishedAt: { type: string, format: date-time }
             georeference: { $ref: '#/components/schemas/Georeference' }
@@ -2845,7 +2864,7 @@ components:
           properties:
             host: { type: string, enum: [online, enterprise] }
             itemId: { type: string, pattern: '^[0-9a-f]{32}$' }
-            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. The API keeps the allow-list of hosts (P2-21).' }
+            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only, with no exception for localhost. No user name or password. At most 2,000 characters. The API keeps the allow-list of hosts (P2-21).' }
             credentialRef:
               type: string
               pattern: '^[a-z0-9-]{3,80}$'
@@ -2876,7 +2895,7 @@ components:
               role: { type: string, enum: [model_3d] }
               relativePath: { type: string, maxLength: 300 }
               levelRef: { type: string, maxLength: 60 }
-              sizeBytes: { type: integer, minimum: 1 }
+              sizeBytes: { type: integer, minimum: 1, maximum: 2147483648, description: 'At most 2 GiB (the default of `bim.max_version_bytes`). The settings set the real limits.' }
               sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
               contentType: { type: string, maxLength: 100 }
         note: { type: string, maxLength: 500 }
@@ -2886,7 +2905,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         modelId: { type: string, format: uuid }
-        versionNo: { type: integer }
+        versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
         status:
           type: string
           enum: [draft, submitted, checking, ready, failed, published, superseded, retired, expired]
@@ -2938,7 +2957,7 @@ components:
           type: [object, 'null']
           properties:
             id: { type: string, format: uuid }
-            versionNo: { type: integer }
+            versionNo: { type: integer, format: int32 }
             sourceCreatedAt: { type: string, format: date-time }
             sizeBytes: { type: [integer, 'null'] }
             authoringVersion: { type: [string, 'null'] }
@@ -2962,7 +2981,7 @@ components:
           description: Set when the source has a version newer than the one the published version shows.
           properties:
             id: { type: string, format: uuid }
-            versionNo: { type: integer }
+            versionNo: { type: integer, format: int32 }
             sourceCreatedAt: { type: string, format: date-time }
         retiredAt: { type: [string, 'null'], format: date-time }
         versions:
@@ -3127,9 +3146,9 @@ components:
         sourceUpdatedAt: { type: [string, 'null'], format: date }
         changedFields:
           type: [object, 'null']
-          description: Keyed by a field of the column map (`serialNo`, `package`, `status`, ...). Values as text.
+          description: Keyed by a field of the column map, in camelCase (`package`, `status`, ...). Never `serialNo`, which is the identity of the row. Values as text.
           propertyNames:
-            enum: [serialNo, package, status, description, supplier, lpoNumber, orderDate, requiredOnSiteDate, expectedDeliveryDate, sourceUpdatedAt, remarks]
+            enum: [package, status, description, supplier, lpoNumber, orderDate, requiredOnSiteDate, expectedDeliveryDate, sourceUpdatedAt, remarks]
           additionalProperties:
             type: object
             required: [before, after]
@@ -3172,7 +3191,7 @@ components:
         status: { type: string, enum: [preview, applied, unchanged], description: 'Only `applied` is stored. A rejected file answers 422 and a refused one 409.' }
         fileName: { type: string }
         fileSha256: { type: string }
-        columnMapVersion: { type: integer }
+        columnMapVersion: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
         counts: { $ref: '#/components/schemas/ImportCounts' }
         importedAt: { type: [string, 'null'], format: date-time }
         importedByName: { type: [string, 'null'] }
@@ -3181,8 +3200,8 @@ components:
       required: [columns]
       additionalProperties: false
       properties:
-        sourceSystem: { type: string }
-        version: { type: integer }
+        sourceSystem: { type: string, minLength: 1, maxLength: 100 }
+        version: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
         columns:
           type: object
           description: Field name to the store's column name. `serialNo`, `package` and `status` are required.
@@ -3237,7 +3256,7 @@ components:
           required: [enabled, displayOrder]
           properties:
             enabled: { type: boolean }
-            displayOrder: { type: integer }
+            displayOrder: { type: integer, format: int32 }
             firstSeenAt: { type: [string, 'null'], format: date-time }
             lastSeenAt: { type: [string, 'null'], format: date-time }
             retiredAt: { type: [string, 'null'], format: date-time }

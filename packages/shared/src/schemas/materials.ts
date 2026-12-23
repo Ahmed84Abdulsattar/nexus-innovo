@@ -160,18 +160,53 @@ export type Material = z.infer<typeof materialSchema>;
 export const materialPageSchema = pageSchema(materialSchema);
 export type MaterialPage = z.infer<typeof materialPageSchema>;
 
+/**
+ * The fields a `changed` history entry can name: the column fields without `serialNo`, which is the identity of the
+ * row inside a project (`materials.material_package.external_id`) and so never changes. The import writes exactly
+ * these camelCase keys in `materials.package_history.changed_fields`.
+ */
+export const MATERIAL_CHANGED_FIELDS = [
+  'package',
+  'status',
+  'description',
+  'supplier',
+  'lpoNumber',
+  'orderDate',
+  'requiredOnSiteDate',
+  'expectedDeliveryDate',
+  'sourceUpdatedAt',
+  'remarks',
+] as const satisfies readonly Exclude<MaterialColumnField, 'serialNo'>[];
+export type MaterialChangedField = (typeof MATERIAL_CHANGED_FIELDS)[number];
+
+const materialFieldChange = z.object({
+  before: orNull(materialCellText),
+  after: orNull(materialCellText),
+});
+
 /** What one import changed on one material. `status` and `sourceUpdatedAt` are the values after the change. */
 export const materialHistoryItemSchema = z.object({
   at: z.iso.datetime(),
   change: materialChangeSchema,
   status: orNull(boundedText).optional(),
   sourceUpdatedAt: orNull(day).optional(),
-  /** `{ field: { before, after } }` for a `changed` entry: only fields of the column map, as text or null. */
+  /**
+   * `{ field: { before, after } }` for a `changed` entry: only MATERIAL_CHANGED_FIELDS, as text or null. Like every
+   * answer, a key that is not one of them is dropped, not refused.
+   */
   changedFields: orNull(
-    z.partialRecord(
-      z.enum(MATERIAL_COLUMN_FIELDS),
-      z.object({ before: orNull(materialCellText), after: orNull(materialCellText) }),
-    ),
+    z.object({
+      package: materialFieldChange.optional(),
+      status: materialFieldChange.optional(),
+      description: materialFieldChange.optional(),
+      supplier: materialFieldChange.optional(),
+      lpoNumber: materialFieldChange.optional(),
+      orderDate: materialFieldChange.optional(),
+      requiredOnSiteDate: materialFieldChange.optional(),
+      expectedDeliveryDate: materialFieldChange.optional(),
+      sourceUpdatedAt: materialFieldChange.optional(),
+      remarks: materialFieldChange.optional(),
+    } satisfies Record<MaterialChangedField, z.ZodType>),
   ).optional(),
   importId: z.uuid().optional(),
 });
@@ -229,7 +264,7 @@ export const materialImportSchema = z.object({
   status: materialImportStatusSchema,
   fileName: z.string(),
   fileSha256: z.string(),
-  columnMapVersion: z.number().int().optional(),
+  columnMapVersion: int4.min(0).optional(),
   counts: importCountsSchema,
   importedAt: orNull(z.iso.datetime()).optional(),
   importedByName: orNull(boundedText).optional(),
@@ -278,12 +313,13 @@ export const materialsColumnMapQuerySchema = z.strictObject({
 });
 export type MaterialsColumnMapQuery = z.infer<typeof materialsColumnMapQuerySchema>;
 
-// A column header of the store's list, exactly as it is written there (not trimmed).
+// A column header of the store's list, exactly as it is written there (not trimmed), but not only white space.
 const columnName = z
   .string()
   .min(1)
   .max(MATERIAL_COLUMN_NAME_MAX)
-  .refine(hasNoControlCharacters, { message: 'Must not contain control characters.' });
+  .refine(hasNoControlCharacters, { message: 'Must not contain control characters.' })
+  .refine((name) => name.trim() !== '', { message: 'Must not be only white space.' });
 
 /**
  * Which column of the store's list holds each field (the setting `materials.column_map.<source>`), as returned and
@@ -293,8 +329,8 @@ const columnName = z
  * `materials_column_map_invalid`.
  */
 export const materialsColumnMapSchema = z.strictObject({
-  sourceSystem: z.string().max(100).optional(),
-  version: z.number().int().optional(),
+  sourceSystem: safeText(100).optional(),
+  version: int4.min(0).optional(),
   columns: z.strictObject({
     serialNo: columnName,
     package: columnName,

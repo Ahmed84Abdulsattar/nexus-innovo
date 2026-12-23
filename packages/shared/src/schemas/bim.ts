@@ -7,6 +7,7 @@ import {
   boundedText,
   count,
   digits,
+  httpsUrl,
   int4,
   lowerUuid,
   orNull,
@@ -123,6 +124,12 @@ export const MODEL_MANIFEST_MAX_LEVELS = 200;
 export const MODEL_MANIFEST_MAX_FILES = 200;
 /** Block numbers of a file upload run from 0 to this; a file has at most one more block than it. */
 export const MODEL_FILE_MAX_BLOCK_NO = 49_999;
+/**
+ * The largest size one file of a manifest may declare: the default of `bim.max_version_bytes` (2 GiB, 05 section
+ * 8.6), since no file can be larger than its version. The settings `bim.max_file_bytes` and `bim.max_version_bytes`
+ * set the real limits and the API checks them (422 `model_manifest_invalid`); raise this with them.
+ */
+export const MODEL_FILE_SIZE_BYTES_MAX = 2_147_483_648;
 export const FLOOR_PLAN_TITLE_MAX = 160;
 export const FLOOR_PLAN_SORT_ORDER_MAX = 100_000;
 /** Most element keys one element-links request may ask for, and the longest `keys` value. */
@@ -166,7 +173,7 @@ const anchorShape = {
 export const georeferenceSchema = z.object({
   anchor: z.object(anchorShape),
   ...georeferenceShape,
-  statedVerticalDatum: orNull(boundedText).optional(),
+  statedVerticalDatum: orNull(z.string().max(VERTICAL_DATUM_MAX)).optional(),
 });
 export type Georeference = z.infer<typeof georeferenceSchema>;
 
@@ -222,7 +229,7 @@ export const modelSchema = z.object({
   levelCount: count.optional(),
   currentVersion: z.object({
     id: z.uuid(),
-    versionNo: z.number().int().min(1),
+    versionNo: z.number().int().min(1).max(INT4_MAX),
     delivery: modelDeliverySchema,
     publishedAt: z.iso.datetime(),
     georeference: orNull(georeferenceSchema),
@@ -327,13 +334,14 @@ export type AdminModelCreate = z.infer<typeof adminModelCreateSchema>;
  * Where a scene layer version is hosted (`bim.model_version.provider_ref`). `credentialRef` is the name of the
  * project's own ArcGIS credential in the secret store, one per project. Never a token or a secret.
  *
- * `serviceUrl` is checked for its form only (https, no user name or password, a length limit). Which hosts a scene
+ * `serviceUrl` is checked for its form only: https, with no exception for this machine, no user name or password
+ * and a length limit (`httpsUrl`). Which hosts a scene
  * layer may live on is an allow-list the API keeps (task P2-21): the API sends the project's token there.
  */
 export const modelArcgisRefSchema = z.strictObject({
   host: arcgisHostSchema,
   itemId: z.string().regex(/^[0-9a-f]{32}$/),
-  serviceUrl: webUrl,
+  serviceUrl: httpsUrl,
   credentialRef: z.string().regex(/^[a-z0-9-]{3,80}$/),
 });
 export type ModelArcgisRef = z.infer<typeof modelArcgisRefSchema>;
@@ -356,7 +364,7 @@ const manifestFileSchema = z.strictObject({
   role: modelFileRoleSchema,
   relativePath: modelRelativePathSchema,
   levelRef: levelName.optional(),
-  sizeBytes: z.number().int().min(1),
+  sizeBytes: z.number().int().min(1).max(MODEL_FILE_SIZE_BYTES_MAX),
   sha256: sha256Hex,
   contentType: safeText(MODEL_CONTENT_TYPE_MAX),
 });
@@ -398,7 +406,7 @@ export type ModelVersionManifest = z.infer<typeof modelVersionManifestSchema>;
 export const adminModelVersionSchema = z.object({
   id: z.uuid(),
   modelId: z.uuid(),
-  versionNo: z.number().int().min(1),
+  versionNo: z.number().int().min(1).max(INT4_MAX),
   status: modelVersionStatusSchema,
   delivery: modelDeliverySchema,
   georeference: orNull(georeferenceSchema).optional(),
@@ -419,7 +427,7 @@ export type AdminModelVersion = z.infer<typeof adminModelVersionSchema>;
 /** A version of a file in the source, as the catalogue holds it. */
 const sourceVersionRefSchema = z.object({
   id: z.uuid(),
-  versionNo: z.number().int(),
+  versionNo: int4,
   sourceCreatedAt: z.iso.datetime(),
 });
 

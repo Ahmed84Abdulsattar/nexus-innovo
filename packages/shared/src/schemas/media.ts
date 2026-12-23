@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { boundedText, count, lowerUuid, orNull, webUrl } from './phase2-common.js';
+import { boundedText, count, int4, lowerUuid, orNull, webUrl } from './phase2-common.js';
 
 /**
  * Phase 2 `media` contract: cameras and stream tickets (05-architecture.md sections 7.6, 8.9 and 11.5, ADR 0019,
@@ -147,7 +147,7 @@ export type StreamTicket = z.infer<typeof streamTicketSchema>;
 /** A camera as an admin sees it, enabled or not. Still no address or path. */
 export const adminCameraSchema = cameraSchema.extend({
   enabled: z.boolean(),
-  displayOrder: z.number().int(),
+  displayOrder: int4,
   firstSeenAt: orNull(z.iso.datetime()).optional(),
   lastSeenAt: orNull(z.iso.datetime()).optional(),
   retiredAt: orNull(z.iso.datetime()).optional(),

@@ -285,7 +285,7 @@ describe('the contract lists', () => {
         enumOf('ModelVersionManifest', 'properties', 'arcgis', 'properties', 'host'),
       ],
       [shared.ELEMENT_KEY_KINDS, enumOf('ElementLink', 'properties', 'keyKind')],
-      [shared.FLOOR_PLAN_FORMATS, enumOf('FloorPlan', 'properties', 'format')],
+      [shared.FLOOR_PLAN_FORMATS, enumOf('FloorPlanBase', 'properties', 'format')],
       [shared.FLOOR_PLAN_REJECT_REASONS, enumOf('FloorPlanRejectReason')],
       [shared.MODEL_REJECT_REASONS, enumOf('ModelRejectReason')],
       [shared.BIM_SOURCE_ITEM_KINDS, enumOf('BimSourceItem', 'properties', 'kind')],
@@ -1018,7 +1018,8 @@ describe('materials', () => {
   it('accepts the summary example, and names no person', () => {
     const body = example('GET /v1/projects/{projectId}/materials/summary 200');
     answerCase(shared.materialsSummarySchema, body);
-    // Q371: a viewer route never shows a staff name. The example has none, and the schema drops one.
+    // Q371: a viewer route never shows the name of the person who did an action (imported, published,
+    // created). The example has none, and the schema drops one.
     expect(body).not.toHaveProperty('lastImportByName');
     expect(
       shared.materialsSummarySchema.parse({ ...body, lastImportByName: 'Admin User' }),
@@ -1371,17 +1372,29 @@ describe('fixes from the review of P2-01', () => {
   const level = (glb['levels'] as Json[])[0] as Json;
 
   it('an address in an answer is https, or http on this machine, and never another scheme', () => {
-    const cases: [z.ZodType, Json, string][] = [
+    // Addresses a browser calls: https, or http for localhost and 127.0.0.1.
+    const answers: [z.ZodType, Json, string][] = [
       [shared.modelAccessSchema, example(`${access}#sceneLayer`), 'serviceUrl'],
       [shared.modelAccessSchema, example(`${access}#blob`), 'baseUrl'],
       [shared.streamTicketSchema, ticket, 'url'],
       [shared.streamTicketSchema, ticket, 'nativeUrl'],
+    ];
+    // An address an admin stores and the API sends a credential to: https only.
+    const stored: [z.ZodType, Json, string][] = [
       [shared.modelArcgisRefSchema, arcgis, 'serviceUrl'],
     ];
-    const good = [
+    const https = [
       'https://host.example/a/b',
+      'HTTPS://host.example/a/b',
+      'https://Host.Example:8443/a?b=c#d',
+      'https://host.example',
+      // Exactly 2,000 characters.
+      `https://host.example/${'a'.repeat(2000 - 'https://host.example/'.length)}`,
+    ];
+    const loopback = [
       'http://localhost:3001/a/',
       'http://127.0.0.1:8888/a',
+      'HTTP://LOCALHOST:3001/a',
     ];
     const bad = [
       'javascript:alert(1)',
@@ -1389,22 +1402,77 @@ describe('fixes from the review of P2-01', () => {
       'file:///etc/passwd',
       'http://host.example/a',
       'http://localhost.evil.example/a',
+      'http://127.0.0.1.nip.io/a',
       'ftp://host.example/a',
+      // A user name or a password, even an empty one.
       'https://user:secret@host.example/a',
       'https://user@host.example/a',
-      `https://host.example/${'a'.repeat(2000)}`,
+      'http://localhost@evil.example/a',
+      'https://@host.example/a',
+      'https://:@host.example/a',
+      // Other spellings of 127.0.0.1 and of localhost: refused with http and with https.
+      'http://127.1/a',
+      'http://0x7f.0.0.1/a',
+      'http://2130706433/a',
+      'https://127.1/a',
+      'https://0x7f.0.0.1/a',
+      'https://2130706433/a',
+      'http://\u24dbocalhost/a',
+      'http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54/a',
+      'https://\uff48\uff4f\uff53\uff54.example/a',
+      'https://%68ost.example/a',
+      // No IPv6 literal, loopback or not.
+      'http://[::1]:3001/a',
+      'https://[::1]/a',
+      'https://[2001:db8::1]/a',
+      // Backslashes, which browsers read as slashes.
+      'https:\\\\host.example/a',
+      'https:/\\host.example/a',
+      'https://host.example\\@evil.example/a',
+      'https://host.example/a\\b',
+      // Forms that `URL` repairs.
+      'https:host.example',
+      'https:/host.example',
+      'https:///host.example',
+      'https://',
+      'https://:443/a',
+      // White space and control characters.
+      ' https://host.example/a',
+      'https://host.example/a ',
+      'https://host.example/a\n',
+      'https://host.example/a b',
+      'https://host.example/\ta',
+      'https://host\u0000.example/a',
+      // 2,001 characters.
+      `https://host.example/${'a'.repeat(2001 - 'https://host.example/'.length)}`,
       '//host.example/a',
       'not a url',
     ];
-    for (const [schema, value, key] of cases) {
-      for (const url of good) accepts(schema, { ...value, [key]: url });
+    expect(https[4]).toHaveLength(2000);
+    expect(bad.at(-3)).toHaveLength(2001);
+    for (const [schema, value, key] of answers) {
+      for (const url of [...https, ...loopback]) accepts(schema, { ...value, [key]: url });
       for (const url of bad) refuses(schema, { ...value, [key]: url });
+    }
+    for (const [schema, value, key] of stored) {
+      for (const url of https) accepts(schema, { ...value, [key]: url });
+      for (const url of [...bad, ...loopback]) refuses(schema, { ...value, [key]: url });
     }
     refuses(shared.modelVersionManifestSchema, {
       ...sceneLayer,
       arcgis: { ...arcgis, serviceUrl: 'https://user:secret@services.example/SceneServer' },
     });
+    refuses(shared.modelVersionManifestSchema, {
+      ...sceneLayer,
+      arcgis: { ...arcgis, serviceUrl: 'http://localhost:6080/SceneServer' },
+    });
     expect(component('ModelAccessArcgis', 'properties', 'serviceUrl', 'maxLength')).toBe(2000);
+    // The address comes back exactly as it was sent, and the generated OpenAPI still calls it a uri.
+    const sent = { ...arcgis, serviceUrl: 'HTTPS://Host.Example/SceneServer' };
+    expect(shared.modelArcgisRefSchema.parse(sent).serviceUrl).toBe(sent.serviceUrl);
+    expect(
+      at(z.toJSONSchema(shared.streamTicketSchema, { io: 'input' }), 'properties', 'url'),
+    ).toMatchObject({ type: 'string', format: 'uri', maxLength: 2000 });
   });
 
   it('planVersion: at least 1 on a listed drawing, 0 only for an admin before a first copy', () => {
@@ -1416,7 +1484,75 @@ describe('fixes from the review of P2-01', () => {
     const adminPlan = { ...plan, state: 'pending', sourceItemId: ID };
     accepts(shared.adminFloorPlanSchema, { ...adminPlan, planVersion: 0 });
     refuses(shared.adminFloorPlanSchema, { ...adminPlan, planVersion: -1 });
-    expect(component('FloorPlan', 'properties', 'planVersion', 'minimum')).toBe(1);
+    // `allOf` can only add limits, so the shared base has none and each of the two sets its own.
+    const base = component('FloorPlanBase', 'properties', 'planVersion') as Json;
+    expect(base).not.toHaveProperty('minimum');
+    const own = (name: string): unknown => {
+      const parts = component(name, 'allOf') as Json[];
+      expect(parts[0]).toEqual({ $ref: '#/components/schemas/FloorPlanBase' });
+      return at(parts[1], 'properties', 'planVersion', 'minimum');
+    };
+    expect(own('FloorPlan')).toBe(1);
+    expect(own('AdminFloorPlan')).toBe(0);
+  });
+
+  it('a page number, a version number and a file size have an upper limit, here and in the plan', () => {
+    const plan = (
+      example('GET /v1/projects/{projectId}/levels/{levelId}/plans 200')['items'] as Json[]
+    )[0] as Json;
+    const INT4 = 2147483647;
+    accepts(shared.floorPlanSchema, { ...plan, pageNo: INT4 });
+    refuses(shared.floorPlanSchema, { ...plan, pageNo: INT4 + 1 });
+    const pageNo = component('FloorPlanBase', 'properties', 'pageNo') as Json;
+    expect([pageNo['minimum'], pageNo['maximum'], pageNo['format']]).toEqual([1, INT4, 'int32']);
+    const bodyPageNo = findKey(
+      openapi.paths['/v1/admin/projects/{projectId}/plans']?.['post'],
+      'pageNo',
+    ) as Json;
+    expect([bodyPageNo['minimum'], bodyPageNo['maximum'], bodyPageNo['format']]).toEqual([
+      1,
+      INT4,
+      'int32',
+    ]);
+
+    const file = (glb['files'] as Json[])[0] as Json;
+    const withSize = (sizeBytes: number): Json => ({ ...glb, files: [{ ...file, sizeBytes }] });
+    expect(shared.MODEL_FILE_SIZE_BYTES_MAX).toBe(2_147_483_648);
+    accepts(shared.modelVersionManifestSchema, withSize(shared.MODEL_FILE_SIZE_BYTES_MAX));
+    refuses(shared.modelVersionManifestSchema, withSize(shared.MODEL_FILE_SIZE_BYTES_MAX + 1));
+    expect(findKey(component('ModelVersionManifest'), 'sizeBytes')).toMatchObject({
+      maximum: shared.MODEL_FILE_SIZE_BYTES_MAX,
+    });
+    // 05 section 8.6: the default of `bim.max_version_bytes`, which no file can pass.
+    expect(architecture).toContain(
+      `\`bim.max_version_bytes\` = ${String(shared.MODEL_FILE_SIZE_BYTES_MAX)}`,
+    );
+
+    const map = example('GET /v1/admin/materials/column-map 200');
+    accepts(shared.materialsColumnMapSchema, { ...map, version: 0 });
+    refuses(shared.materialsColumnMapSchema, { ...map, version: -1 });
+    refuses(shared.materialsColumnMapSchema, { ...map, version: INT4 + 1 });
+    refuses(shared.materialsColumnMapSchema, { ...map, version: 1.5 });
+    refuses(shared.materialsColumnMapSchema, { ...map, sourceSystem: '' });
+    refuses(shared.materialsColumnMapSchema, { ...map, sourceSystem: 'x'.repeat(101) });
+    refuses(shared.materialsColumnMapSchema, { ...map, sourceSystem: 'a\u0000b' });
+    const yamlMap = component('MaterialsColumnMap', 'properties') as Json;
+    expect(yamlMap['version']).toMatchObject({ minimum: 0, maximum: INT4, format: 'int32' });
+    expect(yamlMap['sourceSystem']).toMatchObject({ minLength: 1, maxLength: 100 });
+
+    const viewerCamera = (
+      example('GET /v1/projects/{projectId}/cameras 200')['items'] as Json[]
+    )[0] as Json;
+    const adminCamera = {
+      ...viewerCamera,
+      enabled: true,
+      displayOrder: 0,
+      firstSeenAt: AT,
+      retiredAt: null,
+      openSessions: 0,
+    };
+    accepts(shared.adminCameraSchema, adminCamera);
+    refuses(shared.adminCameraSchema, { ...adminCamera, displayOrder: INT4 + 1 });
   });
 
   it('a daily-fact dimension is one of the allow-list: `driver` is refused everywhere', () => {
@@ -1453,10 +1589,15 @@ describe('fixes from the review of P2-01', () => {
     const ok = { before: 'On time', after: null };
     accepts(shared.materialHistoryItemSchema, {
       ...item,
-      changedFields: { status: ok, remarks: ok },
+      changedFields: { status: ok, remarks: ok, package: ok },
     });
-    refuses(shared.materialHistoryItemSchema, { ...item, changedFields: { unitPrice: ok } });
-    refuses(shared.materialHistoryItemSchema, { ...item, changedFields: { requestedBy: ok } });
+    // An answer is lenient: a key that is not a changed field is dropped, the rest of the detail stays.
+    // `serialNo` is the identity of the row, so it is not a changed field either.
+    const parsed = shared.materialHistoryItemSchema.parse({
+      ...item,
+      changedFields: { status: ok, unitPrice: ok, requestedBy: ok, serialNo: ok },
+    });
+    expect(parsed.changedFields).toEqual({ status: ok });
     refuses(shared.materialHistoryItemSchema, {
       ...item,
       changedFields: { status: { before: 1, after: 2 } },
@@ -1475,13 +1616,21 @@ describe('fixes from the review of P2-01', () => {
     });
     expect(
       component('MaterialHistoryItem', 'properties', 'changedFields', 'propertyNames', 'enum'),
-    ).toEqual([...shared.MATERIAL_COLUMN_FIELDS]);
+    ).toEqual([...shared.MATERIAL_CHANGED_FIELDS]);
+    expect([...shared.MATERIAL_CHANGED_FIELDS]).toEqual(
+      shared.MATERIAL_COLUMN_FIELDS.filter((field) => field !== 'serialNo'),
+    );
   });
 
   it('a column name of the column map is not empty and has no control character', () => {
     const map = example('GET /v1/admin/materials/column-map 200');
     const columns = map['columns'] as Json;
     refuses(shared.materialsColumnMapSchema, { ...map, columns: { ...columns, status: '' } });
+    refuses(shared.materialsColumnMapSchema, { ...map, columns: { ...columns, status: '   ' } });
+    accepts(shared.materialsColumnMapSchema, {
+      ...map,
+      columns: { ...columns, status: ' Status ' },
+    });
     refuses(shared.materialsColumnMapSchema, {
       ...map,
       columns: { ...columns, remarks: 'Re\u0000marks' },
@@ -1805,7 +1954,10 @@ describe('fixes from the review of P2-01', () => {
         at(openapi.components, 'parameters', 'limit', 'schema', 'default'),
       ],
     ];
-    for (const [ours, theirs] of pairs) expect(ours).toBe(theirs);
+    for (const [ours, theirs] of pairs) {
+      expect(typeof ours).toBe('number');
+      expect(ours).toBe(theirs);
+    }
     const rowErrors = findKey(
       openapi.paths['/v1/admin/projects/{projectId}/materials/imports']?.['post'],
       'rowErrors',

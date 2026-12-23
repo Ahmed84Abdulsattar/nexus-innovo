@@ -197,7 +197,10 @@ export const factSeriesSchema = z.object({
   projectId: z.uuid(),
   sourceName: z.string(),
   bucket: factBucketSchema,
-  /** The dimension the points are grouped by, of the allow-list of either module. */
+  /**
+   * The dimension the points are grouped by. This shape serves both modules, so it takes a dimension of either;
+   * the API checks `groupBy` per module (a trips series never groups by `company`), as the query schemas do.
+   */
   groupBy: orNull(factDimensionSchema).optional(),
   valueOrigin: valueOriginSchema,
   points: z.array(factSeriesPointSchema),
