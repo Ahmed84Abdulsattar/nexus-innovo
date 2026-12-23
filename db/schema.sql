@@ -875,9 +875,11 @@ CREATE TRIGGER project_source_api_retire BEFORE UPDATE ON core.project_source
 --     worker (the "twice the interval" floor of the stale rule); a static feed has none.
 --   * last_data_at: NULL = connected, no data yet. It only moves forward: writers write GREATEST(old, new), one
 --     set-based INSERT ... ON CONFLICT per run. last_checked_at: the last complete run that looked at the project.
---   * retired_at: the source link was removed. Never deleted.
--- No index besides the key (at most 500 projects x 7 modules). fillfactor: the live rows are updated after every poll
--- and no updated column is indexed, so the updates stay HOT, as on telemetry.latest_packet.
+--   * retired_at: the project no longer has data of this kind from this source (for equipment and energy: no asset left that is not retired, Q375); for a static module, the API retired it.
+--     A row is never deleted.
+-- No index besides the key (at most 500 projects x 7 modules). fillfactor, as on telemetry.latest_packet: the live rows
+-- are updated after every poll and no updated column is indexed, so an update can stay on its page (HOT) whenever the
+-- page has room; the free 30% makes that likely, it does not promise it.
 CREATE TABLE core.project_module (
   project_id            uuid NOT NULL REFERENCES core.project(id),
   module_key            text NOT NULL
@@ -902,7 +904,8 @@ CREATE TRIGGER project_module_touch BEFORE UPDATE ON core.project_module
 -- The API feeds two modules itself: 'materials' (an applied import) and 'site_layout' (a published model version).
 -- Its column grants (db/roles.sql) cannot say "only these rows" and there is no row-level security, so for an API
 -- session (role membership, the 0011 pattern) this trigger refuses any other module, any feed kind but 'static' (an API
--- session can never make a pin blink), and a last_data_at that is cleared or moved back. SQLSTATE 42501.
+-- session can never make a pin blink), and a last_data_at that is cleared, moved back or set more than 5 minutes in the
+-- future. SQLSTATE 42501.
 -- Worker, migrator and superuser sessions pass. A login must not be a member of both app roles: it would count as the API.
 CREATE FUNCTION core.project_module_api_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -921,6 +924,8 @@ BEGIN
      ) THEN
     RETURN NEW;
   END IF;
+  -- The OLD test is defence in depth: the API's column grants do not let it change module_key or feed_kind, so OLD
+  -- equals NEW there today. It keeps a row of another module closed even if a later grant widens the columns.
   IF NEW.module_key NOT IN ('materials', 'site_layout') OR NEW.feed_kind <> 'static'
      OR (TG_OP = 'UPDATE' AND (OLD.module_key NOT IN ('materials', 'site_layout') OR OLD.feed_kind <> 'static')) THEN
     RAISE EXCEPTION 'core.project_module: the API writes only the static rows of materials and site_layout; every other module is the worker''s (docs/06 section 3)'
@@ -929,6 +934,13 @@ BEGIN
   IF TG_OP = 'UPDATE' AND OLD.last_data_at IS NOT NULL
      AND (NEW.last_data_at IS NULL OR NEW.last_data_at < OLD.last_data_at) THEN
     RAISE EXCEPTION 'core.project_module: last_data_at only moves forward (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The API stamps the time itself (an import applied, a version published), so it is never ahead of the clock. A time
+  -- in the future could not be corrected by the API afterwards (forward only). 5 minutes allow for clock differences.
+  IF NEW.last_data_at > now() + interval '5 minutes'
+     AND (TG_OP = 'INSERT' OR NEW.last_data_at IS DISTINCT FROM OLD.last_data_at) THEN
+    RAISE EXCEPTION 'core.project_module: last_data_at is more than 5 minutes in the future (docs/06 section 3)'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;

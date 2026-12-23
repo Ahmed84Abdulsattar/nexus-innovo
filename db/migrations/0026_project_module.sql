@@ -10,9 +10,18 @@
 --   * feed_kind: only a 'live' feed can make a pin blink. poll_interval_seconds is the feed's current interval, written
 --     by the worker; a static feed (an upload, a published model) has none.
 --   * last_data_at only moves forward: every writer writes GREATEST(old, new), in one set-based INSERT ... ON CONFLICT
---     per run. NULL = connected, no data yet. retired_at = the source link was removed; a row is never deleted.
---   * No index besides the key: at most 500 projects x 7 modules. fillfactor 70: the live rows are updated after every
---     poll and no updated column is indexed, so the updates stay on their page (HOT), as on telemetry.latest_packet.
+--     per run. NULL = connected, no data yet. A row is never deleted.
+--   * retired_at: the project no longer has data of this kind from this source (for equipment and energy: no asset left that is not retired, Q375); for a static module, the API retired it.
+--   * No index besides the key: at most 500 projects x 7 modules. fillfactor 70, as on telemetry.latest_packet: the
+--     live rows are updated after every poll and no updated column is indexed, so an update can stay on its page (HOT)
+--     whenever the page has room. The free 30% makes that likely, it does not promise it: a page fills up between two
+--     prunings and the update then goes to another page, which costs one index entry and nothing else. 50 was not
+--     chosen: the rows are about 100 bytes, so 30% of a page already holds some 25 new versions, and the table is too
+--     small for the difference to be measured. Not benchmarked; no index was added.
+--   * Locks: the two foreign keys take SHARE ROW EXCLUSIVE on core.project and core.source_system, and the lock is
+--     held until the migration run commits (db:migrate runs every pending migration in one transaction). Reads go on;
+--     writes to those two tables wait. lock_timeout (5 s) bounds the wait to GET the locks, not the time they are held:
+--     deploys stop the worker before migrating (runbook), and the backfill is one statement over core.asset.
 --
 -- Grants (db/roles.sql carries the same, re-applied after every `up`; the DO block keeps this migration self-contained):
 --   * nexus_worker: SELECT, INSERT, UPDATE. No DELETE.
@@ -24,7 +33,8 @@
 --     SQLSTATE 42501):
 --       - only the modules the API feeds itself, 'materials' (an applied import) and 'site_layout' (a published model
 --         version), and only as feed_kind 'static', so an API session can never make a pin blink;
---       - last_data_at is never cleared or moved back.
+--       - last_data_at is never cleared or moved back, and never set more than 5 minutes in the future (the API
+--         stamps it itself, and could not correct a future time afterwards).
 --     Worker, migrator and superuser sessions pass untouched. A login must not be a member of both app roles: the
 --     trigger would treat it as the API.
 --
@@ -53,7 +63,12 @@
 --      future (isTooFarInFuture) must never reach it.
 --
 -- Down: drops the table (its grants and triggers go with it) and the guard function, removes the two flags and puts
--- the old descriptions of project.bim and project.gallery back. Lossy only for what the worker can write again from the stored data.
+-- the old descriptions of project.bim and project.gallery back (each only where the text is still the one this
+-- migration wrote, so a description an admin changed is kept; the up is conditional in the same way).
+-- Lossy. The worker can write the equipment and energy rows again from the stored data, and the other live and
+-- catalogue rows with its next runs. It cannot bring back: the materials and site_layout rows, which only the API
+-- writes (once P2-09 and P2-12 exist: until the next import or publish, those modules lose their tab), the
+-- connected_at of any row, and the enabled state of project.trips and project.cctv (both come back off).
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -98,6 +113,8 @@ BEGIN
      ) THEN
     RETURN NEW;
   END IF;
+  -- The OLD test is defence in depth: the API's column grants do not let it change module_key or feed_kind, so OLD
+  -- equals NEW there today. It keeps a row of another module closed even if a later grant widens the columns.
   IF NEW.module_key NOT IN ('materials', 'site_layout') OR NEW.feed_kind <> 'static'
      OR (TG_OP = 'UPDATE' AND (OLD.module_key NOT IN ('materials', 'site_layout') OR OLD.feed_kind <> 'static')) THEN
     RAISE EXCEPTION 'core.project_module: the API writes only the static rows of materials and site_layout; every other module is the worker''s (docs/06 section 3)'
@@ -106,6 +123,13 @@ BEGIN
   IF TG_OP = 'UPDATE' AND OLD.last_data_at IS NOT NULL
      AND (NEW.last_data_at IS NULL OR NEW.last_data_at < OLD.last_data_at) THEN
     RAISE EXCEPTION 'core.project_module: last_data_at only moves forward (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The API stamps the time itself (an import applied, a version published), so it is never ahead of the clock. A time
+  -- in the future could not be corrected by the API afterwards (forward only). 5 minutes allow for clock differences.
+  IF NEW.last_data_at > now() + interval '5 minutes'
+     AND (TG_OP = 'INSERT' OR NEW.last_data_at IS DISTINCT FROM OLD.last_data_at) THEN
+    RAISE EXCEPTION 'core.project_module: last_data_at is more than 5 minutes in the future (docs/06 section 3)'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
@@ -130,8 +154,11 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.trips', false, 'Trips: vehicle movement (phase 2)'),
   ('project.cctv',  false, 'CCTV: camera list and live view (phase 2)')
 ON CONFLICT (key) DO NOTHING;
-UPDATE core.feature_flag SET description = 'Site layout: model, floor plans, zones (phase 2)' WHERE key = 'project.bim';
-UPDATE core.feature_flag SET description = 'Gallery, drone library (phase 2)' WHERE key = 'project.gallery';
+-- Only where the description is still the seeded one: a text an admin changed is kept.
+UPDATE core.feature_flag SET description = 'Site layout: model, floor plans, zones (phase 2)'
+ WHERE key = 'project.bim' AND description = 'BIM digital twin (phase 3)';
+UPDATE core.feature_flag SET description = 'Gallery, drone library (phase 2)'
+ WHERE key = 'project.gallery' AND description = 'Gallery, drone library, CCTV overlay (phase 2)';
 
 WITH placed AS (
   SELECT a.project_id, a.source_system,
@@ -167,5 +194,7 @@ SET LOCAL lock_timeout = '5s';
 DROP TABLE core.project_module;
 DROP FUNCTION core.project_module_api_guard();
 DELETE FROM core.feature_flag WHERE key IN ('project.trips', 'project.cctv');
-UPDATE core.feature_flag SET description = 'BIM digital twin (phase 3)' WHERE key = 'project.bim';
-UPDATE core.feature_flag SET description = 'Gallery, drone library, CCTV overlay (phase 2)' WHERE key = 'project.gallery';
+UPDATE core.feature_flag SET description = 'BIM digital twin (phase 3)'
+ WHERE key = 'project.bim' AND description = 'Site layout: model, floor plans, zones (phase 2)';
+UPDATE core.feature_flag SET description = 'Gallery, drone library, CCTV overlay (phase 2)'
+ WHERE key = 'project.gallery' AND description = 'Gallery, drone library (phase 2)';
