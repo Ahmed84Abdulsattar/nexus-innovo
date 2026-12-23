@@ -143,6 +143,28 @@ Built in S1-09 (`apps/api/src/common/http/security.ts`, `common/rate-limit/`). E
 - Dependency scanning (Renovate + `pnpm audit` in CI). A penetration test happens before go-live (S8-05).
 - Data is held only in Azure UAE North.
 
+## 6a. File storage and tickets (P2-06)
+Phase 2 stores model files and drawings and hands out two kinds of short tickets (ADR 0018, ADR 0019, `proposals/phase2/05-architecture.md` sections 11.5 and 13). The building blocks are in the code; the routes that use them come with the `bim` and `media` tasks.
+
+**File storage (`packages/blob-store`, `BlobStore`).**
+- Always private. A browser never gets a storage address: file content leaves only through an API content route, after the API's own checks. The store has no method that makes a link (SAS), creates a container or changes who may read one.
+- In Azure the API and the worker sign in to Blob Storage with their **managed identity** (`ManagedIdentityCredential`). There is no account key, connection string or SAS in any setting, and `BLOB_ACCOUNT_URL` is refused if it holds anything but `https://<account>.blob.core.windows.net`. The storage account itself allows no public blob access and no shared keys (`infra/modules/storage.bicep`).
+- Two containers, fixed in code: `bim-incoming` (uploads not checked yet, temporary) and `bim-served` (checked files). **Delete works only in `bim-incoming`.** Served files are never deleted by Nexus.
+- **Paths.** Every operation checks the path first: letters, digits, `-`, `_`, `.` and `/` only; relative; no empty, `.` or `..` segment; no segment that ends with a dot or is a Windows device name; at most 1,024 characters. The server builds the path of a model file as `projects/<project id>/models/<model id>/v<version no>/<relative path>`; only the last part ever comes from a client. An error never repeats the path.
+- **The local folder store** is for development and tests. It runs only when `APP_ENV=local`: the check is on that name in the config and again in the store itself, and `NODE_ENV` is never read. It also refuses a symbolic link that leads out of its folder.
+- Errors of the Azure SDK are reduced to the service's error code and the HTTP status before they can reach a log (the SDK's own error carries the request and its headers).
+
+**File answers (`common/blob/content-headers.ts`).** Every content route takes its headers from one function: `X-Content-Type-Options: nosniff` by name, a content type from a fixed list (`model/gltf-binary`, `application/pdf`; anything else is sent as `application/octet-stream`), `inline` only for a PDF and `attachment` otherwise, and `Cache-Control: private`.
+
+**Model ticket (`common/tickets/model-ticket.ts`).** A pass for the GLB files of one model version, given to one user after the full permission and project scope check.
+- `v1.<base64url("<user id>.<version id>.<expiry>")>.<base64url(HMAC-SHA-256)>`. The signed text starts with a fixed label, so the key signs nothing else.
+- It lives 10 minutes by default (`bim.model_ticket_seconds`; the code allows 30 seconds to 1 hour). The content route checks it with no database call, so it cannot be taken back before it ends: that is why it is short.
+- The check is: shape, then the signature in constant time against every accepted key, then expiry, the version of the request, and the user when the caller knows who is asking. The content route answers every refusal with the same 404.
+- The key is `TICKET_SECRET` (`04`): at least 32 bytes, required when `APP_ENV` is `dev` or `prod`, from Key Vault. `TICKET_SECRET_PREVIOUS` is accepted during a change of secret.
+- A ticket, a key and a signature are never logged. The config keeps the secret in a wrapper that prints `[secret]`.
+
+**Opaque ticket (`common/tickets/opaque-ticket.ts`).** For camera streams (ADR 0019). 256 random bits; the API gives the value to the browser once and stores only its SHA-256, so a copy of the database opens no stream and a ticket can be taken back at once. Text that cannot be a ticket is refused before any look-up, and the stored hash is compared in constant time.
+
 ## 7. Local development sign-in (`AUTH_MODE=dev`, S1-02)
 Lets a developer run the whole app on one machine with no Azure and no Entra. **It is never in any deployed environment.** This is enforced by guards, not by the mode being impossible to start elsewhere (see the list below), and by deployment rules: the API image must not contain `dist/dev`, and infra must set `APP_ENV` to `dev` or `prod` and leave `AUTH_MODE` unset (Q50). A token this mode signs is accepted only by the API process that holds the matching in-memory key.
 - **Refused to start** (`loadConfig`, `config/dev-mode-guards.ts`) unless all of these hold: `APP_ENV=local`; the database host is this machine (`localhost`, loopback or a unix socket, read with the same parser `pg` uses: more than one `host`, a host list, `hostaddr` or a non-local `PGHOST` all count as not local; `isLocalHost` in `@nexus/db`); `TRUST_PROXY` is unset or `false`; and none of `CONTAINER_APP_NAME`, `CONTAINER_APP_REPLICA_NAME`, `KUBERNETES_SERVICE_HOST`, `WEBSITE_INSTANCE_ID`, `IDENTITY_ENDPOINT`, `CODESPACES` is set. `AUTH_MODE` is matched exactly (`DEV` or ` dev` is a startup error). **Known limit:** a loopback or unix-socket tunnel to a shared database still looks local; do not point a local `DATABASE_URL` at a tunnel to a shared database. In this mode the `ENTRA_*` values may be unset: fixed fake ids are used. The API listens on `localhost` only.

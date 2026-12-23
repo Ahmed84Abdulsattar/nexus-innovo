@@ -143,6 +143,10 @@ nexus/
 │   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
+│   │   │   │   ├── blob/             # BlobModule (BLOB_STORE token: the store of @nexus/blob-store chosen by BLOB_STORE),
+│   │   │   │   │                     # content-headers.ts (the headers of every file answer: nosniff, fixed content types) (P2-06)
+│   │   │   │   ├── tickets/          # model-ticket.ts (HMAC ticket for one model version and one user), opaque-ticket.ts
+│   │   │   │   │                     # (random ticket stored only as its SHA-256), TicketsModule (MODEL_TICKETS token) (P2-06)
 │   │   │   │   ├── paging/           # cursor paging helpers
 │   │   │   │   └── logging/
 │   │   │   └── modules/
@@ -183,6 +187,7 @@ nexus/
 │       └── src/
 │           ├── main.ts
 │           ├── worker.module.ts
+│           ├── common/blob/          # BlobModule (BLOB_STORE token): the same store and settings as the API (P2-06)
 │           ├── leader/               # pg advisory-lock leader election (dedicated connection, re-checked before each job)
 │           ├── scheduler/            # in-process scheduler: no overlap, leader check per run, early-run rule
 │           ├── catalogue/            # catalogue: assets and sites. Kysely CatalogueRepository (batched; site records in
@@ -245,6 +250,9 @@ nexus/
 │   ├── connectors/
 │   │   ├── core/                     # SourceConnector interface + Source* types
 │   │   └── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
+│   ├── blob-store/                   # private file storage for api and worker (P2-06, ADR 0018): BlobStore interface,
+│   │                                 # AzureBlobStore (managed identity only), LocalBlobStore (APP_ENV=local only),
+│   │                                 # blob-path.ts (path rules, the two containers, model file paths), blob-config.ts (BLOB_* settings)
 │   ├── config/                       # shared eslint/tsconfig/vitest presets
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
