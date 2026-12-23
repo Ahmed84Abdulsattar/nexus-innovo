@@ -22,6 +22,7 @@
   - Azure Front Door does not cache an answer marked `private`. It does not cache a request with an `Authorization` header unless the answer carries `must-revalidate`, `public` or `s-maxage`.
   - Front Door's only listed metro in the UAE is Dubai, where the origin is.
   - A glTF model loaded directly has no levels of detail in the SDK.
+- **Not found facts, to verify:** two things were read only through search-result summaries and are not relied on here: that the SDK reads Draco "since 4.34", and that a scene layer's Overview comes from the model's exterior shell elements (`06` sections 4.1 and 5.3).
 
 ## Decision
 
@@ -33,7 +34,7 @@
    - The full file is never simplified. Only the preview is, and the viewer replaces it with the full file.
    - **Draco, not meshopt.** The SDK reads one and not the other.
 4. **Repacking and drawing run in a child process with nothing to steal and nowhere to grow.** An empty environment (no database, storage or identity variables), a temporary folder and two file paths. The parent watches the child's real memory and kills it over a limit. The attempt is counted before the start. The claim is renewed on a 60-second timer. We say "no credentials and no addresses followed", not "no network". The production target is a separate Container Apps job (a hosting decision, Q410).
-5. **From P2-36c the worker draws each floor plan page once into WebP tiles.** A plan is `ready` when its tiles exist. The original PDF is still stored and can be opened or downloaded. Until then a drawing is shown as the original PDF. This amends ADR 0018 decision 11.
+5. **From P2-36c the worker draws each floor plan page once into WebP tiles.** A plan is `ready` when its tiles exist. The original PDF is still stored and can be opened or downloaded (`?download=1`). This does not conflict with ADR 0018 decision 13 ("no download route"): that decision is about source files (RVT, IFC, DWG), which Nexus still never holds or serves. A drawing PDF is a served file, not a source file. Until then a drawing is shown as the original PDF. This amends ADR 0018 decision 11.
 6. **A GLB file has a stable address with its version in it, and the ticket travels only in the `Authorization` header.** The content route takes no ticket as a query value. The viewer wrapper downloads the file and hands the bytes to the SDK through a request interceptor. This resolves V-13 and answers Q366.
 7. **Content is cached but checked at every use.** Model files, plan tiles and plan PDFs answer with `Cache-Control: private, no-cache` and a strong ETag.
    - The browser keeps the bytes and asks before each use. The API checks the ticket or the scope first, then answers 304 with no body.
