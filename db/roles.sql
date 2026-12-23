@@ -179,7 +179,7 @@ GRANT UPDATE (name, site_type_id, site_type_name, latitude, longitude, last_seen
 -- import) and site_layout (a published model version): it inserts a row and later changes only last_data_at and
 -- retired_at, never connected_at, the poll interval or the key of a row. A grant cannot name rows, so the trigger
 -- project_module_api_guard refuses an API session any other module, any feed kind but static, and a last_data_at
--- that is cleared or moved back. Nobody has DELETE. The REVOKE also removes any older, wider column grant.
+-- that is cleared, moved back or set more than 5 minutes in the future. Nobody has DELETE. The REVOKE also removes any older, wider column grant.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON core.project_module FROM nexus_api, nexus_worker;
 GRANT INSERT (project_id, module_key, source_system, feed_kind, last_data_at) ON core.project_module TO nexus_api;
 GRANT UPDATE (last_data_at, retired_at) ON core.project_module TO nexus_api;

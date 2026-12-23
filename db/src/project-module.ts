@@ -17,6 +17,6 @@ export type ProjectModuleApiInsert = Pick<Insertable<CoreProjectModule>, 'projec
 
 /**
  * Update: the last data time, which only moves forward (write `GREATEST(old, new)`; the trigger refuses a time that is
- * cleared or moved back), and `retired_at`. `updated_at` is stamped by the touch trigger.
+ * cleared, moved back or set more than 5 minutes in the future), and `retired_at`. `updated_at` is stamped by the touch trigger.
  */
 export type ProjectModuleApiUpdate = Pick<Updateable<CoreProjectModule>, 'last_data_at' | 'retired_at'>;
