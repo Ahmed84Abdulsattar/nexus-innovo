@@ -1,3 +1,4 @@
+import { blobEnvShape, readBlobConfig, type BlobConfig } from '@nexus/blob-store';
 import { DatabaseConfigError, assertDirectConnection, resolveDatabaseUrl } from '@nexus/db';
 import { z } from 'zod';
 
@@ -29,6 +30,9 @@ const envSchema = z.object({
     blankToUndefined,
     z.coerce.number().int().min(1).max(100).default(10),
   ),
+  // File storage (BLOB_STORE, BLOB_ACCOUNT_URL, BLOB_LOCAL_DIR; AZURE_CLIENT_ID picks the identity): the same
+  // settings and rules as the API (@nexus/blob-store blob-config.ts).
+  ...blobEnvShape,
 });
 
 export interface WorkerConfig {
@@ -53,6 +57,8 @@ export interface WorkerConfig {
    * D21-03d security review L4). Ignored in prod and in fixtures mode.
    */
   eventsNonProd: boolean;
+  /** File storage (BLOB_STORE): Azure Blob, a local folder (APP_ENV=local only) or none. */
+  blob: BlobConfig;
 }
 
 export class WorkerConfigError extends Error {}
@@ -73,6 +79,11 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     throw new WorkerConfigError(
       `Invalid environment:\n  DATOMS_MAX_SHARE_CEILING: required in every environment (a number from 0.001 to 1: 1 in prod, e.g. 0.1 elsewhere)${live}`,
     );
+  }
+  const blob = readBlobConfig(parsed.data, parsed.data.APP_ENV);
+  if (blob.problems.length > 0) {
+    const problems = blob.problems.map((p) => `${p.variable}: ${p.message}`);
+    throw new WorkerConfigError(`Invalid environment:\n  ${problems.join('\n  ')}`);
   }
   let database;
   try {
@@ -97,6 +108,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
     appEnv: parsed.data.APP_ENV,
+    blob: blob.config,
     database: {
       url: database.url,
       poolMax: parsed.data.DATABASE_POOL_MAX,
