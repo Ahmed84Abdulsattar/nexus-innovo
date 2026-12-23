@@ -1,0 +1,34 @@
+{
+  "name": "@nexus/connectors-materials-sheet",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The site store's materials list: column map, parser of .xlsx and .csv, template file. No network.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --maxWorkers=1"
+  },
+  "dependencies": {
+    "@nexus/shared": "workspace:*",
+    "csv-parse": "7.0.3",
+    "exceljs": "4.4.0"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
