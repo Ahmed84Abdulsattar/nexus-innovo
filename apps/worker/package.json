@@ -16,6 +16,7 @@
     "@nestjs/core": "catalog:",
     "@nexus/connectors-core": "workspace:*",
     "@nexus/connectors-datoms": "workspace:*",
+    "@nexus/blob-store": "workspace:*",
     "@nexus/db": "workspace:*",
     "@nexus/shared": "workspace:*",
     "kysely": "catalog:",

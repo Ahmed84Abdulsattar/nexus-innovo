@@ -73,6 +73,9 @@ catalog:
   '@tanstack/react-query': ^5.104.2
   msw: ^3.0.3
   echarts: 6.1.0
+  # Azure SDK packages are pinned to exact versions (P2-06).
+  '@azure/identity': 4.14.1
+  '@azure/storage-blob': 12.34.0
 
 # Dependencies allowed to run install scripts (everything else is blocked).
 allowBuilds:

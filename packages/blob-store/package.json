@@ -1,0 +1,34 @@
+{
+  "name": "@nexus/blob-store",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Private file storage for the API and the worker: the BlobStore interface, the Azure Blob store (managed identity only), the local folder store (APP_ENV=local only) and the blob path rules.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@azure/identity": "catalog:",
+    "@azure/storage-blob": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
