@@ -1,17 +1,88 @@
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DB_ROOT } from '../src/admin/paths.js';
 import { SERVER_WIDE_ALLOW_LIST } from '../src/admin/server-wide-allow-list.js';
 import {
   findServerWide,
   findServerWideInTypeScript,
+  readFiles,
+  repositoryServerWideProblems,
   serverWideProblems,
 } from '../src/admin/server-wide.js';
 
 const texts = (sql: string): string[] => findServerWide(sql).map((s) => s.text);
 
+/**
+ * Builds in `target` what the final stage of db/Dockerfile copies from `db/` (its `/app`), by reading the COPY lines.
+ * Not a list written here: a change of the Dockerfile that breaks the guard in the image must fail this test.
+ */
+function copyAsTheImage(target: string): string[] {
+  const dockerfile = readFileSync(join(DB_ROOT, 'Dockerfile'), 'utf8').replace(/\\\r?\n/g, ' ');
+  const finalStage = dockerfile.slice(dockerfile.lastIndexOf('\nFROM '));
+  const copied: string[] = [];
+  for (const line of finalStage.split(/\r?\n/)) {
+    const words = line.trim().split(/\s+/);
+    if (words[0] !== 'COPY') continue;
+    const paths = words.slice(1).filter((w) => !w.startsWith('--'));
+    const to = paths.pop()!;
+    for (const from of paths) {
+      if (!from.startsWith('/repo/db/')) continue; // tini and the built package
+      const source = join(DB_ROOT, from.slice('/repo/db/'.length));
+      // As Docker does: into a folder when the destination ends with a slash, the content when the source is a folder.
+      const destination = join(target, to.endsWith('/') ? join(to, basename(from)) : to);
+      mkdirSync(join(destination, '..'), { recursive: true });
+      cpSync(source, destination, { recursive: statSync(source).isDirectory() });
+      copied.push(from.slice('/repo/db/'.length));
+    }
+  }
+  return copied;
+}
+
 describe('db:check refuses server-wide statements (Q73)', () => {
   it('the files in db/ have only allowed ones, and every allow-list entry is still needed', () => {
+    expect(repositoryServerWideProblems()).toEqual([]);
     expect(serverWideProblems()).toEqual([]);
     for (const a of SERVER_WIDE_ALLOW_LIST) expect(a.reason.length).toBeGreaterThan(20);
+  });
+
+  it('the migrate job image passes the guard with the files db/Dockerfile copies', () => {
+    const app = mkdtempSync(join(tmpdir(), 'nexus-migrate-image-'));
+    try {
+      const copied = copyAsTheImage(app);
+      // The parser found the COPY lines, and the image is still the part of db/ this test is about.
+      expect(copied).toEqual(expect.arrayContaining(['migrations', 'roles.sql']));
+      expect(copied.filter((f) => f.startsWith('seeds/')).length).toBeGreaterThan(0);
+      const files = readFiles(app);
+      expect(Object.keys(files)).toContain('roles.sql');
+      expect(Object.keys(files).filter((f) => f.startsWith('migrations/')).length).toBeGreaterThan(20);
+      // Logins without a password are for a local machine only (db/Dockerfile).
+      expect(Object.keys(files)).not.toContain('seeds/dev-login-roles.sql');
+      expect(serverWideProblems(files)).toEqual([]);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
+
+  it('an allow-list entry is judged only when its file is there; db:check wants every file', () => {
+    const allowed = [
+      { file: 'roles.sql', statement: 'create role x', reason: 'test' },
+      { file: 'seeds/local.sql', statement: 'create role y', reason: 'test' },
+    ];
+    const image = { 'roles.sql': 'CREATE ROLE x;' };
+    expect(serverWideProblems(image, allowed)).toEqual([]);
+    expect(repositoryServerWideProblems(image, allowed)).toEqual([
+      'db/schema.sql: the file is missing, so it is not checked.',
+      'db/src/admin/server-wide-allow-list.ts: db/seeds/local.sql does not exist, remove the entry: create role y',
+    ]);
+    // The file is there without the statement: both report it.
+    const stale = { ...image, 'schema.sql': '', 'seeds/local.sql': 'SELECT 1;' };
+    const problem = 'db/src/admin/server-wide-allow-list.ts: no longer in db/seeds/local.sql, remove the entry: create role y';
+    expect(serverWideProblems(stale, allowed)).toEqual([problem]);
+    expect(repositoryServerWideProblems(stale, allowed)).toEqual([problem]);
+    // A statement that is not allowed is refused in the image too.
+    expect(serverWideProblems({ ...image, 'seeds/a.sql': 'CREATE ROLE z' }, allowed)[0]).toContain('create role z');
   });
 
   it.each([
