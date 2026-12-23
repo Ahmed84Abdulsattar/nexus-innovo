@@ -1717,6 +1717,36 @@ paths:
                         type: array
                         items:
                           $ref: '#/components/schemas/MaterialHistoryItem'
+              example:
+                id: 0193a7c2-0000-7000-8000-0000000000a1
+                serialNo: '001'
+                package: Facade panels T1
+                description: null
+                supplier: Supplier X
+                lpoNumber: LPO-123
+                orderDate: '2026-11-02'
+                requiredOnSiteDate: '2027-01-20'
+                expectedDeliveryDate: null
+                status: On time
+                statusTone: positive
+                sourceUpdatedAt: '2027-01-12'
+                remarks: null
+                updatedAt: '2027-01-14T05:10:00Z'
+                history:
+                  - at: '2027-01-14T05:10:00Z'
+                    change: changed
+                    status: On time
+                    sourceUpdatedAt: '2027-01-12'
+                    changedFields:
+                      status: { before: Possible delay, after: On time }
+                      sourceUpdatedAt: { before: '2027-01-05', after: '2027-01-12' }
+                    importId: 0193a7c2-0000-7000-8000-0000000000c2
+                  - at: '2027-01-06T05:10:00Z'
+                    change: created
+                    status: Possible delay
+                    sourceUpdatedAt: '2027-01-05'
+                    changedFields: null
+                    importId: 0193a7c2-0000-7000-8000-0000000000c1
         '404':
           $ref: '#/components/responses/NotFound'
 
