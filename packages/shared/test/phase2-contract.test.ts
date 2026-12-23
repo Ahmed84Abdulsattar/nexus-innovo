@@ -1334,6 +1334,7 @@ describe('coverage of the YAML', () => {
     'GET /v1/projects/{projectId}/manpower/summary 200': shared.manpowerSummarySchema,
     'GET /v1/projects/{projectId}/materials/summary 200': shared.materialsSummarySchema,
     'GET /v1/projects/{projectId}/materials 200': shared.materialPageSchema,
+    'GET /v1/projects/{projectId}/materials/{materialId} 200': shared.materialDetailSchema,
     'POST /v1/admin/projects/{projectId}/materials/imports 200': shared.materialImportSchema,
     'POST /v1/admin/projects/{projectId}/materials/imports 422':
       shared.materialsFileRejectedProblemSchema,
