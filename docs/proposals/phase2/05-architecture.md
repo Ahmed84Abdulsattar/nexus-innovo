@@ -481,6 +481,8 @@ A catalogue or a static module never makes a pin blink. A camera list or an uplo
 
 This section follows the Autodesk API research of 2026-12-22 and the orchestrator's decisions of the same day (section 18.1). Ghaf Woods is the demo example. Everything here works per project, for every Innovo project.
 
+**Loading speed (added 2026-12-23).** The budgets, the publishing rules for scene layers, the GLB repacking step, the floor plan tiles and the test are in `06-model-loading-performance.md` and ADR draft 0023. Where that ADR differs from this section ("Nexus only checks" a GLB file; a drawing is shown as a PDF; how a GLB file is fetched), the ADR wins once it is accepted.
+
 **Two steps, kept apart.**
 
 | Step | Question | Answer |
@@ -2205,7 +2207,7 @@ Each line is a fact the design leans on that no document or test has proved. Eac
 | V-10 | What SkadAI is and what it returns | The connector. The table and the API are built for the smallest useful shape. | P2-19 | Q351 |
 | V-11 | The biometric product and whether it has a daily report with a distinct total | Counting in memory, or stored as reported | P2-20 | Q354 |
 | V-12 | Whether the site has HikCentral or recorders only | Which half of the Hikvision connector is built first | P2-17 | Q352 |
-| V-13 | That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor | The content route also accepts the ticket as a query value for GLB. The address then changes every 10 minutes, so the "immutable" cache is lost for those files. | P2-09 | Q366 |
+| V-13 | ~~That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor~~ **Resolved (ADR draft 0023, 2026-12-23).** The viewer wrapper downloads a GLB file itself, with the ticket in the `Authorization` header, from a stable address with the version in it, and hands the bytes to the SDK. So the SDK does not need to send our header. | None. The content route takes no ticket as a query value, so the long cache holds. What is left to check is small: how the wrapper hands the bytes over (`06` section 6.1, TV-8). | P2-09 | Q366 (answered), Q400 |
 | V-14 | The Autodesk prices (the pricing pages refused the researcher) | None for the build: Nexus uses only calls that are not metered | — | Q360 |
 
 ---
@@ -2221,6 +2223,7 @@ All are status "Proposed" in `docs/adr/`.
 | 0020 | Daily facts get module tables. `DailyFactConnector`, `CameraConnector` and `ModelSourceConnector` are added beside `SourceConnector`. Counting rules. No sample data. |
 | 0021 | Materials upload is the first write feature. Admin only, checked whole, audited in the same transaction. |
 | 0022 | Two roles for the new modules, with no new permission keys. `cctv.view` is granted to the viewer roles. |
+| 0023 | Loading speed has budgets. The worker repacks GLB files and draws floor plan tiles. A model ticket travels only in a header, so the cache works (V-13). Details in `06-model-loading-performance.md`. |
 
 ---
 
