@@ -35,8 +35,10 @@ param entraAdmins array
 
 param logAnalyticsWorkspaceId string
 
-// The password is sent only when a new one is given (union keeps it out of the request otherwise).
-var passwordProperty = empty(adminPassword) ? {} : { administratorLoginPassword: adminPassword }
+// The password is sent only when a new one is given (union keeps it out of the request otherwise), and only to
+// a server that accepts passwords: a NEXUS_PG_ADMIN_PASSWORD left in the deploy shell must never give an
+// Entra-only server (prod) an administrator password (OPS-C B-2).
+var passwordProperty = localLogins && !empty(adminPassword) ? { administratorLoginPassword: adminPassword } : {}
 // No password administrator on a server that accepts no password (an Entra-only server has none).
 var adminLoginProperty = localLogins ? { administratorLogin: adminLogin } : {}
 

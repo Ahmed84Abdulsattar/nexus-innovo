@@ -81,6 +81,11 @@ param workerMemory = '2Gi'
 param entraApiClientId = ''
 param entraApiAudience = ''
 param entraWebClientId = ''
+// The first admin group of a new database (Q340): the object id of the Entra group Nexus-Admins, in small
+// letters, as Innovo IT sent it (docs/runbooks/entra-app-registration.md section 6). An id, not a secret. The
+// migrate job maps it to the admin role only while the database has no admin group mapping, logs what it finds,
+// and never changes an existing mapping. Empty: nothing is added, and nobody is an admin of a new database.
+param bootstrapAdminGroupId = ''
 
 // DATOMS: prod is the only environment that polls the full fleet (ADR 0005). The worker refuses
 // fixtures in prod, so the secret datoms-token must exist before the apps are deployed.

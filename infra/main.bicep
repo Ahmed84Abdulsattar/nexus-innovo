@@ -451,8 +451,10 @@ module containerAppsEnvironment 'modules/containerAppsEnvironment.bicep' = {
   }
 }
 
-// The administrator password goes to Key Vault only when a new one is given (routine deploys leave it).
-module generatedSecrets 'modules/keyVaultGeneratedSecrets.bicep' = if (!empty(postgresAdminPassword)) {
+// The administrator password goes to Key Vault only when a new one is given (routine deploys leave it), and only
+// when the server takes it (postgres.bicep sends it under the same condition): the secret never holds a password
+// the server does not have.
+module generatedSecrets 'modules/keyVaultGeneratedSecrets.bicep' = if (postgresLocalLogins && !empty(postgresAdminPassword)) {
   name: 'generatedSecrets'
   params: {
     keyVaultName: keyVault.outputs.name
@@ -515,7 +517,13 @@ module opsReadAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLo
 // It signs in to PostgreSQL as its own identity (databaseAuth 'entra'). It reads the administrator
 // password only in the password mode, and only while password logins are on (N9).
 // ---------------------------------------------------------------------
-var databaseEntra = databaseAuth == 'entra'
+// The password mode on a server that accepts no password can never sign in: the apps would point at Key Vault
+// URLs nobody can use, and the migrate job would get no PGPASSWORD. The deployment fails here instead, before any
+// resource is touched (review OPS-1222, OPS-C B-1). Every use of the mode below reads this checked value.
+var databaseAuthChecked = databaseAuth == 'password' && !postgresLocalLogins
+  ? fail('databaseAuth = \'password\' needs postgresLocalLogins = true (the way back, docs/runbooks/database-entra-auth.md section 7). Nothing was deployed.')
+  : databaseAuth
+var databaseEntra = databaseAuthChecked == 'entra'
 
 module migrateSecretAccess 'modules/keyVaultSecretReaders.bicep' = if (postgresLocalLogins && !databaseEntra) {
   name: 'migrateSecretAccess'
@@ -543,7 +551,7 @@ module migrateJob 'modules/migrateJob.bicep' = {
     apiIdentityName: names.apiIdentity
     workerIdentityName: names.workerIdentity
     identityClientId: identities.outputs.migrateClientId
-    databaseAuth: databaseAuth
+    databaseAuth: databaseAuthChecked
     image: migrateImage
     command: migrateCommand
     postgresFqdn: postgres.outputs.fqdn
@@ -601,7 +609,7 @@ module containerApps 'modules/containerApps.bicep' = if (deployApps) {
     apiIdentityClientId: identities.outputs.apiClientId
     workerIdentityId: identities.outputs.workerId
     workerIdentityClientId: identities.outputs.workerClientId
-    databaseAuth: databaseAuth
+    databaseAuth: databaseAuthChecked
     apiDatabaseRole: names.apiIdentity
     workerDatabaseRole: names.workerIdentity
     postgresFqdn: postgres.outputs.fqdn
@@ -683,7 +691,7 @@ output workerIdentityName string = names.workerIdentity
 output workerIdentityPrincipalId string = identities.outputs.workerPrincipalId
 output migrateIdentityName string = names.migrateIdentity
 output migrateIdentityPrincipalId string = identities.outputs.migratePrincipalId
-output databaseAuth string = databaseAuth
+output databaseAuth string = databaseAuthChecked
 output postgresOpsAdmin bool = postgresOpsAdmin
 output opsIdentityName string = names.opsIdentity
 output opsIdentityClientId string = identities.outputs.opsClientId
