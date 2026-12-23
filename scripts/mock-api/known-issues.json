@@ -1,4 +1,4 @@
 {
-  "about": "Checks of smoke.mjs that fail because of a problem in docs/proposals/phase2/openapi-phase2.yaml that is already reported to the architect. 'check' is the line the smoke script prints (METHOD path status). Remove an entry in the PR that fixes the file: the smoke script fails on an entry that passes.",
+  "about": "Checks of smoke.mjs that fail because of a problem in docs/proposals/phase2/openapi-phase2.yaml that is already reported to the architect. An entry is { \"check\": the line the smoke script prints (METHOD path status), \"problem\": what is wrong, for the reader, \"expect\": [a piece of the text of each problem line the check prints] }. A problem line that no \"expect\" text covers fails the run, and so does an entry or a text that matches nothing any more. Remove an entry in the PR that fixes the file.",
   "issues": []
 }

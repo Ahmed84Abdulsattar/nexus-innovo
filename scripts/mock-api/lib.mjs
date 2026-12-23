@@ -30,12 +30,24 @@ const RESERVED_PORTS = [
   [3000, 3000, 'the Nexus API (and other local apps)'],
   [5173, 5173, 'the web dev server'],
   [5432, 5432, 'PostgreSQL'],
-  [5671, 5673, 'other local services'],
+  // The web servers of the Playwright runs that QA keeps going in other worktrees (E2E_PORT, apps/web/playwright.*.config.ts).
+  [5671, 5673, 'the web servers of the QA end-to-end runs (E2E_PORT)'],
 ];
 
 /** The reason a port may not be used, or undefined when it may. */
 export function reservedPortReason(port) {
   return RESERVED_PORTS.find(([from, to]) => port >= from && port <= to)?.[2];
+}
+
+/**
+ * Why the mock may not start in this environment, or undefined when it may. A developer machine only:
+ * deployed environments set APP_ENV to dev or prod, and production builds and images set NODE_ENV.
+ */
+export function refusalReason(env = process.env) {
+  const appEnv = env.APP_ENV;
+  if (appEnv && appEnv !== 'local') return `APP_ENV is "${appEnv}"`;
+  if (env.NODE_ENV === 'production') return 'NODE_ENV is "production"';
+  return undefined;
 }
 
 /** Reads MOCK_API_PORT (or the default). Throws a plain message for a bad or reserved port. */
@@ -116,8 +128,9 @@ function prismEntry() {
  */
 export function startPrism({ specFile, port, onOutput = () => {}, startTimeoutMs = 120_000 }) {
   const { entry, version } = prismEntry();
-  // --cors is Prism's default; it is spelled out because the web dev server depends on it.
-  const args = [entry, 'mock', specFile, '--host', HOST, '--port', String(port), '--cors'];
+  // --cors and one process are Prism's defaults. Both are spelled out: the web dev server depends on the
+  // first, and stop() ends exactly one child, so Prism must never fork workers of its own.
+  const args = [entry, 'mock', specFile, '--host', HOST, '--port', String(port), '--cors', '--multiprocess=false'];
   const child = spawn(process.execPath, args, {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -169,4 +182,51 @@ export function startPrism({ specFile, port, onOutput = () => {}, startTimeoutMs
     exited,
     stop,
   };
+}
+
+/**
+ * Splits the failed checks of the smoke script by known-issues.json.
+ *
+ * An entry is `{ check, problem, expect: [text, ...] }`. A failed check is a known issue only when an
+ * entry names it and every problem it reports contains one of the entry's `expect` texts. A problem that
+ * no text covers makes the check unexpected (with the uncovered lines in `uncovered`), so a new problem
+ * in an already listed check is never hidden. `stale` holds a message for each entry, and each `expect`
+ * text, that matches nothing any more.
+ */
+export function sortFailures(failed, issues) {
+  const known = [];
+  const unexpected = [];
+  const stale = [];
+  const isValid = (issue) =>
+    typeof issue.check === 'string' &&
+    Array.isArray(issue.expect) &&
+    issue.expect.length > 0 &&
+    issue.expect.every((text) => typeof text === 'string' && text !== '');
+  const valid = issues.filter(isValid);
+  for (const issue of issues.filter((candidate) => !isValid(candidate))) {
+    stale.push(`the entry "${issue.check}" needs a "check" and a non-empty "expect" list of texts.`);
+  }
+  for (const result of failed) {
+    const issue = valid.find((candidate) => candidate.check === result.id);
+    if (!issue) {
+      unexpected.push(result);
+      continue;
+    }
+    const uncovered = result.problems.filter((problem) => !issue.expect.some((text) => problem.includes(text)));
+    if (uncovered.length > 0) unexpected.push({ ...result, uncovered });
+    else known.push({ result, issue });
+  }
+  for (const issue of valid) {
+    const result = failed.find((candidate) => candidate.id === issue.check);
+    if (!result) {
+      stale.push(`"${issue.check}" passes now. Remove the entry.`);
+      continue;
+    }
+    for (const text of issue.expect) {
+      if (!result.problems.some((problem) => problem.includes(text))) {
+        stale.push(`"${issue.check}" no longer reports "${text}". Remove that text.`);
+      }
+    }
+  }
+  return { known, unexpected, stale };
 }

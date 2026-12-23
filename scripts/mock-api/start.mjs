@@ -3,17 +3,16 @@
 // Prism, on http://127.0.0.1:4010 (MOCK_API_PORT changes the port). For the frontend only (P2-34,
 // docs/11 "Phase 2 mock API"). It reads no .env, no database and no secret, and it is not part of
 // `pnpm dev`, `pnpm dev:local`, any demo script, any image or any deployment.
-import { isPortFree, resolvePort, SPEC_RELATIVE_PATH, startPrism, writeServedSpec } from './lib.mjs';
+import { isPortFree, refusalReason, resolvePort, SPEC_RELATIVE_PATH, startPrism, writeServedSpec } from './lib.mjs';
 
 function fail(message) {
   console.error(`[mock:api] ${message}`);
   process.exit(1);
 }
 
-// A developer machine only. Deployed environments set APP_ENV to dev or prod, and builds set NODE_ENV.
-const appEnv = process.env.APP_ENV;
-if ((appEnv && appEnv !== 'local') || process.env.NODE_ENV === 'production') {
-  fail('The mock API runs on a developer machine only (APP_ENV unset or "local", NODE_ENV not "production").');
+const refusal = refusalReason();
+if (refusal) {
+  fail(`The mock API runs on a developer machine only (APP_ENV unset or "local", NODE_ENV not "production"): ${refusal}.`);
 }
 
 let port;
@@ -32,6 +31,8 @@ try {
 } catch (error) {
   fail(`Could not read ${SPEC_RELATIVE_PATH}: ${error.message}`);
 }
+// Whatever way this process ends (also process.exit and an uncaught error), the temporary copy goes.
+process.on('exit', served.cleanup);
 
 const prism = startPrism({ specFile: served.file, port, onOutput: (text) => process.stdout.write(text) });
 

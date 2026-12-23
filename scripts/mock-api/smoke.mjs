@@ -14,15 +14,18 @@
 // It also checks the CORS answer for the web dev server and that no sign-in is asked for.
 //
 // Problems of the contract file that are already reported to the architect are listed in
-// known-issues.json. They are printed and do not fail the run; an entry that no longer fails does,
-// so the list cannot go stale. Everything else that fails gives exit code 1.
+// known-issues.json: the check (the line this script prints) and, in `expect`, a piece of the text of each
+// problem that is expected. Such a check is printed and does not fail the run. It does fail when the
+// check reports a problem that no `expect` text covers (a new problem is never hidden), and when an
+// entry or one of its texts no longer matches anything (the list cannot go stale). Everything else that
+// fails gives exit code 1.
 //
 // The script needs no network, no database and no secret, and it ends only the Prism it started.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { findFreePort, loadSpec, SPEC_RELATIVE_PATH, startPrism, WEB_DEV_ORIGIN, writeServedSpec } from './lib.mjs';
+import { findFreePort, loadSpec, sortFailures, SPEC_RELATIVE_PATH, startPrism, WEB_DEV_ORIGIN, writeServedSpec } from './lib.mjs';
 
 const METHODS = ['get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'];
 const SPEC_ID = 'https://nexus.invalid/openapi-phase2';
@@ -311,6 +314,8 @@ if (operations.length === 0) {
 }
 
 const served = writeServedSpec(spec);
+// Whatever way this process ends (also process.exit and an uncaught error), the temporary copy goes.
+process.on('exit', served.cleanup);
 const port = await findFreePort();
 let prismLog = '';
 const prism = startPrism({ specFile: served.file, port, onOutput: (text) => (prismLog += text) });
@@ -352,9 +357,7 @@ try {
 
 // Known issues: expected failures, each one a problem of the contract file reported to the architect.
 const failed = results.filter((r) => r.problems.length > 0);
-const known = new Map(knownIssues.map((issue) => [issue.check, issue]));
-const unexpected = failed.filter((r) => !known.has(r.id));
-const stale = knownIssues.filter((issue) => !failed.some((r) => r.id === issue.check));
+const { known, unexpected, stale } = sortFailures(failed, knownIssues);
 const pathsCalled = new Set(results.map((r) => r.id.split(' ')[1]).filter((p) => p?.startsWith('/')));
 const missingPaths = Object.keys(spec.paths ?? {}).filter((path) => !pathsCalled.has(path));
 const fromSchema = results.filter((r) => r.note.includes('made from the schema'));
@@ -363,16 +366,17 @@ console.log(
   [
     '',
     `[mock:api:smoke] paths called: ${pathCount - missingPaths.length} of ${pathCount}; operations: ${operations.length}; checks: ${results.length}`,
-    `[mock:api:smoke] passed: ${results.length - failed.length}; known issues: ${failed.length - unexpected.length}; failed: ${unexpected.length}`,
+    `[mock:api:smoke] passed: ${results.length - failed.length}; known issues: ${known.length}; failed: ${unexpected.length}`,
     `[mock:api:smoke] answers made from the schema because the file has no example: ${fromSchema.length}`,
   ].join('\n'),
 );
-for (const result of failed.filter((r) => known.has(r.id))) {
-  console.log(`[mock:api:smoke] known issue: ${result.id}: ${known.get(result.id).problem}`);
+for (const { result, issue } of known) {
+  console.log(`[mock:api:smoke] known issue: ${result.id}: ${issue.problem}`);
 }
-for (const issue of stale) {
-  console.error(`[mock:api:smoke] known-issues.json lists "${issue.check}", which passes now. Remove the entry.`);
+for (const result of unexpected.filter((r) => r.uncovered)) {
+  console.error(`[mock:api:smoke] ${result.id} is a known issue, but known-issues.json does not expect: ${result.uncovered.join(' | ')}`);
 }
+for (const message of stale) console.error(`[mock:api:smoke] known-issues.json: ${message}`);
 for (const path of missingPaths) console.error(`[mock:api:smoke] not called: ${path}`);
 
 const ok = !crashed && unexpected.length === 0 && stale.length === 0 && missingPaths.length === 0;
