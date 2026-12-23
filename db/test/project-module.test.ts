@@ -370,14 +370,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         )
       ).rows[0] as unknown;
     try {
+      // The down puts an old description back only where the text is still the one the migration wrote: a text an
+      // admin changed is kept (project.bim here), the untouched one is restored (project.gallery).
+      await c.query(`UPDATE core.feature_flag SET description = 'Site model' WHERE key = 'project.bim'`);
       await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0026.length, confirmDatabase: fresh.name });
       expect(await state()).toEqual({
         tbl: false,
         fn: false,
         flags: null,
-        bim: 'BIM digital twin (phase 3)',
+        bim: 'Site model',
         gallery: 'Gallery, drone library, CCTV overlay (phase 2)',
       });
+      // Back to the seeded text, as in a database that was never changed, so the up below renames it.
+      await c.query(`UPDATE core.feature_flag SET description = 'BIM digital twin (phase 3)' WHERE key = 'project.bim'`);
 
       // ---- Phase 1 data, as the catalogue sync, the poll and an admin leave it ----
       await c.query(

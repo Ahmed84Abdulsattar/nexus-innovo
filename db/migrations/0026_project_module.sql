@@ -127,7 +127,8 @@ BEGIN
   END IF;
   -- The API stamps the time itself (an import applied, a version published), so it is never ahead of the clock. A time
   -- in the future could not be corrected by the API afterwards (forward only). 5 minutes allow for clock differences.
-  IF NEW.last_data_at > now() + interval '5 minutes'
+  -- clock_timestamp(), not now(): now() is the start of the transaction, so a long one would refuse a correct time.
+  IF NEW.last_data_at > clock_timestamp() + interval '5 minutes'
      AND (TG_OP = 'INSERT' OR NEW.last_data_at IS DISTINCT FROM OLD.last_data_at) THEN
     RAISE EXCEPTION 'core.project_module: last_data_at is more than 5 minutes in the future (docs/06 section 3)'
       USING ERRCODE = 'insufficient_privilege';
