@@ -40,7 +40,7 @@ Five failed calls in 15 minutes. The status tells the cause: 401 or 403 the key 
 More than 80 % of a credit or request window, or of the monthly allowance, is used. Polling slows down by itself. The quota is shared by the whole organisation, so look for another user of the key first. Check that dev is on recorded answers (ADR 0005). See `runbook.md` section 5.
 
 ### 3.5 Poll or rollup takes over 30 seconds (severity 3)
-The worker gets slow. Look at the database CPU (3.12). If it happens every day, it is the moment to scale (`docs/12` section 2). A known cause that is not such a sign by itself: once an hour the rollup also repairs the periods that got late packets (Q57), which can add to the rollup time at scale (about 45 s at 20,000 assets), so see first whether it comes only once an hour.
+The worker gets slow. Look at the database CPU (3.12). If it happens every day, it is the moment to scale (`docs/12` section 2). A known cause that is not such a sign by itself: once an hour the rollup also repairs the periods that got late packets (Q57), which can add to the rollup time at scale (at 20,000 assets about 45 s for each repaired period, up to 24 a run), so see first whether it comes only once an hour.
 
 ### 3.6 Worker warning that needs a person (severity 2)
 The field `Code` names it:
