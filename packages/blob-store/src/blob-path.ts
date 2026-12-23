@@ -23,6 +23,13 @@ export interface BlobRef {
 export const BLOB_PATH_MAX = 1024;
 /** The longest file name on NTFS and ext4, so the same path works in the local store. */
 export const BLOB_PATH_SEGMENT_MAX = 255;
+/** Azure allows 254 path segments in a blob name. */
+export const BLOB_PATH_MAX_SEGMENTS = 254;
+/**
+ * The longest `bim.file.relative_path`. The same number as `MODEL_RELATIVE_PATH_MAX` of `@nexus/shared` (this
+ * package does not depend on it; an API test keeps the two equal).
+ */
+export const MODEL_RELATIVE_PATH_MAX = 300;
 
 const ALLOWED_CHARACTERS = /^[A-Za-z0-9_\-./]+$/;
 /** Device names of Windows: `nul.glb` opens the device, not a file. Refused everywhere, so paths stay portable. */
@@ -35,7 +42,7 @@ const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
  * - relative: it does not start with `/`;
  * - no empty segment, no `.` or `..` segment, and the path is already in its normal form;
  * - no segment that ends with a dot or is a Windows device name;
- * - at most 1,024 characters, and 255 per segment.
+ * - at most 1,024 characters, 255 per segment and 254 segments.
  * The message never repeats the path: it may be user input.
  */
 export function blobPathProblem(path: unknown): string | null {
@@ -44,7 +51,10 @@ export function blobPathProblem(path: unknown): string | null {
   if (path.length > BLOB_PATH_MAX) return `must be at most ${BLOB_PATH_MAX} characters`;
   if (!ALLOWED_CHARACTERS.test(path)) return 'may hold only letters, digits, "-", "_", "." and "/"';
   if (path.startsWith('/')) return 'must be relative (no leading "/")';
-  for (const segment of path.split('/')) {
+  const segments = path.split('/');
+  if (segments.length > BLOB_PATH_MAX_SEGMENTS)
+    return `must have at most ${BLOB_PATH_MAX_SEGMENTS} segments`;
+  for (const segment of segments) {
     if (segment === '') return 'must not have an empty segment';
     if (segment === '.' || segment === '..') return 'must not have a "." or ".." segment';
     if (segment.endsWith('.')) return 'must not have a segment that ends with "."';
@@ -113,6 +123,11 @@ export function modelVersionBlobPrefix(parts: ModelVersionPathParts): string {
  */
 export function modelFileBlobPath(parts: ModelVersionPathParts & { relativePath: string }): string {
   assertSafeBlobPath(parts.relativePath);
+  if (parts.relativePath.length > MODEL_RELATIVE_PATH_MAX) {
+    throw new BlobPathError(
+      `Blob path refused: the relative path must be at most ${MODEL_RELATIVE_PATH_MAX} characters.`,
+    );
+  }
   const path = `${modelVersionBlobPrefix(parts)}/${parts.relativePath}`;
   assertSafeBlobPath(path);
   return path;

@@ -13,10 +13,14 @@ export {
   type AzureBlobProperties,
   type AzureBlobStoreOptions,
   type AzureBlockBlobLike,
+  type AzureBlockList,
+  type AzureCallOptions,
+  type AzureConditions,
   type AzureContainerLike,
   type AzureDownload,
-  type AzureHeaders,
+  type AzureReadOptions,
   type AzureServiceLike,
+  type AzureWriteOptions,
 } from './azure-blob-store.js';
 export {
   blobEnvShape,

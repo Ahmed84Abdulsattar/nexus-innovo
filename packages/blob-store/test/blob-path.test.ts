@@ -4,11 +4,13 @@ import {
   assertSafeBlobPath,
   BLOB_CONTAINERS,
   BLOB_PATH_MAX,
+  BLOB_PATH_MAX_SEGMENTS,
   BlobPathError,
   type BlobRef,
   blobPathProblem,
   isSafeBlobPath,
   modelFileBlobPath,
+  MODEL_RELATIVE_PATH_MAX,
   modelVersionBlobPrefix,
   TEMPORARY_BLOB_CONTAINERS,
   toBlobContainer,
@@ -97,6 +99,13 @@ describe('blob path rules', () => {
     expect(blobPathProblem(long)).not.toBeNull();
   });
 
+  it('allows 254 segments, as Azure does, and refuses one more', () => {
+    expect(BLOB_PATH_MAX_SEGMENTS).toBe(254);
+    const segments = (n: number): string => Array.from({ length: n }, () => 'a').join('/');
+    expect(blobPathProblem(segments(254))).toBeNull();
+    expect(blobPathProblem(segments(255))).toMatch(/254 segments/);
+  });
+
   it('never repeats the path in its message', () => {
     try {
       assertSafeBlobPath('secret-name/../x');
@@ -139,6 +148,14 @@ describe('model file paths', () => {
     ]) {
       expect(() => modelVersionBlobPrefix(bad)).toThrow(BlobPathError);
     }
+  });
+
+  it('takes a relative path of at most 300 characters', () => {
+    expect(MODEL_RELATIVE_PATH_MAX).toBe(300);
+    const long = (n: number): string => `${'d/'.repeat((n - 5) / 2)}a.glb`;
+    expect(long(299).length).toBe(299);
+    expect(modelFileBlobPath({ ...parts, relativePath: long(299) })).toContain('/v3/d/d/');
+    expect(() => modelFileBlobPath({ ...parts, relativePath: long(301) })).toThrow(BlobPathError);
   });
 
   it('refuses a relative path that would leave the version folder', () => {

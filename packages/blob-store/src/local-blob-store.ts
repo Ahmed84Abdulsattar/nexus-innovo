@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import {
+  link,
   lstat,
   mkdir,
   readFile,
@@ -20,20 +21,33 @@ import {
   assertBlockCount,
   assertContentType,
   assertDeletable,
+  assertEtag,
+  assertExpectedSize,
+  assertPurgePrefix,
+  type BlobCallOptions,
+  type BlobCommitOptions,
+  type BlobCopyOptions,
   type BlobInfo,
   type BlobRead,
+  type BlobReadOptions,
   type BlobStore,
   type BlobWriteOptions,
-  type ByteRange,
+  isAbortError,
+  isWriteOnce,
+  MISSING_BLOCK,
   resolveRange,
+  WRONG_TOTAL,
 } from './blob-store.js';
 import {
   BlobBlockError,
+  BlobChangedError,
+  BlobExistsError,
   BlobNotFoundError,
   BlobPathError,
   BlobStoreError,
   LocalBlobStoreRefusedError,
 } from './errors.js';
+import { guardStream } from './stream.js';
 
 /**
  * The `APP_ENV` values in which the local folder store may run. One explicit list: adding a name here is a
@@ -48,8 +62,8 @@ export interface LocalBlobStoreOptions {
   appEnv: string;
 }
 
-const isMissing = (error: unknown): boolean =>
-  ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException | null)?.code ?? '');
+const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException | null)?.code ?? '';
+const isMissing = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes(codeOf(error));
 
 /**
  * A blob store in a folder of this machine, for local development and tests only. Files are plain files, so a
@@ -61,11 +75,13 @@ const isMissing = (error: unknown): boolean =>
  *                                            in a blob path, so a block is never mistaken for a folder below)
  *   <root>/.tmp/                             files being written; a write is a rename out of here
  *
- * Limits against Azure, acceptable for a laptop: a path cannot be both a blob and a folder (`a` and `a/b`), and on
- * a file system that ignores case (Windows, macOS) two paths that differ only by case are one file.
+ * Limits against Azure, acceptable for a laptop: a path cannot be both a blob and a folder (`a` and `a/b`), on a
+ * file system that ignores case (Windows, macOS) two paths that differ only by case are one file, and the ETag is
+ * made from the size and the change time.
  *
- * Safety: every path passes `assertBlobRef`, the resolved file must lie inside the root, and a symbolic link
- * anywhere on the way is refused, so a link planted in the folder cannot lead a read or a write outside it.
+ * Safety: every path passes `assertBlobRef`. Before any read, write or delete, the place it touches is resolved
+ * with its links (`realpath`) and must lie inside the resolved root, so a link planted anywhere in the folder
+ * cannot lead a read, a write or a delete outside it.
  */
 export class LocalBlobStore implements BlobStore {
   private readonly root: string;
@@ -92,61 +108,92 @@ export class LocalBlobStore implements BlobStore {
   async put(ref: BlobRef, data: Buffer | Readable, options: BlobWriteOptions): Promise<void> {
     assertBlobRef(ref);
     assertContentType(options.contentType);
+    options.signal?.throwIfAborted();
+    const once = isWriteOnce(ref, options.overwrite);
+    // Asked again at the rename; this early answer saves reading the whole source for nothing.
+    if (once && (await this.regularFile(this.blobFile(ref))) !== null) throw new BlobExistsError();
     const temp = await this.tempFile();
     try {
-      await pipeline(
-        Buffer.isBuffer(data) ? Readable.from([data]) : data,
-        createWriteStream(temp, { flags: 'wx' }),
-      );
-      await this.publish(temp, ref, options.contentType);
+      const source = Buffer.isBuffer(data) ? Readable.from([data]) : data;
+      const target = createWriteStream(temp, { flags: 'wx' });
+      await (options.signal
+        ? pipeline(source, target, { signal: options.signal })
+        : pipeline(source, target));
+      await this.publish(temp, ref, options.contentType, once);
+    } catch (error) {
+      throw fromPipeline(error);
     } finally {
       await rm(temp, { force: true });
     }
   }
 
-  async stageBlock(ref: BlobRef, blockNo: number, data: Buffer): Promise<void> {
+  async stageBlock(
+    ref: BlobRef,
+    blockNo: number,
+    data: Buffer,
+    options: BlobCallOptions = {},
+  ): Promise<void> {
     assertBlobRef(ref);
     assertBlock(blockNo, data);
+    options.signal?.throwIfAborted();
     const target = join(await this.safeDir(this.stagingDir(ref)), blockName(blockNo));
     const temp = await this.tempFile();
     try {
       await writeFile(temp, data, { flag: 'wx' });
       await rename(temp, target);
+    } catch (error) {
+      throw local(error);
     } finally {
       await rm(temp, { force: true });
     }
   }
 
-  async commitBlocks(ref: BlobRef, blockCount: number, options: BlobWriteOptions): Promise<void> {
+  async commitBlocks(ref: BlobRef, blockCount: number, options: BlobCommitOptions): Promise<void> {
     assertBlobRef(ref);
     assertBlockCount(blockCount);
     assertContentType(options.contentType);
+    assertExpectedSize(options.expectedSizeBytes);
+    options.signal?.throwIfAborted();
     const staging = this.stagingDir(ref);
+    await this.contained(staging);
     const blocks: string[] = [];
+    let total = 0;
     for (let blockNo = 0; blockNo < blockCount; blockNo += 1) {
       const file = join(staging, blockName(blockNo));
-      if ((await this.regularFile(file)) === null) {
-        throw new BlobBlockError('Commit refused: a block of the upload is missing.');
-      }
+      const stats = await this.regularFile(file);
+      if (stats === null || stats.size === 0) throw new BlobBlockError(MISSING_BLOCK);
+      total += stats.size;
       blocks.push(file);
     }
+    if (options.expectedSizeBytes !== undefined && total !== options.expectedSizeBytes) {
+      throw new BlobBlockError(WRONG_TOTAL);
+    }
+    const once = isWriteOnce(ref, options.overwrite);
+    if (once && (await this.regularFile(this.blobFile(ref))) !== null) throw new BlobExistsError();
     const temp = await this.tempFile();
     try {
-      const out = createWriteStream(temp, { flags: 'wx' });
-      await pipeline(async function* () {
-        for (const file of blocks) yield* createReadStream(file);
-      }, out);
-      await this.publish(temp, ref, options.contentType);
+      const source = Readable.from(
+        (async function* () {
+          for (const file of blocks) yield* createReadStream(file);
+        })(),
+      );
+      const target = createWriteStream(temp, { flags: 'wx' });
+      await (options.signal
+        ? pipeline(source, target, { signal: options.signal })
+        : pipeline(source, target));
+      await this.publish(temp, ref, options.contentType, once);
+    } catch (error) {
+      throw fromPipeline(error);
     } finally {
       await rm(temp, { force: true });
     }
     await this.clearStaging(ref);
   }
 
-  async stat(ref: BlobRef): Promise<BlobInfo | null> {
+  async stat(ref: BlobRef, options: BlobCallOptions = {}): Promise<BlobInfo | null> {
     assertBlobRef(ref);
-    const file = this.blobFile(ref);
-    const stats = await this.regularFile(file);
+    options.signal?.throwIfAborted();
+    const stats = await this.regularFile(this.blobFile(ref));
     if (stats === null) return null;
     return {
       sizeBytes: stats.size,
@@ -156,54 +203,80 @@ export class LocalBlobStore implements BlobStore {
     };
   }
 
-  async exists(ref: BlobRef): Promise<boolean> {
-    return (await this.stat(ref)) !== null;
+  async exists(ref: BlobRef, options: BlobCallOptions = {}): Promise<boolean> {
+    return (await this.stat(ref, options)) !== null;
   }
 
-  async read(ref: BlobRef, range?: ByteRange): Promise<BlobRead> {
-    const info = await this.stat(ref);
+  async read(ref: BlobRef, options: BlobReadOptions = {}): Promise<BlobRead> {
+    assertBlobRef(ref);
+    if (options.ifMatch !== undefined) assertEtag(options.ifMatch);
+    const info = await this.stat(ref, options);
     if (info === null) throw new BlobNotFoundError();
-    const resolved = resolveRange(range, info.sizeBytes);
-    const stream =
-      resolved.length === 0
+    if (options.ifMatch !== undefined && options.ifMatch !== info.etag)
+      throw new BlobChangedError();
+    const range = resolveRange(options.range, info.sizeBytes);
+    const source =
+      range.length === 0
         ? Readable.from([])
-        : createReadStream(this.blobFile(ref), { start: resolved.start, end: resolved.end });
-    return { ...info, stream, range: resolved };
+        : createReadStream(this.blobFile(ref), {
+            start: range.start,
+            end: range.end,
+            ...(options.signal ? { signal: options.signal } : {}),
+          });
+    return { ...info, stream: guardStream(source, local), range };
   }
 
-  async copy(from: BlobRef, to: BlobRef): Promise<void> {
+  async copy(from: BlobRef, to: BlobRef, options: BlobCopyOptions = {}): Promise<void> {
     assertBlobRef(from);
     assertBlobRef(to);
-    const source = await this.read(from);
+    const signal = options.signal ? { signal: options.signal } : {};
+    const source = await this.read(from, {
+      ...signal,
+      ...(options.sourceEtag === undefined ? {} : { ifMatch: options.sourceEtag }),
+    });
     try {
-      await this.put(to, source.stream, { contentType: source.contentType });
+      await this.put(to, source.stream, {
+        ...signal,
+        contentType: source.contentType,
+        ...(options.overwrite === undefined ? {} : { overwrite: options.overwrite }),
+      });
     } finally {
       source.stream.destroy();
     }
   }
 
-  async delete(ref: BlobRef): Promise<boolean> {
+  async delete(ref: BlobRef, options: BlobCallOptions = {}): Promise<boolean> {
     assertDeletable(ref);
+    options.signal?.throwIfAborted();
+    // regularFile proves, with links resolved, that each file lies inside the store before it is removed.
     const existed = (await this.regularFile(this.blobFile(ref))) !== null;
-    if (existed) await rm(this.blobFile(ref), { force: true });
-    if ((await this.regularFile(this.metaFile(ref))) !== null)
-      await rm(this.metaFile(ref), { force: true });
+    if (existed) await this.remove(this.blobFile(ref), false);
+    if ((await this.regularFile(this.metaFile(ref))) !== null) {
+      await this.remove(this.metaFile(ref), false);
+    }
     await this.clearStaging(ref);
     return existed;
   }
 
-  async deletePrefix(container: BlobContainer, prefix: string): Promise<number> {
+  async deletePrefix(
+    container: BlobContainer,
+    prefix: string,
+    options: BlobCallOptions = {},
+  ): Promise<number> {
+    assertPurgePrefix(container, prefix);
+    options.signal?.throwIfAborted();
     const ref = { container, path: prefix };
-    assertDeletable(ref);
-    const folder = this.blobFile(ref);
-    const count = await this.countFiles(folder);
-    for (const target of [folder, this.metaFile(ref), this.stagingDir(ref)]) {
+    const targets = [this.blobFile(ref), this.metaFile(ref), this.stagingDir(ref)];
+    // All three are proven to lie inside the store before anything is counted or removed.
+    for (const target of targets) await this.contained(target);
+    const count = await this.countFiles(this.blobFile(ref));
+    for (const target of targets) {
       const stats = await lstat(target).catch((error: unknown) => {
         if (isMissing(error)) return null;
-        throw error;
+        throw local(error);
       });
       // Only a folder is a prefix. A blob that happens to have this exact path is not below it.
-      if (stats?.isDirectory()) await rm(target, { recursive: true, force: true });
+      if (stats?.isDirectory()) await this.remove(target, true);
     }
     return count;
   }
@@ -223,45 +296,79 @@ export class LocalBlobStore implements BlobStore {
   /** Joins below the root and proves the result is still below it. The parts were checked by `assertBlobRef`. */
   private inside(...parts: string[]): string {
     const target = resolve(this.root, ...parts.flatMap((part) => part.split('/')));
-    if (!target.startsWith(this.root + sep))
+    if (!target.startsWith(this.root + sep)) {
       throw new BlobPathError('Blob path refused: it leaves the store.');
+    }
     return target;
   }
 
-  /** Creates a folder of the store and proves, with links resolved, that it is still inside the root. */
-  private async safeDir(dir: string): Promise<string> {
-    await mkdir(this.root, { recursive: true });
-    const realRoot = await realpath(this.root);
-    const check = async (path: string): Promise<void> => {
-      const real = await realpath(path);
-      if (real !== realRoot && !real.startsWith(realRoot + sep)) {
-        throw new BlobPathError('Blob path refused: a link leads out of the store.');
-      }
-    };
-    // First the part that exists already, so nothing is created through a link that leads outside.
-    let existing = dir;
+  /**
+   * Proves that `target`, or the deepest part of it that exists, lies inside the store once every link on the way
+   * is resolved. Call it before reading, creating or removing anything at `target`.
+   */
+  private async contained(target: string): Promise<void> {
+    let realRoot: string;
+    try {
+      realRoot = await realpath(this.root);
+    } catch (error) {
+      if (isMissing(error)) return; // no store folder yet: nothing exists that could lead outside
+      throw local(error);
+    }
+    let existing = target;
     while (existing !== this.root && (await lstat(existing).catch(() => null)) === null) {
       existing = dirname(existing);
     }
-    await check(existing);
-    await mkdir(dir, { recursive: true });
-    await check(dir);
+    let real: string;
+    try {
+      real = await realpath(existing);
+    } catch (error) {
+      throw local(error);
+    }
+    if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+      throw new BlobPathError('Blob path refused: a link leads out of the store.');
+    }
+  }
+
+  /** Creates a folder of the store, proving before and after that it lies inside the store. */
+  private async safeDir(dir: string): Promise<string> {
+    try {
+      await mkdir(this.root, { recursive: true });
+      // First the part that exists already, so nothing is created through a link that leads outside.
+      await this.contained(dir);
+      await mkdir(dir, { recursive: true });
+    } catch (error) {
+      throw local(error);
+    }
+    await this.contained(dir);
     return dir;
+  }
+
+  /** Removes a file or a folder of the store, after one more proof that it lies inside the store. */
+  private async remove(target: string, recursive: boolean): Promise<void> {
+    await this.contained(target);
+    try {
+      await rm(target, { recursive, force: true });
+    } catch (error) {
+      throw local(error);
+    }
   }
 
   /** Removes the staged blocks of one blob, and its staging folder when nothing else is in it. */
   private async clearStaging(ref: BlobRef): Promise<void> {
     const staging = this.stagingDir(ref);
+    await this.contained(staging);
     let entries;
     try {
       entries = await readdir(staging, { withFileTypes: true });
     } catch (error) {
       if (isMissing(error)) return;
-      throw new BlobStoreError(`Local store error: ${errorCode(error)}.`);
+      throw local(error);
     }
     for (const entry of entries) {
-      if (entry.isFile() && entry.name.startsWith(BLOCK_PREFIX))
-        await rm(join(staging, entry.name), { force: true });
+      // A block is a plain file. A link with a block's name that leads outside is refused by remove().
+      if (!entry.isDirectory() && entry.name.startsWith(BLOCK_PREFIX)) {
+        await this.remove(join(staging, entry.name), false);
+      }
     }
     // Blocks of a blob below this path may still be here: then the folder stays.
     await rmdir(staging).catch(() => undefined);
@@ -276,14 +383,11 @@ export class LocalBlobStore implements BlobStore {
       stats = await lstat(file);
     } catch (error) {
       if (isMissing(error)) return null;
-      throw new BlobStoreError(`Local store error: ${errorCode(error)}.`);
+      throw local(error);
     }
     if (stats.isDirectory()) return null;
     if (!stats.isFile()) throw new BlobPathError('Blob path refused: it is not a regular file.');
-    const [realRoot, realFile] = await Promise.all([realpath(this.root), realpath(file)]);
-    if (!realFile.startsWith(realRoot + sep)) {
-      throw new BlobPathError('Blob path refused: a link leads out of the store.');
-    }
+    await this.contained(file);
     return stats;
   }
 
@@ -292,8 +396,16 @@ export class LocalBlobStore implements BlobStore {
     return join(dir, randomUUID());
   }
 
-  /** Moves a finished temp file to the blob's place (a rename, so a reader never sees half a file). */
-  private async publish(temp: string, ref: BlobRef, contentType: string): Promise<void> {
+  /**
+   * Moves a finished temp file to the blob's place, so a reader never sees half a file. Write-once: a hard link,
+   * which fails when something is there, so two writers cannot both win. Otherwise a rename, which replaces.
+   */
+  private async publish(
+    temp: string,
+    ref: BlobRef,
+    contentType: string,
+    once: boolean,
+  ): Promise<void> {
     const file = this.blobFile(ref);
     await this.safeDir(dirname(file));
     // A link planted at the blob's own place would be replaced by the rename, never followed. Refuse it anyway.
@@ -301,14 +413,18 @@ export class LocalBlobStore implements BlobStore {
     const meta = this.metaFile(ref);
     await this.safeDir(dirname(meta));
     try {
-      await rename(temp, file);
+      if (once) await link(temp, file);
+      else await rename(temp, file);
     } catch (error) {
-      throw new BlobStoreError(`Local store error: ${errorCode(error)}.`);
+      if (once && codeOf(error) === 'EEXIST') throw new BlobExistsError();
+      throw local(error);
     }
     const metaTemp = await this.tempFile();
     try {
       await writeFile(metaTemp, JSON.stringify({ contentType }), { flag: 'wx' });
       await rename(metaTemp, meta);
+    } catch (error) {
+      throw local(error);
     } finally {
       await rm(metaTemp, { force: true });
     }
@@ -316,11 +432,14 @@ export class LocalBlobStore implements BlobStore {
 
   private async readContentType(ref: BlobRef): Promise<string> {
     try {
-      const parsed: unknown = JSON.parse(await readFile(this.metaFile(ref), 'utf8'));
-      const contentType = (parsed as { contentType?: unknown } | null)?.contentType;
-      if (typeof contentType === 'string') return contentType;
-    } catch {
-      /* no side file: fall through */
+      if ((await this.regularFile(this.metaFile(ref))) !== null) {
+        const parsed: unknown = JSON.parse(await readFile(this.metaFile(ref), 'utf8'));
+        const contentType = (parsed as { contentType?: unknown } | null)?.contentType;
+        if (typeof contentType === 'string') return contentType;
+      }
+    } catch (error) {
+      if (error instanceof BlobPathError) throw error;
+      /* no readable side file: fall through */
     }
     return 'application/octet-stream';
   }
@@ -331,7 +450,7 @@ export class LocalBlobStore implements BlobStore {
       entries = await readdir(dir, { withFileTypes: true });
     } catch (error) {
       if (isMissing(error)) return 0;
-      throw new BlobStoreError(`Local store error: ${errorCode(error)}.`);
+      throw local(error);
     }
     let count = 0;
     for (const entry of entries) {
@@ -349,8 +468,24 @@ function blockName(blockNo: number): string {
   return BLOCK_PREFIX + String(blockNo).padStart(6, '0');
 }
 
-/** Only the system error code (ENOSPC, EACCES ...): a Node file error message holds the full path. */
-function errorCode(error: unknown): string {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unknown';
+/**
+ * A file system error as a store error that is safe to log: only the system error code (ENOSPC, EACCES ...),
+ * because a Node file error message holds the full path. Store errors and an abort pass through.
+ */
+function local(error: unknown): Error {
+  if (error instanceof BlobStoreError) return error;
+  if (isAbortError(error)) return error as Error;
+  const code = codeOf(error);
+  return new BlobStoreError(
+    `Local store error: ${/^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unknown'}.`,
+  );
+}
+
+/**
+ * An error of a write: a file system error (it names a path) becomes a safe store error; an error of the caller's
+ * own source stream is the caller's and passes through.
+ */
+function fromPipeline(error: unknown): unknown {
+  const fileSystem = typeof (error as { path?: unknown } | null)?.path === 'string';
+  return fileSystem ? local(error) : error;
 }

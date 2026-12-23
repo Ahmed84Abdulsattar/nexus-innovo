@@ -35,11 +35,27 @@ export class BlobBlockError extends BlobStoreError {
   override name = 'BlobBlockError';
 }
 
-/** A delete outside the temporary containers. Served files are never deleted by Nexus. */
+/** A delete outside the temporary containers, or a purge of a folder that is too wide. */
 export class BlobDeleteRefusedError extends BlobStoreError {
   override name = 'BlobDeleteRefusedError';
+  constructor(message = 'Delete refused: only blobs of a temporary container may be deleted.') {
+    super(message);
+  }
+}
+
+/** A write to a write-once container found a blob already there, and the caller did not ask to replace it. */
+export class BlobExistsError extends BlobStoreError {
+  override name = 'BlobExistsError';
   constructor() {
-    super('Delete refused: only blobs of a temporary container may be deleted.');
+    super('Write refused: a blob is already there and this container is write-once.');
+  }
+}
+
+/** The blob is not the one the caller expected (its ETag changed since the caller looked). */
+export class BlobChangedError extends BlobStoreError {
+  override name = 'BlobChangedError';
+  constructor() {
+    super('The blob changed: its ETag is not the expected one.');
   }
 }
 
