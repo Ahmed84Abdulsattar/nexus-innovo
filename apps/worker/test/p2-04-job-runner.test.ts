@@ -1,0 +1,648 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_ABORT_GRACE_MS,
+  DEFAULT_CALL_TIMEOUT_MS,
+  JobAbandonedError,
+  JobCallTimeoutError,
+  JobCancelledError,
+  JobRunTimeoutError,
+  isolatedJob,
+  type IsolatedJobSpec,
+  type JobRunContext,
+  type JobRunResult,
+} from '../src/common/job-runner.js';
+import { Scheduler } from '../src/scheduler/scheduler.js';
+
+/**
+ * P2-04 job isolation (ADR 0020 decision 14): own schedule, no overlap, a timeout per call, a maximum run time, and
+ * a job that hangs never delays another job, above all the 60 s DATOMS poll.
+ */
+
+const MINUTE = 60_000;
+const never = <T>(): Promise<T> => new Promise<T>(() => {});
+/** A wait that ends early, with the reason, when the signal aborts: a well-behaved source call. */
+const waitOrAbort = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => {
+      clearTimeout(t);
+      reject(signal.reason as Error);
+    });
+  });
+
+function rig(spec: Partial<IsolatedJobSpec> & Pick<IsolatedJobSpec, 'run'>) {
+  const results: JobRunResult[] = [];
+  const job = isolatedJob({
+    name: 'slow-source',
+    intervalMs: () => 15 * MINUTE,
+    maxRunMs: () => 5 * MINUTE,
+    onResult: (r) => void results.push(r),
+    ...spec,
+  });
+  return { job, results, statuses: () => results.map((r) => r.status) };
+}
+
+function scheduler() {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const leader = new AbortController();
+  const s = new Scheduler({
+    ensureLeader: () => Promise.resolve(true),
+    leaderSignal: () => leader.signal,
+    logger: { log() {}, warn: (m) => warnings.push(m), error: (m) => errors.push(m) },
+  });
+  return { s, errors, warnings, leader };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-22T08:00:00Z'));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('isolatedJob with the scheduler: a hanging job delays nobody', () => {
+  it('the 60 s poll keeps its rhythm while another job hangs for ever', async () => {
+    const { s, errors } = scheduler();
+    const pollRuns: number[] = [];
+    const t0 = Date.now();
+    // The DATOMS poll as it is registered today: a plain ScheduledJob, not touched by the runner.
+    s.register({
+      name: 'live-poll',
+      runOnStart: true,
+      intervalMs: () => MINUTE,
+      run: () => {
+        pollRuns.push(Date.now() - t0);
+        return Promise.resolve();
+      },
+    });
+    let bodies = 0;
+    const hanging = rig({
+      runOnStart: true,
+      // A source that never answers and ignores the abort signal: the worst case.
+      run: () => {
+        bodies += 1;
+        return never();
+      },
+    });
+    s.register(hanging.job);
+    s.start();
+
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    s.stop();
+
+    // Every minute, on the minute, for the whole hour: 61 runs with the one at start.
+    expect(pollRuns).toHaveLength(61);
+    expect(pollRuns).toEqual(Array.from({ length: 61 }, (_, i) => i * MINUTE));
+
+    // The hanging body was started once and never again (no overlap, even after it was abandoned).
+    expect(bodies).toBe(1);
+    expect(hanging.statuses()[0]).toBe('abandoned');
+    expect(hanging.results[0]).toMatchObject({
+      durationMs: 5 * MINUTE + DEFAULT_ABORT_GRACE_MS,
+      maxRunMs: 5 * MINUTE,
+    });
+    expect(
+      hanging
+        .statuses()
+        .slice(1)
+        .every((status) => status === 'skipped_overlap'),
+    ).toBe(true);
+    // Its own schedule went on: a tick every 15 minutes after the abandoned run ended, each one counted.
+    expect(hanging.statuses().slice(1)).toHaveLength(3);
+    // The scheduler logged the abandoned run as failed, and nothing about the poll.
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('slow-source: run failed: JobAbandonedError');
+  });
+
+  it('two isolated jobs: one hanging in a call, the other runs on its own schedule', async () => {
+    const { s } = scheduler();
+    const stuck = rig({
+      name: 'stuck',
+      runOnStart: true,
+      maxRunMs: () => 10 * MINUTE,
+      intervalMs: () => 60 * MINUTE,
+      run: (ctx) => ctx.call(() => never(), { timeoutMs: 20 * MINUTE }),
+    });
+    const starts: number[] = [];
+    const t0 = Date.now();
+    const healthy = rig({
+      name: 'healthy',
+      runOnStart: true,
+      intervalMs: () => 5 * MINUTE,
+      run: async (ctx) => {
+        starts.push(Date.now() - t0);
+        await ctx.call((signal) => waitOrAbort(2_000, signal));
+      },
+    });
+    s.register(stuck.job);
+    s.register(healthy.job);
+    s.start();
+    await vi.advanceTimersByTimeAsync(21 * MINUTE);
+    s.stop();
+
+    // Next run = one interval after the previous one FINISHED (2 s each), as for every scheduled job.
+    expect(starts).toEqual([
+      0,
+      5 * MINUTE + 2_000,
+      10 * MINUTE + 4_000,
+      15 * MINUTE + 6_000,
+      20 * MINUTE + 8_000,
+    ]);
+    expect(healthy.statuses()).toEqual([
+      'completed',
+      'completed',
+      'completed',
+      'completed',
+      'completed',
+    ]);
+    // The stuck call was cut by the run's limit, the body ended with that: a partial run, not an abandoned one.
+    expect(stuck.statuses()).toEqual(['partial']);
+    expect(stuck.results[0]?.durationMs).toBe(10 * MINUTE);
+  });
+
+  it('losing the leader lock stops a run at once', async () => {
+    const { s, leader } = scheduler();
+    let reason: unknown;
+    const job = rig({
+      runOnStart: true,
+      run: async (ctx) => {
+        try {
+          await ctx.call((signal) => waitOrAbort(8_000, signal));
+          await ctx.call((signal) => waitOrAbort(8_000, signal));
+        } catch (error) {
+          reason = error;
+          throw error;
+        }
+      },
+    });
+    s.register(job.job);
+    s.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    leader.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    s.stop();
+    expect(reason).toBeInstanceOf(JobCancelledError);
+    expect(job.results).toEqual([
+      expect.objectContaining({ status: 'cancelled', durationMs: 3_000 }),
+    ]);
+    expect(job.results[0]?.error).toBeUndefined();
+  });
+});
+
+describe('isolatedJob: maximum run time', () => {
+  const alive = new AbortController().signal;
+
+  it('a run within its time is completed, and its signal is closed afterwards', async () => {
+    let seen: JobRunContext | undefined;
+    const { job, results } = rig({
+      run: async (ctx) => {
+        seen = ctx;
+        await waitOrAbort(30_000, ctx.signal);
+      },
+    });
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(seen?.remainingMs()).toBe(5 * MINUTE - 10_000);
+    expect(seen?.timedOut).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await running;
+    expect(results).toEqual([
+      {
+        job: 'slow-source',
+        status: 'completed',
+        startedAt: Date.parse('2026-12-22T08:00:00Z'),
+        durationMs: 30_000,
+        maxRunMs: 5 * MINUTE,
+      },
+    ]);
+    // Nothing the body left behind can call the source after the run.
+    expect(seen?.signal.aborted).toBe(true);
+  });
+
+  it('at the limit the signal aborts; a body that stops and keeps its work is a partial run', async () => {
+    const done: number[] = [];
+    let timedOutSeen = false;
+    const { job, results } = rig({
+      maxRunMs: () => 60_000,
+      run: async (ctx) => {
+        // 100 pages of 1 s each, checked between pages: the shape of every sync job.
+        for (let page = 0; page < 100; page++) {
+          if (ctx.signal.aborted) break;
+          await ctx
+            .call((signal) => waitOrAbort(1_000, signal))
+            .then(
+              () => void done.push(page),
+              () => {},
+            );
+        }
+        timedOutSeen = ctx.timedOut;
+      },
+    });
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await running; // resolves: a partial run is not a failure
+    expect(done.length).toBeGreaterThanOrEqual(59);
+    expect(done.length).toBeLessThanOrEqual(60);
+    expect(timedOutSeen).toBe(true);
+    expect(results).toEqual([
+      expect.objectContaining({ status: 'partial', durationMs: 60_000, maxRunMs: 60_000 }),
+    ]);
+    expect(results[0]?.error).toBeUndefined();
+  });
+
+  it('the abort reason is a JobRunTimeoutError, and a body that throws it is still a partial run', async () => {
+    let reason: unknown;
+    const { job, results } = rig({
+      maxRunMs: () => 60_000,
+      run: async (ctx) => {
+        await waitOrAbort(10 * MINUTE, ctx.signal).catch((error: unknown) => {
+          reason = error;
+          throw error;
+        });
+      },
+    });
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(running).resolves.toBeUndefined();
+    expect(reason).toBeInstanceOf(JobRunTimeoutError);
+    expect(reason).toMatchObject({
+      name: 'JobRunTimeoutError',
+      job: 'slow-source',
+      maxRunMs: 60_000,
+    });
+    expect(results[0]).toMatchObject({ status: 'partial' });
+    expect(results[0]?.error).toBeUndefined();
+  });
+
+  it('a body that ignores the abort is abandoned after the grace time, and the run throws', async () => {
+    const { job, results } = rig({
+      maxRunMs: () => 60_000,
+      abortGraceMs: 2_000,
+      run: () => never(),
+    });
+    const running = job.run(alive).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(61_999);
+    expect(results).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await running;
+    expect(error).toBeInstanceOf(JobAbandonedError);
+    expect(error).toMatchObject({ job: 'slow-source', stoppedBy: 'max_run_time' });
+    expect(results).toEqual([
+      expect.objectContaining({ status: 'abandoned', durationMs: 62_000, maxRunMs: 60_000 }),
+    ]);
+  });
+
+  it('the limit is read at every run, and a tiny or broken setting is raised to one second', async () => {
+    let limit = 0;
+    const { job, results } = rig({
+      maxRunMs: () => limit,
+      run: (ctx) => waitOrAbort(MINUTE, ctx.signal),
+    });
+    for (const value of [0, -5, Number.NaN]) {
+      limit = value;
+      const running = job.run(alive);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await running;
+    }
+    limit = 90_000;
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await running;
+    expect(results.map((r) => [r.status, r.maxRunMs])).toEqual([
+      ['partial', 1_000],
+      ['partial', 1_000],
+      ['partial', 1_000],
+      ['completed', 90_000],
+    ]);
+  });
+
+  it('a failing body is failed, with cleaned error text, and the run throws the error itself', async () => {
+    const boom = new Error('GET https://source.invalid/v1/x?token=abc123456789 failed');
+    const { job, results } = rig({ run: () => Promise.reject(boom) });
+    await expect(job.run(alive)).rejects.toBe(boom);
+    expect(results[0]).toMatchObject({ status: 'failed' });
+    expect(results[0]?.error).not.toContain('source.invalid');
+    expect(results[0]?.error).not.toContain('abc123456789');
+    // A body that throws synchronously is the same.
+    const sync = rig({
+      run: () => {
+        throw new TypeError('bad');
+      },
+    });
+    await expect(sync.job.run(alive)).rejects.toThrow('bad');
+    expect(sync.statuses()).toEqual(['failed']);
+  });
+
+  it('a limit that cannot be read fails the run before any body starts', async () => {
+    let bodies = 0;
+    const { job, results } = rig({
+      maxRunMs: () => Promise.reject(new Error('settings unavailable')),
+      run: () => {
+        bodies += 1;
+        return Promise.resolve();
+      },
+    });
+    await expect(job.run(alive)).rejects.toThrow('settings unavailable');
+    expect(bodies).toBe(0);
+    expect(results[0]).toMatchObject({ status: 'failed' });
+  });
+
+  it('a settings read that hangs does not hang the job: the limit fails the run, the interval is retried', async () => {
+    let bodies = 0;
+    const { job, results } = rig({
+      intervalMs: () => never<number>(),
+      maxRunMs: () => never<number>(),
+      callTimeoutMs: 4_000,
+      run: () => {
+        bodies += 1;
+        return Promise.resolve();
+      },
+    });
+    const running = job.run(alive).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await running).toBeInstanceOf(JobCallTimeoutError);
+    expect(bodies).toBe(0);
+    expect(results).toEqual([expect.objectContaining({ status: 'failed', durationMs: 4_000 })]);
+
+    // On the real scheduler: the hanging interval read is logged and the job is tried again a minute later.
+    const { s, errors } = scheduler();
+    s.register(job);
+    s.start();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(errors).toEqual([
+      'slow-source: cannot read the interval, retrying in 1 minute: JobCallTimeoutError: the call did not answer within 4000 ms',
+    ]);
+    await vi.advanceTimersByTimeAsync(MINUTE + 4_000);
+    s.stop();
+    expect(results).toHaveLength(2);
+  });
+
+  it('does not start a body when the leader signal is already aborted', async () => {
+    const gone = new AbortController();
+    gone.abort();
+    let bodies = 0;
+    const { job, statuses } = rig({
+      run: () => {
+        bodies += 1;
+        return Promise.resolve();
+      },
+    });
+    await job.run(gone.signal);
+    expect(bodies).toBe(0);
+    expect(statuses()).toEqual(['cancelled']);
+  });
+});
+
+describe('isolatedJob: no overlap', () => {
+  const alive = new AbortController().signal;
+
+  it('an abandoned body blocks new runs until it really ends, then the job runs again', async () => {
+    let release: (() => void) | undefined;
+    let bodies = 0;
+    const { job, statuses } = rig({
+      maxRunMs: () => 10_000,
+      abortGraceMs: 1_000,
+      run: () => {
+        bodies += 1;
+        // The first body ignores its signal and ends only when the test lets it; later ones are quick.
+        return bodies === 1
+          ? new Promise<void>((resolve) => (release = resolve))
+          : Promise.resolve();
+      },
+    });
+    const first = job.run(alive).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(await first).toBeInstanceOf(JobAbandonedError);
+
+    await job.run(alive);
+    await job.run(alive);
+    expect(bodies).toBe(1);
+    expect(statuses()).toEqual(['abandoned', 'skipped_overlap', 'skipped_overlap']);
+
+    release?.();
+    await vi.advanceTimersByTimeAsync(0);
+    await job.run(alive);
+    expect(bodies).toBe(2);
+    expect(statuses()).toEqual(['abandoned', 'skipped_overlap', 'skipped_overlap', 'completed']);
+  });
+
+  it('the scheduler never starts a second body while one runs (a tick and an early request)', async () => {
+    const { s, warnings } = scheduler();
+    let running = 0;
+    let most = 0;
+    const { job, statuses } = rig({
+      name: 'long',
+      runOnStart: true,
+      intervalMs: () => MINUTE,
+      maxRunMs: () => 10 * MINUTE,
+      minEarlyGapMs: 1_000,
+      run: async (ctx) => {
+        running += 1;
+        most = Math.max(most, running);
+        await waitOrAbort(3 * MINUTE, ctx.signal);
+        running -= 1;
+      },
+    });
+    s.register(job);
+    s.start();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(await s.runNow('long')).toBe('skipped_overlap');
+    expect(s.requestEarly('long')).toBe('running');
+    await vi.advanceTimersByTimeAsync(9 * MINUTE);
+    s.stop();
+    expect(most).toBe(1);
+    expect(statuses().every((status) => status === 'completed')).toBe(true);
+    // Every tick that found the body running was skipped by the scheduler, and said so.
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(warnings)).toEqual(
+      new Set(['long: previous run still in progress, skipping this tick']),
+    );
+  });
+});
+
+describe('isolatedJob: per-call timeout', () => {
+  const alive = new AbortController().signal;
+  /** Runs one body to its end and returns what it returned. */
+  async function inRun<T>(
+    body: (ctx: JobRunContext) => Promise<T>,
+    spec: Partial<IsolatedJobSpec> = {},
+    advanceMs = 0,
+  ): Promise<T> {
+    let out: T | undefined;
+    const { job } = rig({
+      ...spec,
+      run: async (ctx) => {
+        out = await body(ctx);
+      },
+    });
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(advanceMs);
+    await running;
+    return out as T;
+  }
+
+  it('returns the value of a call that answers in time', async () => {
+    const value = await inRun((ctx) => ctx.call(() => Promise.resolve(42)));
+    expect(value).toBe(42);
+  });
+
+  it('rejects at the default 10 s, aborts the call signal, and the job goes on', async () => {
+    let callSignal: AbortSignal | undefined;
+    const outcome = await inRun(
+      async (ctx) => {
+        const error = await ctx
+          .call((signal) => {
+            callSignal = signal;
+            return never();
+          })
+          .catch((e: unknown) => e);
+        // The run itself is not over: the next call works.
+        const next = await ctx.call(() => Promise.resolve('next'));
+        return { error, next, runAborted: ctx.signal.aborted };
+      },
+      {},
+      DEFAULT_CALL_TIMEOUT_MS,
+    );
+    expect(outcome.error).toBeInstanceOf(JobCallTimeoutError);
+    expect(outcome.error).toMatchObject({ name: 'JobCallTimeoutError', timeoutMs: 10_000 });
+    expect(outcome.next).toBe('next');
+    expect(outcome.runAborted).toBe(false);
+    expect(callSignal?.aborted).toBe(true);
+    expect(callSignal?.reason).toBeInstanceOf(JobCallTimeoutError);
+  });
+
+  it('takes a timeout per call (60 s for a download) and a default per job', async () => {
+    const times = await inRun(
+      async (ctx) => {
+        const t0 = Date.now();
+        await ctx.call(() => never()).catch(() => {});
+        const afterDefault = Date.now() - t0;
+        await ctx.call(() => never(), { timeoutMs: 60_000 }).catch(() => {});
+        return [afterDefault, Date.now() - t0];
+      },
+      { callTimeoutMs: 3_000 },
+      63_000,
+    );
+    expect(times).toEqual([3_000, 63_000]);
+  });
+
+  it('a call is never longer than what is left of the run', async () => {
+    const { job, results } = rig({
+      maxRunMs: () => 30_000,
+      run: async (ctx) => {
+        await waitOrAbort(25_000, ctx.signal);
+        await ctx.call(() => never(), { timeoutMs: 60_000 });
+      },
+    });
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await running;
+    expect(results).toEqual([expect.objectContaining({ status: 'partial', durationMs: 30_000 })]);
+  });
+
+  it('a call does not start once the run was stopped', async () => {
+    let started = 0;
+    const { job } = rig({
+      maxRunMs: () => 1_000,
+      run: async (ctx) => {
+        await waitOrAbort(5_000, ctx.signal).catch(() => {});
+        await ctx.call(() => {
+          started += 1;
+          return Promise.resolve();
+        });
+      },
+    });
+    const running = job.run(alive);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await running;
+    expect(started).toBe(0);
+  });
+
+  it('a call that fails after its timeout does not become an unhandled rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await inRun(
+        (ctx) =>
+          ctx
+            .call(
+              (signal) =>
+                new Promise((_, reject) =>
+                  signal.addEventListener('abort', () =>
+                    setTimeout(() => reject(new Error('late')), 50),
+                  ),
+                ),
+              { timeoutMs: 1_000 },
+            )
+            .catch(() => {}),
+        {},
+        1_000,
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      vi.useRealTimers();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+describe('isolatedJob: reporting', () => {
+  const alive = new AbortController().signal;
+
+  it('a failing or hanging onResult never breaks or holds the job', async () => {
+    const messages: string[] = [];
+    const failing = isolatedJob({
+      name: 'j',
+      intervalMs: () => MINUTE,
+      maxRunMs: () => MINUTE,
+      run: () => Promise.resolve(),
+      onResult: () => {
+        throw new Error('sync_run insert failed');
+      },
+      onReportError: (m) => messages.push(m),
+    });
+    await expect(failing.run(alive)).resolves.toBeUndefined();
+
+    const hanging = isolatedJob({
+      name: 'k',
+      intervalMs: () => MINUTE,
+      maxRunMs: () => MINUTE,
+      run: () => Promise.resolve(),
+      onResult: () => never(),
+      onReportError: (m) => messages.push(m),
+    });
+    const running = hanging.run(alive);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(running).resolves.toBeUndefined();
+    expect(messages).toEqual([
+      'j: onResult failed: Error: sync_run insert failed',
+      'k: onResult did not finish in 5 s',
+    ]);
+  });
+
+  it('keeps the schedule fields of the spec', async () => {
+    const job = isolatedJob({
+      name: 'x',
+      runOnStart: true,
+      intervalMs: () => 7,
+      maxRunMs: () => MINUTE,
+      minEarlyGapMs: 9,
+      run: () => Promise.resolve(),
+    });
+    expect(job).toMatchObject({ name: 'x', runOnStart: true, minEarlyGapMs: 9 });
+    await expect(job.intervalMs()).resolves.toBe(7);
+    const plain = isolatedJob({
+      name: 'y',
+      intervalMs: () => 7,
+      maxRunMs: () => MINUTE,
+      run: () => Promise.resolve(),
+    });
+    expect(plain.runOnStart).toBe(false);
+    expect('minEarlyGapMs' in plain).toBe(false);
+  });
+});
