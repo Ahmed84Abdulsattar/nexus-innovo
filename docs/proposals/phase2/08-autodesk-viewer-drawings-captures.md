@@ -1,6 +1,6 @@
 # Phase 2 · 08 · Models, floor plans and site captures live from Autodesk (APS)
 
-- **Status:** study and proposal for review, 2026-12-23. Nothing here is built.
+- **Status:** study and proposal, 2026-12-23. Revised the same day after the independent review (orchestrator decisions B1 to B3, S1 to S12). Nothing here is built.
 - **Why:** Ahmed, 2026-12-23:
   - "there is something called Autodesk Forge or APS to show the models live which will be easier i think and will not put the load on us; study it and the tokens price and everything";
   - "they can upload the 360 capture on autodesk and the 2d drawings and use all these things together";
@@ -53,7 +53,7 @@ Contents
 5. **Cost: small.** Viewing files that Forma has converted needs no conversion job. The only metered calls are "basic interactions", at 1 token (3 US dollars) per 300,000 calls [S1, S2]. Our estimate is **about 300 dollars a year** (the smallest token pack) in the likely case and **about 2,400 dollars** in the high case (section 5). If we had to convert the files ourselves it would be 27,000 to 540,000 dollars a year at 500 sites, so we do not.
 6. **The choice asked for: (b), with APS as the main route.** The Autodesk viewer is added now (ADR 0018 called it "route D, later") and is the default for models and drawings. Route A1 (ArcGIS scene layer) is deferred and optional. Route B (GLB upload) is kept as built and gets no more work. The PDF copies and the PDF tiles are dropped for drawings that are in Forma.
 7. **360 photos and the WhiteHelmet-style views are after the freeze.** Forma Build has a 360 photo viewer and a read-only Photos API [S20, S21, S22]. It has no API field that places a photo on a sheet [S21, S24]. A 360 "walk" along a plan needs a capture product (section 14).
-8. **Three things must be tested with one real model before we promise the demo** (task P2-41): the token that opens one model only, the level list, and the time to first picture on a tablet.
+8. **A spike on day one or two proves the risky parts before anything is promised** (task P2-41a): the viewer version, the floor isolation, the flip to a sheet, a tablet, the hosts and the call count. It uses a sample Revit file that is not Innovo's, so it does not wait for Forma access. The Forma-only checks follow when access arrives (P2-41b).
 9. **One date to know:** viewer version 8 becomes the default on 1 February 2027, and version 7 gets no more fixes after 31 July 2027 [S10]. The frontend should build against version 8.
 
 ---
@@ -87,7 +87,7 @@ So the answer to "will it be from the Viewer or from APS?" is: both. APS is the 
 | "Large models" means 50,000 to over a million different shapes                                                                 | [S13]  |
 | Version 8 has one loading path (the "Large Model Experience"), also on mobile, and draws with WebGPU                           | [S10]  |
 
-So we measure it ourselves with one real Innovo model (P2-41), against the budgets of `06` section 2: a model first visible within 3 s (office) and 6 s (site tablet), a floor plan within 1 s and 2.5 s.
+So we measure it ourselves in the spike on a sample model (P2-41a) and then on one real Innovo model (P2-41b), against the budgets of `06` section 2: a model first visible within 3 s (office) and 6 s (site tablet), a floor plan within 1 s and 2.5 s.
 
 ---
 
@@ -103,7 +103,7 @@ So we measure it ourselves with one real Innovo model (P2-41), against the budge
 | Where the floor-to-plan link comes from  | An admin gives a PDF to a level (ADR 0018 decision 11).                                                 | The 2D views and sheets are listed in the converted file [S6, S16]. An admin picks the view for each level once.       | The same as (b).                                                                            |
 | Load on Nexus                            | A token per project. Nothing else.                                                                      | A token per model. Nothing else.                                                                                       | The same as (b).                                                                            |
 | Load on the device                       | Heavy: the 3D layer is drawn on the map at once, for everybody who opens the page.                      | Only when the panel is opened. 2D is light; 3D streams in steps.                                                       | The same as (b).                                                                            |
-| Time to first picture                    | Not verified (TV-1 to TV-7 of `06`).                                                                    | Not published (section 2). To measure in P2-41.                                                                        | The same as (b).                                                                            |
+| Time to first picture                    | Not verified (TV-1 to TV-7 of `06`).                                                                    | Not published (section 2). To measure in P2-41a and P2-41b.                                                                        | The same as (b).                                                                            |
 | Cost                                     | An ArcGIS Pro seat, an ArcGIS Online organisation, storage credits.                                     | About 300 dollars a year of Autodesk tokens (section 5).                                                               | The same as (b).                                                                            |
 | Work for the Innovo team per model       | **A person opens ArcGIS Pro and publishes every new version by hand.**                                  | **None per version.** The file is already in Forma. Once per project: invite our service account.                      | The same, and zones drawn once (already in the plan, P2-31).                                |
 | Work for us before 12 January            | In the plan today (P2-21). The real model needs the seat, the organisation and the person by 2 January. | About 5 days of backend work, in place of other tasks (section 16). The real model needs only Forma access.            | **Nothing more in the backend.** A click handler in the frontend.                           |
@@ -134,10 +134,16 @@ sequenceDiagram
 ```
 
 1. **The top view.** The wrapper sets the camera above the model, looking down, when it opens. That is a camera setting of the viewer, not data.
-2. **The floor list.** The worker reads the level names and heights from the converted model when it syncs a tracked file, and shows them to the admin before publishing (ADR 0018 decision 10 with a different reader). **To verify (P2-41):** that the level data can be read on the server from the file's manifest. The public sources only show the viewer reading it [S14, S15]. If the server cannot, the levels are read from the Forma Model Properties index [S17], or the admin screen reads them in the viewer and sends them with the publish.
-3. **The 2D plan of a floor.** The worker lists the file's 2D views and sheets (name, view id). The admin gives one to each level. A separate PDF or DWG file in Forma can be given the same way, because Forma converts those too [S6]. This answers Q364 and Q368 (A-6): a sheet that lives only inside a Revit model **can** now be shown.
-4. **The flip.** "3D" and "2D" are two views of one document in one viewer. The same token serves both.
-5. **Nothing is hard-coded.** Levels, view names and sheet numbers are read from the model. The link is a row an admin makes. Names are suggested to the admin, never assumed.
+2. **The floor list.** The converted result of a Revit file holds a small file, `AECModelData.json`, with the level names and elevations [S14, S15]. It is listed in the manifest and is fetched through the manifest's signed cookies, a call that is a "basic interaction" [S1]. The worker reads it through the `autodesk-forma` connector when it syncs a tracked file, and the admin sees the levels before publishing (ADR 0018 decision 10 with a different reader). **Only one thing is left to confirm (P2-41b, Q432):** that the same download works for a Forma file's URN with the service account. If it does not, the levels come from the Forma Model Properties index [S17], or the admin screen sends the levels it read in the viewer.
+3. **Isolating a floor in 3D.** The mechanism is Autodesk's own `Autodesk.AEC.LevelsExtension`, loaded only inside the `aps/` folder. It is **driven by our level list**: the wrapper matches our level to the extension's level by the name and the elevation from the AEC data, and tells the extension which one to show. The extension's own panel is not shown. This is the **first check of the spike** (P2-41a), on viewer 8 and on a pinned version 7. If it fails on version 8, the demo runs on the pinned version 7.
+4. **The 2D plan of a floor.** The worker lists the file's sheets and 2D views (name, view id). The admin gives one to each level; **the link accepts a sheet or a view.**
+   - **What is in a published model by default: its sheets and its default 3D view only.** A floor plan view is there only if the BIM team adds it to the Revit publish set. So there is **one request to the BIM team**: "add each floor plan view to the Revit publish set". Without it, a level is linked to a sheet.
+   - A separate PDF or DWG file in Forma can be linked the same way, because Forma converts those too [S6].
+   - This answers Q364 and Q368 (A-6): a sheet that lives only inside a Revit model **can** now be shown.
+   - **Linked discipline models** (architecture, structure and services as separate files): which file gives the levels and the plans is part of the BIM team's answers and the design check, P2-35.
+5. **The flip.** "3D" and "2D" are two views of one document in one viewer. The same token serves both.
+6. **Nothing is hard-coded.** Levels, view names and sheet numbers are read from the model. The link is a row an admin makes. Names are suggested to the admin, never assumed.
+7. **Nothing synced is deleted** (hard rule 8). A level or a view that is gone from a newer version is retired with `retired_at`, and its links stay readable.
 
 ---
 
@@ -149,7 +155,15 @@ sequenceDiagram
 - "The Autodesk Viewer SDK JavaScript must be delivered from an Autodesk hosted URL." [S7, S8]. We may not copy it into our own bundle. The page loads `https://developer.api.autodesk.com/modelderivative/v2/viewers/7.*/viewer3D.min.js` and its style sheet [S11].
 - It shows only SVF (old) or SVF2 [S7, S9].
 - It "is subject to Autodesk Platform Services Terms of Service" [S7].
-- **Version 8** [S10]: preview since 30 October 2026; the default from 1 February 2027. Version 7 gets security fixes only until 31 July 2027, then none (it stays online). Version 8 needs HTTPS or `localhost`, draws with WebGPU (WebGL is a fallback a developer can force), and no longer exposes three.js. It **retires `Autodesk.DataVisualization`** (sprites and heatmaps for sensors) and names no replacement yet.
+- **Version 8** [S10]:
+  - **It is a preview** since 30 October 2026, "API-stable" until its release. It is the default from 1 February 2027. Version 7 gets security fixes only until 31 July 2027, then none (it stays online, so a pinned address keeps working).
+  - Its script and style sheet, while in preview: `…/modelderivative/v2/viewers/7.*/viewer3D-v8.min.js` and `…/style-v8.min.css`. After release: the usual `/viewers/8.*` path.
+  - It needs HTTPS or `localhost`, draws with WebGPU (WebGL is a fallback a developer can force), and no longer exposes three.js.
+  - It has one loading path, which streams over **WebSockets. They are required**, so a network that blocks WebSockets shows no model.
+  - It finds the model's region by itself (region routing) [S11, S30].
+  - It **retires `Autodesk.DataVisualization`** (sprites and heatmaps for sensors). "General heatmap support is planned"; no replacement exists yet.
+  - Its data hosts include `vds.*.autodesk.com` (from the review of this study; we did not read it on a page, so the spike confirms the list).
+- **Which version the demo uses:** whichever of version 8 and a pinned version 7 passes the spike (P2-41a). The wrapper uses only the subset that is safe in version 8, so moving later is a change of one address.
 
 ### 4.2 Model Derivative
 
@@ -177,7 +191,7 @@ sequenceDiagram
 
 ### 5.1 What Autodesk states now
 
-The model changed on 8 December 2025 [S1]. The numbers below are from Autodesk's rate chart dated 11/12/2025 in that announcement [S2].
+The model changed on 8 December 2025 [S1]. The numbers below are from the rate chart image in that announcement [S2]. The date 11/12/2025 is from the image's file name and caption, not from the chart itself.
 
 | Item                                                     | Free tier, each month | Paid tier                                       |
 | -------------------------------------------------------- | --------------------- | ----------------------------------------------- |
@@ -188,15 +202,17 @@ The model changed on 8 December 2025 [S1]. The numbers below are from Autodesk's
 | Reality Capture API (photos to a 3D mesh, not 360 views) | 100 photos            | 1 token or 3 dollars for 50 photos              |
 
 - **Which APIs are paid:** Automation, Model Derivative, Flow Graph Engine and Reality Capture. "All other APS APIs will not be rated" [S1]. So the Viewer SDK, the Data Management API, OSS storage, the sign-in API and the Forma APIs (Sheets, Photos, Issues) have no APS charge. Autodesk's own list of free APIs could not be opened (section 18).
-- **A token is 3 dollars** by the chart's own wording ("1 token or $3").
+- **A token is 3 dollars** by the chart's own wording ("1 token or $3"). That is the US chart price. **The price of a Flex token in the UAE was not read** (Q436), so every dollar figure here is at the US price.
 - **Complex or simple?** The chart does not define them. Autodesk's older rule was: Revit, IFC and Navisworks are complex, everything else is simple (seen only in a search summary of a 2023 Autodesk post; the post itself is gone).
 - **"Basic interactions"** are the calls that start no conversion: reading a manifest, a thumbnail, the metadata, the properties, the signed cookies [S1]. The viewer makes such calls when it opens a model.
 - **Is there a charge per view or per user?** No per-user price exists. A view costs only its basic interactions, which is about 0.00001 dollars a call.
-- **Free tier:** each month, with no end date. When a cap is reached, that API stops until the next month, or until we move to the paid tier [S1]. On the paid tier the free amounts no longer apply [S1].
+- **Free tier:** each month, with no end date. When a cap is reached, that API stops until the next month, or until we move to the paid tier [S1]. On the paid tier there is no free amount. The announcement's own question and answer: "When I opt into the Paid tier, do I still get free monthly usage caps for paid APIs? No. Once you're on a Paid tier, usage of paid APIs is metered and billed based on actual consumption." [S1]
 - **How tokens are bought** [S1]:
   - **Prepay (Flex):** tokens bought in advance. Minimum 100 tokens. They expire one year after purchase. Volume discounts exist.
   - **Pay as You Go:** billed monthly, card or PayPal. Only in the US, Canada, Australia, New Zealand, Japan, the European Economic Area, the UK and Switzerland. **The UAE is not on the list**, so Innovo would prepay.
 - **Storage:** OSS is not a rated API [S1]. Files in Forma are part of Innovo's Forma subscription.
+- **AEC Data Model API:** its "Data Out" has been charged since 6 October 2026, by the megabyte [S48]. **Nexus does not use it and will not.** The level list and the views come from the manifest, which is not that API.
+- **Passthrough billing** (usage charged to a customer's own Autodesk account) does not apply: the application is Innovo's own and Innovo pays. This is the review's note; we read no page on it.
 - **Rate limits:**
   - sign-in tokens: 500 calls a minute [S26];
   - OSS: 1,000 requests a minute for one application [S25];
@@ -208,7 +224,7 @@ The model changed on 8 December 2025 [S1]. The numbers below are from Autodesk's
 
 **The recommended way: view what Forma has already converted.** Conversions by us: 0. Paid calls: the viewer's basic interactions.
 
-Assumptions (ours, to be replaced by the P2-41 measurement): 22 working days a month. The number of metered calls for one opening is not published.
+Assumptions (ours, to be replaced by the P2-41a measurement): 22 working days a month. The number of metered calls for one opening is not published.
 
 | Case   | People who open a model or plan | Openings per person per day | Metered calls per opening | Calls a month                    | Tokens a month | Dollars a year          |
 | ------ | ------------------------------- | --------------------------- | ------------------------- | -------------------------------- | -------------- | ----------------------- |
@@ -257,34 +273,41 @@ This is why the design reads Forma's own result. It is also why Nexus must never
 ### 6.2 The design
 
 1. **Nothing works without the Nexus sign-in, and the sign-in is all it needs.** Every signed-in user may open every model. The access route has no project check.
-2. Only the Nexus API talks to Autodesk for tokens. It returns `{ urn, region, token, expiresAt }` with `no-store`. The token is never logged and never in an address.
-3. **The token is short-lived and opens one model only**, so it can never open another project's, another hub's or another bucket's content. First choice: the per-file scope of [S4]. **To verify in P2-41:** that it works with the service account's token and with viewer 8. If it does not:
-   - second choice: one service account per Nexus project, so a token reaches one project only. The default limit is 10 accounts for one application [S28], so Autodesk must raise it;
-   - last choice: a pass-through in our API, as in Autodesk's proxy sample [S5]. It hides the token completely, but every byte of every model then flows through Nexus. That is the load Ahmed wants to avoid.
-4. The API keeps one token per model version in memory until near its end. A thousand viewers of one model make one call to Autodesk. User count does not multiply calls.
-5. This is a **second bounded exception** to "only the worker calls outside", shaped like ADR 0018 decision 9: one folder, a timeout, a 503 `model_host_unavailable` on failure, a lint rule.
+2. **Who holds the Autodesk knowledge (hard rule 2).** The Autodesk sign-in client (the signed assertion, the token address, the scopes) lives in `packages/connectors/autodesk-forma` and is exported from there. The API imports it and keeps only three things in `apps/api/src/modules/bim/autodesk/`: the cache, the timeout and the 503 `model_host_unavailable`.
+3. The API returns `{ urn, region, token, expiresAt }` with `no-store`. The token is never logged and never in an address. **It never returns a token with less than 15 minutes left**: near the end it fetches a new one first, so a viewer never starts a long load on a token that is about to end.
+4. **The token is short-lived and should open one model only**, so it cannot open other content of Innovo's Autodesk account. The choices, in order. The first one that passes on real Autodesk (P2-41a for a bucket file, P2-41b for a Forma file) is used:
+   1. **The one-file scope alone, on the service account's token** (`data:read:<urn>`, with no `viewables:read`) [S3, S4]. The pass test, against real Autodesk and not a fake: the viewer opens the model; **the same token on another URN gives 401 or 403; and the token cannot download the source Revit file.**
+   2. **A two-legged token with the one-file scope, for the browser only.** The worker keeps using the service account. This is the form Autodesk's post shows [S4].
+   3. **The service account's token with `viewables:read` alone.** It can read the viewables of every project the account is invited to, and no source file. **Accepted for the demo, and for as long as every signed-in user may see everything** (ADR 0024).
+   4. **One service account per Nexus project.** The default limit is 10 for one application [S28]. Going over it needs a request to Autodesk, and may need a paid Autodesk Developer Network membership (the review's note; to confirm when asked).
+   5. **A pass-through in our API**, as in Autodesk's proxy sample [S5]. It hides the token completely, but every byte of every model then flows through Nexus. That is the load Ahmed wants to avoid.
+5. The API keeps one token per model version in memory. A thousand viewers of one model make one call to Autodesk. User count does not multiply calls.
+6. This is a **second bounded exception** to "only the worker calls outside", shaped like ADR 0018 decision 9: one folder, a timeout, a 503 on failure, a lint rule.
 
 ### 6.3 Do Autodesk's terms allow showing models to people without Autodesk accounts?
 
 - The whole design of two-legged tokens and `viewables:read` exists so that an application can show models to its own users [S3, S11]. Autodesk's announcement says the terms cover "commercial applications and internal business use" [S29].
-- **The terms page itself could not be opened by our tool** (section 18). Ahmed, or Innovo's legal contact, should read the APS Terms of Service once before production (Q437). Nothing in the pages we read forbids our use.
+- **The terms page itself could not be opened by our tool** (section 18). Nothing in the pages we read forbids our use.
+- **The exact question, to ask once to Autodesk or to Innovo's reseller (Q437):** "May content hosted in Forma be shown, read-only, to up to 5,000 Innovo staff who have no Forma seat, through one service account of our own application?" It does not block the demo.
 
 ### 6.4 What the browser must be allowed to reach (CSP)
 
 - Scripts and styles: `https://developer.api.autodesk.com` [S11].
 - Model data: the same host, Autodesk's derivative hosts, and a WebSocket (`wss:`) for SVF2 [S5, S12].
 - 360 photos (later): the signed addresses of Autodesk's storage [S21].
-- **Autodesk publishes no list of hosts** that we could find. The exact list is taken from the browser's network panel in P2-41 and written into `docs/09-map-arcgis.md` beside the ArcGIS hosts. The web app's CSP then grows by those hosts. This is a hosting item (Q438).
+- Version 8 also needs `worker-src blob:` (the viewer starts web workers from blobs) and `connect-src` with `wss:` hosts, including `vds.*.autodesk.com` (from the review; to confirm).
+- **Autodesk publishes no list of hosts** that we could find. The exact list is taken from the browser's network panel in the spike (P2-41a) and written into `docs/09-map-arcgis.md` beside the ArcGIS hosts. The web app's CSP then grows by those hosts. This is a hosting item (Q438).
+- **App Insights:** Autodesk's hosts are left out of the web app's dependency telemetry, so that no model address or token reaches our logs.
 
 ---
 
 ## 7. Where the data sits
 
-- **Regions for Forma hubs, OSS and derivatives:** US (default), EMEA, AUS, CAN, DEU, IND, JPN, GBR [S18, S30]. "EMEA" is described as the "data center for the European Union, Middle East, and Africa" [S18]: it is the name of a region whose data centre is in the EU.
+- **Regions for Forma hubs, OSS and derivatives:** US (default), EMEA, AUS, CAN, DEU, IND, JPN, GBR [S18, S30]. Autodesk describes "EMEA" as the "data center for the European Union, Middle East, and Africa" [S18]. The page does not say in which country it is.
 - **There is no UAE or Middle East data centre.** ADR 0018 decision 16 already says so. The nearest by distance are India and the EU.
 - **Who chooses:** the region of a Forma hub is chosen when the hub is created [S30]. So Innovo's models already sit where the BIM team's hub is. Nexus does not move them. Which region that is: Q356 asks.
 - **Derivatives:** for an OSS file the region is chosen per job with the `region` header, and a file can have derivatives in one region only [S18, S31]. For a Forma file, the result sits with the hub.
-- **Where the viewer streams from:** from the region of the model. Since viewer 7.109.1 it finds the region from the URN by itself [S11, S30]. Whether Autodesk has a delivery point in or near the UAE is not published (Q439). We measure the round trip in P2-41.
+- **Where the viewer streams from:** from the region of the model. Since viewer 7.109.1 it finds the region from the URN by itself [S11, S30]. Whether Autodesk has a delivery point in or near the UAE is not published (Q439). We measure the round trip in P2-41a.
 - **What Nexus stores in Azure UAE North:** ids, names, the level list and the links. No model, no sheet, no photo.
 - This is the same residency position as route A1 (Esri's cloud, outside the UAE), and it removes one copy: with A1 the model is in Autodesk's cloud **and** Esri's.
 
@@ -299,9 +322,17 @@ This is why the design reads Forma's own result. It is also why Nexus must never
 | How it loads                     | In steps. SVF2 shares repeated shapes and streams over WebSockets [S9, S12].                                                                                                                            |
 | Levels of detail                 | Not a detail pyramid like I3S. It streams and draws step by step. Version 8's "Large Model Experience" gives "smooth navigation without mesh popping" [S10].                                            |
 | Repeat visits                    | A cache on the device's disk, on by default since 7.98 [S13]. Safari has a limit with several viewers on one page [S13].                                                                                |
-| Tablets and iPads                | The pages name fixes for iOS and Android tablets and WebGPU on Android Chrome [S32]. **No support table for mobile was found.** We test on a real tablet (P2-41).                                       |
+| Tablets and iPads                | The pages name fixes for iOS and Android tablets and WebGPU on Android Chrome [S32]. **No support table for mobile was found.** We test on a real tablet (P2-41a).                                       |
 | Offline                          | No. SVF2 cannot be downloaded for offline use [S9]. A site with no signal shows nothing new, as today.                                                                                                  |
 | Making it lighter for the device | Load nothing until the panel is opened. Open the 2D plan first on small screens. In 3D, show one level at a time. If a model is still too heavy, the BIM team can keep a light 3D view for publishing. |
+
+**Keeping the demo safe.** The model now depends on a network path to Autodesk at demo time. So:
+
+1. Test on the demo room's network and on a phone hotspot, before the rehearsal. WebSockets must pass.
+2. Open the model and each plan once on the demo laptop before the demo, so the device cache (OPFS) is warm.
+3. Keep **one small GLB file through route B** as the "Autodesk unreachable" fallback, and a screen recording of the real flow. This is route B's role from now on: **the offline fallback**, and a door for a small object that is not in Forma.
+4. When Autodesk's script does not load, the panel shows the "model host unavailable" state with "Try again". It never shows an empty box or breaks the page.
+5. **Know the cost of deferring P2-36 part (b):** without the repacking step a large GLB cannot be the fallback. The fallback file must be small as it is.
 
 **What this does to `06` and ADR 0023:** the budgets stay. They are now measured for this route too. The GLB repacking, the content route's cache headers and the PDF tiles matter only for route B and for PDFs that are not in Forma.
 
@@ -394,7 +425,7 @@ This is why the design reads Forma's own result. It is also why Nexus must never
 
 **Can one Autodesk viewer show the 3D model, the 2D sheets and the 360 photos linked to each other?**
 
-- **3D and 2D: yes.** One viewer loads both from the same file. Autodesk's extensions include a document browser, a split screen, a minimap and a levels panel [S14, S15, S39]. The levels and minimap extensions are described only in Autodesk blog posts, not in the reference, so their fate in version 8 must be checked (P2-41). The flip of section 3 does not depend on them: our own floor list drives the viewer.
+- **3D and 2D: yes.** One viewer loads both from the same file. Autodesk's extensions include a document browser, a split screen, a minimap and a levels panel [S14, S15, S39]. The levels and minimap extensions are described only in Autodesk blog posts, not in the reference, so the spike checks them on version 8 (P2-41a). The flip to 2D does not depend on them. The floor isolation uses the levels extension, driven by our own floor list (section 3.3).
 - **360 photos: no.** They are not viewables. They sit in a panel beside the viewer, linked by project and date, and by place only when a photo has coordinates.
 - **Our own page links them:** the level picked in Nexus chooses the plan, the level in 3D, the asset list and (later) the photos.
 
@@ -498,15 +529,15 @@ Ideas only. Use Innovo's brand (Slate `#122023`, Aqua `#9EF3EE`, Poppins) and Ne
 
 **The choice asked for.** (a) replace B, (b) add APS beside A1, (c) keep the plan. **We recommend (b), with APS as the main route.**
 
-| Thing                         | Verdict                                                                                                                             |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **Autodesk viewer (route D)** | **Build now.** The default for models and drawings.                                                                                 |
-| **Route A1 (I3S)**            | **Defer.** Optional per project, after the demo (P2-45). Its code part (P2-21) is not built before the freeze.                      |
-| **Route B (GLB upload)**      | **Keep as built** by P2-07 to P2-09, for a small site object that is not in Forma. No new work.                                     |
-| **P2-36 (a) measurement**     | **Keep.** It now also measures the Autodesk viewer.                                                                                 |
-| **P2-36 (b) GLB repacking**   | **Defer** to after the demo. Until then `bim.max_file_bytes` stays low, so a big GLB cannot be published unrepacked.                |
-| **P2-36 (c) floor plan tiles** | **Defer, not built.** Only for a project whose drawings are not in Forma.                                                           |
-| **P2-32 PDF copies**          | **Drop.** Replaced by the level-to-view link.                                                                                       |
+| Thing                          | Verdict                                                                                                                                                                                         |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Autodesk viewer (route D)**  | **Build now.** The default for models and drawings.                                                                                                                                             |
+| **Route A1 (I3S)**             | **Defer.** Optional per project, after the demo (P2-45). Its code part (P2-21) is not built before the freeze.                                                                                  |
+| **Route B (GLB upload)**       | **Keep as built** by P2-07 to P2-09. Its role: **the offline fallback** when Autodesk cannot be reached, and a small site object that is not in Forma. No new work.                              |
+| **P2-36 (a) measurement**      | **Keep.** It now also measures the Autodesk viewer.                                                                                                                                             |
+| **P2-36 (b) GLB repacking**    | **Defer** to after the demo. Until then a GLB is served as uploaded, so the fallback file must be small.                                                                                        |
+| **P2-36 (c) floor plan tiles** | **Defer, not built.**                                                                                                                                                                           |
+| **P2-32 PDF copies**           | **Drop for drawings in Forma.** Replaced by the level link to a sheet or view. **A project with no drawings in Forma has no plan display until P2-36 (c) is built.** No project is in that case today. |
 
 ---
 
@@ -514,38 +545,54 @@ Ideas only. Use Innovo's brand (Slate `#122023`, Aqua `#9EF3EE`, Poppins) and Ne
 
 ### 16.1 Before the 12 January freeze: the model on the project page
 
-The plan has no lane slack (`P2.md` section 2). So these tasks **take the place of** others:
+**Day one, for Ahmed (it involves keys, so no agent does it):**
 
-| Moves out                                                             | Days  | Why                                                |
-| --------------------------------------------------------------------- | ----- | -------------------------------------------------- |
-| P2-21 code part (the ArcGIS token broker) → after the demo            | 1.5   | A1 is deferred                                     |
-| P2-21 publish part → after the demo, only for a project that wants A1 | 1     | No Pro seat or organisation is needed for the demo |
-| P2-32 (download and serve the PDF) → dropped, replaced by P2-39       | 1.5   | Drawings stream from Autodesk                      |
-| P2-36 part (b) (GLB repacking) → after the demo                       | 1     | Route B gets no more work for now                  |
-| **Freed**                                                             | **5** |                                                    |
+1. Create a **Server-to-Server APS application** on the free tier, and **one service account** for it. Keep the secret and the private key in `.env.demo` on the demo laptop. Never paste them into a prompt or a log.
+2. **Send Q357** to the Forma hub admin, with the application's **Client ID** and the **service account's email**. Q357 was on hold; it is ready to send once the application exists.
 
-| ID        | Task                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Agent                        | Depends on               | Waiting on                           | Days            |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------ | ------------------------------------ | --------------- |
-| **P2-37** | **Shared types, OpenAPI and the mock.** The delivery kind `aps_viewable`; the access answer `{ urn, region, token, expiresAt }`; `views[]` on a model version (id, name, 2D or 3D); `planView` on a level; problem code reuse (`model_host_unavailable`). zod schemas in `packages/shared`, `openapi-phase2.yaml`, and mock server entries the same day so the frontend can start. A small migration (number 0034 or the next free one; 0033 is taken): `delivery` accepts `aps_viewable`, and `bim.floor_plan` holds a view link. | backend-api, database        | P2-01, P2-05             | ADR 0025 accepted                    | 1               |
-| **P2-38** | **Viewer token endpoint.** `AutodeskTokenBroker` in `apps/api/src/modules/bim/autodesk/`, behind `POST …/models/{modelId}/access`: a short token for that one model version, cached per version, with a timeout and 503 `model_host_unavailable`. It needs the sign-in only: no project check and no permission key. Built and tested against a fake Autodesk. The lint rule that keeps HTTP clients out of the rest of the API covers this folder.                          | backend-api                  | P2-37, P2-09             | —                                    | 1.5             |
-| **P2-39** | **Read-only catalogue sync of models, levels and views.** An added step in the worker's `bim-source-sync` (P2-28): for each tracked file version, read the manifest state, the 3D and 2D views and the levels, into the catalogue. **No file is downloaded or copied, and no conversion is ever started.** The admin routes of P2-30 show them; an admin links a view to a level. Publishing upserts `core.level` as today.                                                     | datoms-integration           | P2-28, P2-37             | —                                    | 1.5             |
-| **P2-40** | **Fixtures, tests and the frontend guide.** Autodesk-shaped synthetic fixtures (a manifest with 2D and 3D views, level data, a token answer, a 429 with `Retry-After`). Contract tests for the connector, integration tests for access (cache, expiry, timeout, no sign-in gives 401, a token of one model cannot open another, no token in logs), and a guard test that no code path can start a conversion. The guide: sections 3.3, 6.4, 14.4 and 15 of this file, moved into `05` section 12.4.          | qa, architect                | P2-38, P2-39             | —                                    | 1 (QA slot)     |
-| **P2-41** | **Real run and measurement** with one Innovo model: create the APS application and the service account, open one model and one plan in viewer 8, measure the time to first picture on the laptop and a tablet, test the one-model token, read the levels, write down the hosts for the CSP. Answers Q430 to Q434. The results go into this file and `06`.                                                                                                                       | architect, qa, with Ahmed    | P2-38, P2-39             | **Forma access by 2 January (Q357)** | 1               |
-| **F-3b**  | **Frontend package** (the frontend engineers): the model panel on the project page, the `components/model-viewer/` wrapper, the top view, the floor rail, the 3D/2D flip, and the click on a building's zone that opens the panel.                                                                                                                                                                                                                                              | frontend engineers           | P2-37 (mock on day one)  | —                                    | —               |
+**Tasks that move out or shrink:**
 
-**In the lanes: 5 days (P2-37, P2-38, P2-39, P2-41). Freed: 5 days.** P2-40 is in the QA and review slot, which has days free. The plan still fits with no lane slack. If something slips, the level read of P2-39 can be cut to "the admin types the level list" for the demo.
+| Change                                                                              | Lane days |
+| ----------------------------------------------------------------------------------- | --------- |
+| P2-21 code part (the ArcGIS token broker) → after the demo                          | −1.5      |
+| P2-21 publish part → after the demo, only for a project that wants A1               | −1        |
+| P2-32 (download and serve the PDF) → dropped for Forma drawings                     | −1.5      |
+| P2-36 part (b) (GLB repacking) → after the demo                                     | −1        |
+| P2-28 trimmed: no Blob streaming of downloads, no `bim.floor_plan.render` step      | −0.5      |
+| P2-29 grows: the manifest, the views, the AEC level data, and the sign-in client    | +0.5      |
+| **Net freed**                                                                       | **5**     |
 
-**Order:** P2-37 on the first free day (it only needs P2-01 and P2-05). P2-38 after P2-09. P2-39 after P2-28, in the week of 4 January. P2-41 on 11 or 12 January, or as soon as access arrives.
+**New tasks:**
 
-**What the demo shows:** the maps as they are; on the project page the building from the top, streamed from Autodesk; the floor list from the model; the flip to a floor's 2D plan. **If Forma access has not arrived by 2 January,** the code is done against fixtures and the demo shows no model, the same as the current plan. One way out exists, for Ahmed to decide (Q431): a demo-only script puts one file Innovo gives us into an Autodesk bucket in the EMEA region and converts it on the free tier (20 complex conversions a month). That needs the `data:write` scope for the script only, never for Nexus.
+| ID         | Task                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Agent                     | Depends on                     | Waiting on                              | Days          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------ | --------------------------------------- | ------------- |
+| **P2-41a** | **Spike, on day one or two.** With the APS application on the free tier: a dev-only script converts **one sample Revit file that is not Innovo's** in an OSS bucket (Q431, decided: yes; the script alone has `data:write`, and it never touches `nexus_demo` data). A throwaway page outside `apps/`, not merged. It proves, in this order: floor isolation with `Autodesk.AEC.LevelsExtension` driven by a level list; the flip to a sheet; viewer 8 preview against a pinned version 7; a tablet; WebSockets; the host list for the CSP; the metered calls for one opening; the token order of section 6.2 on a bucket file. **It gives the frontend a real dev URN.** Findings go into this file and `06`. | architect, qa             | The APS application (day one)  | Ahmed's day-one task                    | 1 (QA slot)   |
+| **P2-37**  | **Shared types, OpenAPI and the mock.** The delivery kind `aps_viewable`; the access answer `{ urn, region, token, expiresAt }`; `views[]` on a model version (id, name, sheet or view, 2D or 3D); `plan` on a level (a sheet or a view); problem code reuse (`model_host_unavailable`). zod schemas in `packages/shared`, `openapi-phase2.yaml`, and mock server entries the same day so the frontend can start. A small migration (0034 or the next free one; 0033 is taken): `delivery` accepts `aps_viewable`, the catalogue holds views and levels with `retired_at`, and `bim.floor_plan` holds a link.                              | backend-api, database     | P2-01, P2-05                   | ADR 0025 accepted                       | 1             |
+| **P2-29**  | **`autodesk-forma` connector, amended.** As written, plus: read a version's manifest (state), its sheets and views, and its `AECModelData.json` (levels); and export the **Autodesk sign-in client** (the assertion, the token address, the scopes) for the API to import. No method can start a conversion. It moves **before** P2-39 and P2-30.                                                                                                                                                                                              | datoms-integration        | P2-28, P2-35                   | Real run: Q357                          | 2.5 (was 2)   |
+| **P2-39**  | **Read-only catalogue sync of models, levels and views.** A step in the worker's `bim-source-sync`: for each tracked file version, store the manifest state, the sheets and views and the levels in the catalogue, through the connector. **No file is downloaded or copied, and no conversion is ever started.** A level or view that is gone is retired, never deleted. Publishing upserts `core.level` as today.                                                                                                                             | datoms-integration        | **P2-29**, P2-37               | —                                       | 1             |
+| **P2-38**  | **Viewer token endpoint.** Behind `POST …/models/{modelId}/access`, in `apps/api/src/modules/bim/autodesk/`: the cache per model version, the timeout, the 503 `model_host_unavailable`, and "never less than 15 minutes left". The sign-in client is imported from the connector. Access follows the rule in force (ADR 0024: every signed-in user). The lint rule that keeps HTTP clients out of the rest of the API covers this folder.                                                                                                       | backend-api               | P2-37, P2-09, P2-29            | —                                       | 1             |
+| **P2-40**  | **Fixtures, tests and the frontend guide.** Autodesk-shaped synthetic fixtures (a manifest with sheets and views, `AECModelData.json`, a token answer, a 429 with `Retry-After`). Contract tests for the connector; integration tests for access against a fake (cache, expiry, the 15-minute rule, timeout, no sign-in gives 401, the scope string that is asked for, no token in logs); a guard test that no code path can start a conversion. **The fake proves what Nexus asks for, not that Autodesk isolates a model: that is proved only on real Autodesk, in P2-41a and P2-41b.** The guide moves into `05` section 12.4.                   | qa, architect             | P2-38, P2-39                   | —                                       | 1 (QA slot)   |
+| **P2-41b** | **The Forma checks, when access arrives.** Only what a bucket file cannot show: the service account's invite works; the chosen token opens a Forma URN (and the pass test of section 6.2); `AECModelData.json` downloads for a Forma URN (Q432); what the BIM team's publish settings give (which sheets and views exist); the time to first picture of a real Innovo model.                                                                                                                                                                     | architect, qa, with Ahmed | P2-38, P2-39                   | **Forma access by 2 January (Q357)**    | 0.5           |
+| **F-3b**   | **Frontend package** (the frontend engineers): the model panel on the project page, the `components/model-viewer/` wrapper, the top view, the floor rail, the 3D/2D flip, the "model host unavailable" state, and the click on a building's zone that opens the panel. It starts on the mock and on the spike's dev URN.                                                                                                                                                                                                                       | frontend engineers        | P2-37, P2-41a                  | —                                       | —             |
+
+**The lane sum.**
+
+- New lane days: P2-37 (1) + P2-39 (1) + P2-38 (1) + P2-41b (0.5) = **3.5**. Net freed: **5**. So **1.5 lane days of slack come back.** They are kept for what the spike finds.
+- The QA and review slot had 13 days and used 7. It now also holds P2-41a (1) and P2-40 (1): 9 of 13.
+- **Lane B, in the new order:** P2-28 (1.5), **P2-29 (2.5)**, **P2-39 (1)**, P2-30 (1.5) = 6.5 days. It was P2-28, P2-30, P2-32, P2-29 = 7 days.
+- If something slips, P2-30 gives way first (the demo CLI can make the links), then the level read of P2-39 ("the admin types the level list").
+
+**Order:** the spike on 23 or 24 December, or the first day the APS application exists. P2-37 on the first free day. Lane B as above from 4 January. P2-38 after P2-29 and P2-09. P2-41b as soon as access arrives.
+
+**What the demo shows:** the maps as they are; on the project page the building from the top, streamed from Autodesk; the floor list from the model; the flip to a floor's 2D plan. **If Forma access has not arrived by 2 January,** the code is done against fixtures and proved on the sample file, and the demo shows no Innovo model, the same as the current plan. The sample file is never shown as Innovo's (no sample data in the demo).
 
 **The frontend guide in short** (the full text moves to `05` section 12.4 in P2-40):
 
-1. One wrapper, `<ModelViewer>`, in `components/model-viewer/`. Only its `aps/` folder loads Autodesk's script, from Autodesk's address, pinned to a version. Build against viewer 8.
+1. One wrapper, `<ModelViewer>`, in `components/model-viewer/`. Only its `aps/` folder loads Autodesk's script, from Autodesk's address, pinned to a version. Use only what is safe in viewer 8; the version itself (8 preview or a pinned 7) is set by the spike.
 2. Load nothing until the panel is opened. Then call `POST …/access` and give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
-3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`), not from a viewer extension.
-4. A floor click isolates that level in 3D. "2D" loads `level.planView` in the same viewer. A level with no plan shows "No plan for this floor yet".
-5. Never put the token in the page address, in storage or in a log. A 503 shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
+3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`). The viewer's own levels panel is not shown.
+4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by name and elevation. "2D" loads `level.plan` (a sheet or a view) in the same viewer. A level with no plan shows "No plan for this floor yet".
+5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
 6. Do not use `Autodesk.DataVisualization`, `viewer.impl` or three.js objects: version 8 removes them [S10].
 7. Send the timing marks of `06` section 8.5 for this viewer too.
 
@@ -554,11 +601,11 @@ The plan has no lane slack (`P2.md` section 2). So these tasks **take the place 
 | ID        | Task                                                                                                                                                                                                                 | Depends on          | Waiting on                                                        | Days |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------- | ---- |
 | **P2-42** | Sheets from Forma Build's Sheets tool in the catalogue (number, title, version set, the viewable), and "newer drawing available" for a level's plan.                                                                 | P2-29, P2-39        | A Build seat for the service account, if Innovo uses Sheets       | 1.5  |
-| **P2-43** | Equipment inside the viewer: the element link read route for Autodesk ids, and the frontend guide for markers (no DataVisualization).                                                                                | P2-41, P2-09        | An asset-to-element list from the BIM team, or coordinates        | 2    |
+| **P2-43** | Equipment inside the viewer: the element link read route for Autodesk ids, and the frontend guide for markers (no DataVisualization).                                                                                | P2-41b, P2-09       | An asset-to-element list from the BIM team, or coordinates        | 2    |
 | **P2-44** | Site photos, read-only: migration, the worker job that syncs photo records (not files), the list route with the 360 filter, the signed address on opening. A security review of the address route.                   | P2-29, P2-06        | Innovo uses the Photos tool; a Build seat for the service account | 3    |
 | **P2-45** | Route A1 for a project that wants the building on the map as real 3D: P2-21 code and publish, as written today.                                                                                                      | P2-09               | The Pro seat, the organisation, the person (Q358)                 | 2.5  |
 | **P2-46** | A building outline on the site map, and on the portfolio map when zoomed in to a site: `core.building.footprint`, the admin draw route, the viewer list. Only if Ahmed wants it.                                     | P2-31               | —                                                                 | 1    |
-| **P2-47** | Hosting items: the CSP hosts in the web app, the Autodesk secret and key in Key Vault, the viewer's version pin. Docs: `05-file-structure`, `09-map-arcgis`, `08-security-privacy`.                                  | P2-41               | Ahmed opens the hosting stage                                     | 1    |
+| **P2-47** | Hosting items: the CSP hosts in the web app, the Autodesk secret and key in Key Vault, the viewer's version pin. Docs: `05-file-structure`, `09-map-arcgis`, `08-security-privacy`.                                  | P2-41a              | Ahmed opens the hosting stage                                     | 1    |
 | P2-36 (b) | GLB repacking, as written.                                                                                                                                                                                           | —                   | —                                                                 | 1    |
 | P2-36 (c) | PDF tiles: **deferred.** Built only if a project has drawings that are not in Forma.                                                                                                                                 | —                   | —                                                                 | —    |
 
@@ -568,17 +615,18 @@ Later, and only when asked for: a capture product for 360 walks (Q435), a drone 
 
 The minimum. Process and detail questions are left out on purpose.
 
-1. **From the Forma hub admin (through Ahmed):** add our application's Client ID as a custom integration, and invite its service account to the demo project with View and Download. This is Q357, unchanged. It is now the **only** outside thing the 3D model and the floor plans need.
-2. **From the BIM team:** nothing new. Q356 already asks where the sheets live and which region the hub is in. One answer matters more now: **do the floor plans exist as sheets or plan views inside the Revit models?** If yes, no drawing needs to be made for Nexus at all.
-3. **From Autodesk (one support request, only if the P2-41 test fails):** raise the service account limit above 10, or confirm the one-file scope for service account tokens.
-4. **From Ahmed:** the decisions of Q431, Q436, Q437 and Q438.
+1. **From Ahmed, day one:** the APS application and its service account, then Q357 sent with the Client ID and the service account's email (section 16.1).
+2. **From the Forma hub admin (through Ahmed):** add the Client ID as a custom integration, and invite the service account to the demo project with View and Download. This is Q357. It is now the **only** outside thing the 3D model and the floor plans need.
+3. **From the BIM team, one request:** "add each floor plan view to the Revit publish set". By default only sheets and the default 3D view are published. Everything else is already asked in Q356.
+4. **From Autodesk or the reseller, once:** the question of Q437. And only if the token tests fail: the service account limit above 10.
+5. **From Ahmed:** the decisions of Q436, Q437 and Q438.
 
 ### 16.4 Costs, for Ahmed
 
 | Item                                                        | Cost                                                                                       |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | APS, to the demo                                            | **0.** The free tier covers it: no conversions, and far fewer than 300,000 calls a month.  |
-| APS, production                                             | 100 Flex tokens a year, about **300 dollars**. Up to about 2,400 dollars in the high case. |
+| APS, production                                             | 100 Flex tokens a year, about **300 dollars** at the US price. Up to about 2,400 in the high case. |
 | A Forma Build seat for the service account (sheets, photos) | One seat. Price not readable (Q436).                                                       |
 | ArcGIS Pro seat and ArcGIS Online organisation              | **No longer needed for the demo.** Only for a project that wants route A1.                 |
 | Azure                                                       | Less than planned: no PDF copies, no tiles, no model bytes for this route.                 |
@@ -594,10 +642,10 @@ Nothing below is changed by this study. Each line is a change to make when ADR 0
 | **ADR 0018**                          | Decision 6: A1 is no longer "the" 3D route; it is optional per project. Decision 9: a second bounded exception (the Autodesk token). Decision 10: levels are read from the Forma viewable. Decision 11: a floor plan is a link to a view, not a stored PDF. Decision 15: a third access shape. The options table: route D is chosen and built. |
 | **ADR 0023**                          | Decision 4 (PDF tiles) applies only to PDFs that are not in Forma; deferred. Decisions 2, 5 and 6 are unchanged and apply to route B only; decision 2's build (P2-36 b) moves after the demo. The budgets of decision 1 now cover the Autodesk viewer.                                                                                         |
 | **`05-architecture.md`**              | Section 7.2 (the delivery kinds), 8.6 and 8.6a (`delivery` check, `provider_ref`, the views of a source version, `bim.floor_plan` as a link, the settings `bim.delivery_allowed` and `bim.autodesk_token_timeout_ms`), 9.6 (the sequence of section 3.3), 12.4 (the wrapper's folder, the third access shape, the flip), 13 and 14.            |
-| **`06-model-loading-performance.md`** | A new section for this route: the budgets, what to measure in P2-41, and the note that section 7 (tiles) is deferred.                                                                                                                                                                                                                          |
-| **`docs/sprints/P2.md`**              | The tables of sections 16.1 and 16.2: P2-37 to P2-47, the moves of P2-21, P2-32 and P2-36, the F-3b package, and "what can be shown on 15 January" (the 3D model and floor plans now depend only on Q357).                                                                                                                                     |
+| **`06-model-loading-performance.md`** | A new section for this route: the budgets, what to measure in P2-41a and P2-41b, and the note that section 7 (tiles) is deferred.                                                                                                                                                                                                                          |
+| **`docs/sprints/P2.md`**              | The tables of sections 16.1 and 16.2: P2-37 to P2-47 with P2-41a and P2-41b, the moves of P2-21, P2-32 and P2-36, the amended P2-28 and P2-29 and the new order of lane B, Ahmed's day-one task, the F-3b package, and "what can be shown on 15 January" (the 3D model and floor plans now depend only on Q357).                                                                                                                                     |
 | **`openapi-phase2.yaml`**             | The access answer for `aps_viewable`, the views, the level's plan view. The PDF content route of plans is removed.                                                                                                                                                                                                                             |
-| **`docs/05-file-structure.md`**       | `components/model-viewer/` with its `aps/` folder; `apps/api/src/modules/bim/autodesk/`.                                                                                                                                                                                                                                                       |
+| **`docs/05-file-structure.md`**       | `components/model-viewer/` with its `aps/` folder; `apps/api/src/modules/bim/autodesk/` (cache, timeout, 503 only); the sign-in client in `packages/connectors/autodesk-forma`.                                                                                                                                                                                                                                                       |
 | **`CLAUDE.md`**                       | Hard rule 7 gets a second sentence for the Autodesk viewer folder. Only after Ahmed accepts the text (P2-27).                                                                                                                                                                                                                                  |
 | **Schedule**                          | Unchanged dates. Five lane days swap. The 2 January date now needs one thing (Forma access) and not three.                                                                                                                                                                                                                                     |
 
@@ -608,13 +656,13 @@ Nothing below is changed by this study. Each line is a change to make when ADR 0
 1. **Autodesk's price page and Flex page** (`autodesk.com/products/autodesk-platform-services/…`, `autodesk.com/buying/flex`) refused our tool. The prices here are from the rate chart inside Autodesk's own announcement [S1, S2]. The price of a Flex pack, any discount, and the list of free APIs were not read. Ahmed should open the page once (Q436).
 2. **The APS Terms of Service text** refused our tool. Only Autodesk's summary of the December 2025 update was read [S29] (Q437).
 3. **Which file types are "complex".** The current chart does not say.
-4. **How many metered calls one viewer opening makes**, and whether opening a Forma file counts against our application at all. Measured in P2-41.
-5. **Time to first picture of a large model.** No absolute number is published. Measured in P2-41.
-6. **The one-file token scope with a service account token and with viewer 8** [S4 is from 2023 and shows a two-legged token]. Tested in P2-41.
-7. **Reading the level list on the server.** The public sources show the viewer reading it [S14, S15]. Tested in P2-41.
-8. **The levels, minimap and split screen extensions in viewer 8.** They are not in the reference pages we could read. The plan does not depend on them.
+4. **How many metered calls one viewer opening makes**, and whether opening a Forma file counts against our application at all. Measured in P2-41a.
+5. **Time to first picture of a large model.** No absolute number is published. Measured in P2-41a.
+6. **The one-file token scope with a service account token and with viewer 8** [S4 is from 2023 and shows a two-legged token]. Tested in P2-41a and P2-41b.
+7. **Reading the level list on the server for a Forma file.** `AECModelData.json` is in the manifest and is fetched through signed cookies; only the download for a Forma URN with the service account is left to confirm (P2-41b).
+8. **The levels, minimap and split screen extensions in viewer 8.** They are not in the reference pages we could read. The floor isolation depends on the levels extension, so it is the spike's first check, with a pinned version 7 as the fallback.
 9. **Tablet and iPad support.** No support table was found.
-10. **The list of hosts for the CSP**, and whether Autodesk serves from near the UAE.
+10. **The list of hosts for the CSP** (`vds.*.autodesk.com` and the need for `worker-src blob:` are from the review, not from a page we read), and whether Autodesk serves from near the UAE.
 11. **The Photos API with a service account**, photo formats and size limits, and whether Forma plays 360 video.
 12. **Tandem's price**, and GeoBIM's price and whether its simplified models work in ArcGIS Online.
 13. **Esri's page on scripting the building scene layer from Pro**, and Esri's Autodesk overview blog, refused our tool.
@@ -676,3 +724,4 @@ All read on 2026-12-23.
 | S45 | WhiteHelmet, GIS                                                                                | <https://whitehelmet.sa/products/gis-3d>                                                               |
 | S46 | WhiteHelmet, Live Virtual Visit; and the investor's page                                        | <https://whitehelmet.sa/products/live-virtual-visit>, <https://raed.vc/portfolio/whitehelmet/>         |
 | S47 | Autodesk integrations directory and blog (seen through a search summary)                        | <https://www.autodesk.com/integrations>                                                                |
+| S48 | Data Model APIs included with subscriptions (AEC Data Model pricing from 6 Oct 2026)           | <https://aps.autodesk.com/blog/data-model-apis-included-subscriptions-plus-flexible-ways-scale>        |
