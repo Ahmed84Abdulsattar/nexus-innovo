@@ -185,19 +185,14 @@ These are the main ones on 2026-12-16. The full list and details are in `docs/op
 
 **Built:**
 
-- **Web:** the portfolio map with markers, card, list, filters and tiles; the project page with the 2D, satellite and 3D site map, pins, the two boxes, recent events, the asset list and the side panel; the equipment table; the device card with the status timeline; the energy page with ribbon, table and trends; the data explorer with CSV export; Notifications and the bell (D21-04); "Report a data issue", My reports and the recipients' tab (S8-04, DI-05 to DI-07); the 60 s refresh (S4-06, ADR 0017); the admin screens for users and roles, projects (S3-09), linking with the DATOMS sites tab, and integration health.
+- **Web:** the portfolio map with markers, card, list, filters and tiles; the project page with the 2D, satellite and 3D site map, pins, the two boxes, recent events, the asset list, the side panel with the values of every asset and today's timeline (S4-07b), and client, consultant and project manager (Q62); the equipment table; the device card with the status timeline; the energy page with ribbon, table and trends; the data explorer with CSV export, where a date-time (`unix_seconds`) parameter is charted by its last value (Q91); the header search box; Notifications and the bell (D21-04); "Report a data issue", My reports and the recipients' tab (S8-04, DI-05 to DI-07); the 60 s refresh, also on the device card and the equipment table (S4-06, S4-06b, ADR 0017); the `/admin` landing page and the admin screens for users and roles, projects (S3-09), linking with the DATOMS sites tab, and integration health.
 - **API:** all of the above, plus the audit log API (no screen) and the pre-deploy hardening. The permission tests for every role (S7-04).
 - **Worker:** the catalogue sync with DATOMS List Sites and site linking (D21-06), the status and position reader (every 60 s), the live poll, DATOMS Customer Events (`events-sync`, D21-03), rollups and maintenance. The DATOMS client follows the 21 Oct 2026 limits.
-- **Database:** migrations 0001 to 0022, including the location privacy rule ("hide until reviewed"), the status labels, the events, the DATOMS site records, the data issue reports and the admin-wide permission rule.
-- **Infrastructure:** the Bicep for dev and prod (S0-02). It has not been deployed.
+- **Database:** migrations 0001 to 0025, including the location privacy rule ("hide until reviewed"), the status labels, the events, the DATOMS site records, the data issue reports and the admin-wide permission rule.
+- **Infrastructure:** the Bicep for dev and prod (S0-02), and the deploy files: the images of the api, the worker and the migrate job (`apps/api/Dockerfile`, `apps/worker/Dockerfile`, `db/Dockerfile`), the release workflows (`.github/workflows/release.yml`, `build-web.yml`, `deploy-dev.yml`, `deploy-prod.yml`) and the alert rules (`infra/modules/alerts.bicep`). None of it has been deployed yet.
 
 **Next, no outside blocker.** Details are in `docs/source/backlog.md`, "Open gaps found on 2026-12-16":
 
-- the asset side panel: values for every asset and today's timeline (S4-07b);
-- the 60 s refresh of the device card and the equipment table (S4-06b);
-- the header search box and the `/admin` landing page, both placeholders today;
-- the explorer chart of date-time (`unix_seconds`) parameters (Q91);
-- client, consultant and project manager on a user screen (Q62);
 - `/health/ready`;
 - the k6 script brought in line with the API, before S8-01;
 - the MSAL sign-in code with mocks (S0-08).

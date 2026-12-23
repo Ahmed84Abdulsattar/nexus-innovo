@@ -16,8 +16,9 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # A throw-away PostgreSQL 16 for the database integration tests and `pnpm db:check`.
-    # The password below is only for this disposable CI container; it protects nothing.
+    # A throw-away PostgreSQL 16 for the database integration tests and `pnpm db:check`. Its password protects
+    # nothing, and it trusts every connection: the db tests sign in as login roles they create without a password
+    # (as a local trust setup does). Both are safe only because this container lives for one job.
     services:
       postgres:
         # Debian (bookworm), not Alpine: it ships the ICU collations the location truth table needs (Q71 final review).
@@ -25,8 +26,6 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          # The db tests sign in as login roles they create without a password (as a local
-          # trust setup does). Trust is safe only because this container lives for one job.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
@@ -75,6 +74,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The ops script tests below run on the Node version of the repository, not on the runner's.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
       - name: Bicep build, lint and build-params
         run: |
           az bicep install --version v0.49.2

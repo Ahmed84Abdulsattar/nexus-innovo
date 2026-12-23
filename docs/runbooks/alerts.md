@@ -40,7 +40,7 @@ Five failed calls in 15 minutes. The status tells the cause: 401 or 403 the key 
 More than 80 % of a credit or request window, or of the monthly allowance, is used. Polling slows down by itself. The quota is shared by the whole organisation, so look for another user of the key first. Check that dev is on recorded answers (ADR 0005). See `runbook.md` section 5.
 
 ### 3.5 Poll or rollup takes over 30 seconds (severity 3)
-The worker gets slow. Look at the database CPU (3.12). If it happens every day, it is the moment to scale (`docs/12` section 2).
+The worker gets slow. Look at the database CPU (3.12). If it happens every day, it is the moment to scale (`docs/12` section 2). A known cause that is not such a sign by itself: once an hour the rollup also repairs the periods that got late packets (Q57), which can add to the rollup time at scale (about 45 s at 20,000 assets), so see first whether it comes only once an hour.
 
 ### 3.6 Worker warning that needs a person (severity 2)
 The field `Code` names it:
@@ -49,7 +49,8 @@ The field `Code` names it:
 |---|---|
 | `partition_missing` | A table has no partition for the coming days. **Act today**: writes fail when the last one ends. Restart the worker; maintenance creates them at the start |
 | `maintenance_retry_exhausted` | The daily maintenance failed repeatedly. Read its error; partitions are at risk |
-| `retire_blocked`, `site_retire_blocked` | DATOMS suddenly lists far fewer assets or sites, so nothing was retired. Compare with the DATOMS portal and ask DATOMS before anyone changes the limit |
+| `retire_blocked` | DATOMS suddenly lists far fewer assets, so none was retired. Compare with the DATOMS portal and ask DATOMS before anyone changes the limit |
+| `site_retire_blocked` | Sites are missing from the DATOMS list, but a safety stop kept them all. It repeats on every run while the site stays missing. Check in DATOMS that the site is really gone; then an admin with all projects uses **"Retire this site"** (Admin, Linking, DATOMS sites, filter "Missing from the list"). Not when the reason of the run is `empty_walk`: then ask DATOMS and retire nothing. See `runbook.md` section 6, the row `site_retire_blocked` |
 | `datoms_auth` | DATOMS refuses the key (`runbook.md` 7.1) |
 | `datoms_retry_after` | DATOMS asked for a long pause (`runbook.md` 7.2) |
 | `budget_share_clamped` | `budget.max_share` is higher than this environment allows, so the lower limit was used. The setting or the environment is wrong. It is changed by a migration only (`runbook.md` section 10) |
