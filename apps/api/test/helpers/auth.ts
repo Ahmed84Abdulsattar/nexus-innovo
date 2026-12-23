@@ -57,6 +57,8 @@ export const TEST_ENV = {
   ENTRA_API_AUDIENCE: API_AUDIENCE,
   // Nothing in the unit tests connects (the pool is lazy and the directory below is in memory).
   DATABASE_URL: 'postgres://nexus_api_local@127.0.0.1:1/nexus_unit_tests?sslmode=require',
+  // Required outside local (P2-06). A test value, made up here; never a real secret.
+  TICKET_SECRET: 'test-only-ticket-secret-0123456789-abcdefghij',
 } as const;
 
 /** Stored profiles by user id, for /v1/me in tests without a database. */

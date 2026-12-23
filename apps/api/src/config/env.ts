@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { blobEnvShape, readBlobConfig, type BlobConfig } from '@nexus/blob-store';
 import {
   assertDirectConnection,
   DatabaseConfigError,
@@ -7,6 +8,7 @@ import {
 } from '@nexus/db';
 import { z } from 'zod';
 import { devModeProblems } from './dev-mode-guards.js';
+import { Secret, TICKET_SECRET_MIN_BYTES } from './secret.js';
 
 /**
  * Environment of the API, validated once at startup (docs/04 "Environment variables").
@@ -84,6 +86,23 @@ function parseTrustProxy(raw: string | undefined): { value: TrustProxy; problem?
       };
 }
 
+const TICKET_SECRET_MAX_BYTES = 1024;
+/** Fewer different characters than this is a placeholder ("xxxx...", "changeme..."), not a secret. */
+const TICKET_SECRET_MIN_DIFFERENT_CHARACTERS = 10;
+
+/** Why a ticket secret is refused, or null. Never repeats the value. */
+function ticketSecretProblem(value: string): string | null {
+  const bytes = Buffer.byteLength(value, 'utf8');
+  if (bytes < TICKET_SECRET_MIN_BYTES || bytes > TICKET_SECRET_MAX_BYTES) {
+    return `must be ${TICKET_SECRET_MIN_BYTES} to ${TICKET_SECRET_MAX_BYTES} bytes of random text (value not shown)`;
+  }
+  if (value !== value.trim()) return 'must not start or end with white space (value not shown)';
+  if (new Set(value).size < TICKET_SECRET_MIN_DIFFERENT_CHARACTERS) {
+    return 'looks like a placeholder, not a random secret (value not shown)';
+  }
+  return null;
+}
+
 /** false, a hop count (1 or 2), or proxy addresses/CIDRs. */
 export type TrustProxy = false | 1 | 2 | string[];
 
@@ -145,8 +164,48 @@ const envSchema = z
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().trim().optional(),
     ),
+    /**
+     * The key of the model ticket HMAC (05-architecture.md section 11.5). At least 32 bytes of random text.
+     * Required unless APP_ENV=local (there a missing one is replaced by a random key per process). Key Vault in
+     * Azure. Never logged.
+     */
+    TICKET_SECRET: z.preprocess(blankToUndefined, z.string().optional()),
+    /** The secret before the last change: its tickets stay valid for their last minutes. Remove it afterwards. */
+    TICKET_SECRET_PREVIOUS: z.preprocess(blankToUndefined, z.string().optional()),
+    ...blobEnvShape,
   })
   .superRefine((env, ctx) => {
+    // The switch is APP_ENV by name, never NODE_ENV (plan review S15).
+    if (env.TICKET_SECRET === undefined) {
+      if (env.APP_ENV !== 'local') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TICKET_SECRET'],
+          message: `required when APP_ENV is dev or prod: at least ${TICKET_SECRET_MIN_BYTES} bytes of random text, from Key Vault`,
+        });
+      }
+      if (env.TICKET_SECRET_PREVIOUS !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TICKET_SECRET_PREVIOUS'],
+          message: 'is set but TICKET_SECRET is not',
+        });
+      }
+    }
+    for (const name of ['TICKET_SECRET', 'TICKET_SECRET_PREVIOUS'] as const) {
+      const problem = env[name] === undefined ? null : ticketSecretProblem(env[name]);
+      if (problem !== null) ctx.addIssue({ code: 'custom', path: [name], message: problem });
+    }
+    if (env.TICKET_SECRET !== undefined && env.TICKET_SECRET === env.TICKET_SECRET_PREVIOUS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TICKET_SECRET_PREVIOUS'],
+        message: 'must differ from TICKET_SECRET (remove it when no secret is being changed)',
+      });
+    }
+    for (const problem of readBlobConfig(env, env.APP_ENV).problems) {
+      ctx.addIssue({ code: 'custom', path: [problem.variable], message: problem.message });
+    }
     const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
     for (const message of cors.problems) {
       ctx.addIssue({ code: 'custom', path: ['CORS_ALLOWED_ORIGINS'], message });
@@ -258,6 +317,15 @@ export interface AppConfig {
     /** A credential (referrer-restricted, but still): never log it. Undefined when not configured. */
     apiKey: string | undefined;
   };
+  tickets: {
+    /**
+     * The model ticket secrets: the current one first, then the previous one while a secret is being changed.
+     * Empty only when APP_ENV=local and none is set. Wrapped so they cannot be printed.
+     */
+    secrets: Secret[];
+  };
+  /** File storage (BLOB_STORE): Azure Blob, a local folder (APP_ENV=local only) or none. */
+  blob: BlobConfig;
 }
 
 export class ConfigError extends Error {}
@@ -321,6 +389,12 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
       },
     },
     arcgis: { apiKey: e.ARCGIS_API_KEY },
+    tickets: {
+      secrets: [e.TICKET_SECRET, e.TICKET_SECRET_PREVIOUS]
+        .filter((value) => value !== undefined)
+        .map((value) => new Secret(value)),
+    },
+    blob: readBlobConfig(e, e.APP_ENV).config,
   };
 }
 
