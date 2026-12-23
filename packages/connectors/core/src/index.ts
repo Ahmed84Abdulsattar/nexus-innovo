@@ -6,3 +6,7 @@ export * from './catalogue/linking.js';
 export * from './catalogue/sync.js';
 export * from './catalogue/memory-repository.js';
 export * from './safe-error.js';
+export * from './connector-health.js';
+export * from './daily-fact-connector.js';
+export * from './camera-connector.js';
+export * from './model-source-connector.js';
