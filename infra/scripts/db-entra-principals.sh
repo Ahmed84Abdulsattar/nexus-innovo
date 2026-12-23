@@ -52,9 +52,14 @@ MIGRATE_ROLE=${MIGRATE_ROLE:-id-nexus-$ENV_NAME-migrate}
 OPS_ROLE=${OPS_ROLE:-id-nexus-$ENV_NAME-ops}
 API_OBJECT_ID=${API_OBJECT_ID:-}
 WORKER_OBJECT_ID=${WORKER_OBJECT_ID:-}
+# The rule for a login name. A COPY: the single source is LOGIN_NAME in db/src/admin/role-bootstrap.ts (the migrate
+# job checks DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN with it), and infra/scripts/release.mjs holds the third
+# copy. infra/scripts/release.test.mjs fails when the three differ. A name starts with a letter or a digit: never
+# with - (psql would read it as an option) or _.
+LOGIN_NAME='^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
 for name in "$API_ROLE" "$WORKER_ROLE" "$MIGRATE_ROLE" "$OPS_ROLE"; do
-  [[ $name =~ ^[A-Za-z0-9_-]{1,63}$ ]] || {
-    echo "a role name may hold only letters, digits, - and _" >&2
+  [[ $name =~ $LOGIN_NAME ]] || {
+    echo "a role name may hold only letters, digits, - and _, starts with a letter or a digit, and has at most 63 characters" >&2
     exit 2
   }
 done

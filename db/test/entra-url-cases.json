@@ -1,0 +1,162 @@
+{
+  "//": "Database URLs of the entra mode (DATABASE_AUTH=entra): one list for the two places that hold the rules, so they cannot drift apart. db/test/entra-auth.test.ts runs it through assertEntraUrl (db/src/entra-auth.ts, parseEntraUrl) and checks the message; infra/scripts/release.test.mjs runs it through databaseUrlIsSafe (infra/scripts/release.mjs). Add a case here, never in one of the two tests. Every value is made up; none is a secret.",
+  "good": [
+    {
+      "name": "the URL the templates write",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full"
+    },
+    {
+      "name": "the postgres:// spelling",
+      "url": "postgres://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full"
+    },
+    {
+      "name": "no port (5432 is the default)",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com/nexus?sslmode=verify-full"
+    },
+    {
+      "name": "application_name and connect_timeout",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&application_name=nexus-api&connect_timeout=10"
+    },
+    {
+      "name": "a host name in capital letters",
+      "url": "postgresql://id-nexus-dev-api@PSQL-NEXUS-DEV.postgres.database.azure.com:5432/nexus?sslmode=verify-full"
+    }
+  ],
+  "bad": [
+    {
+      "name": "a password in the URL",
+      "url": "postgresql://id-nexus-dev-api:made-up-value@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full",
+      "message": "must not hold a password"
+    },
+    {
+      "name": "a password parameter",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&password=made-up-value",
+      "message": "must not hold a password"
+    },
+    {
+      "name": "no user",
+      "url": "postgresql://psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full",
+      "message": "must name the PostgreSQL role"
+    },
+    {
+      "name": "a user parameter",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&user=made-up-value",
+      "message": "must name the PostgreSQL role"
+    },
+    {
+      "name": "another host",
+      "url": "postgresql://id-nexus-dev-api@db.example.com:5432/nexus?sslmode=verify-full",
+      "message": "postgres\\.database\\.azure\\.com"
+    },
+    {
+      "name": "a look-alike host",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com.example.net:5432/nexus?sslmode=verify-full",
+      "message": "postgres\\.database\\.azure\\.com"
+    },
+    {
+      "name": "a host parameter",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&host=db.example.com",
+      "message": "postgres\\.database\\.azure\\.com"
+    },
+    {
+      "name": "sslmode=require",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=require",
+      "message": "sslmode=verify-full"
+    },
+    {
+      "name": "no sslmode",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus",
+      "message": "sslmode=verify-full"
+    },
+    {
+      "name": "two sslmodes",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&sslmode=disable",
+      "message": "sslmode=verify-full"
+    },
+    {
+      "name": "a doubled sslmode=verify-full",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&sslmode=verify-full",
+      "message": "sslmode=verify-full, once"
+    },
+    {
+      "name": "a connectionString parameter",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&connectionString=postgres%3A%2F%2Fdb.example.com%2Fnexus",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "sslrootcert",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&sslrootcert=%2Ftmp%2Fmade-up-value.pem",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "options",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&options=-c%20role%3Dmade-up-value",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "sslcert",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&sslcert=%2Ftmp%2Fmade-up-value.crt",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "sslkey",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&sslkey=%2Ftmp%2Fmade-up-value.key",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "a port parameter",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&port=6432",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "ssl=false",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&ssl=false",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "uselibpqcompat",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&uselibpqcompat=true",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "a doubled application_name",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&application_name=a&application_name=b",
+      "message": "only these query parameters"
+    },
+    {
+      "name": "a bad connect_timeout",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&connect_timeout=made-up-value",
+      "message": "connect_timeout as whole seconds"
+    },
+    {
+      "name": "a connect_timeout of zero",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full&connect_timeout=0",
+      "message": "connect_timeout as whole seconds"
+    },
+    {
+      "name": "no database",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/?sslmode=verify-full",
+      "message": "must name the database"
+    },
+    {
+      "name": "a database with a slash",
+      "url": "postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus/other?sslmode=verify-full",
+      "message": "must name the database"
+    },
+    {
+      "name": "a user that is not valid URL encoding",
+      "url": "postgresql://id-nexus-%E0%A4%A@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full",
+      "message": "not valid URL encoding"
+    },
+    {
+      "name": "another protocol",
+      "url": "https://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full",
+      "message": "must start with postgres"
+    },
+    {
+      "name": "not a URL",
+      "url": "made-up-value",
+      "message": "is not a valid URL"
+    }
+  ]
+}

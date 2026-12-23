@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -22,6 +23,12 @@ import { DatabaseConfigError } from '../src/urls.js';
 const CLIENT_ID = '11111111-2222-4333-8444-555555555555';
 const AZURE_URL = 'postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full';
 const HOUR = 60 * 60_000;
+
+/** Good and bad URLs of the entra mode, shared with infra/scripts/release.test.mjs (see the note in the file). */
+const URL_CASES = JSON.parse(readFileSync(new URL('./entra-url-cases.json', import.meta.url), 'utf8')) as {
+  good: { name: string; url: string }[];
+  bad: { name: string; url: string; message: string }[];
+};
 
 /** A clock and a credential that gives `token-1`, `token-2`, ... each valid for `lifetimeMs`. */
 function fakeIdentity(lifetimeMs = HOUR) {
@@ -96,34 +103,15 @@ describe('parseDatabaseAuth', () => {
 describe('assertEntraUrl', () => {
   it('accepts a role name at an Azure PostgreSQL server with sslmode=verify-full', () => {
     expect(() => assertEntraUrl(AZURE_URL, 'DATABASE_URL')).not.toThrow();
+    expect(URL_CASES.good.map((c) => c.url)).toContain(AZURE_URL);
   });
 
-  it.each([
-    ['a password in the URL', AZURE_URL.replace('id-nexus-dev-api@', 'id-nexus-dev-api:made-up-value@'), /must not hold a password/],
-    ['a password parameter', `${AZURE_URL}&password=made-up-value`, /must not hold a password/],
-    ['no user', AZURE_URL.replace('id-nexus-dev-api@', ''), /must name the PostgreSQL role/],
-    ['another host', AZURE_URL.replace('psql-nexus-dev.postgres.database.azure.com', 'db.example.com'), /postgres\.database\.azure\.com/],
-    ['a look-alike host', AZURE_URL.replace('.azure.com', '.azure.com.example.net'), /postgres\.database\.azure\.com/],
-    ['a host parameter', `${AZURE_URL}&host=db.example.com`, /postgres\.database\.azure\.com/],
-    ['sslmode=require', AZURE_URL.replace('verify-full', 'require'), /sslmode=verify-full/],
-    ['no sslmode', AZURE_URL.replace('?sslmode=verify-full', ''), /sslmode=verify-full/],
-    ['two sslmodes', `${AZURE_URL}&sslmode=disable`, /sslmode=verify-full/],
-    ['a doubled sslmode=verify-full', `${AZURE_URL}&sslmode=verify-full`, /sslmode=verify-full, once/],
-    // Security review M1: pg-connection-string copies unknown parameters into the config, and pg parses a
-    // `connectionString` again, which would move the connection, and the token, to another host.
-    ['a connectionString parameter', `${AZURE_URL}&connectionString=postgres%3A%2F%2Fdb.example.com%2Fnexus`, /only these query parameters/],
-    ['sslrootcert', `${AZURE_URL}&sslrootcert=%2Ftmp%2Fmade-up-value.pem`, /only these query parameters/],
-    ['options', `${AZURE_URL}&options=-c%20role%3Dmade-up-value`, /only these query parameters/],
-    ['sslcert', `${AZURE_URL}&sslcert=%2Ftmp%2Fmade-up-value.crt`, /only these query parameters/],
-    ['sslkey', `${AZURE_URL}&sslkey=%2Ftmp%2Fmade-up-value.key`, /only these query parameters/],
-    ['a port parameter', `${AZURE_URL}&port=6432`, /only these query parameters/],
-    ['ssl=false', `${AZURE_URL}&ssl=false`, /only these query parameters/],
-    ['uselibpqcompat', `${AZURE_URL}&uselibpqcompat=true`, /only these query parameters/],
-    ['a doubled application_name', `${AZURE_URL}&application_name=a&application_name=b`, /only these query parameters/],
-    ['a bad connect_timeout', `${AZURE_URL}&connect_timeout=made-up-value`, /connect_timeout as whole seconds/],
-    ['no database', AZURE_URL.replace('/nexus?', '/?'), /must name the database/],
-    ['another protocol', AZURE_URL.replace('postgresql://', 'https://'), /must start with postgres/],
-  ])('refuses %s and never prints the URL', (_name, url, message) => {
+  // The cases are shared with infra/scripts/release.test.mjs (databaseUrlIsSafe): see entra-url-cases.json.
+  it.each(URL_CASES.good.map((c) => [c.name, c.url]))('accepts %s', (_name, url) => {
+    expect(() => assertEntraUrl(url, 'DATABASE_URL')).not.toThrow();
+  });
+
+  it.each(URL_CASES.bad.map((c) => [c.name, c.url, new RegExp(c.message)] as const))('refuses %s and never prints the URL', (_name, url, message) => {
     let text = '';
     try {
       assertEntraUrl(url, 'DATABASE_URL');
@@ -133,6 +121,7 @@ describe('assertEntraUrl', () => {
     }
     expect(text).toMatch(message);
     expect(text).toMatch(/^DATABASE_URL /);
+    expect(text).not.toContain(url);
     expect(text).not.toContain('made-up-value');
     expect(text).not.toContain('db.example.com');
     expect(text).not.toContain('psql-nexus-dev');

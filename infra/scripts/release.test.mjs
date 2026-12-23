@@ -2,7 +2,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { assertImage, createRelease, KNOWN_SETTINGS, settingProblems } from './release.mjs';
+import {
+  assertImage,
+  createRelease,
+  databaseServerProblems,
+  databaseSignInProblems,
+  databaseUrlIsSafe,
+  KNOWN_SETTINGS,
+  LOGIN_NAME,
+  settingProblems,
+} from './release.mjs';
 
 const image = (app, digit) =>
   `crnexusdev.azurecr.io/nexus-${app}@sha256:${String(digit).repeat(64)}`;
@@ -17,17 +26,28 @@ const options = {
 const ORIGIN = 'https://web.example';
 const VAULT = 'https://kv-nexus-dev.vault.azure.net';
 
-const HOST = 'psql-nexus-dev.postgres.database.azure.com';
-const role = (name) => `postgresql://id-nexus-dev-${name}@${HOST}:5432/nexus?sslmode=verify-full`;
+const serverName = (environment) => `psql-nexus-${environment}`;
+const hostOf = (environment) => `${serverName(environment)}.postgres.database.azure.com`;
+const HOST = hostOf('dev');
+const login = (environment, name) => `id-nexus-${environment}-${name}`;
+const roleUrl = (environment, name) =>
+  `postgresql://${login(environment, name)}@${hostOf(environment)}:5432/nexus?sslmode=verify-full`;
+/** The dev URL of an identity: most cases are about dev. */
+const role = (name) => roleUrl('dev', name);
 const vaultSecret = (name) => ({ name, keyVaultUrl: `${VAULT}/secrets/${name}` });
+const ADMIN_LOGIN = 'nexusadmin';
 
 /**
- * The state the templates write and readState reads: password sign-in (the way back), or Entra (Q103 (a),
- * the default). With Entra no container holds PGPASSWORD or a database-url-* secret: the URLs are plain.
+ * The state the templates write and readState reads. The default is what the parameter files say (RL-2):
+ * Entra sign-in in dev and prod (Q103 (a)), so no container holds PGPASSWORD or a database-url-* secret and the
+ * URLs are plain. dev.bicepparam also has postgresLocalLogins = true, so the dev job has
+ * DATABASE_PASSWORD_ADMIN_LOGIN; prod has no password administrator. `auth = 'password'` is the way back.
+ * `adminLogin` says whether the job names the password administrator (the template: entra with password logins on).
  */
-const variables = (environment, auth = environment === 'prod' ? 'entra' : 'password') => {
+const variables = (environment, auth = 'entra', { adminLogin = environment === 'dev' } = {}) => {
   const entra = auth === 'entra';
   const mode = entra ? [{ name: 'DATABASE_AUTH', value: 'entra' }] : [];
+  const role = (name) => roleUrl(environment, name);
   // One container, no init container, volume, Dapr or ingress CORS policy (security review L2, L3).
   const plain = { containers: 1, initContainers: 0, volumes: 0, dapr: null, corsPolicy: null };
   return {
@@ -84,13 +104,14 @@ const variables = (environment, auth = environment === 'prod' ? 'entra' : 'passw
               { name: 'DATABASE_ADMIN_URL', value: role('migrate') },
               ...mode,
               { name: 'AZURE_CLIENT_ID', value: 'client-id' },
-              { name: 'DATABASE_API_LOGIN', value: 'id-nexus-dev-api' },
-              { name: 'DATABASE_WORKER_LOGIN', value: 'id-nexus-dev-worker' },
+              { name: 'DATABASE_API_LOGIN', value: login(environment, 'api') },
+              { name: 'DATABASE_WORKER_LOGIN', value: login(environment, 'worker') },
+              ...(adminLogin ? [{ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: ADMIN_LOGIN }] : []),
             ]
           : [
               {
                 name: 'DATABASE_ADMIN_URL',
-                value: `postgresql://nexusadmin@${HOST}:5432/nexus?sslmode=verify-full`,
+                value: `postgresql://${ADMIN_LOGIN}@${hostOf(environment)}:5432/nexus?sslmode=verify-full`,
               },
               { name: 'PGPASSWORD', secretRef: 'postgres-admin-password' },
             ]),
@@ -116,10 +137,20 @@ function fake({
   me = 401,
   change,
   broken = [],
+  adminLogin,
   allowPasswordMode = false,
-  passwordAuth = 'Disabled',
+  // What Azure says about the server. The default is what the parameter files give: dev takes passwords and has
+  // the password administrator, prod is Entra-only and has none.
+  passwordAuth = environment === 'dev' ? 'Enabled' : 'Disabled',
+  servers = [
+    {
+      name: serverName(environment),
+      passwordAuth,
+      administratorLogin: passwordAuth === 'Enabled' ? ADMIN_LOGIN : null,
+    },
+  ],
 } = {}) {
-  const state = variables(environment, auth);
+  const state = variables(environment, auth, adminLogin === undefined ? undefined : { adminLogin });
   change?.(state);
   const calls = [];
   const reads = [];
@@ -135,8 +166,8 @@ function fake({
     const fails = broken.find((words) => is(...words.split(' ')));
     if (fails) throw new Error(`Command failed: az ${args.join(' ')}`);
     if (is('flexible-server', 'list')) {
-      reads.push('password logins');
-      return JSON.stringify([{ name: 'psql-nexus-prod', passwordAuth }]);
+      reads.push('servers');
+      return JSON.stringify(servers);
     }
     if (args[0] === 'staticwebapp') return JSON.stringify(state.web);
     if (is('job', 'show')) {
@@ -315,8 +346,10 @@ test('unsafe settings stop the release before anything changes', async () => {
     [(s) => (s.web = null), /Static Web App cannot be read/],
     [(s) => (s.web = { host: '', customDomains: null }), /Static Web App cannot be read/],
   ];
+  // The password mode (the way back): its database URLs and PGPASSWORD are Key Vault secrets, which several
+  // cases above are about. The same rules with Entra sign-in are in the Q103 test.
   for (const [change, message] of cases) {
-    const { release, calls } = fake({ change });
+    const { release, calls } = fake({ change, auth: 'password' });
     await assert.rejects(release.deploy(options), (error) => {
       assert.match(error.message, message);
       assert.ok(!error.message.includes('plain-key'), 'a problem names the setting, not its value');
@@ -324,11 +357,33 @@ test('unsafe settings stop the release before anything changes', async () => {
     });
     assert.deepEqual(calls, []);
   }
-  // The six differences between dev and prod settings (both with Entra sign-in; M2 adds three without).
-  assert.equal(settingProblems('prod', variables('dev', 'entra')).length, 6);
-  assert.equal(settingProblems('prod', variables('dev')).length, 9);
+  // Every difference between the dev and the prod settings, by its message (RL-3). The URLs and logins of the
+  // dev fixture name dev identities on the dev server; those are not rules of the settings check.
+  const devAsProd = [
+    'api: APP_ENV must be prod',
+    'worker: APP_ENV must be prod',
+    'job: APP_ENV must be prod',
+    'worker: DATOMS_MAX_SHARE_CEILING must be 1 in prod',
+    'worker: DATOMS_LIVE must be true in prod',
+    'worker: DATOMS_TOKEN is missing',
+  ];
+  const sorted = (list) => [...list].sort();
+  assert.deepEqual(
+    sorted(settingProblems('prod', variables('dev'))),
+    sorted([
+      ...devAsProd,
+      // Dev names its password administrator; prod has none.
+      'job: DATABASE_PASSWORD_ADMIN_LOGIN must not be set in prod: its server has no password administrator (only during the way back, with ALLOW_DATABASE_PASSWORD_MODE=true)',
+    ]),
+  );
+  const mustBeEntra = (app) =>
+    `${app}: DATABASE_AUTH must be entra in prod (database-entra-auth.md; the way back needs ALLOW_DATABASE_PASSWORD_MODE=true)`;
+  assert.deepEqual(
+    sorted(settingProblems('prod', variables('dev', 'password'))),
+    sorted([...devAsProd, mustBeEntra('api'), mustBeEntra('worker'), mustBeEntra('job')]),
+  );
   // A state read by an older script, without the container counts, is refused too.
-  const old = variables('dev');
+  const old = variables('dev', 'password');
   delete old.api.containers;
   assert.match(settingProblems('dev', old).join(), /api: it must have exactly one container/);
 });
@@ -394,7 +449,7 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
     ],
     // The administrator login that gets ADMIN OPTION can never be an app login.
     [
-      (s) => s.job.env.push({ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: 'id-nexus-dev-api' }),
+      (s) => (find(s.job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN').value = 'id-nexus-dev-api'),
       /job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login/,
     ],
     // The rules of the build-safety review hold with Entra sign-in too: one container, no volume, no Dapr,
@@ -437,9 +492,8 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
     settingProblems('prod', token).join(),
     /worker: the secret behind DATOMS_TOKEN must come from Key Vault/,
   );
-  const withAdmin = entra();
-  withAdmin.job.env.push({ name: 'DATABASE_PASSWORD_ADMIN_LOGIN', value: 'nexusadmin' });
-  assert.deepEqual(settingProblems('dev', withAdmin), []);
+  // Dev with password logins already off (database-entra-auth.md section 6): the job names no administrator.
+  assert.deepEqual(settingProblems('dev', variables('dev', 'entra', { adminLogin: false })), []);
   // application_name and connect_timeout are the two extra parameters that are allowed.
   const allowed = entra();
   plus(allowed, 'application_name=nexus-api&connect_timeout=10');
@@ -448,21 +502,19 @@ test('Q103: with DATABASE_AUTH=entra the database URLs are plain settings withou
 
 test('M2: prod signs in with Entra and its server refuses passwords, unless the way back is allowed', async () => {
   const password = variables('prod', 'password');
-  const refused = settingProblems('prod', password);
-  assert.equal(refused.length, 3);
-  for (const app of ['api', 'worker', 'job']) {
-    assert.ok(refused.some((p) => p.startsWith(`${app}: DATABASE_AUTH must be entra in prod`)));
-  }
+  const mustBeEntra = (app) =>
+    `${app}: DATABASE_AUTH must be entra in prod (database-entra-auth.md; the way back needs ALLOW_DATABASE_PASSWORD_MODE=true)`;
+  assert.deepEqual(settingProblems('prod', password), [mustBeEntra('api'), mustBeEntra('worker'), mustBeEntra('job')]);
   assert.deepEqual(settingProblems('prod', password, { allowPasswordMode: true }), []);
   // The override lifts only the prod rule, never the other checks. Dev may use either mode.
   password.api.env.push({ name: 'NODE_OPTIONS', value: '--import x' });
-  assert.equal(settingProblems('prod', password, { allowPasswordMode: true }).length, 1);
+  assert.deepEqual(settingProblems('prod', password, { allowPasswordMode: true }), ['api: NODE_OPTIONS must not be set']);
   assert.deepEqual(settingProblems('dev', variables('dev', 'password')), []);
 
   // check: Entra settings and password logins off.
   const good = fake({ environment: 'prod' });
   good.release.check();
-  assert.deepEqual(good.reads, ['password logins']);
+  assert.deepEqual(good.reads, ['servers']);
   assert.deepEqual(good.calls, []);
   assert.ok(good.lines.includes('settings of prod: OK'));
   assert.ok(!good.lines.some((l) => l.includes('WARNING')));
@@ -491,10 +543,11 @@ test('M2: prod signs in with Entra and its server refuses passwords, unless the 
   assert.match(text, /WARNING, accepted: postgres: password logins are not off/);
   assert.ok(allowed.lines.includes('settings of prod: OK'));
 
-  // Dev is not asked about its server.
+  // Dev is asked about its server too (S-1: who its password administrator is), and may take passwords.
   const dev = fake();
   dev.release.check();
-  assert.deepEqual(dev.reads, []);
+  assert.deepEqual(dev.reads, ['servers']);
+  assert.ok(dev.lines.includes('settings of dev: OK'));
 });
 
 test('L3: prod refuses the web address of dev, and accepts a custom domain of its own web app', async () => {
@@ -565,6 +618,8 @@ test('L6: the migrate image holds exactly the seeds that dev and prod run', () =
 });
 
 test('Q340: the admin bootstrap setting of the migrate job is optional and must be a group id', () => {
+  const BAD_GROUP =
+    'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters (a plain setting)';
   const withGroup = (value) => {
     const state = variables('dev');
     state.job.env.push({ name: 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID', value });
@@ -573,10 +628,30 @@ test('Q340: the admin bootstrap setting of the migrate job is optional and must 
   assert.deepEqual(settingProblems('dev', variables('dev')), []);
   assert.deepEqual(withGroup('1b2c3d4e-0000-4000-8000-123456789abc'), []);
   for (const bad of ['Nexus-Admins', '', '1B2C3D4E-0000-4000-8000-123456789ABC']) {
-    assert.deepEqual(withGroup(bad), [
-      'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters',
-    ]);
+    assert.deepEqual(withGroup(bad), [BAD_GROUP]);
   }
+  // L4: the same in the two states the parameter files give, dev and prod with Entra sign-in.
+  const GROUP = '1b2c3d4e-0000-4000-8000-123456789abc';
+  for (const environment of ['dev', 'prod']) {
+    const state = variables(environment);
+    assert.equal(state.job.env.find((v) => v.name === 'DATABASE_AUTH').value, 'entra');
+    state.job.env.push({ name: 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID', value: GROUP });
+    assert.deepEqual(settingProblems(environment, state), []);
+    state.job.env.at(-1).value = 'Nexus-Admins';
+    assert.deepEqual(settingProblems(environment, state), [BAD_GROUP]);
+  }
+  // And a whole release of prod goes through with it set.
+  const withIt = fake({
+    environment: 'prod',
+    change: (s) => s.job.env.push({ name: 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID', value: GROUP }),
+  });
+  withIt.release.check();
+  assert.ok(withIt.lines.includes('settings of prod: OK'));
+  // L4: it is an id, never a secret. A Key Vault reference is refused, even one that points at the vault.
+  const asSecret = variables('prod');
+  asSecret.job.env.push({ name: 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID', secretRef: 'bootstrap-admin-group' });
+  asSecret.job.secrets.push(vaultSecret('bootstrap-admin-group'));
+  assert.deepEqual(settingProblems('prod', asSecret), [BAD_GROUP]);
 });
 
 test('Q341: the tenant id and the two client ids of the api must be three different ids', () => {
@@ -585,4 +660,209 @@ test('Q341: the tenant id and the two client ids of the api must be three differ
   assert.deepEqual(settingProblems('prod', state), [
     'api: ENTRA_TENANT_ID, ENTRA_API_CLIENT_ID and ENTRA_WEB_CLIENT_ID must be three different ids',
   ]);
+});
+
+const ADMIN_NAME_RULE =
+  'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login (a plain setting, only with DATABASE_AUTH=entra, not an app login)';
+const ADMIN_NOT_IN_PROD =
+  'job: DATABASE_PASSWORD_ADMIN_LOGIN must not be set in prod: its server has no password administrator (only during the way back, with ALLOW_DATABASE_PASSWORD_MODE=true)';
+const find = (list, name) => list.find((v) => v.name === name);
+
+test('RL-1, L4: the login settings of the migrate job, case by case', () => {
+  // In the password mode the job grants nothing, so none of the three settings may be there.
+  for (const [name, value, message] of [
+    ['DATABASE_API_LOGIN', 'id-nexus-dev-api', 'job: DATABASE_API_LOGIN is only for DATABASE_AUTH=entra'],
+    ['DATABASE_WORKER_LOGIN', 'id-nexus-dev-worker', 'job: DATABASE_WORKER_LOGIN is only for DATABASE_AUTH=entra'],
+    ['DATABASE_PASSWORD_ADMIN_LOGIN', ADMIN_LOGIN, ADMIN_NAME_RULE],
+  ]) {
+    const state = variables('dev', 'password');
+    state.job.env.push({ name, value });
+    assert.deepEqual(settingProblems('dev', state), [message], name);
+    assert.deepEqual(databaseSignInProblems('dev', state), [message], name);
+  }
+
+  const entra = (change) => {
+    const state = variables('dev');
+    change(state);
+    return settingProblems('dev', state);
+  };
+  const admin = (s) => find(s.job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN');
+  // DATABASE_PASSWORD_ADMIN_LOGIN: a Key Vault reference (even a real one), a bad name, an app login.
+  assert.deepEqual(
+    entra((s) => {
+      delete admin(s).value;
+      admin(s).secretRef = 'admin-login';
+      s.job.secrets.push(vaultSecret('admin-login'));
+    }),
+    [ADMIN_NAME_RULE],
+  );
+  for (const bad of ['plain-key"; GRANT x', 'two words', '-dash', '_underscore', '', 'x'.repeat(64)]) {
+    const problems = entra((s) => (admin(s).value = bad));
+    assert.deepEqual(problems, [ADMIN_NAME_RULE], JSON.stringify(bad));
+    assert.ok(!problems.join(' ').includes('plain-key'));
+  }
+  for (const app of ['id-nexus-dev-worker', 'ID-nexus-dev-API', 'nexus_api_login', 'nexus_worker_login', 'nexus_api_local']) {
+    assert.deepEqual(entra((s) => (admin(s).value = app)), [ADMIN_NAME_RULE], app);
+  }
+
+  // A login setting as a Key Vault reference: it is a name, and the check must be able to read it.
+  for (const [setting, app] of [
+    ['DATABASE_API_LOGIN', 'api'],
+    ['DATABASE_WORKER_LOGIN', 'worker'],
+  ]) {
+    const problems = entra((s) => {
+      delete find(s.job.env, setting).value;
+      find(s.job.env, setting).secretRef = 'a-login';
+      s.job.secrets.push(vaultSecret('a-login'));
+    });
+    assert.ok(
+      problems.includes(`job: ${setting} must be the name of the ${app} identity (a plain setting) with DATABASE_AUTH=entra`),
+      problems.join(' | '),
+    );
+  }
+
+  // The "two different logins" message itself: the job names the api login twice.
+  assert.deepEqual(
+    entra((s) => (find(s.job.env, 'DATABASE_WORKER_LOGIN').value = 'id-nexus-dev-api')),
+    [
+      'job: DATABASE_WORKER_LOGIN must be the login in WORKER_DATABASE_URL of the worker',
+      'job: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN must name two different logins',
+    ],
+  );
+
+  // Prod never names a password administrator, except during the way back.
+  const prod = variables('prod', 'entra', { adminLogin: true });
+  assert.deepEqual(settingProblems('prod', prod), [ADMIN_NOT_IN_PROD]);
+  assert.deepEqual(settingProblems('prod', prod, { allowPasswordMode: true }), []);
+});
+
+test('S-1: DATABASE_PASSWORD_ADMIN_LOGIN must be the administrator login Azure reports, with password logins on', () => {
+  const server = (overrides = {}) => [
+    { name: 'psql-nexus-dev', passwordAuth: 'Enabled', administratorLogin: ADMIN_LOGIN, ...overrides },
+  ];
+  const NOT_THE_ADMIN =
+    'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the administrator login of psql-nexus-dev, with password logins on (the template sets it; never set it by hand)';
+  const NOT_FOUND =
+    'job: DATABASE_PASSWORD_ADMIN_LOGIN cannot be checked: the server of DATABASE_ADMIN_URL was not found in the resource group';
+  const dev = variables('dev');
+  const none = { hard: [], passwordLogins: [] };
+
+  assert.deepEqual(databaseServerProblems('dev', dev, server()), none);
+  // Another login of the server, however well it is named.
+  const other = variables('dev');
+  find(other.job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN').value = 'someone_else';
+  assert.deepEqual(settingProblems('dev', other), [], 'the name alone passes the settings check');
+  assert.deepEqual(databaseServerProblems('dev', other, server()).hard, [NOT_THE_ADMIN]);
+  // The server takes no password, has no administrator login, or the field is missing (an older API answer).
+  for (const state of [
+    { passwordAuth: 'Disabled' },
+    { administratorLogin: null },
+    { administratorLogin: '' },
+    { passwordAuth: undefined },
+    { administratorLogin: 'NEXUSADMIN' },
+  ]) {
+    assert.deepEqual(databaseServerProblems('dev', dev, server(state)).hard, [NOT_THE_ADMIN], JSON.stringify(state));
+  }
+  // No server, no answer, or only another server: the setting cannot be checked, so it is refused.
+  for (const servers of [[], null, undefined, server({ name: 'psql-nexus-other' }), server({ name: 'psql-nexus' })]) {
+    assert.deepEqual(databaseServerProblems('dev', dev, servers).hard, [NOT_FOUND]);
+  }
+  // A server with a uniqueSuffix is found by the host of DATABASE_ADMIN_URL, among several.
+  const suffixed = variables('dev');
+  find(suffixed.job.env, 'DATABASE_ADMIN_URL').value = role('migrate').replace('psql-nexus-dev.', 'psql-nexus-devx1.');
+  const two = [...server({ administratorLogin: 'wrong' }), ...server({ name: 'psql-nexus-devx1' })];
+  assert.deepEqual(databaseServerProblems('dev', suffixed, two).hard, []);
+  // Without the setting, dev is not held to anything about its server.
+  const without = variables('dev', 'entra', { adminLogin: false });
+  for (const servers of [[], server({ passwordAuth: 'Disabled', administratorLogin: null }), server()]) {
+    assert.deepEqual(databaseServerProblems('dev', without, servers), none);
+  }
+});
+
+test('S-1, RL-1: what check() says about the server, in dev and in prod', async () => {
+  const stopped = (release) => {
+    try {
+      release.check();
+    } catch (error) {
+      return error.message.split('\n- ').slice(1);
+    }
+    return [];
+  };
+  const PROD_OPEN =
+    'postgres: password logins are not off on psql-nexus-prod (set postgresLocalLogins = false, database-entra-auth.md section 6)';
+
+  // Dev: the setting names somebody else than the administrator Azure reports.
+  const wrong = fake({ servers: [{ name: 'psql-nexus-dev', passwordAuth: 'Enabled', administratorLogin: 'other' }] });
+  assert.deepEqual(stopped(wrong.release), [
+    'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the administrator login of psql-nexus-dev, with password logins on (the template sets it; never set it by hand)',
+  ]);
+  await assert.rejects(wrong.release.deploy(options), /must be the administrator login of psql-nexus-dev/);
+  assert.deepEqual(wrong.calls, []);
+  // Dev after password logins were turned off, before the template run that takes the setting away.
+  const stale = fake({ passwordAuth: 'Disabled' });
+  assert.match(stopped(stale.release).join(), /must be the administrator login of psql-nexus-dev, with password logins on/);
+  // Dev with password logins off and no setting: fine.
+  const closed = fake({ passwordAuth: 'Disabled', adminLogin: false });
+  assert.deepEqual(stopped(closed.release), []);
+
+  // Prod: no server found.
+  const none = fake({ environment: 'prod', servers: [] });
+  assert.deepEqual(stopped(none.release), ['postgres: no PostgreSQL server was found in the resource group']);
+  // The way back does not lift that one.
+  const noneAllowed = fake({ environment: 'prod', servers: [], allowPasswordMode: true });
+  assert.deepEqual(stopped(noneAllowed.release), ['postgres: no PostgreSQL server was found in the resource group']);
+  // Prod: the answer has no authConfig (passwordAuth is null): not known to be off, so refused.
+  const blind = fake({ environment: 'prod', servers: [{ name: 'psql-nexus-prod', passwordAuth: null }] });
+  assert.deepEqual(stopped(blind.release), [PROD_OPEN]);
+
+  // The way back, step 1: Entra sign-in still on, password logins on, the template names the administrator.
+  const step1 = { environment: 'prod', passwordAuth: 'Enabled', adminLogin: true };
+  assert.deepEqual(stopped(fake(step1).release).sort(), [ADMIN_NOT_IN_PROD, PROD_OPEN].sort());
+  const allowed = fake({ ...step1, allowPasswordMode: true });
+  assert.deepEqual(stopped(allowed.release), []);
+  const text = allowed.lines.join('\n');
+  assert.match(text, /WARNING: ALLOW_DATABASE_PASSWORD_MODE=true/);
+  assert.match(text, /The apps sign in with: entra/);
+  assert.ok(allowed.lines.includes(`WARNING, accepted: ${PROD_OPEN}`));
+  assert.match(text, /WARNING, accepted: the migrate job gives the password administrator ADMIN OPTION/);
+  assert.ok(allowed.lines.includes('settings of prod: OK'));
+  // Even then the name must be the administrator Azure reports.
+  const forged = fake({
+    ...step1,
+    allowPasswordMode: true,
+    servers: [{ name: 'psql-nexus-prod', passwordAuth: 'Enabled', administratorLogin: 'other' }],
+  });
+  assert.deepEqual(stopped(forged.release), [
+    'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the administrator login of psql-nexus-prod, with password logins on (the template sets it; never set it by hand)',
+  ]);
+});
+
+test('T-5: databaseUrlIsSafe and parseEntraUrl of @nexus/db agree on one list of URLs', () => {
+  const cases = JSON.parse(readFileSync(new URL('../../db/test/entra-url-cases.json', import.meta.url), 'utf8'));
+  assert.ok(cases.good.length >= 4 && cases.bad.length >= 20);
+  for (const { name, url } of cases.good) assert.equal(databaseUrlIsSafe(url), true, `good: ${name}`);
+  for (const { name, url } of cases.bad) assert.equal(databaseUrlIsSafe(url), false, `bad: ${name}`);
+  for (const nothing of [undefined, null, '', 42]) assert.equal(databaseUrlIsSafe(nothing), false);
+  // And through the settings check: every bad URL is refused as the URL of the api, and never repeated.
+  for (const { name, url } of cases.bad) {
+    const state = variables('dev');
+    find(state.api.env, 'DATABASE_URL').value = url;
+    const problems = settingProblems('dev', state);
+    assert.ok(
+      problems.some((p) => p.startsWith('api: DATABASE_URL must name a role at <server>.postgres.database.azure.com')),
+      `bad: ${name}`,
+    );
+    assert.ok(!problems.join(' ').includes('made-up-value'), name);
+  }
+});
+
+test('MT-1: one rule for a login name, in the three places that hold it', () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+  const source = /^export const LOGIN_NAME = \/(.+)\/;$/m.exec(read('../../db/src/admin/role-bootstrap.ts'))?.[1];
+  const shell = /^LOGIN_NAME='(.+)'$/m.exec(read('./db-entra-principals.sh'))?.[1];
+  assert.equal(source, '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$');
+  assert.equal(LOGIN_NAME.source, source, 'release.mjs');
+  assert.equal(shell, source, 'db-entra-principals.sh');
+  for (const good of ['id-nexus-dev-api', 'nexusadmin', 'a', 'A1_b-2', 'x'.repeat(63)]) assert.ok(LOGIN_NAME.test(good), good);
+  for (const bad of ['', '-a', '_a', 'a b', 'a.b', 'a"b', 'x'.repeat(64), 'a\n']) assert.ok(!LOGIN_NAME.test(bad), bad);
 });

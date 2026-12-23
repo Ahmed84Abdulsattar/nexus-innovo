@@ -110,23 +110,38 @@ const AZURE_POSTGRES_HOST = /^[a-z0-9][a-z0-9-]*\.postgres\.database\.azure\.com
 const DATABASE_URL_PARAMETERS = ['sslmode', 'application_name', 'connect_timeout'];
 
 /**
- * The rules of a database URL that is a plain setting, the same as parseEntraUrl in db/src/entra-auth.ts:
- * a role name and no password, an Azure PostgreSQL host, sslmode=verify-full exactly once, and no query
- * parameter outside the allow-list (a `connectionString`, `host`, `sslrootcert` or `options` parameter
- * could move the connection or change who is trusted).
+ * The name of a login that ends up in a GRANT of the migrate job. A COPY: the single source is LOGIN_NAME in
+ * db/src/admin/role-bootstrap.ts (this script cannot import TypeScript), and db-entra-principals.sh holds the
+ * third copy. release.test.mjs fails when the three differ.
  */
-function databaseUrlIsSafe(text) {
+export const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+/** The logins Nexus itself makes for the apps (app-logins.sh, dev-login-roles.sql): never the administrator. */
+const NEXUS_APP_LOGIN = /^nexus_(api|worker)_(login|local)$/i;
+
+/**
+ * The rules of a database URL that is a plain setting, the same as parseEntraUrl in db/src/entra-auth.ts:
+ * a role name and no password, an Azure PostgreSQL host, a database name, sslmode=verify-full exactly once,
+ * and no query parameter outside the allow-list (a `connectionString`, `host`, `sslrootcert` or `options`
+ * parameter could move the connection or change who is trusted). Both run the same list of good and bad URLs
+ * in their tests: db/test/entra-url-cases.json.
+ */
+export function databaseUrlIsSafe(text) {
   try {
     const url = new URL(text);
     const parameters = [...url.searchParams.keys()];
+    const database = decodeURIComponent(url.pathname.replace(/^\//, ''));
+    const timeout = url.searchParams.get('connect_timeout');
     return (
       (url.protocol === 'postgres:' || url.protocol === 'postgresql:') &&
       url.password === '' &&
-      url.username !== '' &&
+      decodeURIComponent(url.username) !== '' &&
       AZURE_POSTGRES_HOST.test(url.hostname.toLowerCase()) &&
+      database !== '' &&
+      !database.includes('/') &&
       parameters.every((name) => DATABASE_URL_PARAMETERS.includes(name)) &&
       new Set(parameters).size === parameters.length &&
-      url.searchParams.get('sslmode') === 'verify-full'
+      url.searchParams.get('sslmode') === 'verify-full' &&
+      (timeout === null || /^[1-9][0-9]{0,3}$/.test(timeout))
     );
   } catch {
     return false;
@@ -150,9 +165,9 @@ function isVaultReference(secret) {
  * A problem names the setting and never its value. Dev must never poll the full DATOMS fleet (ADR 0005): cloud
  * dev runs on recorded answers, with at most a tenth of the quota.
  *
- * PostgreSQL sign-in (Q103 (a)): the three containers must use the same mode, and prod must use
- * DATABASE_AUTH=entra. `allowPasswordMode` (ALLOW_DATABASE_PASSWORD_MODE=true) lifts only that prod rule,
- * for the emergency way back.
+ * The rules of the PostgreSQL sign-in are in databaseSignInProblems, and their problems are part of the answer.
+ * `allowPasswordMode` (ALLOW_DATABASE_PASSWORD_MODE=true) lifts only the prod rules there, for the emergency
+ * way back.
  */
 export function settingProblems(environment, { api, worker, job, web }, { allowPasswordMode = false } = {}) {
   const problems = [];
@@ -169,28 +184,14 @@ export function settingProblems(environment, { api, worker, job, web }, { allowP
       container.containers === 1 && container.initContainers === 0,
       `${app}: it must have exactly one container and no init container`,
     );
-    const auth = value(variables, 'DATABASE_AUTH');
-    expect(auth === undefined || auth === 'entra', `${app}: DATABASE_AUTH must be entra or not set`);
-    const entra = auth === 'entra';
-    expect(
-      !entra || entry(variables, 'PGPASSWORD') === undefined,
-      `${app}: PGPASSWORD must not be set with DATABASE_AUTH=entra`,
-    );
-    expect(
-      entra || environment !== 'prod' || allowPasswordMode,
-      `${app}: DATABASE_AUTH must be entra in prod (database-entra-auth.md; the way back needs ALLOW_DATABASE_PASSWORD_MODE=true)`,
-    );
+    const entra = value(variables, 'DATABASE_AUTH') === 'entra';
     expect(value(variables, 'APP_ENV') === environment, `${app}: APP_ENV must be ${environment}`);
     expect(value(variables, 'NODE_ENV') === 'production', `${app}: NODE_ENV must be production`);
     for (const { name, secretRef } of variables) {
       // AUTH_MODE and DATOMS_EVENTS_NONPROD are refused here too: no template writes them.
       expect(KNOWN_SETTINGS[app].includes(name), `${app}: ${name} must not be set`);
-      if (entra && DATABASE_URLS.includes(name)) {
-        expect(
-          !secretRef && databaseUrlIsSafe(value(variables, name)),
-          `${app}: ${name} ${SAFE_URL} with DATABASE_AUTH=entra`,
-        );
-      } else if (FROM_VAULT.includes(name)) {
+      // With DATABASE_AUTH=entra a database URL is a plain setting (databaseSignInProblems checks it).
+      if (FROM_VAULT.includes(name) && !(entra && DATABASE_URLS.includes(name))) {
         expect(Boolean(secretRef), `${app}: ${name} must be a Key Vault reference`);
       }
       // Review L2: a secretRef only names a secret of the app. That secret must itself point to Key Vault,
@@ -245,67 +246,15 @@ export function settingProblems(environment, { api, worker, job, web }, { allowP
     `api: the ingress port must be ${API_PORT}. It still runs the placeholder image: do the first deploy with Bicep (azure-environment.md 4.1)`,
   );
 
-  // A plain setting in both modes (the password mode takes the password from PGPASSWORD).
-  expect(
-    databaseUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
-    `job: DATABASE_ADMIN_URL ${SAFE_URL}`,
-  );
-  // DATABASE_AUTH=entra: the job grants the role memberships to the logins it is told (db/src/admin/role-bootstrap.ts).
-  // They must be the very logins the api and the worker sign in with, so nothing else can be made a member.
-  if (value(job.env, 'DATABASE_AUTH') === 'entra') {
-    const user = (text) => {
-      try {
-        return decodeURIComponent(new URL(text).username);
-      } catch {
-        return undefined;
-      }
-    };
-    for (const [setting, app, variables, urlName] of [
-      ['DATABASE_API_LOGIN', 'api', api.env, 'DATABASE_URL'],
-      ['DATABASE_WORKER_LOGIN', 'worker', worker.env, 'WORKER_DATABASE_URL'],
-    ]) {
-      const login = value(job.env, setting);
-      expect(
-        !entry(job.env, setting)?.secretRef && /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(login ?? ''),
-        `job: ${setting} must be the name of the ${app} identity (a plain setting) with DATABASE_AUTH=entra`,
-      );
-      expect(
-        login === undefined || login === user(value(variables, urlName) ?? ''),
-        `job: ${setting} must be the login in ${urlName} of the ${app}`,
-      );
-    }
-    expect(
-      value(job.env, 'DATABASE_API_LOGIN') !== value(job.env, 'DATABASE_WORKER_LOGIN'),
-      'job: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN must name two different logins',
-    );
-  } else {
-    for (const setting of ['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN']) {
-      expect(entry(job.env, setting) === undefined, `job: ${setting} is only for DATABASE_AUTH=entra`);
-    }
-  }
-  // Optional: the password administrator login, which the job gives ADMIN OPTION on the Nexus roles.
-  const adminLogin = entry(job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN');
-  expect(
-    adminLogin === undefined ||
-      (!adminLogin.secretRef &&
-        /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(adminLogin.value ?? '') &&
-        value(job.env, 'DATABASE_AUTH') === 'entra' &&
-        adminLogin.value !== value(job.env, 'DATABASE_API_LOGIN') &&
-        adminLogin.value !== value(job.env, 'DATABASE_WORKER_LOGIN')),
-    'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login (a plain setting, only with DATABASE_AUTH=entra, not an app login)',
-  );
-  const modes = [api, worker, job].map((c) => value(c.env, 'DATABASE_AUTH') ?? 'password');
-  expect(
-    new Set(modes).size === 1,
-    'api, worker and job must sign in to PostgreSQL the same way (DATABASE_AUTH on all three, or on none)',
-  );
+  problems.push(...databaseSignInProblems(environment, { api, worker, job }, { allowPasswordMode }));
 
   // Optional (Q340): the first admin group of a new database. An id in small letters, never a name.
   const bootstrapGroup = entry(job.env, 'NEXUS_BOOTSTRAP_ADMIN_GROUP_ID');
   expect(
     bootstrapGroup === undefined ||
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(bootstrapGroup.value ?? ''),
-    'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters',
+      (!bootstrapGroup.secretRef &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(bootstrapGroup.value ?? '')),
+    'job: NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be a group object id in small letters (a plain setting)',
   );
   // The tenant, the API registration and the web registration are three different ids (docs/08 section 2).
   const ids = ['TENANT_ID', 'API_CLIENT_ID', 'WEB_CLIENT_ID'].map((n) =>
@@ -340,6 +289,169 @@ export function settingProblems(environment, { api, worker, job, web }, { allowP
     expect(token === undefined, 'worker: dev must have no DATOMS_TOKEN (ADR 0005)');
   }
   return problems;
+}
+
+/**
+ * The rules of the PostgreSQL sign-in (Q103 (a), docs/runbooks/database-entra-auth.md), apart from the other
+ * settings so they can be read in one place. Returns the problems; a problem names the setting, never its value.
+ *
+ *  - each container: DATABASE_AUTH is entra or not set; no PGPASSWORD with entra; prod must use entra
+ *    (`allowPasswordMode` lifts that, for the emergency way back);
+ *  - with entra the database URL of an app is a plain setting that passes databaseUrlIsSafe; the job's
+ *    DATABASE_ADMIN_URL is one in both modes (the password mode takes the password from PGPASSWORD);
+ *  - the three containers use the same mode;
+ *  - the logins the job grants to (DATABASE_API_LOGIN, DATABASE_WORKER_LOGIN) exist only with entra, are plain
+ *    names, differ, and are the very logins in the database URLs of the api and the worker;
+ *  - DATABASE_PASSWORD_ADMIN_LOGIN, the login the job gives ADMIN OPTION on the Nexus roles: only with entra, a
+ *    plain name, not a login of an app, and never in prod outside the way back. That it IS the administrator
+ *    login of the server is asked of Azure (databaseServerProblems).
+ */
+export function databaseSignInProblems(environment, { api, worker, job }, { allowPasswordMode = false } = {}) {
+  const problems = [];
+  const expect = (ok, text) => {
+    if (!ok) problems.push(text);
+  };
+  const value = (variables, name) => entry(variables, name)?.value;
+  const mode = (container) => value(container.env, 'DATABASE_AUTH');
+
+  for (const [app, container] of Object.entries({ api, worker, job })) {
+    const variables = container.env;
+    const auth = mode(container);
+    expect(auth === undefined || auth === 'entra', `${app}: DATABASE_AUTH must be entra or not set`);
+    expect(
+      auth !== 'entra' || entry(variables, 'PGPASSWORD') === undefined,
+      `${app}: PGPASSWORD must not be set with DATABASE_AUTH=entra`,
+    );
+    expect(
+      auth === 'entra' || environment !== 'prod' || allowPasswordMode,
+      `${app}: DATABASE_AUTH must be entra in prod (database-entra-auth.md; the way back needs ALLOW_DATABASE_PASSWORD_MODE=true)`,
+    );
+    if (auth !== 'entra') continue;
+    for (const name of DATABASE_URLS) {
+      const setting = entry(variables, name);
+      if (setting === undefined) continue;
+      expect(
+        !setting.secretRef && databaseUrlIsSafe(setting.value),
+        `${app}: ${name} ${SAFE_URL} with DATABASE_AUTH=entra`,
+      );
+    }
+  }
+  expect(
+    !entry(job.env, 'DATABASE_ADMIN_URL')?.secretRef && databaseUrlIsSafe(value(job.env, 'DATABASE_ADMIN_URL')),
+    `job: DATABASE_ADMIN_URL ${SAFE_URL}`,
+  );
+  const modes = [api, worker, job].map((container) => mode(container) ?? 'password');
+  expect(
+    new Set(modes).size === 1,
+    'api, worker and job must sign in to PostgreSQL the same way (DATABASE_AUTH on all three, or on none)',
+  );
+
+  // The job grants the role memberships to the logins it is told (db/src/admin/role-bootstrap.ts). They must be
+  // the very logins the api and the worker sign in with, so nothing else can be made a member.
+  const jobEntra = mode(job) === 'entra';
+  const plainLogin = (setting) => !setting?.secretRef && LOGIN_NAME.test(setting?.value ?? '');
+  if (jobEntra) {
+    const user = (text) => {
+      try {
+        return decodeURIComponent(new URL(text).username);
+      } catch {
+        return undefined;
+      }
+    };
+    for (const [setting, app, variables, urlName] of [
+      ['DATABASE_API_LOGIN', 'api', api.env, 'DATABASE_URL'],
+      ['DATABASE_WORKER_LOGIN', 'worker', worker.env, 'WORKER_DATABASE_URL'],
+    ]) {
+      const login = value(job.env, setting);
+      expect(
+        plainLogin(entry(job.env, setting)),
+        `job: ${setting} must be the name of the ${app} identity (a plain setting) with DATABASE_AUTH=entra`,
+      );
+      expect(
+        login === undefined || login === user(value(variables, urlName) ?? ''),
+        `job: ${setting} must be the login in ${urlName} of the ${app}`,
+      );
+    }
+    expect(
+      value(job.env, 'DATABASE_API_LOGIN') !== value(job.env, 'DATABASE_WORKER_LOGIN'),
+      'job: DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN must name two different logins',
+    );
+  } else {
+    for (const setting of ['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN']) {
+      expect(entry(job.env, setting) === undefined, `job: ${setting} is only for DATABASE_AUTH=entra`);
+    }
+  }
+
+  // Optional: the password administrator login, which the job gives ADMIN OPTION on the Nexus roles.
+  const adminLogin = entry(job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN');
+  if (adminLogin !== undefined) {
+    const appLogins = ['DATABASE_API_LOGIN', 'DATABASE_WORKER_LOGIN'].map((name) =>
+      String(value(job.env, name) ?? '').toLowerCase(),
+    );
+    const name = String(adminLogin.value ?? '');
+    expect(
+      plainLogin(adminLogin) && jobEntra && !appLogins.includes(name.toLowerCase()) && !NEXUS_APP_LOGIN.test(name),
+      'job: DATABASE_PASSWORD_ADMIN_LOGIN must be the name of the administrator login (a plain setting, only with DATABASE_AUTH=entra, not an app login)',
+    );
+    expect(
+      environment !== 'prod' || allowPasswordMode,
+      'job: DATABASE_PASSWORD_ADMIN_LOGIN must not be set in prod: its server has no password administrator (only during the way back, with ALLOW_DATABASE_PASSWORD_MODE=true)',
+    );
+  }
+  return problems;
+}
+
+/**
+ * What Azure says about the PostgreSQL server (read only), against the settings. `servers` is every server of
+ * the resource group: [{ name, passwordAuth, administratorLogin }].
+ *
+ *  - `passwordLogins`, prod only: the server must refuse password logins (postgresLocalLogins = false). The
+ *    way back lifts these, loudly (check);
+ *  - `hard`, never lifted: prod without any server; and, in every environment, a DATABASE_PASSWORD_ADMIN_LOGIN
+ *    that is not the administrator login of the server the job connects to, or a server that takes no password.
+ *    The job gives that login ADMIN OPTION on nexus_migrator, so the setting may only ever name the real
+ *    administrator (the job itself also refuses a login that is not a server administrator).
+ */
+export function databaseServerProblems(environment, { job }, servers) {
+  const list = servers ?? [];
+  const hard = [];
+  if (environment === 'prod' && list.length === 0) {
+    hard.push('postgres: no PostgreSQL server was found in the resource group');
+  }
+  const passwordLogins =
+    environment !== 'prod'
+      ? []
+      : list
+          .filter((server) => server.passwordAuth !== 'Disabled')
+          .map(
+            (server) =>
+              `postgres: password logins are not off on ${server.name} (set postgresLocalLogins = false, database-entra-auth.md section 6)`,
+          );
+  const adminLogin = entry(job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN');
+  if (adminLogin !== undefined) {
+    let host;
+    try {
+      host = new URL(entry(job.env, 'DATABASE_ADMIN_URL')?.value ?? '').hostname.toLowerCase();
+    } catch {
+      host = '';
+    }
+    const server = list.find((s) => typeof s.name === 'string' && host.startsWith(`${s.name.toLowerCase()}.`));
+    if (server === undefined) {
+      hard.push(
+        'job: DATABASE_PASSWORD_ADMIN_LOGIN cannot be checked: the server of DATABASE_ADMIN_URL was not found in the resource group',
+      );
+    } else if (
+      server.passwordAuth !== 'Enabled' ||
+      typeof server.administratorLogin !== 'string' ||
+      server.administratorLogin === '' ||
+      server.administratorLogin !== adminLogin.value
+    ) {
+      hard.push(
+        `job: DATABASE_PASSWORD_ADMIN_LOGIN must be the administrator login of ${server.name}, with password logins on (the template sets it; never set it by hand)`,
+      );
+    }
+  }
+  return { hard, passwordLogins };
 }
 
 /** The job's own container with other arguments. It names secrets (secretRef) and holds no value of one. */
@@ -408,40 +520,35 @@ export function createRelease(
   }
 
   /**
-   * Prod only, read only: the server must refuse password logins (postgresLocalLogins = false). Every
-   * server of the resource group is read, so a name with a uniqueSuffix is found too.
+   * Read only, for dev and prod: every PostgreSQL server of the resource group (so a name with a uniqueSuffix is
+   * found too), with whether it takes passwords and the name of its password administrator.
    */
-  function passwordLoginProblems() {
-    if (environment !== 'prod') return [];
-    const servers =
-      json([
-        ...['postgres', 'flexible-server', 'list', '--resource-group', n.group],
-        ...['--query', '[].{name: name, passwordAuth: authConfig.passwordAuth}'],
-      ]) ?? [];
-    if (servers.length === 0) return ['postgres: no PostgreSQL server was found in the resource group'];
-    return servers
-      .filter((server) => server.passwordAuth !== 'Disabled')
-      .map(
-        (server) =>
-          `postgres: password logins are not off on ${server.name} (set postgresLocalLogins = false, database-entra-auth.md section 6)`,
-      );
-  }
+  const readServers = () =>
+    json([
+      ...['postgres', 'flexible-server', 'list', '--resource-group', n.group],
+      ...['--query', '[].{name: name, passwordAuth: authConfig.passwordAuth, administratorLogin: administratorLogin}'],
+    ]) ?? [];
 
   function check() {
     const state = readState();
     const problems = settingProblems(environment, state, { allowPasswordMode });
-    const passwordLogins = passwordLoginProblems();
+    const server = databaseServerProblems(environment, state, readServers());
+    problems.push(...server.hard);
     if (environment === 'prod' && allowPasswordMode) {
       const mode = entry(state.api.env, 'DATABASE_AUTH')?.value ?? 'password';
       log('**********************************************************************');
       log('WARNING: ALLOW_DATABASE_PASSWORD_MODE=true. Password sign-in to the PROD');
       log('database is accepted for this run (the emergency way back,');
       log(`database-entra-auth.md section 7). The apps sign in with: ${mode}.`);
-      for (const line of passwordLogins) log(`WARNING, accepted: ${line}`);
+      for (const line of server.passwordLogins) log(`WARNING, accepted: ${line}`);
+      if (entry(state.job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN') !== undefined) {
+        log('WARNING, accepted: the migrate job gives the password administrator ADMIN OPTION');
+        log('on the Nexus roles. Take it back after the way back (section 7, last step).');
+      }
       log('Unset it and turn password logins off again as soon as Entra works.');
       log('**********************************************************************');
     } else {
-      problems.push(...passwordLogins);
+      problems.push(...server.passwordLogins);
     }
     if (problems.length > 0) {
       throw new ReleaseError(`unsafe settings, nothing was changed:\n- ${problems.join('\n- ')}`);
