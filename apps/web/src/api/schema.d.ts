@@ -5175,7 +5175,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description CSV, one row per bucket (a header row first). Text cells are guarded against formula injection. */
+            /** @description CSV in UTF-8, one row per bucket (a header row first). The file starts with a UTF-8 byte order mark (the bytes EF BB BF), so Excel shows non-ASCII names correctly; a reader that does not strip it finds it before the first header name. Text cells are guarded against formula injection. */
             200: {
                 headers: {
                     [name: string]: unknown;
