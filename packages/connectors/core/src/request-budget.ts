@@ -366,10 +366,15 @@ export class RequestBudget<C extends string = string> {
 
   private effective(limit: number | undefined): number | undefined {
     if (limit === undefined) return undefined;
+    // Floating point: a product can land just below the whole number (100 * 0.29 = 28.999…, floored to 28).
+    // The error is at most one request and always on the safe, lower side, so it is left as it is.
     return Math.max(1, Math.floor(limit * this.currentShare));
   }
 
   private decide(state: ClassState, now: number): RequestBudgetDecision {
+    // Cost: `prune` and `sum` each walk the day's minute entries (at most about 1,440 per class) on every
+    // request, and `sum` runs a second time on a daily refusal. That is fine at the volumes here (800 requests
+    // a minute). If it ever shows up in a profile, keep a running total beside the map instead.
     this.prune(state, now);
     if (state.pausedUntilMs > now) return refuse('retry_after', state.pausedUntilMs, now);
 

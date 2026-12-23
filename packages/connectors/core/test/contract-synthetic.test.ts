@@ -17,6 +17,7 @@ import {
   SyntheticModelSourceConnector,
   cameraCatalogueFromPages,
   cameraCatalogueViolations,
+  DAILY_FACT_TIME_ZONE,
   dailyFactPageViolations,
   dailyFactReadViolations,
   dailyFactViolations,
@@ -327,6 +328,13 @@ describe('the contract checks refuse a page that breaks the rules', () => {
       dailyFactPageViolations({ ...page, punches: [] } as SourceDailyFactPage, context),
     ).toEqual(['page: unknown keys punches']);
     expect(dailyFactPageViolations({ ...page, timeZone: 'Dubai time' }, context)).toHaveLength(1);
+    // Q395: a real zone that is not Asia/Dubai is refused with the code time_zone_mismatch.
+    for (const timeZone of ['UTC', 'Asia/Riyadh', 'Europe/London']) {
+      const found = dailyFactPageViolations({ ...page, timeZone }, context);
+      expect(found, timeZone).toHaveLength(1);
+      expect(found[0]).toContain('time_zone_mismatch');
+    }
+    expect(DAILY_FACT_TIME_ZONE).toBe('Asia/Dubai');
     expect(dailyFactPageViolations({ ...page, attempts: -1 }, context)).toHaveLength(1);
     expect(dailyFactReadViolations([page, { ...page, facts: [] }], context).join()).toContain(
       'completed twice',

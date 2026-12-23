@@ -157,6 +157,9 @@ export function dailyFactViolations(
   return out;
 }
 
+/** The only zone a daily fact page may be in: fromDay, toDay and stored days are Dubai calendar days (Q395). */
+export const DAILY_FACT_TIME_ZONE = 'Asia/Dubai';
+
 /** The rules one page breaks, facts included. */
 export function dailyFactPageViolations(
   page: SourceDailyFactPage,
@@ -166,6 +169,12 @@ export function dailyFactPageViolations(
   const extra = extraKeys(page, DAILY_FACT_PAGE_KEYS);
   if (extra.length > 0) out.push(`page: unknown keys ${extra.join(', ')}`);
   if (!isTimeZone(page.timeZone)) out.push('page: timeZone is not an IANA time zone');
+  else if (page.timeZone !== DAILY_FACT_TIME_ZONE) {
+    // Q395: window days and stored days are Dubai days; the job refuses any other page.
+    out.push(
+      `page: time_zone_mismatch (timeZone is ${page.timeZone}, not ${DAILY_FACT_TIME_ZONE})`,
+    );
+  }
   if (!isCount(page.invalidRows)) out.push('page: invalidRows is not a count');
   if (!isCount(page.attempts)) out.push('page: attempts is not a count');
   if (!Array.isArray(page.facts)) return [...out, 'page: facts is not an array'];

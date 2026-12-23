@@ -54,7 +54,7 @@ A page:
 
 | Field           | Meaning                                                                                                          |
 | --------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `timeZone`      | The IANA zone the `day` values are in.                                                                           |
+| `timeZone`      | The IANA zone the `day` values are in, stated honestly. It must be `Asia/Dubai` (see below).                     |
 | `facts`         | The counts (below).                                                                                              |
 | `completedDays` | The site and day pairs whose read became complete with this page. May carry the source's own `final` flag and update time. |
 | `invalidRows`   | Source rows dropped as unusable (count only).                                                                    |
@@ -75,6 +75,8 @@ A fact (`SourceDailyFact`):
 | `sourceUpdatedAt` | The source's own update time, when it has one. Only with it does the module count toward a project's blink.                     |
 
 **Complete reads only.** A site and day is complete only when a page lists it in `completedDays`. Then, and only then, the job replaces the stored day. A pair with a marker and no facts is an empty day the source reported (stored as 0). A pair with no marker was not read and changes nothing. An error thrown later does not take back a marker already given.
+
+**Days are Dubai days (Q395, answered 2026-12-23).** `fromDay` and `toDay` of the window are Dubai calendar days (CLAUDE.md hard rule 9), whatever zone the source works in: the connector asks the source for the matching span. A page whose `timeZone` is not `Asia/Dubai` is refused with the code `time_zone_mismatch`: nothing of it is stored, and the run is `partial` with that reason. A day of another zone cannot be re-labelled as a Dubai day, and Nexus does not split or re-add a source's daily count. The contract test fails a connector that returns such a page.
 
 **When a day is final** (Q380, answered by the orchestrator, 2026-12-23; ADR 0020 decision 13 as amended). At the close time (`trips.close_time_local` = 00:30, `manpower.close_time_local` = 02:00, Dubai) the worker writes yesterday's facts as **provisional**. A day becomes **final** when the source marks it final, or after the settle window: the per-source setting `<module>.settle_days`, default 2. A late change inside the window updates the provisional day. After final, a change is logged as a data issue and is never applied silently. Provisional is `is_final = false` and ledger state `open`; it is shown as provisional, never guessed. The job (P2-14) applies this; the connector only passes the source's marker on (`final` on the completion marker). A change the source reports for a day that is already final is written by the worker to the existing phase 1 data-issue table (`events.data_issue`, the one behind `DataIssueApiInsert`) with a new issue kind for "changed after final"; the stored day is not changed. P2-14 adds the kind in its migration (Q380, orchestrator 2026-12-23).
 

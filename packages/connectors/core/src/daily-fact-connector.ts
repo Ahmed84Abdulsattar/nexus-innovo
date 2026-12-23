@@ -79,7 +79,11 @@ export interface SourceDailyFactDay {
 
 /** One page of a daily facts read. */
 export interface SourceDailyFactPage {
-  /** The IANA time zone the `day` values are in, as the source states it or as the connector is set up. */
+  /**
+   * The IANA time zone the `day` values are in, as the source states it or as the connector is set up. Stated
+   * honestly, never re-labelled. Nexus stores Dubai days only (Q395): a page whose zone is not `Asia/Dubai` is
+   * refused by the job with the code `time_zone_mismatch`. Nothing of it is stored and the run is partial.
+   */
   timeZone: string;
   facts: SourceDailyFact[];
   /** The site and day pairs whose read became complete with this page. */
@@ -90,7 +94,10 @@ export interface SourceDailyFactPage {
   attempts: number;
 }
 
-/** The days to read, both ends inclusive, as calendar dates `YYYY-MM-DD`. With `siteExternalId`: that site only. */
+/**
+ * The days to read, both ends inclusive, as calendar dates `YYYY-MM-DD`. They are DUBAI calendar days
+ * (Asia/Dubai), whatever zone the source works in (Q395). With `siteExternalId`: that site only.
+ */
 export interface DailyFactWindow {
   fromDay: string;
   toDay: string;

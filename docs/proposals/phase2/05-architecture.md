@@ -288,7 +288,7 @@ flowchart TB
 - The worker never imports a connector package by name in a job. A job gets its connector through the interface, as today (`worker-connector.ts`).
 - `bim-check` reads `bim-incoming`, writes `bim-served`, and asks ArcGIS about a published layer.
 - `maintenance` (built) also expires old drafts and purges their incoming blobs.
-- **The testing kit is test-only.** `packages/connectors/core/testing` holds synthetic connectors and fixtures for the contract tests. It is a dev dependency. A lint rule forbids importing it from `apps/` source, and no setting can load it at run time.
+- **The testing kit is test-only.** `packages/connectors/core/testing` holds synthetic connectors and fixtures for the contract tests. It is a dev dependency. A lint rule forbids importing it from `apps/` source, and no setting can load it at run time. **Amended 2026-12-23 (P2-04):** the kit is not a dev dependency but a sub-path export of the core package, `@nexus/connectors-core/testing`, because the worker needs the core package at run time. It is kept out of run time by the lint rule (banned in every file except tests and the kit), by `files: ["dist"]` in the package (the kit is outside `dist`, so the image does not get it) and by `.dockerignore`.
 
 **Job isolation (hard rule 17, proposed).** One slow source must never delay the 60 s DATOMS poll.
 
