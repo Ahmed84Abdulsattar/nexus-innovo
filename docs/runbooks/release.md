@@ -135,7 +135,7 @@ While the worker is stopped, no DATOMS value is read. The live map shows old val
 
 ### 5.1 The migrate job did not succeed
 
-"Failed" does **not** mean "nothing changed". The job first commits all pending migrations together, then writes the environment marker and the grants (`db/src/admin/migrate.ts`). If it stops between these steps, the tables are new and the job still says `Failed`. An old worker could then write wrong values, so the release leaves it stopped. Do not just switch it on.
+"Failed" does **not** mean "nothing changed". The job first does its role steps (`db/src/admin/role-bootstrap.ts`; idempotent), then commits all pending migrations together, then writes the environment marker and the grants, then maps the first admin group when it is asked to (`db/src/admin/migrate.ts`). If it stops between these steps, the tables are new and the job still says `Failed`. An old worker could then write wrong values, so the release leaves it stopped. Do not just switch it on.
 
 1. Look at the job: `az containerapp job execution list -g rg-nexus-<env> -n caj-nexus-<env>-migrate -o table`. If it is still running, wait: never start a second one.
 2. Read its log (above). It names the step and the error.
@@ -143,6 +143,14 @@ While the worker is stopped, no DATOMS value is read. The live map shows old val
    - **The new migration is not there:** nothing was changed. A backend developer may switch the old worker on again, so users get fresh values while you repair the cause.
    - **The new migration is there:** the database is new. Keep the old worker stopped. Repair the cause and release again; the job skips what is done and finishes the marker and the grants.
 4. Never change `pgmigrations` by hand (`runbook.md` 7.5).
+
+Messages of the job that have their own answer:
+
+| The log says | State | What to do |
+|---|---|---|
+| `admin bootstrap: expected exactly one role with admin.users.manage and all projects, found N. Nothing was changed; map the admin group by hand.` | The migrations of this run **are** in the database (step 3, second case: keep the old worker stopped). No group was mapped, so nobody is an admin yet | The role seed of the migrations is wrong, not the deployment: the job maps the group only when exactly one role may manage users in all projects, and it only asks when a row would be written. Tell the backend owner. Either correct the roles with a new migration and release again, or the backend owner adds the one `access.group_role` row by hand and the read-back of `entra-app-registration.md` section 6 is done on the next run of the job (it logs the mappings every time) |
+| A message about `APP_ENV`, the environment marker or `--confirm-database` | Nothing was changed where the database was already marked | `db/README.md` |
+| `Could not make this login a member of ...`, `The login named by DATABASE_PASSWORD_ADMIN_LOGIN is not an administrator login of this server` | No migration was started | `database-entra-auth.md` section 9 |
 
 ## 6. Known limits
 
@@ -203,7 +211,7 @@ Each one has a test in `infra/scripts/*.test.mjs` unless it says otherwise. "Don
 - [ ] **Info, deployment token of the Static Web App:** it does not expire, and whoever can read it can replace the whole web app. The pipeline reads it for each release and stores it nowhere. Decide who may read it. Renew it after any suspicion: `az staticwebapp secrets reset-api-key`.
 - [ ] **Weekly scan: the environment `scan` and its identity exist** (section 2 steps 2, 3, 4 and 6), and somebody has looked at the role list of that identity: AcrPull on the dev registry, nothing else. Until then `weekly-scan` fails after the first release, on purpose.
 - [ ] **Sign-in: the Entra registrations exist and `entra-app-registration.md` section 7 passed on dev.**
-- [ ] **Sign-in: the first admin mapping is in the database (Q340),** and a second person read it back (`azure-environment.md` 4.1 step 8, `entra-app-registration.md` section 6).
+- [ ] **Sign-in: the first admin mapping is in the database (Q340),** and a second person read it back (`azure-environment.md` 4.1 step 4.4, `entra-app-registration.md` section 6).
 - [ ] **Sign-in (Q341): before the first prod release, compare by hand that `PROD_ENTRA_WEB_CLIENT_ID` differs from `DEV_ENTRA_WEB_CLIENT_ID` and the prod `entraApiClientId` differs from the dev one.** No check does this: each environment sees only its own ids.
 - [ ] **Sign-in: `aud` narrowed to the form the real token has (Q29).**
 - [x] **Q290** answered: `deploy-dev` is started by hand until three releases to dev by hand went well, one after the other. Then the trigger on a merge to `main` is added, in its own pull request.

@@ -7,7 +7,7 @@ PostgreSQL 16, native partitions and Nexus rollup tables, one extension (`pg_trg
 | `schema.sql` | Reference schema: the **target state**. Every migration run must end here. |
 | `migrations/NNNN_name.sql` | node-pg-migrate SQL files with `-- Up Migration` and `-- Down Migration`. |
 | `roles.sql` | Roles and grants (least privilege). Applied by `pnpm db:migrate` after every run. |
-| `seeds/` | `datoms-parameters.sql` (every env), `dev-roles.sql` (local, dev), `dev-sample-projects.sql` (local, dev: ten fictional projects and demo project access), `dev-login-roles.sql` (local only), `scale-100-sites.ts` (benchmark). |
+| `seeds/` | `datoms-parameters.sql` (every env), `dev-roles.sql` (local, dev: demo group mappings; the demo admin group only where the marker says `local`, so dev has only the real admin group of the migrate job), `dev-sample-projects.sql` (local, dev: ten fictional projects and demo project access), `dev-login-roles.sql` (local only), `scale-100-sites.ts` (benchmark). |
 | `bench/` | The main-screen queries (`screens.ts`) and how to run the benchmark. |
 | `src/` | `@nexus/db`: `urls.ts` (which URL a process uses), `entra-auth.ts` (`DATABASE_AUTH=entra`: sign-in with a managed identity token in Azure, `docs/runbooks/database-entra-auth.md`), `kysely.ts` (`createDatabase`), `types.ts` (**generated**), `admin/` (migrate, seed, check), `testing.ts` (test databases). |
 | `scripts/` | The entry points behind the `pnpm db:*` commands. |

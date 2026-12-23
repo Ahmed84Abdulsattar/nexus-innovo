@@ -69,7 +69,7 @@ nexus/
 │   │   ├── urls.ts, kysely.ts        # which URL a process uses (+ TLS rule); the typed query builder
 │   │   ├── entra-auth.ts             # DATABASE_AUTH: sign-in with a managed identity token (Azure, Q103)
 │   │   ├── site-retire.ts            # the miss rule of a site record, shared by the worker and the admin action (D21-06j)
-│   │   ├── admin/                    # migrate, seed, check, codegen, guards (used by scripts and tests only)
+│   │   ├── admin/                    # migrate, role-bootstrap (the server-wide role steps of a migrate run), bootstrap-admin (first admin group), seed, check, codegen, guards (used by scripts and tests only)
 │   │   └── testing.ts                # @nexus/db/testing: createTestDatabase() for integration tests
 │   ├── scripts/                      # entry points of pnpm db:migrate | db:seed | db:check | codegen
 │   ├── test/                         # database tests (need TEST_DATABASE_ADMIN_URL; skipped locally without it, an error in CI)

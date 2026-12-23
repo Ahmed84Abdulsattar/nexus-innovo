@@ -166,7 +166,7 @@ Settings that must stay **unset** in dev and prod: `AUTH_MODE` (the default is E
 A new database knows no group, so nobody is an admin and the admin screen cannot be used to add the first mapping. The migrate job adds it (Q340, decided 2026-12-22). Nobody types SQL for this.
 
 1. Set the deployment parameter `bootstrapAdminGroupId` to the object id of `Nexus-Admins` (small letters) and run the template (`azure-environment.md` 4.2). The migrate job then has the setting `NEXUS_BOOTSTRAP_ADMIN_GROUP_ID`.
-2. Run the migrate job (a release does). Its log has one line that starts with `admin bootstrap:`.
+2. Run the migrate job (a release does). Its log has lines that start with `admin bootstrap:`: one that says what was done, then the read-back.
 
    | Line | Meaning |
    |---|---|
@@ -174,17 +174,15 @@ A new database knows no group, so nobody is an admin and the admin screen cannot
    | `group … is already mapped to "admin". Nothing to do.` | A later run. Expected. |
    | `IGNORED. … already exist` or `IGNORED. Group … is already mapped to …` | The job **never changes an existing mapping**. Nothing was changed. Fix the mapping in Nexus, or correct the parameter. |
    | The job fails with `NEXUS_BOOTSTRAP_ADMIN_GROUP_ID must be the object id of an Entra group` | The value is not a GUID (a name, braces, all zeros). Nothing was changed, no migration ran. |
+   | The job fails with `expected exactly one role with admin.users.manage and all projects, found N` | Only when a row would have been written. No group was mapped; the migrations of the run are in. `release.md` section 5.1. |
+   | `read-back: 1 admin group mapping(s) in this database.` then `read-back: group … is mapped to "admin"` | What the database holds after the commit. Logged on every run, whatever the line above says. This is what step 3 compares. |
+   | `read-back: 0 admin group mapping(s) …` or `read-back: 2 … (exactly 1 is expected after a first set-up).` | Nobody, or more than one group, is an admin. Step 3 fails. |
 
-3. **Read it back. This step is mandatory, and a second person checks the result.** With the database tools of `azure-environment.md`, run:
+3. **Read it back. This step is mandatory, and a second person checks the result.** The job reads the mappings back itself, after its commit, and writes them to its log: nobody runs SQL for this, and no identity is given rights on the tables for it (the `ops` identity of the set-up has none). Read the newest `admin bootstrap: read-back:` lines of the job in Log Analytics (`azure-environment.md` 4.1 step 4.4 has the query). They hold a group id and a role code, nothing about a person.
 
-   ```sql
-   SELECT gr.entra_group_id, gr.role_code, gr.created_at
-     FROM access.group_role gr
-    WHERE gr.role_code IN (SELECT role_code FROM access.role_permission
-                            WHERE permission_key = 'admin.users.manage');
-   ```
+   There must be **exactly one mapping** (`read-back: 1 admin group mapping(s) in this database.`), and the id in the line `read-back: group <id> is mapped to "admin"` must be, letter by letter, the object id of `Nexus-Admins` that Innovo IT sent (value 5). The second person compares it with IT's message, not with the parameter file. A wrong id here makes the members of some other group administrators of Nexus. Zero mappings, two, another id, or no such lines at all: stop, nobody signs in, find the cause.
 
-   The answer must be **exactly one row**, and its `entra_group_id` must be, letter by letter, the object id of `Nexus-Admins` that Innovo IT sent (value 5). The second person compares it with IT's message, not with the parameter file. A wrong id here makes the members of some other group administrators of Nexus. Zero rows, two rows or another id: stop, nobody signs in, find the cause.
+   This holds on dev too. The dev seed (`db/seeds/dev-roles.sql`) maps its demo groups to the other roles there, but adds its demo **admin** group only to a database marked `local`: on dev the only admin group is the real one. (Before 2026-12-23 the seed added it on dev as well. A dev database seeded before then still holds that demo mapping, and the job then says `IGNORED`: the backend owner removes the demo row before the set-up goes on.)
 4. Write in the handover who set the parameter, who read it back and when.
 5. After the read-back passed, the parameter may stay: later runs change nothing. To move the admin role to another group, use Nexus (add the new mapping, then remove the old one), never this parameter.
 
