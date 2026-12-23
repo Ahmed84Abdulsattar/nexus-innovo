@@ -509,8 +509,8 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
   const database = { regexTarget: 'line' };
   const login = ci.filter((line) => line.includes('postgres://postgres:'));
   assert.equal(login.length, 2);
-  assert.match(ci[36], /TEST_DATABASE_ADMIN_URL: postgres:/);
-  assert.match(ci[55], /DATABASE_ADMIN_URL: postgres:/);
+  assert.match(ci[39], /TEST_DATABASE_ADMIN_URL: postgres:/);
+  assert.match(ci[58], /DATABASE_ADMIN_URL: postgres:/);
   const dbRule = rules.find((r) => r.id === 'nexus-database-url-password');
   assert.equal(dbRule.allow.find((a) => a.regexes.length > 0).target, database.regexTarget);
   for (const line of login) {
