@@ -9,6 +9,7 @@ import type { MaterialsSheetColumnMap } from '../src/index.js';
 import {
   HEADER,
   MAP,
+  DATE_STYLE,
   SMALL_MAP,
   asParsed,
   asRefused,
@@ -19,7 +20,6 @@ import {
   parse,
   sheetXml,
   xlsx,
-  xlsxWith,
 } from './helpers.js';
 
 describe('a good workbook', () => {
@@ -117,14 +117,16 @@ describe('a good workbook', () => {
   });
 
   it('reads rich text and hyperlink cells as their text', async () => {
-    const bytes = await xlsxWith((workbook) => {
-      const sheet = workbook.addWorksheet('List');
-      sheet.addRow(['Serial No', 'Package', 'Status']);
-      sheet.addRow([
-        { richText: [{ text: 'LL-' }, { font: { bold: true }, text: '9' }] },
-        { text: 'Facade', hyperlink: 'https://example.invalid/facade' },
-        'Ordered',
-      ]);
+    const bytes = await xlsx({
+      rows: [
+        ['Serial No', 'Package', 'Status'],
+        [
+          { richText: [{ text: 'LL-' }, { text: '9' }] },
+          { text: 'Facade', hyperlink: 'https://example.invalid/facade' },
+          'Ordered',
+        ],
+      ],
+      after: '<hyperlinks><hyperlink ref="B2" r:id="rId1"/></hyperlinks>',
     });
     const [row] = asParsed(await parse(bytes, { columnMap: SMALL_MAP })).rows;
     expect(row).toMatchObject({ serialNo: 'LL-9', package: 'Facade' });
@@ -288,9 +290,34 @@ describe('row and column errors', () => {
   });
 
   it('unknown_column never carries more of a header cell than a column name may hold', async () => {
-    const bytes = await xlsx([[...HEADER, `bad\u0007 ${'h'.repeat(500)}`], goodRow('A-1')]);
+    const bytes = await xlsx([[...HEADER, `bad_x0007_ ${'h'.repeat(500)}`], goodRow('A-1')]);
     const [error] = asRejected(await parse(bytes)).rowErrors;
     expect(error?.column).toBe(`bad ${'h'.repeat(116)}`);
+  });
+
+  it('required and duplicate_serial see a cell whose text comes out empty or unreadable', async () => {
+    // A number far outside any calendar, with a date format: not a date, and not text either.
+    const notADate = { xml: `<c r="REF" s="${DATE_STYLE}"><v>1e300</v></c>` };
+    const twice = await xlsx([HEADER, [notADate, 'P', 'S'], [notADate, 'P', 'S']]);
+    expect(asRefused(await parse(twice))).toEqual({
+      outcome: 'refused',
+      reason: 'unreadable_cell',
+      at: { row: 2, column: 'Serial No' },
+    });
+    // The same cell in a date column is a bad date.
+    const inDate = await xlsx([HEADER, ['A-1', 'P', 'S', '', '', '', notADate]]);
+    expect(asRejected(await parse(inDate)).rowErrors).toEqual([
+      { row: 2, column: 'Order date', code: 'bad_date' },
+    ]);
+    // A date before year 1 in a text column cannot be written as text.
+    const negative = { xml: `<c r="REF" s="${DATE_STYLE}"><v>-800000</v></c>` };
+    const old = await xlsx([HEADER, ['A-1', negative, 'S']]);
+    expect(asRefused(await parse(old)).at).toEqual({ row: 2, column: 'Package' });
+    // An empty string from a formula is no value.
+    const empty = await xlsx([HEADER, ['A-1', 'P', { formula: 'IF(1,"","x")', result: '' }]]);
+    expect(asRejected(await parse(empty)).rowErrors).toEqual([
+      { row: 2, column: 'Status', code: 'required' },
+    ]);
   });
 
   it('required: white space only is not a value', async () => {
@@ -337,17 +364,13 @@ describe('row and column errors', () => {
     ]);
   });
 
-  it('too_long counts characters, not UTF-16 units', async () => {
-    const bytes = await xlsx([
-      ['Serial No', 'Package', 'Status'],
-      ['A-1', '🏗'.repeat(10), 'S'],
-    ]);
+  it('too_long counts UTF-16 units, as zod does in the API answer', async () => {
+    const header = ['Serial No', 'Package', 'Status'];
     const limits = { maxCellChars: 10 };
-    asParsed(await parse(bytes, { columnMap: SMALL_MAP, limits }));
-    const over = await xlsx([
-      ['Serial No', 'Package', 'Status'],
-      ['A-1', '🏗'.repeat(11), 'S'],
-    ]);
+    // One of these signs is two units.
+    const fits = await xlsx([header, ['A-1', '🏗'.repeat(5), 'S']]);
+    asParsed(await parse(fits, { columnMap: SMALL_MAP, limits }));
+    const over = await xlsx([header, ['A-1', `${'🏗'.repeat(5)}x`, 'S']]);
     expect(asRejected(await parse(over, { columnMap: SMALL_MAP, limits })).rowErrors).toEqual([
       { row: 2, column: 'Package', code: 'too_long' },
     ]);
@@ -524,22 +547,35 @@ describe('formulas are never evaluated', () => {
     expect(result.rows.map((row) => row.status)).toEqual(texts);
   });
 
-  it('an error value is the word the sheet shows, and a bad date in a date column', async () => {
-    const bytes = await xlsx([
+  it('an error value is never stored as a word: a bad date in a date column, a refusal in a text column', async () => {
+    const inDate = await xlsx([
       HEADER,
       [
         'A-1',
         'P',
-        { formula: 'VLOOKUP(1,A:A,9,0)', result: { error: '#REF!' } },
+        'S',
         '',
         '',
         '',
         { formula: '1/0', result: { error: '#DIV/0!' } },
+        { error: '#N/A' },
       ],
     ]);
-    expect(asRejected(await parse(bytes)).rowErrors).toEqual([
+    expect(asRejected(await parse(inDate)).rowErrors).toEqual([
       { row: 2, column: 'Order date', code: 'bad_date' },
+      { row: 2, column: 'Required-on-site date', code: 'bad_date' },
     ]);
+
+    const inText = await xlsx([
+      HEADER,
+      goodRow('A-1'),
+      ['A-2', 'P', { formula: 'VLOOKUP(1,A:A,9,0)', result: { error: '#REF!' } }],
+    ]);
+    expect(asRefused(await parse(inText))).toEqual({
+      outcome: 'refused',
+      reason: 'unreadable_cell',
+      at: { row: 3, column: 'Status' },
+    });
   });
 });
 
@@ -562,12 +598,10 @@ describe('sheets, hidden parts and merged cells', () => {
   });
 
   it('reads hidden rows and hidden columns of the visible sheet (a filter left on)', async () => {
-    const bytes = await xlsxWith((workbook) => {
-      const sheet = workbook.addWorksheet('List');
-      sheet.addRow(HEADER);
-      sheet.addRow(goodRow('A-1'));
-      sheet.addRow(goodRow('A-2')).hidden = true;
-      sheet.getColumn(2).hidden = true;
+    const bytes = await xlsx({
+      rows: [HEADER, goodRow('A-1'), goodRow('A-2')],
+      hiddenRows: [3],
+      before: '<cols><col min="2" max="2" width="9" hidden="1"/></cols>',
     });
     const rows = asParsed(await parse(bytes)).rows;
     expect(rows.map((row) => row.serialNo)).toEqual(['A-1', 'A-2']);
@@ -575,12 +609,14 @@ describe('sheets, hidden parts and merged cells', () => {
   });
 
   it('does not copy the value of a merged cell down', async () => {
-    const bytes = await xlsxWith((workbook) => {
-      const sheet = workbook.addWorksheet('List');
-      sheet.addRow(['Serial No', 'Package', 'Status']);
-      sheet.addRow(['A-1', 'Lifts', 'Ordered']);
-      sheet.addRow(['A-2', null, 'Ordered']);
-      sheet.mergeCells('B2:B3');
+    const bytes = await xlsx({
+      rows: [
+        ['Serial No', 'Package', 'Status'],
+        ['A-1', 'Lifts', 'Ordered'],
+        // A value stored under a merged range, which no spreadsheet shows.
+        ['A-2', 'never shown', 'Ordered'],
+      ],
+      merges: ['B2:B3'],
     });
     expect(asRejected(await parse(bytes, { columnMap: SMALL_MAP })).rowErrors).toEqual([
       { row: 3, column: 'Package', code: 'required' },
@@ -670,8 +706,33 @@ describe('files that are refused', () => {
       at: { row: 3, column: 'Status' },
     });
 
-    // XML cannot hold any other control character, so a workbook cannot either. A `.csv` file can: see
-    // parse-csv.test.ts.
+    // A workbook writes a character XML cannot hold as _xHHHH_. It is read back as that character.
+    const bell = await xlsx([HEADER, ['A-1', 'P', 'S', 'ding_x0007_']]);
+    expect(asRefused(await parse(bell)).at).toEqual({ row: 2, column: 'Description' });
+    const nul = await xlsx([HEADER, ['A_x0000_1', 'P', 'S']]);
+    expect(asRefused(await parse(nul)).at).toEqual({ row: 2, column: 'Serial No' });
+  });
+
+  it('refuses what cannot be seen in a serial number or a status', async () => {
+    const hidden = {
+      'zero width space': 'A-1\u200b',
+      'byte order mark': '\ufeffA-1',
+      'right-to-left override': 'A\u202e1-',
+      'C1 control': 'A-1\u0085',
+      'line separator': 'A-1\u2028',
+    };
+    for (const [what, serial] of Object.entries(hidden)) {
+      const result = asRefused(await parse(await xlsx([HEADER, [serial, 'P', 'S']])));
+      expect(result, what).toMatchObject({
+        reason: 'control_characters',
+        at: { row: 2, column: 'Serial No' },
+      });
+    }
+    const status = await xlsx([HEADER, ['A-1', 'P', 'Deli\u202edereviv']]);
+    expect(asRefused(await parse(status)).at).toEqual({ row: 2, column: 'Status' });
+    // Free text may hold them: only the two fields that are matched exactly are held to this.
+    const free = await xlsx([HEADER, ['A-1', 'P\u200b', 'S', 'note\u200f']]);
+    asParsed(await parse(free));
   });
 
   it('refuses a column map that cannot be used, and says why', async () => {
