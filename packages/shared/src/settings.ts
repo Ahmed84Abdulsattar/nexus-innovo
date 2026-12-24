@@ -282,16 +282,6 @@ export const DATA_ISSUE_SETTING_KEYS = [
   'data_issue.max_per_user_per_hour',
   'data_issue.max_per_user_per_day',
   'data_issue.unread_window_days',
-  // Materials (ADR 0021, migration 0029). The four limits are deploy-only: an admin request must not lift the size of
-  // an upload or the retire guard. The guard refuses the prefix materials. to the API role by name.
-  'materials.max_file_bytes',
-  'materials.max_rows',
-  'materials.max_cell_chars',
-  'materials.retire_confirm_fraction',
-  // The column map of the uploaded list is not a setting of the settings screen either: it is an object, and an admin
-  // changes it only through PUT /v1/admin/materials/column-map (audited, versioned; P2-12). The database guard opens
-  // `materials.column_map.<source>` to the API role by name, with the shape of materialsColumnMapSchema.
-  'materials.column_map.materials_sheet',
 ] as const;
 export type DataIssueSettingKey = (typeof DATA_ISSUE_SETTING_KEYS)[number];
 
