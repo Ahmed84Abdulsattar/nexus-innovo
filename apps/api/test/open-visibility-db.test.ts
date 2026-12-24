@@ -14,6 +14,8 @@ import { type RegisteredHandler, scanHandlers } from './helpers/routes.js';
  * direct role, and a deactivated user per role.
  *
  * What must hold:
+ *   - read-only, with one exception: reporting a data issue (`data_issue.report`, POST /v1/data-issues) is the one
+ *     write every role holds, the default role included (decision Q495);
  *   - viewing: every active caller, with or without a role or a grant, lists and opens every project and its
  *     assets (each route still needs its own permission key, which the seed gives per role);
  *   - a user with no role is a viewer;
@@ -238,6 +240,31 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
       expect(wrong).toEqual([]);
     });
 
+    it('the one write of a user with no role is reporting a data issue: every other non-GET route is 403', async () => {
+      for (const p of [ra.noRole, ra.noGroups]) {
+        const notRefused: string[] = [];
+        let checked = 0;
+        for (const h of handlers) {
+          const method = METHODS[h.httpMethod];
+          // A public route (no sign-in at all) says nothing about what this user may do.
+          if (!method || method === 'GET' || h.policy.kind === 'public') continue;
+          checked += 1;
+          const res = await ra.app.inject({
+            method,
+            url: urlOf(h),
+            payload: {},
+            headers: { authorization: `Bearer ${p.token}` },
+          });
+          if (res.statusCode !== 403) notRefused.push(`${method} ${urlOf(h)}`);
+        }
+        expect(checked, p.key).toBeGreaterThan(12);
+        expect(notRefused, p.key).toEqual(['POST /v1/data-issues']);
+      }
+      // And it wrote nothing: an empty report does not pass validation.
+      const reports = await admin.query(`SELECT 1 FROM events.data_issue`);
+      expect(reports.rowCount).toBe(0);
+    });
+
     it('a viewer, a user with no role and a site user cannot create, change or retire a project', async () => {
       const before = await admin.query<{ n: number; name: string }>(
         `SELECT (SELECT count(*)::int FROM core.project) AS n,
@@ -294,7 +321,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
     });
 
     it('a deactivated user is refused (403) whatever the role', async () => {
-      expect(ra.inactive.length).toBeGreaterThanOrEqual(5);
+      expect(ra.inactive.length).toBeGreaterThanOrEqual(6);
+      // One of them has no role: the default role does not let a deactivated account in.
+      expect(ra.inactive.filter((p) => p.key === '(inactive) (no role)')).toHaveLength(1);
       for (const p of ra.inactive) {
         for (const url of ['/v1/me', '/v1/projects', `/v1/projects/${sample(1)}`]) {
           expect((await get(url, p)).statusCode, `${p.key} ${url}`).toBe(403);

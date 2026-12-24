@@ -252,6 +252,17 @@ export async function createRoleUsersApp(
     directGrant: false,
     token: await sign(testOid(91), undefined, 'S7-04 no groups claim'),
   };
+  // Deactivated and without a role: the default role must not let a deactivated account in (ADR 0024).
+  inactive.push({
+    key: '(inactive) (no role)',
+    roleCodes: defaultCodes,
+    access: unionOf(defaultRoles),
+    active: false,
+    oid: testOid(190),
+    groupIds: [testGroupId(90)],
+    directGrant: false,
+    token: await sign(testOid(190), [testGroupId(90)], 'S7-04 inactive no role'),
+  });
   const directRole = byCode(options.directRole(roles));
   const direct: Principal = {
     key: `(direct ${directRole.code})`,

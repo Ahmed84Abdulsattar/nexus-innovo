@@ -10,6 +10,7 @@ import {
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { setAccessMode } from './helpers/per-project-access.js';
 
 const P1 = '00000000-0000-4000-8000-00000000e001'; // project manager: yes; site user: no
 const DUBAI_TIME_KEYS = [
@@ -253,6 +254,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       expect(res.statusCode).toBe(403);
       expect(res.body).not.toContain('duration_seconds');
+    });
+
+    // The scope rule on PostgreSQL, with the roles limited to their projects again by data (ADR 0024).
+    describe('per-project access (the way back, ADR 0024)', () => {
+      const LIMITED = ['site_user'];
+      const getAs = (url: string, user: string) => api.get(url, user);
+      beforeAll(() => setAccessMode(admin, 'per-project', getAs, LIMITED), 60_000);
+      afterAll(() => setAccessMode(admin, 'open', getAs, LIMITED), 60_000);
+
+      it('out of scope: every endpoint answers 404 (or 403 without the permission), never the metadata', async () => {
+        for (const url of [
+          `/v1/assets/${dg}`,
+          `/v1/assets/${dg}/parameters`,
+          `/v1/assets/${dg}/trend?parameter=calculated_idle_hour&range=day`,
+          `/v1/projects/${P1}/energy/summary`,
+          `/v1/projects/${P1}/energy/assets`,
+        ]) {
+          const res = await api.get(url, 'site_user');
+          // site_user holds every key but explorer.use (the parameters list): 403 there, 404 everywhere else.
+          expect(res.statusCode, url).toBe(url.endsWith('/parameters') ? 403 : 404);
+          expect(res.body).not.toContain('duration_seconds');
+        }
+        const now = Date.now();
+        const res = await post(
+          '/v1/explorer/query',
+          {
+            series: [{ assetId: dg, parameter: 'calculated_idle_hour' }],
+            from: new Date(now - 3_600_000).toISOString(),
+            to: new Date(now).toISOString(),
+          },
+          'site_user',
+        );
+        expect([403, 404]).toContain(res.statusCode);
+        expect(res.body).not.toContain('duration_seconds');
+      });
     });
   },
 );

@@ -8,6 +8,7 @@ import {
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { setAccessMode } from './helpers/per-project-access.js';
 
 const P1 = '00000000-0000-4000-8000-00000000e001'; // project manager: yes; site user: no
 
@@ -157,6 +158,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
         expect((await api.app.inject({ method: 'GET', url })).statusCode, url).toBe(401);
       }
+    });
+
+    // The scope rule on PostgreSQL, with the roles limited to their projects again by data (ADR 0024).
+    describe('per-project access (the way back, ADR 0024)', () => {
+      const LIMITED = ['site_user', 'viewer'];
+      const getAs = (url: string, user: string) => api.get(url, user);
+      beforeAll(() => setAccessMode(admin, 'per-project', getAs, LIMITED), 60_000);
+      afterAll(() => setAccessMode(admin, 'open', getAs, LIMITED), 60_000);
+
+      it('out of scope: 404, never a value or a role', async () => {
+        for (const url of [
+          `/v1/projects/${P1}/energy/summary`,
+          `/v1/projects/${P1}/energy/assets`,
+        ]) {
+          expect((await api.get(url, 'admin')).body, url).toContain('energyRole');
+          for (const user of LIMITED) {
+            const res = await api.get(url, user);
+            expect(res.statusCode, `${user} ${url}`).toBe(404);
+            expect(res.body, `${user} ${url}`).not.toContain('energyRole');
+          }
+        }
+      });
     });
   },
 );

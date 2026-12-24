@@ -28,3 +28,41 @@ export async function usePerProjectAccess(admin: pg.Client | string): Promise<vo
     await client.end();
   }
 }
+
+const OPEN_SQL = [
+  `UPDATE access.role SET all_projects = true WHERE code = ANY ($1::text[])`,
+  `UPDATE access.role SET is_default = (code = 'viewer') WHERE code = ANY ($1::text[])`,
+];
+
+type GetAs = (url: string, user: string) => Promise<{ statusCode: number; json: () => unknown }>;
+
+/**
+ * Switches a RUNNING app's database between per-project access and open visibility, and waits until the app
+ * shows it: the database announces the change (NOTIFY nexus_access) and the API drops its access cache.
+ * `users` are callers with a limited role (project_manager, site_user or viewer); their GET /v1/me must show
+ * `projectScope.all` false for 'per-project' and true for 'open'.
+ *
+ * For a second `describe` in an endpoint test: `beforeAll(() => setAccessMode(admin, 'per-project', get, users))`
+ * and `afterAll(() => setAccessMode(admin, 'open', get, users))`. So the proof that a limited user gets a 404,
+ * and never the value, stays on PostgreSQL next to the test of what open visibility shows (ADR 0024).
+ */
+export async function setAccessMode(
+  admin: pg.Client,
+  mode: 'per-project' | 'open',
+  get: GetAs,
+  users: readonly string[],
+): Promise<void> {
+  if (mode === 'per-project') await admin.query(LIMIT_SQL, [LIMITED_ROLES]);
+  else for (const sql of OPEN_SQL) await admin.query(sql, [LIMITED_ROLES]);
+  const wanted = mode === 'open';
+  for (const user of users) {
+    let seen = false;
+    for (let i = 0; i < 150 && !seen; i += 1) {
+      const res = await get('/v1/me', user);
+      const me = res.statusCode === 200 ? (res.json() as { projectScope?: { all?: boolean } }) : {};
+      seen = me.projectScope?.all === wanted;
+      if (!seen) await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!seen) throw new Error(`access mode ${mode} not seen for ${user}`);
+  }
+}

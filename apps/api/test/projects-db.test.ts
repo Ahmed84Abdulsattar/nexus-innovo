@@ -19,6 +19,7 @@ import { applySecurity, createHttpAdapter } from '../src/common/http/security.js
 import { APP_CONFIG, loadConfig } from '../src/config/env.js';
 import { PostgresProjectsRepository } from '../src/modules/projects/projects.repository.js';
 import type { AccessContext } from '../src/common/auth/access-context.js';
+import { setAccessMode } from './helpers/per-project-access.js';
 
 const sample = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
@@ -543,6 +544,92 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
       } finally {
         await mark('local');
       }
+    });
+  });
+
+  // The scope mechanism on PostgreSQL, with the roles limited to their projects again by data (ADR 0024 "How to
+  // reverse"): the seed grants the project manager four projects, the site user two and the viewer none.
+  describe('per-project access (the way back, ADR 0024)', () => {
+    const LIMITED = ['project_manager', 'site_user', 'viewer'];
+    const getAs = (url: string, user: string) => get(url, user);
+    beforeAll(() => setAccessMode(admin, 'per-project', getAs, LIMITED), 60_000);
+    afterAll(() => setAccessMode(admin, 'open', getAs, LIMITED), 60_000);
+
+    it.each([
+      ['admin', ALL],
+      ['leadership', ALL],
+      ['project_manager', ALL.slice(0, 4)],
+      ['site_user', [sample(2), sample(5)]],
+      ['viewer', []],
+    ])('%s lists exactly their projects', async (user, expected) => {
+      const page = await list('?limit=500', user);
+      expect([...ids(page.items)].sort()).toEqual([...expected].sort());
+      expect(page.nextCursor).toBeNull();
+    });
+
+    it('summary counts only the projects in scope (byState, byDistrict)', async () => {
+      const res = await get('/v1/projects/summary', 'project_manager');
+      expect(res.statusCode).toBe(200);
+      const s = projectSummarySchema.parse(res.json());
+      expect(s.total).toBe(4);
+      expect(s.byState).toEqual([
+        { state: 'active', count: 3 },
+        { state: 'central_store', count: 1 },
+      ]);
+      expect(s.byDistrict.reduce((n, d) => n + d.count, 0) + s.withoutDistrict).toBe(4);
+      expect(s.withoutDistrict).toBe(0);
+      const all = projectSummarySchema.parse((await get('/v1/projects/summary', 'admin')).json());
+      expect(all.total).toBe(10);
+      expect(all.byDistrict).toHaveLength(9);
+      const none = projectSummarySchema.parse((await get('/v1/projects/summary', 'viewer')).json());
+      expect(none).toEqual({
+        total: 0,
+        byState: [],
+        byDistrict: [],
+        withoutDistrict: 0,
+        byType: [],
+        withoutType: 0,
+      });
+    });
+
+    it.each([
+      ['project_manager', sample(10)],
+      ['site_user', sample(1)],
+      ['viewer', sample(1)],
+    ])('%s gets 404, not 403, for %s (out of scope), and never the project', async (user, id) => {
+      const res = await get(`/v1/projects/${id}`, user);
+      expect(res.statusCode).toBe(404);
+      expect(String(res.headers['content-type'])).toContain('application/problem+json');
+      expect(res.body).not.toContain('Sample project');
+      expect((await get(`/v1/projects/${NO_SUCH}`, user)).statusCode).toBe(404);
+    });
+
+    it('?state, ?district and ?q stay inside the scope', async () => {
+      expect(ids((await list('?state=active', 'project_manager')).items).sort()).toEqual(
+        [1, 2, 3].map(sample).sort(),
+      );
+      expect((await list('?state=in_bid', 'site_user')).items).toEqual([]);
+      const summary = projectSummarySchema.parse(
+        (await get('/v1/projects/summary', 'admin')).json(),
+      );
+      const dubai = summary.byDistrict.find((d) => d.district === 'Dubai');
+      expect(ids((await list(`?district=${dubai?.districtId}`, 'site_user')).items)).toEqual([
+        sample(2),
+      ]);
+      expect((await list(`?district=${dubai?.districtId}`, 'viewer')).items).toEqual([]);
+      expect((await list('?q=sample&limit=500', 'site_user')).items).toHaveLength(2);
+      expect((await list('?q=Sample%20project%2010', 'project_manager')).items).toEqual([]);
+      expect((await list('?q=sample', 'viewer')).items).toEqual([]);
+    });
+
+    it('a cursor never widens the scope', async () => {
+      // A cursor copied from an admin page and used by a site user still returns only that user's projects.
+      const first = await list('?limit=1&sort=name', 'admin');
+      const res = await list(
+        `?sort=name&limit=500&cursor=${encodeURIComponent(first.nextCursor as string)}`,
+        'site_user',
+      );
+      expect(ids(res.items)).toEqual([sample(2), sample(5)]);
     });
   });
 });
