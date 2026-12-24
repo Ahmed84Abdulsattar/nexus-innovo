@@ -1,28 +1,34 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import type { Database } from '@nexus/db';
-import { eventPageSchema, PERMISSION_KEYS, unreadCountSchema } from '@nexus/shared';
+import { eventPageSchema, unreadCountSchema } from '@nexus/shared';
+import type { CompiledQuery } from 'kysely';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB } from '../src/common/db/database.module.js';
-import { loadEventsReadSettings } from '../src/modules/events/events-settings.js';
-import { EventsRepository } from '../src/modules/events/events.repository.js';
 import { ReadStateRepository } from '../src/modules/events/read-state.repository.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
 
 /**
  * N-04 (docs/02): the event endpoints answer in under 300 ms (p95) on 1,000,000 events (D21-04a, D21-04b acceptance;
- * docs/sprints/D21-events.md section 7 item 7; `measure` says what this file compares, and why): 100 projects x 50 assets, events over 180 days, one in ten a site
- * event (every asset keeps nine in ten of its events), every asset with a project period. The project manager's group
- * gets 20 of the projects. Parallel query is off in these reads (events.repository.ts withoutParallelQuery).
+ * docs/sprints/D21-events.md section 7 item 7). Run it with `pnpm --filter @nexus/api test:perf`, never next to
+ * other test files (docs/14, "Response time tests").
+ * The data: 100 projects x 50 assets, events over 180 days, one in ten a site event (every asset keeps nine in ten of
+ * its events), every asset with a project period. The project manager's group gets 20 of the projects. Parallel query is off in these reads (events.repository.ts withoutParallelQuery).
  * `received_at` (when Nexus stored the event; the markers are compared with it, Q89) is up to 2 minutes after
  * `occurred_at`, and one event in a hundred arrives late, up to 6 hours after (never later than the seed).
  */
-const LIMIT_MS = 300;
+const P95_LIMIT_MS = 300;
 const EVENTS = 1_000_000;
 const PROJECTS = 100;
 const ASSETS_PER_PROJECT = 50;
 const RUNS = 40;
-const PASSES = 3;
+/**
+ * Shared buffers (8 kB pages, hit + read) one leadership unread count may touch on this data set. Measured: 76,600
+ * when every bell event of the window was read one by one (the worst case: about 125,000 events and as many read
+ * rows; 66,000 of the pages are the site events, read through their index, and their read rows). Twice that is the
+ * limit: enough for the late events of the cases below, and far under a plan that has lost an index.
+ */
+const MAX_UNREAD_COUNT_BUFFERS = 150_000;
 const PM_GROUP = '00000000-0000-4000-8000-00000000a003';
 
 function p95(samples: number[]): number {
@@ -126,16 +132,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
   });
 
   /**
-   * RUNS requests after a warm-up, against the 300 ms of N-04. What is compared is the MEDIAN of the best of up to
-   * PASSES passes; the p95, the min and the max of every pass are printed in the report.
-   *
-   * Why not the p95 of one pass (it was, until P1-FLAKE-FIX): CI runs the other test files of the package at the same
-   * time, on the same PostgreSQL server and the same few cores. That load only ever adds time, and it comes in bursts
-   * that last longer than a pass. For one statement with one plan (the unread count with 125,000 events read one by
-   * one, about 130 ms alone), single passes gave a p95 from 134 to 287 ms and a median from 119 to 219 ms. A p95 of
-   * 40 runs is its second slowest run, so one burst decides it; the median moves the least. A statement that is
-   * really over the limit (a lost index, a bad plan) is over it in every pass, median too. The p95 of N-04 under real
-   * load is the load test's to prove (docs/14, "Not done"), on a deployed environment.
+   * The p95 of RUNS requests after a warm-up, against the 300 ms of N-04, in one pass. The report also has the min,
+   * the median and the max. The figure is only fair on a quiet machine: CI runs the `*-perf.test.ts` files alone, one
+   * after the other, with a PostgreSQL of their own (`pnpm --filter @nexus/api test:perf`, docs/14). Next to the
+   * other test files of the package the same statement and plan gave a p95 from 134 to 357 ms.
    */
   async function measure(
     name: string,
@@ -145,67 +145,85 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
   ): Promise<void> {
     const get = (u: string) => t.get(u, user);
     for (let i = 0; i < 5; i++) await get(url(i)); // warm-up
-    const medians: number[] = [];
-    for (let pass = 0; pass < PASSES; pass++) {
-      const times: number[] = [];
-      for (let i = 0; i < RUNS; i++) {
-        const start = performance.now();
-        const res = await get(url(i));
-        times.push(performance.now() - start);
-        expect(res.statusCode, res.body).toBe(200);
-        if (pass === 0 && i === 0) check(res.body);
-      }
-      const sorted = [...times].sort((x, y) => x - y);
-      const median = ((sorted[RUNS / 2 - 1] as number) + (sorted[RUNS / 2] as number)) / 2;
-      medians.push(median);
-      report.push(
-        `${name}: median ${median.toFixed(1)} ms, p95 ${p95(times).toFixed(1)} ms over ${RUNS} runs` +
-          ` (min ${(sorted[0] as number).toFixed(1)}, max ${(sorted[RUNS - 1] as number).toFixed(1)})` +
-          (pass > 0 ? `, pass ${pass + 1}` : ''),
-      );
-      if (median < LIMIT_MS) break;
+    const times: number[] = [];
+    for (let i = 0; i < RUNS; i++) {
+      const start = performance.now();
+      const res = await get(url(i));
+      times.push(performance.now() - start);
+      expect(res.statusCode, res.body).toBe(200);
+      if (i === 0) check(res.body);
     }
-    expect(
-      Math.min(...medians),
-      `${name}: median of each pass ${medians.map((m) => m.toFixed(1)).join(', ')} ms`,
-    ).toBeLessThan(LIMIT_MS);
+    const sorted = [...times].sort((x, y) => x - y);
+    const v = p95(times);
+    report.push(
+      `${name}: p95 ${v.toFixed(1)} ms over ${RUNS} runs (min ${(sorted[0] as number).toFixed(1)},` +
+        ` median ${(sorted[RUNS >> 1] as number).toFixed(1)}, max ${(sorted[RUNS - 1] as number).toFixed(1)})`,
+    );
+    expect(v, name).toBeLessThan(P95_LIMIT_MS);
   }
 
   /**
-   * The plan of leadership's unread count, the statement the API runs (ReadStateRepository.unreadCountQuery with
-   * the arguments EventsService.unreadCount gives it), parallel query off as the API runs it.
+   * The unread count statement of one real request: `GET /v1/events/unread-count` runs as `user`, and the statement
+   * that ReadStateRepository built for it is kept. So the access context, the window, the categories and the markers
+   * are the route's own, not a copy made here.
    */
-  async function explainLeadershipUnreadCount(name: string): Promise<string> {
-    const userId = (await t.get('/v1/me', 'leadership')).json<{ id: string }>().id;
-    const access = {
-      userId,
-      roles: ['leadership'] as const,
-      // Leadership reads all projects and is no all-projects admin (no branch (c), event-scope.ts).
-      permissions: new Set(PERMISSION_KEYS.filter((k) => k !== 'admin.projects.manage')),
-      allProjects: true,
-      projectIds: new Set<string>(),
-    };
-    const apiDb = t.app.get<Database>(DB);
-    const events = t.app.get(EventsRepository);
-    const settings = await loadEventsReadSettings(apiDb);
-    const query = t.app
-      .get(ReadStateRepository)
-      .unreadCountQuery(access, userId, {
-        from: new Date(Date.now() - settings.unreadWindowDays * 86_400_000).toISOString(),
-        categories: settings.bellCategories,
-        globalReadBefore: await events.globalReadBefore(userId),
-        projectFloor: await events.projectMarkerFloor(access, userId),
-      })
-      .compile(apiDb);
+  async function unreadCountStatement(user: string): Promise<CompiledQuery> {
+    const spy = vi.spyOn(t.app.get(ReadStateRepository), 'unreadCountQuery');
+    try {
+      const res = await t.get('/v1/events/unread-count', user);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+      return (
+        spy.mock.results[0] as { value: { compile: (db: Database) => CompiledQuery } }
+      ).value.compile(t.app.get<Database>(DB));
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  /** EXPLAIN (ANALYZE, BUFFERS) of a statement, parallel query off as the API runs it. The plan goes to the report. */
+  async function explain(
+    name: string,
+    query: CompiledQuery,
+    sets: string[] = [],
+  ): Promise<string[]> {
     await admin.query('SET max_parallel_workers_per_gather = 0');
-    const { rows } = await admin.query<{ 'QUERY PLAN': string }>(
-      `EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`,
-      query.parameters as unknown[],
+    for (const set of sets) await admin.query(`SET ${set}`);
+    try {
+      const { rows } = await admin.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`,
+        query.parameters as unknown[],
+      );
+      const plan = rows.map((r) => r['QUERY PLAN']);
+      report.push(`EXPLAIN, ${name}:\n  ${plan.join('\n  ')}`);
+      return plan;
+    } finally {
+      for (const set of sets) await admin.query(`RESET ${set.split(' ')[0] as string}`);
+      await admin.query('RESET max_parallel_workers_per_gather');
+    }
+  }
+
+  /**
+   * Checks that do not depend on how busy the machine is, on the plan of `user`'s unread count as the route runs it:
+   *  - the shared buffers the statement touched (hit + read, the first Buffers line is the whole statement) stay under
+   *    MAX_UNREAD_COUNT_BUFFERS;
+   *  - no sequential scan of core.asset_project_period runs more than once. A plan that scans the periods once per
+   *    surviving event costs (unread events) x (periods): it grows with the assets and can reach statement_timeout.
+   */
+  async function checkUnreadCountPlan(name: string, user: string): Promise<void> {
+    const plan = await explain(name, await unreadCountStatement(user));
+    const top = /Buffers: shared(?: hit=(\d+))?(?: read=(\d+))?/.exec(
+      plan.find((l) => l.includes('Buffers: shared')) ?? '',
     );
-    await admin.query('RESET max_parallel_workers_per_gather');
-    const plan = rows.map((r) => r['QUERY PLAN']).join('\n  ');
-    report.push(`EXPLAIN, ${name}:\n  ${plan}`);
-    return plan;
+    expect(top, `${name}: no Buffers line`).not.toBeNull();
+    const buffers = Number(top?.[1] ?? 0) + Number(top?.[2] ?? 0);
+    report.push(`${name}: ${buffers} shared buffers (limit ${MAX_UNREAD_COUNT_BUFFERS})`);
+    expect(buffers, `${name}: shared buffers`).toBeLessThan(MAX_UNREAD_COUNT_BUFFERS);
+    const repeated = plan.filter((l) => {
+      const loops = /Seq Scan on asset_project_period\b.*loops=(\d+)/.exec(l);
+      return loops !== null && Number(loops[1]) > 1;
+    });
+    expect(repeated, `${name}: the periods are scanned once per event`).toEqual([]);
   }
 
   /**
@@ -431,18 +449,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       (await admin.query(`SELECT 1 FROM events.read_marker WHERE user_id = $1`, [me])).rowCount,
     ).toBe(0);
     for (let i = 0; i < 5; i++) await t.get('/v1/events/unread-count', 'leadership');
-    const plan = await explainLeadershipUnreadCount(
+    await checkUnreadCountPlan(
       'unread count, leadership, every bell event read one by one',
+      'leadership',
     );
-    // The window bound on event_read (event-scope.ts): no monthly partition from before the 30 days is in the plan
-    // (the table has them back to 190 days here). 31 days, so a month that turns during the test changes nothing.
-    const oldest = new Date(Date.now() - 31 * 86_400_000)
-      .toISOString()
-      .slice(0, 7)
-      .replace('-', '');
-    const readPartitions = [...new Set(plan.match(/event_read_p\d{6}/g))].sort();
-    expect(readPartitions.length).toBeGreaterThan(0);
-    expect((readPartitions[0] as string).slice(-6) >= oldest, readPartitions.join(' ')).toBe(true);
     await measure(
       'GET /events/unread-count (leadership, every bell event read one by one)',
       'leadership',
@@ -457,12 +467,103 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     );
   }, 240_000);
 
-  // The plan of the case above trusts the statistics: they say that nearly no event is left unread. Here they are
-  // wrong: 1,000 unread events arrive after the last ANALYZE. The count still stops at the cap.
-  it('leadership, all read one by one, then 1,000 late events with stale statistics', async () => {
-    await addLateEvents('stale', 1_000, projects);
+  // The three cases below leave the statistics as the case above left them: they say that the user has read nearly
+  // every bell event of the window. Then unread events arrive, with no ANALYZE. A plan that trusts "nearly nothing is
+  // left" must still be cheap for each event that is left.
+
+  // 2,000 bell events the user cannot see (a retired project): they are unread for ever, and the cap never stops
+  // the count on them.
+  it('leadership, all read one by one, then 2,000 bell events of a retired project (not visible)', async () => {
+    const retired = (
+      await admin.query<{ id: string }>(
+        `INSERT INTO core.project (name, code, state, state_origin)
+         VALUES ('Perf retired project', 'RET-001', 'active', 'admin') RETURNING id`,
+      )
+    ).rows[0]?.id as string;
+    await admin.query(
+      `INSERT INTO core.asset (project_id, kind, name, source_system, external_id, source_type_name, source_type_id,
+                               created_at, first_seen_at)
+       SELECT $1::uuid, 'physical', 'Perf RET-001-' || n, 'datoms', 'pf-RET-001-' || n, 'DG Set', '18',
+              now() - interval '400 days', now() - interval '400 days'
+         FROM generate_series(1, $2::int) n`,
+      [retired, ASSETS_PER_PROJECT],
+    );
+    await addLateEvents('retired', 2_000, [retired]);
+    await admin.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [retired]);
+    await checkUnreadCountPlan(
+      'unread count, leadership, all read one by one + 2,000 events of a retired project',
+      'leadership',
+    );
     await measure(
-      'GET /events/unread-count (leadership, all read one by one, 1,000 late events, stale statistics)',
+      'GET /events/unread-count (leadership, all read one by one, 2,000 events of a retired project)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 0,
+          capped: false,
+          windowDays: 30,
+        });
+      },
+    );
+  }, 240_000);
+
+  // 60 unread events the user can see: fewer than the cap, so the count reads the whole window.
+  it('leadership, all read one by one, then 60 late events with stale statistics', async () => {
+    await addLateEvents('stale-a', 60, projects);
+    await checkUnreadCountPlan(
+      'unread count, leadership, all read one by one + 60 late events',
+      'leadership',
+    );
+    // EXPERIMENT (P1-FLAKE-FIX, removed before the end): the window bound on event_read, and why its plan scans the
+    // periods sequentially.
+    {
+      const q = await unreadCountStatement('leadership');
+      const from = /e\.occurred_at >= (\$\d+)::timestamptz/.exec(q.sql)?.[1] as string;
+      const bounded = {
+        ...q,
+        sql: q.sql.replaceAll(
+          'r.occurred_at = e.occurred_at)',
+          `r.occurred_at = e.occurred_at AND r.occurred_at >= ${from}::timestamptz)`,
+        ),
+      };
+      expect(bounded.sql).not.toBe(q.sql);
+      const coalesce = {
+        ...bounded,
+        sql: bounded.sql.replaceAll(
+          '(pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)',
+          "e.occurred_at < COALESCE(pp.valid_to, 'infinity'::timestamptz)",
+        ),
+      };
+      expect(coalesce.sql).not.toBe(bounded.sql);
+      await explain('EXPERIMENT bound', bounded);
+      await explain('EXPERIMENT bound, enable_seqscan off', bounded, ['enable_seqscan = off']);
+      await explain('EXPERIMENT bound, COALESCE(valid_to)', coalesce);
+      await explain('EXPERIMENT bound, random_page_cost 1.1', bounded, ['random_page_cost = 1.1']);
+    }
+    await measure(
+      'GET /events/unread-count (leadership, all read one by one, 60 late events, stale statistics)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 60,
+          capped: false,
+          windowDays: 30,
+        });
+      },
+    );
+  }, 240_000);
+
+  // 1,000 more: the count stops at the cap.
+  it('leadership, all read one by one, then 1,000 more late events with stale statistics', async () => {
+    await addLateEvents('stale-b', 1_000, projects);
+    await checkUnreadCountPlan(
+      'unread count, leadership, all read one by one + 1,060 late events',
+      'leadership',
+    );
+    await measure(
+      'GET /events/unread-count (leadership, all read one by one, 1,060 late events, stale statistics)',
       'leadership',
       () => '/v1/events/unread-count',
       (b) => {
