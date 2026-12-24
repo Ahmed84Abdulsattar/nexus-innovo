@@ -360,13 +360,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
         const first = await list('?q=long-1&limit=1');
         expect(ids(first.items)).toEqual([long]);
         expect(first.nextCursor).toBeNull();
-        // Sorted after every plain name and before the nameless site.
-        const page = await list('?status=all&limit=5');
-        expect(ids(page.items).at(-1)).toBe(long);
-        expect(page.nextCursor!.length).toBeGreaterThan(2048);
-        expect(page.nextCursor!.length).toBeLessThanOrEqual(SOURCE_NAME_CURSOR_MAX);
-        const next = await list(`?status=all&limit=5&cursor=${page.nextCursor}`);
-        expect(ids(next.items)).toEqual([unnamed]);
+        // Where such a name sorts among the plain ones is the collation's business (glibc and Windows differ), so
+        // walk from the start one site at a time: the page that ends with the long name hands out the long cursor.
+        const seen: string[] = [];
+        let afterLong: string | null = null;
+        let cursor: string | null = null;
+        do {
+          const page: Awaited<ReturnType<typeof list>> = await list(
+            `?status=all&limit=1${cursor ? `&cursor=${cursor}` : ''}`,
+          );
+          expect(page.items).toHaveLength(1);
+          seen.push(...ids(page.items));
+          if (page.items[0]!.id === long) afterLong = page.nextCursor;
+          cursor = page.nextCursor;
+          expect(seen.length).toBeLessThanOrEqual(6);
+        } while (cursor);
+        // The cursor made from the long name went back in and the walk went on: no gap and no duplicate.
+        expect(afterLong!.length).toBeGreaterThan(2048);
+        expect(afterLong!.length).toBeLessThanOrEqual(SOURCE_NAME_CURSOR_MAX);
+        expect(seen).toHaveLength(6);
+        expect(seen).toContain(long);
+        expect(seen.filter((id) => id !== long)).toEqual([
+          alpha,
+          beta,
+          gamma,
+          unlinkedSite,
+          unnamed,
+        ]);
+        // A name of any kind sorts before the site without one.
+        expect(seen.at(-1)).toBe(unnamed);
+        // The same cursor with a larger page: everything after the long name, in the same order.
+        const rest = await list(`?status=all&limit=5&cursor=${afterLong}`);
+        expect(ids(rest.items)).toEqual(seen.slice(seen.indexOf(long) + 1));
+        expect(rest.nextCursor).toBeNull();
       } finally {
         await q(`DELETE FROM core.source_site WHERE id = $1`, long);
       }
