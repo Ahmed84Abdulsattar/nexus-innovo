@@ -349,7 +349,7 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
 3. After one hour (the longest ticket life), deploy again without `TICKET_SECRET_PREVIOUS` and disable the old version of the secret.
 4. Check: a 3D model loads for a signed-in user, before and after step 3.
 
-If the secret leaked, skip `TICKET_SECRET_PREVIOUS`: deploy the new value alone. Every open model viewer gets a 404 once and asks for a new ticket.
+If the secret leaked, skip `TICKET_SECRET_PREVIOUS`: deploy the new value alone and **disable the old Key Vault version at once** (step 4 of the list above), without waiting the hour. Every open model viewer gets a 404 once and asks for a new ticket.
 
 ### 7.7 Restoring a backup [waiting for Azure; to be proven by S8-02]
 
