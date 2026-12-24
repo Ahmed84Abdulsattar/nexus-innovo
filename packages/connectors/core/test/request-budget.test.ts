@@ -608,6 +608,120 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
     expect(r.budget.check('data')).toMatchObject({ allowed: false, reason: 'per_day' });
   });
 
+  it('a budget skips its own snapshot: storing and reading back never counts live requests twice', () => {
+    const r = rig({ api: { perMinute: 500, perDay: 100 } });
+    expect(r.take('api', 10)).toBe(10);
+    // Five store-and-restore cycles in one process. Merged, the count would grow to 20, 30, 40, 50, 60.
+    for (let cycle = 0; cycle < 5; cycle++) {
+      const own = JSON.parse(JSON.stringify(r.budget.snapshot())) as ReturnType<
+        typeof r.budget.snapshot
+      >;
+      expect(typeof own.budgetId).toBe('string');
+      expect(r.budget.restore(own), `cycle ${cycle}`).toBe(false);
+      expect(r.budget.usage('api'), `cycle ${cycle}`).toMatchObject({
+        lastDay: 10,
+        lastMinute: 10,
+      });
+    }
+    // Two budgets never share an id, and a snapshot with no id (the old format) is still merged.
+    const other = rig({ api: { perDay: 100 } });
+    expect(other.budget.snapshot().budgetId).not.toBe(r.budget.snapshot().budgetId);
+    const full = r.budget.snapshot();
+    const oldFormat = { takenAtMs: full.takenAtMs, classes: full.classes };
+    expect(other.budget.restore(oldFormat)).toBe(true);
+    expect(other.budget.usage('api').lastDay).toBe(10);
+  });
+
+  it('a restart chain: B restores A, works, stores and reads its own snapshot back, and reads 13, not 16', () => {
+    const classes = { api: { perMinute: 500, perDay: 100 } };
+    const a = rig(classes);
+    expect(a.take('api', 10)).toBe(10);
+    const fromA = a.budget.snapshot();
+
+    const b = rig(classes);
+    expect(b.budget.restore(fromA)).toBe(true);
+    expect(b.take('api', 3)).toBe(3);
+    expect(b.budget.usage('api').lastDay).toBe(13);
+    const fromB = b.budget.snapshot();
+    expect(fromB.classes['api']?.minuteCounts).toEqual([[M0, 13]]);
+    // B reads back both rows (the one A left and its own): its own is skipped, A's adds nothing new.
+    expect(b.budget.restore(fromB)).toBe(false);
+    expect(b.budget.restore(fromA)).toBe(true);
+    expect(b.budget.usage('api').lastDay).toBe(13);
+
+    // The next process takes both rows, in any order, and also reads 13.
+    for (const rows of [
+      [fromA, fromB],
+      [fromB, fromA],
+    ]) {
+      const c = rig(classes);
+      for (const row of rows) expect(c.budget.restore(row)).toBe(true);
+      expect(c.budget.usage('api').lastDay).toBe(13);
+    }
+  });
+
+  it('the minute window is topped up when the per-minute limit grew between two restores (a changed share)', () => {
+    const r = rig({ api: { perMinute: 10 } }, 0.5);
+    const saved = snap({ api: [[M0, 9]] });
+    // Share 0.5: the limit is 5, so 5 of the 9 requests are placed in the window.
+    expect(r.budget.restore(saved)).toBe(true);
+    expect(r.budget.usage('api')).toMatchObject({ lastDay: 9, lastMinute: 5 });
+    // Share 1: the limit is 10. The same snapshot adds the 4 that were left out, and only those.
+    r.budget.setShare(1);
+    expect(r.budget.restore(saved)).toBe(true);
+    expect(r.budget.usage('api')).toMatchObject({ lastDay: 9, lastMinute: 9 });
+    expect(r.budget.restore(saved)).toBe(true);
+    expect(r.budget.usage('api')).toMatchObject({ lastDay: 9, lastMinute: 9 });
+    expect(r.take('api', 5)).toBe(1);
+  });
+
+  it('what was restored leaves with the 24 hours: a restore after the edge starts from nothing', () => {
+    const r = rig({ api: { perDay: 100 } });
+    const restoredMinutes = (): number[] => [
+      ...(r.budget as unknown as { states: Map<string, { restored: Map<number, unknown> }> }).states
+        .get('api')!
+        .restored.keys(),
+    ];
+    const old = M0 - 23 * HOUR;
+    expect(
+      r.budget.restore(
+        snap({
+          api: [
+            [old, 5],
+            [M0, 2],
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(r.budget.usage('api').lastDay).toBe(7);
+    expect(restoredMinutes()).toEqual([old, M0]);
+
+    // One hour and one minute later the old minute's END is 24 hours old: it has left the window.
+    r.advance(HOUR + MINUTE);
+    expect(r.budget.usage('api').lastDay).toBe(2);
+    expect(restoredMinutes()).toEqual([M0]);
+    // A snapshot that still names the old minute, even with a higher count, brings nothing of it back, and what
+    // is remembered of it is gone: the newer minute is merged as before.
+    expect(
+      r.budget.restore(
+        snap({
+          api: [
+            [old, 8],
+            [M0, 3],
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(r.budget.usage('api').lastDay).toBe(3);
+    expect(restoredMinutes()).toEqual([M0]);
+    expect(r.budget.restore(snap({ api: [[old, 8]] }))).toBe(false);
+
+    // Past the edge of the newer minute too: nothing is left, in the counts or in the memory of restores.
+    r.advance(DAY);
+    expect(r.budget.usage('api').lastDay).toBe(0);
+    expect(restoredMinutes()).toEqual([]);
+  });
+
   it('a pause takes the latest future end, in any order, and a future pause alone is a usable snapshot', () => {
     const r = two();
     const until = (ms: number) => snap({ derivative: [] }, { derivative: ms });

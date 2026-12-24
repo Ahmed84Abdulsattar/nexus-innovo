@@ -14,6 +14,8 @@
  * Not for DATOMS: its credit budget stays in `packages/datoms-client` (docs/07 section 4).
  */
 
+import { randomUUID } from 'node:crypto';
+
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 
@@ -77,6 +79,11 @@ export interface RequestBudgetUsage {
 
 /** The budget's memory in a JSON-safe form, so a job can keep it over a restart (see `snapshot`). */
 export interface RequestBudgetSnapshot {
+  /**
+   * The budget object that wrote the snapshot (a random id, new in every process). `restore` skips a snapshot
+   * that carries its own id. Absent in snapshots written before the id existed: those are merged.
+   */
+  budgetId?: string;
   takenAtMs: number;
   classes: Record<
     string,
@@ -124,6 +131,14 @@ export class RequestBudgetExceededError extends Error {
  * whatever the volume); a whole bucket leaves the window only when its END is 24 h old, so the day count is
  * never too low: a request counts up to one minute longer than exact, never shorter.
  */
+/** What snapshots gave for one minute. */
+interface RestoredMinute {
+  /** The highest count any snapshot gave. */
+  count: number;
+  /** How many entries of `recent` were really pushed for it (never more than the per-minute limit then). */
+  pushed: number;
+}
+
 interface ClassState {
   limits: RequestBudgetClassLimits;
   /** Start times of the requests of the last 60 s, oldest first. At most `perMinute` long when that limit is set. */
@@ -134,7 +149,7 @@ interface ClassState {
    * The part of `minutes` that came from snapshots: per minute, the highest count any snapshot gave. It makes
    * `restore` a merge that can be repeated.
    */
-  restored: Map<number, number>;
+  restored: Map<number, RestoredMinute>;
   pausedUntilMs: number;
 }
 
@@ -169,6 +184,8 @@ export class RequestBudget<C extends string = string> {
   private readonly now: () => number;
   private readonly defaultRetryAfterMs: number;
   private currentShare = 1;
+  /** Names this budget object in its snapshots, so it never takes its own snapshot back. */
+  private readonly budgetId = randomUUID();
 
   constructor(options: RequestBudgetOptions<C>) {
     this.now = options.now ?? Date.now;
@@ -305,15 +322,21 @@ export class RequestBudget<C extends string = string> {
         ...(state.pausedUntilMs > now ? { pausedUntilMs: state.pausedUntilMs } : {}),
       };
     }
-    return { takenAtMs: now, classes };
+    return { budgetId: this.budgetId, takenAtMs: now, classes };
   }
 
   /**
-   * Takes back a snapshot. It is a MERGE that can be repeated: for every minute the budget remembers the highest
-   * count any snapshot gave for it, and only what a snapshot adds above that is counted. So the same snapshot
-   * twice counts once, a stale snapshot then a fresher one gives the fresher counts, and the order does not
-   * matter: the restored part of a minute is always the highest count over all snapshots seen. Requests counted
-   * live by this budget stay on top of the restored part. A pause only gets longer: the latest end wins.
+   * Takes back a snapshot of ANOTHER budget object (the one of the process before the restart). It is a MERGE that
+   * can be repeated: for every minute the budget remembers the highest count any snapshot gave for it, and only
+   * what a snapshot adds above that is counted. So the same snapshot twice counts once, a stale snapshot then a
+   * fresher one gives the fresher counts, and the order does not matter: the restored part of a minute is always
+   * the highest count over all snapshots seen. Requests counted live by this budget stay on top of the restored
+   * part. A pause only gets longer: the latest end wins.
+   *
+   * A budget's OWN snapshot is skipped (recognised by `budgetId`), and `restore` returns false for it: it already
+   * holds this budget's live requests, so merging it would count them a second time. A job may therefore store
+   * and read back in the same process as often as it likes. A snapshot with no `budgetId` (the old format) is
+   * merged.
    *
    * A snapshot may hold one class or all of them, and a full snapshot may be stored in every class's row: each
    * one is merged, none locks another out.
@@ -330,6 +353,7 @@ export class RequestBudget<C extends string = string> {
   restore(snapshot: RequestBudgetSnapshot): boolean {
     const now = this.now();
     if (typeof snapshot !== 'object' || snapshot === null) return false;
+    if (snapshot.budgetId === this.budgetId) return false;
     const classes: unknown = snapshot.classes;
     if (typeof classes !== 'object' || classes === null) return false;
     let accepted = false;
@@ -351,18 +375,25 @@ export class RequestBudget<C extends string = string> {
           // Already out of the 24 hours: nothing to take back.
           if (minute + MINUTE_MS + DAY_MS <= now) continue;
           accepted = true;
-          const before = state.restored.get(minute) ?? 0;
-          if (count <= before) continue;
-          changed = true;
-          state.restored.set(minute, count);
-          state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + count - before);
+          const known = state.restored.get(minute) ?? { count: 0, pushed: 0 };
+          state.restored.set(minute, known);
+          if (count > known.count) {
+            changed = true;
+            state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + count - known.count);
+            known.count = count;
+          }
           // The exact times are not kept: place them at the end of their minute (the safe side).
           const at = Math.min(now, minute + MINUTE_MS - 1);
-          // Only a class with a per-minute limit needs them, and never more of them than that limit.
+          // Only a class with a per-minute limit needs them, and never more of them than that limit. The delta
+          // is counted from what was REALLY pushed, so a limit that grew since (a changed share) is topped up.
           const cap = this.effective(state.limits.perMinute);
           if (cap !== undefined && at > now - MINUTE_MS) {
-            const more = Math.min(count, cap) - Math.min(before, cap);
+            const more = Math.min(known.count, cap) - known.pushed;
             for (let i = 0; i < more; i++) state.recent.push(at);
+            if (more > 0) {
+              known.pushed += more;
+              changed = true;
+            }
           }
         }
         if (changed) {
