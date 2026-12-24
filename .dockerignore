@@ -9,6 +9,8 @@
 **/test
 **/*.test.ts
 **/*.spec.ts
+# The connector test kit: made-up data, never in an image (ADR 0020 decision 15)
+packages/connectors/core/testing
 docs
 
 # Local sign-in code must never be in an image (Q50, docs/12 section 6)

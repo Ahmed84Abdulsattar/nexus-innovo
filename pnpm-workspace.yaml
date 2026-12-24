@@ -72,6 +72,13 @@ catalog:
   '@tanstack/react-query': ^5.104.2
   msw: ^3.0.3
   echarts: 6.1.0
+  # P2-34: the mock API for the frontend and its checks. Exact versions; dev only, never in an image.
+  # Prism 5.15 and later need Node 24.14 or newer; 5.14.2 is the last release that runs on Node 22 (.nvmrc).
+  '@stoplight/prism-cli': 5.14.2
+  '@redocly/cli': 2.92.0
+  ajv: 8.20.0
+  ajv-formats: 3.0.1
+  yaml: 2.9.1
 
 # Dependencies allowed to run install scripts (everything else is blocked).
 allowBuilds:

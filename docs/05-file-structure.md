@@ -52,7 +52,16 @@ nexus/
 │
 ├── scripts/                          # repo tools, not app code
 │   ├── gen-backlog.py                # regenerates docs/source/backlog.md from the sprint sheet
-│   └── pg-local.ps1                  # start/stop a portable PostgreSQL 16 on Windows (no Docker, no admin)
+│   ├── pg-local.ps1                  # start/stop a portable PostgreSQL 16 on Windows (no Docker, no admin)
+│   └── mock-api/                     # P2-34: the phase 2 mock API for the frontend (Stoplight Prism). A developer tool only:
+│       │                             # never started by pnpm dev, dev:local, a demo script, an image or a deployment (docs/11)
+│       ├── start.mjs                 # pnpm mock:api: serves docs/proposals/phase2/openapi-phase2.yaml on 127.0.0.1:4010
+│       ├── smoke.mjs                 # pnpm mock:api:smoke: starts the mock, calls every operation, checks each answer against the file
+│       ├── lint.mjs, redocly.yaml    # pnpm mock:api:lint: the Redocly CLI check of the file (CI) and its rules
+│       ├── known-issues.json         # problems of the file already reported to the architect: the smoke script expects them
+│       ├── .redocly.lint-ignore.yaml # the same for the lint. Remove an entry in the change that fixes the file (docs/11)
+│       ├── lib.mjs                   # shared: the port rules, the served copy of the file, starting and stopping Prism
+│       └── lib.test.mjs              # pnpm mock:api:test (node --test): the port and environment rules, known-issue matching
 │
 ├── db/
 │   ├── package.json                  # workspace package @nexus/db (runtime: urls + createDatabase + types; admin tools; test databases)
@@ -110,7 +119,10 @@ nexus/
 │   │       │   │   └── legend/
 │   │       │   ├── charts/           # TrendChart, Timeline, Gauge (ECharts wrappers)
 │   │       │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ReadMark, unreadCount, ClockIcon; labels.ts (freshness words, one place)
-│   │       │   └── feedback/         # Loading, Empty, Error, RefreshFailed
+│   │       │   ├── feedback/         # Loading, Empty, Error, RefreshFailed
+│   │       │   └── model-viewer/     # phase 2, ADR 0025 (planned, frontend package F-3b): <ModelViewer>, the model panel of the
+│   │       │       │                 #   project page; pages import only from here, never a viewer library
+│   │       │       └── aps/          # the ONLY place that loads the Autodesk viewer script or uses Autodesk.* (twin of map/arcgis/)
 │   │       ├── features/             # one folder per screen area; each has components/, hooks/, routes
 │   │       │   ├── portfolio/        # top-level map, project list, summary tiles, filters
 │   │       │   ├── project/          # project page: site map, info boxes, asset side panel
@@ -158,6 +170,10 @@ nexus/
 │   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
 │   │   │       ├── spatial/          # buildings, levels, zones
+│   │   │       ├── bim/              # phase 2: model registry, publish, viewer access (P2-07, P2-09)
+│   │   │       │   └── autodesk/     # ADR 0025 (planned, P2-38): the viewer token cache, the timeout and the 503 only.
+│   │   │       │                     #   The second bounded outbound call of the API. Sign-in code is imported from
+│   │   │       │                     #   packages/connectors/autodesk-forma, never written here
 │   │   │       ├── assets/           # assets, asset types
 │   │   │       ├── telemetry/        # latest, history (rollups), parameters
 │   │   │       ├── equipment/        # equipment list + counts (views over assets/telemetry)
@@ -185,6 +201,9 @@ nexus/
 │       └── src/
 │           ├── main.ts
 │           ├── worker.module.ts
+│           ├── common/               # job-runner.ts (P2-04): isolatedJob() for the phase 2 sources: own schedule, no overlap,
+│           │                         #   per-call timeout, maximum run time; a hanging job never delays another (docs/07b section 5).
+│           │                         #   The DATOMS jobs do not use it.
 │           ├── leader/               # pg advisory-lock leader election (dedicated connection, re-checked before each job)
 │           ├── scheduler/            # in-process scheduler: no overlap, leader check per run, early-run rule
 │           ├── catalogue/            # catalogue: assets and sites. Kysely CatalogueRepository (batched; site records in
@@ -223,6 +242,15 @@ nexus/
 │   │   └── src/
 │   │       ├── types/                # Project, Asset, Reading, Event, Status, Permission …
 │   │       ├── schemas/              # zod schemas (DTOs) shared by API and web
+│   │       │   ├── modules.ts        # phase 2: module keys, live fields, modules list, overview
+│   │       │   ├── spatial.ts        # phase 2: buildings, levels, zones (zone boundary shape rules)
+│   │       │   ├── bim.ts            # phase 2: model registry, model access, floor plans, source catalogue
+│   │       │   ├── daily-facts.ts    # phase 2: trips and manpower (counts only, dimension allow-lists)
+│   │       │   ├── materials.ts      # phase 2: materials table, import, column map, status tones
+│   │       │   ├── media.ts          # phase 2: cameras, stream tickets, the internal gateway routes
+│   │       │   ├── phase2-common.ts  # internal helpers of the six phase 2 files (orNull, lowerUuid, webUrl …)
+│   │       │   ├── problem-codes.ts  # PROBLEM_CODES (phase 1 and PHASE2_PROBLEM_CODES)
+│   │       │   └── audit.ts          # AUDIT_ACTIONS (phase 1 and PHASE2_AUDIT_ACTIONS), audit list DTOs
 │   │       ├── sync-run.ts           # integration.sync_run.details: SyncRunDetails (zod union per job), sync warnings
 │   │       ├── events-settings.ts    # events.* settings (ADR 0015): parseEventsSettings, ranges, safe fallbacks
 │   │       ├── event-redaction.ts    # redactEventPositions: position rule_params and messages of events (ADR 0015 §7)
@@ -245,9 +273,28 @@ nexus/
 │   │   │                             # live runs use id mode by default; fleet mode needs --fleet (ADR 0005)
 │   │   └── test/
 │   ├── connectors/
-│   │   ├── core/                     # SourceConnector interface + Source* types
-│   │   └── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
-│   ├── config/                       # shared eslint/tsconfig/vitest presets
+│   │   ├── core/                     # the connector interfaces + Source* types (docs/07b)
+│   │   │   ├── src/
+│   │   │   │   ├── connector.ts              # SourceConnector (assets and packets; DATOMS). Not changed by phase 2.
+│   │   │   │   ├── daily-fact-connector.ts   # DailyFactConnector: counts per day with dimensions (trips, manpower).
+│   │   │   │   │                             #   COUNTS ONLY: no field can hold a person or a plate (ADR 0020)
+│   │   │   │   ├── camera-connector.ts       # CameraConnector: the camera list; streamRef = recorder + channel, no address
+│   │   │   │   ├── model-source-connector.ts # ModelSourceConnector: projects, folders, versions, download. Read-only (ADR 0018)
+│   │   │   │   ├── connector-health.ts       # ConnectorHealth, ConnectorCallOptions (shared by the three above)
+│   │   │   │   └── request-budget.ts         # RequestBudget: per endpoint class, per-minute rate, daily limit, 429 Retry-After
+│   │   │   ├── testing/              # THE TEST-ONLY KIT, entry `@nexus/connectors-core/testing` (TypeScript source, not built,
+│   │   │   │   │                     #   not shipped). Lint forbids it in every src and script folder. Everything in it is made up.
+│   │   │   │   ├── contract/         # describe…ConnectorContract(): the same checks for any connector, incl. the dims allow-list
+│   │   │   │   ├── synthetic-*.ts    # scripted connectors, one per interface (no network)
+│   │   │   │   └── fixtures/         # synthetic answers: trips, manpower, cameras, Autodesk-shaped model source
+│   │   │   └── test/                 # incl. daily-fact-page.guard.test.ts (the type-level guard) and contract-synthetic.test.ts
+│   │   ├── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
+│   │   └── autodesk-forma/           # phase 2 (planned, P2-29): ALL Autodesk knowledge lives here. ModelSourceConnector for the worker
+│   │                                 #   (hubs, projects, folders, versions, a version's manifest, sheets and views, AECModelData levels).
+│   │                                 #   Also exports the Autodesk sign-in client (signed assertion, token address, scopes) that
+│   │                                 #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025). No call can start a conversion
+│   ├── config/                       # shared eslint/tsconfig/vitest presets; eslint/boundaries.js holds the import bans
+│   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests)
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
 ├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)

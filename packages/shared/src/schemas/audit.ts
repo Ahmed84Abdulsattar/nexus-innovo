@@ -3,6 +3,42 @@ import { cursorPageQuerySchema, pageSchema } from '../paging.js';
 import { safeText } from '../safe-text.js';
 
 /**
+ * The audit actions phase 2 adds (05-architecture.md section 8.10 and the `x-audit` of openapi-phase2.yaml). Each is
+ * written in the same transaction as the change it records. Details hold ids and counts only: never a file's
+ * content, a ticket, a token or free text a person typed.
+ */
+export const PHASE2_AUDIT_ACTIONS = [
+  /** A source project was linked to a Nexus project, or the link was removed. */
+  'bim.source_linked',
+  /** A file of the source catalogue was tracked as a model, or tracking was stopped. */
+  'bim.source_item_tracked',
+  /** A drawing file was given to a level. */
+  'bim.plan_assigned',
+  'bim.plan_retired',
+  'bim.model_created',
+  'bim.model_retired',
+  /** A draft version was sent to the check job. */
+  'bim.version_submitted',
+  'bim.version_published',
+  'bim.version_retired',
+  /** Element links were made or changed. No route writes it yet: the admin screen waits for a test (05 section 8.6). */
+  'bim.element_links_changed',
+  'spatial.zone_created',
+  'spatial.zone_changed',
+  'spatial.zone_retired',
+  /** A materials list was applied (ADR 0021). */
+  'materials.imported',
+  /** A materials file was refused: the only trace a rejected file leaves. */
+  'materials.import_rejected',
+  'materials.status_labels_changed',
+  'materials.column_map_changed',
+  /** A stream ticket was issued (ADR 0019, ADR 0022): who, which camera, which project, live or playback. */
+  'cctv.stream_started',
+  /** An admin changed a camera's admin-held fields. */
+  'cctv.camera_changed',
+] as const;
+
+/**
  * Audit events the API writes (S1-04, docs/08 section 2 step 6). `audit.log.action` is free text, so
  * rows written by other parts of the system (for example `maintenance.partition_dropped`) are
  * listed too; this list is what the API itself records and what a UI can offer as a filter.
@@ -29,8 +65,15 @@ export const AUDIT_ACTIONS = [
   'data_issue.status_changed',
   /** Written only in local development (AUTH_MODE=dev) when the dev sign-in route issues a token. */
   'dev.token_issued',
+  ...PHASE2_AUDIT_ACTIONS,
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+/** An action the API itself records: the writer refuses any other. */
+export const auditActionSchema = z.enum(AUDIT_ACTIONS);
+
+export const phase2AuditActionSchema = z.enum(PHASE2_AUDIT_ACTIONS);
+export type Phase2AuditAction = z.infer<typeof phase2AuditActionSchema>;
 
 /** Longest time range one request may read (days). The default range is the last 7 days. */
 export const AUDIT_MAX_RANGE_DAYS = 400;

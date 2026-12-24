@@ -2,7 +2,7 @@
   "name": "@nexus/connectors-core",
   "version": "0.0.0",
   "private": true,
-  "description": "SourceConnector interface and Source* types.",
+  "description": "SourceConnector and the phase 2 connector interfaces, Source* types, RequestBudget. ./testing is the test-only kit.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./testing/index.ts",
+      "default": "./testing/index.ts"
     }
   },
   "files": [
