@@ -109,16 +109,8 @@ function conditions(f: EventScopeFilters, projectMarker: boolean): RawBuilder<Sq
         out.push(sql<SqlBool>`e.received_at > ${floor}::timestamptz`);
       }
     }
-    // The window again, on event_read: `r.occurred_at = e.occurred_at` already implies it (no change of result),
-    // but the planner does not carry a range over an equality. With it, only the event_read partitions of the
-    // window are read (it keeps 730 days), and the planner knows how few read rows can match, so it removes the
-    // read events before the period join (events-perf.test.ts prints the plan).
-    const readWindow =
-      f.to !== undefined
-        ? sql`r.occurred_at >= ${f.from}::timestamptz AND r.occurred_at < ${f.to}::timestamptz`
-        : sql`r.occurred_at >= ${f.from}::timestamptz`;
     out.push(sql<SqlBool>`NOT EXISTS (SELECT 1 FROM events.event_read r
-      WHERE r.user_id = ${userId}::uuid AND r.event_id = e.id AND r.occurred_at = e.occurred_at AND ${readWindow})`);
+      WHERE r.user_id = ${userId}::uuid AND r.event_id = e.id AND r.occurred_at = e.occurred_at)`);
   }
   if (f.before !== undefined) {
     out.push(
