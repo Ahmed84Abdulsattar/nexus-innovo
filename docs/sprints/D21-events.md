@@ -473,6 +473,7 @@ Each user sees exactly the expected set, and `project` is always one of the call
    - Counts the visible events with `occurred_at >= now − events.unread_window_days` that are unread.
    - **Unread** means `received_at` (when Nexus stored the event) later than the newer of the user's global marker and the marker of the event's in-scope project, and no `event_read` row (Q89, D21-04h: an event DATOMS records late stays unread after "Mark all read"). The window above stays on `occurred_at`.
    - Implemented as `SELECT count(*) FROM (… LIMIT 100)`, so many unread events stop early.
+   - The `event_read` check repeats the window (`r.occurred_at >= from`, P1-FLAKE-FIX). It changes no result (`r.occurred_at = e.occurred_at` implies it), but only the `event_read` partitions of the window are read, and the planner removes the read events before the period join. Worst case (leadership, 100 projects, all 125,000 bell events of the 30 days read one by one, no marker; it cannot stop early): median 157 to 121 ms on the CI machine (`apps/api/test/events-perf.test.ts` prints the plan). The cost stays linear in the bell events of the window; "Mark all read" (one marker row) is what keeps it small.
 2. **`POST /v1/events/read` (`events.read`, scoped).** Body:
    - `{ items: [{ eventId, occurredAt }] }` (1 to 200), **or**
    - `{ all: true, projectId?, before? }`.

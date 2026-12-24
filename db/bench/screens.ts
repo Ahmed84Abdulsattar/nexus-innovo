@@ -188,7 +188,8 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
                   AND e.category = ANY(ARRAY['fault','violation','maintenance'])
                   AND e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
                   AND NOT EXISTS (SELECT 1 FROM events.event_read r WHERE r.user_id = ${q(c.userId)}::uuid
-                                  AND r.event_id = e.id AND r.occurred_at = e.occurred_at))
+                                  AND r.event_id = e.id AND r.occurred_at = e.occurred_at
+                                  AND r.occurred_at >= now() - interval '30 days'))
               UNION ALL
               (SELECT e.id FROM events.event e
                  JOIN core.project pr ON pr.id = e.project_id AND pr.retired_at IS NULL
@@ -199,7 +200,8 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
                   AND e.category = ANY(ARRAY['fault','violation','maintenance'])
                   AND e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
                   AND NOT EXISTS (SELECT 1 FROM events.event_read r WHERE r.user_id = ${q(c.userId)}::uuid
-                                  AND r.event_id = e.id AND r.occurred_at = e.occurred_at))) u
+                                  AND r.event_id = e.id AND r.occurred_at = e.occurred_at
+                                  AND r.occurred_at >= now() - interval '30 days'))) u
             LIMIT 100) x`,
     },
     // Data issue reports (DI-04; ADR 0016). The shapes of the API's statements (apps/api/src/modules/data-issues/
