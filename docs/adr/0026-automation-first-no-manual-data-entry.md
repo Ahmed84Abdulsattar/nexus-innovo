@@ -40,7 +40,7 @@ The phase 2 plan had grown several places where a person enters data: an admin l
 7. **A floor's 2D plan is found by the worker,** not given by an admin: a 2D view of the model is tied to a level only by data the model gives (Q492). A level with no such view shows "No plan for this floor yet".
 8. **Building shapes are filled by the worker from the model** (P2-48), once per new model version:
    - the levels and their elevations from the model's level data (`elevation_source = 'model'`);
-   - the building height from the top level, or from the model's bounding box;
+   - the building's height, as a size: its top less its ground level, or the height of the model's bounding box;
    - the outline (`footprint_source = 'model'`), placed on the map by the model's own georeference.
    - **No georeference means no shape.** `missing[]` says so. An outline whose centre is too far from the project is not shown either (`too_far_from_project`): a model that still has a default location is not put on the map.
    - **The method that reads the outline is not proven.** The spike (P2-41a) proves one before P2-48b is built. The candidates and their cost are in `05` section 7.2a.
@@ -95,10 +95,10 @@ Phase 1 is not changed by this ADR. It has three places where a person enters da
 
 | Where | Change |
 |---|---|
-| `bim.model`, `bim.model_version` (0028) | The **worker** role gets INSERT and UPDATE (today it has no INSERT on `bim.model_version`). The **API** role keeps SELECT only: its publish and admin grants go. The state check keeps only the states the worker uses. `created_by` and `published_by` go, or are null. |
-| `bim.file`, `bim.element_link` (0028) | Not created, or created with no write grant for the API. `bim.element_link` returns with P2-43. |
-| `core.building` (0027) | The worker gets UPDATE on the shape columns; the API gets none. `shape_updated_by` goes. Add `footprint_missing_reason` (text, null: `no_georeference`, `outline_not_readable`, `geometry_invalid`, `too_far_from_project`) and `shape_source_version_id` (which model version the shape was read from). `footprint_source` keeps its CHECK; only `model` is written. |
-| `core.level` (0027) | The worker writes `elevation_m`, `elevation_source = 'model'` and `height_m`. The API writes none of them. The both-ways null rule for `elevation_source` stays. |
+| `bim.model`, `bim.model_version` (0028) | The **worker** role gets INSERT and UPDATE (today it has no INSERT on `bim.model_version`). The **API** role keeps SELECT only: its publish and admin grants go. The state check keeps only the states the worker uses. `created_by` and `published_by` are not created. |
+| `bim.file`, `bim.element_link` (0028) | **Not created.** `bim.element_link` is created by P2-43, if a source gives the links. |
+| `core.building` (0027) | The worker gets UPDATE on the shape columns; the API gets none. `shape_updated_by` goes. Add `footprint_missing_reason` (text, null: `no_georeference`, `outline_not_readable`, `geometry_invalid`, `too_far_from_project`) and `shape_source_version_id` (which model version the shape was read from). The CHECK of `footprint_source` allows only `model` (`drawn` is dropped). Add `footprint_kind` (`outline` or `bounding_box`; null exactly when `footprint` is null). `height_m` is the building's physical height, a size (its top less the ground level), not an elevation. |
+| `core.level` (0027) | The worker writes `elevation_m`, `elevation_source = 'model'` and `height_m`. The API writes none of them. `elevation_source` is `model` or `legacy` (not `admin`): rows that had an elevation before the migration are backfilled to `legacy`, and the worker replaces them with the model's values. The both-ways null rule stays. |
 | `core.zone` (0027) | The worker gets INSERT and UPDATE; the API gets SELECT only. Rows carry `source_system` and `external_id`. `created_by` and `updated_by` are not added. |
 | `integration.link_todo` (0027) | The new entity types `camera`, `material_status` and `bim_source_project` are not added. |
 | `bim.floor_plan`, the catalogue (0030, P2-28) | The worker writes the plan link. The API reads. |

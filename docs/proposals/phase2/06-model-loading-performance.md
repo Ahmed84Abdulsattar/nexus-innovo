@@ -1,6 +1,7 @@
 # Phase 2 · 06 · Fast loading of 3D models and floor plans
 
 - **Status:** proposal, 2026-12-23. Revised the same day after the independent review and the orchestrator's decisions (section 10.2). ADR 0023 and ADR 0025 were accepted on 2026-12-23 (orchestrator); section 4a was added then. Nothing here is built.
+- **Amended:** ADR 0026 (accepted 2026-12-24, "automation first") wins over this file: nobody uploads, draws, types or links project data in phase 2. Route B (an uploaded GLB file), stored drawings and the publish steps are not built; route D (the Autodesk viewer) is the only live route, and route A1 needs its own decision. See `docs/adr/0026-automation-first-no-manual-data-entry.md` and section 0 of `docs/sprints/P2.md`.
 - **Why:** Ahmed, 2026-12-23: "we want also to make sure that the models will work and read fast and we will not find it slow in loading".
 - **Scope:** every Innovo project. Route A1 (ArcGIS building scene layer), route B (an uploaded GLB file), the floor plans, and route D (the Autodesk viewer, section 4a), which is the default since ADR 0025.
 - **Author:** architect.

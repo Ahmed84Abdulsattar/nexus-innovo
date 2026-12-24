@@ -279,17 +279,19 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   | `shape.display` | Draw | Say |
   |---|---|---|
   | `none` | Nothing | Nothing on the map. In the buildings list, from `footprintMissingReason`: "Not read from the model yet" (`not_read_yet`), "The model has no location" (`no_georeference`), "No outline could be read from the model" (`outline_not_readable`, `geometry_invalid`), "The model's location is far from this project" (`too_far_from_project`). |
-  | `outline` | The flat outline on the ground | "Height not known" |
-  | `block` | The outline raised from `drawOffsetM` to `drawOffsetM + heightM`, as one piece | "Floor levels not known" |
+  | `outline` | The flat outline on the ground | "Height not known". **With `footprintKind: bounding_box`, for every display value, add: "Approximate outline (bounding box)"** in the building's details, and draw the outline dashed. |
+  | `block` | The outline raised as one piece, `shape.heightM` high, with its bottom at `shape.drawOffsetM + (shape.groundLevelElevationM ?? 0)` above the ground. With no known base that is 0: the block stands on the ground. | "Floor levels not known" |
   | `slices` | One piece per level whose `slice` is not null | For a level with `slice: null`, in the floor list, from `sliceMissing`: "No elevation for this floor" (`elevation`), "Below ground; the height above ground is not known" (`below_ground_unknown_base`), "The floor above has no elevation" (`next_level_unknown`), "Same elevation as the floor above" (`same_elevation`), "No height for the top floor" (`height`). |
 
 - **Never fill a gap (hard rule 1).** No default floor height, no default building height, no made-up place. A level with `slice: null` has no piece. A gap in the stack stays a gap: the API never stretches a floor over one that is not known. Do not add up or split the numbers.
 - **Where a slice stands.** Bottom above the ground: `shape.drawOffsetM + slice.bottomM`. Height of the piece: `slice.topM - slice.bottomM`. All in metres, with 2 decimals. **Always use `drawOffsetM`; never use `baseElevationM` for drawing.**
 - **The ground.**
   - `baseElevationM` is the height above the ground of the model's zero level (elevation 0). No source gives it today, so expect null, with `base_elevation` in `shape.missing`. Say "Height above ground not known" once, in the building's details, not as a warning on the map.
-  - With no base, the API puts the lowest floor at or above the model's zero on the ground (that is what `drawOffsetM` does), and gives the floors below it no slice. They stay in the floor list.
+  - With no base, the API puts the ground level on the ground (that is what `drawOffsetM` does). The ground level is the floor with the smallest elevation at or above the model's zero (`shape.groundLevelElevationM`), whatever its place in the list. Floors below it have no slice and stay in the floor list. `drawOffsetM` is there for every building, whatever `display` is.
+  - `shape.heightM` is the building's height as a size (10.8 means 10.8 metres high). It is not an elevation: never draw a block "from 0 to `heightM`" in the model's frame.
   - With a known base, a basement slice lies under the terrain. To show it in the site map's 3D mode, lower the ground's opacity or allow underground navigation, inside the map adapter.
-- **The last floor** is already closed by the API: at its own height, or at the building's height when it has none. Use `slice` as given. A slice may end above `shape.heightM`; draw it as given.
+- **The last floor** is already closed by the API: at its own height, or at the building's top (the ground level plus `heightM`) when it has none. Use `slice` as given. A slice may end above the building's top; draw it as given.
+- **Which model version.** `shape.sourceVersionId` names the version the outline was read from. When it differs from the model's current version, say "Outline from an earlier model version" in the building's details. `shape.updatedAt` is the time of the worker's last write, shown as "Shape read" with the time.
 - **ArcGIS, only in `components/map/arcgis/` (hard rule 7).**
   - One feature per floor slice (or one per building for `block` and `outline`), with the building's `footprint` as its polygon.
   - **Ring direction.** The API gives GeoJSON in WGS 84, `[longitude, latitude]`, in the RFC 7946 direction: outer rings counter-clockwise, holes clockwise. An ArcGIS polygon wants the opposite. Either reverse every ring in the adapter, or use the SDK's own GeoJSON handling, which does it. Test with a building that has a hole.

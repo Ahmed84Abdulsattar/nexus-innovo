@@ -1,6 +1,7 @@
 # 0023 · Model and floor plan delivery: budgets, a checked cache, and a worker step that scans now and repacks later
 
 - **Status:** Accepted (orchestrator, 2026-12-23). Revised the same day after the independent review and the re-review.
+- **Amended by ADR 0026 (accepted 2026-12-24, "automation first"):** the worker step that scans and repacks an uploaded GLB file or a stored drawing is not built, because nothing is uploaded or stored. The budgets for what the browser loads stay.
 - **Date:** 2026-12-23
 - **Deciders:** the orchestrator (application decisions). Ahmed keeps the two hosting cost questions, Q406 and Q410.
 - **Amends:** ADR 0018, decisions 7, 11 and 15 (what the worker does with a GLB file and a drawing, and how content is cached). `docs/proposals/phase2/05-architecture.md` sections 7.2, 8.6, 9.6, 11.5, 12.4 and 14 (V-13).

@@ -637,7 +637,7 @@ flowchart LR
   FORMA["Autodesk: the model's level data, georeference and outline"]
   subgraph NEXUS["Nexus"]
     SYNC["Worker: model sync (P2-50), then shape fill (P2-48b), per new model version"]
-    B[("core.building: footprint, height_m, why an outline is missing")]
+    B[("core.building: footprint and its kind, height_m, why an outline is missing")]
     L[("core.level: elevation_m, height_m")]
     API["API: works out the slices, says what is missing"]
   end
@@ -672,24 +672,28 @@ flowchart LR
 | 3 | **A Model Derivative export of just those elements** (an OBJ of chosen object ids), then the plan outline of that small file | **One job per model version.** If it is charged as a complex conversion it is 1.5 tokens, about 4.50 US dollars, per version; 20 a month are free. Not verified how an export from an existing viewable is charged. | One small file, read and thrown away | **It breaks two rules of ADR 0025:** it starts a job, and it needs a wider scope than `data:read`. It is used only after Q493 is answered yes. |
 | — | A room or area boundary of the ground level | As method 2 or 3 | — | Only if the model has rooms, and the same open question about reading boundaries (P2-51). |
 
-**To keep it light, whatever the method:** one read per model version, never per user or per page view; nothing is read again for a version already done; the result is a polygon of at most 500 points; no model file is stored.
+**To keep it light, whatever the method:** one read per model version, never per user or per page view; nothing is read again for a version already done; the result is a polygon of at most 500 points (a longer one is simplified to 500, not refused); no model file is stored. **A bounding box is stored as what it is** (`footprint_kind = 'bounding_box'`), and the screen says "Approximate outline (bounding box)".
 
 **The rules.**
 
 | Rule | Detail |
 |---|---|
-| One frame per building | Level elevations, `height_m` and the slices are metres above the building's zero, the model's own zero. All metre values have 2 decimals; the slice function works in whole centimetres. |
+| One frame per building | Level elevations and the slices are metres above the building's zero, the model's own zero. All metre values have 2 decimals; the slice function works in whole centimetres. |
+| The building's height is a size | `height_m` is the building's physical height, not an elevation: its top less the ground level, or the height of the model's bounding box when no level is at or above the model's zero. A block is that high and stands on the ground. A model whose levels are survey heights (ground floor at 104.5) gives a height of a few metres, never 111.7. |
+| The ground level | The smallest elevation at or above the model's zero among the levels that have one (`groundLevelElevationM`). By elevation, not by `sort_order`. None when no level is at or above zero. |
 | The order of floors | The live levels in `sort_order`, then id. "The next level above" is the next one in that order. |
 | The slice rule (no stretching) | A slice runs from the level's elevation to the next level's elevation. If the next level has no elevation, this floor has no top (`next_level_unknown`). If the next level is not higher, a tie or an order conflict, it has none either (`same_elevation`). A level with no elevation has no slice (`elevation`). A gap in the stack stays a gap. |
-| The last floor | Only the last level, and only when it has an elevation, is closed by a height: its own `height_m`, or else the building's `height_m` when that is known and above the level. Both are stored values. Otherwise it has no slice (`height`). |
-| A slice above the building | When a slice ends above the building's `height_m`, the stored values disagree. The slice is given as stored. Nexus does not cut it and does not pick a winner. |
+| The last floor | Only the last level, and only when it has an elevation, is closed by a height: its own `height_m`, or else the building's top, the ground level plus the building's `height_m`, when both are known and that top is above the level. All are stored values. Otherwise it has no slice (`height`). |
+| A slice above the building | When a slice ends above the building's top, the stored values disagree. The slice is given as stored. Nexus does not cut it and does not pick a winner. |
 | The ground, with a known base | Everything is drawn as stored, at the base. A basement slice is below the terrain; the site map's 3D mode needs ground opacity or underground navigation to show it. |
-| The ground, with no known base (the case today) | The lowest live level whose elevation is at or above the model's zero is put on the ground, so a model whose levels are survey heights (ground floor at 104.5) does not float. Levels below it are not drawn on the map (`below_ground_unknown_base`); they stay in the floor list. `missing[]` holds `base_elevation`. This is how the shape is drawn, not a stored value. |
+| The ground, with no known base (the case today) | `drawOffsetM` is minus the ground level, or 0 when there is none. So the ground level stands on the ground, and a model whose levels are survey heights does not float. Every level below the ground level is not drawn on the map (`below_ground_unknown_base`) and stays in the floor list; with no ground level, that is every level, and the shape falls back to a block or an outline. `drawOffsetM` is worked out whenever the building has levels, whatever is drawn. `missing[]` holds `base_elevation`. This is how the shape is drawn, not a stored value. |
 | Never a guess (hard rule 1) | No georeference: no shape. No outline: nothing is drawn. Neither a height nor a slice: a flat outline. A height but no slice: one block. There is no default height, no default floor height, and no place taken from the project's pin. |
 | The API decides | The buildings answer carries `shape.display` (`none`, `outline`, `block`, `slices`), `shape.drawOffsetM`, `shape.missing[]`, `shape.footprintMissingReason`, and each level's `slice` and `sliceMissing`. Each `missing[]` value has one exact condition, written in the OpenAPI file. The slice rule is one pure function in `packages/shared`. The frontend draws what it is told and says what is missing. |
-| Geometry, checked by the worker | Before an outline is stored: 7 decimals; RFC 7946 ring direction (outer rings counter-clockwise, holes clockwise); at most 500 points, 20 polygons, 10 holes in a polygon. Refused, and not stored (`geometry_invalid`): a ring that is not closed, crosses itself or has no area; a hole outside its outer ring; overlapping polygons. Zone boundaries get the same rules (P2-51). |
+| Geometry, checked by the worker | Before an outline is stored: 7 decimals; RFC 7946 ring direction (outer rings counter-clockwise, holes clockwise); at most 20 polygons and 10 holes in a polygon; at most 500 points, and a longer outline is simplified to 500, not refused. Refused, and not stored (`geometry_invalid`): a ring that is not closed, crosses itself or has no area; a hole outside its outer ring; overlapping polygons. Zone boundaries get the same rules (P2-51). |
 | Too far from the project | An outline whose centroid is farther than `SPATIAL_MAX_SHAPE_DISTANCE_M` (worker configuration, default 5000) from the project's boundary, or from its point when it has no boundary, is not stored (`too_far_from_project`). A model that still has a default location is not put on the map. A project with neither a point nor a boundary is not checked. |
 | A stale model value | Where a newer version gives no elevation for a level, the stored value and `elevation_source = 'model'` are left alone. That is intended. |
+| A newer model version | The stored outline stays until a read of the newer version succeeds. A read that fails, or ends with a reason, leaves it, and says so in the sync-run detail. `shape_source_version_id` names the version the stored shape came from. |
+| Where "why is it missing" is said | On the screen: `footprintMissingReason` and `sliceMissing`. For an admin: `notShown[]` in the sync-run detail of integration health (section 12.1 note, P2-50). `not_read_yet` is worked out by the API (no outline and no stored reason); the worker never stores it. |
 | Neutral colours | The shapes have one neutral look. Nothing is coloured by a status, because Nexus has no status of a building or a floor. |
 
 **Where the shapes are shown.** In the 3D mode of the project site map. On the portfolio map only when the user has zoomed in closer than a scale that `GET /v1/config` gives (`arcgis.buildingShapes`, from the API's environment with defaults), and for a few projects at a time; there they are flat outlines, because that map is 2D. Both maps read `GET /v1/projects/{projectId}/buildings`, which carries an ETag and `Cache-Control: private, no-cache`. User count does not change any outside call (hard rule 4).
@@ -1041,21 +1045,22 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 | Table | Column | Type | Rule |
 |---|---|---|---|
 | `core.building` | `footprint` | jsonb, null | One GeoJSON Polygon or MultiPolygon in WGS 84, 7 decimals, RFC 7946 ring direction. Null = no outline. |
-| `core.building` | `footprint_source` | text, null | `model` is the only value written. (`drawn` stays in the CHECK and is not used: ADR 0026.) Null exactly when `footprint` is null, both ways (a CHECK). |
-| `core.building` | `footprint_missing_reason` | text, null | `no_georeference`, `outline_not_readable`, `geometry_invalid` or `too_far_from_project`. Null when there is an outline, or when the model has not been read yet. |
+| `core.building` | `footprint_source` | text, null | CHECK: only `model`. Null exactly when `footprint` is null, both ways (a CHECK). |
+| `core.building` | `footprint_kind` | text, null | `outline` (the building's own plan outline) or `bounding_box` (the rectangle around the model). Null exactly when `footprint` is null, both ways (a CHECK). |
+| `core.building` | `footprint_missing_reason` | text, null | `no_georeference`, `outline_not_readable`, `geometry_invalid` or `too_far_from_project`. Null when there is an outline, or when the worker has not written a result yet (the API then says `not_read_yet`). |
 | `core.building` | `base_elevation_m` | numeric(7,2), null | Metres above the ground, at the building, of the building's zero. No source gives it today, so it is null. |
-| `core.building` | `height_m` | numeric(6,2), null | Metres from the building's zero to its top. Above 0. |
-| `core.building` | `shape_updated_at` | timestamptz, null | Set by the worker with every write of the shape. |
-| `core.building` | `shape_source_version_id` | uuid → `bim.model_version`, null | The model version the shape was read from. |
+| `core.building` | `height_m` | numeric(6,2), null | The building's physical height, a size: its top less the ground level, or the model's bounding-box height when no level is at or above zero (section 7.2a). Above 0. |
+| `core.building` | `shape_updated_at` | timestamptz, null | The time of the worker's last write of the shape, also when what it wrote was "no outline" with its reason. |
+| `core.building` | `shape_source_version_id` | uuid → `bim.model_version`, null | The model version the stored shape was read from. It can be older than the current version (see "A newer model version"). |
 | `core.level` | `elevation_m` (exists) | numeric(8,2), null | From the model when its unit is known (section 8.6a). Metres above the building's zero. |
-| `core.level` | `elevation_source` (Q480) | text, null | `model` or `admin`. Null exactly when `elevation_m` is null, both ways (a CHECK). The worker writes `model`. Rows that had an elevation before this migration are backfilled to `admin`; nothing writes `admin` now. |
+| `core.level` | `elevation_source` (Q480) | text, null | `model` or `legacy`. Null exactly when `elevation_m` is null, both ways (a CHECK). The worker writes `model`. Rows that had an elevation before this migration are backfilled to `legacy`; the worker replaces them when the model gives a value, and nothing writes `legacy`. |
 | `core.level` | `height_m` | numeric(6,2), null | The floor's own height, from the model's level data when it gives one. Above 0. Used for the last floor's slice only. |
 
 - **The precisions are a proposal** that fits the limits of the API (`numeric(8,2)`, `(7,2)`, `(6,2)`). The migration is the authority; if 0027 has other precisions, the limits in the OpenAPI file follow it.
 - **Not added (ADR 0026):** `shape_updated_by`. Nobody changes a shape.
 - **Making a version current** (P2-50) upserts `core.building` and `core.level`, writes `elevation_m` with `elevation_source = 'model'` only where the model gives a value with a known unit, and leaves both columns alone where it gives none. It does not touch the shape columns; the shape fill (P2-48b) does, afterwards.
 - **Grants:** the worker role may update these columns. The API role may not.
-- **Never deleted:** an outline that a newer version no longer gives is set to null on a live row, with its reason. The sync-run log keeps what happened.
+- **Never deleted, and not wiped by a failed read:** the stored outline stays until a read of a newer version succeeds. The sync-run detail keeps what happened.
 - **Size:** 20,000 buildings at the design target × a few KB is tens of MB. No index is needed: the rows are read by `project_id`.
 
 ### 8.6 `bim` schema: the registry
@@ -2268,6 +2273,8 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 - Nothing names a project. Every example value in the YAML is made up.
 
 ### 12.2 Which call feeds which screen
+
+> **ADR 0026 (2026-12-24):** this table was written before "automation first". Every row that names an upload, a publish, an admin form for models, zones, plans, materials or the source catalogue, a stored drawing, an element link or a model ticket is **not built**: those routes are marked `deprecated` with `x-adr-0026` in the OpenAPI file. The live rows are the read routes. A model is shown with the `aps_viewable` answer of `POST …/models/{modelId}/access`; a floor's 2D view comes from the Autodesk viewer; what is missing and why is in `notShown[]` of `GET /v1/admin/integrations/health`. The table is rewritten in P2-27.
 
 | Screen (design brief section) | Call | Notes |
 |---|---|---|

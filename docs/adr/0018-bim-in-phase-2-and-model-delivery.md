@@ -1,6 +1,7 @@
 # 0018 · BIM moves into phase 2: models read from Autodesk Forma, one model registry, ArcGIS Online scene layers
 
 - **Status:** Proposed. Revised 2026-12-22 after the Autodesk API research and the plan review (orchestrator answers B1, B2, B4, B5, S8, S9, S16, N2).
+- **Amended by ADR 0026 (accepted 2026-12-24, "automation first"):** no upload, no publish step, no admin registry forms, no CLI and no route B. The worker makes models, versions, levels, zones and shapes from Autodesk Forma, and the API only reads them.
 - **Date:** 2026-12-22
 - **Deciders:** Ahmed
 - **Amends:** ADR 0002 (map: ArcGIS), `docs/13-roadmap-future.md` (BIM was phase 3), the CLAUDE.md "Future" line, and hard rule 2 (one written exception, decision 9).
