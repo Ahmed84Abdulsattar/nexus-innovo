@@ -468,8 +468,25 @@ CREATE TABLE core.building (
   external_id   text,
   retired_at    timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now(),
+  -- The shape of the building, for the light 3D blocks on the map (migration 0027): an outline plus a height, with the
+  -- floors stacked. Every column is NULL when it is not known; nothing is guessed (a building with no height is a
+  -- flat outline). The API checks the geometry; the database only the type and the size (64 KB as text).
+  footprint         jsonb          -- GeoJSON Polygon or MultiPolygon, WGS 84 (longitude, latitude)
+                    CONSTRAINT building_footprint_chk CHECK (
+                      footprint IS NULL
+                      OR (jsonb_typeof(footprint) = 'object'
+                          AND coalesce(footprint ->> 'type' IN ('Polygon', 'MultiPolygon'), false)   -- no type at all is refused too
+                          AND octet_length(footprint::text) <= 65536)
+                    ),
+  base_elevation_m  numeric(8,2),  -- the ground level, metres
+  height_m          numeric(7,2) CONSTRAINT building_height_chk CHECK (height_m > 0 AND height_m <= 1000),
+  footprint_source  text CONSTRAINT building_footprint_source_chk CHECK (footprint_source IN ('drawn', 'model')),
+  shape_updated_at  timestamptz,
+  shape_updated_by  uuid,          -- references access.app_user (the foreign key is added after that table, below)
   UNIQUE (source_system, external_id),
-  UNIQUE (id, project_id)         -- target of core.asset's (building_id, project_id) foreign key
+  UNIQUE (id, project_id),        -- target of core.asset's (building_id, project_id) foreign key
+  -- The source is NULL exactly when the footprint is NULL (Q480).
+  CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL))
 );
 CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name) WHERE retired_at IS NULL;
 CREATE TABLE core.level (
@@ -482,8 +499,14 @@ CREATE TABLE core.level (
   source_system text REFERENCES core.source_system(code),
   external_id   text,
   retired_at    timestamptz,
+  -- A floor's slice runs from its elevation_m to the next level's elevation_m, or to its own height_m for the top
+  -- level (migration 0027). NULL when not known.
+  height_m      numeric(6,2) CONSTRAINT level_height_chk CHECK (height_m > 0 AND height_m <= 100),
+  -- Where elevation_m came from: 'model' (read from the model) or 'admin' (typed). NULL exactly when elevation_m is.
+  elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'admin')),
   UNIQUE (source_system, external_id),
-  UNIQUE (id, building_id)        -- target of core.asset's (level_id, building_id) foreign key
+  UNIQUE (id, building_id),       -- target of core.asset's (level_id, building_id) foreign key
+  CONSTRAINT level_elevation_source_pair_chk CHECK ((elevation_m IS NULL) = (elevation_source IS NULL))
 );
 CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name) WHERE retired_at IS NULL;
 CREATE TABLE core.zone (
@@ -735,6 +758,9 @@ CREATE INDEX app_user_last_groups_idx ON access.app_user USING gin (last_group_i
 ALTER TABLE core.zone
   ADD CONSTRAINT zone_created_by_fkey FOREIGN KEY (created_by) REFERENCES access.app_user(id),
   ADD CONSTRAINT zone_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES access.app_user(id);
+-- Who last changed the shape of a building (migration 0027).
+ALTER TABLE core.building
+  ADD CONSTRAINT building_shape_updated_by_fkey FOREIGN KEY (shape_updated_by) REFERENCES access.app_user(id);
 
 -- Source identities of a project (docs/adr/0012). A project has zero (admin-created, awaiting a source), one or
 -- many links. Never deleted: unlinking sets unlinked_at (Nexus side, an admin decision), a source that stops
@@ -2072,8 +2098,9 @@ BEGIN
 
   IF is_api THEN
     allowed := (OLD.status, NEW.status) IN (
-      ('draft', 'submitted'), ('draft', 'expired'),
+      ('draft', 'submitted'),
       ('ready', 'published'), ('ready', 'retired'),
+      ('failed', 'retired'),
       ('published', 'superseded'), ('published', 'retired'),
       ('superseded', 'published'), ('superseded', 'retired'));
   ELSE
@@ -2206,7 +2233,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('data_issue.max_per_user_per_hour', '10', 'The most data issue reports one user may send in a rolling hour (429 above). 1 to 100. Deploy-only (ADR 0016).'),
   ('data_issue.max_per_user_per_day',  '30', 'The most data issue reports one user may send in a rolling 24 hours (429 above). 1 to 1,000, and at least data_issue.max_per_user_per_hour. Deploy-only (ADR 0016).'),
   ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).'),
-  ('bim.delivery_allowed',        '["arcgis_scene_layer","blob_glb"]', 'The delivery kinds an admin may choose for a new model version (422 model_delivery_not_allowed for any other). Remove a kind to stop new versions of it; versions that exist are not touched. Deploy-only.'),
+  ('bim.delivery_allowed',        '["blob_glb"]', 'The delivery kinds an admin may choose for a new model version (422 model_delivery_not_allowed for any other). Seeded with the GLB fallback only: the Autodesk viewer kind is added with its migration (ADR 0025), a scene layer when a project asks for one. Remove a kind to stop new versions of it; versions that exist are not touched. Deploy-only.'),
   ('bim.max_file_bytes',          '524288000',  'The largest single file of a model version, as declared and as uploaded (bytes). Deploy-only.'),
   ('bim.max_version_bytes',       '2147483648', 'The largest sum of the declared file sizes of one model version (bytes). Deploy-only.'),
   ('bim.max_files_per_version',   '200',        'The most files one model version may declare. Deploy-only.'),

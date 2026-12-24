@@ -107,6 +107,14 @@ GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason, retired_at)
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
+-- The shape of a building and the height of a level (migration 0027): the light 3D blocks on the map. An admin draws
+-- or corrects a shape through the API; the worker's source sync fills it from the model (P2-37). These columns are
+-- the worker's only write to the spatial tables: it cannot insert, rename or retire a building or a level.
+GRANT UPDATE (footprint, base_elevation_m, height_m, footprint_source, shape_updated_at, shape_updated_by)
+  ON core.building TO nexus_api, nexus_worker;
+-- elevation_source says where a level's elevation_m came from; it is NULL exactly when elevation_m is. The worker has
+-- no UPDATE on elevation_m itself.
+GRANT UPDATE (height_m, elevation_source) ON core.level TO nexus_api, nexus_worker;
 -- updated_by (migration 0027): who last changed a zone. created_by is written at INSERT only and never updated;
 -- updated_at is stamped by the trigger zone_touch.
 GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at, updated_by) ON core.zone TO nexus_api;
@@ -279,7 +287,8 @@ REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_worker;
 -- state, reject reason and blob place of a file.
 -- A grant cannot name rows or steps, so two triggers do, for both service roles (SQLSTATE 42501):
 --   * model_version_guard: the state diagram of 05 section 10.1. Only the worker's check makes a version 'ready' or
---     'failed'; the API submits a draft, publishes a 'ready' or 'superseded' version and retires; the worker changes
+--     'failed'; the API submits a draft, publishes a 'ready' or 'superseded' version and retires (also a 'failed'
+--     one); only the worker expires a draft (the maintenance job); the worker changes
 --     only a version it is checking, and may expire a draft.
 --   * file_guard: the API adds files and marks them uploaded only while the version is a draft; the worker marks an
 --     uploaded file clean or rejected only while the version is 'checking'.

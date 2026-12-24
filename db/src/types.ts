@@ -223,14 +223,20 @@ export interface CoreAssetType {
 }
 
 export interface CoreBuilding {
+  base_elevation_m: Numeric | null;
   bim_ref: Json | null;
   code: string | null;
   created_at: Generated<Timestamp>;
   external_id: string | null;
+  footprint: Json | null;
+  footprint_source: string | null;
+  height_m: Numeric | null;
   id: Generated<string>;
   name: string;
   project_id: string;
   retired_at: Timestamp | null;
+  shape_updated_at: Timestamp | null;
+  shape_updated_by: string | null;
   source_system: string | null;
 }
 
@@ -251,7 +257,9 @@ export interface CoreLevel {
   bim_ref: Json | null;
   building_id: string;
   elevation_m: Numeric | null;
+  elevation_source: string | null;
   external_id: string | null;
+  height_m: Numeric | null;
   id: Generated<string>;
   name: string;
   retired_at: Timestamp | null;

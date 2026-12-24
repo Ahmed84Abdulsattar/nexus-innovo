@@ -10,7 +10,8 @@
 --     bim.autodesk_token_timeout_ms and the new bim.delivery_allowed. They come with P2-28 (0030) and P2-37 (0034).
 --     Until then the registry knows 'arcgis_scene_layer' (route A1, optional per project after the demo), 'blob_glb'
 --     (route B, the fallback when Autodesk cannot be reached) and 'none'. P2-37 replaces model_version_delivery_chk
---     and model_version_provider_ref_chk.
+--     and model_version_provider_ref_chk. The setting bim.delivery_allowed starts as ["blob_glb"] only: the CHECK
+--     says what the table can hold, the setting what an admin may choose (Q450).
 --
 -- Tables
 --   * bim.model: stable over time. kind is 'building' or 'site' (a technical list, MODEL_KINDS of @nexus/shared). A
@@ -60,9 +61,11 @@
 -- SQLSTATE 42501). Migrator and superuser sessions pass untouched, so an administrator can still correct a row.
 -- A login must not be a member of both app roles: the triggers would treat it as the API.
 --   * bim.model_version_guard: the state diagram of 05 section 10.1, split by who may take each step.
---       API:    draft -> submitted | expired;  ready -> published | retired;  published -> superseded | retired;
---               superseded -> published | retired.  A new version is a draft.
---       Worker: submitted -> checking;  checking -> ready | failed | submitted;  draft -> expired;  and any change of
+--       API:    draft -> submitted;  ready -> published | retired;  published -> superseded | retired;
+--               superseded -> published | retired;  failed -> retired (an admin clears a failed check).
+--               A new version is a draft.
+--       Worker: submitted -> checking;  checking -> ready | failed | submitted;  draft -> expired (the maintenance
+--               job; the API cannot expire a draft);  and any change of
 --               its own columns that keeps a version 'checking' (renewing the claim, writing the report).
 --     So only the worker's check can make a version 'ready', and only a 'ready' or 'superseded' version can be
 --     published: an API session cannot publish a file nobody checked.
@@ -267,8 +270,9 @@ BEGIN
 
   IF is_api THEN
     allowed := (OLD.status, NEW.status) IN (
-      ('draft', 'submitted'), ('draft', 'expired'),
+      ('draft', 'submitted'),
       ('ready', 'published'), ('ready', 'retired'),
+      ('failed', 'retired'),
       ('published', 'superseded'), ('published', 'retired'),
       ('superseded', 'published'), ('superseded', 'retired'));
   ELSE
@@ -373,7 +377,7 @@ BEGIN
 END $$;
 
 INSERT INTO core.setting (key, value, description) VALUES
-  ('bim.delivery_allowed',        '["arcgis_scene_layer","blob_glb"]', 'The delivery kinds an admin may choose for a new model version (422 model_delivery_not_allowed for any other). Remove a kind to stop new versions of it; versions that exist are not touched. Deploy-only.'),
+  ('bim.delivery_allowed',        '["blob_glb"]', 'The delivery kinds an admin may choose for a new model version (422 model_delivery_not_allowed for any other). Seeded with the GLB fallback only: the Autodesk viewer kind is added with its migration (ADR 0025), a scene layer when a project asks for one. Remove a kind to stop new versions of it; versions that exist are not touched. Deploy-only.'),
   ('bim.max_file_bytes',          '524288000',  'The largest single file of a model version, as declared and as uploaded (bytes). Deploy-only.'),
   ('bim.max_version_bytes',       '2147483648', 'The largest sum of the declared file sizes of one model version (bytes). Deploy-only.'),
   ('bim.max_files_per_version',   '200',        'The most files one model version may declare. Deploy-only.'),

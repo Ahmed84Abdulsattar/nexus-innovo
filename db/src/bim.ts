@@ -24,16 +24,17 @@ export type BimModelVersionApiInsert = Pick<
   delivery: 'arcgis_scene_layer' | 'blob_glb' | 'none';
 };
 /**
- * The API's steps of the state diagram (05 section 10.1): submit a draft, expire a draft, publish a `ready` or
- * `superseded` version, supersede and retire. Never `checking`, `ready` or `failed`: those are the check job's.
+ * The API's steps of the state diagram (05 section 10.1): submit a draft, publish a `ready` or `superseded` version,
+ * supersede, and retire (a `ready`, `published`, `superseded` or `failed` version). Never `checking`, `ready` or
+ * `failed`: those are the check job's. Never `expired`: the worker's maintenance job expires a draft.
  */
 export type BimModelVersionApiUpdate = Pick<
   Updateable<BimModelVersion>,
   'submitted_at' | 'published_by' | 'published_at' | 'retired_by' | 'retired_at'
 > & {
-  status?: 'submitted' | 'expired' | 'published' | 'superseded' | 'retired';
+  status?: 'submitted' | 'published' | 'superseded' | 'retired';
 };
-/** The check job: the claim, the result and the report. It changes only a version it is checking. */
+/** The check job: the claim, the result and the report, for a version it is checking. And the maintenance job: draft to expired. */
 export type BimModelVersionWorkerUpdate = Pick<
   Updateable<BimModelVersion>,
   'check_report' | 'check_claimed_at' | 'check_attempts' | 'checked_at'

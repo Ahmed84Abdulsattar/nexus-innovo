@@ -130,8 +130,8 @@ await runScript(async () => {
         SELECT p.id, n.name, n.code FROM core.project p CROSS JOIN (VALUES ('Tower A','A'), ('Block B','B')) n(name, code)
         WHERE p.code LIKE 'SC-%' RETURNING id, project_id, name
       ), l AS (
-        INSERT INTO core.level (building_id, name, elevation_m, sort_order)
-        SELECT b.id, 'L' || n, n * 3.5, n FROM b CROSS JOIN generate_series(0, 3) n RETURNING id, building_id, name
+        INSERT INTO core.level (building_id, name, elevation_m, elevation_source, sort_order)
+        SELECT b.id, 'L' || n, n * 3.5, 'admin', n FROM b CROSS JOIN generate_series(0, 3) n RETURNING id, building_id, name
       )
       INSERT INTO core.zone (project_id, level_id, name, kind)
       SELECT p.id, (SELECT l.id FROM l JOIN b ON b.id = l.building_id WHERE b.project_id = p.id AND b.name = z.building AND l.name = z.level),
