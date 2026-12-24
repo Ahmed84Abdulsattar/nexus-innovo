@@ -84,8 +84,11 @@ export const BUILDING_HEIGHT_M_MAX = 2000;
 /** The base elevation of a building, in metres above the ground. */
 export const BASE_ELEVATION_M_MIN = -1000;
 export const BASE_ELEVATION_M_MAX = 10_000;
-/** The top of a slice can be one floor height above the largest elevation. */
-export const SLICE_TOP_M_MAX = ELEVATION_M_MAX + LEVEL_HEIGHT_M_MAX;
+/**
+ * The top of a slice can be one building height above the largest elevation: the last floor can close at the
+ * ground level plus the building's height.
+ */
+export const SLICE_TOP_M_MAX = ELEVATION_M_MAX + BUILDING_HEIGHT_M_MAX;
 /** Most points in one ring, most holes in one polygon and most polygons of one outline. */
 export const FOOTPRINT_RING_MAX_POINTS = 500;
 export const FOOTPRINT_MAX_HOLES = 10;
@@ -170,7 +173,12 @@ export const buildingShapeSchema = z.object({
   /** What the map adds to a height in the building's frame to get metres above the ground. */
   drawOffsetM: metres(-ELEVATION_M_MAX, BASE_ELEVATION_M_MAX),
   display: buildingShapeDisplaySchema,
-  missing: z.array(buildingShapeMissingSchema),
+  /** Each value at most once (`uniqueItems` in the contract). */
+  missing: z
+    .array(buildingShapeMissingSchema)
+    .refine((values) => new Set(values).size === values.length, {
+      message: 'A value is listed at most once.',
+    }),
   /** The time of the worker's last write of the shape. */
   updatedAt: orNull(z.iso.datetime()),
 });

@@ -73,7 +73,14 @@ const deref = (value, pointer = '') => resolve(value, pointer).value;
 
 // OpenAPI 3.1 schemas are JSON Schema 2020-12. The whole file is registered once so that the local
 // `#/components/...` references inside any schema resolve; OpenAPI's own keywords are not schema errors.
-const ajv = new Ajv2020({ strict: false, allErrors: true, validateSchema: false });
+// `multipleOfPrecision`: the metre values of the file have 2 decimals (`multipleOf: 0.01`). Without it Ajv
+// divides in binary and refuses valid values such as 4.35.
+const ajv = new Ajv2020({
+  strict: false,
+  allErrors: true,
+  validateSchema: false,
+  multipleOfPrecision: 2,
+});
 addFormats(ajv);
 ajv.addSchema({ ...spec, $id: SPEC_ID });
 const validators = new Map();

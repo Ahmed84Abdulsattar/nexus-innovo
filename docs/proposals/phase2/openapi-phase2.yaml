@@ -25,6 +25,9 @@ info:
     - Errors are RFC 9457 problem+json. 401, 403, 404, 422 (zod), 429 and 5xx are as in phase 1 on every path and
       are listed only where a path adds a `code`.
     - Every time is UTC (ISO 8601). A `day` is an Asia/Dubai calendar date, `YYYY-MM-DD`.
+    - A metre value with `multipleOf: 0.01` has 2 decimals. A validator must check it in a decimal-safe way
+      (for example Ajv with `multipleOfPrecision: 2`): with plain binary division 4.35 is refused, though it
+      is a valid value. Code that works such a value out counts in whole centimetres and divides by 100 once.
     - No route returns sample or made-up data. A module with no real source is not listed (404 on its routes).
     - Two roles for the new parts (ADR 0022): viewer = any role with `project.read`; admin = the admin role.
 servers:
@@ -3112,7 +3115,7 @@ components:
       additionalProperties: false
       properties:
         bottomM: { type: number, minimum: -100000, maximum: 100000, multipleOf: 0.01 }
-        topM: { type: number, minimum: -100000, maximum: 100100, multipleOf: 0.01 }
+        topM: { type: number, minimum: -100000, maximum: 102000, multipleOf: 0.01, description: 'At most the largest elevation plus the largest building height: the last floor can close at the ground level plus `shape.heightM`.' }
     GeoJsonPosition:
       type: array
       description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height. Stored with 7 decimals.'
@@ -3545,9 +3548,9 @@ components:
       properties:
         delivery: { const: aps_viewable }
         versionId: { type: string, format: uuid }
-        urn: { type: string, maxLength: 2000, description: 'The viewable of the file version, as Autodesk names it.' }
-        region: { type: string, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
-        token: { type: string, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
+        urn: { type: string, minLength: 1, maxLength: 2000, description: 'The viewable of the file version, as Autodesk names it.' }
+        region: { type: string, minLength: 1, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
+        token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
         expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }
     ModelAccessArcgis:
       type: object
@@ -3557,7 +3560,7 @@ components:
         delivery: { const: arcgis_scene_layer }
         versionId: { type: string, format: uuid }
         serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
-        token: { type: string, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
+        token: { type: string, minLength: 1, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
         expiresAt: { type: string, format: date-time }
     ModelAccessBlob:
       type: object
@@ -3567,7 +3570,7 @@ components:
         delivery: { const: blob_glb }
         versionId: { type: string, format: uuid }
         baseUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
-        ticket: { type: string, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
+        ticket: { type: string, minLength: 1, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
         expiresAt: { type: string, format: date-time }
     ElementLink:
       type: object

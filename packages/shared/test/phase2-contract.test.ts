@@ -134,6 +134,9 @@ function propertyNames(schema: z.ZodType): string[] {
 }
 
 const ID = '0193a7c2-0000-7000-8000-0000000000a1';
+const ID2 = '0193a7c2-0000-7000-8000-0000000000a2';
+const AT = '2027-01-14T10:02:11Z';
+const SHA = '3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a';
 /**
  * The two model access answers that openapi-phase2.yaml keeps as schemas marked "not built (ADR 0026)". The YAML
  * has no example of them any more, so the cases that still guard their shape use these.
@@ -152,9 +155,6 @@ const BLOB_ACCESS = {
   ticket: 'EXAMPLE-NOT-A-REAL-TICKET',
   expiresAt: '2027-01-14T10:13:00Z',
 };
-const ID2 = '0193a7c2-0000-7000-8000-0000000000a2';
-const AT = '2027-01-14T10:02:11Z';
-const SHA = '3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a';
 
 describe('the contract lists', () => {
   it('MODULE_KEYS is the ModuleKey enum of the YAML and the list of 05 section 8.4', () => {
@@ -611,9 +611,61 @@ describe('spatial: buildings, levels and zones', () => {
     refuses(shared.levelSchema, { ...level, elevationM: 3.605 });
     accepts(shared.levelSchema, { ...level, heightM: 0.3, elevationM: 0.1 });
     refuses(shared.levelSliceSchema, { bottomM: 0, topM: 3.605 });
-    refuses(shared.levelSliceSchema, { bottomM: 0, topM: 100_100.01 });
-    accepts(shared.levelSliceSchema, { bottomM: -100_000, topM: 100_100 });
+    // The last floor can close at the ground level plus the building's height.
+    expect(shared.SLICE_TOP_M_MAX).toBe(shared.ELEVATION_M_MAX + shared.BUILDING_HEIGHT_M_MAX);
+    refuses(shared.levelSliceSchema, { bottomM: 0, topM: 102_000.01 });
+    accepts(shared.levelSliceSchema, { bottomM: -100_000, topM: 102_000 });
+    // 2 decimals, checked in a decimal-safe way: these are valid and are not whole multiples in binary.
+    for (const value of [4.35, 0.07, 1.15, 104.5, 111.7, 8.2, 0.3]) {
+      accepts(shared.levelSliceSchema, { bottomM: 0, topM: value });
+    }
+    // A value is listed once (`uniqueItems` in the YAML).
+    expect(component('BuildingShape', 'properties', 'missing', 'uniqueItems')).toBe(true);
+    refuses(shared.buildingShapeSchema, { ...shape, missing: ['height', 'height'] });
+    accepts(shared.buildingShapeSchema, { ...shape, missing: ['height', 'base_elevation'] });
     expect(shared.levelSliceSchema.parse({ ...slice, extra: 1 })).not.toHaveProperty('extra');
+  });
+
+  it('the sample buildings keep the rules between the fields of a shape (P2-48)', () => {
+    const items = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
+    let slices = 0;
+    let withoutBase = 0;
+    for (const building of items) {
+      const shape = building['shape'] as Json;
+      const levels = building['levels'] as Json[];
+      // An outline, or the reason why there is none: never both, never neither.
+      expect(shape['footprint'] === null).toBe(shape['footprintMissingReason'] !== null);
+      expect(shape['footprintSource'] === null).toBe(shape['footprint'] === null);
+      expect(shape['footprintKind'] === null).toBe(shape['footprint'] === null);
+      expect(shape['display'] === 'none').toBe(shape['footprint'] === null);
+      for (const level of levels) {
+        // A slice, or the reason why there is none.
+        expect(level['slice'] === null).toBe(level['sliceMissing'] !== null);
+        expect(level['elevationSource'] === null).toBe(level['elevationM'] === null);
+        const slice = level['slice'] as { bottomM: number; topM: number } | null;
+        if (slice === null) continue;
+        slices += 1;
+        expect(slice.topM).toBeGreaterThan(slice.bottomM);
+        expect(slice.bottomM).toBe(level['elevationM']);
+      }
+      // The ground level is the smallest elevation at or above 0, by elevation and not by order.
+      const atOrAboveZero = levels
+        .map((level) => level['elevationM'])
+        .filter((value): value is number => typeof value === 'number' && value >= 0);
+      const ground = atOrAboveZero.length === 0 ? null : Math.min(...atOrAboveZero);
+      expect(shape['groundLevelElevationM']).toBe(ground);
+      // With no known base the ground level stands on the ground.
+      if (shape['baseElevationM'] === null) {
+        withoutBase += 1;
+        expect(shape['missing']).toContain('base_elevation');
+        expect(shape['drawOffsetM']).toBe(ground === null ? 0 : 0 - ground);
+      } else {
+        expect(shape['drawOffsetM']).toBe(shape['baseElevationM']);
+      }
+    }
+    // The samples really exercise the rules.
+    expect(slices).toBeGreaterThan(3);
+    expect(withoutBase).toBeGreaterThan(0);
   });
 
   it('a building outline is a Polygon or a MultiPolygon in WGS 84, inside the limits of the YAML', () => {
@@ -864,6 +916,25 @@ describe('bim: models, versions, plans and the source catalogue', () => {
     ] as const) {
       expect(component(name, 'required')).toEqual(Object.keys(value));
     }
+    expect(component('ModelAccessArcgis', 'required')).toEqual(
+      Object.keys(shared.modelAccessArcgisSchema.shape),
+    );
+    expect(component('ModelAccessBlob', 'required')).toEqual(
+      Object.keys(shared.modelAccessBlobSchema.shape),
+    );
+    // A token, a ticket, a URN and a region are never empty, here and in the YAML.
+    for (const [name, key] of [
+      ['ModelAccessAps', 'urn'],
+      ['ModelAccessAps', 'region'],
+      ['ModelAccessAps', 'token'],
+      ['ModelAccessArcgis', 'token'],
+      ['ModelAccessBlob', 'ticket'],
+    ] as const) {
+      expect(component(name, 'properties', key, 'minLength')).toBe(1);
+    }
+    refuses(shared.modelAccessApsSchema, { ...aps, region: '' });
+    refuses(shared.modelAccessArcgisSchema, { ...sceneLayer, token: '' });
+    refuses(shared.modelAccessBlobSchema, { ...blob, ticket: '' });
     refuses(shared.modelAccessApsSchema, sceneLayer);
     refuses(shared.modelAccessArcgisSchema, aps);
     answerCase(shared.modelAccessSchema, sceneLayer);
