@@ -161,7 +161,7 @@ async function referenceData(url: string): Promise<TableRows> {
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
       LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
       WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
-        AND n.nspname IN ('core', 'access', 'telemetry', 'events', 'integration', 'audit')
+        AND n.nspname IN ('core', 'access', 'telemetry', 'events', 'integration', 'audit', 'materials')
       GROUP BY n.nspname, c.relname
       ORDER BY 1, 2`);
     const result: TableRows = {};

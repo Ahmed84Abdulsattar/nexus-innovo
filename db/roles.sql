@@ -21,7 +21,7 @@ DO $$ BEGIN
 END $$;
 
 -- Migrator owns DDL
-GRANT ALL ON SCHEMA core, access, telemetry, events, integration, audit TO nexus_migrator;
+GRANT ALL ON SCHEMA core, access, telemetry, events, integration, audit, materials TO nexus_migrator;
 
 -- Nothing is granted by default: remove what an older version of this file granted.
 ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator IN SCHEMA core, access, telemetry, events, integration, audit
@@ -184,6 +184,37 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON core.project_module FROM nexus_api, n
 GRANT INSERT (project_id, module_key, source_system, feed_kind, last_data_at) ON core.project_module TO nexus_api;
 GRANT UPDATE (last_data_at, retired_at) ON core.project_module TO nexus_api;
 GRANT INSERT, UPDATE ON core.project_module TO nexus_worker;
+-- Materials (migration 0029, ADR 0021; docs/proposals/phase2/05-architecture.md sections 8.7 and 8.11): the site
+-- store's list, uploaded by an admin. Only the API writes it (the audit row is in the same transaction); the worker has
+-- nothing, not even USAGE on the schema. The schema is not in the schema-wide grants above, so every right is named
+-- here, by column, and the REVOKE first removes any older, wider grant. Nobody has DELETE or TRUNCATE (rule 8: a
+-- material is retired, never deleted). A later table of this schema adds its own grants below.
+--   * import: applied imports only. INSERT of every column but imported_at (no backdating). Never UPDATE.
+--   * material_package: INSERT of the identity, the sheet columns and last_import_id (a new row is live: no
+--     retired_at; no created_at, updated_at or spatial link). UPDATE of the sheet columns, last_import_id and retired_at;
+--     never id, project_id, source_system or external_id (a row keeps its identity) and never created_at.
+--   * package_history: append-only. INSERT of every column but id and at. Never UPDATE.
+--   * status_label: INSERT of every column but updated_at; UPDATE of the tone, the order and who changed it, never the word.
+-- The column map (core.setting, materials.column_map.<source>) is opened to the API by the trigger setting_guard_write,
+-- with its shape and its version rule; the four materials limits stay deploy-only.
+REVOKE ALL ON SCHEMA materials FROM nexus_api, nexus_worker;
+REVOKE ALL ON ALL TABLES IN SCHEMA materials FROM nexus_api, nexus_worker;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA materials FROM nexus_api, nexus_worker;
+GRANT USAGE ON SCHEMA materials TO nexus_api;
+GRANT SELECT ON materials.import, materials.material_package, materials.package_history, materials.status_label TO nexus_api;
+GRANT INSERT (id, project_id, source_system, file_name, file_sha256, file_bytes, column_map_version, counts, imported_by)
+  ON materials.import TO nexus_api;
+GRANT INSERT (id, project_id, source_system, external_id, serial_no, package, description, supplier, lpo_number,
+              order_date, required_on_site_date, expected_delivery_date, source_state, source_updated_at, remarks,
+              last_import_id)
+  ON materials.material_package TO nexus_api;
+GRANT UPDATE (serial_no, package, description, supplier, lpo_number, order_date, required_on_site_date,
+              expected_delivery_date, source_state, source_updated_at, remarks, last_import_id, retired_at)
+  ON materials.material_package TO nexus_api;
+GRANT INSERT (package_id, project_id, import_id, change, source_state, source_updated_at, changed_fields)
+  ON materials.package_history TO nexus_api;
+GRANT INSERT (source_system, source_value, display_tone, sort_order, updated_by) ON materials.status_label TO nexus_api;
+GRANT UPDATE (display_tone, sort_order, updated_by) ON materials.status_label TO nexus_api;
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
 -- events.event: events never change (ADR 0015 section 3.3, migration 0015). The worker inserts an event once and may

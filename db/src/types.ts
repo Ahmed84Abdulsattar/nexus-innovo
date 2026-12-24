@@ -442,6 +442,65 @@ export interface IntegrationSyncRun {
   status: Generated<string>;
 }
 
+export interface MaterialsImport {
+  column_map_version: number;
+  counts: Json;
+  file_bytes: number;
+  file_name: string;
+  file_sha256: string;
+  id: Generated<string>;
+  imported_at: Generated<Timestamp>;
+  imported_by: string;
+  project_id: string;
+  source_system: string;
+}
+
+export interface MaterialsMaterialPackage {
+  building_id: string | null;
+  created_at: Generated<Timestamp>;
+  description: string | null;
+  expected_delivery_date: Timestamp | null;
+  external_id: string;
+  id: Generated<string>;
+  last_import_id: string;
+  level_id: string | null;
+  lpo_number: string | null;
+  order_date: Timestamp | null;
+  package: string;
+  project_id: string;
+  remarks: string | null;
+  required_on_site_date: Timestamp | null;
+  retired_at: Timestamp | null;
+  serial_no: string;
+  source_state: string;
+  source_system: string;
+  source_updated_at: Timestamp | null;
+  supplier: string | null;
+  updated_at: Generated<Timestamp>;
+  zone_id: string | null;
+}
+
+export interface MaterialsPackageHistory {
+  at: Generated<Timestamp>;
+  change: string;
+  changed_fields: Json | null;
+  id: Generated<Int8>;
+  import_id: string;
+  package_id: string;
+  project_id: string;
+  source_state: string | null;
+  source_updated_at: Timestamp | null;
+}
+
+export interface MaterialsStatusLabel {
+  display_tone: string;
+  sort_order: Generated<number>;
+  source_system: string;
+  source_value: string;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+}
+
 export interface TelemetryAssetLocationCurrent {
   altitude_m: Numeric | null;
   asset_id: string;
@@ -577,6 +636,10 @@ export interface DB {
   "integration.cursor": IntegrationCursor;
   "integration.link_todo": IntegrationLinkTodo;
   "integration.sync_run": IntegrationSyncRun;
+  "materials.import": MaterialsImport;
+  "materials.material_package": MaterialsMaterialPackage;
+  "materials.package_history": MaterialsPackageHistory;
+  "materials.status_label": MaterialsStatusLabel;
   "telemetry.asset_location_current": TelemetryAssetLocationCurrent;
   "telemetry.asset_location_history": TelemetryAssetLocationHistory;
   "telemetry.asset_parameter": TelemetryAssetParameter;

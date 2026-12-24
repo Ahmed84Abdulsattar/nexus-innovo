@@ -15,6 +15,7 @@
 --   events       alerts / notifications as reported by the source, read state
 --   integration  sync runs, API call log, linking to-do, cursors
 --   audit        audit log
+--   materials    long-lead materials from the site store's list, uploaded by an admin (phase 2, ADR 0021)
 --
 -- Conventions
 --   * snake_case, singular table names, uuid primary keys (app may send uuid v7)
@@ -33,6 +34,7 @@ CREATE SCHEMA IF NOT EXISTS telemetry;
 CREATE SCHEMA IF NOT EXISTS events;
 CREATE SCHEMA IF NOT EXISTS integration;
 CREATE SCHEMA IF NOT EXISTS audit;
+CREATE SCHEMA IF NOT EXISTS materials;
 
 -- ---------------------------------------------------------------------
 -- Helpers
@@ -49,6 +51,9 @@ END $$;
 -- bounds of ADMIN_EDITABLE_SETTINGS (packages/shared/src/settings.ts); everything else is refused by default.
 -- Checked for current_user and session_user; a session that is also a member of nexus_migrator passes.
 -- The prefix data_issue. (white space removed, any case) is also refused by name, before the allowlist (migration 0021, ADR 0016).
+-- The prefix materials. too (migration 0029, ADR 0021), with one opening: materials.column_map.<code> for a code of
+-- core.source_system, which the API writes through its own audited route. The value must have the shape of
+-- materialsColumnMapSchema (@nexus/shared), with version 1 on insert and the stored version plus one on every change.
 CREATE OR REPLACE FUNCTION core.guard_setting_write() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog
@@ -57,6 +62,8 @@ DECLARE
   lo numeric;
   hi numeric;
   n numeric;
+  v jsonb;
+  old_version numeric;
 BEGIN
   IF to_regrole('nexus_api') IS NULL
      OR NOT (
@@ -77,6 +84,68 @@ BEGIN
   IF lower(regexp_replace(NEW.key, '[[:space:]]', '', 'g')) LIKE 'data\_issue.%' THEN
     RAISE EXCEPTION 'core.setting key "%" is deploy-only: the API role may not write it (data issue limits, ADR 0016)', NEW.key
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Materials (migration 0029, ADR 0021). The column map of a source system is the API's to write, through its own
+  -- audited route; every other materials. key (the upload limits and the retire guard) is deploy-only by name.
+  IF lower(regexp_replace(NEW.key, '[[:space:]]', '', 'g')) LIKE 'materials.%' THEN
+    IF NOT EXISTS (SELECT 1 FROM core.source_system s WHERE NEW.key = 'materials.column_map.' || s.code) THEN
+      RAISE EXCEPTION 'core.setting key "%" is deploy-only: the API role may not write it (materials limits, ADR 0021)', NEW.key
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    v := NEW.value;
+    -- An update that leaves the map as it is (the touch of updated_at) is not a new version.
+    IF TG_OP = 'UPDATE' AND v = OLD.value THEN
+      RETURN NEW;
+    END IF;
+    IF jsonb_typeof(v) IS DISTINCT FROM 'object' THEN
+      RAISE EXCEPTION 'core.setting key "%" must be an object', NEW.key USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_object_keys(v) AS k WHERE k NOT IN ('sourceSystem', 'version', 'columns', 'ignoredColumns'))
+       OR (v ? 'sourceSystem'
+           AND (jsonb_typeof(v -> 'sourceSystem') <> 'string'
+                OR 'materials.column_map.' || (v ->> 'sourceSystem') IS DISTINCT FROM NEW.key)) THEN
+      RAISE EXCEPTION 'core.setting key "%": only version, columns, ignoredColumns and the sourceSystem of the key', NEW.key
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF jsonb_typeof(v -> 'version') IS DISTINCT FROM 'number' THEN
+      RAISE EXCEPTION 'core.setting key "%": version must be a whole number', NEW.key USING ERRCODE = 'check_violation';
+    END IF;
+    n := (v ->> 'version')::numeric;
+    IF TG_OP = 'UPDATE' AND jsonb_typeof(OLD.value) = 'object' AND jsonb_typeof(OLD.value -> 'version') = 'number' THEN
+      old_version := (OLD.value ->> 'version')::numeric;
+    END IF;
+    IF n <> trunc(n) OR n < 1 OR n > 2147483647
+       OR (TG_OP = 'INSERT' AND n <> 1)
+       OR (old_version IS NOT NULL AND n <> old_version + 1) THEN
+      RAISE EXCEPTION 'core.setting key "%": version must be 1 for a new map and the stored version plus one for a change', NEW.key
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF jsonb_typeof(v -> 'columns') IS DISTINCT FROM 'object' THEN
+      RAISE EXCEPTION 'core.setting key "%": columns must be an object', NEW.key USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT (v -> 'columns') ?& ARRAY['serialNo', 'package', 'status']
+       OR EXISTS (
+         SELECT 1 FROM jsonb_each(v -> 'columns') AS c(field, name)
+          WHERE c.field NOT IN ('serialNo', 'package', 'status', 'description', 'supplier', 'lpoNumber', 'orderDate',
+                                'requiredOnSiteDate', 'expectedDeliveryDate', 'sourceUpdatedAt', 'remarks')
+             OR jsonb_typeof(c.name) <> 'string'
+             OR char_length(c.name #>> '{}') > 120) THEN
+      RAISE EXCEPTION 'core.setting key "%": columns maps serialNo, package and status, only known fields, each to a text of at most 120 characters', NEW.key
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v ? 'ignoredColumns' THEN
+      IF jsonb_typeof(v -> 'ignoredColumns') IS DISTINCT FROM 'array' THEN
+        RAISE EXCEPTION 'core.setting key "%": ignoredColumns must be a list', NEW.key USING ERRCODE = 'check_violation';
+      END IF;
+      IF jsonb_array_length(v -> 'ignoredColumns') > 50
+         OR EXISTS (
+           SELECT 1 FROM jsonb_array_elements(v -> 'ignoredColumns') AS i(name)
+            WHERE jsonb_typeof(i.name) <> 'string' OR char_length(i.name #>> '{}') > 120) THEN
+        RAISE EXCEPTION 'core.setting key "%": ignoredColumns holds at most 50 texts of at most 120 characters', NEW.key
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    RETURN NEW;
   END IF;
   CASE NEW.key
     WHEN 'display.stale_after_seconds'   THEN lo := 60;   hi := 3600;
@@ -1805,6 +1874,133 @@ CREATE INDEX audit_action_time_idx ON audit.log (action, at DESC);              
 CREATE INDEX audit_target_time_idx ON audit.log (target_type, target_id, at DESC); -- filter by target
 
 -- =====================================================================
+-- MATERIALS (phase 2, migration 0029, ADR 0021; docs/06 section 3 item 21)
+-- Long-lead materials of a project, from the site store's own list, uploaded by an admin. Only the API writes here;
+-- the worker has no right on the schema (db/roles.sql). Nobody has DELETE: a material is retired, never deleted.
+--   * import: one row per APPLIED import, never changed. A rejected file leaves only an audit row; a dry run, an
+--     unchanged file and a refused import leave nothing. The file is not kept, only its name, size and SHA-256.
+--   * material_package: one tracked item, one row per project and serial number for ever (external_id = the serial
+--     number, trimmed). A row missing from a later file gets retired_at; the same row is restored when it comes back.
+--     source_state is the store's own word: Nexus never works a status out from the dates.
+--   * package_history: what each import changed, append-only. status_label: the tone an admin picks for a status word
+--     (starts empty; a word with no row is drawn hollow).
+--   * The composite foreign keys keep a package, its import, its history and its spatial links inside one project.
+-- =====================================================================
+CREATE TABLE materials.import (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id         uuid NOT NULL REFERENCES core.project(id),
+  source_system      text NOT NULL REFERENCES core.source_system(code),
+  file_name          text NOT NULL
+                     CONSTRAINT import_file_name_len_chk CHECK (char_length(file_name) BETWEEN 1 AND 200),
+  file_sha256        text NOT NULL
+                     CONSTRAINT import_file_sha256_chk CHECK (file_sha256 ~ '^[0-9a-f]{64}$'),
+  file_bytes         int NOT NULL
+                     CONSTRAINT import_file_bytes_chk CHECK (file_bytes > 0),
+  column_map_version int NOT NULL
+                     CONSTRAINT import_column_map_version_chk CHECK (column_map_version >= 1),
+  counts             jsonb NOT NULL
+                     CONSTRAINT import_counts_chk CHECK (
+                       jsonb_typeof(counts) = 'object'
+                       AND coalesce(jsonb_typeof(counts -> 'rows') = 'number', false)
+                       AND coalesce(jsonb_typeof(counts -> 'created') = 'number', false)
+                       AND coalesce(jsonb_typeof(counts -> 'changed') = 'number', false)
+                       AND coalesce(jsonb_typeof(counts -> 'retired') = 'number', false)
+                       AND coalesce(jsonb_typeof(counts -> 'restored') = 'number', false)
+                       AND coalesce(jsonb_typeof(counts -> 'unchanged') = 'number', false)),
+  imported_by        uuid NOT NULL REFERENCES access.app_user(id),
+  imported_at        timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT import_id_project_key UNIQUE (id, project_id)
+);
+CREATE INDEX import_project_time_idx ON materials.import (project_id, imported_at DESC);
+
+CREATE TABLE materials.material_package (
+  id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id             uuid NOT NULL REFERENCES core.project(id),
+  source_system          text NOT NULL REFERENCES core.source_system(code),
+  external_id            text NOT NULL
+                         CONSTRAINT material_package_external_id_chk
+                         CHECK (char_length(external_id) BETWEEN 1 AND 1000 AND external_id = btrim(external_id)),
+  serial_no              text NOT NULL
+                         CONSTRAINT material_package_serial_no_len_chk CHECK (char_length(serial_no) BETWEEN 1 AND 1000),
+  package                text NOT NULL
+                         CONSTRAINT material_package_package_len_chk CHECK (char_length(package) BETWEEN 1 AND 1000),
+  description            text
+                         CONSTRAINT material_package_description_len_chk CHECK (char_length(description) <= 2000),
+  supplier               text
+                         CONSTRAINT material_package_supplier_len_chk CHECK (char_length(supplier) <= 600),
+  lpo_number             text
+                         CONSTRAINT material_package_lpo_number_len_chk CHECK (char_length(lpo_number) <= 600),
+  order_date             date,
+  required_on_site_date  date,
+  expected_delivery_date date,
+  source_state           text NOT NULL
+                         CONSTRAINT material_package_source_state_len_chk CHECK (char_length(source_state) BETWEEN 1 AND 120),
+  source_updated_at      date,
+  remarks                text
+                         CONSTRAINT material_package_remarks_len_chk CHECK (char_length(remarks) <= 2000),
+  building_id            uuid REFERENCES core.building(id),
+  level_id               uuid REFERENCES core.level(id),
+  zone_id                uuid REFERENCES core.zone(id),
+  last_import_id         uuid NOT NULL,
+  retired_at             timestamptz,
+  created_at             timestamptz NOT NULL DEFAULT now(),
+  updated_at             timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT material_package_source_key UNIQUE (project_id, source_system, external_id),
+  CONSTRAINT material_package_id_project_key UNIQUE (id, project_id),
+  CONSTRAINT material_package_level_needs_building_chk CHECK (level_id IS NULL OR building_id IS NOT NULL),
+  CONSTRAINT material_package_import_project_fk
+    FOREIGN KEY (last_import_id, project_id) REFERENCES materials.import (id, project_id),
+  CONSTRAINT material_package_building_project_fk
+    FOREIGN KEY (building_id, project_id) REFERENCES core.building (id, project_id),
+  CONSTRAINT material_package_level_building_fk
+    FOREIGN KEY (level_id, building_id) REFERENCES core.level (id, building_id),
+  CONSTRAINT material_package_zone_project_fk
+    FOREIGN KEY (zone_id, project_id) REFERENCES core.zone (id, project_id)
+);
+CREATE INDEX material_package_required_idx ON materials.material_package (project_id, required_on_site_date, id)
+  WHERE retired_at IS NULL;
+CREATE INDEX material_package_state_idx ON materials.material_package (project_id, source_state)
+  WHERE retired_at IS NULL;
+CREATE TRIGGER material_package_touch BEFORE UPDATE ON materials.material_package
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE materials.package_history (
+  id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  package_id        uuid NOT NULL,
+  project_id        uuid NOT NULL REFERENCES core.project(id),
+  import_id         uuid NOT NULL,
+  change            text NOT NULL
+                    CONSTRAINT package_history_change_chk CHECK (change IN ('created', 'changed', 'retired', 'restored')),
+  source_state      text
+                    CONSTRAINT package_history_source_state_len_chk CHECK (char_length(source_state) BETWEEN 1 AND 120),
+  source_updated_at date,
+  changed_fields    jsonb
+                    CONSTRAINT package_history_changed_fields_chk
+                    CHECK (changed_fields IS NULL OR (change = 'changed' AND jsonb_typeof(changed_fields) = 'object')),
+  at                timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT package_history_package_project_fk
+    FOREIGN KEY (package_id, project_id) REFERENCES materials.material_package (id, project_id),
+  CONSTRAINT package_history_import_project_fk
+    FOREIGN KEY (import_id, project_id) REFERENCES materials.import (id, project_id)
+);
+CREATE INDEX package_history_package_time_idx ON materials.package_history (package_id, at DESC);
+
+CREATE TABLE materials.status_label (
+  source_system text NOT NULL REFERENCES core.source_system(code),
+  source_value  text NOT NULL
+                CONSTRAINT status_label_source_value_len_chk CHECK (char_length(source_value) BETWEEN 1 AND 120),
+  display_tone  text NOT NULL
+                CONSTRAINT status_label_tone_chk CHECK (display_tone IN ('positive', 'caution', 'negative', 'neutral')),
+  sort_order    int NOT NULL DEFAULT 0
+                CONSTRAINT status_label_sort_order_chk CHECK (sort_order BETWEEN 0 AND 1000),
+  updated_by    uuid REFERENCES access.app_user(id),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT status_label_pkey PRIMARY KEY (source_system, source_value)
+);
+CREATE TRIGGER status_label_touch BEFORE UPDATE ON materials.status_label
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- =====================================================================
 -- READ VIEWS (used by API modules that own no tables: equipment, energy, portfolio tiles)
 -- Equipment views include kind = 'physical' only (docs/adr/0009).
 -- =====================================================================
@@ -1861,6 +2057,7 @@ WHERE a.retired_at IS NULL
 -- SEED DATA (reference values; environment-specific seeds live in db/seeds)
 -- =====================================================================
 INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platform');
+INSERT INTO core.source_system (code, name) VALUES ('materials_sheet', 'Site store list (uploaded)');   -- migration 0029
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
@@ -1907,7 +2104,12 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('events.bell_categories',         '["fault","violation","maintenance"]', 'The DATOMS event categories the header bell counts as unread, matched exactly as stored (Q88, Ahmed 2026-12-04). The Notifications list always shows every category. A JSON array of 1 to 20 texts of 1 to 64 characters; anything else falls back to these three. Read by the API.'),
   ('data_issue.max_per_user_per_hour', '10', 'The most data issue reports one user may send in a rolling hour (429 above). 1 to 100. Deploy-only (ADR 0016).'),
   ('data_issue.max_per_user_per_day',  '30', 'The most data issue reports one user may send in a rolling 24 hours (429 above). 1 to 1,000, and at least data_issue.max_per_user_per_hour. Deploy-only (ADR 0016).'),
-  ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).');
+  ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).'),
+  ('materials.column_map.materials_sheet', '{"version": 1, "columns": {"serialNo": "Serial No", "package": "Package", "status": "Status", "description": "Description", "supplier": "Supplier", "lpoNumber": "LPO number", "orderDate": "Order date", "requiredOnSiteDate": "Required-on-site date", "expectedDeliveryDate": "Expected delivery date", "sourceUpdatedAt": "Last update", "remarks": "Remarks"}, "ignoredColumns": []}', 'Which column of the site store''s list holds each field of a material, for the source materials_sheet, with its version (ADR 0021). The seed is the map of the template Nexus offers. An admin changes it through PUT /v1/admin/materials/column-map only (audited; the version goes up by one).'),
+  ('materials.max_file_bytes', '5242880', 'The largest materials list an admin may upload (bytes). Deploy-only (ADR 0021).'),
+  ('materials.max_rows', '20000', 'The most data rows of an uploaded materials list. Deploy-only (ADR 0021).'),
+  ('materials.max_cell_chars', '1000', 'The most characters in one cell of a mapped column of an uploaded materials list. At most 1000: materials.material_package caps the serial number and the package there. Deploy-only (ADR 0021).'),
+  ('materials.retire_confirm_fraction', '0.3', 'An import that would retire more than this share of a project''s live materials is refused (409) until the admin confirms it. Deploy-only (ADR 0021 decision 7).');
 
 -- The documented DATOMS status labels (21 Oct 2026 reference) and their colour bucket (migration 0014, Q78 (a)).
 -- The label is stored and shown exactly as reported; this only picks the colour. Never a label list in code.
@@ -2070,8 +2272,6 @@ SELECT core.create_range_partitions('audit.log',                        'month',
 -- =====================================================================
 -- FUTURE TABLES (do NOT create in phase 1 — shown so phase 1 leaves room)
 -- =====================================================================
--- materials.material_package (id, project_id, serial_no, description, supplier, lpo_number,
---     order_date, required_on_site_date, source_state, last_update_at, source_system, external_id)
 -- manpower.daily_count (project_id, day, direct, subcontractor, manhours, safe_manhours, ltifr, source_system)
 -- media.item (id, project_id, kind photo|video|drone|cctv, blob_path, captured_at, uploaded_by)
 -- bim.model (id, project_id, building_id, provider arcgis_i3s|aps|ifc, ref, version, uploaded_at)
