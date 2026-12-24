@@ -2,58 +2,44 @@ import { Buffer } from 'node:buffer';
 import { crc32, inflateRawSync } from 'node:zlib';
 
 /**
- * The guard in front of the workbook library. An `.xlsx` file is a zip archive of XML, and it is untrusted:
- * the library would unpack every entry in memory with no ceiling. So this reader walks the archive itself
- * first, with hard caps, and the library only ever sees a file that passed.
+ * The only zip reader of this package. An `.xlsx` file is a zip archive of XML, and it is untrusted. There is
+ * no second reader behind this one: what `openXlsxArchive` hands out is all the workbook reader ever sees, so
+ * no trick can show one archive to a guard and another to a parser.
  *
- * What is checked, in order:
- *  - the archive is a plain zip: one disk, no zip64, no encryption, stored or deflated entries only, no two
- *    entries with one name, no two entries that share bytes (the overlap trick of a zip bomb);
- *  - the entry count and the unpacked size written in the directory are under the caps, before any unpacking;
- *  - every entry is then unpacked with the size the directory gives as a hard ceiling, and its real size and
- *    CRC-32 must match. A directory that lies about a size is refused, not trusted;
- *  - no macro part (`vbaProject.bin`, macro sheets, a macro content type);
- *  - no XML with a DOCTYPE or an entity declaration (entity expansion), and no UTF-16 XML (it would slip past
- *    the checks below);
- *  - the number of sheet rows, sheet cells and shared strings, counted over every XML part, is under the caps.
+ * It reads the archive the strict way and refuses everything a lenient reader would have to guess about:
  *
- * One entry is unpacked at a time and dropped again, so the guard itself holds at most one entry in memory.
+ *  - the end record is the last 22 bytes of the file (no comment), the directory ends exactly where the end
+ *    record starts, and the directory holds exactly the number of entries the end record says: no header
+ *    after the last one, no gap, no bytes in front that shift the offsets;
+ *  - one disk, no zip64, no encryption, stored or deflated entries only;
+ *  - no Unicode Path extra field (0x7075), which gives an entry a second name;
+ *  - no two entries with one name (case aside), no two entries that share bytes (the overlap trick of a zip
+ *    bomb), and the name in front of the data is the name in the directory;
+ *  - no macro part;
+ *  - no entry that looks like a workbook part but is not named the way a workbook names it
+ *    (`XL/Workbook.xml`, `/xl/workbook.xml`, `xl/worksheets/sheet1.xml.bin`).
+ *
+ * Nothing is unpacked when the archive is opened. `read` unpacks one named part: the size the directory gives
+ * is a hard ceiling for zlib, the real size and the CRC-32 must match, and every part read counts against one
+ * budget of unpacked bytes. Parts that are never read (images, drawings, other sheets) are never unpacked.
  */
 
 export interface ArchiveCaps {
   maxEntries: number;
+  /** Most unpacked bytes, all parts that are read together. */
   maxUnpackedBytes: number;
-  /** Most `<row>` elements, all sheets together. */
-  maxSheetRows: number;
-  /** Most `<c>` elements, all sheets together, and most `<si>` shared strings. */
-  maxSheetCells: number;
 }
 
 export const ARCHIVE_PROBLEMS = [
-  /** Not a zip archive, or a zip that is damaged, encrypted, zip64 or split. */
+  /** Not a zip archive, or one that is damaged, encrypted, zip64, split, or built to be read two ways. */
   'not_readable',
   /** A zip archive that is not a workbook. */
   'not_a_workbook',
   /** Too many entries, or too large once unpacked (written or real). */
   'unpacked_too_large',
   'macros',
-  /** XML with a DOCTYPE, an entity declaration or a UTF-16 encoding. */
-  'unsafe_xml',
-  'too_many_rows',
-  'too_many_cells',
 ] as const;
 export type ArchiveProblem = (typeof ARCHIVE_PROBLEMS)[number];
-
-export interface ArchiveReport {
-  entries: number;
-  unpackedBytes: number;
-  sheetRows: number;
-  sheetCells: number;
-  sharedStrings: number;
-}
-
-export type ArchiveInspection =
-  { ok: true; report: ArchiveReport } | { ok: false; problem: ArchiveProblem };
 
 const EOCD_SIGNATURE = 0x06054b50;
 const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
@@ -65,6 +51,7 @@ const LOCAL_BYTES = 30;
 const ZIP64_LOCATOR_BYTES = 20;
 const METHOD_STORED = 0;
 const METHOD_DEFLATED = 8;
+const UNICODE_PATH_EXTRA = 0x7075;
 
 interface Entry {
   name: string;
@@ -73,9 +60,43 @@ interface Entry {
   packedBytes: number;
   unpackedBytes: number;
   localOffset: number;
+  dataStart: number;
 }
 
-const refuse = (problem: ArchiveProblem): ArchiveInspection => ({ ok: false, problem });
+/** The parts every workbook has, by their exact names. */
+export const CONTENT_TYPES_PART = '[Content_Types].xml';
+export const ROOT_RELS_PART = '_rels/.rels';
+export const WORKBOOK_PART = 'xl/workbook.xml';
+export const WORKBOOK_RELS_PART = 'xl/_rels/workbook.xml.rels';
+
+/** `xl/worksheets/sheet12.xml`: the only names a sheet may have. */
+export const WORKSHEET_PART = /^xl\/worksheets\/sheet[0-9]{1,5}\.xml$/;
+const WORKSHEET_RELS_PART = /^xl\/worksheets\/_rels\/sheet[0-9]{1,5}\.xml\.rels$/;
+
+const CORE_PARTS = new Set([
+  CONTENT_TYPES_PART,
+  ROOT_RELS_PART,
+  WORKBOOK_PART,
+  WORKBOOK_RELS_PART,
+  'xl/sharedStrings.xml',
+  'xl/styles.xml',
+]);
+const CORE_PARTS_FOLDED = new Set([...CORE_PARTS].map((name) => name.toLowerCase()));
+
+const MACRO_ENTRY = /(^|\/)(vbaproject[^/]*\.bin|vbadata\.xml)$|(^|\/)macrosheets\//;
+
+/** A name the way a lenient reader would see it: no leading slash, forward slashes, lower case. */
+const fold = (name: string): string => name.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
+
+/** True for a name that a reader could take for a workbook part although it is not named like one. */
+function isLookAlike(name: string): boolean {
+  const folded = fold(name);
+  if (CORE_PARTS_FOLDED.has(folded)) return !CORE_PARTS.has(name);
+  if (folded.startsWith('xl/worksheets/')) {
+    return !WORKSHEET_PART.test(name) && !WORKSHEET_RELS_PART.test(name);
+  }
+  return false;
+}
 
 /** True when the bytes start like a zip archive (`PK\x03\x04`, or the empty-archive mark `PK\x05\x06`). */
 export function looksLikeZip(bytes: Uint8Array): boolean {
@@ -83,21 +104,24 @@ export function looksLikeZip(bytes: Uint8Array): boolean {
   return (bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06);
 }
 
-function findEndOfDirectory(file: Buffer): number {
-  const lowest = Math.max(0, file.length - EOCD_BYTES - 0xffff);
-  for (let at = file.length - EOCD_BYTES; at >= lowest; at -= 1) {
-    if (file.readUInt32LE(at) === EOCD_SIGNATURE) {
-      // The comment must end exactly at the end of the file, or this is a signature inside other bytes.
-      if (at + EOCD_BYTES + file.readUInt16LE(at + 20) === file.length) return at;
-    }
+/** True when an extra field block holds the Unicode Path field, or is not a well-formed list of fields. */
+function hasForbiddenExtra(file: Buffer, from: number, length: number): boolean {
+  let at = from;
+  const end = from + length;
+  while (at + 4 <= end) {
+    if (file.readUInt16LE(at) === UNICODE_PATH_EXTRA) return true;
+    at += 4 + file.readUInt16LE(at + 2);
   }
-  return -1;
+  return at !== end;
 }
 
 function readDirectory(file: Buffer, caps: ArchiveCaps): Entry[] | ArchiveProblem {
   if (file.length < EOCD_BYTES) return 'not_readable';
-  const eocd = findEndOfDirectory(file);
-  if (eocd < 0) return 'not_readable';
+  // The end record is the last 22 bytes. A comment after it is where a second end record hides.
+  const eocd = file.length - EOCD_BYTES;
+  if (file.readUInt32LE(eocd) !== EOCD_SIGNATURE || file.readUInt16LE(eocd + 20) !== 0) {
+    return 'not_readable';
+  }
 
   const disk = file.readUInt16LE(eocd + 4);
   const directoryDisk = file.readUInt16LE(eocd + 6);
@@ -118,11 +142,11 @@ function readDirectory(file: Buffer, caps: ArchiveCaps): Entry[] | ArchiveProble
     return 'not_readable';
   }
   if (entryCount > caps.maxEntries) return 'unpacked_too_large';
-  if (directoryOffset + directoryBytes > eocd) return 'not_readable';
+  // The directory ends exactly at the end record. A gap is where a lenient reader finds another directory.
+  if (directoryOffset + directoryBytes !== eocd) return 'not_readable';
 
   const entries: Entry[] = [];
   const names = new Set<string>();
-  let declared = 0;
   let at = directoryOffset;
   for (let i = 0; i < entryCount; i += 1) {
     if (at + CENTRAL_BYTES > eocd || file.readUInt32LE(at) !== CENTRAL_SIGNATURE) {
@@ -136,9 +160,11 @@ function readDirectory(file: Buffer, caps: ArchiveCaps): Entry[] | ArchiveProble
     const nameBytes = file.readUInt16LE(at + 28);
     const extraBytes = file.readUInt16LE(at + 30);
     const commentBytes = file.readUInt16LE(at + 32);
+    const diskStart = file.readUInt16LE(at + 34);
     const localOffset = file.readUInt32LE(at + 42);
-    const next = at + CENTRAL_BYTES + nameBytes + extraBytes + commentBytes;
-    if (next > eocd) return 'not_readable';
+    const nameStart = at + CENTRAL_BYTES;
+    const next = nameStart + nameBytes + extraBytes + commentBytes;
+    if (next > eocd || diskStart !== 0) return 'not_readable';
 
     // Bit 0: encrypted. Bit 6: strong encryption. Bit 13: the directory itself is masked.
     if ((flags & 0x2041) !== 0) return 'not_readable';
@@ -146,44 +172,41 @@ function readDirectory(file: Buffer, caps: ArchiveCaps): Entry[] | ArchiveProble
     if (packedBytes === 0xffffffff || unpackedBytes === 0xffffffff || localOffset === 0xffffffff) {
       return 'not_readable';
     }
+    if (hasForbiddenExtra(file, nameStart + nameBytes, extraBytes)) return 'not_readable';
 
-    const name = file.toString('utf8', at + CENTRAL_BYTES, at + CENTRAL_BYTES + nameBytes);
+    const name = file.toString('utf8', nameStart, nameStart + nameBytes);
     // Two entries with one name: which one a reader takes is that reader's choice, so neither is trusted.
-    const key = name.replace(/^\/+/, '').toLowerCase();
+    const key = fold(name);
     if (names.has(key)) return 'not_readable';
     names.add(key);
 
-    declared += unpackedBytes;
-    if (declared > caps.maxUnpackedBytes) return 'unpacked_too_large';
-
-    entries.push({ name, method, crc, packedBytes, unpackedBytes, localOffset });
+    entries.push({ name, method, crc, packedBytes, unpackedBytes, localOffset, dataStart: 0 });
     at = next;
   }
-  return entries;
-}
+  // Exactly the entries the end record counts: a header after the last one is an entry only some readers see.
+  if (at !== eocd) return 'not_readable';
 
-/** Where the packed bytes of each entry are. Refuses entries that share bytes or run into the directory. */
-function locateData(
-  file: Buffer,
-  entries: Entry[],
-  directoryStart: number,
-): Map<Entry, number> | ArchiveProblem {
-  const dataStart = new Map<Entry, number>();
+  // Where the packed bytes of each entry are. No two entries may share bytes, and none runs into the directory.
   const ranges: { from: number; to: number }[] = [];
   for (const entry of entries) {
-    const at = entry.localOffset;
-    if (at + LOCAL_BYTES > directoryStart || file.readUInt32LE(at) !== LOCAL_SIGNATURE) {
+    const local = entry.localOffset;
+    if (local + LOCAL_BYTES > directoryOffset || file.readUInt32LE(local) !== LOCAL_SIGNATURE) {
       return 'not_readable';
     }
-    const nameBytes = file.readUInt16LE(at + 26);
-    const extraBytes = file.readUInt16LE(at + 28);
-    const start = at + LOCAL_BYTES + nameBytes + extraBytes;
-    const end = start + entry.packedBytes;
-    if (end > directoryStart) return 'not_readable';
-    const localName = file.toString('utf8', at + LOCAL_BYTES, at + LOCAL_BYTES + nameBytes);
-    if (localName !== entry.name) return 'not_readable';
-    dataStart.set(entry, start);
-    ranges.push({ from: at, to: end });
+    const localFlags = file.readUInt16LE(local + 6);
+    const nameBytes = file.readUInt16LE(local + 26);
+    const extraBytes = file.readUInt16LE(local + 28);
+    const nameStart = local + LOCAL_BYTES;
+    entry.dataStart = nameStart + nameBytes + extraBytes;
+    const end = entry.dataStart + entry.packedBytes;
+    if (end > directoryOffset) return 'not_readable';
+    if ((localFlags & 0x2041) !== 0 || file.readUInt16LE(local + 8) !== entry.method) {
+      return 'not_readable';
+    }
+    if (file.toString('utf8', nameStart, nameStart + nameBytes) !== entry.name)
+      return 'not_readable';
+    if (hasForbiddenExtra(file, nameStart + nameBytes, extraBytes)) return 'not_readable';
+    ranges.push({ from: local, to: end });
   }
   ranges.sort((a, b) => a.from - b.from);
   for (let i = 1; i < ranges.length; i += 1) {
@@ -191,103 +214,82 @@ function locateData(
     const here = ranges[i];
     if (before && here && here.from < before.to) return 'not_readable';
   }
-  return dataStart;
+  return entries;
 }
 
-function unpack(file: Buffer, entry: Entry, start: number): Buffer | ArchiveProblem {
-  const packed = file.subarray(start, start + entry.packedBytes);
-  let data: Buffer;
-  if (entry.method === METHOD_STORED) {
-    if (entry.packedBytes !== entry.unpackedBytes) return 'not_readable';
-    data = packed;
-  } else {
-    try {
-      // The written size is the ceiling. zlib stops and throws as soon as the stream would give more.
-      data = inflateRawSync(packed, { maxOutputLength: Math.max(1, entry.unpackedBytes) });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return code === 'ERR_BUFFER_TOO_LARGE' ? 'unpacked_too_large' : 'not_readable';
+/** An opened archive. Only `read` unpacks, one named part at a time. */
+export class XlsxArchive {
+  private unpacked = 0;
+
+  constructor(
+    private readonly file: Buffer,
+    private readonly entries: Map<string, Entry>,
+    private readonly caps: ArchiveCaps,
+  ) {}
+
+  /** How many entries the archive has, read or not. */
+  get entryCount(): number {
+    return this.entries.size;
+  }
+
+  /** The unpacked bytes read so far. */
+  get unpackedBytes(): number {
+    return this.unpacked;
+  }
+
+  has(name: string): boolean {
+    return this.entries.has(name);
+  }
+
+  /**
+   * The verified bytes of one part, by its exact name: the size the directory gives is the ceiling, and the
+   * real size and CRC-32 must match. Returns a problem for a part that is missing, damaged, or over the budget.
+   */
+  read(name: string): Buffer | ArchiveProblem {
+    const entry = this.entries.get(name);
+    if (!entry) return 'not_readable';
+    if (this.unpacked + entry.unpackedBytes > this.caps.maxUnpackedBytes)
+      return 'unpacked_too_large';
+
+    const packed = this.file.subarray(entry.dataStart, entry.dataStart + entry.packedBytes);
+    let data: Buffer;
+    if (entry.method === METHOD_STORED) {
+      if (entry.packedBytes !== entry.unpackedBytes) return 'not_readable';
+      data = packed;
+    } else {
+      try {
+        // zlib stops and throws as soon as the stream would give more than the directory says.
+        data = inflateRawSync(packed, { maxOutputLength: Math.max(1, entry.unpackedBytes) });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return code === 'ERR_BUFFER_TOO_LARGE' ? 'unpacked_too_large' : 'not_readable';
+      }
+      if (data.length !== entry.unpackedBytes) return 'not_readable';
     }
-    if (data.length !== entry.unpackedBytes) return 'not_readable';
+    if (crc32(data) !== entry.crc) return 'not_readable';
+    this.unpacked += data.length;
+    return data;
   }
-  if (crc32(data) !== entry.crc) return 'not_readable';
-  return data;
 }
 
-const isBoundary = (byte: number | undefined): boolean =>
-  byte === 0x20 ||
-  byte === 0x3e ||
-  byte === 0x2f ||
-  byte === 0x09 ||
-  byte === 0x0a ||
-  byte === 0x0d;
+export type ArchiveOpening =
+  { ok: true; archive: XlsxArchive } | { ok: false; problem: ArchiveProblem };
 
-/** Counts the start tags `<tag …`, `<tag>` and `<tag/>` in XML bytes. `<col` is not `<c`. */
-function countStartTags(xml: Buffer, tag: string): number {
-  const needle = Buffer.from(`<${tag}`, 'latin1');
-  let count = 0;
-  for (let at = xml.indexOf(needle); at >= 0; at = xml.indexOf(needle, at + needle.length)) {
-    if (isBoundary(xml[at + needle.length])) count += 1;
-  }
-  return count;
-}
-
-const MACRO_ENTRY = /(^|\/)(vbaproject[^/]*\.bin|vbadata\.xml)$|(^|\/)macrosheets\//;
-const MACRO_CONTENT = ['macroenabled', 'vbaproject', 'macrosheet'];
-const XML_ENTRY = /\.(xml|rels|vml)$/;
-const CONTENT_TYPES = '[content_types].xml';
-const WORKBOOK = 'xl/workbook.xml';
-
-function isUtf16(xml: Buffer): boolean {
-  if (xml.length < 2) return false;
-  if ((xml[0] === 0xff && xml[1] === 0xfe) || (xml[0] === 0xfe && xml[1] === 0xff)) return true;
-  return xml.subarray(0, 4).includes(0);
-}
-
-/**
- * Inspects the archive of an `.xlsx` file. Only a file that returns `ok` may be given to the workbook library.
- * Never throws for what the bytes hold.
- */
-export function inspectXlsxArchive(bytes: Uint8Array, caps: ArchiveCaps): ArchiveInspection {
+/** Opens the archive of an `.xlsx` file. Never throws for what the bytes hold, and unpacks nothing. */
+export function openXlsxArchive(bytes: Uint8Array, caps: ArchiveCaps): ArchiveOpening {
   const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const directory = readDirectory(file, caps);
-  if (typeof directory === 'string') return refuse(directory);
+  if (typeof directory === 'string') return { ok: false, problem: directory };
 
-  const names = directory.map((entry) => entry.name.replace(/^\/+/, '').toLowerCase());
-  if (names.some((name) => MACRO_ENTRY.test(name))) return refuse('macros');
-  if (!names.includes(CONTENT_TYPES) || !names.includes(WORKBOOK)) return refuse('not_a_workbook');
-
-  const eocd = findEndOfDirectory(file);
-  const located = locateData(file, directory, file.readUInt32LE(eocd + 16));
-  if (typeof located === 'string') return refuse(located);
-
-  const report: ArchiveReport = {
-    entries: directory.length,
-    unpackedBytes: 0,
-    sheetRows: 0,
-    sheetCells: 0,
-    sharedStrings: 0,
-  };
-  for (const [index, entry] of directory.entries()) {
-    const data = unpack(file, entry, located.get(entry) ?? 0);
-    if (typeof data === 'string') return refuse(data);
-    report.unpackedBytes += data.length;
-
-    const name = names[index] ?? '';
-    if (!XML_ENTRY.test(name)) continue;
-    if (isUtf16(data)) return refuse('unsafe_xml');
-    if (data.includes('<!DOCTYPE') || data.includes('<!ENTITY')) return refuse('unsafe_xml');
-    if (name === CONTENT_TYPES) {
-      const types = data.toString('latin1').toLowerCase();
-      if (MACRO_CONTENT.some((mark) => types.includes(mark))) return refuse('macros');
-    }
-
-    report.sheetRows += countStartTags(data, 'row');
-    if (report.sheetRows > caps.maxSheetRows) return refuse('too_many_rows');
-    report.sheetCells += countStartTags(data, 'c');
-    if (report.sheetCells > caps.maxSheetCells) return refuse('too_many_cells');
-    report.sharedStrings += countStartTags(data, 'si');
-    if (report.sharedStrings > caps.maxSheetCells) return refuse('too_many_cells');
+  if (directory.some((entry) => MACRO_ENTRY.test(fold(entry.name)))) {
+    return { ok: false, problem: 'macros' };
   }
-  return { ok: true, report };
+  if (directory.some((entry) => isLookAlike(entry.name)))
+    return { ok: false, problem: 'not_readable' };
+
+  const entries = new Map(directory.map((entry) => [entry.name, entry]));
+  for (const part of [CONTENT_TYPES_PART, ROOT_RELS_PART, WORKBOOK_PART, WORKBOOK_RELS_PART]) {
+    if (!entries.has(part)) return { ok: false, problem: 'not_a_workbook' };
+  }
+  return { ok: true, archive: new XlsxArchive(file, entries, caps) };
 }

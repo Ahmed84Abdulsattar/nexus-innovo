@@ -17,7 +17,14 @@ import {
   MATERIAL_FIELD_MAX_CHARS,
   type MaterialsSheetLimits,
 } from './limits.js';
-import { cellText, columnLetters, isBlank, type RawRow, type RawSheet } from './raw-sheet.js';
+import {
+  cellText,
+  columnLetters,
+  isBlank,
+  type RawCell,
+  type RawRow,
+  type RawSheet,
+} from './raw-sheet.js';
 import type { MaterialSheetRow } from './types.js';
 
 /**
@@ -34,15 +41,27 @@ import type { MaterialSheetRow } from './types.js';
  *
  * **Rows:** a row with no cell at all is skipped, wherever it is. Any other row under the header is data.
  *
- * **Control characters** have no row error code in the contract, so they refuse the file: a tab or a line
- * break is allowed in every text field but the serial number and the status (the two that are matched
- * exactly); any other control character is allowed nowhere. NUL would also fail in PostgreSQL.
+ * **Text that cannot be stored** has no row error code in the contract yet (Q414: `bad_text` comes with the
+ * API task), so the first such cell refuses the file, with its row and column:
+ *  - `control_characters`: a tab or a line break is allowed in every text field but the serial number and
+ *    the status (the two that are matched exactly); any other control character is allowed nowhere (NUL
+ *    would also fail in PostgreSQL). The serial number and the status also refuse what cannot be seen: C1
+ *    controls, bidi controls, the line and paragraph separators and zero-width characters, so two values that
+ *    look the same are the same.
+ *  - `unreadable_cell`: an error value such as `#N/A`, or a date cell that is not a date, in a text column.
+ *    (In a date column both are `bad_date`.)
+ *
+ * **Lengths** are counted in UTF-16 units, as zod counts them in the API answer.
  */
 
 export type SheetValidation =
   | { kind: 'parsed'; headerRow: number; rows: MaterialSheetRow[]; ignoredColumns: string[] }
   | { kind: 'rejected'; rowErrors: MaterialRowError[] }
-  | { kind: 'control_characters'; at: { row: number; column: string } };
+  | {
+      kind: 'bad_text';
+      reason: 'control_characters' | 'unreadable_cell';
+      at: { row: number; column: string };
+    };
 
 const SINGLE_LINE_FIELDS: readonly MaterialColumnField[] = ['serialNo', 'status'];
 const LINE_CHARACTERS = /[\t\n\r]/g;
@@ -55,24 +74,19 @@ function headerLabel(text: string): string {
   return Array.from(oneLine).slice(0, MATERIAL_COLUMN_NAME_MAX).join('');
 }
 
-function isLongerThan(text: string, max: number): boolean {
-  if (text.length <= max) return false;
-  // Characters, not UTF-16 units: an emoji is one. The walk stops as soon as the answer is known.
-  let count = 0;
-  for (let at = 0; at < text.length; at += 1) {
-    const unit = text.charCodeAt(at);
-    const next = text.charCodeAt(at + 1);
-    if (unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) at += 1;
-    count += 1;
-    if (count > max) return true;
+/** C1 controls, bidi controls, line and paragraph separators, zero-width characters. */
+const INVISIBLE_CHARACTERS =
+  /[\u0080-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/;
+
+function hasForbiddenCharacter(field: MaterialColumnField, text: string): boolean {
+  if (SINGLE_LINE_FIELDS.includes(field)) {
+    return CONTROL_CHARACTERS.test(text) || INVISIBLE_CHARACTERS.test(text);
   }
-  return false;
+  return CONTROL_CHARACTERS.test(text.replace(LINE_CHARACTERS, ''));
 }
 
-function hasForbiddenControl(field: MaterialColumnField, text: string): boolean {
-  const checked = SINGLE_LINE_FIELDS.includes(field) ? text : text.replace(LINE_CHARACTERS, '');
-  return CONTROL_CHARACTERS.test(checked);
-}
+/** A cell as text for a header: an error value or an unreadable cell names no column. */
+const headerText = (cell: RawCell): string => cellText(cell) ?? '';
 
 function pickHeaderRow(rows: RawRow[], mapped: Map<string, MaterialColumnField>): number {
   let best = 0;
@@ -81,7 +95,7 @@ function pickHeaderRow(rows: RawRow[], mapped: Map<string, MaterialColumnField>)
   for (let index = 0; index < upTo; index += 1) {
     const found = new Set<MaterialColumnField>();
     for (const cell of rows[index]?.cells.values() ?? []) {
-      const field = isBlank(cell) ? undefined : mapped.get(normaliseColumnName(cellText(cell)));
+      const field = mapped.get(normaliseColumnName(headerText(cell)));
       if (field) found.add(field);
     }
     if (found.size > bestMatches) {
@@ -137,10 +151,10 @@ export function validateSheet(
   const namedColumns = new Set<number>();
   const ignoredFound = new Set<string>();
   for (const [index, cell] of [...header.cells.entries()].sort((a, b) => a[0] - b[0])) {
-    if (isBlank(cell)) continue;
-    namedColumns.add(index);
-    const text = cellText(cell);
+    const text = headerText(cell);
     const name = normaliseColumnName(text);
+    if (name === '') continue;
+    namedColumns.add(index);
     const field = mappedByName.get(name);
     if (field && !indexOfField.has(field)) {
       indexOfField.set(field, index);
@@ -191,12 +205,20 @@ export function validateSheet(
         if (required) rowErrors.push({ row: raw.row, column, code: 'required' });
         continue;
       }
-      const text = cellText(cell as NonNullable<typeof cell>);
-      if (hasForbiddenControl(field, text)) {
-        return { kind: 'control_characters', at: { row: raw.row, column } };
+      const text = cellText(cell as RawCell);
+      if (text === null) {
+        return { kind: 'bad_text', reason: 'unreadable_cell', at: { row: raw.row, column } };
+      }
+      // Whatever a cell holds, text that comes out empty is no value: `required` must see it.
+      if (text.trim() === '') {
+        if (required) rowErrors.push({ row: raw.row, column, code: 'required' });
+        continue;
+      }
+      if (hasForbiddenCharacter(field, text)) {
+        return { kind: 'bad_text', reason: 'control_characters', at: { row: raw.row, column } };
       }
       const max = Math.min(limits.maxCellChars, MATERIAL_FIELD_MAX_CHARS[field] ?? Infinity);
-      if (isLongerThan(text, max)) {
+      if (text.length > max) {
         rowErrors.push({ row: raw.row, column, code: 'too_long' });
         continue;
       }

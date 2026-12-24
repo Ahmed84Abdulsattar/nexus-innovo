@@ -2,7 +2,7 @@
   "name": "@nexus/connectors-materials-sheet",
   "version": "0.0.0",
   "private": true,
-  "description": "The site store's materials list: column map, parser of .xlsx and .csv, template file. No network.",
+  "description": "The site store's materials list: column map, own reader of .xlsx and .csv, template file. No network.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -23,7 +23,7 @@
   "dependencies": {
     "@nexus/shared": "workspace:*",
     "csv-parse": "7.0.3",
-    "exceljs": "4.4.0"
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@nexus/config": "workspace:*",

@@ -12,7 +12,7 @@ import {
   type MaterialsSheetLimits,
 } from './limits.js';
 import { readCsv } from './read-csv.js';
-import { readXlsx } from './read-xlsx.js';
+import { readXlsx, type XlsxProblem } from './read-xlsx.js';
 import type { RawSheet } from './raw-sheet.js';
 import type {
   MaterialsFileRefusal,
@@ -21,7 +21,7 @@ import type {
   MaterialsSheetResult,
 } from './types.js';
 import { validateSheet } from './validate.js';
-import { inspectXlsxArchive, looksLikeZip, type ArchiveProblem } from './zip-guard.js';
+import { looksLikeZip } from './zip-guard.js';
 
 export interface ParseMaterialsSheetInput {
   /** The uploaded file, whole. It is only read. */
@@ -58,12 +58,11 @@ export function materialsSheetFormatOf(fileName: string): MaterialsSheetFormat |
   return null;
 }
 
-const ARCHIVE_REFUSAL: Record<Exclude<ArchiveProblem, 'too_many_rows'>, MaterialsFileRefusal> = {
+const XLSX_REFUSAL: Record<Exclude<XlsxProblem, 'too_many_rows'>, MaterialsFileRefusal> = {
   not_readable: 'not_readable',
   not_a_workbook: 'unsupported_type',
   unpacked_too_large: 'unpacked_too_large',
   macros: 'macros',
-  unsafe_xml: 'not_readable',
   too_many_cells: 'too_many_cells',
 };
 
@@ -75,8 +74,9 @@ const ARCHIVE_REFUSAL: Record<Exclude<ArchiveProblem, 'too_many_rows'>, Material
  *    answer), and no row is: nothing can be half applied.
  *  - `refused`: the file is not a list this parser reads (type, size, macros, a zip bomb, a damaged file).
  *
- * It never throws for what the file holds, calls no network and touches no file system. It does throw a
- * RangeError for limits or a delimiter that make no sense: that is a set-up mistake, not a bad file.
+ * It never rejects for what the file holds, calls no network and touches no file system. It does reject with
+ * a RangeError for limits or a delimiter that make no sense: that is a set-up mistake, not a bad file. (The
+ * work itself is synchronous; the promise is the shape callers await across a worker thread.)
  * Run it in a worker thread with time and memory limits (ADR 0021, decision 9).
  */
 export async function parseMaterialsSheet(
@@ -111,20 +111,20 @@ export async function parseMaterialsSheet(
       mappedColumns(input.columnMap).length +
       (input.columnMap.ignoredColumns?.length ?? 0) +
       EXTRA_COLUMNS_ALLOWED;
-    const inspection = inspectXlsxArchive(bytes, {
+    const read = readXlsx(bytes, {
       maxEntries: limits.maxArchiveEntries,
       maxUnpackedBytes: limits.maxUnpackedBytes,
+      keepRows,
       maxSheetRows: keepRows * PHYSICAL_ROWS_FACTOR,
       maxSheetCells: keepRows * columnCount,
+      maxCellChars: limits.maxCellChars,
     });
-    if (!inspection.ok) {
-      if (inspection.problem === 'too_many_rows') {
+    if (!read.ok) {
+      if (read.problem === 'too_many_rows') {
         return rejected(format, [{ row: 0, column: '', code: 'too_many_rows' }]);
       }
-      return refused(ARCHIVE_REFUSAL[inspection.problem]);
+      return refused(XLSX_REFUSAL[read.problem]);
     }
-    const read = await readXlsx(bytes, keepRows);
-    if (!read.ok) return refused('not_readable');
     sheet = read.sheet;
   } else {
     if (looksLikeZip(bytes)) return refused('unsupported_type');
@@ -137,8 +137,8 @@ export async function parseMaterialsSheet(
   }
 
   const checked = validateSheet(sheet, input.columnMap, limits);
-  if (checked.kind === 'control_characters') {
-    return { outcome: 'refused', reason: 'control_characters', at: checked.at };
+  if (checked.kind === 'bad_text') {
+    return { outcome: 'refused', reason: checked.reason, at: checked.at };
   }
   if (checked.kind === 'rejected') return rejected(format, checked.rowErrors);
   return {

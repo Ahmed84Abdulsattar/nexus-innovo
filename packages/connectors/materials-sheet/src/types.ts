@@ -43,12 +43,14 @@ export const MATERIALS_FILE_REFUSALS = [
   'not_readable',
   /** A workbook with too many archive entries, or too large once unpacked: a zip bomb, or close to one. */
   'unpacked_too_large',
-  /** A workbook with far more cells or shared strings than the row limit and the column map allow. */
+  /** A workbook with far more cells, shared strings or merged cells than the row limit and the map allow. */
   'too_many_cells',
   /** A `.csv` file that is not UTF-8. */
   'bad_encoding',
-  /** A control character in a cell of a mapped column (see `validate.ts` for the exact rule). */
+  /** A control or invisible character in a cell of a mapped column (see `validate.ts` for the exact rule). */
   'control_characters',
+  /** A cell of a mapped text column that holds an error value (`#N/A`) or a value that cannot be read. */
+  'unreadable_cell',
   /** The column map itself cannot be used. `columnMapProblems` says why. */
   'column_map_invalid',
 ] as const;
@@ -76,7 +78,7 @@ export interface MaterialsSheetRejected {
 export interface MaterialsSheetRefused {
   outcome: 'refused';
   reason: MaterialsFileRefusal;
-  /** For `control_characters`: the first cell that holds one. `column` is the column name of the map. */
+  /** For `control_characters` and `unreadable_cell`: the first such cell. `column` is the map's column name. */
   at?: { row: number; column: string };
   /** For `column_map_invalid`. */
   columnMapProblems?: MaterialsColumnMapProblem[];
