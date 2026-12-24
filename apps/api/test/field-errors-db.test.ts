@@ -205,7 +205,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('422 of the service checks o
   });
 
   it('the explorer: range, retention, points and compare, for the query and the export', async () => {
-    const at = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString();
+    // One clock for every bound: two Date.now() calls a millisecond apart made at(7)..at(0) longer than 7 days.
+    const now = Date.now();
+    const at = (daysAgo: number) => new Date(now - daysAgo * DAY).toISOString();
     const series = (n: number) =>
       Array.from({ length: n }, (_, i) => ({ assetId: dg, parameter: i === 0 ? 'kw' : `p${i}` }));
     const one = { series: series(1) };
