@@ -256,15 +256,55 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/config:
+    get:
+      tags: [portfolio]
+      operationId: getClientConfig
+      summary: Client configuration. Gains the building shape settings of the maps (P2-48).
+      x-changed: true
+      x-permission: any-signed-in
+      x-scope: none
+      description: |
+        The phase 1 answer gains `arcgis.buildingShapes`. The web app reads the scale from here and never
+        hard-codes it. `Cache-Control: no-store`, as in phase 1.
+      responses:
+        '200':
+          description: The phase 1 fields, plus the addition.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [arcgis]
+                properties:
+                  arcgis:
+                    type: object
+                    required: [buildingShapes]
+                    properties:
+                      buildingShapes:
+                        $ref: '#/components/schemas/BuildingShapesConfig'
+              example:
+                arcgis:
+                  buildingShapes:
+                    portfolioMinScale: 10000
+                    portfolioMaxProjects: 4
+
   /v1/projects/{projectId}/buildings:
     get:
       tags: [spatial]
       operationId: listBuildings
-      summary: Buildings of a project with their levels.
+      summary: Buildings of a project with their levels, their shape and their floor slices.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
-      description: Names, order and elevations are as the model gives them. Retired rows are not listed.
+      description: |
+        Names, order and elevations are as the model gives them. Retired rows are not listed.
+
+        **Building shapes (P2-48).** Each building carries `shape` (the outline and two heights) and each level
+        carries `slice` (where its floor sits in the stack). The API works out the slices, so every screen
+        draws the same thing. Nothing is guessed: a value that is not known is null, `shape.display` says what
+        can be drawn, and `shape.missing` and `sliceMissing` say what is not known.
+        One building is a few KB. Carries an ETag. `Cache-Control: private, max-age=60`.
+        The map never opens a model for this: the shapes come from Nexus's own tables.
       parameters:
         - $ref: '#/components/parameters/projectId'
       responses:
@@ -285,13 +325,73 @@ paths:
                   - id: 0193a7c2-0000-7000-8000-0000000000b1
                     name: Building A
                     modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                    shape:
+                      footprint:
+                        type: Polygon
+                        coordinates:
+                          [[[55.2623, 25.0452], [55.2627, 25.0452], [55.2627, 25.0455], [55.2623, 25.0455], [55.2623, 25.0452]]]
+                      footprintSource: drawn
+                      baseElevationM: 0
+                      heightM: 10.8
+                      display: slices
+                      missing: []
+                      updatedAt: '2027-01-11T08:30:00Z'
                     levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f0
+                        name: L00
+                        elevationM: 0
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 1
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 0, topM: 3.6 }
+                        sliceMissing: null
+                      - id: 0193a7c2-0000-7000-8000-0000000000f1
+                        name: L01
+                        elevationM: 3.6
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 2
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 3.6, topM: 7.2 }
+                        sliceMissing: null
                       - id: 0193a7c2-0000-7000-8000-0000000000f2
                         name: L02
                         elevationM: 7.2
+                        elevationSource: model
+                        heightM: 3.6
                         sortOrder: 3
                         planCount: 2
-                        arcgisLevelValue: 3
+                        arcgisLevelValue: null
+                        slice: { bottomM: 7.2, topM: 10.8 }
+                        sliceMissing: null
+                  - id: 0193a7c2-0000-7000-8000-0000000000b2
+                    name: Building B
+                    modelId: 0193a7c2-0000-7000-8000-0000000000d2
+                    shape:
+                      footprint:
+                        type: Polygon
+                        coordinates:
+                          [[[55.2630, 25.0452], [55.2633, 25.0452], [55.2633, 25.0454], [55.2630, 25.0454], [55.2630, 25.0452]]]
+                      footprintSource: drawn
+                      baseElevationM: null
+                      heightM: null
+                      display: outline
+                      missing: [base_elevation, height, level_elevation]
+                      updatedAt: '2027-01-11T08:42:00Z'
+                    levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f5
+                        name: Ground
+                        elevationM: null
+                        elevationSource: null
+                        heightM: null
+                        sortOrder: 1
+                        planCount: 0
+                        arcgisLevelValue: null
+                        slice: null
+                        sliceMissing: elevation
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1048,6 +1148,155 @@ paths:
           description: Retired, or already retired.
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /v1/admin/projects/{projectId}/buildings:
+    get:
+      tags: [spatial]
+      operationId: adminListBuildings
+      summary: Buildings with their shape, for the admin screen (admin). P2-48.
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      description: |
+        The viewer answer, plus who last changed each shape. A building exists once its model has a published
+        version; this task adds no route that makes or retires a building.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          description: Buildings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminBuilding'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/admin/projects/{projectId}/buildings/{buildingId}/shape:
+    patch:
+      tags: [spatial]
+      operationId: adminPatchBuildingShape
+      summary: Draw or change a building's outline, base and height (admin). Only the fields sent change. P2-48.
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: spatial.building_shape_changed
+      description: |
+        The admin draws the outline on the site map and types the two heights. A `footprint` sent here is
+        stored with `footprintSource = drawn`. `footprint: null` clears the outline. The body never carries
+        `footprintSource`: only the server sets it.
+
+        **A drawn outline is never replaced by the model without an admin action.** No job and no publish
+        writes these columns while `footprintSource` is `drawn`.
+
+        The request body is at most 32 KiB (413 above that). 422 `building_shape_invalid` when the footprint
+        is not a Polygon or MultiPolygon in WGS 84, has a ring that is not closed or crosses itself, has a
+        longitude outside -180 to 180 or a latitude outside -90 to 90, has more than 500 points, 20 polygons
+        or 10 holes in one polygon, or carries a member GeoJSON does not need (`bbox`, `crs`, a third
+        coordinate). The change, `shape_updated_at`, `shape_updated_by` and the audit row are one transaction.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/buildingId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BuildingShapePatch'
+            examples:
+              outlineAndHeights:
+                summary: A drawn outline with its base and height
+                value:
+                  footprint:
+                    type: Polygon
+                    coordinates:
+                      [[[55.2623, 25.0452], [55.2627, 25.0452], [55.2627, 25.0455], [55.2623, 25.0455], [55.2623, 25.0452]]]
+                  baseElevationM: 0
+                  heightM: 10.8
+              heightOnly:
+                summary: Only the height changes
+                value: { heightM: 12 }
+              clearOutline:
+                summary: Take the outline off the map
+                value: { footprint: null }
+      responses:
+        '200':
+          description: The building, with its slices worked out again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBuilding'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`building_retired`, `project_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/CodedUnprocessable'
+
+  /v1/admin/projects/{projectId}/levels/{levelId}:
+    patch:
+      tags: [spatial]
+      operationId: adminPatchLevel
+      summary: Type a level's height, or an elevation the model does not give (admin). Only the fields sent change. P2-48.
+      x-permission: admin.projects.manage
+      x-scope: project
+      x-feature-flag: project.bim
+      x-audit: spatial.level_changed
+      description: |
+        `heightM` is the floor's own height. It is used for the slice of the top floor only: every other floor
+        ends where the next one starts.
+
+        `elevationM` can be typed only where the model gives none. For a level whose elevation came from the
+        model (`elevationSource = model`) the answer is 409 `level_elevation_from_model`: Nexus shows a model's
+        value as the model gives it. A typed elevation is stored with `elevationSource = admin`. Publishing a
+        model version that gives the level an elevation writes the model's value over a typed one: publishing
+        is the admin's action. A model that gives no elevation leaves a typed one alone. (Q480: this needs the
+        column `core.level.elevation_source`. Without it this route takes `heightM` only.)
+
+        The name and the order of a level are never changed here: they are the model's.
+      parameters:
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/levelId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LevelPatch'
+            examples:
+              topFloorHeight:
+                summary: The height of the top floor
+                value: { heightM: 3.6 }
+              typedElevation:
+                summary: An elevation the model does not give
+                value: { elevationM: 7.2 }
+      responses:
+        '200':
+          description: The level, with its slice worked out again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Level'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`level_elevation_from_model`, `level_retired`, `project_retired` or `data_busy`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/CodedUnprocessable'
 
   /v1/admin/projects/{projectId}/plans:
     get:
@@ -2409,6 +2658,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    buildingId:
+      name: buildingId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     planId:
       name: planId
       in: path
@@ -2519,6 +2773,10 @@ components:
         - model_file_hash_mismatch
         - zone_name_taken
         - building_name_taken
+        - building_retired
+        - building_shape_invalid
+        - level_retired
+        - level_elevation_from_model
         - headcount_not_summable
         - materials_file_type
         - materials_file_rejected
@@ -2660,24 +2918,206 @@ components:
 
     Level:
       type: object
-      required: [id, name, sortOrder, planCount]
+      required: [id, name, sortOrder, planCount, heightM, slice, sliceMissing]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
-        elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
+        elevationM:
+          type: [number, 'null']
+          minimum: -100000
+          maximum: 100000
+          description: Metres above the building's zero, the model's own zero. Null = not known.
+        elevationSource:
+          type: [string, 'null']
+          enum: [model, admin, null]
+          description: 'Where `elevationM` came from. Null when there is none. P2-48, and only with Q480.'
+        heightM:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 100
+          description: The floor's own height in metres, typed by an admin. Used for the top floor's slice only. P2-48.
         sortOrder: { type: integer, format: int32 }
         planCount: { type: integer, description: 'Drawings of this level that are ready to show.' }
         arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
+        slice:
+          description: Null = this floor has no slice. `sliceMissing` says why. P2-48.
+          oneOf:
+            - $ref: '#/components/schemas/LevelSlice'
+            - type: 'null'
+        sliceMissing:
+          type: [string, 'null']
+          enum: [elevation, height, null]
+          description: |
+            Why `slice` is null. `elevation`: the level has no known elevation. `height`: it is the top floor
+            and has no `heightM`, or the floor above starts at the same elevation. Null when there is a slice.
+    LevelSlice:
+      type: object
+      description: |
+        Where one floor sits in the stack, in metres above the building's zero (the same frame as
+        `Level.elevationM`). Worked out by the API from stored values only (P2-48):
+
+        - only live levels with a known elevation take part, in the order of their elevation;
+        - `bottomM` is the level's own elevation;
+        - `topM` is the elevation of the next level above; for the top floor it is `elevationM + heightM`;
+        - a floor with no top above its bottom has no slice.
+
+        On the map the slice stands at `shape.baseElevationM + bottomM` above the ground and is
+        `topM - bottomM` high.
+      required: [bottomM, topM]
+      additionalProperties: false
+      properties:
+        bottomM: { type: number, minimum: -100000, maximum: 100000 }
+        topM: { type: number, minimum: -100000, maximum: 100100 }
+    GeoJsonPosition:
+      type: array
+      description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height.'
+      minItems: 2
+      maxItems: 2
+      prefixItems:
+        - { type: number, minimum: -180, maximum: 180 }
+        - { type: number, minimum: -90, maximum: 90 }
+      items: false
+    GeoJsonLinearRing:
+      type: array
+      description: A closed ring. The last position equals the first. It does not cross itself.
+      minItems: 4
+      maxItems: 500
+      items: { $ref: '#/components/schemas/GeoJsonPosition' }
+    GeoJsonPolygonCoordinates:
+      type: array
+      description: The outer ring, then at most 10 holes.
+      minItems: 1
+      maxItems: 11
+      items: { $ref: '#/components/schemas/GeoJsonLinearRing' }
+    BuildingFootprint:
+      description: |
+        A building's outline: a GeoJSON Polygon or MultiPolygon in WGS 84. At most 500 points in all, 20
+        polygons and 10 holes in a polygon. No other member (`bbox`, `crs`) is accepted.
+      oneOf:
+        - type: object
+          title: Polygon
+          required: [type, coordinates]
+          additionalProperties: false
+          properties:
+            type: { type: string, const: Polygon }
+            coordinates: { $ref: '#/components/schemas/GeoJsonPolygonCoordinates' }
+        - type: object
+          title: MultiPolygon
+          required: [type, coordinates]
+          additionalProperties: false
+          properties:
+            type: { type: string, const: MultiPolygon }
+            coordinates:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items: { $ref: '#/components/schemas/GeoJsonPolygonCoordinates' }
+    BuildingShape:
+      type: object
+      description: |
+        The light shape of a building for the maps (P2-48): its outline and two heights. It is a few KB. It is
+        not the model: the detailed model stays in the model panel (ADR 0025).
+      required: [footprint, footprintSource, baseElevationM, heightM, display, missing, updatedAt]
+      properties:
+        footprint:
+          description: Null = no outline. Nothing is drawn for this building.
+          oneOf:
+            - $ref: '#/components/schemas/BuildingFootprint'
+            - type: 'null'
+        footprintSource:
+          type: [string, 'null']
+          enum: [drawn, model, null]
+          description: '`drawn` = an admin drew it. `model` = the worker took it from the model (later). Null when there is no outline.'
+        baseElevationM:
+          type: [number, 'null']
+          minimum: -1000
+          maximum: 10000
+          description: |
+            Metres above the ground, at the building, of the building's zero (the zero of its level elevations).
+            An admin types it. Null = not known: the building is then drawn flat.
+        heightM:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 2000
+          description: Metres from the building's zero to its top. Null = not known.
+        display:
+          type: string
+          enum: [none, outline, block, slices]
+          description: |
+            What can be drawn from what is known. The API decides, so every screen agrees.
+            `none`: no outline. `outline`: a flat outline (no base elevation, or neither a height nor a slice).
+            `block`: the outline raised to `heightM` as one piece (a base and a height, but no slice).
+            `slices`: one piece per level that has a slice (a base and at least one slice).
+        missing:
+          type: array
+          uniqueItems: true
+          description: |
+            What is not known, for the screen to say. `level_elevation`: at least one live level has no
+            elevation. `top_level_height`: the top floor has no height, so it has no slice.
+          items:
+            type: string
+            enum: [footprint, base_elevation, height, level_elevation, top_level_height]
+        updatedAt: { type: [string, 'null'], format: date-time, description: 'When the shape last changed. Null = never set.' }
     Building:
       type: object
-      required: [id, name, levels]
+      required: [id, name, levels, shape]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         modelId: { type: [string, 'null'], format: uuid }
+        shape: { $ref: '#/components/schemas/BuildingShape' }
         levels:
           type: array
           items: { $ref: '#/components/schemas/Level' }
+    AdminBuilding:
+      description: A building for the admin screen. Only the admin routes say who changed a shape.
+      allOf:
+        - $ref: '#/components/schemas/Building'
+        - type: object
+          required: [shapeUpdatedByName]
+          properties:
+            shapeUpdatedByName: { type: [string, 'null'], description: 'Who last changed the shape. Null = never set.' }
+    BuildingShapePatch:
+      type: object
+      description: |
+        A partial change. At least one field. A field left out is not changed. A null clears the value.
+        Strict: any other field is a 422.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        footprint:
+          oneOf:
+            - $ref: '#/components/schemas/BuildingFootprint'
+            - type: 'null'
+        baseElevationM: { type: [number, 'null'], minimum: -1000, maximum: 10000 }
+        heightM: { type: [number, 'null'], exclusiveMinimum: 0, maximum: 2000 }
+    LevelPatch:
+      type: object
+      description: |
+        A partial change. At least one field. A field left out is not changed. A null clears the value.
+        Strict: any other field is a 422.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
+        heightM: { type: [number, 'null'], exclusiveMinimum: 0, maximum: 100 }
+    BuildingShapesConfig:
+      type: object
+      description: |
+        Settings of the building shapes on the maps (P2-48). Config values of the API, like the map extent.
+        The numbers in the example are first proposals; the frontend lead tunes them.
+      required: [portfolioMinScale, portfolioMaxProjects]
+      properties:
+        portfolioMinScale:
+          type: integer
+          minimum: 500
+          maximum: 1000000
+          description: The portfolio map shows building shapes only when its scale is closer than 1 to this number.
+        portfolioMaxProjects:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: The most projects whose buildings the portfolio map asks for at one time.
     Zone:
       type: object
       required: [id, name, kind, levelId, buildingId, boundary]

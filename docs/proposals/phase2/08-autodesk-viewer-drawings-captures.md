@@ -114,6 +114,7 @@ So we measure it ourselves in the spike on a sample model (P2-41a) and then on o
 - **Build (b).** It is what Ahmed described, it needs nothing from the BIM team for each new version, and it removes the ArcGIS Pro seat, the ArcGIS Online organisation and the named publisher from the demo's critical path.
 - **The mix (c): yes, in its cheap form.** `core.zone` already links a zone to a level, and so to a building. When the user clicks such a zone on the site map, the page opens the model panel on that building and level. That is a click handler in the frontend. It needs no new table, route or outline.
 - **Not now:** a building outline drawn on the map (a new column and a drawing step), and the outline on the portfolio map at zoom. Both are small and can follow after the demo (P2-46) if Ahmed wants them. The portfolio map stays a map of pins.
+- **Changed on 2026-12-24 (orchestrator, from Ahmed): the outline is built before the freeze, as light 3D building shapes with floor slices.** It is task **P2-48** in `docs/sprints/P2.md`, and it replaces P2-46. The design is `05` section 7.2a. A click on a floor slice opens this document's model panel at that floor's 2D view. Nothing else in this document changes: the map still opens no model.
 - **Is anything lighter than the Autodesk viewer?** For the 3D model, no: every other way makes Nexus or a person convert and host the model. For the 2D plan, the viewer's 2D view is already the light option. To keep devices light, the panel loads nothing until the user opens it, and on a small screen the frontend may open the 2D plan first.
 
 ### 3.3 How it works, step by step
@@ -616,6 +617,8 @@ Two things are not in this table:
 | **P2-47** | Hosting items: the CSP hosts in the web app, the Autodesk secret and key in Key Vault, the viewer's version pin. Docs: `05-file-structure`, `09-map-arcgis`, `08-security-privacy`.                | P2-41a        | Ahmed opens the hosting stage                                     | 1    |
 | P2-36 (b) | GLB repacking: **when asked**, no date.                                                                                                                                                            | —             | —                                                                 | 1    |
 | P2-36 (c) | PDF tiles, with P2-32: **when asked**, only if a project has drawings that are not in Forma.                                                                                                       | —             | —                                                                 | —    |
+
+**P2-46 is replaced by P2-48** (2026-12-24): building shapes with floor slices, before the freeze. See `docs/sprints/P2.md` and `05` section 7.2a. The row above is kept as it was decided on 23 December.
 
 Later, and only when asked for: a capture product for 360 walks (Q435), a drone map layer, Tandem. **User permissions for any of this: later, when the users are decided.**
 
