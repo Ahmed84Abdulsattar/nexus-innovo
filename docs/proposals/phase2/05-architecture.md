@@ -2298,7 +2298,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 
 ### 12.2 Which call feeds which screen
 
-> **ADR 0026 (2026-12-24):** this table was written before "automation first". Every row that names an upload, a publish, an admin form for models, zones, plans, materials or the source catalogue, a stored drawing, an element link or a model ticket is **not built**: those routes are marked `deprecated` with `x-adr-0026` in the OpenAPI file. The live rows are the read routes. A model is shown with the `aps_viewable` answer of `POST …/models/{modelId}/access`; a floor's 2D view comes from the Autodesk viewer; what is missing and why is in `notShown[]` of `GET /v1/admin/integrations/health`. The table is rewritten in P2-27.
+> **ADR 0026 (2026-12-24):** this table was written before "automation first". Every row that names an upload, a publish, an admin form for models, zones, plans, materials or the source catalogue, a stored drawing or a model ticket is **not built**: those routes were removed from the OpenAPI file (P2-01d). Element links are kept there, marked `deprecated` with `x-adr-0026` (not built, P2-43), and the materials read routes are paused. The live rows are the other read routes. A model is shown with the `aps_viewable` answer of `POST …/models/{modelId}/access`; a floor's 2D view comes from the Autodesk viewer, by the `plan.viewableGuid` of the level; what is missing and why is in `notShown[]` of `GET /v1/admin/integrations/health`. The table is rewritten in P2-27.
 
 | Screen (design brief section) | Call | Notes |
 |---|---|---|

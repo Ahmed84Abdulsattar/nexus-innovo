@@ -24,9 +24,9 @@ export type ModelKind = z.infer<typeof modelKindSchema>;
 /**
  * Where the 3D part of a version lives (`bim.model_version.delivery`). `aps_viewable` = streamed from Autodesk in
  * the Autodesk viewer (route D, ADR 0025): the only kind the worker makes (ADR 0026). `arcgis_scene_layer` (route
- * A1) is not built. `none` = no 3D part.
+ * A1) is not built. A version becomes current only when its viewable is ready, so there is no kind for "no 3D".
  */
-export const MODEL_DELIVERIES = ['aps_viewable', 'arcgis_scene_layer', 'none'] as const;
+export const MODEL_DELIVERIES = ['aps_viewable', 'arcgis_scene_layer'] as const;
 export const modelDeliverySchema = z.enum(MODEL_DELIVERIES);
 export type ModelDelivery = z.infer<typeof modelDeliverySchema>;
 
@@ -43,7 +43,6 @@ export const ELEMENT_LINK_KEYS_QUERY_MAX = 4000;
 
 /** The largest scale factor of a model. A bound, not a meaning. */
 export const MODEL_SCALE_MAX = 1_000_000;
-export const VERTICAL_DATUM_MAX = 60;
 
 /**
  * Where the model sits on the earth, as the worker read it from the model's own georeference. Nobody types it.
@@ -56,9 +55,6 @@ export const georeferenceSchema = z.object({
   }),
   headingDeg: z.number().min(0).lt(360),
   scale: z.number().gt(0).max(MODEL_SCALE_MAX),
-  /** As the BIM team stated it. For the record only. */
-  statedCrsEpsg: orNull(z.number().int().min(1).max(INT4_MAX)).optional(),
-  statedVerticalDatum: orNull(z.string().max(VERTICAL_DATUM_MAX)).optional(),
 });
 export type Georeference = z.infer<typeof georeferenceSchema>;
 
@@ -80,6 +76,7 @@ export const modelSchema = z.object({
     id: z.uuid(),
     versionNo: z.number().int().min(1).max(INT4_MAX),
     delivery: modelDeliverySchema,
+    /** When the worker made this version current. Nobody publishes (ADR 0026). */
     publishedAt: z.iso.datetime(),
     georeference: orNull(georeferenceSchema),
   }),
@@ -120,7 +117,7 @@ export const modelAccessArcgisSchema = z.object({
 });
 export type ModelAccessArcgis = z.infer<typeof modelAccessArcgisSchema>;
 
-/** The answer depends on the version's `delivery`. A version with `delivery: none` is 409 `model_has_no_3d`. */
+/** The answer depends on the version's `delivery`. Every current version has a viewable, so there is always one. */
 export const modelAccessSchema = z.discriminatedUnion('delivery', [
   modelAccessApsSchema,
   modelAccessArcgisSchema,

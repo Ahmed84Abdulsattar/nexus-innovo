@@ -6,7 +6,6 @@ import { z } from 'zod';
  */
 export const PHASE2_PROBLEM_CODES = [
   // bim: model access
-  'model_has_no_3d', // access to a version with `delivery: none`
   'model_host_unavailable', // 503: Autodesk gave no token within the timeout
   // manpower: measure=headcount with a bucket other than day
   'headcount_not_summable', // 422

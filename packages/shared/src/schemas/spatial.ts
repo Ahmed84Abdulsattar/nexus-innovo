@@ -108,25 +108,66 @@ export const levelSliceSchema = z.object({
 });
 export type LevelSlice = z.infer<typeof levelSliceSchema>;
 
-/** One level of a building. Name, order and elevation are as the model gives them; never renamed. */
-export const levelSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  /** Metres above the building's zero. Null = not known. */
-  elevationM: orNull(metres(-ELEVATION_M_MAX, ELEVATION_M_MAX)),
-  /** Null exactly when `elevationM` is null. */
-  elevationSource: orNull(elevationSourceSchema),
-  /** The floor's own height, when the model gives it. Used for the last floor's slice only. */
-  heightM: orNull(metres(SHAPE_METRE_STEP, LEVEL_HEIGHT_M_MAX)),
-  sortOrder: int4,
-  /** The 2D views of the model that the worker tied to this level. */
-  planCount: z.number().int().min(0),
-  /** The value for the scene layer's level filter. */
-  arcgisLevelValue: orNull(int4).optional(),
-  /** Null = this floor has no slice on the map; `sliceMissing` says why. */
-  slice: orNull(levelSliceSchema),
-  sliceMissing: orNull(levelSliceMissingReasonSchema),
+/** Why a level has no 2D view. `no_2d_view_for_level`: the model's own data ties none to this level. */
+export const LEVEL_PLAN_MISSING_REASONS = [
+  'no_model',
+  'no_2d_view_for_level',
+  'not_read_yet',
+] as const;
+export const levelPlanMissingReasonSchema = z.enum(LEVEL_PLAN_MISSING_REASONS);
+export type LevelPlanMissingReason = z.infer<typeof levelPlanMissingReasonSchema>;
+
+/** A drawing sheet, or a 2D view of the model. */
+export const LEVEL_PLAN_KINDS = ['sheet', 'view'] as const;
+export const VIEWABLE_GUID_MAX = 100;
+export const LEVEL_PLAN_NAME_MAX = 255;
+
+/**
+ * The 2D viewable of a level in the current version of a model, as the Autodesk manifest names it. The Autodesk
+ * viewer loads it by `viewableGuid`. The worker ties a view to a level only from model data (ADR 0026 decision 7),
+ * never by a guessed name.
+ */
+export const levelPlanSchema = z.object({
+  /** The model to ask for access. */
+  modelId: z.uuid(),
+  /** The model version the guid belongs to. */
+  versionId: z.uuid(),
+  viewableGuid: z.string().min(1).max(VIEWABLE_GUID_MAX),
+  /** As the manifest names it. */
+  name: z.string().max(LEVEL_PLAN_NAME_MAX),
+  role: z.literal('2d'),
+  kind: z.enum(LEVEL_PLAN_KINDS),
 });
+export type LevelPlan = z.infer<typeof levelPlanSchema>;
+
+/**
+ * One level of a building. Name, order and elevation are as the model gives them; never renamed. `plan` is null
+ * exactly when `planMissing` is not null.
+ */
+export const levelSchema = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    /** Metres above the building's zero. Null = not known. */
+    elevationM: orNull(metres(-ELEVATION_M_MAX, ELEVATION_M_MAX)),
+    /** Null exactly when `elevationM` is null. */
+    elevationSource: orNull(elevationSourceSchema),
+    /** The floor's own height, when the model gives it. Used for the last floor's slice only. */
+    heightM: orNull(metres(SHAPE_METRE_STEP, LEVEL_HEIGHT_M_MAX)),
+    sortOrder: int4,
+    /** The floor's 2D view. Null = none; `planMissing` says why. */
+    plan: orNull(levelPlanSchema),
+    planMissing: orNull(levelPlanMissingReasonSchema),
+    /** The value for the scene layer's level filter. */
+    arcgisLevelValue: orNull(int4).optional(),
+    /** Null = this floor has no slice on the map; `sliceMissing` says why. */
+    slice: orNull(levelSliceSchema),
+    sliceMissing: orNull(levelSliceMissingReasonSchema),
+  })
+  .refine((level) => (level.plan === null) !== (level.planMissing === null), {
+    path: ['planMissing'],
+    message: 'Must be null exactly when there is a plan.',
+  });
 export type Level = z.infer<typeof levelSchema>;
 
 // `[longitude, latitude]` in WGS 84: two numbers, no height.

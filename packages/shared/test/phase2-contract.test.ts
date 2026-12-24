@@ -143,8 +143,6 @@ const GEOREFERENCE = {
   anchor: { latitude: 25.0452, longitude: 55.2621, heightM: 4.2 },
   headingDeg: 12.5,
   scale: 1,
-  statedCrsEpsg: 3997,
-  statedVerticalDatum: 'DMD',
 };
 
 describe('the contract lists', () => {
@@ -349,7 +347,10 @@ describe('the contract lists', () => {
         'const',
       ),
     );
-    expect(accessKinds).toEqual(shared.MODEL_DELIVERIES.filter((d) => d !== 'none'));
+    expect(accessKinds).toEqual([...shared.MODEL_DELIVERIES]);
+    // A version becomes current only when its viewable is ready: no kind and no code for "no 3D".
+    refuses(shared.modelDeliverySchema, 'none');
+    refuses(shared.problemCodeSchema, 'model_has_no_3d');
     // ADR 0026: the uploaded GLB delivery is gone, here and in the YAML.
     expect(shared.MODEL_DELIVERIES).not.toContain('blob_glb');
     refuses(shared.modelDeliverySchema, 'blob_glb');
@@ -631,6 +632,8 @@ describe('spatial: buildings, levels and zones', () => {
         // A slice, or the reason why there is none.
         expect(level['slice'] === null).toBe(level['sliceMissing'] !== null);
         expect(level['elevationSource'] === null).toBe(level['elevationM'] === null);
+        // A 2D view, or the reason why there is none.
+        expect(level['plan'] === null).toBe(level['planMissing'] !== null);
         const slice = level['slice'] as { bottomM: number; topM: number } | null;
         if (slice === null) continue;
         slices += 1;
@@ -655,6 +658,80 @@ describe('spatial: buildings, levels and zones', () => {
     // The samples really exercise the rules.
     expect(slices).toBeGreaterThan(3);
     expect(withoutBase).toBeGreaterThan(0);
+  });
+
+  it('a level has a 2D view or the reason why not, never both and never neither (P2-01d)', () => {
+    const levels = (
+      example('GET /v1/projects/{projectId}/buildings 200')['items'] as { levels: Json[] }[]
+    ).flatMap((building) => building.levels);
+    const withPlan = levels.find((level) => level['plan'] !== null) as Json;
+    const withoutPlan = levels.find((level) => level['plan'] === null) as Json;
+    const plan = withPlan['plan'] as Json;
+    answerCase(shared.levelSchema, withPlan);
+    answerCase(shared.levelSchema, withoutPlan);
+    answerCase(shared.levelPlanSchema, plan);
+    expect(withPlan['planMissing']).toBeNull();
+    expect(withoutPlan['planMissing']).not.toBeNull();
+    // The samples show a sheet and a view, and more than one reason.
+    const plans = levels.map((level) => level['plan'] as Json | null).filter((p) => p !== null);
+    expect(new Set(plans.map((p) => p['kind']))).toEqual(new Set(shared.LEVEL_PLAN_KINDS));
+    expect(new Set(levels.map((level) => level['planMissing'])).size).toBeGreaterThan(2);
+
+    // The rule between the two fields.
+    refuses(shared.levelSchema, { ...withPlan, planMissing: 'not_read_yet' });
+    refuses(shared.levelSchema, { ...withoutPlan, planMissing: null });
+    refuses(shared.levelSchema, { ...withPlan, plan: null });
+    accepts(shared.levelSchema, { ...withPlan, plan: null, planMissing: 'no_model' });
+    // Both are always sent.
+    refuses(shared.levelSchema, without(withPlan, 'plan'));
+    refuses(shared.levelSchema, without(withoutPlan, 'planMissing'));
+    refuses(shared.levelSchema, { ...withoutPlan, planMissing: 'guessed_by_name' });
+
+    // The plan itself.
+    for (const key of Object.keys(plan)) refuses(shared.levelPlanSchema, without(plan, key));
+    refuses(shared.levelPlanSchema, { ...plan, role: '3d' });
+    refuses(shared.levelPlanSchema, { ...plan, kind: 'pdf' });
+    refuses(shared.levelPlanSchema, { ...plan, viewableGuid: '' });
+    refuses(shared.levelPlanSchema, { ...plan, viewableGuid: 'x'.repeat(101) });
+    refuses(shared.levelPlanSchema, { ...plan, name: 'x'.repeat(256) });
+    refuses(shared.levelPlanSchema, { ...plan, modelId: 'model-1' });
+
+    // Equal to the YAML.
+    expect(component('LevelPlan', 'required')).toEqual(Object.keys(shared.levelPlanSchema.shape));
+    expect(enumOf('LevelPlan', 'properties', 'kind')).toEqual([...shared.LEVEL_PLAN_KINDS]);
+    expect(component('LevelPlan', 'properties', 'role', 'const')).toBe('2d');
+    expect(component('LevelPlan', 'properties', 'viewableGuid', 'minLength')).toBe(1);
+    expect(component('LevelPlan', 'properties', 'viewableGuid', 'maxLength')).toBe(
+      shared.VIEWABLE_GUID_MAX,
+    );
+    expect(component('LevelPlan', 'properties', 'name', 'maxLength')).toBe(
+      shared.LEVEL_PLAN_NAME_MAX,
+    );
+    expect(enumOf('Level', 'properties', 'planMissing')).toEqual([
+      ...shared.LEVEL_PLAN_MISSING_REASONS,
+      null,
+    ]);
+    expect(component('Level', 'required')).toEqual(
+      Object.keys(shared.levelSchema.shape).filter((key) => key !== 'arcgisLevelValue'),
+    );
+    expect(component('Level', 'properties')).not.toHaveProperty('planCount');
+    // The model the plan names is a listed model, with that current version.
+    const model = (
+      example('GET /v1/projects/{projectId}/models 200')['items'] as Json[]
+    )[0] as Json;
+    expect(plan['modelId']).toBe(model['id']);
+    expect(plan['versionId']).toBe((model['currentVersion'] as Json)['id']);
+  });
+
+  it('the zones example has a zone with an outline and one without', () => {
+    const zones = example('GET /v1/projects/{projectId}/zones 200')['items'] as Json[];
+    answerCase(shared.zoneListSchema, { items: zones });
+    const outlined = zones.find((zone) => zone['boundary'] !== null) as Json;
+    const bare = zones.find((zone) => zone['boundary'] === null) as Json;
+    answerCase(shared.zoneSchema, outlined);
+    answerCase(shared.zoneSchema, bare);
+    accepts(shared.zoneBoundarySchema, outlined['boundary']);
+    refuses(shared.zoneSchema, without(bare, 'boundary'));
   });
 
   it('a building outline is a Polygon or a MultiPolygon in WGS 84, inside the limits of the YAML', () => {
@@ -1229,6 +1306,7 @@ describe('coverage of the YAML', () => {
       shared.streamTicketSchema,
     'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId} request':
       shared.adminCameraPatchSchema,
+    'GET /v1/projects/{projectId}/zones 200': shared.zoneListSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#noHistory':
       shared.materialDetailSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory':
@@ -1529,14 +1607,18 @@ describe('fixes from the review of P2-01', () => {
       },
     });
     accepts(shared.modelSchema, withGeo({}));
-    refuses(shared.modelSchema, withGeo({ statedCrsEpsg: 0 }));
-    refuses(shared.modelSchema, withGeo({ statedCrsEpsg: tooBig }));
     refuses(shared.modelSchema, withGeo({ scale: 1_000_001 }));
     refuses(shared.modelSchema, withGeo({ scale: 0 }));
     refuses(shared.modelSchema, withGeo({ headingDeg: 360 }));
-    refuses(shared.modelSchema, withGeo({ statedVerticalDatum: 'x'.repeat(61) }));
     refuses(shared.modelSchema, withGeo({ anchor: { ...GEOREFERENCE.anchor, heightM: 100_001 } }));
-    accepts(shared.modelSchema, withGeo({ scale: 0.001, statedCrsEpsg: null }));
+    accepts(shared.modelSchema, withGeo({ scale: 0.001 }));
+    // What the BIM team stated is not in the answer any more.
+    expect(shared.georeferenceSchema.parse({ ...GEOREFERENCE, statedCrsEpsg: 3997 })).toEqual(
+      GEOREFERENCE,
+    );
+    expect(Object.keys(component('Georeference', 'properties') as Json)).toEqual(
+      Object.keys(shared.georeferenceSchema.shape),
+    );
     accepts(shared.georeferenceSchema, GEOREFERENCE);
   });
 
@@ -1639,10 +1721,6 @@ describe('fixes from the review of P2-01', () => {
   it('the length and size limits equal the YAML', () => {
     const camera = bodySchema('/v1/admin/projects/{projectId}/cameras/{cameraId}', 'patch');
     const pairs: [number, unknown][] = [
-      [
-        shared.VERTICAL_DATUM_MAX,
-        component('Georeference', 'properties', 'statedVerticalDatum', 'maxLength'),
-      ],
       [shared.MODEL_SCALE_MAX, component('Georeference', 'properties', 'scale', 'maximum')],
       [shared.ELEVATION_M_MAX, component('Level', 'properties', 'elevationM', 'maximum')],
       [-shared.ELEVATION_M_MAX, component('Level', 'properties', 'elevationM', 'minimum')],

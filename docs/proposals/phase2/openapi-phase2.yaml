@@ -390,7 +390,14 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 1
-                        planCount: 1
+                        plan:
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c01
+                          name: A-101 Floor plan
+                          role: 2d
+                          kind: sheet
+                        planMissing: null
                         arcgisLevelValue: null
                         slice: { bottomM: 0, topM: 3.6 }
                         sliceMissing: null
@@ -400,7 +407,14 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 2
-                        planCount: 1
+                        plan:
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c02
+                          name: Floor plan 2
+                          role: 2d
+                          kind: view
+                        planMissing: null
                         arcgisLevelValue: null
                         slice: { bottomM: 3.6, topM: 7.2 }
                         sliceMissing: null
@@ -410,7 +424,14 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 3
-                        planCount: 2
+                        plan:
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c03
+                          name: A-103 Floor plan
+                          role: 2d
+                          kind: sheet
+                        planMissing: null
                         arcgisLevelValue: null
                         slice: { bottomM: 7.2, topM: 10.8 }
                         sliceMissing: null
@@ -440,7 +461,8 @@ paths:
                         elevationSource: null
                         heightM: null
                         sortOrder: 1
-                        planCount: 0
+                        plan: null
+                        planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
                         slice: null
                         sliceMissing: elevation
@@ -470,7 +492,8 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 1
-                        planCount: 0
+                        plan: null
+                        planMissing: not_read_yet
                         arcgisLevelValue: null
                         slice: null
                         sliceMissing: below_ground_unknown_base
@@ -480,7 +503,14 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 2
-                        planCount: 1
+                        plan:
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c04
+                          name: Floor plan 4
+                          role: 2d
+                          kind: view
+                        planMissing: null
                         arcgisLevelValue: null
                         slice: { bottomM: 0.3, topM: 3.9 }
                         sliceMissing: null
@@ -490,7 +520,8 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 3
-                        planCount: 0
+                        plan: null
+                        planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
                         slice: null
                         sliceMissing: height
@@ -517,7 +548,14 @@ paths:
                         elevationSource: model
                         heightM: 4
                         sortOrder: 1
-                        planCount: 1
+                        plan:
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c05
+                          name: A-105 Floor plan
+                          role: 2d
+                          kind: sheet
+                        planMissing: null
                         arcgisLevelValue: null
                         slice: { bottomM: 0, topM: 4 }
                         sliceMissing: null
@@ -561,6 +599,27 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Zone'
+              example:
+                items:
+                  - id: 0193a7c2-0000-7000-8000-000000000a01
+                    name: Plant room 01
+                    kind: Rooms
+                    levelId: 0193a7c2-0000-7000-8000-0000000000f0
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b1
+                    boundary:
+                      type: Polygon
+                      coordinates:
+                        - - [55.2621, 25.0451]
+                          - [55.2623, 25.0451]
+                          - [55.2623, 25.0453]
+                          - [55.2621, 25.0453]
+                          - [55.2621, 25.0451]
+                  - id: 0193a7c2-0000-7000-8000-000000000a02
+                    name: Laydown area
+                    kind: Areas
+                    levelId: null
+                    buildingId: null
+                    boundary: null
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -625,7 +684,8 @@ paths:
         The `arcgis_scene_layer` answer is **not built (ADR 0026)**: it waits for route A1 (P2-21), which
         needs its own decision. It stays in this file so that the answer keeps one shape when it comes.
 
-        A version with `delivery: none` answers 409 `model_has_no_3d`.
+        There is no "model without 3D": a version becomes current only when its viewable is ready, so a
+        model that is listed can always be opened.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/modelId'
@@ -650,8 +710,6 @@ paths:
                     expiresAt: '2027-01-14T10:33:00Z'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '503':
           description: '`model_host_unavailable`: Autodesk did not give a token within the timeout. Show "Model unavailable" with "Try again". The building shapes on the map do not depend on this.'
           content:
@@ -1576,12 +1634,6 @@ components:
             status: 404
             detail: Not found.
             correlationId: 5b0f6c1e-7d2a-4c53-9a44-0d1f2e3a4b5c
-    Conflict:
-      description: A coded conflict. Nothing changed.
-      content:
-        application/problem+json:
-          schema:
-            $ref: '#/components/schemas/Problem'
     CodedUnprocessable:
       description: A zod failure (`errors[]`, no `code`) or one of the API's own checks (`code`).
       content:
@@ -1615,7 +1667,6 @@ components:
       type: string
       description: New values for `PROBLEM_CODES` in packages/shared. The phase 1 values stay.
       enum:
-        - model_has_no_3d
         - model_host_unavailable
         - headcount_not_summable
         - camera_retired
@@ -1755,7 +1806,7 @@ components:
 
     Level:
       type: object
-      required: [id, name, elevationM, elevationSource, heightM, sortOrder, planCount, slice, sliceMissing]
+      required: [id, name, elevationM, elevationSource, heightM, sortOrder, plan, planMissing, slice, sliceMissing]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
@@ -1781,7 +1832,24 @@ components:
             The floor's own height in metres, when the model's level data gives it. Used for the last floor's
             slice only; when null, the building's height closes the last floor. P2-48.
         sortOrder: { type: integer, format: int32 }
-        planCount: { type: integer, description: 'The 2D views of the model that the worker tied to this level. 0 = "No plan for this floor yet".' }
+        plan:
+          description: |
+            The floor's 2D view: a sheet or a view of the current model version, as the Autodesk manifest names
+            it. The Autodesk viewer loads it by `viewableGuid`. Null = no 2D view; `planMissing` says why.
+            **The worker ties a view to a level only from model data** (ADR 0026 decision 7): the level the
+            view or the sheet belongs to in the model. Never by a guessed name, and nobody picks one.
+          oneOf:
+            - $ref: '#/components/schemas/LevelPlan'
+            - type: 'null'
+        planMissing:
+          type: [string, 'null']
+          enum: [no_model, no_2d_view_for_level, not_read_yet, null]
+          description: |
+            Why `plan` is null. Null exactly when there is a plan.
+            - `no_model`: the building has no model with a current version.
+            - `no_2d_view_for_level`: the model was read, and it has no 2D view that its own data ties to
+              this level. Show "No plan for this floor".
+            - `not_read_yet`: there is a current version, and the worker has not read its views yet.
         arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
         slice:
           description: Null = this floor has no slice on the map. `sliceMissing` says why. P2-48.
@@ -2121,6 +2189,17 @@ components:
           minimum: 1
           maximum: 20
           description: The most projects whose buildings the portfolio map asks for at one time.
+    LevelPlan:
+      type: object
+      description: One 2D viewable of the current version of a model. All values are as Autodesk gives them.
+      required: [modelId, versionId, viewableGuid, name, role, kind]
+      properties:
+        modelId: { type: string, format: uuid, description: 'The model to ask `POST …/models/{modelId}/access` for.' }
+        versionId: { type: string, format: uuid, description: 'The model version the guid belongs to. When the access answer names another `versionId`, read the buildings again.' }
+        viewableGuid: { type: string, minLength: 1, maxLength: 100, description: 'The `guid` of the viewable in the Autodesk manifest. The viewer loads the view by it.' }
+        name: { type: string, maxLength: 255, description: 'As the manifest names it. Never renamed.' }
+        role: { const: 2d }
+        kind: { type: string, enum: [sheet, view], description: 'A drawing sheet, or a 2D view of the model.' }
     Zone:
       type: object
       required: [id, name, kind, levelId, buildingId, boundary]
@@ -2147,12 +2226,10 @@ components:
             heightM: { type: number, minimum: -100000, maximum: 100000 }
         headingDeg: { type: number, minimum: 0, exclusiveMaximum: 360 }
         scale: { type: number, exclusiveMinimum: 0, maximum: 1000000 }
-        statedCrsEpsg: { type: [integer, 'null'], minimum: 1, maximum: 2147483647, description: 'As the BIM team stated it. For the record only.' }
-        statedVerticalDatum: { type: [string, 'null'], maxLength: 60 }
     ModelDelivery:
       type: string
-      enum: [aps_viewable, arcgis_scene_layer, none]
-      description: '`aps_viewable` is the only kind the worker makes (ADR 0025, ADR 0026). `arcgis_scene_layer` is not built (route A1, P2-21). `none` = no 3D part.'
+      enum: [aps_viewable, arcgis_scene_layer]
+      description: '`aps_viewable` is the only kind the worker makes (ADR 0025, ADR 0026). `arcgis_scene_layer` is not built (route A1, P2-21). A version becomes current only when its viewable is ready, so there is no kind for "no 3D".'
     Model:
       type: object
       required: [id, name, kind, currentVersion]
@@ -2170,7 +2247,7 @@ components:
             id: { type: string, format: uuid }
             versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
-            publishedAt: { type: string, format: date-time }
+            publishedAt: { type: string, format: date-time, description: 'When the worker made this version current. Nobody publishes (ADR 0026).' }
             georeference: { $ref: '#/components/schemas/Georeference' }
     ModelAccessAps:
       type: object
