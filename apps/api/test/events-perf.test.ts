@@ -141,7 +141,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       if (i === 0) check(res.body);
     }
     const v = p95(times);
-    report.push(`${name}: p95 ${v.toFixed(1)} ms over ${RUNS} runs`);
+    const sorted = [...times].sort((a, b) => a - b);
+    report.push(
+      `${name}: p95 ${v.toFixed(1)} ms over ${RUNS} runs` +
+        ` (min ${(sorted[0] as number).toFixed(1)}, median ${(sorted[RUNS >> 1] as number).toFixed(1)}, max ${(sorted[RUNS - 1] as number).toFixed(1)})`,
+    );
     expect(v).toBeLessThan(P95_LIMIT_MS);
   }
 
@@ -172,7 +176,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       .compile(apiDb);
     await admin.query('SET max_parallel_workers_per_gather = 0');
     const { rows } = await admin.query<{ 'QUERY PLAN': string }>(
-      `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) ${query.sql}`,
+      `EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`,
       query.parameters as unknown[],
     );
     await admin.query('RESET max_parallel_workers_per_gather');
@@ -403,9 +407,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     expect(
       (await admin.query(`SELECT 1 FROM events.read_marker WHERE user_id = $1`, [me])).rowCount,
     ).toBe(0);
-    await explainLeadershipUnreadCount(
-      'unread count, leadership, every bell event read one by one',
+    const server = await admin.query<{ name: string; setting: string; unit: string | null }>(
+      `SELECT name, setting, unit FROM pg_settings
+        WHERE name IN ('shared_buffers', 'work_mem', 'effective_cache_size', 'jit', 'random_page_cost')`,
     );
+    report.push(
+      `server: ${server.rows.map((r) => `${r.name}=${r.setting}${r.unit ?? ''}`).join(', ')}`,
+    );
+    const name = 'unread count, leadership, every bell event read one by one';
+    await explainLeadershipUnreadCount(`${name} (first run)`);
+    for (let i = 0; i < 5; i++) await t.get('/v1/events/unread-count', 'leadership');
+    await explainLeadershipUnreadCount(`${name} (warm)`);
     await measure(
       'GET /events/unread-count (leadership, every bell event read one by one)',
       'leadership',
