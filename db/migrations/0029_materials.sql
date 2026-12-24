@@ -22,9 +22,10 @@
 --     (import_id, project_id) of a history row, are composite foreign keys. A package can only name an import of its
 --     own project, and a history row only a package and an import of its own project.
 --   * Text caps, in characters: the status word 120 (MATERIAL_STATUS_MAX), supplier and LPO number 600
---     (MATERIAL_FIELD_MAX_CHARS of the parser), description and remarks 2,000 (what materialSchema returns), serial
---     number and package 1,000 (materials.max_cell_chars), file name 200. The parser refuses a longer cell first; the
---     CHECKs are the second layer.
+--     (MATERIAL_FIELD_MAX_CHARS of the parser), description and remarks 2,000 (what materialSchema returns), package
+--     1,000 (materials.max_cell_chars), file name 200. The serial number 200 (Q472): it is in the unique index, whose
+--     entry may be about 2,700 bytes, and 200 characters of any script stay well inside it (at most 800 bytes). The
+--     parser refuses a longer cell first; the CHECKs are the second layer.
 --   * No fillfactor: a row changes at most once per import, and the columns that change (source_state,
 --     required_on_site_date, retired_at) are in the partial indexes, so an update is not a HOT update anyway.
 --   * No partitions (about 250,000 rows at 500 sites). Kept for the life of the project.
@@ -122,9 +123,9 @@ CREATE TABLE materials.material_package (
   source_system          text NOT NULL REFERENCES core.source_system(code),
   external_id            text NOT NULL
                          CONSTRAINT material_package_external_id_chk
-                         CHECK (char_length(external_id) BETWEEN 1 AND 1000 AND external_id = btrim(external_id)),
+                         CHECK (char_length(external_id) BETWEEN 1 AND 200 AND external_id = btrim(external_id)),
   serial_no              text NOT NULL
-                         CONSTRAINT material_package_serial_no_len_chk CHECK (char_length(serial_no) BETWEEN 1 AND 1000),
+                         CONSTRAINT material_package_serial_no_len_chk CHECK (char_length(serial_no) BETWEEN 1 AND 200),
   package                text NOT NULL
                          CONSTRAINT material_package_package_len_chk CHECK (char_length(package) BETWEEN 1 AND 1000),
   description            text
@@ -207,7 +208,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('materials.column_map.materials_sheet', '{"version": 1, "columns": {"serialNo": "Serial No", "package": "Package", "status": "Status", "description": "Description", "supplier": "Supplier", "lpoNumber": "LPO number", "orderDate": "Order date", "requiredOnSiteDate": "Required-on-site date", "expectedDeliveryDate": "Expected delivery date", "sourceUpdatedAt": "Last update", "remarks": "Remarks"}, "ignoredColumns": []}', 'Which column of the site store''s list holds each field of a material, for the source materials_sheet, with its version (ADR 0021). The seed is the map of the template Nexus offers. An admin changes it through PUT /v1/admin/materials/column-map only (audited; the version goes up by one).'),
   ('materials.max_file_bytes', '5242880', 'The largest materials list an admin may upload (bytes). Deploy-only (ADR 0021).'),
   ('materials.max_rows', '20000', 'The most data rows of an uploaded materials list. Deploy-only (ADR 0021).'),
-  ('materials.max_cell_chars', '1000', 'The most characters in one cell of a mapped column of an uploaded materials list. At most 1000: materials.material_package caps the serial number and the package there. Deploy-only (ADR 0021).'),
+  ('materials.max_cell_chars', '1000', 'The most characters in one cell of a mapped column of an uploaded materials list. At most 1000: materials.material_package caps the package there (and the serial number at 200). Deploy-only (ADR 0021).'),
   ('materials.retire_confirm_fraction', '0.3', 'An import that would retire more than this share of a project''s live materials is refused (409) until the admin confirms it. Deploy-only (ADR 0021 decision 7).')
 ON CONFLICT (key) DO NOTHING;
 

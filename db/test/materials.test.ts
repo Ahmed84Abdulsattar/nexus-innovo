@@ -359,7 +359,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_materials (PostgreSQL)
       ['', {}, 'empty serial number'],
       [' A-1', { serial_no: 'A-1' }, 'identity not trimmed, left'],
       ['A-1 ', { serial_no: 'A-1' }, 'identity not trimmed, right'],
-      ['x'.repeat(1001), {}, 'serial over 1,000'],
+      ['x'.repeat(201), {}, 'serial over 200 (Q472: it is in the unique index)'],
+      ['A-1', { serial_no: 'x'.repeat(201) }, 'serial as written over 200'],
       ['A-1', { serial_no: '' }, 'empty serial as written'],
       ['A-1', { package: '' }, 'empty package'],
       ['A-1', { package: 'x'.repeat(1001) }, 'package over 1,000'],
@@ -395,6 +396,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_materials (PostgreSQL)
       [id],
     );
     expect(stored.rows).toEqual([{ serial_no: '  A-1 ', retired_at: null, d: '2027-06-30' }]);
+    // A serial number of 200 characters of a 4-byte script (800 bytes) fits the unique index.
+    await packageRow(admin, p, i, '\u{1F9F1}'.repeat(200));
+    expect(await sqlState(packageRow(admin, p, i, '\u{1F9F1}'.repeat(200)))).toBe('23505');
   });
 
   it('keeps one row per project and serial number, retired or not; a retired row is restored, never doubled (23505)', async () => {
