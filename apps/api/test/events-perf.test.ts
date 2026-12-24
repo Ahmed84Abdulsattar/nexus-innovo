@@ -193,12 +193,45 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       .compile(apiDb);
     await admin.query('SET max_parallel_workers_per_gather = 0');
     const { rows } = await admin.query<{ 'QUERY PLAN': string }>(
-      `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) ${query.sql}`,
+      `EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`,
       query.parameters as unknown[],
     );
     await admin.query('RESET max_parallel_workers_per_gather');
     const plan = rows.map((r) => r['QUERY PLAN']).join('\n  ');
     report.push(`EXPLAIN, ${name}:\n  ${plan}`);
+
+    // EXPERIMENT (P1-FLAKE-FIX, removed before the end): the statement without the window bound on event_read.
+    const unbounded = query.sql.replace(
+      /AND r\.occurred_at >= (\$\d+)::timestamptz\)/g,
+      'AND $1::timestamptz IS NOT NULL)',
+    );
+    const variants: [string, string][] = [
+      ['with the bound', query.sql],
+      ['without the bound', unbounded],
+    ];
+    for (const [label, text] of variants) {
+      await admin.query('SET max_parallel_workers_per_gather = 0');
+      const ms: number[] = [];
+      let last: string[] = [];
+      for (let i = 0; i < 9; i++) {
+        const res = await admin.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN (ANALYZE, TIMING OFF) ${text}`,
+          query.parameters as unknown[],
+        );
+        last = res.rows.map((r) => r['QUERY PLAN']);
+        const line = last.find((l) => l.startsWith('Execution Time')) ?? '';
+        ms.push(Number(/([\d.]+) ms/.exec(line)?.[1]));
+      }
+      await admin.query('RESET max_parallel_workers_per_gather');
+      ms.sort((x, y) => x - y);
+      const shape = last.filter((l) =>
+        /Join|Nested|Hash {2}|Scan (on|using) (asset_project|event_read)/.test(l),
+      );
+      report.push(
+        `VARIANT ${name} | ${label}: execution min ${String(ms[0])} ms, median ${String(ms[4])} ms, max ${String(ms[8])} ms` +
+          `\n  ${shape.join('\n  ')}`,
+      );
+    }
     return plan;
   }
 
