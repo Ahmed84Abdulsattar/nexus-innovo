@@ -277,12 +277,14 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   | `shape.display` | Draw | Say |
   |---|---|---|
   | `none` | Nothing | Nothing on the map. In the buildings list: "No outline yet". |
-  | `outline` | The flat outline on the ground | "Height not set" or "Position above ground not set", from `shape.missing` |
-  | `block` | The outline raised from `baseElevationM` to `baseElevationM + heightM`, as one piece | "Floor levels not known" |
+  | `outline` | The flat outline on the ground | "Height not set" |
+  | `block` | The outline raised from the base to the base plus `heightM`, as one piece | "Floor levels not known" |
   | `slices` | One piece per level whose `slice` is not null | For a level with `slice: null`, in the list: "No elevation for this floor" (`sliceMissing: elevation`) or "No height for the top floor" (`sliceMissing: height`) |
 
 - **Never fill a gap (hard rule 1).** No default floor height, no default building height, no made-up base. A level with `slice: null` has no piece. A gap in the stack stays a gap. Do not add up or split the numbers: the API has already done the one sum that is allowed.
-- **Where a slice stands.** Bottom above the ground: `shape.baseElevationM + slice.bottomM`. Height of the piece: `slice.topM - slice.bottomM`. All in metres.
+- **Where a slice stands.** Bottom above the ground: the base plus `slice.bottomM`. Height of the piece: `slice.topM - slice.bottomM`. All in metres.
+- **The base.** It is `shape.baseElevationM`. **When that is null, use 0: the shape stands on the ground of the map** (`relative-to-ground`). `shape.missing` then holds `base_elevation`: say "Height above ground not known" in the building's hover text and in the list. This is the one display convention of the feature. It is not a data value, so never show the 0 as a number and never send it back in a PATCH.
+- **The top floor** is already closed by the API: at its own height, or at the building's height when it has none. Use `slice` as given.
 - **ArcGIS, only in `components/map/arcgis/` (hard rule 7).**
   - One feature per floor slice (or one per building for `block` and `outline`), with the building's `footprint` as its polygon. GeoJSON is WGS 84, `[longitude, latitude]`.
   - A client-side `FeatureLayer` (made from graphics) or a `GraphicsLayer`, with a `PolygonSymbol3D` holding one `ExtrudeSymbol3DLayer`. The extrusion size is the height of the piece. `elevationInfo` is `relative-to-ground` with the bottom as the offset. A `FeatureLayer` can take both from attributes of the feature (a size visual variable and `featureExpressionInfo`); check both against the SDK version the app pins.

@@ -653,12 +653,12 @@ flowchart LR
 
 | Rule | Detail |
 |---|---|
-| One frame per building | Level elevations, `height_m` and the slices are metres above the building's zero, the model's own zero. `base_elevation_m` says how high that zero stands above the ground on the map. An admin types it. |
-| The slice rule | Only live levels with a known elevation take part, in the order of their elevation. A slice runs from the level's elevation to the elevation of the next level above. The top floor runs to its own elevation plus its own `height_m`. |
-| Never a guess (hard rule 1) | No outline: nothing is drawn. No base elevation: a flat outline. A base and a height but no slice: one block. A floor with no known elevation gets no slice. A top floor with no height gets no slice; the building's height is not used to close it. There is no default height of any kind. |
+| One frame per building | Level elevations, `height_m` and the slices are metres above the building's zero, the model's own zero. `base_elevation_m` says how high that zero stands above the ground on the map. An admin types it. **When it is not known, the shape is drawn standing on the ground** (ArcGIS `relative-to-ground`, with 0), and `missing[]` holds `base_elevation`, so the screen can say "height above ground not known". That is how the shape is drawn, not a stored value: the column stays null. Most buildings will have no surveyed base. |
+| The slice rule | Only live levels with a known elevation take part, in the order of their elevation. A slice runs from the level's elevation to the elevation of the next level above. The top floor runs to its own elevation plus its own `height_m`. If that is null, and the building's `height_m` is known and above the top floor's elevation, the top floor ends at the building's height. Both are stored values. |
+| Never a guess (hard rule 1) | No outline: nothing is drawn. Neither a height nor a slice: a flat outline. A height but no slice: one block. A floor with no known elevation gets no slice. A top floor gets no slice when neither its own height nor the building's height gives it a top. There is no default height of any kind. |
 | The API decides | The buildings answer carries `shape.display` (`none`, `outline`, `block`, `slices`), `shape.missing[]` and each level's `slice` and `sliceMissing`. The slice rule is one pure function in `packages/shared`. The frontend draws what it is told and says what is missing. |
 | Who owns the outline | `footprint_source` is `drawn` (an admin) or `model` (the worker, later). **An outline an admin drew is never replaced by the model without an admin action.** In P2-48 no job and no publish writes the shape columns. The later task that reads an outline from the model may write only where `footprint_source` is null or `model`; for a drawn outline it can only offer its own, and an admin accepts it. |
-| Who owns an elevation | The model's elevation is shown as the model gives it and cannot be typed over. An admin may type one only where the model gives none (Q480). |
+| Who owns an elevation | The model's elevation is shown as the model gives it and cannot be typed over. An admin may type one only where the model gives none. `core.level.elevation_source` says which it is (Q480, answered yes). |
 | Neutral colours | The shapes have one neutral look. Nothing is coloured by a status, because Nexus has no status of a building or a floor. |
 | Limits | An outline has at most 500 points, 20 polygons and 10 holes in a polygon, in a body of at most 32 KiB. The API checks it (section 8.5a). |
 
@@ -1020,13 +1020,13 @@ The columns are added by migration `0027_spatial_phase2` (P2-05). Section 7.2a h
 | Table | Column | Type | Rule |
 |---|---|---|---|
 | `core.building` | `footprint` | jsonb, null | One GeoJSON Polygon or MultiPolygon in WGS 84. Null = no outline. |
-| `core.building` | `base_elevation_m` | numeric, null | Metres above the ground, at the building, of the building's zero. Null = not known. |
+| `core.building` | `base_elevation_m` | numeric, null | Metres above the ground, at the building, of the building's zero. Null = not known; the shape is then drawn on the ground and the column stays null. |
 | `core.building` | `height_m` | numeric, null | Metres from the building's zero to its top. Above 0. Null = not known. |
-| `core.building` | `footprint_source` | text, null | `drawn` or `model`. Null exactly when `footprint` is null. |
+| `core.building` | `footprint_source` | text, null | `drawn` or `model`. Null exactly when `footprint` is null, both ways (a CHECK). |
 | `core.building` | `shape_updated_at`, `shape_updated_by` | timestamptz, uuid → `access.app_user`; null | Set with every change of the shape, in the same transaction as the audit row. |
 | `core.level` | `elevation_m` (exists) | numeric, null | From the model when its unit is known (section 8.6a). Metres above the building's zero. |
-| `core.level` | `height_m` | numeric, null | The floor's own height, typed by an admin. Above 0. Used for the top floor's slice only. |
-| `core.level` | `elevation_source` (**proposed, Q480**) | text, null | `model` or `admin`. Null exactly when `elevation_m` is null. Without it the API cannot tell a typed elevation from the model's. |
+| `core.level` | `height_m` | numeric, null | The floor's own height, typed by an admin. Above 0. Used for the top floor's slice only; when null, the building's `height_m` closes the top floor. |
+| `core.level` | `elevation_source` (Q480, answered yes on 2026-12-24) | text, null | `model` or `admin`. Null exactly when `elevation_m` is null, both ways (a CHECK). It tells a typed elevation from the model's. |
 
 - **The footprint check is in the API**, beside the zone boundary check: two-number positions; longitude -180 to 180, latitude -90 to 90; every ring closed and not crossing itself; at most 500 points in all, 20 polygons, and 10 holes in a polygon; no other GeoJSON member; a body of at most 32 KiB. Coordinates are stored rounded to 7 decimals.
 - **Publishing a model version** upserts `core.building` and `core.level` as before and **does not touch the shape columns or `core.level.height_m`.** It writes `elevation_m` only where the model gives a value.

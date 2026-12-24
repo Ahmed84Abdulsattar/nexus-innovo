@@ -303,6 +303,8 @@ paths:
         carries `slice` (where its floor sits in the stack). The API works out the slices, so every screen
         draws the same thing. Nothing is guessed: a value that is not known is null, `shape.display` says what
         can be drawn, and `shape.missing` and `sliceMissing` say what is not known.
+        A building with no known base elevation is still drawn: it stands on the ground of the map, and
+        `shape.missing` holds `base_elevation`.
         One building is a few KB. Carries an ETag. `Cache-Control: private, max-age=60`.
         The map never opens a model for this: the shapes come from Nexus's own tables.
       parameters:
@@ -377,9 +379,9 @@ paths:
                           [[[55.2630, 25.0452], [55.2633, 25.0452], [55.2633, 25.0454], [55.2630, 25.0454], [55.2630, 25.0452]]]
                       footprintSource: drawn
                       baseElevationM: null
-                      heightM: null
-                      display: outline
-                      missing: [base_elevation, height, level_elevation]
+                      heightM: 9
+                      display: block
+                      missing: [base_elevation, level_elevation]
                       updatedAt: '2027-01-11T08:42:00Z'
                     levels:
                       - id: 0193a7c2-0000-7000-8000-0000000000f5
@@ -1254,14 +1256,15 @@ paths:
       x-audit: spatial.level_changed
       description: |
         `heightM` is the floor's own height. It is used for the slice of the top floor only: every other floor
-        ends where the next one starts.
+        ends where the next one starts. A top floor with no `heightM` ends at the building's `heightM`, when
+        that is known and above the floor.
 
         `elevationM` can be typed only where the model gives none. For a level whose elevation came from the
         model (`elevationSource = model`) the answer is 409 `level_elevation_from_model`: Nexus shows a model's
         value as the model gives it. A typed elevation is stored with `elevationSource = admin`. Publishing a
         model version that gives the level an elevation writes the model's value over a typed one: publishing
-        is the admin's action. A model that gives no elevation leaves a typed one alone. (Q480: this needs the
-        column `core.level.elevation_source`. Without it this route takes `heightM` only.)
+        is the admin's action. A model that gives no elevation leaves a typed one alone. (Q480, answered yes:
+        the column `core.level.elevation_source` holds where the value came from.)
 
         The name and the order of a level are never changed here: they are the model's.
       parameters:
@@ -2930,12 +2933,12 @@ components:
         elevationSource:
           type: [string, 'null']
           enum: [model, admin, null]
-          description: 'Where `elevationM` came from. Null when there is none. P2-48, and only with Q480.'
+          description: 'Where `elevationM` came from. Null exactly when `elevationM` is null. P2-48 (Q480).'
         heightM:
           type: [number, 'null']
           exclusiveMinimum: 0
           maximum: 100
-          description: The floor's own height in metres, typed by an admin. Used for the top floor's slice only. P2-48.
+          description: The floor's own height in metres, typed by an admin. Used for the top floor's slice only; when null, the building's `heightM` closes the top floor. P2-48.
         sortOrder: { type: integer, format: int32 }
         planCount: { type: integer, description: 'Drawings of this level that are ready to show.' }
         arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
@@ -2949,7 +2952,8 @@ components:
           enum: [elevation, height, null]
           description: |
             Why `slice` is null. `elevation`: the level has no known elevation. `height`: it is the top floor
-            and has no `heightM`, or the floor above starts at the same elevation. Null when there is a slice.
+            and neither its own `heightM` nor the building's `heightM` gives it a top above its bottom, or the
+            floor above starts at the same elevation. Null when there is a slice.
     LevelSlice:
       type: object
       description: |
@@ -2958,11 +2962,14 @@ components:
 
         - only live levels with a known elevation take part, in the order of their elevation;
         - `bottomM` is the level's own elevation;
-        - `topM` is the elevation of the next level above; for the top floor it is `elevationM + heightM`;
+        - `topM` is the elevation of the next level above;
+        - for the top floor, `topM` is `elevationM + heightM` (its own height). If its `heightM` is null and
+          the building's `heightM` is known and above the floor's elevation, `topM` is the building's `heightM`.
+          Both are stored values;
         - a floor with no top above its bottom has no slice.
 
-        On the map the slice stands at `shape.baseElevationM + bottomM` above the ground and is
-        `topM - bottomM` high.
+        On the map the slice stands at `base + bottomM` above the ground and is `topM - bottomM` high. `base`
+        is `shape.baseElevationM`, or 0 when that is null (the shape then stands on the ground of the map).
       required: [bottomM, topM]
       additionalProperties: false
       properties:
@@ -3034,7 +3041,9 @@ components:
           maximum: 10000
           description: |
             Metres above the ground, at the building, of the building's zero (the zero of its level elevations).
-            An admin types it. Null = not known: the building is then drawn flat.
+            An admin types it. Null = not known. The shape is then drawn standing on the ground of the map
+            (relative to the ground, with 0), and `missing` holds `base_elevation`. That is how it is drawn,
+            not a stored value: the field stays null.
         heightM:
           type: [number, 'null']
           exclusiveMinimum: 0
@@ -3045,15 +3054,17 @@ components:
           enum: [none, outline, block, slices]
           description: |
             What can be drawn from what is known. The API decides, so every screen agrees.
-            `none`: no outline. `outline`: a flat outline (no base elevation, or neither a height nor a slice).
-            `block`: the outline raised to `heightM` as one piece (a base and a height, but no slice).
-            `slices`: one piece per level that has a slice (a base and at least one slice).
+            `none`: no outline. `outline`: a flat outline (neither a height nor a slice).
+            `block`: the outline raised to `heightM` as one piece (a height, but no slice).
+            `slices`: one piece per level that has a slice (at least one slice).
+            A null `baseElevationM` never changes `display`.
         missing:
           type: array
           uniqueItems: true
           description: |
-            What is not known, for the screen to say. `level_elevation`: at least one live level has no
-            elevation. `top_level_height`: the top floor has no height, so it has no slice.
+            What is not known, for the screen to say. `base_elevation`: the height above the ground is not
+            known, and the shape stands on the ground. `level_elevation`: at least one live level has no
+            elevation. `top_level_height`: nothing gives the top floor a top, so it has no slice.
           items:
             type: string
             enum: [footprint, base_elevation, height, level_elevation, top_level_height]
