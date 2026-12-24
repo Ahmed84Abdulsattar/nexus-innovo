@@ -268,45 +268,45 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
 
 ## Building shapes on the maps (phase 2, P2-48, package F-8; proposal, not built)
 
-**Who builds what.** The frontend team builds this. The backend delivers three things: the API (`docs/proposals/phase2/openapi-phase2.yaml`), the mock (`pnpm mock:api`, with two sample buildings) and this guide. The rules behind it are in `docs/proposals/phase2/05-architecture.md` section 7.2a.
+**Who builds what.** The frontend team builds this. The backend delivers three things: the API (`docs/proposals/phase2/openapi-phase2.yaml`), the mock (`pnpm mock:api`, with four sample buildings) and this guide. The rules behind it are in `docs/proposals/phase2/05-architecture.md` section 7.2a.
 
-- **What the user sees.** Each project's own buildings as light 3D shapes on the map: the outline raised to its height, with the floors as stacked slices. A click on a floor opens the project page with the model panel at that floor's 2D view. The detailed model is never on the map: it stays in the model panel (ADR 0025).
-- **Data.** `GET /v1/projects/{projectId}/buildings` through one hook in `api/queries/`. It is a few KB per building, carries an ETag and is cached for 60 s; use the same `staleTime`. No live push and no polling. The map never asks Autodesk for anything.
+**There is no admin form (ADR 0026).** The worker fills every shape from the Autodesk model. Nobody draws an outline or types a height, and no route changes a shape. The frontend only shows.
+
+- **What the user sees.** Each project's own buildings as light 3D shapes on the map: the outline raised to its height, with the floors as stacked slices. A click on a floor opens the project page with the model panel at that floor's 2D view. The detailed model is never on the map: it stays in the model panel (ADR 0025). When Autodesk cannot be reached, the shapes are still there and the panel says "Model unavailable".
+- **Data.** `GET /v1/projects/{projectId}/buildings` through one hook in `api/queries/`. It carries an ETag and `Cache-Control: private, no-cache`: let the browser ask every time (a 304 when nothing changed) and do not add a long `staleTime` of your own. Always read the whole list; there is no route for one building. No live push and no polling. The map never asks Autodesk for anything.
 - **Draw what the API says.** Read `shape.display` and do not work it out again:
 
   | `shape.display` | Draw | Say |
   |---|---|---|
-  | `none` | Nothing | Nothing on the map. In the buildings list: "No outline yet". |
-  | `outline` | The flat outline on the ground | "Height not set" |
-  | `block` | The outline raised from the base to the base plus `heightM`, as one piece | "Floor levels not known" |
-  | `slices` | One piece per level whose `slice` is not null | For a level with `slice: null`, in the list: "No elevation for this floor" (`sliceMissing: elevation`) or "No height for the top floor" (`sliceMissing: height`) |
+  | `none` | Nothing | Nothing on the map. In the buildings list, from `footprintMissingReason`: "Not read from the model yet" (`not_read_yet`), "The model has no location" (`no_georeference`), "No outline could be read from the model" (`outline_not_readable`, `geometry_invalid`), "The model's location is far from this project" (`too_far_from_project`). |
+  | `outline` | The flat outline on the ground | "Height not known" |
+  | `block` | The outline raised from `drawOffsetM` to `drawOffsetM + heightM`, as one piece | "Floor levels not known" |
+  | `slices` | One piece per level whose `slice` is not null | For a level with `slice: null`, in the floor list, from `sliceMissing`: "No elevation for this floor" (`elevation`), "Below ground; the height above ground is not known" (`below_ground_unknown_base`), "The floor above has no elevation" (`next_level_unknown`), "Same elevation as the floor above" (`same_elevation`), "No height for the top floor" (`height`). |
 
-- **Never fill a gap (hard rule 1).** No default floor height, no default building height, no made-up base. A level with `slice: null` has no piece. A gap in the stack stays a gap. Do not add up or split the numbers: the API has already done the one sum that is allowed.
-- **Where a slice stands.** Bottom above the ground: the base plus `slice.bottomM`. Height of the piece: `slice.topM - slice.bottomM`. All in metres.
-- **The base.** It is `shape.baseElevationM`. **When that is null, use 0: the shape stands on the ground of the map** (`relative-to-ground`). `shape.missing` then holds `base_elevation`: say "Height above ground not known" in the building's hover text and in the list. This is the one display convention of the feature. It is not a data value, so never show the 0 as a number and never send it back in a PATCH.
-- **The top floor** is already closed by the API: at its own height, or at the building's height when it has none. Use `slice` as given.
+- **Never fill a gap (hard rule 1).** No default floor height, no default building height, no made-up place. A level with `slice: null` has no piece. A gap in the stack stays a gap: the API never stretches a floor over one that is not known. Do not add up or split the numbers.
+- **Where a slice stands.** Bottom above the ground: `shape.drawOffsetM + slice.bottomM`. Height of the piece: `slice.topM - slice.bottomM`. All in metres, with 2 decimals. **Always use `drawOffsetM`; never use `baseElevationM` for drawing.**
+- **The ground.**
+  - `baseElevationM` is the height above the ground of the model's zero level (elevation 0). No source gives it today, so expect null, with `base_elevation` in `shape.missing`. Say "Height above ground not known" once, in the building's details, not as a warning on the map.
+  - With no base, the API puts the lowest floor at or above the model's zero on the ground (that is what `drawOffsetM` does), and gives the floors below it no slice. They stay in the floor list.
+  - With a known base, a basement slice lies under the terrain. To show it in the site map's 3D mode, lower the ground's opacity or allow underground navigation, inside the map adapter.
+- **The last floor** is already closed by the API: at its own height, or at the building's height when it has none. Use `slice` as given. A slice may end above `shape.heightM`; draw it as given.
 - **ArcGIS, only in `components/map/arcgis/` (hard rule 7).**
-  - One feature per floor slice (or one per building for `block` and `outline`), with the building's `footprint` as its polygon. GeoJSON is WGS 84, `[longitude, latitude]`.
+  - One feature per floor slice (or one per building for `block` and `outline`), with the building's `footprint` as its polygon.
+  - **Ring direction.** The API gives GeoJSON in WGS 84, `[longitude, latitude]`, in the RFC 7946 direction: outer rings counter-clockwise, holes clockwise. An ArcGIS polygon wants the opposite. Either reverse every ring in the adapter, or use the SDK's own GeoJSON handling, which does it. Test with a building that has a hole.
   - A client-side `FeatureLayer` (made from graphics) or a `GraphicsLayer`, with a `PolygonSymbol3D` holding one `ExtrudeSymbol3DLayer`. The extrusion size is the height of the piece. `elevationInfo` is `relative-to-ground` with the bottom as the offset. A `FeatureLayer` can take both from attributes of the feature (a size visual variable and `featureExpressionInfo`); check both against the SDK version the app pins.
   - Attributes of a feature: `projectId`, `buildingId`, `modelId`, `levelId` (null for a block or an outline), the building name and the level name. Nothing else.
   - Pages pass plain data to `<MapView>` (a `buildingShapes` prop of plain objects). No page imports `@arcgis/*`.
   - Update in place by id, as the pins do. The camera never moves on a refresh.
 - **Where the shapes show.**
   - **Project site map:** in the 3D mode, raised. In the 2D and Satellite modes a `MapView` cannot raise anything: draw the flat outline only.
-  - **Portfolio map:** only when the map is zoomed in closer than `arcgis.buildingShapes.portfolioMinScale` from `GET /v1/config`. Set it as the layer's `minScale`. **Never write the number in the web code.** Past that scale, ask for the buildings of the projects whose pins are in view, at most `portfolioMaxProjects` of them; when more are in view, draw none and wait for the user to zoom in. Zoomed out, the layer is hidden and nothing is asked. The portfolio is a 2D map today, so it shows flat outlines; it shows raised slices only if it gets a 3D mode.
+  - **Portfolio map: it is 2D, so it shows flat outlines only.** And only when the map is zoomed in closer than `arcgis.buildingShapes.portfolioMinScale` from `GET /v1/config`. Set it as the layer's `minScale`. **Never write the number in the web code.** Past that scale, ask for the buildings of the projects whose pins are in view, at most `portfolioMaxProjects` of them; when more are in view, draw none and wait for the user to zoom in. Zoomed out, the layer is hidden and nothing is asked.
   - A 404 for a project (the module is off, or access is gone) means: draw nothing for it, and drop what was cached.
 - **The click.**
-  - On a slice: go to `/projects/:projectId?model=<modelId>&level=<levelId>&view=2d`. The project page opens the model panel (F-3b) on that building, at that floor, flipped to its 2D plan. A level with no plan shows "No plan for this floor yet", as in the panel today.
-  - On a block or an outline: `/projects/:projectId?model=<modelId>`, the panel at the top view.
+  - On a slice (site map, 3D mode): go to `/projects/:projectId?model=<modelId>&level=<levelId>&view=2d`. The project page opens the model panel (F-3b) on that building, at that floor, flipped to its 2D plan. A level with no plan shows "No plan for this floor yet", as in the panel today.
+  - On a block or an outline, **and on any outline on the portfolio map:** `/projects/:projectId?model=<modelId>`, the project page with the panel on that building, at the top view.
   - A building with `modelId: null` has no click target; show its name only.
   - The address carries ids only, never a token. The frontend lead owns the final parameter names; these are the proposal.
   - Keyboard and touch: the buildings and floors are also a list beside the map (the floor rail of F-3b serves on the project page), so nobody needs to hit a 3D shape to open a floor. Hover or focus shows the building name and the level name as the model gives them.
 - **Colours.** Neutral only, from new tokens in `styles/tokens.css` (for example `--map-building-fill`, `--map-building-fill-alt`, `--map-building-edge`, `--map-building-hover`), in both themes. Two neutral tones may alternate between floors so the slices can be told apart. **Nothing is coloured by a status:** Nexus has no status of a building or a floor, and the asset icons keep their own status colours on top. The shapes are partly see-through so pins and icons stay readable.
-- **The admin form** (behind `admin.projects.manage`; not needed for the demo, where the outline can be sent by hand):
-  - `GET /v1/admin/projects/{projectId}/buildings` lists the buildings, each with its shape, what is missing and who last changed it.
-  - Draw the outline with the same sketch tool as zones, inside the map adapter folder. Send it with `PATCH …/buildings/{buildingId}/shape` as GeoJSON, with `baseElevationM` and `heightM` as typed. Two number fields with "m" and a short hint each: "Height of the building's ground floor level above the ground" and "Height from that level to the top".
-  - A top floor's height, and an elevation the model does not give: `PATCH …/levels/{levelId}`. A model's elevation is read-only in the form (`elevationSource: model`).
-  - Limits the API enforces, to mirror in the form: at most 500 points, a closed ring that does not cross itself, a body under 32 KiB. A 422 `building_shape_invalid` shows "This outline cannot be saved" with the reason from `errors[]` when there is one. A 409 `level_elevation_from_model` shows "This elevation comes from the model".
-  - Every write button needs a role with `admin.projects.manage`; a viewer never sees the form.
-- **Performance.** The layer and its data load only when they can be seen (the 3D mode on the project page; past the scale on the portfolio). No request per building. A project with 20 buildings is one request under 200 KB before compression.
-- **Tests (frontend).** Component tests on the MSW fake for the four `display` values and both `sliceMissing` texts; the adapter turns a building into the right number of features with the right bottom and height; the portfolio asks nothing while zoomed out and never more than `portfolioMaxProjects`; the click builds the address above; no `@arcgis/*` import outside the adapter folder (the lint rule already checks it).
+- **Performance.** The layer and its data load only when they can be seen (the 3D mode on the project page; past the scale on the portfolio). No request per building. A project with 20 buildings of 40 floors each is one request of about 260 KB before compression, and about 450 KB in the worst case the limits allow; a typical building is a few KB.
+- **Tests (frontend).** Component tests on the MSW fake for the four `display` values, every `footprintMissingReason` text and every `sliceMissing` text; the adapter turns a building into the right number of features with the right bottom and height, using `drawOffsetM`; a ring with a hole draws as a hole; the portfolio asks nothing while zoomed out, never more than `portfolioMaxProjects`, and draws no raised shape; the click builds the addresses above; no `@arcgis/*` import outside the adapter folder (the lint rule already checks it).

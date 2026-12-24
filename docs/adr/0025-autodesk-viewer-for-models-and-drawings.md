@@ -1,6 +1,7 @@
 # 0025 · Models and floor plans are streamed from Autodesk, in the Autodesk viewer, on the project page
 
 - **Status:** Accepted (orchestrator, 2026-12-23), together with ADR 0024 (open visibility, branch OPEN-VIEW)
+- **Amended by:** ADR 0026 (2026-12-24). Decision 4: the worker makes the plan link, not an admin. Decision 10: route B is no longer the fallback; it leaves the plan. Decision 11: see the note there. Decision 2 ("Nexus starts no conversion") stays, unless Q493 is answered otherwise.
 - **Date:** 2026-12-23
 - **Deciders:** Ahmed
 - **Depends on:** ADR 0024 (open visibility: every signed-in user sees every project and model; on branch OPEN-VIEW).
@@ -46,6 +47,7 @@
 9. **The frontend wrapper has its own folder.** `apps/web/src/components/model-viewer/aps/` is the only place that loads the Autodesk script or uses `Autodesk.*`. Pages use `<ModelViewer>` from `components/model-viewer/`. It uses only what is safe in viewer version 8, and not `Autodesk.DataVisualization`. Floors are isolated with `Autodesk.AEC.LevelsExtension`, driven by our own level list. The demo runs on whichever of the version 8 preview and a pinned version 7 passes the spike. The version 8 preview is API-stable and needs a secure context (HTTPS, or `localhost` in development). At general availability its address is the standard `/viewers/8.*` path.
 10. **Route A1 is deferred and optional**, per project, for a client who wants the real building in 3D on the map. **Route B stays as built, as the Autodesk-unreachable fallback** and for a small object that is not in Forma. Its repacking step (ADR 0023 decision 3, P2-36b) is built only when asked. So a fallback file is served as uploaded, within ADR 0023's numbers: at most 15 MB for a shell and 4 MB for a level file, with no preview, so a shell over 3 MB misses "first visible" on site 4G. **The PDF tiles (ADR 0023 decision 5, P2-36c) and the PDF copies of P2-32 are built only when asked, for a project whose drawings are not in Forma.** Such a project has no plan display until then.
 11. **Photos, 360 captures, a building outline on the map, and equipment markers inside the model are not decided here.** They are after the freeze (`08` sections 10, 12 and 16.2) and get their own decision where they add an outbound call per user action.
+    - **Note, 2026-12-24:** the building outline is now decided. It is task P2-48 (`docs/sprints/P2.md`, `05` section 7.2a): light building shapes with floor slices, filled by the worker from the model (ADR 0026).
 
 ## Options considered
 
@@ -56,7 +58,7 @@
 | ArcGIS building scene layer on the map, a PDF panel for plans | Heavy: the 3D layer is drawn for every visit | A person publishes in ArcGIS Pro | Deferred, optional         |
 | **Autodesk viewer panel on the project page, 3D and 2D flip** | **Only when the panel is opened**            | **None**                         | **Chosen**                 |
 | The same, and a click on a building's zone opens the panel    | The same                                     | None                             | **Chosen** (frontend only) |
-| The same, plus a drawn building outline on the map            | A polygon more                               | An admin draws it once           | Later, if wanted           |
+| The same, plus a drawn building outline on the map            | A polygon more                               | An admin draws it once           | Later, if wanted. **Decided on 2026-12-24: P2-48, read from the model.** |
 
 **How the model's picture is made:**
 

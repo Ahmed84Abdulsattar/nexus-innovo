@@ -2,6 +2,7 @@
 
 - **Status:** proposal for review, 2026-12-22. Nothing here is built. Nothing here changes `docs/01` to `docs/14` or `CLAUDE.md` until the ADRs in section 15 are accepted.
 - **Revised:** 2026-12-22, after the Autodesk API research and the plan review. The orchestrator's answers are in section 18.2. **Revised 2026-12-23, on the acceptance of ADR 0025:** the Autodesk viewer (route D) is the default for models and floor plans. The changed places are sections 5.1, 7.2, 8.3, 8.6, 8.6a, 9.6, 9.8a, 12.4, 13, 14, 15 and 16, each marked "ADR 0025". Where an older sentence in this file still says that route A1 is the built route, or that a floor plan is a stored PDF, ADR 0025 wins.
+- **ADR 0026 (accepted 2026-12-24): automation first.** Nobody draws, types or uploads data in phase 2, and Nexus records nothing of its own: it keeps a read copy of what each source gives. **Where this file still describes an admin who links, tracks, creates, publishes, draws, types or uploads, ADR 0026 wins.** Sections 7.2a and 8.5a are already written the new way. The rest of this file is brought in line by P2-27; until then `docs/sprints/P2.md` section 0 and the table in ADR 0026 say what goes.
 - **Scope:** all Innovo projects. Ghaf Woods is only the demo example.
 - **Author:** lead architect of the phase 2 planning team.
 - **Inputs:** `01-benchmark-and-design-brief.md`, `02-3d-bim-autodesk-arcgis.md`, `03-data-sources-skadai-hikvision-biometric-materials.md`, `04-security-and-privacy.md` (this folder), `docs/00` to `docs/14`, ADRs 0001 to 0017, `db/schema.sql`, `packages/connectors/core`.
@@ -621,59 +622,79 @@ There is **no conversion by Nexus**. Model Derivative gives no glTF, so the work
 
 **The file checklist in `02` section 4 is "nice to have".** Nothing depends on it.
 
-### 7.2a Building shapes on the maps (P2-48)
+### 7.2a Building shapes on the maps (P2-48), filled automatically
 
-Decided by the orchestrator on 2026-12-24, from Ahmed. It replaces the "outline later" of ADR 0025 decision 11 and of `08` section 3.2 (P2-46).
+Decided by the orchestrator on 2026-12-24, from Ahmed, and made automatic the same day by ADR 0026. It replaces the "outline later" of ADR 0025 decision 11 and of `08` section 3.2 (P2-46).
 
 - **What.** The ArcGIS maps show each project's own buildings as light 3D shapes: the outline raised to its height, with the floors as stacked slices. A click on a floor slice opens the project page with the model panel at that floor's 2D view, the same flip as ADR 0025.
-- **Why it is light.** A shape is an outline and a few numbers from our own tables: a few KB per building. The map opens no model and calls nobody outside Nexus for it. The detailed model stays in the Autodesk viewer, loaded only when the panel is opened.
-- **What it is not.** It is not the model and not route A1. The real building as an ArcGIS scene layer stays optional and after the demo (P2-21).
+- **Who fills it.** The worker, from the Autodesk model, once per new model version. Nobody draws or types anything, and no route changes a shape.
+- **Why it is light.** A shape is an outline and a few numbers from our own tables: a few KB for a typical building. The map opens no model and calls nobody outside Nexus for it. The detailed model stays in the Autodesk viewer, loaded only when the panel is opened.
+- **It is also the fallback.** When Autodesk cannot be reached, the shapes are still on the map, and the model panel says "Model unavailable".
+- **What it is not.** It is not the model and not route A1. **The portfolio map is 2D and shows flat outlines only;** raised shapes are in the 3D mode of the project site map.
 
 ```mermaid
 flowchart LR
-  ADMIN["An admin: draws the outline, types the base and the height"]
-  MODEL["The model's level list: names and elevations (P2-39), or a typed list"]
+  FORMA["Autodesk: the model's level data, georeference and outline"]
   subgraph NEXUS["Nexus"]
-    B[("core.building: footprint, base_elevation_m, height_m")]
+    SYNC["Worker: model sync (P2-50), then shape fill (P2-48b), per new model version"]
+    B[("core.building: footprint, height_m, why an outline is missing")]
     L[("core.level: elevation_m, height_m")]
     API["API: works out the slices, says what is missing"]
   end
   MAP["ArcGIS maps: one raised piece per floor slice"]
   PANEL["Model panel on the project page, at that floor in 2D"]
-  ADMIN --> B
-  ADMIN -->|"only what the model does not give"| L
-  MODEL -->|"publishing a version"| L
+  FORMA -->|"read only"| SYNC
+  SYNC --> B
+  SYNC --> L
   B --> API
   L --> API
   API -->|"GET buildings, a few KB"| MAP
   MAP -->|"a click on a slice"| PANEL
 ```
 
+**Where each value comes from.**
+
+| Value | Source | When the source gives none |
+|---|---|---|
+| Levels, their order and elevations | The model's level data (`AECModelData.json`), through the catalogue (P2-39). Written when the worker makes a version current (P2-50), with `elevation_source = 'model'`, and only when the unit is known. | The level has no elevation and no slice. |
+| A level's height | The same level data, if it gives one (to confirm in the spike) | Null. Only the last level needs it. |
+| The building's height | The last level's elevation plus its height. Otherwise the top of the model's bounding box. | Null. The shape is then flat, unless the levels give slices. |
+| The outline | The model, by the method the spike proves (below), placed by the georeference | No outline, with the reason. |
+| The georeference | The model's own location: its shared coordinates or survey point, with the angle to true north. Where it is read server-side is for the spike to prove. | **No shape.** Nexus never places a model by the project's pin or by a name. |
+| The base elevation | No source gives the height of the model's zero above the ground at the site | Null. The shape stands on the ground of the map (below). |
+
+**Reading the outline: the candidates, cheapest first.** None is proven. The spike (P2-41a) tries them in this order on the sample file and names the calls and the tokens of each. P2-48b is built on the first one that works.
+
+| # | Method | Autodesk cost per model version | Load on Nexus | Limits |
+|---|---|---|---|---|
+| 1 | **The bounding box that the viewable already carries,** turned by the georeference into an oriented rectangle | A few metered reads ("basic interactions": 1 token per 300,000 calls). No job. | A few small reads | A rectangle, not the true outline. An L-shaped building shows as its box. Good as a first step. Whether the box can be read server-side without the viewer is not verified. |
+| 2 | **The outline of the ground level's floor or wall elements,** from data Forma already made (the viewable's own geometry for those elements only) | Metered reads only. No job. | The worker reads and flattens some geometry: more work, still no model file stored | Not verified that a part of a viewable can be read server-side. If it means reading most of the model, it is not light and is refused. |
+| 3 | **A Model Derivative export of just those elements** (an OBJ of chosen object ids), then the plan outline of that small file | **One job per model version.** If it is charged as a complex conversion it is 1.5 tokens, about 4.50 US dollars, per version; 20 a month are free. Not verified how an export from an existing viewable is charged. | One small file, read and thrown away | **It breaks two rules of ADR 0025:** it starts a job, and it needs a wider scope than `data:read`. It is used only after Q493 is answered yes. |
+| — | A room or area boundary of the ground level | As method 2 or 3 | — | Only if the model has rooms, and the same open question about reading boundaries (P2-51). |
+
+**To keep it light, whatever the method:** one read per model version, never per user or per page view; nothing is read again for a version already done; the result is a polygon of at most 500 points; no model file is stored.
+
 **The rules.**
 
 | Rule | Detail |
 |---|---|
-| One frame per building | Level elevations, `height_m` and the slices are metres above the building's zero, the model's own zero. `base_elevation_m` says how high that zero stands above the ground on the map. An admin types it. **When it is not known, the shape is drawn standing on the ground** (ArcGIS `relative-to-ground`, with 0), and `missing[]` holds `base_elevation`, so the screen can say "height above ground not known". That is how the shape is drawn, not a stored value: the column stays null. Most buildings will have no surveyed base. |
-| The slice rule | Only live levels with a known elevation take part, in the order of their elevation. A slice runs from the level's elevation to the elevation of the next level above. The top floor runs to its own elevation plus its own `height_m`. If that is null, and the building's `height_m` is known and above the top floor's elevation, the top floor ends at the building's height. Both are stored values. |
-| Never a guess (hard rule 1) | No outline: nothing is drawn. Neither a height nor a slice: a flat outline. A height but no slice: one block. A floor with no known elevation gets no slice. A top floor gets no slice when neither its own height nor the building's height gives it a top. There is no default height of any kind. |
-| The API decides | The buildings answer carries `shape.display` (`none`, `outline`, `block`, `slices`), `shape.missing[]` and each level's `slice` and `sliceMissing`. The slice rule is one pure function in `packages/shared`. The frontend draws what it is told and says what is missing. |
-| Who owns the outline | `footprint_source` is `drawn` (an admin) or `model` (the worker, later). **An outline an admin drew is never replaced by the model without an admin action.** In P2-48 no job and no publish writes the shape columns. The later task that reads an outline from the model may write only where `footprint_source` is null or `model`; for a drawn outline it can only offer its own, and an admin accepts it. |
-| Who owns an elevation | The model's elevation is shown as the model gives it and cannot be typed over. An admin may type one only where the model gives none. `core.level.elevation_source` says which it is (Q480, answered yes). |
+| One frame per building | Level elevations, `height_m` and the slices are metres above the building's zero, the model's own zero. All metre values have 2 decimals; the slice function works in whole centimetres. |
+| The order of floors | The live levels in `sort_order`, then id. "The next level above" is the next one in that order. |
+| The slice rule (no stretching) | A slice runs from the level's elevation to the next level's elevation. If the next level has no elevation, this floor has no top (`next_level_unknown`). If the next level is not higher, a tie or an order conflict, it has none either (`same_elevation`). A level with no elevation has no slice (`elevation`). A gap in the stack stays a gap. |
+| The last floor | Only the last level, and only when it has an elevation, is closed by a height: its own `height_m`, or else the building's `height_m` when that is known and above the level. Both are stored values. Otherwise it has no slice (`height`). |
+| A slice above the building | When a slice ends above the building's `height_m`, the stored values disagree. The slice is given as stored. Nexus does not cut it and does not pick a winner. |
+| The ground, with a known base | Everything is drawn as stored, at the base. A basement slice is below the terrain; the site map's 3D mode needs ground opacity or underground navigation to show it. |
+| The ground, with no known base (the case today) | The lowest live level whose elevation is at or above the model's zero is put on the ground, so a model whose levels are survey heights (ground floor at 104.5) does not float. Levels below it are not drawn on the map (`below_ground_unknown_base`); they stay in the floor list. `missing[]` holds `base_elevation`. This is how the shape is drawn, not a stored value. |
+| Never a guess (hard rule 1) | No georeference: no shape. No outline: nothing is drawn. Neither a height nor a slice: a flat outline. A height but no slice: one block. There is no default height, no default floor height, and no place taken from the project's pin. |
+| The API decides | The buildings answer carries `shape.display` (`none`, `outline`, `block`, `slices`), `shape.drawOffsetM`, `shape.missing[]`, `shape.footprintMissingReason`, and each level's `slice` and `sliceMissing`. Each `missing[]` value has one exact condition, written in the OpenAPI file. The slice rule is one pure function in `packages/shared`. The frontend draws what it is told and says what is missing. |
+| Geometry, checked by the worker | Before an outline is stored: 7 decimals; RFC 7946 ring direction (outer rings counter-clockwise, holes clockwise); at most 500 points, 20 polygons, 10 holes in a polygon. Refused, and not stored (`geometry_invalid`): a ring that is not closed, crosses itself or has no area; a hole outside its outer ring; overlapping polygons. Zone boundaries get the same rules (P2-51). |
+| Too far from the project | An outline whose centroid is farther than `SPATIAL_MAX_SHAPE_DISTANCE_M` (worker configuration, default 5000) from the project's boundary, or from its point when it has no boundary, is not stored (`too_far_from_project`). A model that still has a default location is not put on the map. A project with neither a point nor a boundary is not checked. |
+| A stale model value | Where a newer version gives no elevation for a level, the stored value and `elevation_source = 'model'` are left alone. That is intended. |
 | Neutral colours | The shapes have one neutral look. Nothing is coloured by a status, because Nexus has no status of a building or a floor. |
-| Limits | An outline has at most 500 points, 20 polygons and 10 holes in a polygon, in a body of at most 32 KiB. The API checks it (section 8.5a). |
 
-**Where the values come from.**
+**Where the shapes are shown.** In the 3D mode of the project site map. On the portfolio map only when the user has zoomed in closer than a scale that `GET /v1/config` gives (`arcgis.buildingShapes`, from the API's environment with defaults), and for a few projects at a time; there they are flat outlines, because that map is 2D. Both maps read `GET /v1/projects/{projectId}/buildings`, which carries an ETag and `Cache-Control: private, no-cache`. User count does not change any outside call (hard rule 4).
 
-| Value | For the demo | Later |
-|---|---|---|
-| The outline | An admin draws it on the site map with the zone drawing tool (P2-31), or sends a GeoJSON file by hand | The worker may read it from the model (`footprint_source = 'model'`), under the rule above |
-| The base and the height | An admin types them | The same |
-| The floors and their elevations | The model's level list: `bim.source_level` through P2-39, written to `core.level` when a version is published. For a version with a typed level list, the manifest. | The same |
-| The top floor's height | An admin types it | The model, if it is found to give it (not verified) |
-
-**Where the shapes are shown.** In the 3D mode of the project site map. On the portfolio map only when the user has zoomed in closer than a scale that `GET /v1/config` gives (`arcgis.buildingShapes`), and for a few projects at a time. The portfolio stays a map of pins at every wider scale. Both maps read `GET /v1/projects/{projectId}/buildings`, which is cached for a minute and carries an ETag. User count does not change any outside call (hard rule 4).
-
-**Routes and permissions.** Reading uses the buildings route of P2-09 (`project.read`, project scope). The admin routes use `admin.projects.manage` with project scope, like zones: the admin list, `PATCH …/buildings/{buildingId}/shape` and `PATCH …/levels/{levelId}`. New audit actions: `spatial.building_shape_changed`, `spatial.level_changed`. New problem codes: `building_shape_invalid`, `building_retired`, `level_retired`, `level_elevation_from_model`. The contract is in `openapi-phase2.yaml`; the task is P2-48 in `docs/sprints/P2.md`; the frontend guide is `docs/11-frontend-guide.md`, "Building shapes on the maps".
+**Routes and permissions.** Reading uses the buildings route of P2-09 (`project.read`, project scope). There is no write route and no admin route. The contract is in `openapi-phase2.yaml`; the tasks are P2-48a and P2-48b in `docs/sprints/P2.md`; the frontend guide is `docs/11-frontend-guide.md`, "Building shapes on the maps".
 
 ### 7.3 `trips`: vehicle movement
 
@@ -1013,25 +1034,28 @@ How rows are keyed:
 
 A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 points, with no self-crossing ring. The API checks this when the admin saves it.
 
-### 8.5a Building shape columns (P2-48)
+### 8.5a Building shape columns (P2-48, ADR 0026)
 
-The columns are added by migration `0027_spatial_phase2` (P2-05). Section 7.2a has the rules.
+The columns are added by migration `0027_spatial_phase2` (P2-05, with the changes of P2-52). Section 7.2a has the rules. **Only the worker writes them. The API reads.**
 
 | Table | Column | Type | Rule |
 |---|---|---|---|
-| `core.building` | `footprint` | jsonb, null | One GeoJSON Polygon or MultiPolygon in WGS 84. Null = no outline. |
-| `core.building` | `base_elevation_m` | numeric, null | Metres above the ground, at the building, of the building's zero. Null = not known; the shape is then drawn on the ground and the column stays null. |
-| `core.building` | `height_m` | numeric, null | Metres from the building's zero to its top. Above 0. Null = not known. |
-| `core.building` | `footprint_source` | text, null | `drawn` or `model`. Null exactly when `footprint` is null, both ways (a CHECK). |
-| `core.building` | `shape_updated_at`, `shape_updated_by` | timestamptz, uuid → `access.app_user`; null | Set with every change of the shape, in the same transaction as the audit row. |
-| `core.level` | `elevation_m` (exists) | numeric, null | From the model when its unit is known (section 8.6a). Metres above the building's zero. |
-| `core.level` | `height_m` | numeric, null | The floor's own height, typed by an admin. Above 0. Used for the top floor's slice only; when null, the building's `height_m` closes the top floor. |
-| `core.level` | `elevation_source` (Q480, answered yes on 2026-12-24) | text, null | `model` or `admin`. Null exactly when `elevation_m` is null, both ways (a CHECK). It tells a typed elevation from the model's. |
+| `core.building` | `footprint` | jsonb, null | One GeoJSON Polygon or MultiPolygon in WGS 84, 7 decimals, RFC 7946 ring direction. Null = no outline. |
+| `core.building` | `footprint_source` | text, null | `model` is the only value written. (`drawn` stays in the CHECK and is not used: ADR 0026.) Null exactly when `footprint` is null, both ways (a CHECK). |
+| `core.building` | `footprint_missing_reason` | text, null | `no_georeference`, `outline_not_readable`, `geometry_invalid` or `too_far_from_project`. Null when there is an outline, or when the model has not been read yet. |
+| `core.building` | `base_elevation_m` | numeric(7,2), null | Metres above the ground, at the building, of the building's zero. No source gives it today, so it is null. |
+| `core.building` | `height_m` | numeric(6,2), null | Metres from the building's zero to its top. Above 0. |
+| `core.building` | `shape_updated_at` | timestamptz, null | Set by the worker with every write of the shape. |
+| `core.building` | `shape_source_version_id` | uuid → `bim.model_version`, null | The model version the shape was read from. |
+| `core.level` | `elevation_m` (exists) | numeric(8,2), null | From the model when its unit is known (section 8.6a). Metres above the building's zero. |
+| `core.level` | `elevation_source` (Q480) | text, null | `model` or `admin`. Null exactly when `elevation_m` is null, both ways (a CHECK). The worker writes `model`. Rows that had an elevation before this migration are backfilled to `admin`; nothing writes `admin` now. |
+| `core.level` | `height_m` | numeric(6,2), null | The floor's own height, from the model's level data when it gives one. Above 0. Used for the last floor's slice only. |
 
-- **The footprint check is in the API**, beside the zone boundary check: two-number positions; longitude -180 to 180, latitude -90 to 90; every ring closed and not crossing itself; at most 500 points in all, 20 polygons, and 10 holes in a polygon; no other GeoJSON member; a body of at most 32 KiB. Coordinates are stored rounded to 7 decimals.
-- **Publishing a model version** upserts `core.building` and `core.level` as before and **does not touch the shape columns or `core.level.height_m`.** It writes `elevation_m` only where the model gives a value.
-- **Grants:** the API role may update these columns. The worker role may not, until the task that reads an outline from the model; that task's update carries `WHERE footprint_source IS DISTINCT FROM 'drawn'`.
-- **Never deleted:** clearing an outline sets the columns to null on a live row. The audit row keeps the old value.
+- **The precisions are a proposal** that fits the limits of the API (`numeric(8,2)`, `(7,2)`, `(6,2)`). The migration is the authority; if 0027 has other precisions, the limits in the OpenAPI file follow it.
+- **Not added (ADR 0026):** `shape_updated_by`. Nobody changes a shape.
+- **Making a version current** (P2-50) upserts `core.building` and `core.level`, writes `elevation_m` with `elevation_source = 'model'` only where the model gives a value with a known unit, and leaves both columns alone where it gives none. It does not touch the shape columns; the shape fill (P2-48b) does, afterwards.
+- **Grants:** the worker role may update these columns. The API role may not.
+- **Never deleted:** an outline that a newer version no longer gives is set to null on a live row, with its reason. The sync-run log keeps what happened.
 - **Size:** 20,000 buildings at the design target × a few KB is tens of MB. No index is needed: the rows are read by `project_id`.
 
 ### 8.6 `bim` schema: the registry
@@ -2252,7 +2276,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 | Project page frame and tabs (6) | `GET /projects/{projectId}/modules` | The tab list. A module that is not in the list has no tab. |
 | Overview tab, Sources box (7.1) | `GET /projects/{projectId}/overview` | `modules[]` has `sourceName`, `lastDataAt`, `stale`. |
 | Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `planCount` per level. |
-| Building shapes on the site map and, zoomed in, on the portfolio map (7.2a) | `GET /projects/{projectId}/buildings`, `GET /config` | Each building's `shape` and each level's `slice`. The scale comes from `arcgis.buildingShapes`. Guide: `docs/11-frontend-guide.md`, "Building shapes on the maps". |
+| Building shapes on the site map and, zoomed in, on the portfolio map (7.2a) | `GET /projects/{projectId}/buildings`, `GET /config` | Each building's `shape` and each level's `slice`, filled by the worker from the model. The scale comes from `arcgis.buildingShapes`. The portfolio map is 2D and shows flat outlines only. Guide: `docs/11-frontend-guide.md`, "Building shapes on the maps". |
 | Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as typed by the admin, `levelId` or null. |
 | Site layout: drawings of a level | `GET /projects/{projectId}/levels/{levelId}/plans`, then `GET /projects/{projectId}/plans/{planId}/content?v=` | A PDF, shown in a drawing panel. Not on the map. |
 | Site layout: model box and 3D view | `GET /projects/{projectId}/models`, then `POST …/models/{modelId}/access` | Section 12.4. |
@@ -2266,7 +2290,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 | Admin: Forma files | `/admin/bim-source/projects`, `/admin/projects/{projectId}/bim-source…` | Link a source project, track a model file, see "newer source version available". |
 | Admin: drawings | `/admin/projects/{projectId}/plans…` | Give a drawing file from Forma to a level. |
 | Admin: zones | `POST`, `PATCH /admin/projects/{projectId}/zones…` | Draw a polygon on the map, name it, pick a type word. |
-| Admin: building shapes | `GET /admin/projects/{projectId}/buildings`, `PATCH …/buildings/{buildingId}/shape`, `PATCH …/levels/{levelId}` | Draw the outline with the zone tool, type the base and the height, type a top floor's height (P2-48). |
+| Admin: building shapes | None | **ADR 0026:** there is no admin screen. The worker fills the shapes. The same holds for the rows "Admin: models", "Admin: Forma files", "Admin: drawings", "Admin: zones" and "Materials upload" of this table: they are not built. |
 | Admin: cameras | `GET` and `PATCH /admin/projects/{projectId}/cameras…` | Enable a camera, place it, set level and zone. |
 
 ### 12.3 Rules for every box

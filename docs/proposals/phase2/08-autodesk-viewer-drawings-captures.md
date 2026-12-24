@@ -1,6 +1,7 @@
 # Phase 2 · 08 · Models, floor plans and site captures live from Autodesk (APS)
 
 - **Status:** study and proposal, 2026-12-23. Revised the same day after the independent review (orchestrator decisions B1 to B3, S1 to S12). **ADR 0025 was accepted on 2026-12-23 (orchestrator), and the changes of section 17 were applied the same day.** Nothing here is built.
+- **ADR 0026 (accepted 2026-12-24): automation first.** Nobody links, tracks, publishes, draws or uploads; the worker syncs everything from Autodesk, and Nexus records nothing of its own. Where this document has an admin doing one of those things, or has route B (an uploaded GLB file) as the fallback, ADR 0026 and `docs/sprints/P2.md` section 0 win. The fallback when Autodesk cannot be reached is now the building shapes on the map and a "Model unavailable" message.
 - **Why:** Ahmed, 2026-12-23:
   - "there is something called Autodesk Forge or APS to show the models live which will be easier i think and will not put the load on us; study it and the tokens price and everything";
   - "they can upload the 360 capture on autodesk and the 2d drawings and use all these things together";
@@ -114,7 +115,7 @@ So we measure it ourselves in the spike on a sample model (P2-41a) and then on o
 - **Build (b).** It is what Ahmed described, it needs nothing from the BIM team for each new version, and it removes the ArcGIS Pro seat, the ArcGIS Online organisation and the named publisher from the demo's critical path.
 - **The mix (c): yes, in its cheap form.** `core.zone` already links a zone to a level, and so to a building. When the user clicks such a zone on the site map, the page opens the model panel on that building and level. That is a click handler in the frontend. It needs no new table, route or outline.
 - **Not now:** a building outline drawn on the map (a new column and a drawing step), and the outline on the portfolio map at zoom. Both are small and can follow after the demo (P2-46) if Ahmed wants them. The portfolio map stays a map of pins.
-- **Changed on 2026-12-24 (orchestrator, from Ahmed): the outline is built before the freeze, as light 3D building shapes with floor slices.** It is task **P2-48** in `docs/sprints/P2.md`, and it replaces P2-46. The design is `05` section 7.2a. A click on a floor slice opens this document's model panel at that floor's 2D view. Nothing else in this document changes: the map still opens no model.
+- **Changed on 2026-12-24 (orchestrator, from Ahmed): the outline is built before the freeze, as light 3D building shapes with floor slices.** It is task **P2-48** in `docs/sprints/P2.md`, and it replaces P2-46. The design is `05` section 7.2a. Since ADR 0026 (the same day) the worker fills the shapes from the model; nobody draws them. A click on a floor slice opens this document's model panel at that floor's 2D view. Nothing else in this document changes: the map still opens no model.
 - **Is anything lighter than the Autodesk viewer?** For the 3D model, no: every other way makes Nexus or a person convert and host the model. For the 2D plan, the viewer's 2D view is already the light option. To keep devices light, the panel loads nothing until the user opens it, and on a small screen the frontend may open the 2D plan first.
 
 ### 3.3 How it works, step by step
@@ -361,7 +362,7 @@ This is why the design reads Forma's own result. It is also why Nexus must never
 | ---------------------------------------------------------- | ---------------------------------------- | -------------------------- | -------------------------------------------------- |
 | The maps as they are; a model panel on the project page    | A token                                  | Only what the user opens   | **Chosen.** Before the freeze.                     |
 | The same, and a click on a building's zone opens the panel | Nothing more                             | Nothing more               | **Yes.** Frontend only.                            |
-| The same, plus a drawn building outline on the map         | A polygon from our database              | A polygon                  | Later, if wanted (P2-46).                          |
+| The same, plus a drawn building outline on the map         | A polygon from our database              | A polygon                  | **Before the freeze, as P2-48** (2026-12-24): read from the model by the worker, not drawn. |
 | The same, plus an A1 scene layer for a chosen project      | A token. A person publishes each version | A full 3D layer on the map | Optional, after the demo, where a client wants it. |
 | The same, plus GeoBIM's simplified shell                   | An ArcGIS item per project               | One light 3D object        | Look again when the tool leaves beta (Q440).       |
 | GeoBIM as the page                                         | None                                     | —                          | No: every user needs an Autodesk sign-in.          |

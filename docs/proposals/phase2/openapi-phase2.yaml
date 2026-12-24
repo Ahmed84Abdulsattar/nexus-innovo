@@ -10,6 +10,11 @@ info:
 
     When a task is built, its paths move into apps/api/openapi.json, which stays the single contract.
 
+    **ADR 0026 (2026-12-24): automation first.** Nexus shows data and models; it records none. Nobody draws,
+    types or uploads data. Every operation here that let an admin enter or change data is marked
+    `deprecated: true` with `x-adr-0026`: it is not built. Its data now arrives by an automatic sync, and the
+    read routes beside it stay.
+
     Conventions used in this file:
     - `x-permission`: the permission key of `@RequirePermission`. "any-signed-in" and "internal" are the exceptions.
     - `x-scope`: "project" means the global ProjectScopeGuard and `withProjectScope` apply (out of scope is 404).
@@ -35,7 +40,7 @@ tags:
   - name: modules
     description: The modules list, freshness and the one-request overview.
   - name: spatial
-    description: Buildings, levels and zones. Zones are drawn by an admin.
+    description: Buildings, levels, building shapes and zones. All of it is read from the Autodesk model by the worker (ADR 0026).
   - name: bim
     description: The model registry, the Autodesk Forma catalogue, drawings and model delivery (ADR 0018).
   - name: trips
@@ -266,7 +271,9 @@ paths:
       x-scope: none
       description: |
         The phase 1 answer gains `arcgis.buildingShapes`. The web app reads the scale from here and never
-        hard-codes it. `Cache-Control: no-store`, as in phase 1.
+        hard-codes it. The two numbers come from the API's environment (`MAP_BUILDING_SHAPES_MIN_SCALE`,
+        `MAP_BUILDING_SHAPES_MAX_PROJECTS`) with the defaults of the example. `Cache-Control: no-store`, as in
+        phase 1. The example shows the whole answer; only `buildingShapes` is new.
       responses:
         '200':
           description: The phase 1 fields, plus the addition.
@@ -284,9 +291,24 @@ paths:
                         $ref: '#/components/schemas/BuildingShapesConfig'
               example:
                 arcgis:
+                  apiKey: ''
+                  basemaps: { map2d: arcgis/navigation, satellite: arcgis/imagery, scene3d: arcgis/imagery }
+                  extent: { xmin: 51.0, ymin: 22.0, xmax: 57.0, ymax: 26.6 }
+                  initialView: { latitude: 24.4, longitude: 54.4, zoom: 7 }
                   buildingShapes:
                     portfolioMinScale: 10000
                     portfolioMaxProjects: 4
+                enums:
+                  projectStates:
+                    - { key: active, label: Active }
+                    - { key: central_store, label: Central store }
+                    - { key: finished, label: Finished }
+                    - { key: in_bid, label: In bid }
+                    - { key: unknown, label: Unknown }
+                  displayStatuses:
+                    - { key: unknown, label: Unknown }
+                featureFlags:
+                  project.bim: true
 
   /v1/projects/{projectId}/buildings:
     get:
@@ -297,16 +319,27 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        Names, order and elevations are as the model gives them. Retired rows are not listed.
+        Names, order and elevations are as the model gives them. Retired rows are not listed. Levels are in
+        `sortOrder`, then id.
 
-        **Building shapes (P2-48).** Each building carries `shape` (the outline and two heights) and each level
-        carries `slice` (where its floor sits in the stack). The API works out the slices, so every screen
-        draws the same thing. Nothing is guessed: a value that is not known is null, `shape.display` says what
-        can be drawn, and `shape.missing` and `sliceMissing` say what is not known.
-        A building with no known base elevation is still drawn: it stands on the ground of the map, and
-        `shape.missing` holds `base_elevation`.
-        One building is a few KB. Carries an ETag. `Cache-Control: private, max-age=60`.
-        The map never opens a model for this: the shapes come from Nexus's own tables.
+        **Building shapes (P2-48, automatic since ADR 0026).** The worker fills each building's shape from
+        its Autodesk model, once per new model version: the outline, placed by the model's own georeference,
+        the height, and the levels with their elevations. Nobody draws or types anything, and no route
+        changes a shape. The API works out the floor slices from the stored values, so every screen draws
+        the same thing.
+
+        Nothing is guessed. A value the model does not give is null. A model with no georeference has no
+        outline (`footprintMissingReason: no_georeference`). `shape.display` says what can be drawn, and
+        `shape.missing` and `sliceMissing` say what is not known. A building with no known base elevation
+        is still drawn: it stands on the ground of the map (`shape.drawOffsetM`).
+
+        A typical building (an outline of tens of points, up to ten floors) is a few KB. Carries an ETag.
+        `Cache-Control: private, no-cache`: the browser keeps the answer and asks before every use (a 304 when
+        nothing changed). The map never opens a model for this: the shapes come from Nexus's own tables.
+
+        The example is the mock's sample data (P2-34). Building A draws as floor slices. Building B draws as
+        one block on the ground. Building C has a basement that is not drawn, because the base is not known,
+        and a top floor that nothing closes. Building D has no outline, because its model has no georeference.
       parameters:
         - $ref: '#/components/parameters/projectId'
       responses:
@@ -332,18 +365,20 @@ paths:
                         type: Polygon
                         coordinates:
                           [[[55.2623, 25.0452], [55.2627, 25.0452], [55.2627, 25.0455], [55.2623, 25.0455], [55.2623, 25.0452]]]
-                      footprintSource: drawn
-                      baseElevationM: 0
+                      footprintSource: model
+                      footprintMissingReason: null
+                      baseElevationM: null
                       heightM: 10.8
+                      drawOffsetM: 0
                       display: slices
-                      missing: []
+                      missing: [base_elevation]
                       updatedAt: '2027-01-11T08:30:00Z'
                     levels:
                       - id: 0193a7c2-0000-7000-8000-0000000000f0
                         name: L00
                         elevationM: 0
                         elevationSource: model
-                        heightM: null
+                        heightM: 3.6
                         sortOrder: 1
                         planCount: 1
                         arcgisLevelValue: null
@@ -353,7 +388,7 @@ paths:
                         name: L01
                         elevationM: 3.6
                         elevationSource: model
-                        heightM: null
+                        heightM: 3.6
                         sortOrder: 2
                         planCount: 1
                         arcgisLevelValue: null
@@ -377,9 +412,11 @@ paths:
                         type: Polygon
                         coordinates:
                           [[[55.2630, 25.0452], [55.2633, 25.0452], [55.2633, 25.0454], [55.2630, 25.0454], [55.2630, 25.0452]]]
-                      footprintSource: drawn
+                      footprintSource: model
+                      footprintMissingReason: null
                       baseElevationM: null
                       heightM: 9
+                      drawOffsetM: 0
                       display: block
                       missing: [base_elevation, level_elevation]
                       updatedAt: '2027-01-11T08:42:00Z'
@@ -394,6 +431,77 @@ paths:
                         arcgisLevelValue: null
                         slice: null
                         sliceMissing: elevation
+                  - id: 0193a7c2-0000-7000-8000-0000000000b3
+                    name: Building C
+                    modelId: 0193a7c2-0000-7000-8000-0000000000d3
+                    shape:
+                      footprint:
+                        type: Polygon
+                        coordinates:
+                          [[[55.2636, 25.0452], [55.2640, 25.0452], [55.2640, 25.0456], [55.2636, 25.0456], [55.2636, 25.0452]]]
+                      footprintSource: model
+                      footprintMissingReason: null
+                      baseElevationM: null
+                      heightM: null
+                      drawOffsetM: -0.3
+                      display: slices
+                      missing: [base_elevation, height, top_level_height]
+                      updatedAt: '2027-01-11T09:05:00Z'
+                    levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f6
+                        name: B1
+                        elevationM: -3.2
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 1
+                        planCount: 0
+                        arcgisLevelValue: null
+                        slice: null
+                        sliceMissing: below_ground_unknown_base
+                      - id: 0193a7c2-0000-7000-8000-0000000000f7
+                        name: L00
+                        elevationM: 0.3
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 2
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 0.3, topM: 3.9 }
+                        sliceMissing: null
+                      - id: 0193a7c2-0000-7000-8000-0000000000f8
+                        name: L01
+                        elevationM: 3.9
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 3
+                        planCount: 0
+                        arcgisLevelValue: null
+                        slice: null
+                        sliceMissing: height
+                  - id: 0193a7c2-0000-7000-8000-0000000000b4
+                    name: Building D
+                    modelId: 0193a7c2-0000-7000-8000-0000000000d4
+                    shape:
+                      footprint: null
+                      footprintSource: null
+                      footprintMissingReason: no_georeference
+                      baseElevationM: null
+                      heightM: 4
+                      drawOffsetM: 0
+                      display: none
+                      missing: [footprint, georeference, base_elevation]
+                      updatedAt: null
+                    levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f9
+                        name: L00
+                        elevationM: 0
+                        elevationSource: model
+                        heightM: 4
+                        sortOrder: 1
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 0, topM: 4 }
+                        sliceMissing: null
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -406,8 +514,11 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        Zones are drawn by an admin. `kind` is the type word the admin typed. `boundary` is a GeoJSON Polygon or MultiPolygon in WGS 84,
-        or null ("No outline"). Carries an ETag. `Cache-Control: private, max-age=60`.
+        **ADR 0026:** zones come from the model's rooms and areas, read by the worker for each new model
+        version. Nobody draws them. `kind` is the model's own word for the element (for example its category).
+        `boundary` is a GeoJSON Polygon or MultiPolygon in WGS 84, in the RFC 7946 ring direction, or null
+        ("No outline") when the model gives no usable boundary or has no georeference.
+        Carries an ETag. `Cache-Control: private, no-cache`.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - name: levelId
@@ -641,6 +752,8 @@ paths:
     get:
       tags: [bim]
       operationId: getModelContent
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: One GLB file of a model version.
       x-permission: model-ticket
       x-scope: none
@@ -686,6 +799,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListModels
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Every model of a project with all its versions (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -708,6 +823,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminCreateModel
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Create a model by hand (admin). Tracking a Forma file also creates one.
       x-permission: admin.projects.manage
       x-scope: project
@@ -745,6 +862,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminCreateModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Create a draft version from a manifest (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -815,6 +934,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminGetModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: One version with its files, status and check report (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -838,6 +959,8 @@ paths:
     put:
       tags: [bim]
       operationId: adminPutModelFileBlock
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Upload one block of a file (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -875,6 +998,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminCompleteModelFile
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Close a file after its last block (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -915,6 +1040,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminSubmitModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Send a draft version to the check job (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -942,6 +1069,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminPublishModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Make a checked version the live one (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1001,6 +1130,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRetireModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Retire a version. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1031,6 +1162,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRetireModel
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Retire a model and its live version. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1057,6 +1190,8 @@ paths:
     post:
       tags: [spatial]
       operationId: adminCreateZone
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Draw a zone (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1101,6 +1236,8 @@ paths:
     patch:
       tags: [spatial]
       operationId: adminPatchZone
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Change a zone's name, type, level or boundary (admin). Only the fields sent change.
       x-permission: admin.projects.manage
       x-scope: project
@@ -1136,6 +1273,8 @@ paths:
     post:
       tags: [spatial]
       operationId: adminRetireZone
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Retire a zone. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1151,160 +1290,12 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /v1/admin/projects/{projectId}/buildings:
-    get:
-      tags: [spatial]
-      operationId: adminListBuildings
-      summary: Buildings with their shape, for the admin screen (admin). P2-48.
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        The viewer answer, plus who last changed each shape. A building exists once its model has a published
-        version; this task adds no route that makes or retires a building.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      responses:
-        '200':
-          description: Buildings.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AdminBuilding'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/admin/projects/{projectId}/buildings/{buildingId}/shape:
-    patch:
-      tags: [spatial]
-      operationId: adminPatchBuildingShape
-      summary: Draw or change a building's outline, base and height (admin). Only the fields sent change. P2-48.
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: spatial.building_shape_changed
-      description: |
-        The admin draws the outline on the site map and types the two heights. A `footprint` sent here is
-        stored with `footprintSource = drawn`. `footprint: null` clears the outline. The body never carries
-        `footprintSource`: only the server sets it.
-
-        **A drawn outline is never replaced by the model without an admin action.** No job and no publish
-        writes these columns while `footprintSource` is `drawn`.
-
-        The request body is at most 32 KiB (413 above that). 422 `building_shape_invalid` when the footprint
-        is not a Polygon or MultiPolygon in WGS 84, has a ring that is not closed or crosses itself, has a
-        longitude outside -180 to 180 or a latitude outside -90 to 90, has more than 500 points, 20 polygons
-        or 10 holes in one polygon, or carries a member GeoJSON does not need (`bbox`, `crs`, a third
-        coordinate). The change, `shape_updated_at`, `shape_updated_by` and the audit row are one transaction.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/buildingId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/BuildingShapePatch'
-            examples:
-              outlineAndHeights:
-                summary: A drawn outline with its base and height
-                value:
-                  footprint:
-                    type: Polygon
-                    coordinates:
-                      [[[55.2623, 25.0452], [55.2627, 25.0452], [55.2627, 25.0455], [55.2623, 25.0455], [55.2623, 25.0452]]]
-                  baseElevationM: 0
-                  heightM: 10.8
-              heightOnly:
-                summary: Only the height changes
-                value: { heightM: 12 }
-              clearOutline:
-                summary: Take the outline off the map
-                value: { footprint: null }
-      responses:
-        '200':
-          description: The building, with its slices worked out again.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminBuilding'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          description: '`building_retired`, `project_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
-  /v1/admin/projects/{projectId}/levels/{levelId}:
-    patch:
-      tags: [spatial]
-      operationId: adminPatchLevel
-      summary: Type a level's height, or an elevation the model does not give (admin). Only the fields sent change. P2-48.
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: spatial.level_changed
-      description: |
-        `heightM` is the floor's own height. It is used for the slice of the top floor only: every other floor
-        ends where the next one starts. A top floor with no `heightM` ends at the building's `heightM`, when
-        that is known and above the floor.
-
-        `elevationM` can be typed only where the model gives none. For a level whose elevation came from the
-        model (`elevationSource = model`) the answer is 409 `level_elevation_from_model`: Nexus shows a model's
-        value as the model gives it. A typed elevation is stored with `elevationSource = admin`. Publishing a
-        model version that gives the level an elevation writes the model's value over a typed one: publishing
-        is the admin's action. A model that gives no elevation leaves a typed one alone. (Q480, answered yes:
-        the column `core.level.elevation_source` holds where the value came from.)
-
-        The name and the order of a level are never changed here: they are the model's.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/levelId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LevelPatch'
-            examples:
-              topFloorHeight:
-                summary: The height of the top floor
-                value: { heightM: 3.6 }
-              typedElevation:
-                summary: An elevation the model does not give
-                value: { elevationM: 7.2 }
-      responses:
-        '200':
-          description: The level, with its slice worked out again.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Level'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          description: '`level_elevation_from_model`, `level_retired`, `project_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
   /v1/admin/projects/{projectId}/plans:
     get:
       tags: [bim]
       operationId: adminListPlans
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Every drawing given to a level of this project, in any state (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1327,6 +1318,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminAssignPlan
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Give a drawing file from the catalogue to a level (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1373,6 +1366,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRetirePlan
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Take a drawing off its level. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1391,6 +1386,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListBimSourceProjects
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The projects the bim connector can see in Autodesk Forma (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -1441,6 +1438,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminGetProjectBimSource
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The source projects linked to a Nexus project, and the sync state (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1465,6 +1464,8 @@ paths:
     put:
       tags: [bim]
       operationId: adminLinkProjectBimSource
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Link a source project to this Nexus project, or remove the link (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1507,6 +1508,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListBimSourceItems
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Folders, model files and drawings found in the linked source projects (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1550,6 +1553,8 @@ paths:
     patch:
       tags: [bim]
       operationId: adminTrackBimSourceItem
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Track a model file as a Nexus model, or stop tracking it (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1597,6 +1602,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRefreshBimSource
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Ask the worker to walk the linked source folders again soon (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1985,6 +1992,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminListMaterialImports
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The applied imports of a project (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -2011,6 +2020,8 @@ paths:
     post:
       tags: [materials]
       operationId: adminImportMaterials
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Upload the site store's list (admin). The first write feature (ADR 0021).
       x-permission: admin.projects.manage
       x-scope: project
@@ -2124,6 +2135,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminGetMaterialsTemplate
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: An empty file with the column names of the current column map (admin).
       x-permission: admin.projects.manage
       x-scope: none
@@ -2145,6 +2158,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminGetMaterialsColumnMap
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Which column of the store's list holds each field (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -2172,6 +2187,8 @@ paths:
     put:
       tags: [materials]
       operationId: adminPutMaterialsColumnMap
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Set the column map (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -2205,6 +2222,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminListMaterialStatusLabels
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The status words seen in the data and the tone picked for each (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -2225,6 +2244,8 @@ paths:
     put:
       tags: [materials]
       operationId: adminPutMaterialStatusLabels
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Pick a tone for status words (admin). Colour only, never a rule.
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -2661,11 +2682,6 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
-    buildingId:
-      name: buildingId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
     planId:
       name: planId
       in: path
@@ -2776,10 +2792,6 @@ components:
         - model_file_hash_mismatch
         - zone_name_taken
         - building_name_taken
-        - building_retired
-        - building_shape_invalid
-        - level_retired
-        - level_elevation_from_model
         - headcount_not_summable
         - materials_file_type
         - materials_file_rejected
@@ -2921,7 +2933,7 @@ components:
 
     Level:
       type: object
-      required: [id, name, sortOrder, planCount, heightM, slice, sliceMissing]
+      required: [id, name, elevationM, elevationSource, heightM, sortOrder, planCount, slice, sliceMissing]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
@@ -2929,55 +2941,71 @@ components:
           type: [number, 'null']
           minimum: -100000
           maximum: 100000
-          description: Metres above the building's zero, the model's own zero. Null = not known.
+          multipleOf: 0.01
+          description: Metres above the building's zero, the model's own zero, with 2 decimals. Null = not known.
         elevationSource:
           type: [string, 'null']
           enum: [model, admin, null]
-          description: 'Where `elevationM` came from. Null exactly when `elevationM` is null. P2-48 (Q480).'
+          description: |
+            Where `elevationM` came from. `model`: the model's own level data, written by the worker. Null
+            exactly when `elevationM` is null. `admin` is only on rows older than ADR 0026; nothing writes it now.
         heightM:
           type: [number, 'null']
-          exclusiveMinimum: 0
+          minimum: 0.01
           maximum: 100
-          description: The floor's own height in metres, typed by an admin. Used for the top floor's slice only; when null, the building's `heightM` closes the top floor. P2-48.
+          multipleOf: 0.01
+          description: |
+            The floor's own height in metres, when the model's level data gives it. Used for the last floor's
+            slice only; when null, the building's `heightM` closes the last floor. P2-48.
         sortOrder: { type: integer, format: int32 }
         planCount: { type: integer, description: 'Drawings of this level that are ready to show.' }
         arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
         slice:
-          description: Null = this floor has no slice. `sliceMissing` says why. P2-48.
+          description: Null = this floor has no slice on the map. `sliceMissing` says why. P2-48.
           oneOf:
             - $ref: '#/components/schemas/LevelSlice'
             - type: 'null'
         sliceMissing:
           type: [string, 'null']
-          enum: [elevation, height, null]
+          enum: [elevation, below_ground_unknown_base, next_level_unknown, same_elevation, height, null]
           description: |
-            Why `slice` is null. `elevation`: the level has no known elevation. `height`: it is the top floor
-            and neither its own `heightM` nor the building's `heightM` gives it a top above its bottom, or the
-            floor above starts at the same elevation. Null when there is a slice.
+            Why `slice` is null. Null exactly when there is a slice. The first reason that applies, in this order:
+            - `elevation`: this level has no known elevation.
+            - `below_ground_unknown_base`: the building's base elevation is not known, and this level lies
+              below the level that is put on the ground. It is in the floor list and not on the map.
+            - `next_level_unknown`: the next level above has no known elevation, so this floor has no top.
+            - `same_elevation`: the next level above is not higher than this one (a tie, or the order and the
+              elevations disagree).
+            - `height`: this is the last level, and neither its own `heightM` nor the building's `heightM`
+              gives it a top above its bottom.
     LevelSlice:
       type: object
       description: |
         Where one floor sits in the stack, in metres above the building's zero (the same frame as
-        `Level.elevationM`). Worked out by the API from stored values only (P2-48):
+        `Level.elevationM`). Worked out by the API from stored values only, in whole centimetres (P2-48).
+        No floor is ever stretched over a floor that is not known.
 
-        - only live levels with a known elevation take part, in the order of their elevation;
-        - `bottomM` is the level's own elevation;
-        - `topM` is the elevation of the next level above;
-        - for the top floor, `topM` is `elevationM + heightM` (its own height). If its `heightM` is null and
-          the building's `heightM` is known and above the floor's elevation, `topM` is the building's `heightM`.
-          Both are stored values;
-        - a floor with no top above its bottom has no slice.
+        - The live levels are taken in `sortOrder`, then id. "The next level above" is the next one in that
+          order, whatever its elevation.
+        - `bottomM` is the level's own elevation.
+        - `topM` is the elevation of the next level above. If that level has no elevation, or is not higher,
+          this floor has no slice (`next_level_unknown`, `same_elevation`).
+        - For the last level only, and only when it has an elevation: `topM` is `elevationM + heightM` (its
+          own height). If its `heightM` is null and the building's `heightM` is known and above the floor's
+          elevation, `topM` is the building's `heightM`. Both are stored values.
+        - A slice may end above the building's `heightM` when the stored values disagree. It is given as
+          stored: the API does not cut it and does not pick a winner.
 
-        On the map the slice stands at `base + bottomM` above the ground and is `topM - bottomM` high. `base`
-        is `shape.baseElevationM`, or 0 when that is null (the shape then stands on the ground of the map).
+        On the map the slice stands at `shape.drawOffsetM + bottomM` above the ground and is
+        `topM - bottomM` high.
       required: [bottomM, topM]
       additionalProperties: false
       properties:
-        bottomM: { type: number, minimum: -100000, maximum: 100000 }
-        topM: { type: number, minimum: -100000, maximum: 100100 }
+        bottomM: { type: number, minimum: -100000, maximum: 100000, multipleOf: 0.01 }
+        topM: { type: number, minimum: -100000, maximum: 100100, multipleOf: 0.01 }
     GeoJsonPosition:
       type: array
-      description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height.'
+      description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height. Stored with 7 decimals.'
       minItems: 2
       maxItems: 2
       prefixItems:
@@ -2986,20 +3014,23 @@ components:
       items: false
     GeoJsonLinearRing:
       type: array
-      description: A closed ring. The last position equals the first. It does not cross itself.
+      description: A closed ring with an area. The last position equals the first. It does not cross itself.
       minItems: 4
       maxItems: 500
       items: { $ref: '#/components/schemas/GeoJsonPosition' }
     GeoJsonPolygonCoordinates:
       type: array
-      description: The outer ring, then at most 10 holes.
+      description: The outer ring, then at most 10 holes. Each hole lies inside the outer ring.
       minItems: 1
       maxItems: 11
       items: { $ref: '#/components/schemas/GeoJsonLinearRing' }
     BuildingFootprint:
       description: |
         A building's outline: a GeoJSON Polygon or MultiPolygon in WGS 84. At most 500 points in all, 20
-        polygons and 10 holes in a polygon. No other member (`bbox`, `crs`) is accepted.
+        polygons and 10 holes in a polygon. The polygons of a MultiPolygon do not overlap. It has no other
+        member (`bbox`, `crs`). The rings are in the RFC 7946 direction: outer rings counter-clockwise, holes
+        clockwise. The worker makes sure of all this before it stores an outline; one that fails is not stored
+        (`footprintMissingReason: geometry_invalid`).
       oneOf:
         - type: object
           title: Polygon
@@ -3022,53 +3053,100 @@ components:
     BuildingShape:
       type: object
       description: |
-        The light shape of a building for the maps (P2-48): its outline and two heights. It is a few KB. It is
-        not the model: the detailed model stays in the model panel (ADR 0025).
-      required: [footprint, footprintSource, baseElevationM, heightM, display, missing, updatedAt]
+        The light shape of a building for the maps (P2-48): its outline and two heights, read from the
+        Autodesk model by the worker (ADR 0026). It is not the model: the detailed model stays in the model
+        panel (ADR 0025). No route changes it.
+      required:
+        - footprint
+        - footprintSource
+        - footprintMissingReason
+        - baseElevationM
+        - heightM
+        - drawOffsetM
+        - display
+        - missing
+        - updatedAt
       properties:
         footprint:
-          description: Null = no outline. Nothing is drawn for this building.
+          description: Null = no outline. Nothing is drawn for this building. `footprintMissingReason` says why.
           oneOf:
             - $ref: '#/components/schemas/BuildingFootprint'
             - type: 'null'
         footprintSource:
           type: [string, 'null']
-          enum: [drawn, model, null]
-          description: '`drawn` = an admin drew it. `model` = the worker took it from the model (later). Null when there is no outline.'
+          enum: [model, null]
+          description: '`model` = the worker read it from the model. Null exactly when there is no outline.'
+        footprintMissingReason:
+          type: [string, 'null']
+          enum: [not_read_yet, no_georeference, outline_not_readable, geometry_invalid, too_far_from_project, null]
+          description: |
+            Why `footprint` is null. Null exactly when there is an outline.
+            - `not_read_yet`: the worker has not read this model version yet.
+            - `no_georeference`: the model does not say where it stands on the earth. Nexus never places it
+              by a guess (not by the project's pin, and not by its name).
+            - `outline_not_readable`: the model gave no outline by the method in use.
+            - `geometry_invalid`: the outline failed a geometry check (a ring that crosses itself or has no
+              area, a hole outside its outer ring, overlapping polygons, too many points).
+            - `too_far_from_project`: the outline's centre is farther from the project than the worker allows
+              (`SPATIAL_MAX_SHAPE_DISTANCE_M`, 5,000 m by default; measured to the project's boundary, or to
+              its point when it has no boundary). The model's location is then taken as wrong, for example a
+              default location nobody set.
         baseElevationM:
           type: [number, 'null']
           minimum: -1000
           maximum: 10000
+          multipleOf: 0.01
           description: |
             Metres above the ground, at the building, of the building's zero (the zero of its level elevations).
-            An admin types it. Null = not known. The shape is then drawn standing on the ground of the map
-            (relative to the ground, with 0), and `missing` holds `base_elevation`. That is how it is drawn,
-            not a stored value: the field stays null.
+            Null = not known: `missing` then holds `base_elevation`. No source gives this value today, so it is
+            null until one does.
         heightM:
           type: [number, 'null']
-          exclusiveMinimum: 0
+          minimum: 0.01
           maximum: 2000
-          description: Metres from the building's zero to its top. Null = not known.
+          multipleOf: 0.01
+          description: |
+            Metres from the building's zero to its top, from the model: the top of the last level when the
+            model gives that level a height, otherwise the top of the model's bounding box. Null = not known.
+        drawOffsetM:
+          type: number
+          minimum: -100000
+          maximum: 10000
+          multipleOf: 0.01
+          description: |
+            What the map adds to a height in the building's frame to get metres above the ground. The API
+            works it out; it is how the shape is drawn and is never stored.
+            - **A known base:** `baseElevationM`. Everything is drawn as stored. A basement slice is then
+              below the ground.
+            - **No known base, and `display` is `slices`:** minus the elevation of the lowest live level whose
+              elevation is at or above 0. That level stands on the ground, so a model whose levels are
+              survey heights does not float. Levels below it have no slice (`below_ground_unknown_base`).
+            - **No known base, otherwise:** 0. A block stands on the ground.
         display:
           type: string
           enum: [none, outline, block, slices]
           description: |
             What can be drawn from what is known. The API decides, so every screen agrees.
             `none`: no outline. `outline`: a flat outline (neither a height nor a slice).
-            `block`: the outline raised to `heightM` as one piece (a height, but no slice).
-            `slices`: one piece per level that has a slice (at least one slice).
+            `block`: the outline raised as one piece, from the building's zero to `heightM` (a height, but
+            no slice). `slices`: one piece per level that has a slice (at least one slice).
             A null `baseElevationM` never changes `display`.
         missing:
           type: array
           uniqueItems: true
           description: |
-            What is not known, for the screen to say. `base_elevation`: the height above the ground is not
-            known, and the shape stands on the ground. `level_elevation`: at least one live level has no
-            elevation. `top_level_height`: nothing gives the top floor a top, so it has no slice.
+            What is not known, for the screen to say. Each value has one exact condition:
+            - `footprint`: `footprint` is null.
+            - `georeference`: `footprintMissingReason` is `no_georeference`.
+            - `base_elevation`: `baseElevationM` is null. The shape stands on the ground.
+            - `height`: `heightM` is null, and either the last level has `sliceMissing: height` or no level
+              has a slice. It is not listed when every slice has its top without it.
+            - `level_elevation`: at least one live level has no elevation.
+            - `top_level_height`: the last level has an elevation and `sliceMissing: height`.
           items:
             type: string
-            enum: [footprint, base_elevation, height, level_elevation, top_level_height]
-        updatedAt: { type: [string, 'null'], format: date-time, description: 'When the shape last changed. Null = never set.' }
+            enum: [footprint, georeference, base_elevation, height, level_elevation, top_level_height]
+        updatedAt: { type: [string, 'null'], format: date-time, description: 'When the worker last wrote the shape. Null = never.' }
     Building:
       type: object
       required: [id, name, levels, shape]
@@ -3079,51 +3157,21 @@ components:
         shape: { $ref: '#/components/schemas/BuildingShape' }
         levels:
           type: array
+          description: Live levels, in `sortOrder`, then id.
           items: { $ref: '#/components/schemas/Level' }
-    AdminBuilding:
-      description: A building for the admin screen. Only the admin routes say who changed a shape.
-      allOf:
-        - $ref: '#/components/schemas/Building'
-        - type: object
-          required: [shapeUpdatedByName]
-          properties:
-            shapeUpdatedByName: { type: [string, 'null'], description: 'Who last changed the shape. Null = never set.' }
-    BuildingShapePatch:
-      type: object
-      description: |
-        A partial change. At least one field. A field left out is not changed. A null clears the value.
-        Strict: any other field is a 422.
-      additionalProperties: false
-      minProperties: 1
-      properties:
-        footprint:
-          oneOf:
-            - $ref: '#/components/schemas/BuildingFootprint'
-            - type: 'null'
-        baseElevationM: { type: [number, 'null'], minimum: -1000, maximum: 10000 }
-        heightM: { type: [number, 'null'], exclusiveMinimum: 0, maximum: 2000 }
-    LevelPatch:
-      type: object
-      description: |
-        A partial change. At least one field. A field left out is not changed. A null clears the value.
-        Strict: any other field is a 422.
-      additionalProperties: false
-      minProperties: 1
-      properties:
-        elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
-        heightM: { type: [number, 'null'], exclusiveMinimum: 0, maximum: 100 }
     BuildingShapesConfig:
       type: object
       description: |
-        Settings of the building shapes on the maps (P2-48). Config values of the API, like the map extent.
-        The numbers in the example are first proposals; the frontend lead tunes them.
+        Settings of the building shapes on the maps (P2-48). They come from the API's environment, with
+        defaults (`MAP_BUILDING_SHAPES_MIN_SCALE` = 10000, `MAP_BUILDING_SHAPES_MAX_PROJECTS` = 4). The
+        defaults are first proposals; the frontend lead tunes them.
       required: [portfolioMinScale, portfolioMaxProjects]
       properties:
         portfolioMinScale:
           type: integer
           minimum: 500
           maximum: 1000000
-          description: The portfolio map shows building shapes only when its scale is closer than 1 to this number.
+          description: The portfolio map shows building outlines only when its scale is closer than 1 to this number.
         portfolioMaxProjects:
           type: integer
           minimum: 1
@@ -3135,7 +3183,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        kind: { type: [string, 'null'], description: 'The type word the admin typed. Colour by type only, never by a status.' }
+        kind: { type: [string, 'null'], description: 'The model''s own word for the element. Colour by it only, never by a status.' }
         levelId: { type: [string, 'null'], format: uuid }
         buildingId: { type: [string, 'null'], format: uuid }
         boundary:
