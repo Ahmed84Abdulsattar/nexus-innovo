@@ -91,7 +91,7 @@ param postgresHighAvailability bool
 @allowed(['entra', 'password'])
 param databaseAuth string = 'entra'
 
-@description('Server administrator login name (not a secret). A password login: used only while password logins are on (setting up an environment, and the way back).')
+@description('Server administrator login name (not a secret). A password login: used only while password logins are on (setting up an environment, and the way back). Letters, digits, - and _ only, and not a name that starts with "azure" or "pg_", nor "postgres": the migrate job refuses such a name in DATABASE_PASSWORD_ADMIN_LOGIN and stops (db/src/admin/role-bootstrap.ts).')
 param postgresAdminLogin string = 'nexusadmin'
 
 @description('New server administrator password, or empty to leave it unchanged (needed only when the server is created, and to rotate it). Never in a file: the parameter file reads NEXUS_PG_ADMIN_PASSWORD, and this template stores a new value in Key Vault.')

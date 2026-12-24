@@ -21,12 +21,21 @@
 # `check` (after the first run of the migrate job, and any time the set-up window is open) fails unless each
 # app login exists, can log in, is bound to the expected object id, is not an administrator, has none of
 # SUPERUSER, CREATEROLE, CREATEDB, REPLICATION and BYPASSRLS, and is a member of its one Nexus role and of
-# nothing else, granted by the migrate identity.
+# nothing else, granted by the migrate identity. Both actions also fail while any OTHER role is a member of
+# nexus_migrator, nexus_api or nexus_worker: a member of nexus_migrator can work as the owner of every table.
+# The one exception is the password administrator while the server has one (dev with postgresLocalLogins = true,
+# and during the way back): the migrate job makes it a member WITH ADMIN OPTION on purpose, and takes that back
+# when password logins are off. Name it then, and only then:
+#
+#   PASSWORD_ADMIN_ROLE=nexusadmin API_OBJECT_ID=<id> WORKER_OBJECT_ID=<id> bash ... <env> check
+#
+# Its own grants (the password logins of the apps, during the way back) are reported all the same.
 #
 # No password exists anywhere in this flow. The token of the ops identity is kept in PGPASSWORD of this
 # shell only, never printed, and is gone when the script ends. It is valid for about an hour.
 # The ops identity is an Entra administrator only during the set-up window (main.bicep postgresOpsAdmin).
 # PGFQDN, API_ROLE, WORKER_ROLE, MIGRATE_ROLE and OPS_ROLE may be set to override the names.
+# PASSWORD_ADMIN_ROLE is empty unless set (see above).
 # Never add `set -x`, `env` or `printenv` here.
 set -euo pipefail
 
@@ -50,6 +59,7 @@ API_ROLE=${API_ROLE:-id-nexus-$ENV_NAME-api}
 WORKER_ROLE=${WORKER_ROLE:-id-nexus-$ENV_NAME-worker}
 MIGRATE_ROLE=${MIGRATE_ROLE:-id-nexus-$ENV_NAME-migrate}
 OPS_ROLE=${OPS_ROLE:-id-nexus-$ENV_NAME-ops}
+PASSWORD_ADMIN_ROLE=${PASSWORD_ADMIN_ROLE:-}
 API_OBJECT_ID=${API_OBJECT_ID:-}
 WORKER_OBJECT_ID=${WORKER_OBJECT_ID:-}
 # The rule for a login name. A COPY: the single source is LOGIN_NAME in db/src/admin/role-bootstrap.ts (the migrate
@@ -63,6 +73,10 @@ for name in "$API_ROLE" "$WORKER_ROLE" "$MIGRATE_ROLE" "$OPS_ROLE"; do
     exit 2
   }
 done
+if [[ -n $PASSWORD_ADMIN_ROLE && ! $PASSWORD_ADMIN_ROLE =~ $LOGIN_NAME ]]; then
+  echo "PASSWORD_ADMIN_ROLE must be the name of the password administrator login, or not set" >&2
+  exit 2
+fi
 for id in "$API_OBJECT_ID" "$WORKER_OBJECT_ID"; do
   [[ $id =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] || {
     echo "API_OBJECT_ID and WORKER_OBJECT_ID are required: the principal ids of the api and worker identities" >&2
@@ -99,7 +113,8 @@ export PGPASSWORD
 # Entra roles are created from the `postgres` database; roles and memberships are server-wide.
 CONN="host=$PGFQDN dbname=postgres user=$OPS_ROLE sslmode=verify-full sslrootcert=system"
 VARS=(-v api="$API_ROLE" -v worker="$WORKER_ROLE" -v migrate="$MIGRATE_ROLE" -v ops="$OPS_ROLE"
-  -v api_oid="$API_OBJECT_ID" -v worker_oid="$WORKER_OBJECT_ID" -v stage="$ACTION")
+  -v api_oid="$API_OBJECT_ID" -v worker_oid="$WORKER_OBJECT_ID" -v stage="$ACTION"
+  -v password_admin="$PASSWORD_ADMIN_ROLE")
 
 if [[ $ACTION == create ]]; then
   "${PSQL[@]}" "$CONN" -v ON_ERROR_STOP=1 -q "${VARS[@]}" <<'SQL'
@@ -169,6 +184,17 @@ UNION ALL
 SELECT :'ops' || ': is the grantor of a membership of ' || b.rolname || ' (it must grant nothing: revoke it, the migrate job grants it again)'
 FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid JOIN pg_roles g ON g.oid = m.grantor
 WHERE g.rolname = :'ops' AND b.rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')
+UNION ALL
+-- Nobody else may be a member of a Nexus role (the app logins are judged above). The password administrator is
+-- let through only when it is named (PASSWORD_ADMIN_ROLE): the migrate job takes its membership back when the
+-- server has no password logins any more (role-bootstrap.ts, revokeAdminMembership).
+SELECT DISTINCT mem.rolname || ': is a member of ' || b.rolname || CASE WHEN m.admin_option THEN ' WITH ADMIN OPTION' ELSE '' END
+       || ', granted by ' || g.rolname || ' (only ' || :'migrate' || ' and the login of that app may be: database-entra-auth.md section 7 step 3)'
+FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid JOIN pg_roles mem ON mem.oid = m.member
+     JOIN pg_roles g ON g.oid = m.grantor
+WHERE b.rolname IN ('nexus_migrator', 'nexus_api', 'nexus_worker')
+  AND mem.rolname NOT IN (:'api', :'worker', :'migrate')
+  AND mem.rolname IS DISTINCT FROM nullif(:'password_admin', '')
 UNION ALL
 SELECT login || ': is not an Entra login of this server (not in pgaadauth_list_principals)'
 FROM found WHERE oid IS NOT NULL AND NOT is_listed
