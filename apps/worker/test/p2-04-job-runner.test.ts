@@ -120,6 +120,40 @@ describe('isolatedJob with the scheduler: a hanging job delays nobody', () => {
     expect(errors[1]).toContain('slow-source: run failed: JobStuckError');
   });
 
+  it('a stuck job logs exactly one "run failed" line for being stuck, however long it stays stuck (N-d)', async () => {
+    const { s, errors } = scheduler();
+    let bodies = 0;
+    const hanging = rig({
+      runOnStart: true,
+      // A short interval: many ticks find the abandoned body.
+      intervalMs: () => MINUTE,
+      maxRunMs: () => 10_000,
+      run: () => {
+        bodies += 1;
+        return never();
+      },
+    });
+    s.register(hanging.job);
+    s.start();
+    await vi.advanceTimersByTimeAsync(4 * 60 * MINUTE);
+    s.stop();
+
+    expect(bodies).toBe(1);
+    const skipped = hanging.statuses().slice(1);
+    expect(skipped.length).toBeGreaterThan(200);
+    expect(skipped.every((status) => status === 'skipped_overlap')).toBe(true);
+    // Two error lines in four hours: the abandoned run, and ONE line for the stuck job.
+    expect(errors.filter((line) => line.includes('run failed'))).toEqual([
+      expect.stringContaining('slow-source: run failed: JobAbandonedError'),
+      expect.stringContaining('slow-source: run failed: JobStuckError'),
+    ]);
+    expect(errors).toHaveLength(2);
+    // It came with the first tick that was five minutes after the body was abandoned, not with the third skip.
+    const stuckAt = hanging.results.findIndex((r) => (r.consecutiveSkips ?? 0) >= 5);
+    expect(errors[1]).toMatch(/[5-6] ticks skipped in a row/);
+    expect(stuckAt).toBeGreaterThan(0);
+  });
+
   it('two isolated jobs: one hanging in a call, the other runs on its own schedule', async () => {
     const { s } = scheduler();
     const stuck = rig({

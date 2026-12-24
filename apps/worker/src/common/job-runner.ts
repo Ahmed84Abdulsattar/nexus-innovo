@@ -41,7 +41,8 @@ export const MIN_MAX_RUN_MS = 1_000;
  * - `failed`: the body threw.
  * - `abandoned`: the body did not stop within the grace time after its signal aborted. It may still be running.
  * - `skipped_overlap`: an abandoned body of an earlier tick is still running, so this tick did not start one. Once
- *   that has lasted three ticks in a row AND five minutes since the body was abandoned, the run also throws
+ *   that has lasted three ticks in a row AND 5 minutes by default (`stuckAfterMs`) since the body was abandoned,
+ *   the run also throws
  *   `JobStuckError`, so the scheduler logs an error: one time per stuck body, not on every tick.
  */
 export type JobRunStatus =
@@ -74,7 +75,10 @@ export interface JobRunContext {
    * pages and batches, and pass it to anything that waits (`RequestBudget.acquire`, a database call).
    */
   readonly signal: AbortSignal;
-  /** Epoch ms at which the run's time ends. */
+  /**
+   * Epoch ms at which the run's time ends. FOR DISPLAY ONLY (a log line, `sync_run.details`): the wall clock can
+   * step. To decide how much time is left, use `remainingMs()`.
+   */
   readonly deadlineAt: number;
   /** Milliseconds left of the run's time, 0 or more. */
   remainingMs(): number;
@@ -500,7 +504,8 @@ async function callWithTimeout<T>(
   runSignal.throwIfAborted();
   const controller = new AbortController();
   // The placeholder never settles and holds no timer: it only keeps the race below the same shape. It cannot
-  // leak, because the run's own limit timer (armed with `deadlineAt`) fires first and settles the race.
+  // leak, because the run's own limit timer (armed with `maxRunMs`, on the same clock that never jumps as
+  // `remainingMs`) fires first and settles the race.
   const limit =
     remainingMs() > ms ? timer(ms) : { promise: new Promise<void>(() => {}), clear() {} };
   const stop = aborted(runSignal);
