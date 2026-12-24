@@ -1,7 +1,12 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { eventPageSchema, unreadCountSchema } from '@nexus/shared';
+import type { Database } from '@nexus/db';
+import { eventPageSchema, PERMISSION_KEYS, unreadCountSchema } from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DB } from '../src/common/db/database.module.js';
+import { loadEventsReadSettings } from '../src/modules/events/events-settings.js';
+import { EventsRepository } from '../src/modules/events/events.repository.js';
+import { ReadStateRepository } from '../src/modules/events/read-state.repository.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
 
 /**
@@ -138,6 +143,42 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     const v = p95(times);
     report.push(`${name}: p95 ${v.toFixed(1)} ms over ${RUNS} runs`);
     expect(v).toBeLessThan(P95_LIMIT_MS);
+  }
+
+  /**
+   * The plan of leadership's unread count, the statement the API runs (ReadStateRepository.unreadCountQuery with
+   * the arguments EventsService.unreadCount gives it), parallel query off as the API runs it.
+   */
+  async function explainLeadershipUnreadCount(name: string): Promise<string> {
+    const userId = (await t.get('/v1/me', 'leadership')).json<{ id: string }>().id;
+    const access = {
+      userId,
+      roles: ['leadership'] as const,
+      permissions: new Set(PERMISSION_KEYS),
+      allProjects: true,
+      projectIds: new Set<string>(),
+    };
+    const apiDb = t.app.get<Database>(DB);
+    const events = t.app.get(EventsRepository);
+    const settings = await loadEventsReadSettings(apiDb);
+    const query = t.app
+      .get(ReadStateRepository)
+      .unreadCountQuery(access, userId, {
+        from: new Date(Date.now() - settings.unreadWindowDays * 86_400_000).toISOString(),
+        categories: settings.bellCategories,
+        globalReadBefore: await events.globalReadBefore(userId),
+        projectFloor: await events.projectMarkerFloor(access, userId),
+      })
+      .compile(apiDb);
+    await admin.query('SET max_parallel_workers_per_gather = 0');
+    const { rows } = await admin.query<{ 'QUERY PLAN': string }>(
+      `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) ${query.sql}`,
+      query.parameters as unknown[],
+    );
+    await admin.query('RESET max_parallel_workers_per_gather');
+    const plan = rows.map((r) => r['QUERY PLAN']).join('\n  ');
+    report.push(`EXPLAIN, ${name}:\n  ${plan}`);
+    return plan;
   }
 
   /**
@@ -362,6 +403,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     expect(
       (await admin.query(`SELECT 1 FROM events.read_marker WHERE user_id = $1`, [me])).rowCount,
     ).toBe(0);
+    await explainLeadershipUnreadCount(
+      'unread count, leadership, every bell event read one by one',
+    );
     await measure(
       'GET /events/unread-count (leadership, every bell event read one by one)',
       'leadership',
