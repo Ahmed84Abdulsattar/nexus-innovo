@@ -15,7 +15,11 @@ import type {
   SourceModelVersionList,
   WalkFoldersOptions,
 } from '../src/model-source-connector.js';
-import type { AutodeskResource, AutodeskShapedFixture } from './fixtures/autodesk.js';
+import type {
+  AutodeskDocument,
+  AutodeskResource,
+  AutodeskShapedFixture,
+} from './fixtures/autodesk.js';
 
 /**
  * A `ModelSourceConnector` that answers from an Autodesk-shaped fixture: no network, no vendor. It does what the
@@ -127,6 +131,13 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     options: WalkFoldersOptions = {},
   ): AsyncIterable<SourceModelItemPage> {
     const fileTypes = options.fileTypes?.map((t) => t.toLowerCase());
+    // A whole number, 1 or more (the interface): refused before anything is asked of the source.
+    if (
+      options.maxDepth !== undefined &&
+      !(Number.isInteger(options.maxDepth) && options.maxDepth >= 1)
+    ) {
+      throw new RangeError('maxDepth must be a whole number, 1 or more');
+    }
     const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY;
     let incompleteReason: string | undefined;
     let invalidTotal = 0;
@@ -168,8 +179,12 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     try {
       while (queue.length > 0) {
         const current = queue.shift()!;
-        const pages = this.fixture.contentsByFolder[current.id];
-        if (!pages) throw new Error('synthetic source: unknown folder');
+        const stored = this.fixture.contentsByFolder[current.id];
+        if (!stored) throw new Error('synthetic source: unknown folder');
+        // A folder the source answers with no page at all is still asked once, and is one empty page: the
+        // folder was read to its end and is completed, like a folder whose single page has no rows.
+        const pages: readonly Pick<AutodeskDocument, 'data'>[] =
+          stored.length > 0 ? stored : [{ data: [] }];
         let folderInvalid = 0;
         for (const [index, page] of pages.entries()) {
           await this.request('folders', current.id, options.signal);

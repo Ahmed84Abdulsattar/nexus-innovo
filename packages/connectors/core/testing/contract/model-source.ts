@@ -50,14 +50,26 @@ export const MODEL_VERSION_KEYS = [
   'authoringVersion',
   'hasDerivative',
 ] as const satisfies readonly (keyof SourceModelVersion)[];
-const PAGE_KEYS = [
+/** A page of the project list. It has no `completedFolders` and no `incompleteReason`. */
+export const MODEL_PROJECT_PAGE_KEYS = [
+  'projects',
+  'last',
+  'complete',
+  'invalidRows',
+  'attempts',
+] as const satisfies readonly (keyof SourceModelProjectPage)[];
+/** A page of a folder walk. */
+export const MODEL_ITEM_PAGE_KEYS = [
+  'items',
+  'completedFolders',
   'last',
   'complete',
   'invalidRows',
   'attempts',
   'incompleteReason',
-  'completedFolders',
-] as const;
+] as const satisfies readonly (keyof SourceModelItemPage)[];
+/** Values of `maxDepth` every connector refuses: it is a whole number, 1 or more. */
+export const BAD_MAX_DEPTHS = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY] as const;
 
 /** The only members a model source connector may have: nothing that writes, nothing that starts a conversion. */
 export const MODEL_SOURCE_METHODS = [
@@ -75,14 +87,14 @@ const WHO_KEY_PATTERN = /user|person|email|creator|createdby|modifiedby|owner|au
 
 function pageViolations(
   pages: readonly (SourceModelProjectPage | SourceModelItemPage)[],
-  listKey: 'projects' | 'items',
+  pageKeys: readonly string[],
 ): string[] {
   const out: string[] = [];
   if (pages.length === 0)
     return ['the walk yielded no page (an empty walk still yields its last page)'];
   pages.forEach((page, index) => {
     const isFinal = index === pages.length - 1;
-    const extra = extraKeys(page, [listKey, ...PAGE_KEYS]);
+    const extra = extraKeys(page, pageKeys);
     if (extra.length > 0) out.push(`page ${index}: unknown keys ${extra.join(', ')}`);
     if (page.last !== isFinal) out.push(`page ${index}: last is ${String(page.last)}`);
     if (page.complete && !isFinal) out.push(`page ${index}: complete before the last page`);
@@ -97,7 +109,7 @@ function pageViolations(
 }
 
 export function modelProjectPagesViolations(pages: readonly SourceModelProjectPage[]): string[] {
-  const out = pageViolations(pages, 'projects');
+  const out = pageViolations(pages, MODEL_PROJECT_PAGE_KEYS);
   const seen = new Set<string>();
   for (const project of pages.flatMap((p) => p.projects)) {
     const where = `project ${String(project.externalId)}`;
@@ -126,7 +138,7 @@ export function modelItemPagesViolations(
   pages: readonly SourceModelItemPage[],
   options: ModelItemPagesCheckOptions = {},
 ): string[] {
-  const out = pageViolations(pages, 'items');
+  const out = pageViolations(pages, MODEL_ITEM_PAGE_KEYS);
   /** Folders an item may name as its parent, with their absolute path. */
   const folders = new Map<string, string>();
   if (options.from) folders.set(options.from.folderExternalId, options.from.path);
@@ -361,6 +373,23 @@ export function describeModelSourceConnectorContract(
       expect(two.flatMap((p) => p.completedFolders).sort()).toEqual([...topIds].sort());
       const deeper = all.some((i) => i.kind === 'folder' && i.parentExternalId !== undefined);
       expect(two[two.length - 1]?.complete).toBe(!deeper);
+    });
+
+    it('refuses a maxDepth that is not a whole number of 1 or more', async () => {
+      const { connector } = await make();
+      const { project, pages } = await firstProjectWithFiles(connector);
+      const folder = pages.flatMap((p) => p.items).find((i) => i.kind === 'folder')!;
+      const from = { folderExternalId: folder.externalId, path: folder.path };
+      for (const maxDepth of BAD_MAX_DEPTHS) {
+        await expect(
+          drain(connector.walkFolders(project, undefined, { maxDepth })),
+          `maxDepth ${String(maxDepth)}`,
+        ).rejects.toThrow(RangeError);
+        await expect(
+          drain(connector.walkFolders(project, from, { maxDepth })),
+          `maxDepth ${String(maxDepth)} from a folder`,
+        ).rejects.toThrow(RangeError);
+      }
     });
 
     it('a walk from a folder gives the same absolute paths as the walk of the whole project', async () => {

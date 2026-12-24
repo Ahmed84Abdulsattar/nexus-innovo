@@ -5,6 +5,9 @@ import type { SourceModelItem, SourceModelItemPage } from '../src/model-source-c
 import {
   AUTODESK_SHAPED_FIXTURE,
   AUTODESK_SHAPED_IDS,
+  BAD_MAX_DEPTHS,
+  MODEL_ITEM_PAGE_KEYS,
+  MODEL_PROJECT_PAGE_KEYS,
   PERSON_KEY_PATTERN,
   SYNTHETIC_ATTENDANCE_REPORT,
   SYNTHETIC_CAMERA_PAGES,
@@ -565,6 +568,90 @@ describe('the synthetic, Autodesk-shaped model source', () => {
     expect(modelItemPagesViolations(pages, { fileTypes: ['rvt'], from })).toEqual([]);
     // Only the folders class was called, once per page of the one folder.
     expect(connector.calls.map((c) => c.endpointClass)).toEqual(['folders', 'folders']);
+  });
+
+  it('a folder with zero pages is one empty page that is completed (N-9)', async () => {
+    // The Archive folder answers with no page at all, not with a page of no rows.
+    const connector = new SyntheticModelSourceConnector({
+      fixture: {
+        ...AUTODESK_SHAPED_FIXTURE,
+        contentsByFolder: {
+          ...AUTODESK_SHAPED_FIXTURE.contentsByFolder,
+          [AUTODESK_SHAPED_IDS.archiveFolder]: [],
+        },
+      },
+    });
+    const pages = await drain(connector.walkFolders(project1));
+    expect(modelItemPagesViolations(pages)).toEqual([]);
+    const final = pages[pages.length - 1];
+    expect(final).toMatchObject({
+      items: [],
+      completedFolders: [AUTODESK_SHAPED_IDS.archiveFolder],
+      invalidRows: 0,
+      attempts: 1,
+      last: true,
+      complete: true,
+    });
+    // The folder was asked once, like any other.
+    expect(connector.calls.filter((c) => c.id === AUTODESK_SHAPED_IDS.archiveFolder)).toHaveLength(
+      1,
+    );
+
+    // As the start of a walk too: one page, the start folder completed, the walk complete.
+    const from = {
+      folderExternalId: AUTODESK_SHAPED_IDS.archiveFolder,
+      path: 'Project Files/Models/Archive',
+    };
+    const below = await drain(connector.walkFolders(project1, from));
+    expect(below).toEqual([
+      {
+        items: [],
+        completedFolders: [AUTODESK_SHAPED_IDS.archiveFolder],
+        invalidRows: 0,
+        attempts: 1,
+        last: true,
+        complete: true,
+      },
+    ]);
+    expect(modelItemPagesViolations(below, { from })).toEqual([]);
+  });
+
+  it('refuses a maxDepth that is not a whole number of 1 or more, before any call (N-7)', async () => {
+    const connector = models();
+    for (const maxDepth of BAD_MAX_DEPTHS) {
+      await expect(
+        drain(connector.walkFolders(project1, undefined, { maxDepth })),
+        String(maxDepth),
+      ).rejects.toThrow(RangeError);
+    }
+    expect(connector.calls).toEqual([]);
+    // 1 is the smallest depth, and no depth means no limit.
+    const one = await drain(connector.walkFolders(project1, undefined, { maxDepth: 1 }));
+    expect(one[one.length - 1]).toMatchObject({ complete: false, incompleteReason: 'max_depth' });
+    const all = await drain(connector.walkFolders(project1));
+    expect(all[all.length - 1]).toMatchObject({ complete: true });
+  });
+
+  it('the page keys are per kind of page: a project page has no completedFolders or incompleteReason (N-8)', async () => {
+    expect([...MODEL_PROJECT_PAGE_KEYS].sort()).toEqual(
+      ['attempts', 'complete', 'invalidRows', 'last', 'projects'].sort(),
+    );
+    expect(MODEL_ITEM_PAGE_KEYS).toContain('completedFolders');
+    expect(MODEL_ITEM_PAGE_KEYS).toContain('incompleteReason');
+    const projectPages = await drain(models().listProjects());
+    expect(modelProjectPagesViolations(projectPages)).toEqual([]);
+    const last = projectPages[projectPages.length - 1]!;
+    expect(
+      modelProjectPagesViolations([
+        ...projectPages.slice(0, -1),
+        { ...last, completedFolders: [], incompleteReason: 'max_depth' } as never,
+      ]),
+    ).toEqual([`page ${projectPages.length - 1}: unknown keys completedFolders, incompleteReason`]);
+    const itemPages = await drain(models().walkFolders(project1));
+    const first = itemPages[0]!;
+    expect(
+      modelItemPagesViolations([{ ...first, projects: [] } as never, ...itemPages.slice(1)]),
+    ).toEqual(['page 0: unknown keys projects']);
   });
 
   it('a failing folder ends the walk with the error: nothing says complete, the finished folders are kept (S2)', async () => {

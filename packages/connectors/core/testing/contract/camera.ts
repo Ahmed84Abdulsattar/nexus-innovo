@@ -49,6 +49,10 @@ const ADDRESS_OR_SECRET =
  * A host name written with dots (`nvr1.site.example`, `recorder.local`): labels joined by dots, ending in a label
  * of letters. A reference is an id the gateway looks up, never a name the network can resolve. A dotted number
  * such as a channel `1.2` is not caught.
+ *
+ * TO BE REVISITED WITH REAL VENDOR IDS (P2-17, the Hikvision task, V-12): no vendor's stream ids have been seen
+ * yet. If a real id is written with dots and ends in letters (`cam.site.north`), this pattern refuses it wrongly
+ * and must be narrowed then, from recorded ids, not loosened by guess.
  */
 const DOTTED_HOST = /(^|[^a-z0-9-])([a-z0-9-]+\.)+[a-z]{2,}($|[^a-z0-9-])/i;
 

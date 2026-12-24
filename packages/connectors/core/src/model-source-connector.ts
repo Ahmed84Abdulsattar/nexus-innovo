@@ -69,8 +69,11 @@ export interface SourceModelItemPage {
    * The folders whose OWN contents (the items directly in them, not what is below those) were read to the end
    * with this page, by `externalId`; the start folder of the walk can be one of them. Like `completedDays` of a
    * daily fact page: a walk that is cut by `maxDepth`, by the run's time limit or by an error still says which
-   * folders it finished. What is missing from a completed folder may be counted as missed; a folder not listed
-   * here changes nothing. A folder is listed at most once per walk, and no item of it comes after.
+   * folders it finished. "Read to the end" is AMONG THE FILE TYPES THE WALK ASKED FOR (`fileTypes`): a completed
+   * folder yielded all its folders and all its files of those types, and says nothing about files of other
+   * types. So what is missing from a completed folder may be counted as missed only among those file types (every
+   * file, when the walk named none); a folder not listed here changes nothing. A folder is listed at most once
+   * per walk, and no item of it comes after.
    */
   completedFolders: string[];
   /** True on the last page of the walk. */
@@ -136,6 +139,9 @@ export interface WalkFoldersOptions extends ConnectorCallOptions {
    * How many levels below the start are listed. The items directly below the start are level 1 (in a walk of the
    * whole project: the top folders). A folder on level `maxDepth` is listed and not opened; the walk is then not
    * complete, and that folder is not in `completedFolders`.
+   *
+   * A WHOLE NUMBER, 1 OR MORE. Absent: no limit. Any other value (0, a negative number, a fraction, NaN,
+   * Infinity) is a mistake of the caller: the walk rejects with a `RangeError` before it calls the source.
    */
   maxDepth?: number;
   /** Only files of these types are returned (lower case, no dot). Folders are always returned. */
