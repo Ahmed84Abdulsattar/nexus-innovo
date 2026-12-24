@@ -454,8 +454,8 @@ CREATE TRIGGER project_field_owner BEFORE INSERT OR UPDATE ON core.project
 -- ---- Spatial hierarchy (BIM-ready). Nullable links on assets/events. ----
 -- source_system + external_id: set when a source (BIM, another platform) feeds the row; NULL when
 -- an admin created it. retired_at: never delete (CLAUDE.md rule 8).
--- Phase 2 (migration 0027): a published model version fills buildings and levels (source_system 'bim', external_id
--- from the model id) and an admin draws zones. Names are unique among LIVE rows only (the partial unique indexes
+-- Phase 2 (migration 0027; ADR 0026): the worker fills buildings, levels and zones from the model (source_system
+-- 'bim'); nobody draws or types them, and the API only reads zones and the shape columns. Names are unique among LIVE rows only (the partial unique indexes
 -- below), so a retired row never blocks its name. A zone name is unique per level; NULLS NOT DISTINCT makes the
 -- site-wide zones (level_id NULL) one group.
 CREATE TABLE core.building (
@@ -468,9 +468,10 @@ CREATE TABLE core.building (
   external_id   text,
   retired_at    timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now(),
-  -- The shape of the building, for the light 3D blocks on the map (migration 0027): an outline plus a height, with the
-  -- floors stacked. Every column is NULL when it is not known; nothing is guessed (a building with no height is a
-  -- flat outline). The API checks the geometry; the database only the type and the size (64 KB as text).
+  -- The shape of the building, for the light 3D blocks on the map (migrations 0027 and 0028): an outline plus a height,
+  -- with the floors stacked. The worker reads it from the model (ADR 0026); the API only reads. Every column is NULL
+  -- when it is not known; nothing is guessed (a building with no height is a flat outline). The worker checks the
+  -- geometry; the database only the type and the size (64 KB as text).
   footprint         jsonb          -- GeoJSON Polygon or MultiPolygon, WGS 84 (longitude, latitude)
                     CONSTRAINT building_footprint_chk CHECK (
                       footprint IS NULL
@@ -478,15 +479,23 @@ CREATE TABLE core.building (
                           AND coalesce(footprint ->> 'type' IN ('Polygon', 'MultiPolygon'), false)   -- no type at all is refused too
                           AND octet_length(footprint::text) <= 65536)
                     ),
+  footprint_source  text CONSTRAINT building_footprint_source_chk CHECK (footprint_source IN ('model')),
+  footprint_kind    text CONSTRAINT building_footprint_kind_chk CHECK (footprint_kind IN ('outline', 'bounding_box')),
+  footprint_missing_reason text    -- why there is no outline; NULL when there is one
+                    CONSTRAINT building_footprint_missing_reason_chk CHECK (
+                      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project', 'not_read_yet')
+                    ),
   base_elevation_m  numeric(8,2),  -- the ground level, metres
+  -- The building's physical height: a size above its ground level, not an elevation.
   height_m          numeric(7,2) CONSTRAINT building_height_chk CHECK (height_m > 0 AND height_m <= 1000),
-  footprint_source  text CONSTRAINT building_footprint_source_chk CHECK (footprint_source IN ('drawn', 'model')),
   shape_updated_at  timestamptz,
-  shape_updated_by  uuid,          -- references access.app_user (the foreign key is added after that table, below)
+  shape_source_version_id uuid,    -- the bim.model_version the shape was read from (the foreign key is added with that table)
   UNIQUE (source_system, external_id),
   UNIQUE (id, project_id),        -- target of core.asset's (building_id, project_id) foreign key
-  -- The source is NULL exactly when the footprint is NULL (Q480).
-  CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL))
+  -- The source and the kind are NULL exactly when the footprint is NULL.
+  CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL)),
+  CONSTRAINT building_footprint_kind_pair_chk CHECK ((footprint IS NULL) = (footprint_kind IS NULL)),
+  CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL)
 );
 CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name) WHERE retired_at IS NULL;
 CREATE TABLE core.level (
@@ -502,8 +511,9 @@ CREATE TABLE core.level (
   -- A floor's slice runs from its elevation_m to the next level's elevation_m, or to its own height_m for the top
   -- level (migration 0027). NULL when not known.
   height_m      numeric(6,2) CONSTRAINT level_height_chk CHECK (height_m > 0 AND height_m <= 100),
-  -- Where elevation_m came from: 'model' (read from the model) or 'admin' (typed). NULL exactly when elevation_m is.
-  elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'admin')),
+  -- Where elevation_m came from: 'model' (read from the model) or 'legacy' (stored before migration 0027). NULL
+  -- exactly when elevation_m is.
+  elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'legacy')),
   UNIQUE (source_system, external_id),
   UNIQUE (id, building_id),       -- target of core.asset's (level_id, building_id) foreign key
   CONSTRAINT level_elevation_source_pair_chk CHECK ((elevation_m IS NULL) = (elevation_source IS NULL))
@@ -520,8 +530,6 @@ CREATE TABLE core.zone (
   source_system text REFERENCES core.source_system(code),
   external_id   text,
   retired_at    timestamptz,
-  created_by    uuid,           -- who drew it and who last changed it (migration 0027); NULL on a row no user made.
-  updated_by    uuid,           -- Both reference access.app_user (the foreign keys are added after that table, below).
   updated_at    timestamptz NOT NULL DEFAULT now(),
   UNIQUE (source_system, external_id),
   UNIQUE (id, project_id)         -- target of core.asset's (zone_id, project_id) foreign key
@@ -753,14 +761,6 @@ CREATE TABLE access.app_user (
 );
 -- "Who was in this group when last seen" (admin group-role list, access-changed signal): last_group_ids @> ARRAY[g].
 CREATE INDEX app_user_last_groups_idx ON access.app_user USING gin (last_group_ids);
-
--- Who drew a zone and who last changed it (migration 0027). Placed here because they reference access.app_user.
-ALTER TABLE core.zone
-  ADD CONSTRAINT zone_created_by_fkey FOREIGN KEY (created_by) REFERENCES access.app_user(id),
-  ADD CONSTRAINT zone_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES access.app_user(id);
--- Who last changed the shape of a building (migration 0027).
-ALTER TABLE core.building
-  ADD CONSTRAINT building_shape_updated_by_fkey FOREIGN KEY (shape_updated_by) REFERENCES access.app_user(id);
 
 -- Source identities of a project (docs/adr/0012). A project has zero (admin-created, awaiting a source), one or
 -- many links. Never deleted: unlinking sets unlinked_at (Nexus side, an admin decision), a source that stops
@@ -1793,7 +1793,7 @@ CREATE TABLE integration.link_todo (
   id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_system         text NOT NULL,
   entity_type           text NOT NULL   -- a technical list owned by Nexus; the last three are phase 2 (migration 0027)
-                        CHECK (entity_type IN ('site', 'asset', 'asset_type', 'status_value', 'camera', 'material_status', 'bim_source_project')),
+                        CHECK (entity_type IN ('site', 'asset', 'asset_type', 'status_value')),
   external_id           text NOT NULL,
   payload               jsonb NOT NULL,
   suggested_project_id  uuid REFERENCES core.project(id),
@@ -1904,67 +1904,61 @@ WHERE a.retired_at IS NULL
 -- =====================================================================
 -- BIM: the model registry (phase 2, migration 0028; docs/06 section 3 item 22)
 -- =====================================================================
--- A model is what Nexus shows for a building or a site; a version is what an admin made of it; a file is one GLB file
--- of a version that Nexus serves itself (route B); an element link ties a model element to a level, a zone or an
--- asset. Nexus converts nothing. Rows are retired, never deleted.
--- delivery: 'arcgis_scene_layer' (route A1), 'blob_glb' (route B, the fallback when Autodesk cannot be reached) or
--- 'none'. The Autodesk route ('aps_viewable', ADR 0025, the default) is added by a later migration, which replaces
--- model_version_delivery_chk and model_version_provider_ref_chk.
+-- A read copy that the worker fills from Autodesk (ADR 0026): a model is one model file of the source, a version is
+-- one version of it that the worker synced. The API only reads. Nexus converts nothing and stores no model bytes.
+-- Rows are retired, never deleted.
+-- status: syncing -> ready | failed | retired;  failed -> syncing | retired;  ready -> superseded | retired;
+-- superseded -> retired. 'ready' is the current version of its model (at most one).
+-- delivery: 'arcgis_scene_layer', 'blob_glb' or 'none' until the Autodesk route ('aps_viewable', ADR 0025) is added by
+-- a later migration, which replaces model_version_delivery_chk and model_version_provider_ref_chk.
 -- provider_ref holds a credential NAME and never a token or a secret: only its four keys are accepted.
--- status is the job queue of the check (the worker claims a 'submitted' row with one UPDATE).
--- The two guard triggers apply to service sessions only (members of nexus_api or nexus_worker that are not members of
--- nexus_migrator; current_user or session_user): model_version_guard keeps the state diagram, split by who may take
--- each step; file_guard lets the files of a version change only while it is a draft (API) or being checked (worker).
+-- The guard trigger applies to service sessions only (members of nexus_api or nexus_worker that are not members of
+-- nexus_migrator; current_user or session_user): only the worker writes a version, and only by the steps above.
+
 CREATE TABLE bim.model (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id          uuid NOT NULL REFERENCES core.project(id),
   building_id         uuid,
   kind                text NOT NULL CONSTRAINT model_kind_chk CHECK (kind IN ('building', 'site')),
-  name                text NOT NULL CONSTRAINT model_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 120),
+  name                text NOT NULL CONSTRAINT model_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 300),
+  source_system       text REFERENCES core.source_system(code),
+  external_id         text CONSTRAINT model_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
   current_version_id  uuid,
   retired_at          timestamptz,
-  retired_by          uuid REFERENCES access.app_user(id),
-  created_by          uuid NOT NULL REFERENCES access.app_user(id),
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT model_id_project_key UNIQUE (id, project_id),
+  CONSTRAINT model_source_key UNIQUE (source_system, external_id),
+  CONSTRAINT model_source_pair_chk CHECK ((source_system IS NULL) = (external_id IS NULL)),
   CONSTRAINT model_site_no_building_chk CHECK (kind <> 'site' OR building_id IS NULL),
-  CONSTRAINT model_retired_by_chk CHECK (retired_by IS NULL OR retired_at IS NOT NULL),
   CONSTRAINT model_building_project_fk FOREIGN KEY (building_id, project_id) REFERENCES core.building (id, project_id)
 );
-CREATE UNIQUE INDEX model_live_name_uq ON bim.model (project_id, name) WHERE retired_at IS NULL;
+CREATE INDEX model_live_project_idx ON bim.model (project_id) WHERE retired_at IS NULL;
 CREATE UNIQUE INDEX model_building_uq ON bim.model (building_id) WHERE building_id IS NOT NULL;
 CREATE TRIGGER model_touch BEFORE UPDATE ON bim.model
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
 CREATE TABLE bim.model_version (
-  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  model_id          uuid NOT NULL,
-  project_id        uuid NOT NULL,
-  version_no        int NOT NULL CONSTRAINT model_version_no_chk CHECK (version_no > 0),
-  status            text NOT NULL DEFAULT 'draft'
-                    CONSTRAINT model_version_status_chk
-                    CHECK (status IN ('draft', 'submitted', 'checking', 'ready', 'failed', 'published', 'superseded', 'retired', 'expired')),
-  delivery          text NOT NULL
-                    CONSTRAINT model_version_delivery_chk CHECK (delivery IN ('arcgis_scene_layer', 'blob_glb', 'none')),
-  provider_ref      jsonb,
-  georeference      jsonb,
-  manifest          jsonb NOT NULL,
-  check_report      jsonb,
-  check_claimed_at  timestamptz,
-  check_attempts    int NOT NULL DEFAULT 0 CONSTRAINT model_version_check_attempts_chk CHECK (check_attempts >= 0),
-  note              text CONSTRAINT model_version_note_len_chk CHECK (char_length(note) <= 500),
-  created_by        uuid NOT NULL REFERENCES access.app_user(id),
-  created_at        timestamptz NOT NULL DEFAULT now(),
-  submitted_at      timestamptz,
-  checked_at        timestamptz,
-  published_by      uuid REFERENCES access.app_user(id),
-  published_at      timestamptz,
-  retired_by        uuid REFERENCES access.app_user(id),
-  retired_at        timestamptz,
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  model_id           uuid NOT NULL,
+  project_id         uuid NOT NULL,
+  version_no         int NOT NULL CONSTRAINT model_version_no_chk CHECK (version_no > 0),
+  source_version_id  text NOT NULL
+                     CONSTRAINT model_version_source_version_len_chk CHECK (char_length(source_version_id) BETWEEN 1 AND 500),
+  status             text NOT NULL DEFAULT 'syncing'
+                     CONSTRAINT model_version_status_chk
+                     CHECK (status IN ('syncing', 'ready', 'failed', 'superseded', 'retired')),
+  delivery           text NOT NULL
+                     CONSTRAINT model_version_delivery_chk CHECK (delivery IN ('arcgis_scene_layer', 'blob_glb', 'none')),
+  provider_ref       jsonb,
+  failure_reason     text CONSTRAINT model_version_failure_reason_chk CHECK (failure_reason ~ '^[a-z0-9_]{1,64}$'),
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  ready_at           timestamptz,
+  retired_at         timestamptz,
   CONSTRAINT model_version_model_no_key UNIQUE (model_id, version_no),
-  CONSTRAINT model_version_id_model_key UNIQUE (id, model_id),       -- target of bim.model.current_version_id and bim.element_link
-  CONSTRAINT model_version_id_project_key UNIQUE (id, project_id),   -- target of bim.file
+  CONSTRAINT model_version_model_source_key UNIQUE (model_id, source_version_id),
+  CONSTRAINT model_version_id_model_key UNIQUE (id, model_id),       -- target of bim.model.current_version_id
+  CONSTRAINT model_version_id_project_key UNIQUE (id, project_id),   -- target of core.building.shape_source_version_id
   CONSTRAINT model_version_model_project_fk FOREIGN KEY (model_id, project_id) REFERENCES bim.model (id, project_id),
   -- A scene layer version names where the layer is hosted, with these keys only; every other version has none.
   CONSTRAINT model_version_provider_ref_chk CHECK (
@@ -1974,79 +1968,19 @@ CREATE TABLE bim.model_version (
       ELSE provider_ref - ARRAY['host', 'itemId', 'serviceUrl', 'credentialRef'] = '{}'::jsonb
     END
   ),
-  CONSTRAINT model_version_georeference_chk
-    CHECK (georeference IS NULL OR (delivery = 'blob_glb' AND jsonb_typeof(georeference) = 'object')),
-  CONSTRAINT model_version_manifest_chk
-    CHECK (jsonb_typeof(manifest) = 'object' AND octet_length(manifest::text) <= 1048576),
-  CONSTRAINT model_version_check_report_chk CHECK (check_report IS NULL OR jsonb_typeof(check_report) = 'object'),
-  CONSTRAINT model_version_submitted_chk
-    CHECK (status NOT IN ('submitted', 'checking', 'ready', 'failed', 'published', 'superseded') OR submitted_at IS NOT NULL),
-  CONSTRAINT model_version_published_chk CHECK (status NOT IN ('published', 'superseded') OR published_at IS NOT NULL),
+  CONSTRAINT model_version_ready_chk CHECK (status NOT IN ('ready', 'superseded') OR ready_at IS NOT NULL),
   CONSTRAINT model_version_retired_chk CHECK (status <> 'retired' OR retired_at IS NOT NULL)
 );
-CREATE UNIQUE INDEX model_version_published_uq ON bim.model_version (model_id) WHERE status = 'published';
-CREATE INDEX model_version_check_queue_idx ON bim.model_version (status, submitted_at)
-  WHERE status IN ('submitted', 'checking');                                                   -- the check job's claim
-CREATE INDEX model_version_draft_idx ON bim.model_version (status, created_at) WHERE status = 'draft';   -- draft expiry
+CREATE UNIQUE INDEX model_version_current_uq ON bim.model_version (model_id) WHERE status = 'ready';
+CREATE INDEX model_version_syncing_idx ON bim.model_version (created_at) WHERE status = 'syncing';   -- the sync's open work
 CREATE INDEX model_version_project_model_idx ON bim.model_version (project_id, model_id, version_no DESC);
 
 ALTER TABLE bim.model
   ADD CONSTRAINT model_current_version_fk FOREIGN KEY (current_version_id, id) REFERENCES bim.model_version (id, model_id);
 
-CREATE TABLE bim.file (
-  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  model_version_id  uuid NOT NULL,
-  project_id        uuid NOT NULL,
-  role              text NOT NULL CONSTRAINT file_role_chk CHECK (role IN ('model_3d')),
-  relative_path     text NOT NULL
-                    CONSTRAINT file_relative_path_chk CHECK (
-                      char_length(relative_path) BETWEEN 1 AND 300
-                      AND relative_path ~ '^[A-Za-z0-9_./-]+$'
-                      AND relative_path !~ '(^|/)\.{0,2}(/|$)'
-                    ),
-  level_ref         text,
-  content_type      text NOT NULL CONSTRAINT file_content_type_len_chk CHECK (char_length(content_type) BETWEEN 1 AND 100),
-  size_bytes        bigint NOT NULL CONSTRAINT file_size_chk CHECK (size_bytes > 0),
-  sha256            text NOT NULL CONSTRAINT file_sha256_chk CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-  state             text NOT NULL DEFAULT 'pending'
-                    CONSTRAINT file_state_chk CHECK (state IN ('pending', 'uploaded', 'clean', 'rejected')),
-  reject_reason     text CONSTRAINT file_reject_reason_chk CHECK (reject_reason ~ '^[a-z0-9_]{1,64}$'),
-  blob_container    text,
-  blob_path         text,
-  uploaded_at       timestamptz,
-  created_at        timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT file_version_path_key UNIQUE (model_version_id, relative_path),
-  CONSTRAINT file_version_project_fk FOREIGN KEY (model_version_id, project_id) REFERENCES bim.model_version (id, project_id)
-);
-
-CREATE TABLE bim.element_link (
-  id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  model_id              uuid NOT NULL,
-  project_id            uuid NOT NULL,
-  element_key           text NOT NULL CONSTRAINT element_link_key_len_chk CHECK (char_length(element_key) BETWEEN 1 AND 200),
-  key_kind              text NOT NULL
-                        CONSTRAINT element_link_key_kind_chk CHECK (key_kind IN ('revit_unique_id', 'ifc_guid', 'source_element_id')),
-  category              text,
-  level_id              uuid REFERENCES core.level(id),
-  zone_id               uuid,
-  asset_id              uuid REFERENCES core.asset(id),
-  first_version_id      uuid,
-  last_seen_version_id  uuid,
-  retired_at            timestamptz,
-  created_by            uuid NOT NULL REFERENCES access.app_user(id),
-  created_at            timestamptz NOT NULL DEFAULT now(),
-  updated_at            timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT element_link_model_key UNIQUE (model_id, key_kind, element_key),
-  CONSTRAINT element_link_target_chk CHECK (num_nonnulls(level_id, zone_id, asset_id) >= 1),
-  CONSTRAINT element_link_model_project_fk FOREIGN KEY (model_id, project_id) REFERENCES bim.model (id, project_id),
-  CONSTRAINT element_link_zone_project_fk FOREIGN KEY (zone_id, project_id) REFERENCES core.zone (id, project_id),
-  CONSTRAINT element_link_first_version_fk FOREIGN KEY (first_version_id, model_id) REFERENCES bim.model_version (id, model_id),
-  CONSTRAINT element_link_last_seen_version_fk FOREIGN KEY (last_seen_version_id, model_id) REFERENCES bim.model_version (id, model_id)
-);
-CREATE INDEX element_link_asset_idx ON bim.element_link (asset_id) WHERE asset_id IS NOT NULL;
-CREATE INDEX element_link_zone_idx  ON bim.element_link (zone_id) WHERE zone_id IS NOT NULL;
-CREATE TRIGGER element_link_touch BEFORE UPDATE ON bim.element_link
-  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+ALTER TABLE core.building
+  ADD CONSTRAINT building_shape_source_version_fk FOREIGN KEY (shape_source_version_id, project_id)
+    REFERENCES bim.model_version (id, project_id);
 
 CREATE FUNCTION bim.model_version_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -2056,7 +1990,6 @@ DECLARE
   has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
   is_api boolean;
   is_worker boolean;
-  allowed boolean;
 BEGIN
   is_api := to_regrole('nexus_api') IS NOT NULL AND (
     (pg_has_role(current_user, 'nexus_api', 'MEMBER')
@@ -2074,43 +2007,29 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Defence in depth: the API has no write grant. A login in both roles is treated as the API.
+  IF is_api THEN
+    RAISE EXCEPTION 'bim.model_version: only the worker writes a version (ADR 0026; docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
   IF TG_OP = 'INSERT' THEN
-    -- Defence in depth: the worker has no INSERT grant and the API's does not include status.
-    IF NOT is_api THEN
-      RAISE EXCEPTION 'bim.model_version: the worker never makes a version (docs/06 section 3)'
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    IF NEW.status <> 'draft' THEN
-      RAISE EXCEPTION 'bim.model_version: a new version is a draft (docs/06 section 3)'
+    IF NEW.status <> 'syncing' THEN
+      RAISE EXCEPTION 'bim.model_version: a new version is syncing (docs/06 section 3)'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     RETURN NEW;
   END IF;
 
   IF NEW.status = OLD.status THEN
-    -- The worker changes a version only while it is checking it (the claim, the attempts, the report).
-    IF is_api OR OLD.status = 'checking' THEN
-      RETURN NEW;
-    END IF;
-    RAISE EXCEPTION 'bim.model_version: the worker changes only a version it is checking (status "%"; docs/06 section 3)', OLD.status
-      USING ERRCODE = 'insufficient_privilege';
+    RETURN NEW;
   END IF;
-
-  IF is_api THEN
-    allowed := (OLD.status, NEW.status) IN (
-      ('draft', 'submitted'),
-      ('ready', 'published'), ('ready', 'retired'),
-      ('failed', 'retired'),
-      ('published', 'superseded'), ('published', 'retired'),
-      ('superseded', 'published'), ('superseded', 'retired'));
-  ELSE
-    allowed := (OLD.status, NEW.status) IN (
-      ('submitted', 'checking'),
-      ('checking', 'ready'), ('checking', 'failed'), ('checking', 'submitted'),
-      ('draft', 'expired'));
-  END IF;
-  IF NOT allowed THEN
-    RAISE EXCEPTION 'bim.model_version: status "%" to "%" is not a step this service may take (docs/06 section 3)', OLD.status, NEW.status
+  IF (OLD.status, NEW.status) NOT IN (
+       ('syncing', 'ready'), ('syncing', 'failed'), ('syncing', 'retired'),
+       ('failed', 'syncing'), ('failed', 'retired'),
+       ('ready', 'superseded'), ('ready', 'retired'),
+       ('superseded', 'retired')) THEN
+    RAISE EXCEPTION 'bim.model_version: status "%" to "%" is not a step of the sync (docs/06 section 3)', OLD.status, NEW.status
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
@@ -2119,71 +2038,11 @@ END $$;
 CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
   FOR EACH ROW EXECUTE FUNCTION bim.model_version_guard();
 
-CREATE FUNCTION bim.file_guard() RETURNS trigger
-LANGUAGE plpgsql
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
-  is_api boolean;
-  is_worker boolean;
-  version_status text;
-BEGIN
-  is_api := to_regrole('nexus_api') IS NOT NULL AND (
-    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
-     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
-    OR
-    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
-     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
-  is_worker := to_regrole('nexus_worker') IS NOT NULL AND (
-    (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
-     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
-    OR
-    (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
-     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
-  IF NOT is_api AND NOT is_worker THEN
-    RETURN NEW;
-  END IF;
-
-  -- FOR SHARE: a submit (or the worker's claim) waits for this write, and this write sees the status they commit.
-  SELECT v.status INTO version_status FROM bim.model_version v WHERE v.id = NEW.model_version_id FOR SHARE;
-
-  IF is_api THEN
-    IF version_status IS DISTINCT FROM 'draft' THEN
-      RAISE EXCEPTION 'bim.file: the files of a version change only while it is a draft (docs/06 section 3)'
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    IF (TG_OP = 'INSERT' AND NEW.state <> 'pending')
-       OR (TG_OP = 'UPDATE' AND NEW.state <> OLD.state AND (OLD.state, NEW.state) <> ('pending', 'uploaded')) THEN
-      RAISE EXCEPTION 'bim.file: the API only marks a pending file uploaded; the check job decides clean or rejected (docs/06 section 3)'
-        USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    RETURN NEW;
-  END IF;
-
-  IF TG_OP = 'INSERT' THEN
-    RAISE EXCEPTION 'bim.file: the worker never adds a file (docs/06 section 3)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF version_status IS DISTINCT FROM 'checking' THEN
-    RAISE EXCEPTION 'bim.file: the worker changes a file only while it is checking its version (docs/06 section 3)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF NEW.state <> OLD.state AND (OLD.state, NEW.state) NOT IN (('uploaded', 'clean'), ('uploaded', 'rejected')) THEN
-    RAISE EXCEPTION 'bim.file: the worker only marks an uploaded file clean or rejected (docs/06 section 3)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  RETURN NEW;
-END $$;
-
-CREATE TRIGGER file_guard BEFORE INSERT OR UPDATE ON bim.file
-  FOR EACH ROW EXECUTE FUNCTION bim.file_guard();
-
 -- =====================================================================
 -- SEED DATA (reference values; environment-specific seeds live in db/seeds)
 -- =====================================================================
 INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platform');
--- The model registry of Nexus (schema bim): the source of buildings and levels a published model version made, and of
+-- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
 -- the site_layout row of core.project_module (migration 0027). A source inside Nexus: no connector polls it.
 INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
 
@@ -2232,17 +2091,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('events.bell_categories',         '["fault","violation","maintenance"]', 'The DATOMS event categories the header bell counts as unread, matched exactly as stored (Q88, Ahmed 2026-12-04). The Notifications list always shows every category. A JSON array of 1 to 20 texts of 1 to 64 characters; anything else falls back to these three. Read by the API.'),
   ('data_issue.max_per_user_per_hour', '10', 'The most data issue reports one user may send in a rolling hour (429 above). 1 to 100. Deploy-only (ADR 0016).'),
   ('data_issue.max_per_user_per_day',  '30', 'The most data issue reports one user may send in a rolling 24 hours (429 above). 1 to 1,000, and at least data_issue.max_per_user_per_hour. Deploy-only (ADR 0016).'),
-  ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).'),
-  ('bim.delivery_allowed',        '["blob_glb"]', 'The delivery kinds an admin may choose for a new model version (422 model_delivery_not_allowed for any other). Seeded with the GLB fallback only: the Autodesk viewer kind is added with its migration (ADR 0025), a scene layer when a project asks for one. Remove a kind to stop new versions of it; versions that exist are not touched. Deploy-only.'),
-  ('bim.max_file_bytes',          '524288000',  'The largest single file of a model version, as declared and as uploaded (bytes). Deploy-only.'),
-  ('bim.max_version_bytes',       '2147483648', 'The largest sum of the declared file sizes of one model version (bytes). Deploy-only.'),
-  ('bim.max_files_per_version',   '200',        'The most files one model version may declare. Deploy-only.'),
-  ('bim.upload_block_bytes',      '8388608',    'The size of one upload block of a model file (bytes); the block route has this as its body limit. Deploy-only.'),
-  ('bim.model_ticket_seconds',    '600',        'How long a model ticket is valid (seconds). Deploy-only.'),
-  ('bim.arcgis_host',             '"online"',   'Where scene layers are hosted: online (ArcGIS Online) or enterprise. Deploy-only.'),
-  ('bim.arcgis_token_timeout_ms', '5000',       'Time limit of one call that gets an ArcGIS token for a scene layer (milliseconds). Deploy-only.'),
-  ('bim.draft_expiry_days',       '7',          'A draft model version that is not submitted within this many days becomes expired, and its incoming files are purged. Deploy-only.'),
-  ('bim.max_plan_bytes',          '52428800',   'The largest floor plan file Nexus stores a copy of (bytes). Used only by the stored PDF copies, built when asked (P2-32). Deploy-only.');
+  ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).');
 
 -- The documented DATOMS status labels (21 Oct 2026 reference) and their colour bucket (migration 0014, Q78 (a)).
 -- The label is stored and shown exactly as reported; this only picks the colour. Never a label list in code.
@@ -2409,5 +2258,5 @@ SELECT core.create_range_partitions('audit.log',                        'month',
 --     order_date, required_on_site_date, source_state, last_update_at, source_system, external_id)
 -- manpower.daily_count (project_id, day, direct, subcontractor, manhours, safe_manhours, ltifr, source_system)
 -- media.item (id, project_id, kind photo|video|drone|cctv, blob_path, captured_at, uploaded_by)
--- (bim.model and bim.element_link exist since migration 0028. The Autodesk source catalogue, bim.source_* and
+-- (bim.model and bim.model_version exist since migration 0028. The Autodesk source catalogue, bim.source_* and
 --  bim.floor_plan, comes with later phase 2 migrations.)
