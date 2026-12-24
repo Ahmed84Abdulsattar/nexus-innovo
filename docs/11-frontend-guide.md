@@ -277,7 +277,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
 - **The two changed phase 1 calls.** `GET /v1/projects` and `GET /v1/projects/{projectId}` are in the phase 2 file (they gain `live`, `lastDataAt`, `liveSources`), and MSW has handlers for both, so in the browser MSW answers them. To see the phase 2 fields, add them to the MSW sample data, or call the mock directly: `curl http://localhost:4010/v1/projects`.
 - **Choosing the answer.** Prism reads the `Prefer` request header, so an error state can be built without a backend:
   - `Prefer: code=404` gives the documented answer for that status (any status the file lists for the call);
-  - `Prefer: example=blob` gives a named example (`POST …/models/{modelId}/access` has `sceneLayer` and `blob`);
+  - `Prefer: example=autodeskViewer` gives a named example. `POST …/models/{modelId}/access` has one, `autodeskViewer`, the live answer; the examples `sceneLayer` and `blob` are gone with ADR 0026;
   - `Prefer: dynamic=true` gives random values from the schema, a new set on each call.
 - **What the mock checks.** The request is checked against the file. A path id that is not a UUID, a missing required query parameter or a body that does not match gives 422 with Prism's own explanation (`type` starts with `https://stoplight.io/prism/errors`). That is the mock speaking, not the Nexus error shape. A path that is not in the file gives 404 the same way.
 - **Types.** The typed client (`api/schema.d.ts`) is generated from `apps/api/openapi.json`, which gains each phase 2 path when its task is built. Until then the YAML is the agreement (`docs/proposals/phase2/05-architecture.md` section 12).

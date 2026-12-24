@@ -273,26 +273,19 @@ paths:
         The phase 1 answer gains `arcgis.buildingShapes`. The web app reads the scale from here and never
         hard-codes it. The two numbers come from the API's environment (`MAP_BUILDING_SHAPES_MIN_SCALE`,
         `MAP_BUILDING_SHAPES_MAX_PROJECTS`) with the defaults of the example. `Cache-Control: no-store`, as in
-        phase 1. The example shows the whole answer; only `buildingShapes` is new.
+        phase 1. The schema and the example describe the whole answer, as phase 1 gives it
+        (`configResponseSchema` in `packages/shared`); only `buildingShapes` is new.
       responses:
         '200':
           description: The phase 1 fields, plus the addition.
           content:
             application/json:
               schema:
-                type: object
-                required: [arcgis]
-                properties:
-                  arcgis:
-                    type: object
-                    required: [buildingShapes]
-                    properties:
-                      buildingShapes:
-                        $ref: '#/components/schemas/BuildingShapesConfig'
+                $ref: '#/components/schemas/ClientConfig'
               example:
                 arcgis:
                   apiKey: ''
-                  basemaps: { map2d: arcgis/navigation, satellite: arcgis/imagery, scene3d: arcgis/imagery }
+                  basemaps: { map2d: arcgis/light-gray, satellite: arcgis/imagery, scene3d: arcgis/imagery }
                   extent: { xmin: 51.0, ymin: 22.0, xmax: 57.0, ymax: 26.6 }
                   initialView: { latitude: 24.4, longitude: 54.4, zoom: 7 }
                   buildingShapes:
@@ -2032,13 +2025,11 @@ paths:
                     changedFields:
                       status: { before: Possible delay, after: On time }
                       sourceUpdatedAt: { before: '2027-01-05', after: '2027-01-12' }
-                    importId: 0193a7c2-0000-7000-8000-0000000000c2
                   - at: '2027-01-06T05:10:00Z'
                     change: created
                     status: Possible delay
                     sourceUpdatedAt: '2027-01-05'
                     changedFields: null
-                    importId: 0193a7c2-0000-7000-8000-0000000000c1
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -2607,6 +2598,7 @@ paths:
                     items:
                       type: object
                       properties:
+                        job: { type: string, description: 'The job''s name, as in phase 1.' }
                         lastRun:
                           type: [object, 'null']
                           properties:
@@ -3337,6 +3329,64 @@ components:
             - no_boundary
             - no_view_for_level
             - several_views_for_level
+    ClientConfig:
+      type: object
+      description: |
+        The whole answer of `GET /v1/config`. Everything but `arcgis.buildingShapes` is the phase 1 shape
+        (`configResponseSchema` in `packages/shared`), written out here so that the example can be checked.
+      required: [arcgis, enums, featureFlags]
+      properties:
+        arcgis:
+          type: object
+          required: [apiKey, basemaps, extent, initialView, buildingShapes]
+          properties:
+            apiKey: { type: string, description: 'The referrer-restricted browser key. An empty string = no key configured. Never log it, store it or put it in an address.' }
+            basemaps:
+              type: object
+              description: ArcGIS basemap style ids.
+              required: [map2d, satellite, scene3d]
+              properties:
+                map2d: { type: string, minLength: 1 }
+                satellite: { type: string, minLength: 1 }
+                scene3d: { type: string, minLength: 1 }
+            extent:
+              type: object
+              description: The box the map is kept inside, in WGS 84 degrees.
+              required: [xmin, ymin, xmax, ymax]
+              properties:
+                xmin: { type: number, minimum: -180, maximum: 180 }
+                ymin: { type: number, minimum: -90, maximum: 90 }
+                xmax: { type: number, minimum: -180, maximum: 180 }
+                ymax: { type: number, minimum: -90, maximum: 90 }
+            initialView:
+              type: object
+              required: [latitude, longitude, zoom]
+              properties:
+                latitude: { type: number, minimum: -90, maximum: 90 }
+                longitude: { type: number, minimum: -180, maximum: 180 }
+                zoom: { type: number, minimum: 0, maximum: 24 }
+            buildingShapes:
+              $ref: '#/components/schemas/BuildingShapesConfig'
+        enums:
+          type: object
+          required: [projectStates, displayStatuses]
+          properties:
+            projectStates:
+              type: array
+              items: { $ref: '#/components/schemas/ConfigEnumEntry' }
+            displayStatuses:
+              type: array
+              items: { $ref: '#/components/schemas/ConfigEnumEntry' }
+        featureFlags:
+          type: object
+          description: Flag key to on or off.
+          additionalProperties: { type: boolean }
+    ConfigEnumEntry:
+      type: object
+      required: [key, label]
+      properties:
+        key: { type: string, minLength: 1 }
+        label: { type: string, minLength: 1 }
     BuildingShapesConfig:
       type: object
       description: |
