@@ -157,12 +157,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (Postg
       });
     });
 
-    it('the default role may not hold an admin-wide key: the grant is refused', async () => {
-      for (const key of ['admin.integrations', 'admin.settings', 'admin.users.manage', 'audit.read']) {
+    it('the default role may not hold an admin-wide key or any admin.* key: the grant is refused', async () => {
+      const keys = ['admin.integrations', 'admin.projects.manage', 'admin.settings', 'admin.users.manage', 'audit.read'];
+      for (const key of keys) {
         await rolledBack(async (c) => {
           const e = await failure(c.query(`INSERT INTO access.role_permission VALUES ('viewer', $1)`, [key]));
           expect(e?.code, e?.message).toBe('23514');
-          expect(e?.message).toBe(`Q115: the default role "viewer" may not hold the admin-wide permission "${key}"`);
+          expect(e?.message).toBe(`Q115: the default role "viewer" may not hold the admin permission "${key}"`);
         });
       }
     });
@@ -172,8 +173,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (Postg
         await c.query(`UPDATE access.role SET is_default = false WHERE code = 'viewer'`);
         const e = await failure(c.query(`UPDATE access.role SET is_default = true WHERE code = 'admin'`));
         expect(e?.code, e?.message).toBe('23514');
-        expect(e?.message).toMatch(/^Q115: the default role "admin" may not hold the admin-wide permission /);
+        expect(e?.message).toMatch(/^Q115: the default role "admin" may not hold the admin permission /);
       });
+    });
+
+    it('an admin.* key added later is refused on the default role too, and allowed on another role', async () => {
+      await rolledBack(async (c) => {
+        await c.query(`INSERT INTO access.permission (key, description) VALUES ('admin.future', 'a later admin key')`);
+        const e = await failure(c.query(`INSERT INTO access.role_permission VALUES ('viewer', 'admin.future')`));
+        expect(e?.code, e?.message).toBe('23514');
+        expect(e?.message).toBe('Q115: the default role "viewer" may not hold the admin permission "admin.future"');
+      });
+      await rolledBack(async (c) => {
+        await c.query(`INSERT INTO access.role_permission VALUES ('site_user', 'admin.projects.manage')`);
+        const e = await failure(c.query(`UPDATE access.role SET is_default = false WHERE code = 'viewer'`).then(() =>
+          c.query(`UPDATE access.role SET is_default = true WHERE code = 'site_user'`),
+        ));
+        expect(e?.code, e?.message).toBe('23514');
+        expect(e?.message).toBe(
+          'Q115: the default role "site_user" may not hold the admin permission "admin.projects.manage"',
+        );
+      });
+    });
+
+    it('the role descriptions no longer say "Assigned projects"', async () => {
+      const { rows } = await admin.query<{ code: string; description: string }>(
+        'SELECT code, description FROM access.role ORDER BY code',
+      );
+      expect(rows.filter((r) => /assigned/i.test(r.description))).toEqual([]);
+      expect(rows.find((r) => r.code === 'viewer')?.description).toBe(
+        'All projects, limited read; also the role of a user without a role',
+      );
     });
 
     it('a deferred violation is refused at COMMIT', async () => {

@@ -1030,7 +1030,7 @@ CREATE TRIGGER app_user_truncate_notify        AFTER TRUNCATE ON access.app_user
 -- access.admin_wide_permission_keys() in a migration and then calls access.assert_admin_wide_roles().
 -- No service role may write access.role, access.permission or access.role_permission, or run these functions.
 -- Open visibility (ADR 0024, migration 0033): every role has all_projects = true today, so the rule binds again only
--- when a role is limited to its projects. The same check also refuses an admin-wide key on the default role.
+-- when a role is limited to its projects. The same check also refuses an admin-wide key, and any admin.* key, on the default role.
 CREATE FUNCTION access.admin_wide_permission_keys() RETURNS text[]
 LANGUAGE sql STABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
@@ -1065,15 +1065,17 @@ BEGIN
                    'access.role_admin_wide_chk DEFERRED.';
   END IF;
   -- The default role is given to every signed-in user without a role (ADR 0024, migration 0033).
+  -- It may hold no admin right at all: no admin-wide key and no other admin.* key (admin.projects.manage).
   SELECT min(rp.role_code COLLATE "C"), min(rp.permission_key COLLATE "C") INTO v_role, v_key
     FROM access.role_permission rp
     JOIN access.role r ON r.code = rp.role_code
-   WHERE rp.permission_key = ANY (v_keys) AND r.is_default;
+   WHERE (rp.permission_key = ANY (v_keys) OR starts_with(rp.permission_key, 'admin.')) AND r.is_default;
   IF v_role IS NOT NULL THEN
-    RAISE EXCEPTION 'Q115: the default role "%" may not hold the admin-wide permission "%"', v_role, v_key
+    RAISE EXCEPTION 'Q115: the default role "%" may not hold the admin permission "%"', v_role, v_key
       USING ERRCODE = 'check_violation',
             DETAIL = 'Every signed-in user without a role gets the role with access.role.is_default = true, so an '
-                     'admin-wide key on it would make every user an administrator (ADR 0024, migration 0033).',
+                     'admin.* key or an admin-wide key on it would give every user that admin right '
+                     '(ADR 0024, migration 0033).',
             HINT = 'Set is_default = false on the role before the grant, or remove the grant first.';
   END IF;
 END $$;
@@ -1952,9 +1954,9 @@ INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
 INSERT INTO access.role (code, name, description, all_projects, is_default) VALUES
   ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true, false),
   ('leadership',      'Leadership',      'All projects, read; receives and resolves data issue reports',                 true, false),
-  ('project_manager', 'Project manager', 'Assigned projects, read + explorer; receives and resolves data issue reports', true, false),
-  ('site_user',       'Site user',       'Assigned projects, read',                                                     true, false),
-  ('viewer',          'Viewer',          'Assigned projects, limited read',                                             true, true);
+  ('project_manager', 'Project manager', 'All projects, read + explorer; receives and resolves data issue reports',      true, false),
+  ('site_user',       'Site user',       'All projects, read',                                                          true, false),
+  ('viewer',          'Viewer',          'All projects, limited read; also the role of a user without a role',          true, true);
 
 INSERT INTO access.permission (key, description) VALUES
   ('portfolio.read',        'See the portfolio map and project list'),

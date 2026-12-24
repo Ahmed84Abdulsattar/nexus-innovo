@@ -19,8 +19,10 @@
 --     admin users list all agree. Sign-in is still required, and a deactivated user is still refused (the API
 --     checks is_active before it loads roles).
 --   * access.assert_admin_wide_roles() also refuses (23514, message starting "Q115:") a DEFAULT role that holds an
---     admin-wide key: that would make every Innovo account an administrator. The three constraint triggers of 0022
---     run it on every write to access.role and access.role_permission, as before.
+--     admin-wide key or any other admin.* key (admin.projects.manage): that would give every Innovo account that
+--     admin right. The three constraint triggers of 0022 run it on every write to access.role and
+--     access.role_permission, as before.
+--   * access.role.description of project_manager, site_user and viewer no longer says "Assigned projects".
 --
 -- To restore per-project access later (data only, no code): set all_projects back to false on the roles to limit
 -- (and is_default to false if a user without a role must see nothing again), then grant projects in
@@ -68,15 +70,17 @@ BEGIN
                    'access.role_admin_wide_chk DEFERRED.';
   END IF;
   -- The default role is given to every signed-in user without a role (ADR 0024, migration 0033).
+  -- It may hold no admin right at all: no admin-wide key and no other admin.* key (admin.projects.manage).
   SELECT min(rp.role_code COLLATE "C"), min(rp.permission_key COLLATE "C") INTO v_role, v_key
     FROM access.role_permission rp
     JOIN access.role r ON r.code = rp.role_code
-   WHERE rp.permission_key = ANY (v_keys) AND r.is_default;
+   WHERE (rp.permission_key = ANY (v_keys) OR starts_with(rp.permission_key, 'admin.')) AND r.is_default;
   IF v_role IS NOT NULL THEN
-    RAISE EXCEPTION 'Q115: the default role "%" may not hold the admin-wide permission "%"', v_role, v_key
+    RAISE EXCEPTION 'Q115: the default role "%" may not hold the admin permission "%"', v_role, v_key
       USING ERRCODE = 'check_violation',
             DETAIL = 'Every signed-in user without a role gets the role with access.role.is_default = true, so an '
-                     'admin-wide key on it would make every user an administrator (ADR 0024, migration 0033).',
+                     'admin.* key or an admin-wide key on it would give every user that admin right '
+                     '(ADR 0024, migration 0033).',
             HINT = 'Set is_default = false on the role before the grant, or remove the grant first.';
   END IF;
 END $$;
@@ -95,6 +99,12 @@ $$;
 
 UPDATE access.role SET all_projects = true WHERE NOT all_projects;
 UPDATE access.role SET is_default = true WHERE code = 'viewer';
+
+UPDATE access.role SET description = 'All projects, read + explorer; receives and resolves data issue reports'
+ WHERE code = 'project_manager';
+UPDATE access.role SET description = 'All projects, read' WHERE code = 'site_user';
+UPDATE access.role SET description = 'All projects, limited read; also the role of a user without a role'
+ WHERE code = 'viewer';
 
 SELECT access.assert_admin_wide_roles();
 SET LOCAL lock_timeout = DEFAULT;
@@ -140,5 +150,9 @@ BEGIN
 END $$;
 
 UPDATE access.role SET all_projects = false WHERE code IN ('project_manager', 'site_user', 'viewer');
+UPDATE access.role SET description = 'Assigned projects, read + explorer; receives and resolves data issue reports'
+ WHERE code = 'project_manager';
+UPDATE access.role SET description = 'Assigned projects, read' WHERE code = 'site_user';
+UPDATE access.role SET description = 'Assigned projects, limited read' WHERE code = 'viewer';
 DROP INDEX access.role_default_uq;
 ALTER TABLE access.role DROP COLUMN is_default;

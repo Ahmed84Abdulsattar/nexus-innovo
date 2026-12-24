@@ -19,7 +19,7 @@
 3. **Permissions are not changed.** What a user may open still follows the role's permission keys (`docs/08` §3): a viewer has the map, the project pages, the equipment and the device cards; history, events and the explorer still need a role that holds those keys. Every admin screen and every change (settings, links, users, projects, sync, retire) still needs its admin key, which only `admin` holds.
 4. **Sign-in is still required everywhere,** and a deactivated user (`is_active = false`) is still refused with 403.
 5. **Rows without a project stay admin-only.** An unlinked asset needs `admin.projects.manage` as well as all projects (`isAllProjectsAdmin`, `includeUnlinked`), so nothing changes there. The same holds for retired projects.
-6. **The database refuses an admin-wide key on the default role** (`access.assert_admin_wide_roles()`, SQLSTATE 23514, message starting `Q115:`): it would make every account an administrator.
+6. **The database refuses an admin-wide key, and any other `admin.*` key (`admin.projects.manage`, and admin keys added later), on the default role** (`access.assert_admin_wide_roles()`, SQLSTATE 23514, message starting `Q115:`): it would give every account that admin right. The migration also changes the descriptions of `project_manager`, `site_user` and `viewer` in `access.role` from "Assigned projects" to "All projects".
 
 ## Options considered
 | Option | Pros | Cons |
@@ -42,5 +42,6 @@
 1. `UPDATE access.role SET all_projects = false WHERE code IN (...)` for the roles to limit (revoke any admin-wide key from them first, or the 0022 trigger refuses).
 2. `UPDATE access.role SET is_default = false` if a user without a role must see nothing again.
 3. Grant projects in `access.project_access` (the admin screen).
+4. Put "Assigned projects" back in `access.role.description` of the limited roles.
 
 Do it in a migration (the API role cannot write `access.role`). The database announces the change (`NOTIFY nexus_access`), so every API instance drops its access cache at once.
