@@ -248,11 +248,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('out of scope: 404, never the nameplate', async () => {
+    it('a user who was never granted the project reads the nameplate (ADR 0024); unsigned is 401', async () => {
       for (const url of [`/v1/projects/${P1}/equipment`, `/v1/assets/${ids['dg'] as string}`]) {
         const res = await api.get(url, 'site_user');
-        expect(res.statusCode, url).toBe(404);
-        expect(res.body).not.toContain('Fuel tank capacity');
+        expect(res.statusCode, url).toBe(200);
+        expect(res.body, url).toContain('Fuel tank capacity');
+        expect((await api.app.inject({ method: 'GET', url })).statusCode, url).toBe(401);
       }
     });
   },

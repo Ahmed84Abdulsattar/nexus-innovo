@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createTestApp,
   makeKeys,
@@ -239,10 +239,22 @@ describe('decorators', () => {
     expect((await t.get('/v1/test-auth/asset')).statusCode).toBe(401);
   });
 
-  it('@RequirePermission denies a user without the permission (403)', async () => {
+  it('a signed-in user with no role is a viewer (ADR 0024): reads, but no admin route', async () => {
     const oid = 'aaaaaaaa-0000-4000-8000-000000000003';
-    const res = await t.get('/v1/test-auth/asset', await t.token({ claims: { oid } }));
-    expectProblem(res, 403);
+    const token = await t.token({ claims: { oid } });
+    expect((await t.get('/v1/test-auth/asset', token)).statusCode).toBe(200);
+    expectProblem(await t.get('/v1/test-auth/admin', token), 403);
+  });
+
+  it('@RequirePermission denies a user without the permission (403)', async () => {
+    const oid = 'aaaaaaaa-0000-4000-8000-00000000003a';
+    t.directory.setDefaultRole(null); // no default role: a user without a role has no permission
+    try {
+      const res = await t.get('/v1/test-auth/asset', await t.token({ claims: { oid } }));
+      expectProblem(res, 403);
+    } finally {
+      t.directory.useOpenVisibility();
+    }
   });
 
   it('@RequirePermission allows a user with the permission', async () => {
@@ -270,11 +282,42 @@ describe('decorators', () => {
   });
 });
 
-describe('project scope (404, never 403)', () => {
+describe('open visibility (ADR 0024): every signed-in user reaches every project', () => {
+  it.each(['viewer', 'site_user', 'project_manager'] as const)(
+    'a %s with no project grant reaches any project',
+    async (role) => {
+      const oid = `aaaaaaaa-0000-4000-8000-0000000007${role.length.toString().padStart(2, '0')}`;
+      t.directory.assignUserRole(oid, role);
+      const token = await t.token({ claims: { oid } });
+      expect((await t.get(`/v1/test-auth/projects/${PROJECT_A}`, token)).statusCode).toBe(200);
+      expect((await t.get(`/v1/test-auth/projects/${PROJECT_B}`, token)).statusCode).toBe(200);
+    },
+  );
+
+  it('a user with no role and no grant reaches any project, as a viewer', async () => {
+    const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-000000000770' } });
+    expect((await t.get(`/v1/test-auth/projects/${PROJECT_B}`, token)).statusCode).toBe(200);
+    // Viewing is open; an admin route is not.
+    expectProblem(await t.get('/v1/test-auth/admin', token), 403);
+  });
+
+  it('still needs a token, and a malformed project id is still 404', async () => {
+    expect((await t.get(`/v1/test-auth/projects/${PROJECT_B}`)).statusCode).toBe(401);
+    const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-000000000771' } });
+    expect((await t.get('/v1/test-auth/projects/not-a-project', token)).statusCode).toBe(404);
+  });
+});
+
+// The scope mechanism is kept (ADR 0024): with roles limited to their projects again, it answers as before.
+describe('project scope with roles limited to their projects (404, never 403)', () => {
   const oid = 'aaaaaaaa-0000-4000-8000-000000000007';
   beforeEach(() => {
+    t.directory.usePerProjectAccess();
     t.directory.assignUserRole(oid, 'site_user');
     t.directory.grantProjectToUser(oid, PROJECT_A);
+  });
+  afterEach(() => {
+    t.directory.useOpenVisibility();
   });
 
   it('allows a project in scope', async () => {

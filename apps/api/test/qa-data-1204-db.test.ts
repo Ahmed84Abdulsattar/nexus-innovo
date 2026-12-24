@@ -469,7 +469,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(np.info).toMatchObject({ kva: 650, capacity: 1000 });
       });
 
-      it('units and labels of an out-of-scope project: 404 for a user who holds the permission', async () => {
+      it('units and labels of a project the user was never granted: shown, as to the admin (ADR 0024)', async () => {
         const other = await addDatoms('DG Set', { capacity: 5 }, P5);
         for (const url of [
           `/v1/assets/${other}`,
@@ -481,10 +481,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           `/v1/assets/${otherProject}/trend?parameter=kw&range=month`,
         ]) {
           const res = await fx.get(url, 'project_manager');
-          expect(res.statusCode, url).toBe(404);
-          expect(res.body, url).not.toContain('Fuel tank capacity');
-          expect(res.body, url).not.toContain('"units"');
+          expect(res.statusCode, url).toBe(200);
+          expect(res.statusCode, url).toBe((await fx.get(url, 'admin')).statusCode);
         }
+        expect((await fx.get(`/v1/projects/${P5}/equipment`, 'project_manager')).body).toContain(
+          'Fuel tank capacity',
+        );
       });
     });
   },

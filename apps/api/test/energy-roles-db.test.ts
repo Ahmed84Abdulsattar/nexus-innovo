@@ -148,11 +148,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('out of scope: 404, never a value or a role', async () => {
+    it('a user who was never granted the project reads its energy data (ADR 0024); unsigned is 401', async () => {
       for (const url of [`/v1/projects/${P1}/energy/summary`, `/v1/projects/${P1}/energy/assets`]) {
-        const res = await api.get(url, 'site_user');
-        expect(res.statusCode, url).toBe(404);
-        expect(res.body).not.toContain('energyRole');
+        for (const user of ['site_user', 'viewer']) {
+          const res = await api.get(url, user);
+          expect(res.statusCode, `${user} ${url}`).toBe(200);
+          expect(res.body, `${user} ${url}`).toBe((await api.get(url, 'admin')).body);
+        }
+        expect((await api.app.inject({ method: 'GET', url })).statusCode, url).toBe(401);
       }
     });
   },

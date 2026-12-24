@@ -228,17 +228,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('out of scope: every endpoint answers 404 (or 403 without the permission), never the metadata', async () => {
-      for (const url of [
-        `/v1/assets/${dg}`,
-        `/v1/assets/${dg}/parameters`,
-        `/v1/assets/${dg}/trend?parameter=calculated_idle_hour&range=day`,
-        `/v1/projects/${P1}/energy/summary`,
-        `/v1/projects/${P1}/energy/assets`,
-      ]) {
+    it('a user never granted the project: 200 where the role holds the permission (ADR 0024), else 403 without the metadata', async () => {
+      // site_user holds asset.read, project.read and telemetry.history, but not explorer.use.
+      for (const [url, status] of [
+        [`/v1/assets/${dg}`, 200],
+        [`/v1/assets/${dg}/parameters`, 403],
+        [`/v1/assets/${dg}/trend?parameter=calculated_idle_hour&range=day`, 200],
+        [`/v1/projects/${P1}/energy/summary`, 200],
+        [`/v1/projects/${P1}/energy/assets`, 200],
+      ] as const) {
         const res = await api.get(url, 'site_user');
-        expect([403, 404], url).toContain(res.statusCode);
-        expect(res.body).not.toContain('duration_seconds');
+        expect(res.statusCode, url).toBe(status);
+        if (status === 403) expect(res.body).not.toContain('duration_seconds');
       }
       const now = Date.now();
       const res = await post(
@@ -250,7 +251,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         },
         'site_user',
       );
-      expect([403, 404]).toContain(res.statusCode);
+      expect(res.statusCode).toBe(403);
       expect(res.body).not.toContain('duration_seconds');
     });
   },
