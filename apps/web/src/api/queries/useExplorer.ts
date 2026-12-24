@@ -119,7 +119,12 @@ export function fileNameOf(disposition: string | null): string | undefined {
  * `explorer.csv_export` flag is off. The body is always saved as `text/csv`.
  */
 export async function exportExplorerCsv(body: ExplorerQuery): Promise<ExplorerCsv> {
-  const { data, response } = await api.POST('/v1/explorer/export', { body, parseAs: 'blob' });
+  // The bytes, not a Blob: wrapping a Blob in a new Blob only works when both come from the same
+  // realm. Under Node 22 + jsdom the fetch Blob is foreign and became the text "[object Blob]".
+  const { data, response } = await api.POST('/v1/explorer/export', {
+    body,
+    parseAs: 'arrayBuffer',
+  });
   if (!data) throw new Error('POST /v1/explorer/export returned no body.');
   return {
     blob: new Blob([data], { type: 'text/csv;charset=utf-8' }),

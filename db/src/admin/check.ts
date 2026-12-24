@@ -5,7 +5,7 @@ import { runCodegen } from './codegen.js';
 import { migrate } from './migrate.js';
 import { readSql, SCHEMA_FILE } from './paths.js';
 import { pgDump } from './pg-tools.js';
-import { serverWideProblems } from './server-wide.js';
+import { repositoryServerWideProblems } from './server-wide.js';
 
 export interface CheckResult {
   ok: boolean;
@@ -28,7 +28,8 @@ const DUMP_ARGS = [
 
 /**
  * `pnpm db:check` (docs/06 section 8, rule 4). First, before anything is applied, it refuses server-wide statements
- * that are not on the allow-list (Q73, server-wide.ts). Then in two empty databases it
+ * that are not on the allow-list, and allow-list entries whose statement or file is gone (Q73, server-wide.ts). Then
+ * in two empty databases it
  *   1. applies every migration (the real runner, including db/roles.sql) and loads db/schema.sql,
  *   2. diffs the `pg_dump --schema-only` of both, leaving out partition children,
  *   3. compares the reference data (every row of every table, without timestamps and generated ids),
@@ -42,7 +43,7 @@ export async function checkSchema(options: {
 }): Promise<CheckResult> {
   const log = options.log ?? ((): void => undefined);
   log('looking for server-wide statements ...');
-  const serverWide = serverWideProblems();
+  const serverWide = repositoryServerWideProblems();
   if (serverWide.length > 0) return { ok: false, problems: serverWide };
 
   const suffix = randomBytes(4).toString('hex');

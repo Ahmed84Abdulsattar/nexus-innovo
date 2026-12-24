@@ -37,7 +37,7 @@ import {
   openPeriodOwnsSql,
   parameterInPeriodSql,
 } from '../project-summary/project-summary.repository.js';
-import { csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
+import { CSV_BOM, csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
 
 /**
  * An export may run longer than the pool's 5 s default: it has an overall deadline, and before each
@@ -367,6 +367,8 @@ export class ExplorerService {
       );
 
       const out: string[] = [
+        // The byte order mark first, so Excel reads the file as UTF-8 (csv.ts).
+        CSV_BOM,
         csvRow([
           'asset_id',
           'asset_name',
