@@ -25,3 +25,15 @@ export { SERVER_ROLE_LOCK } from './locks.js';
 export type * from './types.js';
 export type { DataIssueApiInsert, DataIssueApiUpdate } from './data-issues.js';
 export type { ProjectModuleApiInsert, ProjectModuleApiUpdate } from './project-module.js';
+export type {
+  BimElementLinkApiInsert,
+  BimElementLinkApiUpdate,
+  BimFileApiInsert,
+  BimFileApiUpdate,
+  BimFileWorkerUpdate,
+  BimModelApiInsert,
+  BimModelApiUpdate,
+  BimModelVersionApiInsert,
+  BimModelVersionApiUpdate,
+  BimModelVersionWorkerUpdate,
+} from './bim.js';
