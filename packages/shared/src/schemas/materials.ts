@@ -113,7 +113,7 @@ export const MATERIAL_CHANGED_FIELDS = [
   'expectedDeliveryDate',
   'sourceUpdatedAt',
   'remarks',
-] as const satisfies readonly Exclude<MaterialColumnField, 'serialNo'>[];
+] as const;
 export type MaterialChangedField = (typeof MATERIAL_CHANGED_FIELDS)[number];
 
 const materialFieldChange = z.object({

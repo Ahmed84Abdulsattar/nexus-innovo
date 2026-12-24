@@ -1452,7 +1452,7 @@ Camera status colours reuse `telemetry.status_map`, which is already keyed by so
 | `integration.sync_run`, `integration.cursor`, `integration.api_call` | Every run, read mark and outbound call of the new jobs. `sync_run.details` holds counts only, never a name, a plate or an id of a person. |
 | `integration.link_todo` | An unknown site, camera, status label or material status word. |
 | `events.event` | Camera events later, as reported. Not in this build. |
-| `audit.log` | New actions: `cctv.stream_started`, `cctv.camera_changed`. (ADR 0026, P2-01d: the 17 actions of the admin changes to models, plans, zones and materials went with their routes. What the worker did is in `integration.sync_run`.) |
+| `audit.log` | New actions: `cctv.stream_started`, `cctv.camera_changed`. (ADR 0026, P2-01d: the 17 actions of the admin changes to models, plans, zones and materials went with their routes. What the worker did is in the sync-run log.) |
 | `core.feature_flag` | `project.bim`, `project.materials`, `project.manpower` exist. `project.trips` and `project.cctv` are new. |
 
 ### 8.11 Database roles
