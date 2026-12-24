@@ -451,6 +451,38 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     );
   }, 240_000);
 
+  // The plan above removes the read events first because the statistics say that nearly nothing is left. Here they
+  // are wrong: unread events arrive after the last ANALYZE, fewer than the cap (no early stop) and then many more.
+  it('leadership, all read one by one, then 60 and 1,000 late events with stale statistics', async () => {
+    await addLateEvents('stale-a', 60, projects);
+    await explainLeadershipUnreadCount('unread count, leadership, all read one by one + 60 late');
+    await measure(
+      'GET /events/unread-count (leadership, all read one by one, 60 late events, stale statistics)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 60,
+          capped: false,
+          windowDays: 30,
+        });
+      },
+    );
+    await addLateEvents('stale-b', 1_000, projects);
+    await measure(
+      'GET /events/unread-count (leadership, all read one by one, 1,060 late events, stale statistics)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 100,
+          capped: true,
+          windowDays: 30,
+        });
+      },
+    );
+  }, 240_000);
+
   it('leadership (100 projects): global "mark all read", then 10 events DATOMS recorded late (Q89)', async () => {
     const res = await t.app.inject({
       method: 'POST',
