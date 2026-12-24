@@ -109,6 +109,10 @@ E2E_PORT=5402 E2E_API_PORT=3402 pnpm --filter @nexus/web test:e2e:api
 
 PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/web test:e2e:api`. To see which run databases exist: `SELECT datname FROM pg_database WHERE datname LIKE 'nexus_e2e_api%';`. The old shared database `nexus_e2e_api` (no suffix) is no longer used. Once no worktree runs an older branch, drop it with `DROP DATABASE nexus_e2e_api;`.
 
+## Response time tests (`apps/api/test/*-perf.test.ts`)
+- They seed a large data set (events: 1,000,000) and time the real routes. They run in CI with every other test file of the package, on one small machine and one PostgreSQL server, so a single figure can be twice the real one.
+- `events-perf.test.ts` (P1-FLAKE-FIX) therefore compares the **median** of 40 requests with the 300 ms of N-04, in up to three passes, the best one counts; it prints the p95, min and max of every pass, and the plan of the heaviest statement. The test catches a statement that got slow (a lost index, a bad plan). It does not prove the p95 of N-04 under load: that is the load test below ("Not done").
+
 ## Data issue reports (DI-08)
 - **End to end:** `apps/web/e2e-api/{data-issues-report,data-issues-received,qa-di-05,qa-di-06}.spec.ts`, on the real API. `qa-di-06` holds the whole story (a viewer reports from the device card; who receives it and who does not; read, resolved, followed in "My reports", reopened) and checks that the assets, their values and the DATOMS events with their counts are unchanged.
 - **Count polling, small local check only** (`qa-di-06.spec.ts`, "DI-08", 2026-12-16). One visible tab asks, per minute: `events/unread-count` once, `data-issues/unread-count` once, plus its own list: once for "My reports", once **per loaded page** on the reports tab (3 with three pages loaded). A hidden tab asks nothing; shown again, it asks for the two counts at once. Tabs share nothing, so N open tabs ask N times as much. All of it reads Nexus's database; none of it reaches DATOMS.
