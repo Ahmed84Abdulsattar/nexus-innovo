@@ -246,8 +246,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
         let checked = 0;
         for (const h of handlers) {
           const method = METHODS[h.httpMethod];
+          // An @All route would be skipped silently: it must be listed and checked by hand.
+          if (!method) throw new Error(`unexpected route ${h.path}`);
           // A public route (no sign-in at all) says nothing about what this user may do.
-          if (!method || method === 'GET' || h.policy.kind === 'public') continue;
+          if (method === 'GET' || h.policy.kind === 'public') continue;
           checked += 1;
           const res = await ra.app.inject({
             method,
@@ -311,7 +313,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
       let checked = 0;
       for (const h of handlers) {
         const method = METHODS[h.httpMethod];
-        if (!method || h.policy.kind === 'public') continue;
+        if (!method) throw new Error(`unexpected route ${h.path}`);
+        if (h.policy.kind === 'public') continue;
         checked += 1;
         const res = await call(method, urlOf(h), null);
         if (res.statusCode !== 401) wrong.push(`${method} ${h.path}: ${res.statusCode}`);

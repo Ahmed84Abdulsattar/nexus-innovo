@@ -1,8 +1,8 @@
 -- open_visibility (ADR 0024; Ahmed 2026-12-23: "anyone signed in can see the models and all projects and everything").
 --
--- THE NUMBER IS PROVISIONAL: this file takes the next free number when it merges (db:migrate runs with checkOrder),
--- so "0033" here, in db/schema.sql, the docs and ADR 0024 means "the open_visibility migration". It depends only
--- on migrations 0001 to 0025 (access.role, access.user_roles() of 0001 and the Q115 functions of 0022).
+-- It was written as "0033" and took its number, 0027, when it merged (db:migrate runs with checkOrder). It depends
+-- on migrations 0001 (access.role, access.user_roles(), the seeded roles), 0021 (the role descriptions and
+-- data_issue.report) and 0022 (the Q115 functions and triggers), and on nothing of 0026.
 --
 -- Every signed-in, active user sees every project, read-only except for one thing: reporting a data issue
 -- (data_issue.report, POST /v1/data-issues), which every role holds, the default role included (decision Q495:
@@ -77,7 +77,7 @@ BEGIN
                    'one transaction: SET CONSTRAINTS access.role_permission_admin_wide_chk, '
                    'access.role_admin_wide_chk DEFERRED.';
   END IF;
-  -- The default role is given to every signed-in user without a role (ADR 0024, migration 0033).
+  -- The default role is given to every signed-in user without a role (ADR 0024, migration 0027).
   -- It may hold no admin right at all: no admin-wide key and no other admin.* key (admin.projects.manage).
   SELECT min(rp.role_code COLLATE "C"), min(rp.permission_key COLLATE "C") INTO v_role, v_key
     FROM access.role_permission rp
@@ -88,7 +88,7 @@ BEGIN
       USING ERRCODE = 'check_violation',
             DETAIL = 'Every signed-in user without a role gets the role with access.role.is_default = true, so an '
                      'admin.* key or an admin-wide key on it would give every user that admin right '
-                     '(ADR 0024, migration 0033).',
+                     '(ADR 0024, migration 0027).',
             HINT = 'Set is_default = false on the role before the grant, or remove the grant first.';
   END IF;
 END $$;
@@ -147,7 +147,9 @@ BEGIN
   IF v_left IS NOT NULL THEN
     RAISE EXCEPTION 'open_visibility: role(s) % still have all_projects = false', v_left
       USING HINT = 'This migration opens project_manager, site_user and viewer only, so that its down restores '
-                   'exactly those. Add the other role(s) to both lists of this migration (up and down).';
+                   'exactly those. If this migration has not run in any environment yet, add the other role(s) '
+                   'to both of its lists (up and down). Once it has run in an environment it may not change: '
+                   'the fix goes in a new migration.';
   END IF;
 END $$;
 UPDATE access.role SET is_default = true WHERE code = 'viewer';

@@ -42,12 +42,12 @@ const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionKey[]> = {
 };
 
 /**
- * Roles with access.role.all_projects. Open visibility (ADR 0024, migration 0033): every role, as in the seed.
- * Before 0033 it was admin and leadership only; `setAllProjectRoles` puts a test back there.
+ * Roles with access.role.all_projects. Open visibility (ADR 0024, migration 0027): every role, as in the seed.
+ * Before 0027 it was admin and leadership only; `setAllProjectRoles` puts a test back there.
  */
 const SEEDED_ALL_PROJECT_ROLES: readonly RoleCode[] = Object.keys(ROLE_PERMISSIONS) as RoleCode[];
 
-/** The role with access.role.is_default: what a signed-in user without a role gets (ADR 0024, migration 0033). */
+/** The role with access.role.is_default: what a signed-in user without a role gets (ADR 0024, migration 0027). */
 const SEEDED_DEFAULT_ROLE: RoleCode | null = 'viewer';
 
 interface UserRow {
@@ -116,7 +116,7 @@ export class InMemoryAccessDirectory implements AccessDirectory {
   }
 
   /**
-   * Per-project access as before migration 0033 (ADR 0024 "How to reverse"): only admin and leadership see all
+   * Per-project access as before migration 0027 (ADR 0024 "How to reverse"): only admin and leadership see all
    * projects, and a user without a role has no permission. For the tests of the scope mechanism.
    */
   usePerProjectAccess(): void {

@@ -956,7 +956,7 @@ CREATE TABLE access.role (
   description      text,
   all_projects     boolean NOT NULL DEFAULT false,  -- true: sees every project without assignment
   created_at       timestamptz NOT NULL DEFAULT now(),
-  -- true: the role of a signed-in user who has no role (ADR 0024, migration 0033). At most one role.
+  -- true: the role of a signed-in user who has no role (ADR 0024, migration 0027). At most one role.
   is_default       boolean NOT NULL DEFAULT false
 );
 CREATE UNIQUE INDEX role_default_uq ON access.role (is_default) WHERE is_default;
@@ -1006,7 +1006,7 @@ CREATE INDEX project_access_user_idx  ON access.project_access (user_id);
 CREATE INDEX project_access_group_idx ON access.project_access (entra_group_id);
 
 -- Effective roles for a user given the group ids from their token. A user with no role gets the default
--- role (access.role.is_default, ADR 0024, migration 0033), so every signed-in user can read.
+-- role (access.role.is_default, ADR 0024, migration 0027), so every signed-in user can read.
 CREATE OR REPLACE FUNCTION access.user_roles(p_user_id uuid, p_group_ids uuid[])
 RETURNS SETOF text LANGUAGE sql STABLE AS $$
   WITH own AS (
@@ -1113,7 +1113,7 @@ CREATE TRIGGER app_user_truncate_notify        AFTER TRUNCATE ON access.app_user
 -- A rename away from a listed key is refused. A new admin-wide key, or a rename of one, replaces
 -- access.admin_wide_permission_keys() in a migration and then calls access.assert_admin_wide_roles().
 -- No service role may write access.role, access.permission or access.role_permission, or run these functions.
--- Open visibility (ADR 0024, migration 0033): every role has all_projects = true today, so the rule binds again only
+-- Open visibility (ADR 0024, migration 0027): every role has all_projects = true today, so the rule binds again only
 -- when a role is limited to its projects. The same check also refuses an admin-wide key, and any admin.* key, on the default role.
 CREATE FUNCTION access.admin_wide_permission_keys() RETURNS text[]
 LANGUAGE sql STABLE PARALLEL SAFE
@@ -1148,7 +1148,7 @@ BEGIN
                    'one transaction: SET CONSTRAINTS access.role_permission_admin_wide_chk, '
                    'access.role_admin_wide_chk DEFERRED.';
   END IF;
-  -- The default role is given to every signed-in user without a role (ADR 0024, migration 0033).
+  -- The default role is given to every signed-in user without a role (ADR 0024, migration 0027).
   -- It may hold no admin right at all: no admin-wide key and no other admin.* key (admin.projects.manage).
   SELECT min(rp.role_code COLLATE "C"), min(rp.permission_key COLLATE "C") INTO v_role, v_key
     FROM access.role_permission rp
@@ -1159,7 +1159,7 @@ BEGIN
       USING ERRCODE = 'check_violation',
             DETAIL = 'Every signed-in user without a role gets the role with access.role.is_default = true, so an '
                      'admin.* key or an admin-wide key on it would give every user that admin right '
-                     '(ADR 0024, migration 0033).',
+                     '(ADR 0024, migration 0027).',
             HINT = 'Set is_default = false on the role before the grant, or remove the grant first.';
   END IF;
 END $$;
@@ -2037,7 +2037,7 @@ INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('truck',            'Truck',            'vehicle',   'truck'),
   ('generic',          'Equipment',        'other',     'generic');
 
--- Open visibility (ADR 0024, migration 0033): every role sees all projects, and viewer is the default role of a
+-- Open visibility (ADR 0024, migration 0027): every role sees all projects, and viewer is the default role of a
 -- signed-in user without a role. Per-project access comes back by setting all_projects to false again.
 INSERT INTO access.role (code, name, description, all_projects, is_default) VALUES
   ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true, false),

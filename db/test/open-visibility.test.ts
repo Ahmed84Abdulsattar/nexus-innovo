@@ -6,7 +6,7 @@ import { migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /**
- * Migration open_visibility (0033 until it merges; ADR 0024, Ahmed 2026-12-23): every signed-in user sees every project, read-only.
+ * Migration 0027_open_visibility (ADR 0024, Ahmed 2026-12-23): every signed-in user sees every project, read-only.
  * Data only: every role has all_projects, and access.user_roles() gives the default role (access.role.is_default,
  * viewer) to a user who has no other role. Permissions are unchanged, so admin keys stay with admin. Per-project
  * access comes back by setting all_projects to false again.
@@ -20,7 +20,7 @@ const MIGRATIONS = readdirSync(fileURLToPath(new URL('../migrations/', import.me
   .filter((f) => /^\d{4}_.+\.sql$/.test(f))
   .map((f) => f.replace(/\.sql$/, ''))
   .sort();
-const FROM_0033 = MIGRATIONS.slice(MIGRATIONS.findIndex((name) => /^\d{4}_open_visibility$/.test(name)));
+const FROM_OPEN_VISIBILITY = MIGRATIONS.slice(MIGRATIONS.findIndex((name) => /^\d{4}_open_visibility$/.test(name)));
 
 const GROUP = 'bbbbbbbb-0033-4000-8000-000000000001';
 const UNMAPPED_GROUP = 'bbbbbbbb-0033-4000-8000-000000000002';
@@ -35,7 +35,7 @@ const failure = (p: Promise<unknown>): Promise<PgError | undefined> =>
     (e: PgError) => ({ code: e.code, message: e.message }),
   );
 
-describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (PostgreSQL)', () => {
+describe.skipIf(testDatabaseAdminUrl === undefined)('0027_open_visibility (PostgreSQL)', () => {
   let db: TestDatabase;
   let admin: pg.Client;
 
@@ -366,8 +366,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (Postg
         );
       expect(await userRoles()).toEqual(['viewer']);
 
-      const down = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0033.length, confirmDatabase: fresh.name });
-      expect([...down.applied].sort()).toEqual(FROM_0033);
+      const down = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_OPEN_VISIBILITY.length, confirmDatabase: fresh.name });
+      expect([...down.applied].sort()).toEqual(FROM_OPEN_VISIBILITY);
       expect(await hasColumn()).toBe(false);
       expect(await roles()).toEqual([
         'admin:true',
@@ -405,7 +405,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (Postg
       await c.query(`DELETE FROM access.role WHERE code = 'extra'`);
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
-      expect(up.applied).toEqual(FROM_0033);
+      expect(up.applied).toEqual(FROM_OPEN_VISIBILITY);
       expect(await hasColumn()).toBe(true);
       expect((await roles()).every((r) => r.endsWith(':true'))).toBe(true);
       expect(await userRoles()).toEqual(['viewer']);
