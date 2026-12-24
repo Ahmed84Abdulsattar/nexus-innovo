@@ -1,72 +1,69 @@
 import { describe, expect, it } from 'vitest';
 import type {
-  BimFileApiInsert,
-  BimFileApiUpdate,
-  BimFileWorkerUpdate,
-  BimModelApiInsert,
-  BimModelApiUpdate,
-  BimModelVersionApiInsert,
-  BimModelVersionApiUpdate,
+  BimModelVersionWorkerInsert,
   BimModelVersionWorkerUpdate,
+  BimModelWorkerInsert,
+  BimModelWorkerUpdate,
+  BuildingShapeWorkerUpdate,
+  LevelShapeWorkerUpdate,
+  ZoneWorkerInsert,
+  ZoneWorkerUpdate,
 } from '../src/index.js';
 
 const ID = '00000000-0000-4000-8000-000000000001';
 
 /**
- * The write types of the model registry follow the column grants and the guards of migration 0028, so a wrong write
- * fails at compile time (`pnpm typecheck` checks the @ts-expect-error lines).
+ * The worker's write types follow the column grants and the guard of migrations 0027 and 0028 (ADR 0026: the worker
+ * writes, the API reads), so a wrong write fails at compile time (`pnpm typecheck` checks the @ts-expect-error lines).
  */
-describe('bim write types (compile-time)', () => {
-  it('allow each service its own columns and steps only', () => {
-    const model: BimModelApiInsert = { project_id: ID, kind: 'building', name: 'Tower', created_by: ID };
-    const retire: BimModelApiUpdate = { retired_at: new Date(), retired_by: ID };
-    const version: BimModelVersionApiInsert = {
+describe('bim and spatial write types (compile-time)', () => {
+  it('allow the worker its own columns and steps only', () => {
+    const model: BimModelWorkerInsert = { project_id: ID, kind: 'building', name: 'Tower', source_system: 'bim', external_id: 'x' };
+    const retire: BimModelWorkerUpdate = { retired_at: new Date() };
+    const version: BimModelVersionWorkerInsert = {
       model_id: ID,
       project_id: ID,
       version_no: 1,
-      delivery: 'blob_glb',
-      manifest: '{}',
-      created_by: ID,
+      source_version_id: 'v1',
+      delivery: 'none',
     };
-    const submit: BimModelVersionApiUpdate = { status: 'submitted', submitted_at: new Date() };
-    const claim: BimModelVersionWorkerUpdate = { status: 'checking', check_claimed_at: new Date(), check_attempts: 1 };
-    const file: BimFileApiInsert = {
-      model_version_id: ID,
-      project_id: ID,
-      role: 'model_3d',
-      relative_path: 'shell.glb',
-      content_type: 'model/gltf-binary',
-      size_bytes: 1024,
-      sha256: 'a'.repeat(64),
+    const ready: BimModelVersionWorkerUpdate = { status: 'ready', ready_at: new Date() };
+    const shape: BuildingShapeWorkerUpdate = {
+      footprint: '{}',
+      footprint_source: 'model',
+      footprint_kind: 'outline',
+      height_m: '12.5',
+      shape_source_version_id: ID,
     };
-    const uploaded: BimFileApiUpdate = { state: 'uploaded', uploaded_at: new Date() };
-    const clean: BimFileWorkerUpdate = { state: 'clean', blob_container: 'bim-served', blob_path: 'p' };
+    const level: LevelShapeWorkerUpdate = { elevation_m: '3.5', elevation_source: 'model' };
+    const zone: ZoneWorkerInsert = { project_id: ID, name: 'Room 101', source_system: 'bim', external_id: 'r1' };
+    const zoneGone: ZoneWorkerUpdate = { retired_at: new Date() };
+    expect([model, retire, version, ready, shape, level, zone, zoneGone]).toHaveLength(8);
 
-    // @ts-expect-error created_at is never chosen by the API (no backdating)
-    const backdated: BimModelApiInsert = { ...model, created_at: new Date() };
-    // @ts-expect-error the kind of a model never changes
-    const kind: BimModelApiUpdate = { kind: 'site' };
-    // @ts-expect-error a new version is always a draft
-    const born: BimModelVersionApiInsert = { ...version, status: 'ready' };
-    // @ts-expect-error the Autodesk kind comes with its own migration (P2-37)
-    const aps: BimModelVersionApiInsert = { ...version, delivery: 'aps_viewable' };
-    // @ts-expect-error only the check job makes a version ready
-    const skipped: BimModelVersionApiUpdate = { status: 'ready' };
-    // @ts-expect-error only the worker's maintenance job expires a draft
-    const expired: BimModelVersionApiUpdate = { status: 'expired' };
-    // @ts-expect-error the manifest never changes after the insert
-    const edited: BimModelVersionApiUpdate = { manifest: '{}' };
-    // @ts-expect-error the API never writes a check result
-    const report: BimModelVersionApiUpdate = { check_report: '{}' };
-    // @ts-expect-error the worker never publishes
+    // @ts-expect-error a model's kind is one of the two
+    const badKind: BimModelWorkerInsert = { project_id: ID, kind: 'campus', name: 'x' };
+    // @ts-expect-error no backdating a model
+    const backdated: BimModelWorkerInsert = { project_id: ID, kind: 'site', name: 'x', created_at: new Date() };
+    // @ts-expect-error a model never moves to another project
+    const moved: BimModelWorkerUpdate = { project_id: ID };
+    // @ts-expect-error a new version is always syncing
+    const born: BimModelVersionWorkerInsert = { ...version, status: 'ready' };
+    // @ts-expect-error a version's source id is required
+    const noSource: BimModelVersionWorkerInsert = { model_id: ID, project_id: ID, version_no: 1, delivery: 'none' };
+    // @ts-expect-error the admin states are gone
     const published: BimModelVersionWorkerUpdate = { status: 'published' };
-    // @ts-expect-error a file row starts pending
-    const born2: BimFileApiInsert = { ...file, state: 'clean' };
-    // @ts-expect-error only the check job decides clean or rejected
-    const cleaned: BimFileApiUpdate = { state: 'clean' };
-    // @ts-expect-error the declared size never changes
-    const resized: BimFileWorkerUpdate = { size_bytes: 1 };
-    expect([model, retire, version, submit, claim, file, uploaded, clean]).toHaveLength(8);
-    expect([backdated, kind, born, aps, skipped, expired, edited, report, published, born2, cleaned, resized]).toHaveLength(12);
+    // @ts-expect-error what was read from the source never changes
+    const swapped: BimModelVersionWorkerUpdate = { source_version_id: 'v2' };
+    // @ts-expect-error nobody draws an outline
+    const drawn: BuildingShapeWorkerUpdate = { footprint_source: 'drawn' };
+    // @ts-expect-error the shape fill does not rename a building
+    const renamed: BuildingShapeWorkerUpdate = { name: 'x' };
+    // @ts-expect-error nothing writes a legacy elevation
+    const legacy: LevelShapeWorkerUpdate = { elevation_m: '1', elevation_source: 'legacy' };
+    // @ts-expect-error a zone never moves to another project
+    const zoneMoved: ZoneWorkerUpdate = { project_id: ID };
+    // @ts-expect-error no person makes a zone
+    const byUser: ZoneWorkerInsert = { project_id: ID, name: 'x', created_by: ID };
+    expect([badKind, backdated, moved, born, noSource, published, swapped, drawn, renamed, legacy, zoneMoved, byUser]).toHaveLength(12);
   });
 });
