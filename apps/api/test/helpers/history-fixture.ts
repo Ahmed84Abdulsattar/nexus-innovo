@@ -9,6 +9,7 @@ import { createAppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../../src/config/env.js';
+import { usePerProjectAccess } from './per-project-access.js';
 
 /**
  * Shared data of the trend and explorer tests (S5-03, S7-01): a test database with assets in P1 and P5, rollups
@@ -58,7 +59,15 @@ export interface HistoryFixture {
   close: () => Promise<void>;
 }
 
-export async function createHistoryFixture(): Promise<HistoryFixture> {
+/**
+ * `perProjectAccess`: put the database back to per-project access first (helpers/per-project-access.ts), for the
+ * suites that test the scope rules. Without it the roles are as seeded: everyone sees every project (ADR 0024).
+ */
+export interface FixtureAccess {
+  perProjectAccess?: boolean;
+}
+
+export async function createHistoryFixture(access: FixtureAccess = {}): Promise<HistoryFixture> {
   let testDb: TestDatabase;
   let admin: pg.Client;
   let app: NestFastifyApplication;
@@ -165,6 +174,7 @@ export async function createHistoryFixture(): Promise<HistoryFixture> {
   let otherProject: string; // P5 only
 
   testDb = await createTestDatabase({ seed: true });
+  if (access.perProjectAccess) await usePerProjectAccess(testDb.adminUrl);
   admin = new pg.Client({ connectionString: testDb.adminUrl });
   await admin.connect();
   // The initial partitions start at the current month; the tests write older rollups too.

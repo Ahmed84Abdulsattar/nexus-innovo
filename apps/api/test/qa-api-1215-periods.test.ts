@@ -300,7 +300,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         allowed: true,
         retryAfterSeconds: 1,
       });
-      f = await createFixture();
+      f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
       for (const [table, step, count] of [
         ['rollup_1h', 'month', 4],
         ['rollup_5m', 'month', 4],

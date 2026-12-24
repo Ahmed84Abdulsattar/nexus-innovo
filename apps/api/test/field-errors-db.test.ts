@@ -102,7 +102,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('422 of the service checks o
   let dg: string;
 
   beforeAll(async () => {
-    fx = await createHistoryFixture();
+    fx = await createHistoryFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     dg = fx.ids.dg;
   }, 180_000);
   afterAll(async () => {

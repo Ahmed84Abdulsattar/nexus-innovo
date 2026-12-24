@@ -61,7 +61,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
   const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
   beforeAll(async () => {
-    f = await createFixture();
+    f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     await f.setSetting('data_issue.max_per_user_per_hour', 100);
     await f.setSetting('data_issue.max_per_user_per_day', 1000);
     await f.setSetting('privacy.location_reviewed_category_ids', ['18']);
