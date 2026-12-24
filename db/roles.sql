@@ -32,8 +32,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
 -- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
--- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard, bim.model_version_guard)
--- need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard, bim.model_version_guard,
+-- core.spatial_source_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
@@ -117,11 +117,17 @@ GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
 -- The worker's writes to the spatial tables (migrations 0027 and 0028, ADR 0026). The shape of a building (the light
 -- 3D blocks on the map), a level's elevation, its source and its height, and the zones: all read from the model. The
--- API has none of these. The worker cannot insert, rename or retire a building or a level (Q459), and it never
--- chooses a zone's created_at or updated_at. Nobody has DELETE.
-GRANT UPDATE (footprint, footprint_source, footprint_kind, footprint_missing_reason, base_elevation_m, height_m,
-              shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
-GRANT UPDATE (elevation_m, elevation_source, height_m) ON core.level TO nexus_worker;
+-- API has none of these. The worker also upserts and retires the buildings and levels of a model (Q459). It never
+-- chooses created_at or updated_at, and never changes the identity or the source key of a row. Nobody has DELETE.
+-- The trigger function core.spatial_source_guard (on the three tables; SQLSTATE 42501) keeps the rows apart: a worker
+-- session writes only rows whose source_system is 'bim', and an API session never writes one. So the API's phase 1
+-- grants above reach only rows that are not from the model.
+GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
+GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
+              base_elevation_m, height_m, shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
+GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source)
+  ON core.level TO nexus_worker;
+GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at, height_m, elevation_source) ON core.level TO nexus_worker;
 GRANT INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
   ON core.zone TO nexus_worker;
 GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_worker;
@@ -292,7 +298,7 @@ REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_worker;
 -- life cycle. It never chooses created_at or updated_at and never changes the identity of a row.
 -- A grant cannot name steps, so the trigger model_version_guard does (SQLSTATE 42501): only the worker writes a
 -- version, a new one is 'syncing', and the steps are syncing -> ready | failed | retired, failed -> syncing | retired,
--- ready -> superseded | retired, superseded -> retired.
+-- ready -> superseded | retired, superseded -> ready | retired.
 GRANT USAGE ON SCHEMA bim TO nexus_api, nexus_worker;
 REVOKE ALL ON bim.model, bim.model_version FROM nexus_api, nexus_worker;
 GRANT SELECT ON bim.model, bim.model_version TO nexus_api, nexus_worker;

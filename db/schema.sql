@@ -455,8 +455,9 @@ CREATE TRIGGER project_field_owner BEFORE INSERT OR UPDATE ON core.project
 -- source_system + external_id: set when a source (BIM, another platform) feeds the row; NULL when
 -- an admin created it. retired_at: never delete (CLAUDE.md rule 8).
 -- Phase 2 (migration 0027; ADR 0026): the worker fills buildings, levels and zones from the model (source_system
--- 'bim'); nobody draws or types them, and the API only reads zones and the shape columns. Names are unique among LIVE rows only (the partial unique indexes
--- below), so a retired row never blocks its name. A zone name is unique per level; NULLS NOT DISTINCT makes the
+-- 'bim'); nobody draws or types them, and the API only reads zones and the shape columns. Names are unique among LIVE rows that are
+-- not from the model (the partial unique indexes below): a retired row never blocks its name, and a row of the model
+-- is identified by its source key, so a model's own names never fail a sync. A zone name is unique per level; NULLS NOT DISTINCT makes the
 -- site-wide zones (level_id NULL) one group.
 CREATE TABLE core.building (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -497,7 +498,8 @@ CREATE TABLE core.building (
   CONSTRAINT building_footprint_kind_pair_chk CHECK ((footprint IS NULL) = (footprint_kind IS NULL)),
   CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL)
 );
-CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name) WHERE retired_at IS NULL;
+CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name)
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 CREATE TABLE core.level (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   building_id   uuid NOT NULL REFERENCES core.building(id),
@@ -518,7 +520,8 @@ CREATE TABLE core.level (
   UNIQUE (id, building_id),       -- target of core.asset's (level_id, building_id) foreign key
   CONSTRAINT level_elevation_source_pair_chk CHECK ((elevation_m IS NULL) = (elevation_source IS NULL))
 );
-CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name) WHERE retired_at IS NULL;
+CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name)
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 CREATE TABLE core.zone (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id    uuid NOT NULL REFERENCES core.project(id),
@@ -535,9 +538,61 @@ CREATE TABLE core.zone (
   UNIQUE (id, project_id)         -- target of core.asset's (zone_id, project_id) foreign key
 );
 CREATE UNIQUE INDEX zone_live_name_uq ON core.zone (project_id, level_id, name) NULLS NOT DISTINCT
-  WHERE retired_at IS NULL;
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 CREATE TRIGGER zone_touch BEFORE UPDATE ON core.zone
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- Who may write which spatial row (migration 0027; service sessions only, like the other guards): a worker session
+-- writes only rows of the model (source_system 'bim'); an API session never writes one.
+CREATE FUNCTION core.spatial_source_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_api boolean;
+  is_worker boolean;
+BEGIN
+  is_api := to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  is_worker := to_regrole('nexus_worker') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  IF NOT is_api AND NOT is_worker THEN
+    RETURN NEW;
+  END IF;
+
+  -- A login in both roles is treated as the API.
+  IF is_api THEN
+    IF NEW.source_system IS NOT DISTINCT FROM 'bim'
+       OR (TG_OP = 'UPDATE' AND OLD.source_system IS NOT DISTINCT FROM 'bim') THEN
+      RAISE EXCEPTION '%: a row of the model (source system bim) is written by the worker only (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.source_system IS DISTINCT FROM 'bim'
+     OR (TG_OP = 'UPDATE' AND OLD.source_system IS DISTINCT FROM 'bim') THEN
+    RAISE EXCEPTION '%: the worker writes only rows of the model (source system bim; docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER building_source_guard BEFORE INSERT OR UPDATE ON core.building
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+CREATE TRIGGER level_source_guard BEFORE INSERT OR UPDATE ON core.level
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+CREATE TRIGGER zone_source_guard BEFORE INSERT OR UPDATE ON core.zone
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
 
 -- ---- Asset types. Maps source type names to an icon/category. ----
 -- New source types are inserted automatically as 'generic' until an admin maps them.
@@ -1908,7 +1963,7 @@ WHERE a.retired_at IS NULL
 -- one version of it that the worker synced. The API only reads. Nexus converts nothing and stores no model bytes.
 -- Rows are retired, never deleted.
 -- status: syncing -> ready | failed | retired;  failed -> syncing | retired;  ready -> superseded | retired;
--- superseded -> retired. 'ready' is the current version of its model (at most one).
+-- superseded -> ready | retired. 'ready' is the current version of its model (at most one).
 -- delivery: 'arcgis_scene_layer', 'blob_glb' or 'none' until the Autodesk route ('aps_viewable', ADR 0025) is added by
 -- a later migration, which replaces model_version_delivery_chk and model_version_provider_ref_chk.
 -- provider_ref holds a credential NAME and never a token or a secret: only its four keys are accepted.
@@ -2028,7 +2083,7 @@ BEGIN
        ('syncing', 'ready'), ('syncing', 'failed'), ('syncing', 'retired'),
        ('failed', 'syncing'), ('failed', 'retired'),
        ('ready', 'superseded'), ('ready', 'retired'),
-       ('superseded', 'retired')) THEN
+       ('superseded', 'ready'), ('superseded', 'retired')) THEN
     RAISE EXCEPTION 'bim.model_version: status "%" to "%" is not a step of the sync (docs/06 section 3)', OLD.status, NEW.status
       USING ERRCODE = 'insufficient_privilege';
   END IF;

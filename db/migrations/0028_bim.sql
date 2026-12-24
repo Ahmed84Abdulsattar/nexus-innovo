@@ -39,8 +39,10 @@
 --     superseded  a newer version became ready
 --     retired     the file is gone from the source, or the model was retired
 --   Steps: syncing -> ready | failed | retired;  failed -> syncing (try again) | retired;
---          ready -> superseded | retired;  superseded -> retired. A new row is 'syncing'.
---   There is no step back from 'superseded' to 'ready' (Q461).
+--          ready -> superseded | retired;  superseded -> ready | retired. A new row is 'syncing'.
+--   superseded -> ready: the newest version was retired at the source and the one before it is current again (Q461).
+--   At most one version of a model is 'ready', so the worker supersedes or retires the other one first, in the same
+--   transaction.
 --
 -- Grants (db/roles.sql carries the same, re-applied after every `up`; the DO block keeps this migration self-contained).
 -- Both roles get USAGE on the schema and SELECT on the two tables.
@@ -184,7 +186,7 @@ BEGIN
        ('syncing', 'ready'), ('syncing', 'failed'), ('syncing', 'retired'),
        ('failed', 'syncing'), ('failed', 'retired'),
        ('ready', 'superseded'), ('ready', 'retired'),
-       ('superseded', 'retired')) THEN
+       ('superseded', 'ready'), ('superseded', 'retired')) THEN
     RAISE EXCEPTION 'bim.model_version: status "%" to "%" is not a step of the sync (docs/06 section 3)', OLD.status, NEW.status
       USING ERRCODE = 'insufficient_privilege';
   END IF;

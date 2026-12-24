@@ -7,15 +7,17 @@
 --   * Source system 'bim': the model registry of Nexus (migration 0028). A building and a level that a model version
 --     made carry source_system = 'bim' and an external_id built from the model id (05 section 8.5), and the
 --     site_layout row of core.project_module names it. It is a source inside Nexus, so no connector polls it.
---   * Names are unique among LIVE rows only. The three table constraints of 0001 become partial unique indexes
---     WHERE retired_at IS NULL, so a retired building, level or zone no longer blocks its name for good (rows are
---     retired and never deleted, CLAUDE.md rule 8):
+--   * Names are unique among LIVE rows that are NOT from the model. The three table constraints of 0001 become partial
+--     unique indexes WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim'. A retired building, level or
+--     zone no longer blocks its name for good (rows are retired and never deleted, CLAUDE.md rule 8). And a row of
+--     the model is identified by (source_system, external_id), which is unique since 0001: two rooms with one name on
+--     a level, or two model files with one name, are stored as the model has them, and a sync never fails on a name
+--     (Q460).
 --       - core.building  (project_id, name)             building_live_name_uq
 --       - core.level     (building_id, name)            level_live_name_uq
 --       - core.zone      (project_id, level_id, name)   zone_live_name_uq, NULLS NOT DISTINCT
 --     A zone name is now unique per level, not per project: two levels can each have a "Room 101". NULLS NOT DISTINCT
---     makes the site-wide zones (level_id NULL) one group. Names are compared exactly as stored. Whether a model's
---     rooms can share a name on one level is open (Q460): if they can, the zone sync needs this index changed.
+--     makes the site-wide zones (level_id NULL) one group. Names are compared exactly as stored.
 --   * core.zone gains updated_at (touch trigger zone_touch). Existing rows get the time of this migration: adding a
 --     column with the default now() does not rewrite the table. No created_by and no updated_by: no person makes or
 --     changes a zone (ADR 0026).
@@ -51,24 +53,37 @@
 --     (5 s) bounds the wait to GET each lock. Deploys stop the worker before migrating (runbook).
 --
 -- Grants (db/roles.sql carries the same, re-applied after every `up`). The worker writes, the API reads:
---   * nexus_worker
---       core.building  UPDATE (footprint, footprint_source, footprint_kind, footprint_missing_reason,
---                              base_elevation_m, height_m, shape_updated_at)
---       core.level     UPDATE (elevation_m, elevation_source, height_m)
+--   * nexus_worker (Q459: the model sync of P2-50 upserts buildings and levels and retires the ones that are gone)
+--       core.building  INSERT (id, project_id, name, code, bim_ref, source_system, external_id)
+--                      UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind,
+--                              footprint_missing_reason, base_elevation_m, height_m, shape_updated_at)
+--       core.level     INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id,
+--                              height_m, elevation_source)
+--                      UPDATE (name, elevation_m, sort_order, bim_ref, retired_at, height_m, elevation_source)
 --       core.zone      INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
 --                      UPDATE (level_id, name, kind, boundary, bim_ref, retired_at)
---     It cannot insert, rename or retire a building or a level yet (Q459: the model sync of P2-50 needs that).
+--     Never created_at, updated_at, or the identity or the source key of a row after the insert.
 --   * nexus_api
 --       core.zone      SELECT only: the INSERT and UPDATE of phase 1 are revoked.
 --       core.level     loses UPDATE (elevation_m). Its INSERT becomes a column list without elevation_m,
 --                      elevation_source and height_m.
 --       core.building  its INSERT becomes a column list without the shape columns. No UPDATE on them.
---     The API keeps its phase 1 grants on the other columns of core.building and core.level (Q459).
+--     The API keeps its phase 1 grants on the other columns of core.building and core.level, for rows that are not
+--     from the model (Q495: the manual work of phase 1 stays until DATOMS sends sites).
 --
--- Down: puts the three table constraints back and drops zone.updated_at and the shape columns (every footprint and
+-- Guard. A grant cannot say "only these rows" and there is no row-level security (decided), so the trigger function
+-- core.spatial_source_guard does, on core.building, core.level and core.zone, for service sessions only (membership of
+-- nexus_api or nexus_worker and not of nexus_migrator, current_user or session_user: the 0011, 0020, 0023 and 0026
+-- pattern; SECURITY INVOKER, pinned search_path; SQLSTATE 42501):
+--   * a worker session writes only rows whose source_system is 'bim' (the new row, and the old row of an UPDATE);
+--   * an API session never inserts, updates or retires a row whose source_system is 'bim'.
+-- Migrator and superuser sessions pass untouched. A login in both roles is treated as the API.
+--
+-- Down: puts the three table constraints back and drops the guard, zone.updated_at and the shape columns (every footprint and
 -- height and the source of every elevation is lost; the buildings, the levels and their elevations stay). It gives
 -- the API role its phase 1 grants back. It REFUSES, and changes nothing, while the data needs the new rules:
---   - two rows that share a name under the old rule (a retired row and a live one, or two zones on different levels);
+--   - two rows that share a name under the old rule (a retired row and a live one, two zones on different levels, or
+--     two rows of the model with one name);
 --   - any row that names the source system 'bim' (the foreign keys refuse the DELETE): buildings, levels and zones of
 --     a model, a core.project_module row. Nothing is deleted to make the down pass.
 
@@ -80,14 +95,16 @@ INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry')
 ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE core.building DROP CONSTRAINT building_project_id_name_key;
-CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name) WHERE retired_at IS NULL;
+CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name)
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 
 ALTER TABLE core.level DROP CONSTRAINT level_building_id_name_key;
-CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name) WHERE retired_at IS NULL;
+CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name)
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 
 ALTER TABLE core.zone DROP CONSTRAINT zone_project_id_name_key;
 CREATE UNIQUE INDEX zone_live_name_uq ON core.zone (project_id, level_id, name) NULLS NOT DISTINCT
-  WHERE retired_at IS NULL;
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 
 ALTER TABLE core.zone
   ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
@@ -123,6 +140,56 @@ UPDATE core.level SET elevation_source = 'legacy' WHERE elevation_m IS NOT NULL;
 ALTER TABLE core.level
   ADD CONSTRAINT level_elevation_source_pair_chk CHECK ((elevation_m IS NULL) = (elevation_source IS NULL));
 
+CREATE FUNCTION core.spatial_source_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_api boolean;
+  is_worker boolean;
+BEGIN
+  is_api := to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  is_worker := to_regrole('nexus_worker') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  IF NOT is_api AND NOT is_worker THEN
+    RETURN NEW;
+  END IF;
+
+  -- A login in both roles is treated as the API.
+  IF is_api THEN
+    IF NEW.source_system IS NOT DISTINCT FROM 'bim'
+       OR (TG_OP = 'UPDATE' AND OLD.source_system IS NOT DISTINCT FROM 'bim') THEN
+      RAISE EXCEPTION '%: a row of the model (source system bim) is written by the worker only (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.source_system IS DISTINCT FROM 'bim'
+     OR (TG_OP = 'UPDATE' AND OLD.source_system IS DISTINCT FROM 'bim') THEN
+    RAISE EXCEPTION '%: the worker writes only rows of the model (source system bim; docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER building_source_guard BEFORE INSERT OR UPDATE ON core.building
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+CREATE TRIGGER level_source_guard BEFORE INSERT OR UPDATE ON core.level
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+CREATE TRIGGER zone_source_guard BEFORE INSERT OR UPDATE ON core.zone
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN
@@ -134,9 +201,13 @@ BEGIN
     GRANT INSERT (id, building_id, name, sort_order, bim_ref, source_system, external_id) ON core.level TO nexus_api;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
-    GRANT UPDATE (footprint, footprint_source, footprint_kind, footprint_missing_reason, base_elevation_m, height_m,
-                  shape_updated_at) ON core.building TO nexus_worker;
-    GRANT UPDATE (elevation_m, elevation_source, height_m) ON core.level TO nexus_worker;
+    GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
+    GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
+                  base_elevation_m, height_m, shape_updated_at) ON core.building TO nexus_worker;
+    GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source)
+      ON core.level TO nexus_worker;
+    GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at, height_m, elevation_source)
+      ON core.level TO nexus_worker;
     GRANT INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
       ON core.zone TO nexus_worker;
     GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_worker;
@@ -165,7 +236,11 @@ END $$;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
-    REVOKE UPDATE (elevation_m) ON core.level FROM nexus_worker;
+    REVOKE INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building FROM nexus_worker;
+    REVOKE UPDATE (name, bim_ref, retired_at) ON core.building FROM nexus_worker;
+    REVOKE INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id)
+      ON core.level FROM nexus_worker;
+    REVOKE UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level FROM nexus_worker;
     REVOKE INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
       ON core.zone FROM nexus_worker;
     REVOKE UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone FROM nexus_worker;
@@ -178,6 +253,11 @@ BEGIN
     GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_api;
   END IF;
 END $$;
+
+DROP TRIGGER zone_source_guard ON core.zone;
+DROP TRIGGER level_source_guard ON core.level;
+DROP TRIGGER building_source_guard ON core.building;
+DROP FUNCTION core.spatial_source_guard();
 
 ALTER TABLE core.level DROP COLUMN height_m, DROP COLUMN elevation_source;
 ALTER TABLE core.building
