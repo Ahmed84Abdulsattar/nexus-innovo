@@ -28,6 +28,9 @@ export interface ProjectScopeOptions {
  * - everybody else sees only rows whose project is in their project ids (rows without a project never match);
  * - a user with no projects sees nothing (never "no filter").
  * Pass the column that holds the project id (`p.id` when the table is core.project).
+ *
+ * Open visibility (ADR 0024): today every role has all_projects and a user without a role is a viewer, so the first
+ * case is the only one in use. Keep calling this everywhere: per-project access comes back by data, not by code.
  */
 export function projectScope<DB, TB extends keyof DB>(
   access: AccessContext,
