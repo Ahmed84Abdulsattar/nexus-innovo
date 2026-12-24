@@ -158,7 +158,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     const access = {
       userId,
       roles: ['leadership'] as const,
-      permissions: new Set(PERMISSION_KEYS),
+      // Leadership reads all projects and is no all-projects admin (no branch (c), event-scope.ts).
+      permissions: new Set(PERMISSION_KEYS.filter((k) => k !== 'admin.projects.manage')),
       allProjects: true,
       projectIds: new Set<string>(),
     };
@@ -182,6 +183,52 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     await admin.query('RESET max_parallel_workers_per_gather');
     const plan = rows.map((r) => r['QUERY PLAN']).join('\n  ');
     report.push(`EXPLAIN, ${name}:\n  ${plan}`);
+
+    // EXPERIMENT (P1-FLAKE-FIX, removed before the end): execution time of variants, without per-node timing.
+    const from = (query.parameters as unknown[]).find(
+      (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v),
+    );
+    const extra = '$' + String(query.parameters.length + 1);
+    const bounded = query.sql.replaceAll(
+      'r.occurred_at = e.occurred_at)',
+      `r.occurred_at = e.occurred_at AND r.occurred_at >= ${extra}::timestamptz)`,
+    );
+    const variants: [string, string[], string, unknown[]][] = [
+      ['as is', [], query.sql, query.parameters as unknown[]],
+      ['work_mem 16MB', ["SET work_mem = '16MB'"], query.sql, query.parameters as unknown[]],
+      ['event_read time bound', [], bounded, [...query.parameters, from]],
+      [
+        'event_read time bound, work_mem 16MB',
+        ["SET work_mem = '16MB'"],
+        bounded,
+        [...query.parameters, from],
+      ],
+    ];
+    for (const [label, sets, text, params] of variants) {
+      await admin.query('SET max_parallel_workers_per_gather = 0');
+      for (const set of sets) await admin.query(set);
+      const ms: number[] = [];
+      let last: string[] = [];
+      for (let i = 0; i < 9; i++) {
+        const res = await admin.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF) ${text}`,
+          params,
+        );
+        last = res.rows.map((r) => r['QUERY PLAN']);
+        const line = last.find((l) => l.startsWith('Execution Time')) ?? '';
+        ms.push(Number(/([\d.]+) ms/.exec(line)?.[1]));
+      }
+      await admin.query('RESET work_mem');
+      await admin.query('RESET max_parallel_workers_per_gather');
+      ms.sort((a, b) => a - b);
+      const shape = last.filter((l) =>
+        /Join|Hash|Batches|Scan on event_read|Scan using event_read|Subplans/.test(l),
+      );
+      report.push(
+        `VARIANT ${name} | ${label}: execution min ${String(ms[0])} ms, median ${String(ms[4])} ms, max ${String(ms[8])} ms` +
+          `\n  ${shape.join('\n  ')}`,
+      );
+    }
     return plan;
   }
 
@@ -415,7 +462,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       `server: ${server.rows.map((r) => `${r.name}=${r.setting}${r.unit ?? ''}`).join(', ')}`,
     );
     const name = 'unread count, leadership, every bell event read one by one';
-    await explainLeadershipUnreadCount(`${name} (first run)`);
     for (let i = 0; i < 5; i++) await t.get('/v1/events/unread-count', 'leadership');
     await explainLeadershipUnreadCount(`${name} (warm)`);
     await measure(
