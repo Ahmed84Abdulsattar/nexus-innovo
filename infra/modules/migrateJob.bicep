@@ -76,7 +76,7 @@ var entraEnv = databaseAuth == 'entra'
 // While the server has a password administrator (password logins on) and the job signs in with Entra, the job
 // gives that login ADMIN OPTION on the three Nexus roles, so the emergency way back can grant them
 // (db/src/admin/role-bootstrap.ts, grantAdminOption). No password administrator (prod, and dev once password
-// logins are off): nothing is granted, and the job takes back what an earlier run gave (revokeAdminOption).
+// logins are off): nothing is granted, and the job takes back what an earlier run gave (revokeAdminMembership).
 var adminLoginEnv = databaseAuth == 'entra' && localLogins
   ? [envValue('DATABASE_PASSWORD_ADMIN_LOGIN', postgresAdminLogin)]
   : []

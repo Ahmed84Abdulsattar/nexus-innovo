@@ -81,7 +81,7 @@ export async function assertMayMigrate(
 }
 
 /**
- * The same checks BEFORE the server-wide steps of a run (the role bootstrap and the grants, role-bootstrap.ts), so
+ * The same checks BEFORE the server-wide steps of a run (the role bootstrap, role-bootstrap.ts), so
  * a wrong APP_ENV or a missing --confirm-database stops the run with nothing changed. Run as the administrator
  * connection; it leaves the connection in the role it had.
  *
@@ -94,9 +94,11 @@ export async function assertMayMigrate(
  *    database on this machine);
  *  - this login may not SET ROLE to nexus_migrator yet (its first run on a server whose roles it created itself
  *    or another login created). The role bootstrap gives it that right.
- * In both cases the caller runs assertMayMigrate right after the role bootstrap, as nexus_migrator. The role
- * bootstrap is idempotent and names nothing of APP_ENV, so a refusal that comes only then leaves the three
- * roles and the database rights of every Nexus database, and nothing else.
+ * In both cases the caller runs assertMayMigrate right after the role bootstrap (bootstrapRoles) and before any
+ * grant, as nexus_migrator (prepareRoles, `afterRoles`). The role bootstrap is idempotent and names nothing of
+ * APP_ENV, so a refusal that comes only then leaves the three roles, this login's right to SET ROLE to
+ * nexus_migrator and the database rights of every Nexus database, and nothing else: no app login and no
+ * administrator login was made a member of anything.
  */
 export async function assertMayMigrateBeforeRoles(
   client: pg.Client,

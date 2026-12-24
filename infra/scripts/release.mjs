@@ -543,7 +543,7 @@ export function createRelease(
       for (const line of server.passwordLogins) log(`WARNING, accepted: ${line}`);
       if (entry(state.job.env, 'DATABASE_PASSWORD_ADMIN_LOGIN') !== undefined) {
         log('WARNING, accepted: the migrate job gives the password administrator ADMIN OPTION');
-        log('on the Nexus roles. Take it back after the way back (section 7, last step).');
+        log('on the Nexus roles. The job takes it back after the way back (section 7, step 3.4).');
       }
       log('Unset it and turn password logins off again as soon as Entra works.');
       log('**********************************************************************');

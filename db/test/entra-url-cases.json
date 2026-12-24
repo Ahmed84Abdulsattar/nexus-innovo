@@ -1,5 +1,5 @@
 {
-  "//": "Database URLs of the entra mode (DATABASE_AUTH=entra): one list for the two places that hold the rules, so they cannot drift apart. db/test/entra-auth.test.ts runs it through assertEntraUrl (db/src/entra-auth.ts, parseEntraUrl) and checks the message; infra/scripts/release.test.mjs runs it through databaseUrlIsSafe (infra/scripts/release.mjs). Add a case here, never in one of the two tests. Every value is made up; none is a secret.",
+  "//": "Database URLs of the entra mode (DATABASE_AUTH=entra): one list for the two places that hold the rules, so they cannot drift apart. db/test/entra-auth.test.ts runs it through assertEntraUrl (db/src/entra-auth.ts, parseEntraUrl) and checks the message; infra/scripts/release.test.mjs runs it through databaseUrlIsSafe (infra/scripts/release.mjs). Add a case here, never in one of the two tests. Every value is made up; none is a secret. <password> stands for a made-up password that each test puts in before use: a URL with a password written out is what the secret scan of the repository looks for (.gitleaks.toml).",
   "good": [
     {
       "name": "the URL the templates write",
@@ -25,7 +25,7 @@
   "bad": [
     {
       "name": "a password in the URL",
-      "url": "postgresql://id-nexus-dev-api:made-up-value@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full",
+      "url": "postgresql://id-nexus-dev-api:<password>@psql-nexus-dev.postgres.database.azure.com:5432/nexus?sslmode=verify-full",
       "message": "must not hold a password"
     },
     {

@@ -12,7 +12,7 @@ import {
   parseAdminLogin,
   parseAppLogins,
   prepareRoles,
-  revokeAdminOption,
+  revokeAdminMembership,
   type NexusRoleNames,
 } from '../src/admin/role-bootstrap.js';
 import { testDatabaseAdminUrl } from '../src/testing.js';
@@ -535,19 +535,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the role steps of the migra
     });
   });
 
-  describe('revokeAdminOption (S-2: after the way back)', () => {
-    it('takes back the ADMIN OPTION this login gave, and nothing else', async () => {
+  describe('revokeAdminMembership (S-2: after the way back)', () => {
+    it('L1: takes back the whole membership this login gave WITH ADMIN OPTION, and nothing else', async () => {
       await grantAppRoles(migClient, logins, seams);
       await grantAdminOption(migClient, padmin, seams);
-      // A grant by somebody else: the administrator used its right once. It is no dependency of ours once revoked.
+      // While the grant stands the administrator may work as nexus_migrator (the way back needs that).
+      await as(padmin, async () => {
+        await su.query(`SET ROLE "${roles.migrator}"`);
+        await su.query('RESET ROLE');
+      });
       const lines: string[] = [];
       const log = (line: string): void => void lines.push(line);
-      expect(await revokeAdminOption(migClient, { ...seams, log })).toEqual(roleList);
+      expect(await revokeAdminMembership(migClient, { ...seams, log })).toEqual(roleList);
       expect(lines).toEqual(
-        roleList.map((role) => `took ADMIN OPTION on ${role} back from a login that DATABASE_PASSWORD_ADMIN_LOGIN no longer names`),
+        roleList.map(
+          (role) =>
+            `took the membership of ${role} (with ADMIN OPTION) back from a login that DATABASE_PASSWORD_ADMIN_LOGIN no longer names`,
+        ),
       );
-      // The right to grant is gone; the app memberships and the creator's own rows are untouched.
-      expect((await memberships([padmin])).map((m) => m.admin)).toEqual([false, false, false]);
+      // Nothing is left of it: no membership row at all, so neither the right to grant nor the right to SET ROLE.
+      // The app memberships and the creator's own rows are untouched.
+      expect(await memberships([padmin])).toEqual([]);
+      for (const role of roleList) {
+        await expect(as(padmin, () => su.query(`SET ROLE "${role}"`)), role).rejects.toThrow(
+          /permission denied to set role/,
+        );
+        const may = await root.query<{ member: boolean; set: boolean }>(
+          `SELECT pg_has_role($1, $2, 'MEMBER') AS member, pg_has_role($1, $2, 'SET') AS set`,
+          [padmin, role],
+        );
+        expect(may.rows[0], role).toEqual({ member: false, set: false });
+      }
       expect(await memberships([api, worker])).toEqual(appGrants);
       const login = await makeRole(`nexus_test_after_${suffix}`, 'LOGIN');
       await expect(as(padmin, () => su.query(`GRANT "${roles.api}" TO "${login}"`))).rejects.toThrow(
@@ -557,7 +575,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the role steps of the migra
 
       // A second run finds nothing.
       lines.length = 0;
-      expect(await revokeAdminOption(migClient, { ...seams, log })).toEqual([]);
+      expect(await revokeAdminMembership(migClient, { ...seams, log })).toEqual([]);
       expect(lines).toEqual([]);
     });
 
@@ -567,15 +585,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the role steps of the migra
       const appLogin = await makeRole(`nexus_test_pwlogin_${suffix}`, 'LOGIN');
       await as(padmin, () => su.query(`GRANT "${roles.api}" TO "${appLogin}"`));
       const lines: string[] = [];
-      const revoked = await revokeAdminOption(migClient, { ...seams, log: (line) => void lines.push(line) });
+      const revoked = await revokeAdminMembership(migClient, { ...seams, log: (line: string) => void lines.push(line) });
       expect(revoked).toEqual([roles.migrator, roles.worker]);
       expect(lines.filter((line) => line.startsWith('NOT taken back'))).toHaveLength(1);
-      expect(lines.join(' ')).toMatch(/Drop the password logins of the apps first/);
+      // L2: the line says how to get out when password logins are already off.
+      expect(lines.join(' ')).toMatch(/turn them on again, drop the two logins, turn them off, then run the job again/);
+      // What could not be taken back is whole: the administrator still holds nexus_api WITH ADMIN OPTION.
+      expect(await memberships([padmin])).toEqual([{ role: roles.api, member: padmin, grantor: mig, admin: true }]);
       expect(lines.join(' ')).not.toContain(padmin);
       expect(await memberships([appLogin])).toEqual([{ role: roles.api, member: appLogin, grantor: padmin, admin: false }]);
       // Once that login is gone, the next run finishes the job.
       await root.query(`REVOKE "${roles.api}" FROM "${appLogin}" GRANTED BY "${padmin}"`);
-      expect(await revokeAdminOption(migClient, seams)).toEqual([roles.api]);
+      expect(await revokeAdminMembership(migClient, seams)).toEqual([roles.api]);
     });
 
     it('prepareRoles takes it back only when asked and no administrator login is named', async () => {
@@ -583,11 +604,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the role steps of the migra
       await prepareRoles(migClient, { appLogins: logins, ...seams });
       await migClient.query('RESET ROLE');
       expect(await memberships([padmin])).toEqual(adminGrants);
-      await prepareRoles(migClient, { appLogins: logins, adminLogin: padmin, takeBackAdminOption: true, ...seams });
+      await prepareRoles(migClient, { appLogins: logins, adminLogin: padmin, takeBackAdminMembership: true, ...seams });
       await migClient.query('RESET ROLE');
       expect(await memberships([padmin])).toEqual(adminGrants);
-      await prepareRoles(migClient, { appLogins: logins, takeBackAdminOption: true, ...seams });
-      expect((await memberships([padmin])).map((m) => m.admin)).toEqual([false, false, false]);
+      await prepareRoles(migClient, { appLogins: logins, takeBackAdminMembership: true, ...seams });
+      expect(await memberships([padmin])).toEqual([]);
+      expect(await memberships([api, worker])).toEqual(appGrants);
     });
   });
 
@@ -627,6 +649,53 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('the role steps of the migra
       expect(await memberships([api, worker, padmin])).toEqual([]);
       const who = await migClient.query<{ current: string }>('SELECT current_user AS current');
       expect(who.rows[0]?.current).toBe(roles.migrator);
+    });
+
+    it('L3: afterRoles runs as nexus_migrator between the roles and the grants; a refusal there leaves only the roles', async () => {
+      // An earlier run gave the administrator its membership: a refused run must not take it back either.
+      await grantAdminOption(migClient, padmin, seams);
+      let seen: string | undefined;
+      const refusal = new Error('refused after the role steps');
+      for (const options of [
+        { appLogins: logins, adminLogin: padmin },
+        { appLogins: logins, takeBackAdminMembership: true },
+      ]) {
+        const lines: string[] = [];
+        await expect(
+          prepareRoles(migClient, {
+            ...options,
+            ...seams,
+            log: (line: string) => void lines.push(line),
+            afterRoles: async () => {
+              seen = (await migClient.query<{ u: string }>('SELECT current_user AS u')).rows[0]?.u;
+              throw refusal;
+            },
+          }),
+        ).rejects.toBe(refusal);
+        expect(seen).toBe(roles.migrator);
+        // No grant and no take-back happened, and nothing was logged.
+        expect(lines).toEqual([]);
+        expect(await memberships([api, worker])).toEqual([]);
+        expect(await memberships([padmin])).toEqual(adminGrants);
+        // The session is the login again.
+        expect((await migClient.query<{ u: string }>('SELECT current_user AS u')).rows[0]?.u).toBe(mig);
+      }
+      // What remains is the role bootstrap: the three roles, and this login may SET ROLE to nexus_migrator only.
+      const left = await root.query<{ rolname: string; rolcanlogin: boolean; may_set: boolean }>(
+        `SELECT rolname, rolcanlogin, pg_has_role($2, oid, 'SET') AS may_set FROM pg_roles
+          WHERE rolname = ANY ($1::text[]) ORDER BY rolname`,
+        [roleList, mig],
+      );
+      expect(left.rows).toEqual(
+        roleList.map((rolname) => ({ rolname, rolcanlogin: false, may_set: rolname === roles.migrator })),
+      );
+
+      // A run that is let through then does the grants.
+      let ran = false;
+      await prepareRoles(migClient, { appLogins: logins, ...seams, afterRoles: async () => void (ran = true) });
+      expect(ran).toBe(true);
+      expect(await memberships([api, worker])).toEqual(appGrants);
+      expect((await migClient.query<{ u: string }>('SELECT current_user AS u')).rows[0]?.u).toBe(roles.migrator);
     });
 
     it('a problem with a login stops it before anything is granted, and names every problem', async () => {

@@ -838,7 +838,14 @@ test('S-1, RL-1: what check() says about the server, in dev and in prod', async 
 });
 
 test('T-5: databaseUrlIsSafe and parseEntraUrl of @nexus/db agree on one list of URLs', () => {
-  const cases = JSON.parse(readFileSync(new URL('../../db/test/entra-url-cases.json', import.meta.url), 'utf8'));
+  // <password> in the file stands for a made-up password (the note in the file says why).
+  const cases = JSON.parse(
+    readFileSync(new URL('../../db/test/entra-url-cases.json', import.meta.url), 'utf8').replaceAll(
+      '<password>',
+      'made-up-value',
+    ),
+  );
+  assert.ok(cases.bad.some((c) => /:made-up-value@/.test(c.url)), 'the case of a password in the URL is there');
   assert.ok(cases.good.length >= 4 && cases.bad.length >= 20);
   for (const { name, url } of cases.good) assert.equal(databaseUrlIsSafe(url), true, `good: ${name}`);
   for (const { name, url } of cases.bad) assert.equal(databaseUrlIsSafe(url), false, `bad: ${name}`);

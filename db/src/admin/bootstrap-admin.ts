@@ -46,6 +46,16 @@ export function parseBootstrapAdminGroupId(raw: string | undefined): string | un
 }
 
 /**
+ * The one rule for "an admin role", used to decide the bootstrap and to read it back: a role that may manage
+ * users (ADMIN_PERMISSION, $1) in all projects. Since migration 0022 an admin-wide key cannot be on a role
+ * without all projects, so both conditions name the same roles; the rule is kept whole in one place.
+ */
+const ADMIN_ROLES_SQL = `SELECT r.code
+         FROM access.role r
+         JOIN access.role_permission rp ON rp.role_code = r.code
+        WHERE rp.permission_key = $1 AND r.all_projects`;
+
+/**
  * Adds the first admin group mapping when there is none. Runs as the current role of `client` (nexus_migrator in
  * migrate()), in one transaction with its audit row: both are written or neither.
  *
@@ -66,14 +76,7 @@ export async function bootstrapAdminGroup(
   await client.query('BEGIN');
   try {
     await client.query('SELECT pg_advisory_xact_lock($1)', [BOOTSTRAP_ADMIN_LOCK.toString()]);
-    const roles = await client.query<{ code: string }>(
-      `SELECT r.code
-         FROM access.role r
-         JOIN access.role_permission rp ON rp.role_code = r.code
-        WHERE rp.permission_key = $1 AND r.all_projects
-        ORDER BY r.code`,
-      [ADMIN_PERMISSION],
-    );
+    const roles = await client.query<{ code: string }>(`${ADMIN_ROLES_SQL} ORDER BY code`, [ADMIN_PERMISSION]);
     const adminRoles = roles.rows.map((r) => r.code);
     const existing = await client.query<{ entra_group_id: string; role_code: string }>(
       `SELECT entra_group_id::text AS entra_group_id, role_code
@@ -149,15 +152,16 @@ export async function bootstrapAdminGroup(
 }
 
 /**
- * What the database holds after the run, in the words of the log: every group mapped to a role that may manage
- * users (the same rows as the read-back query of docs/runbooks/entra-app-registration.md section 6). Group ids and
- * role codes only: no group name, no user.
+ * What the database holds after the run, in the words of the log: every group mapped to an admin role, by the
+ * same rule as the bootstrap itself (ADMIN_ROLES_SQL), so the two can never disagree about who is an admin. Group
+ * ids and role codes only: no group name, no user. docs/runbooks/entra-app-registration.md section 6 quotes
+ * these lines.
  */
 export async function readBackAdminGroups(client: pg.Client): Promise<string[]> {
   const rows = await client.query<{ entra_group_id: string; role_code: string }>(
     `SELECT gr.entra_group_id::text AS entra_group_id, gr.role_code
        FROM access.group_role gr
-      WHERE gr.role_code IN (SELECT role_code FROM access.role_permission WHERE permission_key = $1)
+      WHERE gr.role_code IN (${ADMIN_ROLES_SQL})
       ORDER BY gr.role_code, gr.entra_group_id`,
     [ADMIN_PERMISSION],
   );

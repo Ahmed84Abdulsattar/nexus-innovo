@@ -27,7 +27,7 @@ export {
   parseAdminLogin,
   parseAppLogins,
   prepareRoles,
-  revokeAdminOption,
+  revokeAdminMembership,
   type AppLogins,
 } from './role-bootstrap.js';
 export {

@@ -228,11 +228,12 @@ export async function adminLoginProblem(
 ): Promise<string | null> {
   const serverAdminRole = seams.serverAdminRole ?? SERVER_ADMIN_ROLE;
   if ((await adminLoginState(client, adminLogin, serverAdminRole)) !== 'not_administrator') return null;
-  return (
-    `The login named by ${ADMIN_LOGIN_SETTING} is not an administrator login of this server (it cannot log in, or is not a member of ${serverAdminRole}). ` +
-    'Nothing was granted to it. Only the password administrator of the server may be named there; the template sets it (docs/runbooks/database-entra-auth.md section 7).'
-  );
+  return notAnAdministrator(serverAdminRole);
 }
+
+const notAnAdministrator = (serverAdminRole: string): string =>
+  `The login named by ${ADMIN_LOGIN_SETTING} is not an administrator login of this server (it cannot log in, or is not a member of ${serverAdminRole}). ` +
+  'Nothing was granted to it. Only the password administrator of the server may be named there; the template sets it (docs/runbooks/database-entra-auth.md section 7).';
 
 // ---------------------------------------------------------------------------------------------
 // The steps
@@ -344,6 +345,10 @@ export async function grantAppRoles(
  * infra/scripts/app-logins.sh as the administrator; docs/runbooks/database-entra-auth.md section 7) could not
  * grant the roles. Run after bootstrapRoles, as the administrator connection. Idempotent.
  *
+ * The grant is a membership WITH ADMIN OPTION, so while it stands that login may also SET ROLE to the three roles.
+ * The way back needs that (in the password mode the administrator runs the migrations as nexus_migrator);
+ * revokeAdminMembership takes the whole membership away again.
+ *
  * Throws, and grants nothing, when the login exists but is not an administrator login of the server
  * (adminLoginProblem). Grants nothing, and says so through `log`, when the login does not exist on this server,
  * is the login of this connection, or holds everything already. Returns what it granted.
@@ -357,9 +362,10 @@ export async function grantAdminOption(
   const log = options.log ?? ((): void => undefined);
   const granted: string[] = [];
   await withBootstrapLock(client, async () => {
-    const problem = await adminLoginProblem(client, adminLogin, options);
-    if (problem !== null) throw new Error(problem);
-    const state = await adminLoginState(client, adminLogin, options.serverAdminRole ?? SERVER_ADMIN_ROLE);
+    // Read once, under the lock: the same answer decides the refusal and what is logged.
+    const serverAdminRole = options.serverAdminRole ?? SERVER_ADMIN_ROLE;
+    const state = await adminLoginState(client, adminLogin, serverAdminRole);
+    if (state === 'not_administrator') throw new Error(notAnAdministrator(serverAdminRole));
     if (state === 'absent') {
       log(`the login named by ${ADMIN_LOGIN_SETTING} was not found on this server: nothing granted`);
       return;
@@ -397,18 +403,21 @@ export async function grantAdminOption(
 }
 
 /**
- * The other direction of grantAdminOption (review S-2): takes ADMIN OPTION on the three Nexus roles back from
- * every login this login gave it to. migrate() runs it when the job signs in with Entra and names no password
- * administrator any more, which is the state after the way back is closed and password logins are off again
- * (docs/runbooks/database-entra-auth.md section 7, step 3). Only the grantor can take a grant back, and nobody
- * can sign in as the migrate identity by hand, so the job does it.
+ * The other direction of grantAdminOption (review S-2): takes back every membership WITH ADMIN OPTION of the three
+ * Nexus roles that this login granted to another login. migrate() runs it when the job signs in with Entra and
+ * names no password administrator any more, which is the state after the way back is closed and password logins
+ * are off again (docs/runbooks/database-entra-auth.md section 7, step 3). Only the grantor can take a grant back,
+ * and nobody can sign in as the migrate identity by hand, so the job does it.
  *
- * It touches nothing but its own grants: memberships granted by another role stay, and so does the plain
- * membership (only the right to grant the role goes). It never uses CASCADE: when the login has itself granted a
- * role (the password logins of the apps still exist), PostgreSQL refuses, nothing changes, and a line says what to
- * do. That is not an error of the migration. Idempotent. Returns the roles it was taken back on.
+ * The whole membership goes, not only the right to grant: a plain member of nexus_migrator could still SET ROLE
+ * to it and work as the owner of every table. It touches nothing but its own grants WITH ADMIN OPTION: the
+ * memberships of the app logins (granted without it) and memberships granted by another role stay.
+ *
+ * It never uses CASCADE: when the login has itself granted a role (the password logins of the apps still exist),
+ * PostgreSQL refuses, nothing changes, and a line says what to do. That is not an error of the migration.
+ * Idempotent. Returns the roles it was taken back on.
  */
-export async function revokeAdminOption(
+export async function revokeAdminMembership(
   client: pg.Client,
   options: RoleBootstrapSeams & { log?: ((message: string) => void) | undefined } = {},
 ): Promise<string[]> {
@@ -418,7 +427,7 @@ export async function revokeAdminOption(
   await withBootstrapLock(client, async () => {
     const res = await client.query<{ role: string; statement: string }>(
       `SELECT r.rolname AS role,
-              format('REVOKE ADMIN OPTION FOR %I FROM %I GRANTED BY %I', r.rolname, m.rolname, current_user) AS statement
+              format('REVOKE %I FROM %I GRANTED BY %I', r.rolname, m.rolname, current_user) AS statement
        FROM pg_auth_members a
        JOIN pg_roles r ON r.oid = a.roleid
        JOIN pg_roles m ON m.oid = a.member
@@ -433,13 +442,17 @@ export async function revokeAdminOption(
         await client.query(row.statement);
       } catch (error) {
         log(
-          `NOT taken back: ADMIN OPTION on ${row.role}, held by a login that ${ADMIN_LOGIN_SETTING} no longer names (${reasonOf(error)}). ` +
-            'Drop the password logins of the apps first, then run the job again (docs/runbooks/database-entra-auth.md section 7, step 3).',
+          `NOT taken back: the membership of ${row.role} (with ADMIN OPTION), held by a login that ${ADMIN_LOGIN_SETTING} no longer names (${reasonOf(error)}). ` +
+            'The password logins of the apps (nexus_api_login, nexus_worker_login) still exist and only that login can drop them. ' +
+            'If password logins are already off: turn them on again, drop the two logins, turn them off, then run the job again ' +
+            '(docs/runbooks/database-entra-auth.md section 7, step 3).',
         );
         continue;
       }
       revoked.push(row.role);
-      log(`took ADMIN OPTION on ${row.role} back from a login that ${ADMIN_LOGIN_SETTING} no longer names`);
+      log(
+        `took the membership of ${row.role} (with ADMIN OPTION) back from a login that ${ADMIN_LOGIN_SETTING} no longer names`,
+      );
     }
   });
   return revoked;
@@ -451,10 +464,16 @@ export interface PrepareRolesOptions extends RoleBootstrapSeams {
   /** DATABASE_AUTH=entra, `up` only: the password administrator login of the server, when it has one. */
   adminLogin?: string | undefined;
   /**
-   * DATABASE_AUTH=entra, `up`, and no administrator login named: take back the ADMIN OPTION this login gave
-   * earlier (revokeAdminOption). Ignored when `adminLogin` is set.
+   * DATABASE_AUTH=entra, `up`, and no administrator login named: take back the memberships WITH ADMIN OPTION this
+   * login gave earlier (revokeAdminMembership). Ignored when `adminLogin` is set.
    */
-  takeBackAdminOption?: boolean | undefined;
+  takeBackAdminMembership?: boolean | undefined;
+  /**
+   * Runs as nexus_migrator after the role bootstrap and BEFORE any grant or take-back. migrate() puts the
+   * environment checks here (assertMayMigrate), so a refusal leaves the three roles and the database rights and
+   * nothing else: no login was made a member of anything. When it throws, the session is the login again.
+   */
+  afterRoles?: (() => Promise<unknown>) | undefined;
   log?: ((message: string) => void) | undefined;
 }
 
@@ -463,16 +482,19 @@ export interface PrepareRolesOptions extends RoleBootstrapSeams {
  *
  *   1. the checks that change nothing: both app logins exist (entraRolesProblem), and the administrator login,
  *      when it exists, is an administrator of the server (adminLoginProblem). A problem stops the run here;
- *   2. bootstrapRoles: the three roles, this login may SET ROLE, the rights on the database;
- *   3. grantAppRoles and grantAdminOption, only when the caller names the logins. migrate() names them only for
- *      `up` with DATABASE_AUTH=entra: taking a migration back grants nothing. With no administrator login named
- *      there, revokeAdminOption takes back what an earlier run gave;
- *   4. SET ROLE nexus_migrator. The caller's connection stays in that role.
+ *   2. bootstrapRoles: the three roles, this login may SET ROLE, the rights on the database. Idempotent, and the
+ *      same in every environment;
+ *   3. `afterRoles`, as nexus_migrator: the caller's last word before anything is granted;
+ *   4. as the login again: grantAppRoles and grantAdminOption, only when the caller names the logins. migrate()
+ *      names them only for `up` with DATABASE_AUTH=entra: taking a migration back grants nothing. With no
+ *      administrator login named there, revokeAdminMembership takes back what an earlier run gave;
+ *   5. SET ROLE nexus_migrator. The caller's connection stays in that role.
  */
 export async function prepareRoles(client: pg.Client, options: PrepareRolesOptions = {}): Promise<void> {
   const { appLogins, adminLogin } = options;
   const log = options.log ?? ((): void => undefined);
   const seams: RoleBootstrapSeams = { roles: options.roles, serverAdminRole: options.serverAdminRole };
+  const asMigrator = `SET ROLE ${quoteIdent((options.roles ?? NEXUS_ROLES).migrator)}`;
   const problems = [
     appLogins !== undefined ? await entraRolesProblem(client, appLogins) : null,
     adminLogin !== undefined ? await adminLoginProblem(client, adminLogin, seams) : null,
@@ -480,13 +502,21 @@ export async function prepareRoles(client: pg.Client, options: PrepareRolesOptio
   if (problems.length > 0) throw new Error(problems.join(' '));
 
   await bootstrapRoles(client, seams);
+  if (options.afterRoles !== undefined) {
+    await client.query(asMigrator);
+    try {
+      await options.afterRoles();
+    } finally {
+      await client.query('RESET ROLE');
+    }
+  }
   if (appLogins !== undefined) {
     for (const granted of await grantAppRoles(client, appLogins, seams)) log(`granted ${granted}`);
   }
   if (adminLogin !== undefined) {
     for (const granted of await grantAdminOption(client, adminLogin, { ...seams, log })) log(`granted ${granted}`);
-  } else if (options.takeBackAdminOption === true) {
-    await revokeAdminOption(client, { ...seams, log });
+  } else if (options.takeBackAdminMembership === true) {
+    await revokeAdminMembership(client, { ...seams, log });
   }
-  await client.query(`SET ROLE ${quoteIdent((options.roles ?? NEXUS_ROLES).migrator)}`);
+  await client.query(asMigrator);
 }

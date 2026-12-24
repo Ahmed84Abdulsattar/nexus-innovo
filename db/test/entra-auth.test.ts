@@ -25,7 +25,10 @@ const AZURE_URL = 'postgresql://id-nexus-dev-api@psql-nexus-dev.postgres.databas
 const HOUR = 60 * 60_000;
 
 /** Good and bad URLs of the entra mode, shared with infra/scripts/release.test.mjs (see the note in the file). */
-const URL_CASES = JSON.parse(readFileSync(new URL('./entra-url-cases.json', import.meta.url), 'utf8')) as {
+const URL_CASES = JSON.parse(
+  // <password> in the file stands for a made-up password (the note in the file says why).
+  readFileSync(new URL('./entra-url-cases.json', import.meta.url), 'utf8').replaceAll('<password>', 'made-up-value'),
+) as {
   good: { name: string; url: string }[];
   bad: { name: string; url: string; message: string }[];
 };

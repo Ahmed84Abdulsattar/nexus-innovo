@@ -86,8 +86,8 @@ export interface MigrateResult {
  * owned by it and the SECURITY DEFINER partition functions can do their job.
  *
  * Order of an `up`: settings checked, connect, environment checks where this login can already read the marker
- * (nothing changed yet), role steps, environment checks as nexus_migrator, migrations, marker, db/roles.sql, the
- * first admin group. A `down` creates the roles when missing and grants nothing.
+ * (nothing changed yet), the three roles, environment checks as nexus_migrator, the grants, migrations, marker,
+ * db/roles.sql, the first admin group. A `down` creates the roles when missing and grants nothing.
  */
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   const log = options.log ?? ((): void => undefined);
@@ -130,15 +130,22 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       // this login can read the marker already (assertMayMigrateBeforeRoles says when it cannot).
       await withBootstrapLock(client, () => assertMayMigrateBeforeRoles(client, { env: upEnv, ...environment }));
     }
-    // The roles, the grants, then SET ROLE nexus_migrator (role-bootstrap.ts).
-    // With Entra sign-in and no password administrator named, the job takes back the ADMIN OPTION an earlier run
-    // gave one (after the way back; role-bootstrap.ts revokeAdminOption).
-    await prepareRoles(client, { appLogins, adminLogin, takeBackAdminOption: grants, log });
-    if (upEnv !== undefined) {
-      // The same checks again as the owner of the marker, which can always read it. Read (and the first-use checks)
-      // under the same lock as the role bootstrap; see markEnvironment for the write.
-      await withBootstrapLock(client, () => assertMayMigrate(client, { env: upEnv, ...environment }));
-    }
+    // The roles, then the environment checks once more, then the grants, then SET ROLE nexus_migrator
+    // (role-bootstrap.ts prepareRoles). The checks run as the owner of the marker, which can always read it, and
+    // before any grant: a refusal that comes only here (the first run of this login on a server) leaves the three
+    // roles and the database rights, and no membership. Read under the same lock as the role bootstrap; see
+    // markEnvironment for the write.
+    // With Entra sign-in and no password administrator named, the job takes back the memberships WITH ADMIN OPTION
+    // an earlier run gave one (after the way back; role-bootstrap.ts revokeAdminMembership).
+    await prepareRoles(client, {
+      appLogins,
+      adminLogin,
+      takeBackAdminMembership: grants,
+      ...(upEnv !== undefined
+        ? { afterRoles: () => withBootstrapLock(client, () => assertMayMigrate(client, { env: upEnv, ...environment })) }
+        : {}),
+      log,
+    });
 
     const before = await appliedMigrations(client);
     await runner({
