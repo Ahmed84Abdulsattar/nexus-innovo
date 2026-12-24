@@ -1,88 +1,58 @@
 import type { Insertable, Updateable } from 'kysely';
-import type { BimElementLink, BimFile, BimModel, BimModelVersion } from './types.js';
+import type { BimModel, BimModelVersion, CoreBuilding, CoreLevel, CoreZone } from './types.js';
 
 /**
- * What each service may write to the model registry (schema `bim`, migration 0028; docs/06 section 3 item 22). The
- * column grants and the triggers `model_version_guard` and `file_guard` refuse anything else at run time (42501);
- * these types make a wrong insert or update fail at compile time first. They follow the grants column by column
- * (`db/test/bim.test.ts` checks the grants, `db/test/bim-types.test.ts` these types).
+ * What the worker may write to the model registry (schema `bim`, migration 0028) and to the spatial tables
+ * (migration 0027); docs/06 section 3 items 21 and 22. ADR 0026: these are read copies that the worker fills from the
+ * model. The API has SELECT only, so there is no API write type. The column grants and the trigger
+ * `model_version_guard` refuse anything else at run time (42501); these types make a wrong insert or update fail at
+ * compile time first. They follow the grants column by column (`db/test/bim.test.ts` and
+ * `db/test/spatial-phase2.test.ts` check the grants, `db/test/bim-types.test.ts` these types).
  *
- * Nobody deletes: a model, a version and an element link are retired.
+ * Nobody deletes: a model, a version and a zone are retired.
  */
 
-/** A model. Never `created_at` or `updated_at` (no backdating); `kind` and the project never change. */
-export type BimModelApiInsert = Pick<Insertable<BimModel>, 'id' | 'project_id' | 'building_id' | 'name' | 'created_by'> & {
+/** A model. Never `created_at` or `updated_at` (no backdating); `kind`, the project and the source key never change. */
+export type BimModelWorkerInsert = Pick<
+  Insertable<BimModel>,
+  'id' | 'project_id' | 'building_id' | 'name' | 'source_system' | 'external_id'
+> & {
   kind: 'building' | 'site';
 };
-export type BimModelApiUpdate = Pick<Updateable<BimModel>, 'building_id' | 'name' | 'current_version_id' | 'retired_at' | 'retired_by'>;
+export type BimModelWorkerUpdate = Pick<Updateable<BimModel>, 'building_id' | 'name' | 'current_version_id' | 'retired_at'>;
 
-/** A new version is always a draft: there is no `status` here. What the admin declared never changes afterwards. */
-export type BimModelVersionApiInsert = Pick<
+/** A new version is always `syncing`: there is no `status` here. What was read from the source never changes afterwards. */
+export type BimModelVersionWorkerInsert = Pick<
   Insertable<BimModelVersion>,
-  'id' | 'model_id' | 'project_id' | 'version_no' | 'provider_ref' | 'georeference' | 'manifest' | 'note' | 'created_by'
+  'id' | 'model_id' | 'project_id' | 'version_no' | 'source_version_id' | 'provider_ref'
 > & {
   delivery: 'arcgis_scene_layer' | 'blob_glb' | 'none';
 };
 /**
- * The API's steps of the state diagram (05 section 10.1): submit a draft, publish a `ready` or `superseded` version,
- * supersede, and retire (a `ready`, `published`, `superseded` or `failed` version). Never `checking`, `ready` or
- * `failed`: those are the check job's. Never `expired`: the worker's maintenance job expires a draft.
+ * The steps of the sync: `syncing` to `ready`, `failed` or `retired`; `failed` back to `syncing` or to `retired`;
+ * `ready` to `superseded` or `retired`; `superseded` to `retired`. The trigger checks the step itself.
  */
-export type BimModelVersionApiUpdate = Pick<
-  Updateable<BimModelVersion>,
-  'submitted_at' | 'published_by' | 'published_at' | 'retired_by' | 'retired_at'
-> & {
-  status?: 'submitted' | 'published' | 'superseded' | 'retired';
-};
-/** The check job: the claim, the result and the report, for a version it is checking. And the maintenance job: draft to expired. */
-export type BimModelVersionWorkerUpdate = Pick<
-  Updateable<BimModelVersion>,
-  'check_report' | 'check_claimed_at' | 'check_attempts' | 'checked_at'
-> & {
-  status?: 'checking' | 'ready' | 'failed' | 'submitted' | 'expired';
+export type BimModelVersionWorkerUpdate = Pick<Updateable<BimModelVersion>, 'failure_reason' | 'ready_at' | 'retired_at'> & {
+  status?: 'syncing' | 'ready' | 'failed' | 'superseded' | 'retired';
 };
 
-/** A file row starts `pending`: there is no `state` here. Only while its version is a draft. */
-export type BimFileApiInsert = Pick<
-  Insertable<BimFile>,
-  | 'id'
-  | 'model_version_id'
-  | 'project_id'
-  | 'relative_path'
-  | 'level_ref'
-  | 'content_type'
-  | 'size_bytes'
-  | 'sha256'
-  | 'blob_container'
-  | 'blob_path'
+/** The shape of a building, read from the model. Never its name, its project or its identity. */
+export type BuildingShapeWorkerUpdate = Pick<
+  Updateable<CoreBuilding>,
+  'footprint' | 'footprint_missing_reason' | 'base_elevation_m' | 'height_m' | 'shape_updated_at' | 'shape_source_version_id'
 > & {
-  role: 'model_3d';
-};
-export type BimFileApiUpdate = Pick<Updateable<BimFile>, 'blob_container' | 'blob_path' | 'uploaded_at'> & {
-  state?: 'uploaded';
-};
-/** Only while the version is `checking`, and only for a file that is `uploaded`. */
-export type BimFileWorkerUpdate = Pick<Updateable<BimFile>, 'reject_reason' | 'blob_container' | 'blob_path'> & {
-  state?: 'clean' | 'rejected';
+  footprint_source?: 'model' | null;
+  footprint_kind?: 'outline' | 'bounding_box' | null;
 };
 
-export type BimElementLinkApiInsert = Pick<
-  Insertable<BimElementLink>,
-  | 'id'
-  | 'model_id'
-  | 'project_id'
-  | 'element_key'
-  | 'category'
-  | 'level_id'
-  | 'zone_id'
-  | 'asset_id'
-  | 'first_version_id'
-  | 'last_seen_version_id'
-  | 'created_by'
-> & {
-  key_kind: 'revit_unique_id' | 'ifc_guid' | 'source_element_id';
+/** A level's elevation, with its source in the same statement (both set or both null), and its height. */
+export type LevelShapeWorkerUpdate = Pick<Updateable<CoreLevel>, 'elevation_m' | 'height_m'> & {
+  elevation_source?: 'model' | null;
 };
-export type BimElementLinkApiUpdate = Pick<
-  Updateable<BimElementLink>,
-  'category' | 'level_id' | 'zone_id' | 'asset_id' | 'last_seen_version_id' | 'retired_at'
+
+/** A zone read from the model's rooms and areas. Never `created_at` or `updated_at`. */
+export type ZoneWorkerInsert = Pick<
+  Insertable<CoreZone>,
+  'id' | 'project_id' | 'level_id' | 'name' | 'kind' | 'boundary' | 'bim_ref' | 'source_system' | 'external_id'
 >;
+export type ZoneWorkerUpdate = Pick<Updateable<CoreZone>, 'level_id' | 'name' | 'kind' | 'boundary' | 'bim_ref' | 'retired_at'>;

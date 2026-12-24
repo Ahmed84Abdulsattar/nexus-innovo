@@ -26,14 +26,12 @@ export type * from './types.js';
 export type { DataIssueApiInsert, DataIssueApiUpdate } from './data-issues.js';
 export type { ProjectModuleApiInsert, ProjectModuleApiUpdate } from './project-module.js';
 export type {
-  BimElementLinkApiInsert,
-  BimElementLinkApiUpdate,
-  BimFileApiInsert,
-  BimFileApiUpdate,
-  BimFileWorkerUpdate,
-  BimModelApiInsert,
-  BimModelApiUpdate,
-  BimModelVersionApiInsert,
-  BimModelVersionApiUpdate,
+  BimModelVersionWorkerInsert,
   BimModelVersionWorkerUpdate,
+  BimModelWorkerInsert,
+  BimModelWorkerUpdate,
+  BuildingShapeWorkerUpdate,
+  LevelShapeWorkerUpdate,
+  ZoneWorkerInsert,
+  ZoneWorkerUpdate,
 } from './bim.js';
