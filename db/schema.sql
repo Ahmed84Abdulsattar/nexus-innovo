@@ -1187,7 +1187,9 @@ BEGIN
                      '(docs/08 section 3, open question Q115, migration 0022).';
     END IF;
   ELSIF TG_TABLE_NAME = 'role_permission' THEN
-    IF NEW.permission_key = ANY (v_keys) THEN
+    -- The role row is locked for every key the checks read: an admin-wide key (all_projects) and any admin.* key
+    -- (is_default, ADR 0024). A concurrent change of the role then waits, and is checked after this grant commits.
+    IF NEW.permission_key = ANY (v_keys) OR starts_with(NEW.permission_key, 'admin.') THEN
       PERFORM 1 FROM access.role r WHERE r.code = NEW.role_code FOR SHARE;
     END IF;
   END IF;

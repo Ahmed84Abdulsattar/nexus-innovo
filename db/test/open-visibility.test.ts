@@ -252,6 +252,61 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (Postg
     });
   });
 
+  describe('concurrent writers (an admin.* grant and is_default on the same role)', () => {
+    /** Waits until `pid` is blocked on a lock. */
+    const waitBlocked = async (pid: number): Promise<void> => {
+      for (let i = 0; i < 100; i++) {
+        const r = await admin.query(`SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`, [pid]);
+        if (r.rows[0]?.wait_event_type === 'Lock') return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(`backend ${pid} never waited for a lock`);
+    };
+    const grant = `INSERT INTO access.role_permission VALUES ('site_user', 'admin.projects.manage')`;
+    const makeDefault = `UPDATE access.role SET is_default = true WHERE code = 'site_user'`;
+
+    /** `first` runs and stays open; `second` must wait for it, then fail with 23514 once `first` commits. */
+    const race = async (first: string, second: string): Promise<void> => {
+      // No default role to start with, so that site_user may become it (at most one).
+      await admin.query(`UPDATE access.role SET is_default = false WHERE code = 'viewer'`);
+      const a = await connect('nexus_migrator');
+      const b = await connect('nexus_migrator');
+      try {
+        const bPid = (await b.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+        await a.query('BEGIN');
+        await a.query(first);
+        await b.query('BEGIN');
+        const late = failure(b.query(second));
+        await waitBlocked(bPid);
+        await a.query('COMMIT');
+        const e = await late;
+        expect(e?.code, e?.message).toBe('23514');
+        expect(e?.message).toBe(
+          'Q115: the default role "site_user" may not hold the admin permission "admin.projects.manage"',
+        );
+      } finally {
+        await b.query('ROLLBACK').catch(() => undefined);
+        await a.query('ROLLBACK').catch(() => undefined);
+        await a.end();
+        await b.end();
+        // Undo what the first transaction committed, and put the seed back.
+        await admin.query(
+          `DELETE FROM access.role_permission WHERE role_code = 'site_user' AND permission_key = 'admin.projects.manage'`,
+        );
+        await admin.query(`UPDATE access.role SET is_default = false WHERE code = 'site_user'`);
+        await admin.query(`UPDATE access.role SET is_default = true WHERE code = 'viewer'`);
+      }
+    };
+
+    it('grant first: an is_default = true of another transaction waits, then is refused', async () => {
+      await race(grant, makeDefault);
+    });
+
+    it('is_default = true first: a grant of another transaction waits, then is refused', async () => {
+      await race(makeDefault, grant);
+    });
+  });
+
   describe('per-project access comes back by data', () => {
     it('all_projects = false on the roles to limit passes, and the 0022 rule binds them again', async () => {
       await rolledBack(async (c) => {
@@ -322,9 +377,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0033_open_visibility (Postg
         'viewer:false',
       ]);
       expect(await userRoles()).toEqual([]);
+      const descriptions = await c.query<{ code: string; description: string }>(
+        `SELECT code, description FROM access.role WHERE code IN ('project_manager', 'site_user', 'viewer') ORDER BY code`,
+      );
+      expect(descriptions.rows).toEqual([
+        {
+          code: 'project_manager',
+          description: 'Assigned projects, read + explorer; receives and resolves data issue reports',
+        },
+        { code: 'site_user', description: 'Assigned projects, read' },
+        { code: 'viewer', description: 'Assigned projects, limited read' },
+      ]);
+      // The 0022 guard is back: it locks the role row for an admin-wide key only.
+      const guard = await c.query<{ src: string }>(
+        `SELECT prosrc AS src FROM pg_proc WHERE oid = 'access.admin_wide_role_guard()'::regprocedure`,
+      );
+      expect(guard.rows[0]!.src).not.toContain('starts_with');
       // The 0022 rule is as before: a limited role may not hold an admin-wide key.
       const e = await failure(c.query(`INSERT INTO access.role_permission VALUES ('viewer', 'audit.read')`));
       expect(e?.message).toMatch(/^Q115: role "viewer" may not hold/);
+
+      // Up opens the three named roles only, so that down restores exactly those: another limited role stops it.
+      await c.query(`INSERT INTO access.role (code, name, all_projects) VALUES ('extra', 'Extra', false)`);
+      const refused = await failure(migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' }));
+      expect(refused?.message).toContain('role(s) extra still have all_projects = false');
+      expect(await hasColumn()).toBe(false);
+      await c.query(`DELETE FROM access.role WHERE code = 'extra'`);
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(up.applied).toEqual(FROM_0033);

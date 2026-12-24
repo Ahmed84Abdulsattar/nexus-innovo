@@ -4,11 +4,16 @@
 -- so "0033" here, in db/schema.sql, the docs and ADR 0024 means "the open_visibility migration". It depends only
 -- on migrations 0001 to 0025 (access.role, access.user_roles() of 0001 and the Q115 functions of 0022).
 --
--- Every signed-in, active user sees every project, read-only. Who the users will be is not settled, so this changes
+-- Every signed-in, active user sees every project, read-only except for one thing: reporting a data issue
+-- (data_issue.report, POST /v1/data-issues), which every role holds, the default role included (decision Q495:
+-- the phase 1 data issue reports stay). Who the users will be is not settled, so this changes
 -- DATA only: the scope mechanism (access.role.all_projects, access.project_access, withProjectScope in the API,
 -- the route decorators) stays as it is, and per-project access comes back by changing these rows again.
 --
---   * access.role.all_projects = true on every role. The Q115 rule of migration 0022 (an admin-wide key needs a role
+--   * access.role.all_projects = true on every role: set on project_manager, site_user and viewer, the only limited
+--     roles that the migrations before this one create (roles are made by migrations only: the API cannot write
+--     access.role). Up names them so that down puts back exactly what up changed, and up FAILS if another limited
+--     role exists, instead of opening a role that down would not restore. The Q115 rule of migration 0022 (an admin-wide key needs a role
 --     with all projects) still holds: only admin holds those keys. Permissions are NOT changed: a viewer still has
 --     no admin key, so every admin screen, change and sync action stays admin-only. Rows without a project (unlinked
 --     assets) stay with the all-projects admin, because that needs admin.projects.manage too.
@@ -22,6 +27,9 @@
 --     admin-wide key or any other admin.* key (admin.projects.manage): that would give every Innovo account that
 --     admin right. The three constraint triggers of 0022 run it on every write to access.role and
 --     access.role_permission, as before.
+--   * access.admin_wide_role_guard() (the trigger function of 0022) locks the role row FOR SHARE also when the
+--     granted key is an admin.* key, so a grant of admin.projects.manage and a concurrent is_default = true on the
+--     same role cannot both pass: the second waits and is refused.
 --   * access.role.description of project_manager, site_user and viewer no longer says "Assigned projects".
 --
 -- To restore per-project access later (data only, no code): set all_projects back to false on the roles to limit
@@ -32,8 +40,8 @@
 -- No grant changes: nexus_api already reads access.role and may execute access.user_roles(); it cannot write
 -- access.role. The UPDATEs fire the 0022 triggers (they pass) and NOTIFY nexus_access, so API caches drop.
 --
--- Down: puts all_projects back to the phase 1 seed (false on project_manager, site_user and viewer; refused by 0022
--- if one of them was given an admin-wide key since), restores the two functions and drops the column.
+-- Down: puts all_projects back to false on the three roles that up opened (refused by 0022 if one of them was given
+-- an admin-wide key since), puts their descriptions back, restores the three functions and drops the column.
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -85,6 +93,39 @@ BEGIN
   END IF;
 END $$;
 
+CREATE OR REPLACE FUNCTION access.admin_wide_role_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_keys text[] := access.admin_wide_permission_keys();
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'Q115: change access reference data at READ COMMITTED (this transaction is %)',
+      upper(current_setting('transaction_isolation'))
+      USING ERRCODE = 'object_not_in_prerequisite_state',
+            DETAIL = 'At a stricter level the admin-wide check reads an old snapshot, so two concurrent changes of '
+                     'access.role and access.role_permission could both pass (migration 0022).';
+  END IF;
+  -- Nested IFs: a field of NEW or OLD exists only on its own table.
+  IF TG_TABLE_NAME = 'permission' THEN
+    IF OLD.key = ANY (v_keys) AND NEW.key IS DISTINCT FROM OLD.key THEN
+      RAISE EXCEPTION 'Q115: the admin-wide permission key "%" cannot be renamed (to "%")', OLD.key, NEW.key
+        USING ERRCODE = 'check_violation',
+              HINT = 'Replace access.admin_wide_permission_keys() with the new key first, in the same migration '
+                     '(docs/08 section 3, open question Q115, migration 0022).';
+    END IF;
+  ELSIF TG_TABLE_NAME = 'role_permission' THEN
+    -- The role row is locked for every key the checks read: an admin-wide key (all_projects) and any admin.* key
+    -- (is_default, ADR 0024). A concurrent change of the role then waits, and is checked after this grant commits.
+    IF NEW.permission_key = ANY (v_keys) OR starts_with(NEW.permission_key, 'admin.') THEN
+      PERFORM 1 FROM access.role r WHERE r.code = NEW.role_code FOR SHARE;
+    END IF;
+  END IF;
+  PERFORM access.assert_admin_wide_roles();
+  RETURN NULL;
+END $$;
+
 CREATE OR REPLACE FUNCTION access.user_roles(p_user_id uuid, p_group_ids uuid[])
 RETURNS SETOF text LANGUAGE sql STABLE AS $$
   WITH own AS (
@@ -97,7 +138,18 @@ RETURNS SETOF text LANGUAGE sql STABLE AS $$
   SELECT code FROM access.role WHERE is_default AND NOT EXISTS (SELECT 1 FROM own)
 $$;
 
-UPDATE access.role SET all_projects = true WHERE NOT all_projects;
+UPDATE access.role SET all_projects = true WHERE code IN ('project_manager', 'site_user', 'viewer');
+DO $$
+DECLARE
+  v_left text;
+BEGIN
+  SELECT string_agg(code, ', ' ORDER BY code COLLATE "C") INTO v_left FROM access.role WHERE NOT all_projects;
+  IF v_left IS NOT NULL THEN
+    RAISE EXCEPTION 'open_visibility: role(s) % still have all_projects = false', v_left
+      USING HINT = 'This migration opens project_manager, site_user and viewer only, so that its down restores '
+                   'exactly those. Add the other role(s) to both lists of this migration (up and down).';
+  END IF;
+END $$;
 UPDATE access.role SET is_default = true WHERE code = 'viewer';
 
 UPDATE access.role SET description = 'All projects, read + explorer; receives and resolves data issue reports'
@@ -111,6 +163,37 @@ SET LOCAL lock_timeout = DEFAULT;
 
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION access.admin_wide_role_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_keys text[] := access.admin_wide_permission_keys();
+BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'Q115: change access reference data at READ COMMITTED (this transaction is %)',
+      upper(current_setting('transaction_isolation'))
+      USING ERRCODE = 'object_not_in_prerequisite_state',
+            DETAIL = 'At a stricter level the admin-wide check reads an old snapshot, so two concurrent changes of '
+                     'access.role and access.role_permission could both pass (migration 0022).';
+  END IF;
+  -- Nested IFs: a field of NEW or OLD exists only on its own table.
+  IF TG_TABLE_NAME = 'permission' THEN
+    IF OLD.key = ANY (v_keys) AND NEW.key IS DISTINCT FROM OLD.key THEN
+      RAISE EXCEPTION 'Q115: the admin-wide permission key "%" cannot be renamed (to "%")', OLD.key, NEW.key
+        USING ERRCODE = 'check_violation',
+              HINT = 'Replace access.admin_wide_permission_keys() with the new key first, in the same migration '
+                     '(docs/08 section 3, open question Q115, migration 0022).';
+    END IF;
+  ELSIF TG_TABLE_NAME = 'role_permission' THEN
+    IF NEW.permission_key = ANY (v_keys) THEN
+      PERFORM 1 FROM access.role r WHERE r.code = NEW.role_code FOR SHARE;
+    END IF;
+  END IF;
+  PERFORM access.assert_admin_wide_roles();
+  RETURN NULL;
+END $$;
 
 CREATE OR REPLACE FUNCTION access.user_roles(p_user_id uuid, p_group_ids uuid[])
 RETURNS SETOF text LANGUAGE sql STABLE AS $$
