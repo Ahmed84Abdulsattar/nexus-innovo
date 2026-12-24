@@ -47,3 +47,40 @@ export const configResponseSchema = z.object({
   featureFlags: z.record(z.string(), z.boolean()),
 });
 export type ConfigResponse = z.infer<typeof configResponseSchema>;
+
+// ---- Phase 2: the building shape settings of the maps (P2-48, openapi-phase2.yaml `ClientConfig`) ----
+
+export const BUILDING_SHAPES_MIN_SCALE_MIN = 500;
+export const BUILDING_SHAPES_MIN_SCALE_MAX = 1_000_000;
+export const BUILDING_SHAPES_MAX_PROJECTS_MIN = 1;
+export const BUILDING_SHAPES_MAX_PROJECTS_MAX = 20;
+
+/**
+ * Settings of the building shapes on the maps. They come from the API's environment with defaults
+ * (`MAP_BUILDING_SHAPES_MIN_SCALE`, `MAP_BUILDING_SHAPES_MAX_PROJECTS`); the web app never hard-codes them.
+ */
+export const buildingShapesConfigSchema = z.object({
+  /** The portfolio map shows building outlines only when its scale is closer than 1 to this number. */
+  portfolioMinScale: z
+    .number()
+    .int()
+    .min(BUILDING_SHAPES_MIN_SCALE_MIN)
+    .max(BUILDING_SHAPES_MIN_SCALE_MAX),
+  /** And only when at most this many projects are in view. */
+  portfolioMaxProjects: z
+    .number()
+    .int()
+    .min(BUILDING_SHAPES_MAX_PROJECTS_MIN)
+    .max(BUILDING_SHAPES_MAX_PROJECTS_MAX),
+});
+export type BuildingShapesConfig = z.infer<typeof buildingShapesConfigSchema>;
+
+/**
+ * GET /v1/config as phase 2 answers it: the phase 1 answer plus `arcgis.buildingShapes`. It is its own schema
+ * until P2-48a builds the field, so that the phase 1 endpoint and its readers are not changed by this file.
+ */
+export const clientConfigSchema = z.object({
+  ...configResponseSchema.shape,
+  arcgis: configResponseSchema.shape.arcgis.extend({ buildingShapes: buildingShapesConfigSchema }),
+});
+export type ClientConfig = z.infer<typeof clientConfigSchema>;

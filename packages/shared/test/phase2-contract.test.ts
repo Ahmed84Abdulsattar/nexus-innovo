@@ -134,6 +134,24 @@ function propertyNames(schema: z.ZodType): string[] {
 }
 
 const ID = '0193a7c2-0000-7000-8000-0000000000a1';
+/**
+ * The two model access answers that openapi-phase2.yaml keeps as schemas marked "not built (ADR 0026)". The YAML
+ * has no example of them any more, so the cases that still guard their shape use these.
+ */
+const SCENE_LAYER_ACCESS = {
+  delivery: 'arcgis_scene_layer',
+  versionId: '0193a7c2-0000-7000-8000-0000000000e7',
+  serviceUrl: 'https://services.arcgis.com/EXAMPLE/arcgis/rest/services/EXAMPLE_B01/SceneServer',
+  token: 'EXAMPLE-NOT-A-REAL-TOKEN',
+  expiresAt: '2027-01-14T10:33:00Z',
+};
+const BLOB_ACCESS = {
+  delivery: 'blob_glb',
+  versionId: '0193a7c2-0000-7000-8000-0000000000e3',
+  baseUrl: 'https://api.nexus.example/v1/model-content/0193a7c2-0000-7000-8000-0000000000e3/',
+  ticket: 'EXAMPLE-NOT-A-REAL-TICKET',
+  expiresAt: '2027-01-14T10:13:00Z',
+};
 const ID2 = '0193a7c2-0000-7000-8000-0000000000a2';
 const AT = '2027-01-14T10:02:11Z';
 const SHA = '3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a';
@@ -302,6 +320,45 @@ describe('the contract lists', () => {
     ];
     for (const [ours, theirs] of pairs) expect([...ours]).toEqual(theirs);
 
+    // P2-48 and ADR 0026. A value that can be null lists null last in the YAML.
+    const nullable: [readonly string[], unknown][] = [
+      [shared.ELEVATION_SOURCES, enumOf('Level', 'properties', 'elevationSource')],
+      [shared.LEVEL_SLICE_MISSING_REASONS, enumOf('Level', 'properties', 'sliceMissing')],
+      [shared.FOOTPRINT_SOURCES, enumOf('BuildingShape', 'properties', 'footprintSource')],
+      [shared.FOOTPRINT_KINDS, enumOf('BuildingShape', 'properties', 'footprintKind')],
+      [
+        shared.FOOTPRINT_MISSING_REASONS,
+        enumOf('BuildingShape', 'properties', 'footprintMissingReason'),
+      ],
+    ];
+    for (const [ours, theirs] of nullable) expect([...ours, null]).toEqual(theirs);
+    const plain: [readonly string[], unknown][] = [
+      [shared.BUILDING_SHAPE_DISPLAYS, enumOf('BuildingShape', 'properties', 'display')],
+      [shared.BUILDING_SHAPE_MISSING, enumOf('BuildingShape', 'properties', 'missing', 'items')],
+      [shared.SYNC_NOT_SHOWN_KINDS, enumOf('SyncNotShownItem', 'properties', 'kind')],
+      [shared.SYNC_NOT_SHOWN_REASONS, enumOf('SyncNotShownItem', 'properties', 'reason')],
+    ];
+    for (const [ours, theirs] of plain) expect([...ours]).toEqual(theirs);
+    // The access answers of the YAML are the three delivery kinds that have a 3D part.
+    const accessRefs = at(
+      openapi.paths['/v1/projects/{projectId}/models/{modelId}/access']?.['post'],
+      'responses',
+      '200',
+      'content',
+      'application/json',
+      'schema',
+      'oneOf',
+    ) as { $ref: string }[];
+    const accessKinds = accessRefs.map((ref) =>
+      at(
+        openapi.components.schemas[ref.$ref.split('/').pop() as string],
+        'properties',
+        'delivery',
+        'const',
+      ),
+    );
+    expect(accessKinds).toEqual(shared.MODEL_DELIVERIES.filter((d) => d !== 'none'));
+
     const columns = openapi.components.schemas['MaterialsColumnMap']?.['properties'] as Json;
     const columnFields = (columns['columns'] as Json)['properties'] as Json;
     expect([...shared.MATERIAL_COLUMN_FIELDS].sort()).toEqual(Object.keys(columnFields).sort());
@@ -390,6 +447,93 @@ describe('modules: the live fields, the modules list and the overview', () => {
     });
     refuses(shared.integrationSourceSchema, { sourceSystem: 'datoms', sourceName: 'A source' });
   });
+
+  it('integration health: what a sync could not show, and why (ADR 0026)', () => {
+    const body = example('GET /v1/admin/integrations/health 200');
+    answerCase(shared.integrationHealthNotShownSchema, body);
+    const details = at((body['jobs'] as Json[])[1], 'lastRun', 'details') as Json;
+    answerCase(shared.syncNotShownDetailsSchema, details);
+    const item = (details['notShown'] as Json[])[0] as Json;
+    answerCase(shared.syncNotShownItemSchema, item);
+    expect(item['kind']).toBe('building_shape');
+    refuses(shared.syncNotShownItemSchema, { ...item, reason: 'because' });
+    refuses(shared.syncNotShownItemSchema, { ...item, kind: 'camera' });
+    refuses(shared.syncNotShownItemSchema, without(item, 'projectId'));
+    refuses(shared.syncNotShownItemSchema, without(item, 'name'));
+    accepts(shared.syncNotShownItemSchema, { ...item, projectId: null, name: null });
+    refuses(shared.syncNotShownItemSchema, { ...item, name: 'x'.repeat(301) });
+    // The list is cut at the limit; the count says how many there are.
+    const full = Array.from({ length: shared.SYNC_NOT_SHOWN_MAX }, () => item);
+    accepts(shared.syncNotShownDetailsSchema, {
+      notShown: full,
+      notShownCount: 250,
+      notShownTruncated: true,
+    });
+    refuses(shared.syncNotShownDetailsSchema, { notShown: [...full, item] });
+    refuses(shared.syncNotShownDetailsSchema, { notShownCount: -1 });
+    refuses(shared.syncNotShownDetailsSchema, { notShownTruncated: 'yes' });
+    // A job of phase 1, or one that never ran, has none of it.
+    accepts(shared.integrationHealthNotShownSchema, {
+      jobs: [{ job: 'live_poll', lastRun: null }],
+    });
+    const health = at(
+      openapi.paths['/v1/admin/integrations/health']?.['get'],
+      'responses',
+      '200',
+      'content',
+      'application/json',
+      'schema',
+      'properties',
+      'jobs',
+      'items',
+      'properties',
+      'lastRun',
+      'properties',
+      'details',
+      'properties',
+    ) as Json;
+    expect(Object.keys(health).sort()).toEqual(
+      Object.keys(shared.syncNotShownDetailsSchema.shape).sort(),
+    );
+    expect(at(health, 'notShown', 'maxItems')).toBe(shared.SYNC_NOT_SHOWN_MAX);
+    expect(component('SyncNotShownItem', 'properties', 'name', 'maxLength')).toBe(
+      shared.SYNC_NOT_SHOWN_NAME_MAX,
+    );
+    expect(component('SyncNotShownItem', 'required')).toEqual(
+      Object.keys(shared.syncNotShownItemSchema.shape),
+    );
+  });
+
+  it('client configuration: the phase 1 answer plus the building shape settings (P2-48)', () => {
+    const body = example('GET /v1/config 200');
+    answerCase(shared.clientConfigSchema, body);
+    // The phase 1 schema reads the same answer and drops the addition.
+    accepts(shared.configResponseSchema, body);
+    expect(shared.configResponseSchema.parse(body).arcgis).not.toHaveProperty('buildingShapes');
+    const arcgis = body['arcgis'] as Json;
+    const shapes = arcgis['buildingShapes'] as Json;
+    answerCase(shared.buildingShapesConfigSchema, shapes);
+    refuses(shared.clientConfigSchema, { ...body, arcgis: without(arcgis, 'buildingShapes') });
+    refuses(shared.buildingShapesConfigSchema, without(shapes, 'portfolioMinScale'));
+    refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMinScale: 499 });
+    refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMinScale: 1_000_001 });
+    refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMinScale: 10000.5 });
+    refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMaxProjects: 0 });
+    refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMaxProjects: 21 });
+    const yaml = (name: string, key: string): unknown =>
+      component('BuildingShapesConfig', 'properties', name, key);
+    expect(yaml('portfolioMinScale', 'minimum')).toBe(shared.BUILDING_SHAPES_MIN_SCALE_MIN);
+    expect(yaml('portfolioMinScale', 'maximum')).toBe(shared.BUILDING_SHAPES_MIN_SCALE_MAX);
+    expect(yaml('portfolioMaxProjects', 'minimum')).toBe(shared.BUILDING_SHAPES_MAX_PROJECTS_MIN);
+    expect(yaml('portfolioMaxProjects', 'maximum')).toBe(shared.BUILDING_SHAPES_MAX_PROJECTS_MAX);
+    // Every required key of the YAML is a required key here, at each depth.
+    expect(component('ClientConfig', 'required')).toEqual(
+      Object.keys(shared.clientConfigSchema.shape),
+    );
+    expect(component('ClientConfig', 'properties', 'arcgis', 'required')).toEqual(
+      Object.keys(shared.clientConfigSchema.shape.arcgis.shape),
+    );
+  });
 });
 
 describe('spatial: buildings, levels and zones', () => {
@@ -400,6 +544,128 @@ describe('spatial: buildings, levels and zones', () => {
     answerCase(shared.buildingSchema, building);
     answerCase(shared.levelSchema, (building['levels'] as Json[])[0] as Json);
     refuses(shared.levelSchema, { id: ID, name: 'L02', sortOrder: 3 });
+  });
+
+  it('building shapes: the four sample buildings, and what a shape and a level must carry (P2-48)', () => {
+    const items = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
+    expect(items.map((b) => (b['shape'] as Json)['display'])).toEqual([
+      'slices',
+      'block',
+      'slices',
+      'none',
+    ]);
+    for (const building of items) {
+      answerCase(shared.buildingSchema, building);
+      answerCase(shared.buildingShapeSchema, building['shape'] as Json);
+      for (const level of building['levels'] as Json[]) answerCase(shared.levelSchema, level);
+    }
+    const building = items[0] as Json;
+    const shape = building['shape'] as Json;
+    const level = (building['levels'] as Json[])[0] as Json;
+    const slice = level['slice'] as Json;
+    answerCase(shared.levelSliceSchema, slice);
+
+    // Every key the YAML requires is required here, and no other.
+    expect([...(component('BuildingShape', 'required') as string[])].sort()).toEqual(
+      Object.keys(shared.buildingShapeSchema.shape).sort(),
+    );
+    for (const key of component('BuildingShape', 'required') as string[]) {
+      refuses(shared.buildingShapeSchema, without(shape, key));
+    }
+    for (const key of component('Level', 'required') as string[]) {
+      refuses(shared.levelSchema, without(level, key));
+    }
+    accepts(shared.levelSchema, without(level, 'arcgisLevelValue'));
+    for (const key of component('LevelSlice', 'required') as string[]) {
+      refuses(shared.levelSliceSchema, without(slice, key));
+    }
+    expect(component('Building', 'required')).toEqual(['id', 'name', 'levels', 'shape']);
+    refuses(shared.buildingSchema, without(building, 'shape'));
+    refuses(shared.buildingSchema, without(building, 'levels'));
+
+    // Nobody draws an outline or types an elevation (ADR 0026).
+    refuses(shared.buildingShapeSchema, { ...shape, footprintSource: 'drawn' });
+    refuses(shared.levelSchema, { ...level, elevationSource: 'admin' });
+    accepts(shared.levelSchema, { ...level, elevationSource: 'legacy' });
+    refuses(shared.buildingShapeSchema, { ...shape, footprintKind: 'drawn' });
+    accepts(shared.buildingShapeSchema, { ...shape, footprintKind: 'bounding_box' });
+    refuses(shared.buildingShapeSchema, { ...shape, display: 'tower' });
+    refuses(shared.buildingShapeSchema, { ...shape, missing: ['base'] });
+    refuses(shared.buildingShapeSchema, { ...shape, footprintMissingReason: 'unknown' });
+    refuses(shared.levelSchema, { ...level, sliceMissing: 'guess' });
+    refuses(shared.buildingShapeSchema, { ...shape, sourceVersionId: 'v7' });
+    refuses(shared.buildingShapeSchema, { ...shape, updatedAt: 'yesterday' });
+
+    // Metres have 2 decimals and stay inside the limits of the YAML.
+    refuses(shared.buildingShapeSchema, { ...shape, heightM: 10.805 });
+    refuses(shared.buildingShapeSchema, { ...shape, heightM: 0 });
+    refuses(shared.buildingShapeSchema, { ...shape, heightM: 2000.01 });
+    accepts(shared.buildingShapeSchema, { ...shape, heightM: 2000 });
+    refuses(shared.buildingShapeSchema, { ...shape, groundLevelElevationM: -0.01 });
+    refuses(shared.buildingShapeSchema, { ...shape, drawOffsetM: null });
+    refuses(shared.buildingShapeSchema, { ...shape, drawOffsetM: 10_000.01 });
+    accepts(shared.buildingShapeSchema, { ...shape, drawOffsetM: -104.5 });
+    refuses(shared.buildingShapeSchema, { ...shape, baseElevationM: -1000.01 });
+    refuses(shared.levelSchema, { ...level, heightM: 0 });
+    refuses(shared.levelSchema, { ...level, heightM: 100.01 });
+    refuses(shared.levelSchema, { ...level, elevationM: 3.605 });
+    accepts(shared.levelSchema, { ...level, heightM: 0.3, elevationM: 0.1 });
+    refuses(shared.levelSliceSchema, { bottomM: 0, topM: 3.605 });
+    refuses(shared.levelSliceSchema, { bottomM: 0, topM: 100_100.01 });
+    accepts(shared.levelSliceSchema, { bottomM: -100_000, topM: 100_100 });
+    expect(shared.levelSliceSchema.parse({ ...slice, extra: 1 })).not.toHaveProperty('extra');
+  });
+
+  it('a building outline is a Polygon or a MultiPolygon in WGS 84, inside the limits of the YAML', () => {
+    const items = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
+    const footprint = (items[0] as { shape: Json }).shape['footprint'] as {
+      type: string;
+      coordinates: number[][][];
+    };
+    accepts(shared.buildingFootprintSchema, footprint);
+    const ring = footprint.coordinates[0] as number[][];
+    accepts(shared.buildingFootprintSchema, {
+      type: 'MultiPolygon',
+      coordinates: [[ring], [ring]],
+    });
+    refuses(shared.buildingFootprintSchema, { type: 'Point', coordinates: ring[0] });
+    refuses(shared.buildingFootprintSchema, { type: 'Polygon', coordinates: [] });
+    refuses(shared.buildingFootprintSchema, { type: 'Polygon', coordinates: [ring.slice(0, 3)] });
+    // Two numbers, no height, inside the world.
+    const first = ring[0] as number[];
+    const rest = ring.slice(1);
+    refuses(shared.buildingFootprintSchema, {
+      type: 'Polygon',
+      coordinates: [[[...first, 12], ...rest]],
+    });
+    refuses(shared.buildingFootprintSchema, {
+      type: 'Polygon',
+      coordinates: [[[255, first[1] as number], ...rest]],
+    });
+    refuses(shared.buildingFootprintSchema, {
+      type: 'Polygon',
+      coordinates: [[[first[0] as number, 91], ...rest]],
+    });
+    // No other member reaches a screen.
+    expect(
+      shared.buildingFootprintSchema.parse({ ...footprint, bbox: [0, 0, 1, 1] }),
+    ).not.toHaveProperty('bbox');
+    // The limits.
+    const long = (points: number): number[][] => Array.from({ length: points }, () => first);
+    accepts(shared.buildingFootprintSchema, { type: 'Polygon', coordinates: [long(500)] });
+    refuses(shared.buildingFootprintSchema, { type: 'Polygon', coordinates: [long(501)] });
+    const rings = (n: number): number[][][] => Array.from({ length: n }, () => ring);
+    accepts(shared.buildingFootprintSchema, { type: 'Polygon', coordinates: rings(11) });
+    refuses(shared.buildingFootprintSchema, { type: 'Polygon', coordinates: rings(12) });
+    const polygons = (n: number): number[][][][] => Array.from({ length: n }, () => [ring]);
+    accepts(shared.buildingFootprintSchema, { type: 'MultiPolygon', coordinates: polygons(20) });
+    refuses(shared.buildingFootprintSchema, { type: 'MultiPolygon', coordinates: polygons(21) });
+    refuses(shared.buildingFootprintSchema, { type: 'MultiPolygon', coordinates: [] });
+    expect(component('GeoJsonLinearRing', 'maxItems')).toBe(shared.FOOTPRINT_RING_MAX_POINTS);
+    expect(component('GeoJsonLinearRing', 'minItems')).toBe(4);
+    expect(component('GeoJsonPolygonCoordinates', 'maxItems')).toBe(shared.FOOTPRINT_MAX_HOLES + 1);
+    const multi = (component('BuildingFootprint', 'oneOf') as Json[])[1];
+    expect(at(multi, 'properties', 'coordinates', 'maxItems')).toBe(shared.FOOTPRINT_MAX_POLYGONS);
   });
 
   it('accepts the zone body example and refuses an unknown key', () => {
@@ -566,10 +832,40 @@ describe('bim: models, versions, plans and the source catalogue', () => {
     });
   });
 
-  it('accepts both model access examples and nothing else', () => {
+  it('accepts the model access example, the two kinds that are not built, and nothing else', () => {
     const id = 'POST /v1/projects/{projectId}/models/{modelId}/access 200';
-    const sceneLayer = example(`${id}#sceneLayer`);
-    const blob = example(`${id}#blob`);
+    // The live answer (ADR 0025): the Autodesk viewer.
+    const aps = example(`${id}#autodeskViewer`);
+    answerCase(shared.modelAccessSchema, aps);
+    answerCase(shared.modelAccessApsSchema, aps);
+    expect(component('ModelAccessAps', 'required')).toEqual(
+      Object.keys(shared.modelAccessApsSchema.shape),
+    );
+    for (const key of component('ModelAccessAps', 'required') as string[]) {
+      refuses(shared.modelAccessSchema, without(aps, key));
+    }
+    refuses(shared.modelAccessApsSchema, { ...aps, urn: '' });
+    refuses(shared.modelAccessApsSchema, { ...aps, urn: 'u'.repeat(2001) });
+    refuses(shared.modelAccessApsSchema, { ...aps, region: 'r'.repeat(21) });
+    refuses(shared.modelAccessApsSchema, { ...aps, token: '' });
+    refuses(shared.modelAccessApsSchema, { ...aps, expiresAt: 'soon' });
+    expect(component('ModelAccessAps', 'properties', 'urn', 'maxLength')).toBe(
+      shared.MODEL_URN_MAX,
+    );
+    expect(component('ModelAccessAps', 'properties', 'region', 'maxLength')).toBe(
+      shared.MODEL_REGION_MAX,
+    );
+    // The two kinds the YAML keeps as "not built (ADR 0026)" have no example any more; their shape is unchanged.
+    const sceneLayer = { ...SCENE_LAYER_ACCESS };
+    const blob = { ...BLOB_ACCESS };
+    for (const [name, value] of [
+      ['ModelAccessArcgis', sceneLayer],
+      ['ModelAccessBlob', blob],
+    ] as const) {
+      expect(component(name, 'required')).toEqual(Object.keys(value));
+    }
+    refuses(shared.modelAccessApsSchema, sceneLayer);
+    refuses(shared.modelAccessArcgisSchema, aps);
     answerCase(shared.modelAccessSchema, sceneLayer);
     answerCase(shared.modelAccessSchema, blob);
     answerCase(shared.modelAccessArcgisSchema, sceneLayer);
@@ -1018,6 +1314,20 @@ describe('materials', () => {
   it('accepts the summary example, and names no person', () => {
     const body = example('GET /v1/projects/{projectId}/materials/summary 200');
     answerCase(shared.materialsSummarySchema, body);
+    // ADR 0026: the list is synced, not imported, and nobody picks a tone.
+    expect(component('MaterialsSummary', 'required')).toEqual(
+      Object.keys(shared.materialsSummarySchema.shape),
+    );
+    refuses(shared.materialsSummarySchema, without(body, 'lastSyncAt'));
+    accepts(shared.materialsSummarySchema, { ...body, lastSyncAt: null });
+    expect(shared.materialsSummarySchema.parse({ ...body, lastImportAt: AT })).not.toHaveProperty(
+      'lastImportAt',
+    );
+    expect((body['byStatus'] as Json[]).map((s) => s['statusTone'])).toEqual([
+      'neutral',
+      'neutral',
+      'neutral',
+    ]);
     // Q371: a viewer route never shows the name of the person who did an action (imported, published,
     // created). The example has none, and the schema drops one.
     expect(body).not.toHaveProperty('lastImportByName');
@@ -1048,14 +1358,23 @@ describe('materials', () => {
         status: 'Delayed',
         sourceUpdatedAt: '2027-01-12',
         changedFields: { status: { before: 'On time', after: 'Delayed' } },
-        importId: ID,
       },
       { at: AT, change: 'created', status: 'On time', sourceUpdatedAt: null, changedFields: null },
     ];
     answerCase(shared.materialDetailSchema, { ...material, history });
     answerCase(shared.materialHistoryItemSchema, history[0] as Json);
     refuses(shared.materialHistoryItemSchema, { ...history[0], change: 'deleted' });
-    refuses(shared.materialDetailSchema, material);
+    // A history is there only when the source gives one (ADR 0026); no import is named.
+    accepts(shared.materialDetailSchema, material);
+    expect(shared.materialDetailSchema.parse(material)).not.toHaveProperty('history');
+    refuses(shared.materialDetailSchema, { ...material, history: 'none' });
+    expect(
+      shared.materialHistoryItemSchema.parse({ ...history[0], importId: ID }),
+    ).not.toHaveProperty('importId');
+    expect(component('MaterialHistoryItem', 'properties')).not.toHaveProperty('importId');
+    const detail = example('GET /v1/projects/{projectId}/materials/{materialId} 200');
+    expect((detail['history'] as Json[]).length).toBeGreaterThan(0);
+    answerCase(shared.materialDetailSchema, detail);
     accepts(shared.projectMaterialParamsSchema, { projectId: ID, materialId: ID2 });
   });
 
@@ -1255,11 +1574,22 @@ describe('media: cameras and stream tickets', () => {
     // Name and status belong to the source.
     refuses(shared.adminCameraPatchSchema, { name: 'Gate camera' });
     refuses(shared.adminCameraPatchSchema, { enabled: true, status: 'online' });
-    accepts(shared.adminCameraPatchSchema, { latitude: null, longitude: null });
-    refuses(shared.adminCameraPatchSchema, { latitude: 25.0452 });
-    refuses(shared.adminCameraPatchSchema, { latitude: 25.0452, longitude: null });
-    refuses(shared.adminCameraPatchSchema, { headingDeg: 360 });
+    // ADR 0026: nobody places a camera by hand. The body is the two app settings of the YAML and nothing else.
+    const properties = at(
+      bodySchema('/v1/admin/projects/{projectId}/cameras/{cameraId}', 'patch'),
+      'properties',
+    ) as Json;
+    expect(Object.keys(properties).sort()).toEqual(['displayOrder', 'enabled']);
+    refuses(shared.adminCameraPatchSchema, { latitude: null, longitude: null });
+    refuses(shared.adminCameraPatchSchema, { latitude: 25.0452, longitude: 55.2621 });
+    refuses(shared.adminCameraPatchSchema, { enabled: true, headingDeg: 90 });
+    refuses(shared.adminCameraPatchSchema, { enabled: true, levelId: ID });
+    refuses(shared.adminCameraPatchSchema, { enabled: true, zoneId: null });
+    refuses(shared.adminCameraPatchSchema, { enabled: true, buildingId: ID });
     refuses(shared.adminCameraPatchSchema, { displayOrder: 100001 });
+    refuses(shared.adminCameraPatchSchema, { displayOrder: -1 });
+    refuses(shared.adminCameraPatchSchema, { displayOrder: 1.5 });
+    accepts(shared.adminCameraPatchSchema, { displayOrder: 3 });
     accepts(shared.adminCameraPatchSchema, { enabled: false });
   });
 
@@ -1302,6 +1632,8 @@ describe('coverage of the YAML', () => {
 
   /** The schema of every example of the YAML, by its id. `request` ids are strict; the others are answers. */
   const EXAMPLE_SCHEMAS: Record<string, z.ZodType> = {
+    'GET /v1/config 200': shared.clientConfigSchema,
+    'GET /v1/admin/integrations/health 200': shared.integrationHealthNotShownSchema,
     'GET /v1/projects 200': shared.projectLivePageSchema,
     'GET /v1/projects/{projectId} 200': shared.projectLiveDetailSchema,
     'GET /v1/projects/{projectId}/modules 200': shared.projectModulesSchema,
@@ -1309,9 +1641,8 @@ describe('coverage of the YAML', () => {
     'GET /v1/projects/{projectId}/buildings 200': shared.buildingListSchema,
     'GET /v1/projects/{projectId}/levels/{levelId}/plans 200': shared.floorPlanListSchema,
     'GET /v1/projects/{projectId}/models 200': shared.modelListSchema,
-    'POST /v1/projects/{projectId}/models/{modelId}/access 200#sceneLayer':
+    'POST /v1/projects/{projectId}/models/{modelId}/access 200#autodeskViewer':
       shared.modelAccessSchema,
-    'POST /v1/projects/{projectId}/models/{modelId}/access 200#blob': shared.modelAccessSchema,
     'POST /v1/admin/projects/{projectId}/models request': shared.adminModelCreateSchema,
     'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request#sceneLayer':
       shared.modelVersionManifestSchema,
@@ -1364,7 +1695,6 @@ describe('coverage of the YAML', () => {
 
 describe('fixes from the review of P2-01', () => {
   const ticket = example('POST /v1/projects/{projectId}/cameras/{cameraId}/stream-tickets 201');
-  const access = 'POST /v1/projects/{projectId}/models/{modelId}/access 200';
   const manifests = 'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request';
   const sceneLayer = example(`${manifests}#sceneLayer`);
   const glb = example(`${manifests}#glb`);
@@ -1375,8 +1705,8 @@ describe('fixes from the review of P2-01', () => {
   it('an address in an answer is https, or http on this machine, and never another scheme', () => {
     // Addresses a browser calls: https, or http for localhost and 127.0.0.1.
     const answers: [z.ZodType, Json, string][] = [
-      [shared.modelAccessSchema, example(`${access}#sceneLayer`), 'serviceUrl'],
-      [shared.modelAccessSchema, example(`${access}#blob`), 'baseUrl'],
+      [shared.modelAccessSchema, { ...SCENE_LAYER_ACCESS }, 'serviceUrl'],
+      [shared.modelAccessSchema, { ...BLOB_ACCESS }, 'baseUrl'],
       [shared.streamTicketSchema, ticket, 'url'],
       [shared.streamTicketSchema, ticket, 'nativeUrl'],
     ];
@@ -1912,6 +2242,36 @@ describe('fixes from the review of P2-01', () => {
       ],
       [shared.MODEL_SCALE_MAX, component('Georeference', 'properties', 'scale', 'maximum')],
       [shared.ELEVATION_M_MAX, component('Level', 'properties', 'elevationM', 'maximum')],
+      [-shared.ELEVATION_M_MAX, component('Level', 'properties', 'elevationM', 'minimum')],
+      [shared.SHAPE_METRE_STEP, component('Level', 'properties', 'elevationM', 'multipleOf')],
+      [shared.SHAPE_METRE_STEP, component('Level', 'properties', 'heightM', 'minimum')],
+      [shared.LEVEL_HEIGHT_M_MAX, component('Level', 'properties', 'heightM', 'maximum')],
+      [-shared.ELEVATION_M_MAX, component('LevelSlice', 'properties', 'bottomM', 'minimum')],
+      [shared.ELEVATION_M_MAX, component('LevelSlice', 'properties', 'bottomM', 'maximum')],
+      [shared.SLICE_TOP_M_MAX, component('LevelSlice', 'properties', 'topM', 'maximum')],
+      [shared.SHAPE_METRE_STEP, component('BuildingShape', 'properties', 'heightM', 'minimum')],
+      [
+        shared.BUILDING_HEIGHT_M_MAX,
+        component('BuildingShape', 'properties', 'heightM', 'maximum'),
+      ],
+      [
+        shared.BASE_ELEVATION_M_MIN,
+        component('BuildingShape', 'properties', 'baseElevationM', 'minimum'),
+      ],
+      [
+        shared.BASE_ELEVATION_M_MAX,
+        component('BuildingShape', 'properties', 'baseElevationM', 'maximum'),
+      ],
+      [0, component('BuildingShape', 'properties', 'groundLevelElevationM', 'minimum')],
+      [
+        shared.ELEVATION_M_MAX,
+        component('BuildingShape', 'properties', 'groundLevelElevationM', 'maximum'),
+      ],
+      [-shared.ELEVATION_M_MAX, component('BuildingShape', 'properties', 'drawOffsetM', 'minimum')],
+      [
+        shared.BASE_ELEVATION_M_MAX,
+        component('BuildingShape', 'properties', 'drawOffsetM', 'maximum'),
+      ],
       [
         shared.ELEVATION_M_MAX,
         component('Georeference', 'properties', 'anchor', 'properties', 'heightM', 'maximum'),

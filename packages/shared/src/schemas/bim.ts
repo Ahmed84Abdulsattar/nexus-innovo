@@ -34,10 +34,11 @@ export const modelKindSchema = z.enum(MODEL_KINDS);
 export type ModelKind = z.infer<typeof modelKindSchema>;
 
 /**
- * Where the 3D part of a version lives (`bim.model_version.delivery`). `arcgis_scene_layer` = a hosted building
- * scene layer (route A1). `blob_glb` = ready GLB files uploaded by an admin (route B). `none` = no 3D part.
+ * Where the 3D part of a version lives (`bim.model_version.delivery`). `aps_viewable` = streamed from Autodesk in
+ * the Autodesk viewer (route D, ADR 0025): the only kind the worker makes (ADR 0026). `arcgis_scene_layer` (route
+ * A1) and `blob_glb` (route B) are not built. `none` = no 3D part.
  */
-export const MODEL_DELIVERIES = ['arcgis_scene_layer', 'blob_glb', 'none'] as const;
+export const MODEL_DELIVERIES = ['aps_viewable', 'arcgis_scene_layer', 'blob_glb', 'none'] as const;
 export const modelDeliverySchema = z.enum(MODEL_DELIVERIES);
 export type ModelDelivery = z.infer<typeof modelDeliverySchema>;
 
@@ -233,7 +234,7 @@ export const modelSchema = z.object({
     delivery: modelDeliverySchema,
     publishedAt: z.iso.datetime(),
     georeference: orNull(georeferenceSchema),
-    /** The GLB files of the version. Empty for a scene layer. */
+    /** Always empty: it held the GLB files of an uploaded version, which is not built (ADR 0026). */
     parts: z.array(modelPartSchema),
   }),
 });
@@ -244,7 +245,26 @@ export type ModelList = z.infer<typeof modelListSchema>;
 
 // ---- POST /v1/projects/{projectId}/models/{modelId}/access ----
 
-/** Access to a scene layer: a short-lived ArcGIS token for `serviceUrl` only. Never log the token. */
+export const MODEL_URN_MAX = 2000;
+export const MODEL_REGION_MAX = 20;
+
+/**
+ * The live answer (ADR 0025): the browser gives the URN and the short-lived token to the Autodesk viewer, which
+ * streams the model from Autodesk. Never log the token, store it or put it in an address.
+ */
+export const modelAccessApsSchema = z.object({
+  delivery: z.literal('aps_viewable'),
+  versionId: z.uuid(),
+  /** The viewable of the file version, as Autodesk names it. */
+  urn: z.string().min(1).max(MODEL_URN_MAX),
+  /** The Autodesk region of the hub, as the hub gives it. */
+  region: z.string().min(1).max(MODEL_REGION_MAX),
+  token: z.string().min(1),
+  expiresAt: z.iso.datetime(),
+});
+export type ModelAccessAps = z.infer<typeof modelAccessApsSchema>;
+
+/** Not built (ADR 0026); waits for route A1. A short-lived ArcGIS token for `serviceUrl` only. Never log the token. */
 export const modelAccessArcgisSchema = z.object({
   delivery: z.literal('arcgis_scene_layer'),
   versionId: z.uuid(),
@@ -254,7 +274,7 @@ export const modelAccessArcgisSchema = z.object({
 });
 export type ModelAccessArcgis = z.infer<typeof modelAccessArcgisSchema>;
 
-/** Access to GLB files: a model ticket, sent as `Authorization: Bearer`. Never log it or put it in an address. */
+/** Not built (ADR 0026). A model ticket for GLB files, sent as `Authorization: Bearer`. Never log it. */
 export const modelAccessBlobSchema = z.object({
   delivery: z.literal('blob_glb'),
   versionId: z.uuid(),
@@ -266,6 +286,7 @@ export type ModelAccessBlob = z.infer<typeof modelAccessBlobSchema>;
 
 /** The answer depends on the version's `delivery`. A version with `delivery: none` is 409 `model_has_no_3d`. */
 export const modelAccessSchema = z.discriminatedUnion('delivery', [
+  modelAccessApsSchema,
   modelAccessArcgisSchema,
   modelAccessBlobSchema,
 ]);

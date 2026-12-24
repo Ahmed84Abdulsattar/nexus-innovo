@@ -159,31 +159,17 @@ export const adminCameraListSchema = z.object({ items: z.array(adminCameraSchema
 export type AdminCameraList = z.infer<typeof adminCameraListSchema>;
 
 /**
- * Body of the admin camera change: the admin-held fields only (name and status belong to the source). At least one
- * field. `null` clears a position or a link. Latitude and longitude go together: both numbers, both null, or
- * neither sent.
+ * Body of the admin camera change: two app settings only (ADR 0026). Name, status, position, building, level and
+ * zone belong to the source: nobody places a camera by hand. At least one field.
  */
 export const adminCameraPatchSchema = z
   .strictObject({
     enabled: z.boolean().optional(),
-    latitude: orNull(z.number().min(-90).max(90)).optional(),
-    longitude: orNull(z.number().min(-180).max(180)).optional(),
-    headingDeg: orNull(z.number().min(0).lt(360)).optional(),
-    buildingId: orNull(lowerUuid).optional(),
-    levelId: orNull(lowerUuid).optional(),
-    zoneId: orNull(lowerUuid).optional(),
     displayOrder: z.number().int().min(0).max(CAMERA_DISPLAY_ORDER_MAX).optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: 'At least one field is required.',
-  })
-  .refine(
-    (body) =>
-      (body.latitude === undefined && body.longitude === undefined) ||
-      (body.latitude === null && body.longitude === null) ||
-      (typeof body.latitude === 'number' && typeof body.longitude === 'number'),
-    { path: ['longitude'], message: 'Latitude and longitude go together.' },
-  );
+  });
 export type AdminCameraPatch = z.infer<typeof adminCameraPatchSchema>;
 
 // ---- Internal routes for the media gateway (private listener, shared secret) ----

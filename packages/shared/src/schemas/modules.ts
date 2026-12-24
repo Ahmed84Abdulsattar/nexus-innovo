@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { PermissionKey } from '../permissions.js';
 import { safeText } from '../safe-text.js';
 import { projectDetailSchema, projectItemSchema } from './projects.js';
-import { boundedText, orNull } from './phase2-common.js';
+import { boundedText, count, orNull } from './phase2-common.js';
 
 /**
  * Phase 2 `modules` contract (docs/proposals/phase2/05-architecture.md section 7.1, openapi-phase2.yaml tag
@@ -229,6 +229,80 @@ export const integrationHealthQuerySchema = z.strictObject({
   sourceSystem: sourceSystemQuerySchema.default(INTEGRATION_HEALTH_DEFAULT_SOURCE),
 });
 export type IntegrationHealthQuery = z.infer<typeof integrationHealthQuerySchema>;
+
+// ---- What a sync could not show, in the sync-run detail of integration health (ADR 0026, P2-50) ----
+
+/** The kind of thing an Autodesk job could not show. */
+export const SYNC_NOT_SHOWN_KINDS = [
+  'source_project',
+  'model_file',
+  'model_version',
+  'building_shape',
+  'zone',
+  'floor_plan',
+] as const;
+export const syncNotShownKindSchema = z.enum(SYNC_NOT_SHOWN_KINDS);
+export type SyncNotShownKind = z.infer<typeof syncNotShownKindSchema>;
+
+/** Why it is not shown: fixed words only. The fix is always in the source. */
+export const SYNC_NOT_SHOWN_REASONS = [
+  'no_project_code_match',
+  'several_project_code_matches',
+  'viewable_not_finished',
+  'level_unit_unknown',
+  'no_georeference',
+  'outline_not_readable',
+  'geometry_invalid',
+  'too_far_from_project',
+  'no_boundary',
+  'no_view_for_level',
+  'several_views_for_level',
+] as const;
+export const syncNotShownReasonSchema = z.enum(SYNC_NOT_SHOWN_REASONS);
+export type SyncNotShownReason = z.infer<typeof syncNotShownReasonSchema>;
+
+/** Most lines one run keeps in `notShown[]`. `notShownCount` is the real number. */
+export const SYNC_NOT_SHOWN_MAX = 200;
+export const SYNC_NOT_SHOWN_NAME_MAX = 300;
+
+/** One thing an Autodesk job could not show, and why. `name` is the source's own name, shown as text. */
+export const syncNotShownItemSchema = z.object({
+  kind: syncNotShownKindSchema,
+  /** The Nexus project, when the thing is linked to one. */
+  projectId: orNull(z.uuid()),
+  name: orNull(z.string().max(SYNC_NOT_SHOWN_NAME_MAX)),
+  reason: syncNotShownReasonSchema,
+});
+export type SyncNotShownItem = z.infer<typeof syncNotShownItemSchema>;
+
+/**
+ * What the run details of an Autodesk job gain. Each run writes the job's full current list in a fixed order, so
+ * the newest run alone is the whole picture. `notShownTruncated` is true exactly when the count is over the limit.
+ */
+export const syncNotShownDetailsSchema = z.object({
+  notShown: z.array(syncNotShownItemSchema).max(SYNC_NOT_SHOWN_MAX).optional(),
+  notShownCount: count.optional(),
+  notShownTruncated: z.boolean().optional(),
+});
+export type SyncNotShownDetails = z.infer<typeof syncNotShownDetailsSchema>;
+
+/**
+ * The part of the integration health answer that phase 2 adds: `jobs[].lastRun.details` of an Autodesk job. The
+ * rest of the answer is the phase 1 shape (`admin-integrations.ts`) and is dropped by this schema.
+ */
+export const integrationHealthNotShownSchema = z.object({
+  jobs: z
+    .array(
+      z.object({
+        job: z.string().optional(),
+        lastRun: orNull(
+          z.object({ details: orNull(syncNotShownDetailsSchema).optional() }),
+        ).optional(),
+      }),
+    )
+    .optional(),
+});
+export type IntegrationHealthNotShown = z.infer<typeof integrationHealthNotShownSchema>;
 
 /** One source system Nexus knows, with the result of its last run. */
 export const integrationSourceSchema = z.object({

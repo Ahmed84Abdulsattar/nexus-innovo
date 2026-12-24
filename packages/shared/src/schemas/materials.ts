@@ -21,7 +21,10 @@ export const MATERIAL_LABEL_TONES = ['positive', 'caution', 'negative', 'neutral
 export const materialLabelToneSchema = z.enum(MATERIAL_LABEL_TONES);
 export type MaterialLabelTone = z.infer<typeof materialLabelToneSchema>;
 
-/** The tone of a status word in an answer. `unknown` = no admin has mapped the word: draw it hollow. */
+/**
+ * The tone of a status word in an answer. ADR 0026: nobody picks a tone, so every status word of phase 2 is
+ * `neutral`. The other values are kept for a source that gives a tone itself; P2-49 trims the list.
+ */
 export const STATUS_TONES = [...MATERIAL_LABEL_TONES, 'unknown'] as const;
 export const statusToneSchema = z.enum(STATUS_TONES);
 export type StatusTone = z.infer<typeof statusToneSchema>;
@@ -208,13 +211,15 @@ export const materialHistoryItemSchema = z.object({
       remarks: materialFieldChange.optional(),
     } satisfies Record<MaterialChangedField, z.ZodType>),
   ).optional(),
-  importId: z.uuid().optional(),
 });
 export type MaterialHistoryItem = z.infer<typeof materialHistoryItemSchema>;
 
-/** One material with its timeline, newest first. */
+/**
+ * One material. `history`, newest first, is there only when the source gives one: Nexus works out no history of
+ * its own (ADR 0026).
+ */
 export const materialDetailSchema = materialSchema.extend({
-  history: z.array(materialHistoryItemSchema).max(MATERIAL_HISTORY_MAX),
+  history: z.array(materialHistoryItemSchema).max(MATERIAL_HISTORY_MAX).optional(),
 });
 export type MaterialDetail = z.infer<typeof materialDetailSchema>;
 
@@ -222,15 +227,15 @@ export type MaterialDetail = z.infer<typeof materialDetailSchema>;
 
 /**
  * How many materials are tracked, and the count per status word. The counts are plain counts of stored rows.
- * A viewer route never shows the name of the person who did an action, so the answer does not say who imported
- * (Q371). The admin import list does (`importedByName`).
+ * `lastSyncAt` is when the connector last read the source; null = never. A viewer route never shows the name of a
+ * person who did an action (Q371).
  */
 export const materialsSummarySchema = z.object({
   projectId: z.uuid(),
   sourceName: z.string(),
   total: count,
   byStatus: z.array(z.object({ status: z.string(), statusTone: statusToneSchema, count })),
-  lastImportAt: orNull(z.iso.datetime()),
+  lastSyncAt: orNull(z.iso.datetime()),
 });
 export type MaterialsSummary = z.infer<typeof materialsSummarySchema>;
 
