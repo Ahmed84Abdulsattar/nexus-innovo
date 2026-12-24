@@ -30,13 +30,33 @@ export type BimModelVersionWorkerInsert = Pick<
 };
 /**
  * The steps of the sync: `syncing` to `ready`, `failed` or `retired`; `failed` back to `syncing` or to `retired`;
- * `ready` to `superseded` or `retired`; `superseded` to `retired`. The trigger checks the step itself.
+ * `ready` to `superseded` or `retired`; `superseded` to `ready` (the newest version is gone from the source) or
+ * `retired`. The trigger checks the step itself.
  */
 export type BimModelVersionWorkerUpdate = Pick<Updateable<BimModelVersion>, 'failure_reason' | 'ready_at' | 'retired_at'> & {
   status?: 'syncing' | 'ready' | 'failed' | 'superseded' | 'retired';
 };
 
-/** The shape of a building, read from the model. Never its name, its project or its identity. */
+/**
+ * A building and a level of a model (the model sync upserts them and retires the ones that are gone). The trigger
+ * `spatial_source_guard` lets the worker write only rows whose source system is `bim`, so the source key is required.
+ */
+export type BuildingWorkerInsert = Pick<Insertable<CoreBuilding>, 'id' | 'project_id' | 'name' | 'code' | 'bim_ref'> & {
+  source_system: 'bim';
+  external_id: string;
+};
+export type BuildingWorkerUpdate = Pick<Updateable<CoreBuilding>, 'name' | 'bim_ref' | 'retired_at'>;
+export type LevelWorkerInsert = Pick<
+  Insertable<CoreLevel>,
+  'id' | 'building_id' | 'name' | 'elevation_m' | 'sort_order' | 'bim_ref' | 'height_m'
+> & {
+  source_system: 'bim';
+  external_id: string;
+  elevation_source?: 'model' | null;
+};
+export type LevelWorkerUpdate = Pick<Updateable<CoreLevel>, 'name' | 'sort_order' | 'bim_ref' | 'retired_at'> & LevelShapeWorkerUpdate;
+
+/** The shape of a building, read from the model. Never its project or its identity. */
 export type BuildingShapeWorkerUpdate = Pick<
   Updateable<CoreBuilding>,
   'footprint' | 'footprint_missing_reason' | 'base_elevation_m' | 'height_m' | 'shape_updated_at' | 'shape_source_version_id'
@@ -50,9 +70,9 @@ export type LevelShapeWorkerUpdate = Pick<Updateable<CoreLevel>, 'elevation_m' |
   elevation_source?: 'model' | null;
 };
 
-/** A zone read from the model's rooms and areas. Never `created_at` or `updated_at`. */
-export type ZoneWorkerInsert = Pick<
-  Insertable<CoreZone>,
-  'id' | 'project_id' | 'level_id' | 'name' | 'kind' | 'boundary' | 'bim_ref' | 'source_system' | 'external_id'
->;
+/** A zone read from the model's rooms and areas. Never `created_at` or `updated_at`. The source key is required. */
+export type ZoneWorkerInsert = Pick<Insertable<CoreZone>, 'id' | 'project_id' | 'level_id' | 'name' | 'kind' | 'boundary' | 'bim_ref'> & {
+  source_system: 'bim';
+  external_id: string;
+};
 export type ZoneWorkerUpdate = Pick<Updateable<CoreZone>, 'level_id' | 'name' | 'kind' | 'boundary' | 'bim_ref' | 'retired_at'>;

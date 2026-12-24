@@ -373,15 +373,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () 
     expect([await statusOf(v1), await statusOf(v2)]).toEqual(['superseded', 'ready']);
     // The same status again (writing a column of its own) is not a step.
     await worker.query(`UPDATE bim.model_version SET ready_at = ready_at WHERE id = $1`, [v2]);
+    // The newest version is retired at the source: the one before it is current again (Q461). One 'ready' version
+    // per model, so the other one goes first, in the same transaction.
+    expect(await sqlState(setStatus(worker, v1, 'ready'))).toBe('23505');
+    await worker.query('BEGIN');
+    await setStatus(worker, v2, 'retired', ', retired_at = now()');
+    await setStatus(worker, v1, 'ready', ', ready_at = now()');
+    await worker.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v1]);
+    await worker.query('COMMIT');
+    expect([await statusOf(v1), await statusOf(v2)]).toEqual(['ready', 'retired']);
     // The file is gone from the source: everything is retired.
     await setStatus(worker, v1, 'retired', ', retired_at = now()');
-    await setStatus(worker, v2, 'retired', ', retired_at = now()');
 
-    // Every pair of statuses: only the eight steps pass.
+    // Every pair of statuses: only the nine steps pass.
     const all = ['syncing', 'ready', 'failed', 'superseded', 'retired'];
     const steps = new Set([
       'syncing>ready', 'syncing>failed', 'syncing>retired', 'failed>syncing', 'failed>retired',
-      'ready>superseded', 'ready>retired', 'superseded>retired',
+      'ready>superseded', 'ready>retired', 'superseded>ready', 'superseded>retired',
     ]);
     const passed: string[] = [];
     for (const from of all) {

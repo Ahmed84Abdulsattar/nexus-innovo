@@ -105,9 +105,9 @@ const AFTER = {
     'core.zone: UNIQUE (source_system, external_id)',
   ],
   liveIndexes: [
-    'CREATE UNIQUE INDEX building_live_name_uq ON core.building USING btree (project_id, name) WHERE (retired_at IS NULL)',
-    'CREATE UNIQUE INDEX level_live_name_uq ON core.level USING btree (building_id, name) WHERE (retired_at IS NULL)',
-    'CREATE UNIQUE INDEX zone_live_name_uq ON core.zone USING btree (project_id, level_id, name) NULLS NOT DISTINCT WHERE (retired_at IS NULL)',
+    "CREATE UNIQUE INDEX building_live_name_uq ON core.building USING btree (project_id, name) WHERE ((retired_at IS NULL) AND (source_system IS DISTINCT FROM 'bim'::text))",
+    "CREATE UNIQUE INDEX level_live_name_uq ON core.level USING btree (building_id, name) WHERE ((retired_at IS NULL) AND (source_system IS DISTINCT FROM 'bim'::text))",
+    "CREATE UNIQUE INDEX zone_live_name_uq ON core.zone USING btree (project_id, level_id, name) NULLS NOT DISTINCT WHERE ((retired_at IS NULL) AND (source_system IS DISTINCT FROM 'bim'::text))",
   ],
   // Not changed: no to-do types for a person to link by hand (ADR 0026).
   entityTypes: "CHECK ((entity_type = ANY (ARRAY['site'::text, 'asset'::text, 'asset_type'::text, 'status_value'::text])))",
@@ -126,16 +126,18 @@ const AFTER = {
     'core.zone.updated_at timestamp with time zone NOT NULL DEFAULT now()',
   ],
   userLinks: 0,
-  // The worker writes the shape, the elevation and the zones. The API keeps only its phase 1 columns of a building and
-  // a level, and reads zones.
+  // The worker writes the buildings, levels and zones of a model, with the shape and the elevations. The API keeps only
+  // its phase 1 columns of a building and a level, and reads zones. The trigger spatial_source_guard keeps the rows apart.
   writes: [
     'nexus_api INSERT core.building: id project_id name code bim_ref source_system external_id',
     'nexus_api INSERT core.level: id building_id name sort_order bim_ref source_system external_id',
     'nexus_api UPDATE core.building: name code bim_ref retired_at',
     'nexus_api UPDATE core.level: name sort_order bim_ref retired_at',
+    'nexus_worker INSERT core.building: id project_id name code bim_ref source_system external_id',
+    'nexus_worker INSERT core.level: id building_id name elevation_m sort_order bim_ref source_system external_id height_m elevation_source',
     'nexus_worker INSERT core.zone: id project_id level_id name kind boundary bim_ref source_system external_id',
-    'nexus_worker UPDATE core.building: footprint footprint_source footprint_kind footprint_missing_reason base_elevation_m height_m shape_updated_at shape_source_version_id',
-    'nexus_worker UPDATE core.level: elevation_m height_m elevation_source',
+    'nexus_worker UPDATE core.building: name bim_ref retired_at footprint footprint_source footprint_kind footprint_missing_reason base_elevation_m height_m shape_updated_at shape_source_version_id',
+    'nexus_worker UPDATE core.level: name elevation_m sort_order bim_ref retired_at height_m elevation_source',
     'nexus_worker UPDATE core.zone: level_id name kind boundary bim_ref retired_at',
   ],
   wholeTable: [],
@@ -195,7 +197,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
 
   it('adds the source system bim, the partial unique indexes, the new columns and the worker-only grants', async () => {
     expect(await spatialShape(admin)).toEqual(AFTER);
-    expect((await admin.query(`SELECT 1 FROM pg_trigger WHERE tgname = 'zone_touch' AND NOT tgisinternal`)).rowCount).toBe(1);
+    expect(
+      (await admin.query(`SELECT tgrelid::regclass::text || ' ' || tgname AS d FROM pg_trigger
+                           WHERE tgrelid IN ${SPATIAL} AND NOT tgisinternal ORDER BY 1`)).rows.map((r) => r.d),
+    ).toEqual(['core.building building_source_guard', 'core.level level_source_guard', 'core.zone zone_source_guard', 'core.zone zone_touch']);
+    expect(
+      (await admin.query(`SELECT has_function_privilege(r, 'core.spatial_source_guard()', 'EXECUTE') AS x
+                            FROM unnest(ARRAY['nexus_api', 'nexus_worker', 'public']) AS r`)).rows.every((r) => r.x === false),
+    ).toBe(true);
   });
 
   it('lets a retired zone name be used again, and refuses two live zones with one name on the same level', async () => {
@@ -319,16 +328,34 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
     expect(await set(`height_m = 100`)).toBeUndefined();
   });
 
-  it('worker: fills the shape and the elevations, and nothing else of a building or a level', async () => {
+  it('worker: upserts the buildings and levels of a model, fills the shape and the elevations, and retires what is gone', async () => {
     const p = await project();
-    const b = await building(admin, p, 'Tower');
-    const l = await level(admin, b, 'L01');
+    const b = await one(
+      worker,
+      `INSERT INTO core.building (project_id, name, code, bim_ref, source_system, external_id)
+       VALUES ($1, 'Tower', 'T1', '{"modelId":"m1"}', 'bim', $2) RETURNING id`,
+      [p, `m-${tag()}`],
+    );
+    // An upsert by the source key, with the elevation and its source in the same statement.
+    const key = `m1:${tag()}`;
+    const upsert = (name: string, elevation: number) =>
+      one(
+        worker,
+        `INSERT INTO core.level (building_id, name, elevation_m, elevation_source, sort_order, source_system, external_id)
+         VALUES ($1, $2, $3, 'model', 1, 'bim', $4)
+         ON CONFLICT (source_system, external_id) DO UPDATE SET name = EXCLUDED.name, elevation_m = EXCLUDED.elevation_m,
+           elevation_source = EXCLUDED.elevation_source, sort_order = EXCLUDED.sort_order
+         RETURNING id`,
+        [b, name, elevation, key],
+      );
+    const l = await upsert('L01', 3.5);
+    expect(await upsert('Level 01', 3.6)).toBe(l);
     await worker.query(
-      `UPDATE core.building SET footprint = $2, footprint_source = 'model', footprint_kind = 'outline', footprint_missing_reason = NULL,
-              base_elevation_m = 2, height_m = 40.5, shape_updated_at = now() WHERE id = $1`,
+      `UPDATE core.building SET name = 'Tower A', footprint = $2, footprint_source = 'model', footprint_kind = 'outline',
+              footprint_missing_reason = NULL, base_elevation_m = 2, height_m = 40.5, shape_updated_at = now() WHERE id = $1`,
       [b, POLYGON],
     );
-    await worker.query(`UPDATE core.level SET elevation_m = 3.5, elevation_source = 'model', height_m = 3.6 WHERE id = $1`, [l]);
+    await worker.query(`UPDATE core.level SET height_m = 3.6 WHERE id = $1`, [l]);
     // The checks hold for the worker too.
     expect(await sqlState(worker.query(`UPDATE core.level SET elevation_m = NULL WHERE id = $1`, [l]))).toBe('23514');
     // An outline that a newer version no longer gives: set to null on the live row, with the reason. Never a delete.
@@ -337,19 +364,153 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
       [b],
     );
     expect(
-      (await admin.query(`SELECT height_m::text, footprint_missing_reason, retired_at FROM core.building WHERE id = $1`, [b])).rows,
-    ).toEqual([{ height_m: '40.50', footprint_missing_reason: 'outline_not_readable', retired_at: null }]);
+      (await admin.query(`SELECT name, height_m::text, footprint_missing_reason, retired_at FROM core.building WHERE id = $1`, [b])).rows,
+    ).toEqual([{ name: 'Tower A', height_m: '40.50', footprint_missing_reason: 'outline_not_readable', retired_at: null }]);
+    expect((await admin.query(`SELECT name, elevation_m::text, elevation_source FROM core.level WHERE id = $1`, [l])).rows).toEqual([
+      { name: 'Level 01', elevation_m: '3.60', elevation_source: 'model' },
+    ]);
 
-    for (const col of ['name', 'code', 'bim_ref', 'retired_at', 'project_id', 'source_system', 'external_id', 'created_at', 'id']) {
+    // Never the identity, the source key or the times of a row; never a delete.
+    for (const col of ['code', 'project_id', 'source_system', 'external_id', 'created_at', 'id']) {
       expect(await sqlState(worker.query(`UPDATE core.building SET ${col} = ${col} WHERE id = $1`, [b])), col).toBe('42501');
     }
-    for (const col of ['name', 'sort_order', 'bim_ref', 'retired_at', 'building_id', 'source_system', 'external_id', 'id']) {
+    for (const col of ['building_id', 'source_system', 'external_id', 'id']) {
       expect(await sqlState(worker.query(`UPDATE core.level SET ${col} = ${col} WHERE id = $1`, [l])), col).toBe('42501');
     }
-    expect(await sqlState(building(worker, p, 'Annex'))).toBe('42501');
-    expect(await sqlState(level(worker, b, 'L02'))).toBe('42501');
+    expect(
+      await sqlState(worker.query(`INSERT INTO core.building (project_id, name, source_system, external_id, created_at) VALUES ($1, 'X', 'bim', 'x', now())`, [p])),
+    ).toBe('42501');
+    expect(
+      await sqlState(worker.query(`INSERT INTO core.building (project_id, name, source_system, external_id, height_m) VALUES ($1, 'X', 'bim', 'x', 3)`, [p])),
+    ).toBe('42501');
+    // A level and a building that are gone from the model are retired.
+    await worker.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [l]);
+    await worker.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [b]);
     expect(await sqlState(worker.query(`DELETE FROM core.building WHERE id = $1`, [b]))).toBe('42501');
     expect(await sqlState(worker.query(`DELETE FROM core.level WHERE id = $1`, [l]))).toBe('42501');
+  });
+
+  it('rows of the model may share a name, as the model has them; other rows keep the live-name rule (Q460)', async () => {
+    const p = await project();
+    const bim = (table: string, cols: string, values: string, params: unknown[]) =>
+      one(worker, `INSERT INTO core.${table} (${cols}, source_system, external_id) VALUES (${values}, 'bim', '${tag()}') RETURNING id`, params);
+    // Two model files with one name, two levels with one name, two rooms with one name on one level.
+    const b = await bim('building', 'project_id, name', `$1, 'Tower'`, [p]);
+    await bim('building', 'project_id, name', `$1, 'Tower'`, [p]);
+    const l = await bim('level', 'building_id, name', `$1, 'L01'`, [b]);
+    await bim('level', 'building_id, name', `$1, 'L01'`, [b]);
+    await bim('zone', 'project_id, level_id, name', `$1, $2, 'Corridor'`, [p, l]);
+    await bim('zone', 'project_id, level_id, name', `$1, $2, 'Corridor'`, [p, l]);
+    await bim('zone', 'project_id, name', `$1, 'Yard'`, [p]);
+    await bim('zone', 'project_id, name', `$1, 'Yard'`, [p]);
+    // A row that is not from the model may carry the same name once, and only once.
+    await building(admin, p, 'Tower');
+    expect(await sqlState(building(admin, p, 'Tower'))).toBe('23505');
+    await level(admin, b, 'L01');
+    expect(await sqlState(level(admin, b, 'L01'))).toBe('23505');
+    await zone(admin, p, l, 'Corridor');
+    expect(await sqlState(zone(admin, p, l, 'Corridor'))).toBe('23505');
+    expect(await sqlState(admin.query(`INSERT INTO core.zone (project_id, level_id, name, source_system, external_id) VALUES ($1, $2, 'Corridor', 'datoms', $3)`, [p, l, tag()]))).toBe('23505');
+    // The source key is still the identity of a model row.
+    const key = tag();
+    await worker.query(`INSERT INTO core.zone (project_id, name, source_system, external_id) VALUES ($1, 'A', 'bim', $2)`, [p, key]);
+    expect(await sqlState(worker.query(`INSERT INTO core.zone (project_id, name, source_system, external_id) VALUES ($1, 'B', 'bim', $2)`, [p, key]))).toBe('23505');
+  });
+
+  it('guard: the worker writes only rows of the model, the API never writes one; a member login and a definer function do not get around it', async () => {
+    const p = await project();
+    const manual = await building(admin, p, 'Site office');
+    const manualLevel = await level(admin, manual, 'G');
+    const manualZone = await zone(admin, p, null, 'Laydown');
+    const model = await one(admin, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Tower', 'bim', $2) RETURNING id`, [p, tag()]);
+    const modelLevel = await one(admin, `INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'L01', 'bim', $2) RETURNING id`, [model, tag()]);
+    const modelZone = await one(admin, `INSERT INTO core.zone (project_id, name, source_system, external_id) VALUES ($1, 'Room', 'bim', $2) RETURNING id`, [p, tag()]);
+    const other = await one(admin, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Plant', 'datoms', $2) RETURNING id`, [p, tag()]);
+    const wLogin = `nexus_test_sp_wrk_${tag()}`;
+    const aLogin = `nexus_test_sp_api_${tag()}`;
+    await admin.query(`CREATE ROLE "${wLogin}" LOGIN IN ROLE nexus_worker`);
+    await admin.query(`CREATE ROLE "${aLogin}" LOGIN IN ROLE nexus_api`);
+    const login = async (name: string): Promise<pg.Client> => {
+      const url = new URL(db.adminUrl);
+      url.username = name;
+      url.password = '';
+      const c = new pg.Client({ connectionString: url.toString() });
+      await c.connect();
+      return c;
+    };
+    const entraWorker = await login(wLogin);
+    const entraApi = await login(aLogin);
+    const fn = `spatial_force_${tag()}`;
+    try {
+      for (const w of [worker, entraWorker]) {
+        // Not a row of the model: no insert, no update, no retire.
+        expect(await sqlState(w.query(`INSERT INTO core.building (project_id, name) VALUES ($1, 'X')`, [p]))).toBe('42501');
+        expect(await sqlState(w.query(`INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'X', 'datoms', $2)`, [p, tag()]))).toBe('42501');
+        expect(await sqlState(w.query(`INSERT INTO core.level (building_id, name) VALUES ($1, 'X')`, [model]))).toBe('42501');
+        expect(await sqlState(w.query(`INSERT INTO core.zone (project_id, name) VALUES ($1, 'X')`, [p]))).toBe('42501');
+        for (const [table, id] of [['building', manual], ['building', other], ['level', manualLevel], ['zone', manualZone]] as const) {
+          expect(await sqlState(w.query(`UPDATE core.${table} SET name = 'x' WHERE id = $1`, [id])), table).toBe('42501');
+          expect(await sqlState(w.query(`UPDATE core.${table} SET retired_at = now() WHERE id = $1`, [id])), table).toBe('42501');
+        }
+        expect(await sqlState(w.query(`UPDATE core.building SET height_m = 10 WHERE id = $1`, [manual]))).toBe('42501');
+        expect(await sqlState(w.query(`UPDATE core.level SET elevation_m = 1, elevation_source = 'model' WHERE id = $1`, [manualLevel]))).toBe('42501');
+        // Its own rows pass.
+        await w.query(`UPDATE core.building SET height_m = 10 WHERE id = $1`, [model]);
+        await w.query(`UPDATE core.level SET sort_order = 2 WHERE id = $1`, [modelLevel]);
+        await w.query(`UPDATE core.zone SET kind = 'Office' WHERE id = $1`, [modelZone]);
+      }
+      for (const a of [api, entraApi]) {
+        // A row of the model: no insert, no update, no retire.
+        expect(await sqlState(a.query(`INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'X', 'bim', $2)`, [p, tag()]))).toBe('42501');
+        expect(await sqlState(a.query(`INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'X', 'bim', $2)`, [manual, tag()]))).toBe('42501');
+        for (const [table, id] of [['building', model], ['level', modelLevel]] as const) {
+          expect(await sqlState(a.query(`UPDATE core.${table} SET name = 'x' WHERE id = $1`, [id])), table).toBe('42501');
+          expect(await sqlState(a.query(`UPDATE core.${table} SET bim_ref = '{}' WHERE id = $1`, [id])), table).toBe('42501');
+          expect(await sqlState(a.query(`UPDATE core.${table} SET retired_at = now() WHERE id = $1`, [id])), table).toBe('42501');
+        }
+        // Its phase 1 rows pass (Q495), also one fed by another source.
+        await a.query(`UPDATE core.building SET name = 'Site office 2' WHERE id = $1`, [manual]);
+        await a.query(`UPDATE core.building SET bim_ref = '{}' WHERE id = $1`, [other]);
+        await a.query(`UPDATE core.level SET name = 'Ground' WHERE id = $1`, [manualLevel]);
+        const made = await one(a, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, $2, 'datoms', $2) RETURNING id`, [p, tag()]);
+        await a.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [made]);
+      }
+
+      // A definer function owned by nexus_migrator runs with current_user = nexus_migrator, which holds every
+      // privilege: session_user still decides, in both directions.
+      await admin.query(`CREATE FUNCTION public.${fn}(uuid, uuid, uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+                           UPDATE core.building SET name = 'forced' WHERE id = $1;
+                           UPDATE core.level SET name = 'forced' WHERE id = $2;
+                           UPDATE core.zone SET name = 'forced' WHERE id = $3 $$`);
+      await admin.query(`ALTER FUNCTION public.${fn}(uuid, uuid, uuid) OWNER TO nexus_migrator`);
+      await admin.query(`GRANT EXECUTE ON FUNCTION public.${fn}(uuid, uuid, uuid) TO nexus_api, nexus_worker`);
+      await admin.query(`GRANT USAGE ON SCHEMA public TO nexus_api, nexus_worker`);
+      const none = '00000000-0000-4000-8000-000000000000';
+      for (const [b, l, z] of [[model, none, none], [none, modelLevel, none], [none, none, modelZone]]) {
+        expect(await sqlState(entraApi.query(`SELECT public.${fn}($1, $2, $3)`, [b, l, z]))).toBe('42501');
+      }
+      for (const [b, l, z] of [[manual, none, none], [none, manualLevel, none], [none, none, manualZone]]) {
+        expect(await sqlState(entraWorker.query(`SELECT public.${fn}($1, $2, $3)`, [b, l, z]))).toBe('42501');
+      }
+      const names = await admin.query(
+        `SELECT name FROM core.building WHERE id = ANY($1) UNION ALL SELECT name FROM core.level WHERE id = ANY($1)
+         UNION ALL SELECT name FROM core.zone WHERE id = ANY($1)`,
+        [[model, modelLevel, modelZone, manual, manualLevel, manualZone]],
+      );
+      expect(names.rows.some((r) => r.name === 'forced')).toBe(false);
+      // Each session through the same function on its own side passes, and so does the administrator on any row.
+      await entraWorker.query(`SELECT public.${fn}($1, $2, $3)`, [model, modelLevel, modelZone]);
+      await entraApi.query(`SELECT public.${fn}($1, $2, $3)`, [manual, manualLevel, manualZone]);
+      await admin.query(`UPDATE core.building SET name = 'Tower' WHERE id = $1`, [model]);
+      await admin.query(`UPDATE core.zone SET source_system = 'bim', external_id = $2 WHERE id = $1`, [manualZone, tag()]);
+    } finally {
+      await admin.query(`REVOKE USAGE ON SCHEMA public FROM nexus_api, nexus_worker`);
+      await admin.query(`DROP FUNCTION IF EXISTS public.${fn}(uuid, uuid, uuid)`);
+      await entraWorker.end();
+      await entraApi.end();
+      await admin.query(`DROP ROLE "${wLogin}"`);
+      await admin.query(`DROP ROLE "${aLogin}"`);
+    }
   });
 
   it('API: cannot write the shape, an elevation or a height, at INSERT or at UPDATE', async () => {
@@ -401,6 +562,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
     }
     expect(await sqlState(worker.query(`INSERT INTO core.zone (project_id, name, updated_at) VALUES ($1, 'X', now())`, [p]))).toBe('42501');
     expect(await sqlState(worker.query(`INSERT INTO core.zone (project_id, name, retired_at) VALUES ($1, 'X', now())`, [p]))).toBe('42501');
+    expect(await sqlState(worker.query(`INSERT INTO core.zone (project_id, name) VALUES ($1, 'No source key')`, [p]))).toBe('42501');
     // A zone that is gone from the model is retired, never deleted.
     await worker.query(`UPDATE core.zone SET retired_at = now() WHERE id = $1`, [z]);
     expect(await sqlState(worker.query(`DELETE FROM core.zone WHERE id = $1`, [z]))).toBe('42501');
@@ -450,8 +612,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
       expect(await sqlState(down())).toBe('23505');
       await c.query(`UPDATE core.building SET name = 'Tower (old)' WHERE id = $1`, [b]);
 
-      // 3. A row that names the source system bim: the foreign key keeps it.
+      // 3. Two live rows of the model with one name, which the old constraints would refuse.
       await c.query(`UPDATE core.building SET source_system = 'bim', external_id = 'm1' WHERE id = $1`, [b2]);
+      const twin = await one(c, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Tower', 'bim', 'm2') RETURNING id`, [p]);
+      expect(await sqlState(down())).toBe('23505');
+      expect(await spatialShape(c)).toEqual(before);
+      await c.query(`UPDATE core.building SET name = 'Tower 2', source_system = NULL, external_id = NULL WHERE id = $1`, [twin]);
+
+      // 4. A row that names the source system bim: the foreign key keeps it.
       expect(await sqlState(down())).toBe('23503');
       // Every refusal left the whole run undone: 0028 is still there too.
       expect(await spatialShape(c)).toEqual(before);

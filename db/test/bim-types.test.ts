@@ -5,6 +5,8 @@ import type {
   BimModelWorkerInsert,
   BimModelWorkerUpdate,
   BuildingShapeWorkerUpdate,
+  BuildingWorkerInsert,
+  LevelWorkerInsert,
   LevelShapeWorkerUpdate,
   ZoneWorkerInsert,
   ZoneWorkerUpdate,
@@ -38,7 +40,9 @@ describe('bim and spatial write types (compile-time)', () => {
     const level: LevelShapeWorkerUpdate = { elevation_m: '3.5', elevation_source: 'model' };
     const zone: ZoneWorkerInsert = { project_id: ID, name: 'Room 101', source_system: 'bim', external_id: 'r1' };
     const zoneGone: ZoneWorkerUpdate = { retired_at: new Date() };
-    expect([model, retire, version, ready, shape, level, zone, zoneGone]).toHaveLength(8);
+    const building: BuildingWorkerInsert = { project_id: ID, name: 'Tower', source_system: 'bim', external_id: 'm1' };
+    const floor: LevelWorkerInsert = { building_id: ID, name: 'L01', source_system: 'bim', external_id: 'm1:L01', elevation_m: '0', elevation_source: 'model' };
+    expect([model, retire, version, ready, shape, level, zone, zoneGone, building, floor]).toHaveLength(10);
 
     // @ts-expect-error a model's kind is one of the two
     const badKind: BimModelWorkerInsert = { project_id: ID, kind: 'campus', name: 'x' };
@@ -62,8 +66,10 @@ describe('bim and spatial write types (compile-time)', () => {
     const legacy: LevelShapeWorkerUpdate = { elevation_m: '1', elevation_source: 'legacy' };
     // @ts-expect-error a zone never moves to another project
     const zoneMoved: ZoneWorkerUpdate = { project_id: ID };
-    // @ts-expect-error no person makes a zone
-    const byUser: ZoneWorkerInsert = { project_id: ID, name: 'x', created_by: ID };
-    expect([badKind, backdated, moved, born, noSource, published, swapped, drawn, renamed, legacy, zoneMoved, byUser]).toHaveLength(12);
+    // @ts-expect-error the worker writes only rows of the model: a zone needs its source key
+    const noKey: ZoneWorkerInsert = { project_id: ID, name: 'x' };
+    // @ts-expect-error a building of another source is not the worker's
+    const other: BuildingWorkerInsert = { project_id: ID, name: 'x', source_system: 'datoms', external_id: 'x' };
+    expect([badKind, backdated, moved, born, noSource, published, swapped, drawn, renamed, legacy, zoneMoved, noKey, other]).toHaveLength(13);
   });
 });

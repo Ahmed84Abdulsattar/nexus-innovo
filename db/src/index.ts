@@ -31,7 +31,11 @@ export type {
   BimModelWorkerInsert,
   BimModelWorkerUpdate,
   BuildingShapeWorkerUpdate,
+  BuildingWorkerInsert,
+  BuildingWorkerUpdate,
   LevelShapeWorkerUpdate,
+  LevelWorkerInsert,
+  LevelWorkerUpdate,
   ZoneWorkerInsert,
   ZoneWorkerUpdate,
 } from './bim.js';
