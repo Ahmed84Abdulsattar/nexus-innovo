@@ -671,3 +671,71 @@ describe('LocalBlobStore: a link that leads out of the store', () => {
     expect(await listing(outside)).toEqual(BEFORE);
   });
 });
+
+describe("LocalBlobStore: a write from the caller's stream", () => {
+  /** Gives one chunk, then waits for ever: a large upload in the middle. */
+  const endless = (): Readable => {
+    let sent = false;
+    return new Readable({
+      read() {
+        if (sent) return;
+        sent = true;
+        this.push(Buffer.from('half'));
+      },
+    });
+  };
+
+  it('fails with the very error of the stream, and keeps nothing', async () => {
+    const boom = new Error('source broke');
+    const failing = Readable.from(
+      (async function* () {
+        yield Buffer.from('half');
+        throw boom;
+      })(),
+    );
+    const error = await caught(store.put(incoming('a.glb'), failing, { contentType: GLB }));
+    expect(error).toBe(boom);
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
+  });
+
+  it('an abort in the middle stops the write, destroys the stream and keeps nothing', async () => {
+    const controller = new AbortController();
+    const source = endless();
+    const attempt = caught(
+      store.put(incoming('a.glb'), source, { contentType: GLB, signal: controller.signal }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(source.destroyed).toBe(false);
+    controller.abort();
+    const error = await attempt;
+    expect(error.name).toBe('AbortError');
+    expect(error).not.toBeInstanceOf(BlobStoreError);
+    expect(source.destroyed).toBe(true);
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
+  });
+
+  it('an abort after the write is done does nothing to the stream of the next call', async () => {
+    const controller = new AbortController();
+    const options = { contentType: GLB, signal: controller.signal };
+    await store.put(incoming('a.glb'), Readable.from([Buffer.from('done')]), options);
+    const later = endless();
+    const attempt = caught(store.put(incoming('b.glb'), later, { contentType: GLB }));
+    controller.abort();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The second call has no signal: the abort of the first one must not reach it.
+    expect(later.destroyed).toBe(false);
+    later.destroy(new Error('stop the test'));
+    expect((await attempt).message).toBe('stop the test');
+  });
+
+  it('an abort in the middle of a copy stops it and keeps nothing', async () => {
+    await store.put(incoming('big.glb'), Buffer.alloc(256 * 1024, 7), { contentType: GLB });
+    const controller = new AbortController();
+    const attempt = caught(
+      store.copy(incoming('big.glb'), served('big.glb'), { signal: controller.signal }),
+    );
+    controller.abort();
+    expect((await attempt).name).toBe('AbortError');
+    expect(await store.exists(served('big.glb'))).toBe(false);
+  });
+});

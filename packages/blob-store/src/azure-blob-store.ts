@@ -37,7 +37,7 @@ import {
   BlobRangeError,
   BlobStoreError,
 } from './errors.js';
-import { guardStream } from './stream.js';
+import { abortError, guardStream, watchSource } from './stream.js';
 
 /**
  * The few calls of `@azure/storage-blob` this store makes, as plain interfaces. `BlobServiceClient` fits them
@@ -127,13 +127,24 @@ export class AzureBlobStore implements BlobStore {
     const blob = this.blob(ref);
     const once = isWriteOnce(ref, options.overwrite);
     const write = writeOptions(options, once);
-    await run(
-      () =>
-        Buffer.isBuffer(data)
-          ? blob.uploadData(data, write)
-          : blob.uploadStream(data, UPLOAD_BUFFER_BYTES, UPLOAD_CONCURRENCY, write),
-      once,
-    );
+    if (Buffer.isBuffer(data)) {
+      await run(() => blob.uploadData(data, write), once ? 'write-once' : undefined);
+      return;
+    }
+    // Azure checks "only if nothing is there" at the end of a streamed upload, after every byte was sent. Asked
+    // first, a write that cannot succeed costs one small call. The condition stays on the upload for the race.
+    if (once && (await this.stat(ref, options)) !== null) throw new BlobExistsError();
+    const { signal } = options;
+    const watch = watchSource(data, signal);
+    try {
+      await blob.uploadStream(data, UPLOAD_BUFFER_BYTES, UPLOAD_CONCURRENCY, write);
+    } catch (error) {
+      if (signal?.aborted) throw abortError(signal);
+      // The caller's own stream failed: its error, as it is (the same in the local store).
+      throw watch.failure() ?? toStoreError(error, once ? 'write-once' : undefined);
+    } finally {
+      watch.done();
+    }
   }
 
   async stageBlock(
@@ -144,7 +155,10 @@ export class AzureBlobStore implements BlobStore {
   ): Promise<void> {
     const blob = this.blob(ref);
     assertBlock(blockNo, data);
-    await run(() => blob.stageBlock(blockId(blockNo), data, data.length, signalOf(options)));
+    await run(
+      () => blob.stageBlock(blockId(blockNo), data, data.length, signalOf(options)),
+      'stage',
+    );
   }
 
   async commitBlocks(ref: BlobRef, blockCount: number, options: BlobCommitOptions): Promise<void> {
@@ -175,7 +189,10 @@ export class AzureBlobStore implements BlobStore {
       throw new BlobBlockError(WRONG_TOTAL);
     }
     const once = isWriteOnce(ref, options.overwrite);
-    await run(() => blob.commitBlockList(ids, writeOptions(options, once)), once);
+    await run(
+      () => blob.commitBlockList(ids, writeOptions(options, once)),
+      once ? 'write-once' : undefined,
+    );
   }
 
   async stat(ref: BlobRef, options?: BlobCallOptions): Promise<BlobInfo | null> {
@@ -233,12 +250,15 @@ export class AzureBlobStore implements BlobStore {
       throw new BlobStoreError('Azure Blob error: a ranged read came back without its range.');
     }
     const info = { ...toInfo(download), sizeBytes: total };
+    let resolved;
     try {
-      return { ...info, stream: toReadable(download), range: resolveRange(range, total) };
+      resolved = resolveRange(range, total);
     } catch (error) {
       destroy(download);
       throw error;
     }
+    // The stream is made last: once it exists, it is the caller's to read or to close.
+    return { ...info, stream: toReadable(download), range: resolved };
   }
 
   async copy(from: BlobRef, to: BlobRef, options: BlobCopyOptions = {}): Promise<void> {
@@ -320,7 +340,7 @@ function toInfo(properties: AzureBlobProperties): BlobInfo {
 function toReadable(download: AzureDownload): Readable {
   // No body at all: a zero-byte blob.
   const body = download.readableStreamBody ?? Readable.from([]);
-  return guardStream(body, (error) => toStoreError(error, false));
+  return guardStream(body, (error) => toStoreError(error));
 }
 
 function destroy(download: AzureDownload): void {
@@ -339,6 +359,11 @@ const SAFE_WORD = /^[A-Za-z0-9_]{1,64}$/;
 const safeWord = (value: unknown): string | null =>
   typeof value === 'string' && SAFE_WORD.test(value) ? value : null;
 
+type AzureCallKind = 'write-once' | 'stage';
+const STAGE_REFUSED =
+  'Block refused by Azure (InvalidBlobOrBlock): the blob has uncommitted blocks of another kind, ' +
+  'or the block is not valid.';
+
 /**
  * An Azure failure as a store error. Only three things are kept, each checked to be a plain word or a number: the
  * service's error code, the name of the error class (so a sign-in failure can be told from a storage one) and the
@@ -347,9 +372,13 @@ const safeWord = (value: unknown): string | null =>
  * The code is read from `code`, and from `details.errorCode` when `code` is missing: an answer with no body (a
  * HEAD request, so every `stat`) carries the code only in the `x-ms-error-code` header, which the SDK puts there.
  *
- * `writeOnce`: the call carried `If-None-Match: *`, so "the condition failed" means a blob is already there.
+ * `during`:
+ * - `write-once`: the call carried `If-None-Match: *`, so "the condition failed" means a blob is already there;
+ * - `stage`: the call staged one block. `InvalidBlobOrBlock` then is not "a block is missing" but "this block
+ *   cannot be kept" (Azure refuses block ids of another length than the uncommitted ones the blob already has).
  */
-function toStoreError(error: unknown, writeOnce: boolean): Error {
+function toStoreError(error: unknown, during?: AzureCallKind): Error {
+  const writeOnce = during === 'write-once';
   if (error instanceof BlobStoreError) return error;
   if (isAbortError(error)) return error as Error;
   const raw = (error ?? {}) as {
@@ -365,6 +394,7 @@ function toStoreError(error: unknown, writeOnce: boolean): Error {
   if (failed) return new BlobChangedError();
   if (status === 404 && code !== 'ContainerNotFound') return new BlobNotFoundError();
   if (status === 416) return new BlobRangeError(null);
+  if (during === 'stage' && code === 'InvalidBlobOrBlock') return new BlobBlockError(STAGE_REFUSED);
   if (code === 'InvalidBlockList' || code === 'InvalidBlobOrBlock') {
     return new BlobBlockError(MISSING_BLOCK);
   }
@@ -373,11 +403,11 @@ function toStoreError(error: unknown, writeOnce: boolean): Error {
 }
 
 /** Runs one Azure call and turns its failure into a store error (`toStoreError`). */
-async function run<T>(call: () => Promise<T>, writeOnce = false): Promise<T> {
+async function run<T>(call: () => Promise<T>, during?: AzureCallKind): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    throw toStoreError(error, writeOnce);
+    throw toStoreError(error, during);
   }
 }
 

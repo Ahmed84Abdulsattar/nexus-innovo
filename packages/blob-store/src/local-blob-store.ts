@@ -47,7 +47,7 @@ import {
   BlobStoreError,
   LocalBlobStoreRefusedError,
 } from './errors.js';
-import { guardStream } from './stream.js';
+import { abortError, guardStream, watchSource } from './stream.js';
 
 /**
  * The `APP_ENV` values in which the local folder store may run. One explicit list: adding a name here is a
@@ -113,17 +113,21 @@ export class LocalBlobStore implements BlobStore {
     // Asked again at the rename; this early answer saves reading the whole source for nothing.
     if (once && (await this.regularFile(this.blobFile(ref))) !== null) throw new BlobExistsError();
     const temp = await this.tempFile();
+    const source = Buffer.isBuffer(data) ? Readable.from([data]) : data;
+    const watch = watchSource(source, options.signal);
     try {
-      const source = Buffer.isBuffer(data) ? Readable.from([data]) : data;
       const target = createWriteStream(temp, { flags: 'wx' });
       await (options.signal
         ? pipeline(source, target, { signal: options.signal })
         : pipeline(source, target));
       await this.publish(temp, ref, options.contentType, once);
     } catch (error) {
-      throw fromPipeline(error);
+      if (options.signal?.aborted) throw abortError(options.signal);
+      // The caller's own stream failed: its error, as it is (the same in the Azure store).
+      throw watch.failure() ?? local(error);
     } finally {
-      await rm(temp, { force: true });
+      watch.done();
+      await removeTemp(temp);
     }
   }
 
@@ -144,7 +148,7 @@ export class LocalBlobStore implements BlobStore {
     } catch (error) {
       throw local(error);
     } finally {
-      await rm(temp, { force: true });
+      await removeTemp(temp);
     }
   }
 
@@ -183,9 +187,9 @@ export class LocalBlobStore implements BlobStore {
         : pipeline(source, target));
       await this.publish(temp, ref, options.contentType, once);
     } catch (error) {
-      throw fromPipeline(error);
+      throw local(error);
     } finally {
-      await rm(temp, { force: true });
+      await removeTemp(temp);
     }
     await this.clearStaging(ref);
   }
@@ -426,7 +430,7 @@ export class LocalBlobStore implements BlobStore {
     } catch (error) {
       throw local(error);
     } finally {
-      await rm(metaTemp, { force: true });
+      await removeTemp(metaTemp);
     }
   }
 
@@ -481,11 +485,7 @@ function local(error: unknown): Error {
   );
 }
 
-/**
- * An error of a write: a file system error (it names a path) becomes a safe store error; an error of the caller's
- * own source stream is the caller's and passes through.
- */
-function fromPipeline(error: unknown): unknown {
-  const fileSystem = typeof (error as { path?: unknown } | null)?.path === 'string';
-  return fileSystem ? local(error) : error;
+/** Removes a temp file. A failure here must never hide the result or the error of the write itself. */
+async function removeTemp(temp: string): Promise<void> {
+  await rm(temp, { force: true }).catch(() => undefined);
 }

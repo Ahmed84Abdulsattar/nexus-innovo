@@ -257,6 +257,24 @@ describe('AzureBlobStore: block upload', () => {
     expect(data(service, ref)).toBe('AAABB');
   });
 
+  it('says clearly when Azure cannot keep a block (InvalidBlobOrBlock on stageBlock)', async () => {
+    service.failNext = { call: 'stageBlock', error: restError(400, 'InvalidBlobOrBlock') };
+    const error = await caught(store.stageBlock(incoming('up/a.glb'), 0, Buffer.from('AA')));
+    expect(error).toBeInstanceOf(BlobBlockError);
+    expect(error.message).toBe(
+      'Block refused by Azure (InvalidBlobOrBlock): the blob has uncommitted blocks of another kind, ' +
+        'or the block is not valid.',
+    );
+    // On a commit the same code still means a missing block.
+    await store.stageBlock(incoming('up/a.glb'), 0, Buffer.from('AA'));
+    service.failNext = { call: 'commitBlockList', error: restError(400, 'InvalidBlobOrBlock') };
+    const onCommit = await caught(
+      store.commitBlocks(incoming('up/a.glb'), 1, { contentType: GLB }),
+    );
+    expect(onCommit).toBeInstanceOf(BlobBlockError);
+    expect(onCommit.message).not.toBe(error.message);
+  });
+
   it('turns a missing block reported by the service into BlobBlockError', async () => {
     const ref = incoming('up/a.glb');
     await store.stageBlock(ref, 0, Buffer.from('AA'));
@@ -311,6 +329,35 @@ describe('AzureBlobStore: served files are write-once', () => {
       store.put(served('v1/a.glb'), Readable.from([Buffer.from('third')]), { contentType: GLB }),
     ).rejects.toThrow(BlobExistsError);
     expect(data(service, served('v1/a.glb'))).toBe('first');
+  });
+
+  it('a stream for a served blob that is there is refused before any byte is sent', async () => {
+    await store.put(served('v1/a.glb'), Buffer.from('first'), { contentType: GLB });
+    service.calls.length = 0;
+    const source = Readable.from([Buffer.from('second')]);
+    await expect(store.put(served('v1/a.glb'), source, { contentType: GLB })).rejects.toThrow(
+      BlobExistsError,
+    );
+    expect(service.calls).toEqual(['getProperties bim-served/v1/a.glb']);
+    // Nothing was read from the caller's stream.
+    expect(source.readableDidRead).toBe(false);
+  });
+
+  it('a stream that loses the race is still refused by the condition on the upload', async () => {
+    service.failNext = { call: 'uploadStream', error: restError(409, 'BlobAlreadyExists') };
+    await expect(
+      store.put(served('v1/a.glb'), Readable.from([Buffer.from('late')]), { contentType: GLB }),
+    ).rejects.toThrow(BlobExistsError);
+    expect(service.calls.map((call) => call.split(' ')[0])).toEqual([
+      'getProperties',
+      'uploadStream',
+    ]);
+    expect(service.calls[1]).toMatch(/ once$/);
+  });
+
+  it('a stream for the temporary container is not asked about first', async () => {
+    await store.put(incoming('a.glb'), Readable.from([Buffer.from('x')]), { contentType: GLB });
+    expect(service.calls.map((call) => call.split(' ')[0])).toEqual(['uploadStream']);
   });
 
   it('overwrite: true replaces on purpose', async () => {
@@ -411,7 +458,11 @@ describe('AzureBlobStore: copy and delete', () => {
     await store.put(incoming('v1/shell.glb'), Buffer.from('model bytes'), { contentType: GLB });
     service.calls.length = 0;
     await store.copy(incoming('v1/shell.glb'), served('v1/shell.glb'));
-    expect(service.calls.map((call) => call.split(' ')[0])).toEqual(['download', 'uploadStream']);
+    expect(service.calls.map((call) => call.split(' ')[0])).toEqual([
+      'download',
+      'getProperties',
+      'uploadStream',
+    ]);
     expect(service.containers.get('bim-served')?.get('v1/shell.glb')).toMatchObject({
       data: Buffer.from('model bytes'),
       contentType: GLB,
@@ -662,5 +713,73 @@ describe('the Azure account address', () => {
       });
     expect(attempt).toThrow(BlobStoreError);
     expect(attempt).not.toThrow(/SASVALUE/);
+  });
+});
+
+describe("AzureBlobStore: a write from the caller's stream", () => {
+  /** Gives one chunk, then waits for ever: a large upload in the middle. */
+  const endless = (): Readable => {
+    let sent = false;
+    return new Readable({
+      read() {
+        if (sent) return;
+        sent = true;
+        this.push(Buffer.from('half'));
+      },
+    });
+  };
+
+  it('fails with the very error of the stream, and keeps nothing', async () => {
+    const boom = new Error('source broke');
+    const failing = Readable.from(
+      (async function* () {
+        yield Buffer.from('half');
+        throw boom;
+      })(),
+    );
+    const error = await caught(store.put(incoming('a.glb'), failing, { contentType: GLB }));
+    expect(error).toBe(boom);
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
+  });
+
+  it('an abort in the middle stops the write, destroys the stream and keeps nothing', async () => {
+    const controller = new AbortController();
+    const source = endless();
+    const attempt = caught(
+      store.put(incoming('a.glb'), source, { contentType: GLB, signal: controller.signal }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(source.destroyed).toBe(false);
+    controller.abort();
+    const error = await attempt;
+    expect(error.name).toBe('AbortError');
+    expect(error).not.toBeInstanceOf(BlobStoreError);
+    expect(source.destroyed).toBe(true);
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
+  });
+
+  it('an abort after the write is done does nothing to the stream of the next call', async () => {
+    const controller = new AbortController();
+    const options = { contentType: GLB, signal: controller.signal };
+    await store.put(incoming('a.glb'), Readable.from([Buffer.from('done')]), options);
+    const later = endless();
+    const attempt = caught(store.put(incoming('b.glb'), later, { contentType: GLB }));
+    controller.abort();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The second call has no signal: the abort of the first one must not reach it.
+    expect(later.destroyed).toBe(false);
+    later.destroy(new Error('stop the test'));
+    expect((await attempt).message).toBe('stop the test');
+  });
+
+  it('an abort in the middle of a copy stops it and keeps nothing', async () => {
+    await store.put(incoming('big.glb'), Buffer.alloc(256 * 1024, 7), { contentType: GLB });
+    const controller = new AbortController();
+    const attempt = caught(
+      store.copy(incoming('big.glb'), served('big.glb'), { signal: controller.signal }),
+    );
+    controller.abort();
+    expect((await attempt).name).toBe('AbortError');
+    expect(await store.exists(served('big.glb'))).toBe(false);
   });
 });
