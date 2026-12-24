@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -40,10 +40,11 @@ const KEEPERS = new Set(['packages/config/eslint/boundaries.js', '.dockerignore'
 const GENERATED = new Set(['pnpm-lock.yaml']);
 
 function files(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue;
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) files(path, out);
+  // One call per folder: the entry already says what it is, so no `stat` per file.
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_DIRS.has(entry.name)) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files(path, out);
     else out.push(path);
   }
   return out;
@@ -57,6 +58,21 @@ const rel = (path: string): string => relative(root, path).split(sep).join('/');
  */
 const KIT_MENTION =
   /connectors-core\/|connectors[\\/]core[\\/]testing|core[\\/]testing[\\/]|Synthetic(DailyFact|Camera|ModelSource)Connector|AUTODESK_SHAPED_FIXTURE/;
+/**
+ * Inside the core package the kit is also a plain relative path: `../testing` from src, `./testing` from a file of
+ * the package root (vitest.config.ts). The same pattern as `KIT_SPECIFIER_IN_CORE` in eslint/boundaries.js, here
+ * for a specifier between quotes, in files that can import (the export map in package.json names `./testing` on
+ * purpose and is checked on its own below).
+ */
+const CORE_PACKAGE = 'packages/connectors/core/';
+const CAN_IMPORT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
+const KIT_RELATIVE_SPECIFIER = /^(\.\.?\/)+testing(\/|$)/;
+const namesKitRelatively = (text: string): boolean =>
+  [...text.matchAll(/['"`]([^'"`\n]*)['"`]/g)].some((m) => KIT_RELATIVE_SPECIFIER.test(m[1] ?? ''));
+/** Does this file name the kit? `name` is the path from the repository root. */
+const namesKit = (name: string, text: string): boolean =>
+  KIT_MENTION.test(text) ||
+  (name.startsWith(CORE_PACKAGE) && CAN_IMPORT.test(name) && namesKitRelatively(text));
 
 describe('the connector test kit cannot reach run time', () => {
   const all = files(root).map(rel);
@@ -101,9 +117,29 @@ describe('the connector test kit cannot reach run time', () => {
 
   it('no file outside tests and the kit names it: no import, no path, no setting, no environment variable', () => {
     const offenders = scanned.filter((name) =>
-      KIT_MENTION.test(readFileSync(join(root, name), 'utf8')),
+      namesKit(name, readFileSync(join(root, name), 'utf8')),
     );
     expect(offenders).toEqual([]);
+  });
+
+  it('inside the core package a relative path to the kit counts too: ../testing and ./testing', () => {
+    expect(scanned).toContain('packages/connectors/core/vitest.config.ts');
+    const config = 'packages/connectors/core/vitest.config.ts';
+    for (const code of [
+      "import { drain } from './testing/index.js';",
+      "export * from './testing';",
+      'const kit = await import("./testing/index.js");',
+      "include: ['./testing/contract/checks.ts']",
+      "export * from '../testing/index.js';",
+      "export * from '../../testing/index.js';",
+    ]) {
+      expect(namesKit(config, code), code).toBe(true);
+    }
+    // Not the folder: a file with "testing" in its name, and the same text outside the core package.
+    expect(namesKit(config, "export * from './testing.js';")).toBe(false);
+    expect(namesKit(config, "include: ['test/**/*.test.ts']")).toBe(false);
+    expect(namesKit('db/src/index.ts', "export * from './testing/index.js';")).toBe(false);
+    expect(namesKit('packages/connectors/core/package.json', '"./testing": {}')).toBe(false);
   });
 
   it('the two keepers do name it, and only to keep it out', () => {

@@ -178,6 +178,26 @@ describe('import boundary rules', () => {
       );
     });
 
+    it('fails from a file of the core package root, where the kit is ./testing', async () => {
+      const file = 'packages/connectors/core/vitest.config.ts';
+      for (const code of [
+        "import { drain } from './testing/index.js';\nexport const d = drain;\n",
+        "export * from './testing/index.js';\n",
+        "export * from './testing';\n",
+        "export const kit = await import('./testing/index.js');\n",
+        "export const kit = require('./testing/index.js');\n",
+        "export type T = import('./testing/index.js').SyntheticDailyFactDay;\n",
+      ]) {
+        expect(await kitMessages(file, code), code).toHaveLength(1);
+      }
+      // A file that only has "testing" in its name is not the kit folder, and other packages keep `./testing`.
+      expect(await kitMessages(file, "export * from './testing.js';\n")).toHaveLength(0);
+      expect(await kitMessages(file, "export * from './src/testing-notes.js';\n")).toHaveLength(0);
+      expect(
+        await kitMessages('packages/shared/vitest.config.ts', "export * from './testing/x.js';\n"),
+      ).toHaveLength(0);
+    });
+
     it('passes in test files, where the kit is meant to be used', async () => {
       for (const file of [
         'apps/worker/test/daily-facts-sync.test.ts',
