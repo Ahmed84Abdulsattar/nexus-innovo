@@ -4,7 +4,7 @@
 -- core.level, core.zone) are read copies that the WORKER fills from the Autodesk model; nobody draws, types or
 -- uploads. This migration changes only what that needs. No project, site or folder is named.
 --
---   * Source system 'bim': the model registry of Nexus (migration 0028). A building and a level that a model version
+--   * Source system 'bim': the model registry of Nexus (migration 0029). A building and a level that a model version
 --     made carry source_system = 'bim' and an external_id built from the model id (05 section 8.5), and the
 --     site_layout row of core.project_module names it. It is a source inside Nexus, so no connector polls it.
 --   * Names are unique among LIVE rows that are NOT from the model. The three table constraints of 0001 become partial
@@ -37,7 +37,7 @@
 --       - height_m                 the building's physical height: a size above its ground level, NOT an elevation.
 --                                  Above 0 and at most 1,000 m.
 --       - shape_updated_at         when the worker last wrote the shape.
---     (shape_source_version_id, the model version the shape was read from, is added by migration 0028: its foreign
+--     (shape_source_version_id, the model version the shape was read from, is added by migration 0029: its foreign
 --     key needs bim.model_version.)
 --     core.level gains height_m (above 0, at most 100 m). A floor's slice runs from its elevation_m to the next
 --     level's elevation_m, or to its own height_m for the top level.
@@ -227,7 +227,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM core.building GROUP BY project_id, name HAVING count(*) > 1)
      OR EXISTS (SELECT 1 FROM core.level GROUP BY building_id, name HAVING count(*) > 1)
      OR EXISTS (SELECT 1 FROM core.zone GROUP BY project_id, name HAVING count(*) > 1) THEN
-    RAISE EXCEPTION '0027_spatial_phase2 down: buildings, levels or zones share a name under the old rule (a retired row and a live one, or zones on two levels). Nothing was changed.'
+    RAISE EXCEPTION '0028_spatial_phase2 down: buildings, levels or zones share a name under the old rule (a retired row and a live one, or zones on two levels). Nothing was changed.'
       USING ERRCODE = 'unique_violation';
   END IF;
 END $$;

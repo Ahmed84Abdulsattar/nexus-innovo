@@ -5,8 +5,14 @@
 //  - `@nexus/connectors-*` only inside apps/worker (the connectors may use each other's core,
 //    and packages/testing may use the core interface for its fake connector).
 //
+//  - The connector test kit (`@nexus/connectors-core/testing`, packages/connectors/core/testing/) only in
+//    test files (`**/test/**`, `*.test.ts`) and the kit itself: banned in every other file of the
+//    repository (ADR 0020 decision 15, P2-04).
+//
 // Flat config applies the LAST matching block's `no-restricted-imports` option, so every
-// group below lists its full set of bans.
+// group below lists its full set of bans. The test kit ban uses two OTHER rule ids
+// (`@typescript-eslint/no-restricted-imports` and `no-restricted-syntax`), so it adds to the bans of a
+// folder and never replaces them.
 
 const arcgis = {
   group: ['@arcgis/*'],
@@ -34,6 +40,62 @@ const mocks = {
 };
 
 const rule = (...patterns) => ['error', { patterns }];
+
+// ---- The connector test kit: synthetic connectors and fixtures. Made-up data must never run in an app. ----
+const kitMessage =
+  'The connector test kit (@nexus/connectors-core/testing) is test-only: synthetic connectors and made-up fixtures. Import it from a test file, never from src (ADR 0020 decision 15).';
+// The package entry, or a relative path into packages/connectors/core/testing.
+const KIT_SPECIFIER = '^@nexus/connectors-core/testing(/|$)|(^|/)core/testing(/|$)';
+// Inside the core package itself ANY relative path that has a `testing` folder in it is the kit: `../testing`
+// from src, `./testing` from a file of the package root (vitest.config.ts), and the roundabout ways
+// (`./src/../testing`, `.//testing`). The package has no other folder of that name.
+const KIT_SPECIFIER_IN_CORE = `${KIT_SPECIFIER}|^\\.{1,2}/(.*/)?testing(/|$)`;
+// esquery regex literals cannot hold a slash: `.` stands for it.
+const KIT_SELECTOR = 'connectors-core.testing|(^|.)core.testing(.|$)';
+// The same pattern as KIT_SPECIFIER_IN_CORE, the slash written as its escape (\u002F) so it stays exact.
+const KIT_SELECTOR_IN_CORE = `${KIT_SELECTOR}|^\\.{1,2}\\u002F(.*\\u002F)?testing(\\u002F|$)`;
+
+const kitRules = (specifier, selector) => ({
+  // Static `import … from` and `export … from`.
+  '@typescript-eslint/no-restricted-imports': [
+    'error',
+    { patterns: [{ regex: specifier, message: kitMessage }] },
+  ],
+  // `import()`, `require()` and `import('…').Type`: the ways a setting could pull it in at run time.
+  'no-restricted-syntax': [
+    'error',
+    { selector: `ImportExpression[source.value=/${selector}/]`, message: kitMessage },
+    {
+      selector: `CallExpression[callee.name='require'][arguments.0.value=/${selector}/]`,
+      message: kitMessage,
+    },
+    { selector: `TSImportType Literal[value=/${selector}/]`, message: kitMessage },
+  ],
+});
+
+/**
+ * The ONLY places that may import the kit: test folders, test files and the kit itself. The ban is on every other
+ * file of the repository, so a new folder (an app, a package, a script folder) is covered the day it is made,
+ * with no list to keep up to date.
+ */
+export const TEST_KIT_ALLOWED = [
+  '**/test/**',
+  '**/*.test.ts',
+  'packages/connectors/core/testing/**',
+];
+
+export const testKit = [
+  {
+    files: ['**/*.{ts,tsx,js,jsx,mjs,cjs}'],
+    ignores: TEST_KIT_ALLOWED,
+    rules: kitRules(KIT_SPECIFIER, KIT_SELECTOR),
+  },
+  {
+    files: ['packages/connectors/core/**'],
+    ignores: TEST_KIT_ALLOWED,
+    rules: kitRules(KIT_SPECIFIER_IN_CORE, KIT_SELECTOR_IN_CORE),
+  },
+];
 
 const files = ['**/*.{ts,tsx,js,jsx,mjs,cjs}'];
 
@@ -67,4 +129,5 @@ export const boundaries = [
     files: ['packages/connectors/core/**', 'packages/testing/**'],
     rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms) },
   },
+  ...testKit,
 ];

@@ -7,17 +7,17 @@ import { applyRoles, migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /**
- * Migration 0027_spatial_phase2 (P2-05; docs/proposals/phase2/05-architecture.md sections 8.5 and 8.5a; ADR 0026): the
+ * Migration 0028_spatial_phase2 (P2-05; docs/proposals/phase2/05-architecture.md sections 8.5 and 8.5a; ADR 0026): the
  * source system `bim`, names that are unique among live rows only, zone.updated_at, the shape of a building and the
  * elevation source and height of a level (the light 3D blocks on the map), worker-only writes (the API reads), and
  * the down.
  */
 
-/** 0027 and every migration after it: the down test reverts them all, so a later migration does not break it. */
-const FROM_0027 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
+/** 0028 and every migration after it: the down test reverts them all, so a later migration does not break it. */
+const FROM_0028 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
   .filter((f) => /^\d{4}_.+\.sql$/.test(f))
   .map((f) => f.replace(/\.sql$/, ''))
-  .filter((name) => name >= '0027_spatial_phase2')
+  .filter((name) => name >= '0028_spatial_phase2')
   .sort();
 
 const sqlState = (p: Promise<unknown>): Promise<string | undefined> =>
@@ -52,7 +52,7 @@ const spatialShape = async (c: pg.Client) => ({
     )
   ).rows[0]!.d,
   bimSource: (await c.query(`SELECT name, enabled FROM core.source_system WHERE code = 'bim'`)).rows,
-  // The columns this task added (0027, and shape_source_version_id of 0028), with their types.
+  // The columns this task added (0028, and shape_source_version_id of 0029), with their types.
   newColumns: (
     await c.query<{ d: string }>(
       `SELECT a.attrelid::regclass::text || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
@@ -159,7 +159,7 @@ const AFTER = {
 
 const POLYGON = '{"type":"Polygon","coordinates":[[[55.1,25.1],[55.2,25.1],[55.2,25.2],[55.1,25.1]]]}';
 
-describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (PostgreSQL)', () => {
+describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (PostgreSQL)', () => {
   let db: TestDatabase;
   let admin: pg.Client;
   let api: pg.Client;
@@ -590,7 +590,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
-    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0027.length, confirmDatabase: fresh.name });
+    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0028.length, confirmDatabase: fresh.name });
     try {
       const before = await spatialShape(c);
       expect(before).toEqual(AFTER);
@@ -621,7 +621,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
 
       // 4. A row that names the source system bim: the foreign key keeps it.
       expect(await sqlState(down())).toBe('23503');
-      // Every refusal left the whole run undone: 0028 is still there too.
+      // Every refusal left the whole run undone: 0029 is still there too.
       expect(await spatialShape(c)).toEqual(before);
       expect((await c.query(`SELECT to_regclass('bim.model') IS NOT NULL AS there`)).rows[0]).toEqual({ there: true });
       await c.query(`UPDATE core.building SET source_system = NULL, external_id = NULL WHERE id = $1`, [b2]);
@@ -634,7 +634,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
       await c.query(`UPDATE core.level SET height_m = 3, elevation_m = 4, elevation_source = 'model' WHERE id = $1`, [l2]);
 
       const reverted = await down();
-      expect(reverted.applied).toEqual(FROM_0027);
+      expect(reverted.applied).toEqual(FROM_0028);
       expect((await c.query(`SELECT 1 FROM core.building WHERE id = $1 UNION ALL SELECT 1 FROM core.level WHERE id = $2`, [b2, l1])).rowCount).toBe(2);
       // The elevation itself stays. A level also gets one under the old schema: the up marks both 'legacy'.
       await c.query(`UPDATE core.level SET elevation_m = 7 WHERE id = $1`, [l1]);
@@ -673,7 +673,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0027_spatial_phase2 (Postgr
       expect(await sqlState(zone(c, p, l2, 'Room 101'))).toBe('23505');
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
-      expect(up.applied).toEqual(FROM_0027);
+      expect(up.applied).toEqual(FROM_0028);
       expect(await spatialShape(c)).toEqual(before);
       await zone(c, p, l2, 'Room 101');
       // The columns are back and empty: the old shape is not guessed back. The backfill: an elevation that exists is 'legacy'.

@@ -1,6 +1,7 @@
 # Phase 2 plan · 04 · Security and privacy
 
 **Status:** proposal, 2026-12-22. Written by the security and privacy specialist of the planning team.
+**Amended:** ADR 0026 (accepted 2026-12-24, "automation first") wins over this file: nobody uploads, draws, types or links project data in phase 2. The upload, scan and write-route parts (model files, drawings, the materials sheet) describe work that is not built; the worker is the only writer of synced data. See `docs/adr/0026-automation-first-no-manual-data-entry.md` and section 0 of `docs/sprints/P2.md`.
 **Scope:** the new parts for the mid-January demo, built for production: 3D models and floor plans from Autodesk on the ArcGIS map, SkadAI vehicle trips, Hikvision CCTV, biometric manpower counts, long-lead materials.
 **Not legal advice.** The legal parts below are a reading of public sources. Innovo's legal counsel must sign them off (open question A1).
 

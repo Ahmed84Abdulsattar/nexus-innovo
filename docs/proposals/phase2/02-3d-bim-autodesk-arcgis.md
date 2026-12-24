@@ -1,6 +1,7 @@
 # Phase 2 proposal 02 · 3D and BIM: from Autodesk files to the ArcGIS map
 
 - **Status:** proposal for review. Nothing here is built yet.
+- **Amended:** ADR 0026 (accepted 2026-12-24, "automation first") wins over this file: nobody uploads, draws, types or links project data in phase 2. The admin upload and replace of models, and the hand-made file list, are not built; models come only from Autodesk Forma by sync. See `docs/adr/0026-automation-first-no-manual-data-entry.md` and section 0 of `docs/sprints/P2.md`.
 - **Date:** 2026-12-22
 - **Goal:** show the 3D site layout of Ghaf Woods in Nexus, with zoning, floor plans and the model, for the mid-January demo. Build it as production work.
 - **Scope of this file:** the route from Autodesk files to the map, the file list for David and Marwan, the data model, the pipeline and the risks. No frontend code. The frontend engineers build the viewer screens from this design.

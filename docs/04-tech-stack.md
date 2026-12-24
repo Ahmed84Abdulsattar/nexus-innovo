@@ -33,6 +33,7 @@ Versions: use the current stable major at project start and pin exact versions i
 | Dates | date-fns + date-fns-tz | Store UTC, display Asia/Dubai |
 | Icons | Lucide plus custom SVG asset-type icons in `assets/icons/asset-types/` | |
 | Tests | Vitest + Testing Library; **MSW** for API mocks; **Playwright** for end-to-end | |
+| Phase 2 mock API (P2-34) | **Stoplight Prism** (`@stoplight/prism-cli` 5.14.2, exact, root dev dependency) serves `docs/proposals/phase2/openapi-phase2.yaml` for `pnpm mock:api`. Checks: `@redocly/cli` 2.92.0 lints the file in CI; `ajv` + `ajv-formats` + `yaml` check the mock's answers in the smoke script | A developer tool only, never in an image or a deployment (`11` "Phase 2 mock API"). Prism stays on 5.14.2 while `.nvmrc` is Node 22: Prism 5.15 and later need Node 24.14 or newer. It goes away when the last phase 2 path has moved into `apps/api/openapi.json`. |
 
 ## Backend (`apps/api`, `apps/worker`)
 | Area | Choice | Notes |

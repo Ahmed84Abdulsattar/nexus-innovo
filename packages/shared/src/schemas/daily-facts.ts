@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { safeText } from '../safe-text.js';
 import { valueOriginSchema, type ModuleKey } from './modules.js';
+import { boundedText, count, day, orNull } from './phase2-common.js';
 
 /**
  * Phase 2 daily facts contract: trips and manpower (05-architecture.md sections 7.3, 7.4 and 8.8, ADR 0020,
@@ -12,11 +13,6 @@ import { valueOriginSchema, type ModuleKey } from './modules.js';
  *
  * A `day` is an Asia/Dubai calendar date, `YYYY-MM-DD`. A day that was never read is a gap: null and "—", never 0.
  */
-
-const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
-const boundedText = z.string().max(600);
-const count = z.number().int().min(0);
-const day = z.iso.date();
 
 // ---- The contract enums ----
 
@@ -33,6 +29,11 @@ export type TripDimension = z.infer<typeof tripDimensionSchema>;
 export const MANPOWER_DIMENSIONS = ['company', 'trade'] as const;
 export const manpowerDimensionSchema = z.enum(MANPOWER_DIMENSIONS);
 export type ManpowerDimension = z.infer<typeof manpowerDimensionSchema>;
+
+/** Any dimension of a daily fact, of either module. */
+export const FACT_DIMENSIONS = [...TRIP_DIMENSIONS, ...MANPOWER_DIMENSIONS] as const;
+export const factDimensionSchema = z.enum(FACT_DIMENSIONS);
+export type FactDimension = z.infer<typeof factDimensionSchema>;
 
 /** The allow-list of dimension keys per module. A key outside it is dropped and counted by the worker job. */
 export const DAILY_FACT_DIMENSIONS = {
@@ -144,7 +145,8 @@ export type ManpowerSeriesQuery = z.infer<typeof manpowerSeriesQuerySchema>;
 
 /** The counts of one dimension. A `value` is as reported; the empty string means the source gave none. */
 export const dimensionSplitSchema = z.object({
-  dimension: z.string(),
+  /** A trip dimension of the allow-list: nothing else can be split by. */
+  dimension: tripDimensionSchema,
   values: z.array(z.object({ value: z.string(), count })),
 });
 export type DimensionSplit = z.infer<typeof dimensionSplitSchema>;
@@ -195,7 +197,11 @@ export const factSeriesSchema = z.object({
   projectId: z.uuid(),
   sourceName: z.string(),
   bucket: factBucketSchema,
-  groupBy: orNull(boundedText).optional(),
+  /**
+   * The dimension the points are grouped by. This shape serves both modules, so it takes a dimension of either;
+   * the API checks `groupBy` per module (a trips series never groups by `company`), as the query schemas do.
+   */
+  groupBy: orNull(factDimensionSchema).optional(),
   valueOrigin: valueOriginSchema,
   points: z.array(factSeriesPointSchema),
 });
@@ -205,7 +211,10 @@ export type FactSeries = z.infer<typeof factSeriesSchema>;
 export const factDimensionsSchema = z.object({
   metrics: z.array(z.string()).optional(),
   dimensions: z.array(
-    z.object({ key: z.string(), values: z.array(z.string()).max(FACT_DIMENSION_VALUES_MAX) }),
+    z.object({
+      key: factDimensionSchema,
+      values: z.array(z.string()).max(FACT_DIMENSION_VALUES_MAX),
+    }),
   ),
   firstDay: orNull(day).optional(),
 });

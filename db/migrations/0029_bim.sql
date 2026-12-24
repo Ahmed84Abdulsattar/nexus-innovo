@@ -27,7 +27,7 @@
 --     or a secret (an unknown key is refused). failure_reason is a fixed code (lower-case letters, digits and _),
 --     never content of a file. ready_at is when the version became the current one. At most one 'ready' version per
 --     model.
---   * core.building gains shape_source_version_id: the model version the shape columns of migration 0027 were read
+--   * core.building gains shape_source_version_id: the model version the shape columns of migration 0028 were read
 --     from. A version of the building's own project (composite foreign key). NULL when no shape was read.
 --   * No partitioning, no fillfactor (rows change a few times in their life), kept for ever. Rows are retired, never
 --     deleted: nobody has DELETE or TRUNCATE.

@@ -10,6 +10,11 @@ info:
 
     When a task is built, its paths move into apps/api/openapi.json, which stays the single contract.
 
+    **ADR 0026 (2026-12-24): automation first.** Nexus shows data and models; it records none. Nobody draws,
+    types or uploads data. Every operation here that let an admin enter or change data is marked
+    `deprecated: true` with `x-adr-0026`: it is not built. Its data now arrives by an automatic sync, and the
+    read routes beside it stay.
+
     Conventions used in this file:
     - `x-permission`: the permission key of `@RequirePermission`. "any-signed-in" and "internal" are the exceptions.
     - `x-scope`: "project" means the global ProjectScopeGuard and `withProjectScope` apply (out of scope is 404).
@@ -20,6 +25,9 @@ info:
     - Errors are RFC 9457 problem+json. 401, 403, 404, 422 (zod), 429 and 5xx are as in phase 1 on every path and
       are listed only where a path adds a `code`.
     - Every time is UTC (ISO 8601). A `day` is an Asia/Dubai calendar date, `YYYY-MM-DD`.
+    - A metre value with `multipleOf: 0.01` has 2 decimals. A validator must check it in a decimal-safe way
+      (for example Ajv with `multipleOfPrecision: 2`): with plain binary division 4.35 is refused, though it
+      is a valid value. Code that works such a value out counts in whole centimetres and divides by 100 once.
     - No route returns sample or made-up data. A module with no real source is not listed (404 on its routes).
     - Two roles for the new parts (ADR 0022): viewer = any role with `project.read`; admin = the admin role.
 servers:
@@ -35,15 +43,15 @@ tags:
   - name: modules
     description: The modules list, freshness and the one-request overview.
   - name: spatial
-    description: Buildings, levels and zones. Zones are drawn by an admin.
+    description: Buildings, levels, building shapes and zones. All of it is read from the Autodesk model by the worker (ADR 0026).
   - name: bim
-    description: The model registry, the Autodesk Forma catalogue, drawings and model delivery (ADR 0018).
+    description: The models the worker syncs from Autodesk Forma, and their delivery to the Autodesk viewer (ADR 0025, ADR 0026).
   - name: trips
     description: Vehicle movement counts (ADR 0020).
   - name: manpower
     description: Headcount per day, company and trade (ADR 0020).
   - name: materials
-    description: Long-lead materials, uploaded by an admin (ADR 0021).
+    description: Long-lead materials, read from a system that is not named yet (ADR 0026, P2-49). Paused; the shapes are revised with P2-49.
   - name: cctv
     description: Cameras and stream tickets (ADR 0019).
   - name: internal
@@ -84,6 +92,10 @@ paths:
                     name: Example Project
                     code: EX-01
                     state: active
+                    type: null
+                    districtId: null
+                    district: Dubai
+                    emirate: Dubai
                     latitude: 25.045
                     longitude: 55.262
                     equipmentCount: 22
@@ -110,7 +122,30 @@ paths:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/ProjectListItemPhase1'
+                  - $ref: '#/components/schemas/ProjectDetailPhase1'
                   - $ref: '#/components/schemas/ProjectLiveFields'
+              example:
+                id: 0193a7c2-0000-7000-8000-000000000001
+                name: Example Project
+                code: EX-01
+                state: active
+                type: null
+                districtId: null
+                district: Dubai
+                emirate: Dubai
+                latitude: 25.045
+                longitude: 55.262
+                equipmentCount: 22
+                address: null
+                timezone: Asia/Dubai
+                boundary: null
+                clientName: null
+                consultantName: null
+                managerName: null
+                updatedAt: '2027-01-10T08:00:00Z'
+                live: true
+                lastDataAt: '2027-01-14T10:02:11Z'
+                liveSources: [DATOMS IoT Platform]
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -167,7 +202,8 @@ paths:
       x-permission: project.read
       x-scope: project
       description: |
-        The project header, the modules list and one small summary per listed module. A summary that fails has
+        The project header, the modules list and one small summary per listed module. In the header, `latitude`,
+        `longitude` and `equipmentCount` are optional. A summary that fails has
         `state: "error"` and the others still answer. No summary holds a computed total, ratio or score.
         The newest events stay on `GET /v1/events?projectId=` (phase 1). `Cache-Control: no-store`.
       parameters:
@@ -205,7 +241,7 @@ paths:
                   - key: materials
                     name: Materials
                     sourceSystem: materials_sheet
-                    sourceName: Site store list (uploaded)
+                    sourceName: Materials source
                     feedKind: static
                     lastDataAt: '2027-01-14T05:10:00Z'
                     stale: false
@@ -228,15 +264,79 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/config:
+    get:
+      tags: [portfolio]
+      operationId: getClientConfig
+      summary: Client configuration. Gains the building shape settings of the maps (P2-48).
+      x-changed: true
+      x-permission: any-signed-in
+      x-scope: none
+      description: |
+        The phase 1 answer gains `arcgis.buildingShapes`. The web app reads the scale from here and never
+        hard-codes it. The two numbers come from the API's environment (`MAP_BUILDING_SHAPES_MIN_SCALE`,
+        `MAP_BUILDING_SHAPES_MAX_PROJECTS`) with the defaults of the example. `Cache-Control: no-store`, as in
+        phase 1. The schema and the example describe the whole answer, as phase 1 gives it
+        (`configResponseSchema` in `packages/shared`); only `buildingShapes` is new.
+      responses:
+        '200':
+          description: The phase 1 fields, plus the addition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientConfig'
+              example:
+                arcgis:
+                  apiKey: ''
+                  basemaps: { map2d: arcgis/light-gray, satellite: arcgis/imagery, scene3d: arcgis/imagery }
+                  extent: { xmin: 51.0, ymin: 22.0, xmax: 57.0, ymax: 26.6 }
+                  initialView: { latitude: 24.4, longitude: 54.4, zoom: 7 }
+                  buildingShapes:
+                    portfolioMinScale: 10000
+                    portfolioMaxProjects: 4
+                enums:
+                  projectStates:
+                    - { key: active, label: Active }
+                    - { key: central_store, label: Central store }
+                    - { key: finished, label: Finished }
+                    - { key: in_bid, label: In bid }
+                    - { key: unknown, label: Unknown }
+                  displayStatuses:
+                    - { key: unknown, label: Unknown }
+                featureFlags:
+                  project.bim: true
+
   /v1/projects/{projectId}/buildings:
     get:
       tags: [spatial]
       operationId: listBuildings
-      summary: Buildings of a project with their levels.
+      summary: Buildings of a project with their levels, their shape and their floor slices.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
-      description: Names, order and elevations are as the model gives them. Retired rows are not listed.
+      description: |
+        Names, order and elevations are as the model gives them. Retired rows are not listed. Levels are in
+        `sortOrder`, then id.
+
+        **Building shapes (P2-48, automatic since ADR 0026).** The worker fills each building's shape from
+        its Autodesk model, once per new model version: the outline, placed by the model's own georeference,
+        the height, and the levels with their elevations. Nobody draws or types anything, and no route
+        changes a shape. The API works out the floor slices from the stored values, so every screen draws
+        the same thing.
+
+        Nothing is guessed. A value the model does not give is null. A model with no georeference has no
+        outline (`footprintMissingReason: no_georeference`). `shape.display` says what can be drawn, and
+        `shape.missing` and `sliceMissing` say what is not known. A building with no known base elevation
+        is still drawn: it stands on the ground of the map (`shape.drawOffsetM`).
+
+        A typical building (an outline of tens of points, up to ten floors) is a few KB. Carries an ETag.
+        `Cache-Control: private, no-cache`: the browser keeps the answer and asks before every use (a 304 when
+        nothing changed). The map never opens a model for this: the shapes come from Nexus's own tables.
+
+        The example is the mock's sample data (P2-34). Building A draws as floor slices. Building B draws as
+        one block on the ground, from a bounding box. Building C has a basement that is not drawn, because the
+        base is not known, and a top floor that nothing closes. Building D has no outline, because its model has
+        no georeference; the worker wrote that result, so it has a time.
       parameters:
         - $ref: '#/components/parameters/projectId'
       responses:
@@ -257,13 +357,160 @@ paths:
                   - id: 0193a7c2-0000-7000-8000-0000000000b1
                     name: Building A
                     modelId: 0193a7c2-0000-7000-8000-0000000000d1
+                    shape:
+                      footprint:
+                        type: Polygon
+                        coordinates:
+                          [[[55.2623, 25.0452], [55.2627, 25.0452], [55.2627, 25.0455], [55.2623, 25.0455], [55.2623, 25.0452]]]
+                      footprintSource: model
+                      footprintKind: outline
+                      sourceVersionId: 0193a7c2-0000-7000-8000-0000000000e7
+                      footprintMissingReason: null
+                      baseElevationM: null
+                      heightM: 10.8
+                      groundLevelElevationM: 0
+                      drawOffsetM: 0
+                      display: slices
+                      missing: [base_elevation]
+                      updatedAt: '2027-01-11T08:30:00Z'
                     levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f0
+                        name: L00
+                        elevationM: 0
+                        elevationSource: model
+                        heightM: 3.6
+                        sortOrder: 1
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 0, topM: 3.6 }
+                        sliceMissing: null
+                      - id: 0193a7c2-0000-7000-8000-0000000000f1
+                        name: L01
+                        elevationM: 3.6
+                        elevationSource: model
+                        heightM: 3.6
+                        sortOrder: 2
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 3.6, topM: 7.2 }
+                        sliceMissing: null
                       - id: 0193a7c2-0000-7000-8000-0000000000f2
                         name: L02
                         elevationM: 7.2
+                        elevationSource: model
+                        heightM: 3.6
                         sortOrder: 3
                         planCount: 2
-                        arcgisLevelValue: 3
+                        arcgisLevelValue: null
+                        slice: { bottomM: 7.2, topM: 10.8 }
+                        sliceMissing: null
+                  - id: 0193a7c2-0000-7000-8000-0000000000b2
+                    name: Building B
+                    modelId: 0193a7c2-0000-7000-8000-0000000000d2
+                    shape:
+                      footprint:
+                        type: Polygon
+                        coordinates:
+                          [[[55.2630, 25.0452], [55.2633, 25.0452], [55.2633, 25.0454], [55.2630, 25.0454], [55.2630, 25.0452]]]
+                      footprintSource: model
+                      footprintKind: bounding_box
+                      sourceVersionId: 0193a7c2-0000-7000-8000-0000000000e8
+                      footprintMissingReason: null
+                      baseElevationM: null
+                      heightM: 9
+                      groundLevelElevationM: null
+                      drawOffsetM: 0
+                      display: block
+                      missing: [base_elevation, level_elevation]
+                      updatedAt: '2027-01-11T08:42:00Z'
+                    levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f5
+                        name: Ground
+                        elevationM: null
+                        elevationSource: null
+                        heightM: null
+                        sortOrder: 1
+                        planCount: 0
+                        arcgisLevelValue: null
+                        slice: null
+                        sliceMissing: elevation
+                  - id: 0193a7c2-0000-7000-8000-0000000000b3
+                    name: Building C
+                    modelId: 0193a7c2-0000-7000-8000-0000000000d3
+                    shape:
+                      footprint:
+                        type: Polygon
+                        coordinates:
+                          [[[55.2636, 25.0452], [55.2640, 25.0452], [55.2640, 25.0456], [55.2636, 25.0456], [55.2636, 25.0452]]]
+                      footprintSource: model
+                      footprintKind: outline
+                      sourceVersionId: 0193a7c2-0000-7000-8000-0000000000e9
+                      footprintMissingReason: null
+                      baseElevationM: null
+                      heightM: null
+                      groundLevelElevationM: 0.3
+                      drawOffsetM: -0.3
+                      display: slices
+                      missing: [base_elevation, height, top_level_height]
+                      updatedAt: '2027-01-11T09:05:00Z'
+                    levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f6
+                        name: B1
+                        elevationM: -3.2
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 1
+                        planCount: 0
+                        arcgisLevelValue: null
+                        slice: null
+                        sliceMissing: below_ground_unknown_base
+                      - id: 0193a7c2-0000-7000-8000-0000000000f7
+                        name: L00
+                        elevationM: 0.3
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 2
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 0.3, topM: 3.9 }
+                        sliceMissing: null
+                      - id: 0193a7c2-0000-7000-8000-0000000000f8
+                        name: L01
+                        elevationM: 3.9
+                        elevationSource: model
+                        heightM: null
+                        sortOrder: 3
+                        planCount: 0
+                        arcgisLevelValue: null
+                        slice: null
+                        sliceMissing: height
+                  - id: 0193a7c2-0000-7000-8000-0000000000b4
+                    name: Building D
+                    modelId: 0193a7c2-0000-7000-8000-0000000000d4
+                    shape:
+                      footprint: null
+                      footprintSource: null
+                      footprintKind: null
+                      sourceVersionId: 0193a7c2-0000-7000-8000-0000000000ea
+                      footprintMissingReason: no_georeference
+                      baseElevationM: null
+                      heightM: 4
+                      groundLevelElevationM: 0
+                      drawOffsetM: 0
+                      display: none
+                      missing: [footprint, georeference, base_elevation]
+                      updatedAt: '2027-01-11T09:12:00Z'
+                    levels:
+                      - id: 0193a7c2-0000-7000-8000-0000000000f9
+                        name: L00
+                        elevationM: 0
+                        elevationSource: model
+                        heightM: 4
+                        sortOrder: 1
+                        planCount: 1
+                        arcgisLevelValue: null
+                        slice: { bottomM: 0, topM: 4 }
+                        sliceMissing: null
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -276,8 +523,11 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        Zones are drawn by an admin. `kind` is the type word the admin typed. `boundary` is a GeoJSON Polygon or MultiPolygon in WGS 84,
-        or null ("No outline"). Carries an ETag. `Cache-Control: private, max-age=60`.
+        **ADR 0026:** zones come from the model's rooms and areas, read by the worker for each new model
+        version. Nobody draws them. `kind` is the model's own word for the element (for example its category).
+        `boundary` is a GeoJSON Polygon or MultiPolygon in WGS 84, in the RFC 7946 ring direction, or null
+        ("No outline") when the model gives no usable boundary or has no georeference.
+        Carries an ETag. `Cache-Control: private, no-cache`.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - name: levelId
@@ -287,7 +537,7 @@ paths:
         - name: scope
           in: query
           schema: { type: string, enum: [all, site, level], default: all }
-          description: '`site` = zones with no level.'
+          description: '`site` = zones with no level (`levelId` is then refused). `level` needs `levelId`.'
       responses:
         '200':
           description: Zones.
@@ -308,6 +558,8 @@ paths:
     get:
       tags: [bim]
       operationId: listLevelPlans
+      deprecated: true
+      x-adr-0026: Not built. A floor's 2D view is shown by the Autodesk viewer (ADR 0025), and Nexus stores no copy of a drawing.
       summary: The drawings of one level.
       x-permission: project.read
       x-scope: project
@@ -349,15 +601,20 @@ paths:
     get:
       tags: [bim]
       operationId: getPlanContent
+      deprecated: true
+      x-adr-0026: Not built. A floor's 2D view is shown by the Autodesk viewer (ADR 0025), and Nexus stores no copy of a drawing.
       summary: One drawing, as a PDF.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
       description: |
         The stored copy of the drawing. Show it in a drawing panel, not on the map: it has no coordinates.
-        With `?v=` (the `planVersion`) the answer is `Cache-Control: private, max-age=31536000, immutable`.
-        Without it: `private, max-age=60` and an ETag. Always `X-Content-Type-Options: nosniff` and
-        `Content-Disposition: inline`. Range requests are supported.
+        `Cache-Control: private, no-cache` with a strong ETag made from the plan id and the plan version, with
+        or without `?v=` (the `planVersion`, which names the version). The browser keeps the file and asks
+        before every use: after the scope check a matching `If-None-Match` answers 304 with no body. Never
+        `must-revalidate`, `public` or `s-maxage`. Every 401, 403 and 404 carries `Cache-Control: no-store`.
+        Always `X-Content-Type-Options: nosniff` and `Content-Disposition: inline` (`attachment` with
+        `?download=1`). Range requests are supported. The answer is never compressed (ADR 0023).
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/planId'
@@ -372,6 +629,8 @@ paths:
               schema: { type: string, format: binary }
         '206':
           description: A byte range.
+        '304':
+          description: "The browser's copy is current. No body. `Cache-Control: private, no-cache`."
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -379,11 +638,11 @@ paths:
     get:
       tags: [bim]
       operationId: listModels
-      summary: The published models of a project.
+      summary: The models of a project that have a current version.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
-      description: 'Only models with a published version. Carries an ETag. `Cache-Control: private, max-age=60`.'
+      description: 'Only models with a current version. The worker makes the versions (ADR 0026); nobody publishes. Carries an ETag. `Cache-Control: private, no-cache`.'
       parameters:
         - $ref: '#/components/parameters/projectId'
       responses:
@@ -410,7 +669,7 @@ paths:
                     currentVersion:
                       id: 0193a7c2-0000-7000-8000-0000000000e7
                       versionNo: 7
-                      delivery: arcgis_scene_layer
+                      delivery: aps_viewable
                       publishedAt: '2027-01-12T05:10:00Z'
                       georeference: null
                       parts: []
@@ -421,16 +680,22 @@ paths:
     post:
       tags: [bim]
       operationId: createModelAccess
-      summary: Short-lived access to the 3D part of a model's published version.
+      summary: Short-lived access to a model's current version, for the Autodesk viewer.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        The answer depends on the version's `delivery`. `Cache-Control: no-store`. Ask again one minute before
-        `expiresAt`. Rate-limited per user (its own bucket).
-        - `arcgis_scene_layer`: an ArcGIS token for the service address, from the project's own credential.
-          The API keeps one token per credential in memory and hands the same one out until it is near expiry.
-        - `blob_glb`: a model ticket for `GET /v1/model-content/{versionId}/…`.
+        `Cache-Control: no-store`. Ask again one minute before `expiresAt`. Rate-limited per user (its own
+        bucket).
+
+        **The live answer is `aps_viewable`** (ADR 0025): the URN, the region and a short Autodesk viewer
+        token. The API keeps one token per model version in memory and hands the same one out until it is near
+        expiry, so the number of users does not change the number of calls to Autodesk. A token with less than
+        15 minutes left is never handed out. The token is never logged and never put in an address.
+
+        The two other answers are **not built (ADR 0026)**: `arcgis_scene_layer` waits for route A1 (P2-21),
+        and `blob_glb` was for an uploaded GLB file, which is dropped. They stay in this file only as a record.
+
         A version with `delivery: none` answers 409 `model_has_no_3d`.
       parameters:
         - $ref: '#/components/parameters/projectId'
@@ -442,29 +707,25 @@ paths:
             application/json:
               schema:
                 oneOf:
+                  - $ref: '#/components/schemas/ModelAccessAps'
                   - $ref: '#/components/schemas/ModelAccessArcgis'
                   - $ref: '#/components/schemas/ModelAccessBlob'
               examples:
-                sceneLayer:
+                autodeskViewer:
+                  summary: The live answer (ADR 0025)
                   value:
-                    delivery: arcgis_scene_layer
+                    delivery: aps_viewable
                     versionId: 0193a7c2-0000-7000-8000-0000000000e7
-                    serviceUrl: https://services.arcgis.com/EXAMPLE/arcgis/rest/services/EXAMPLE_B01/SceneServer
+                    urn: dXJuOkVYQU1QTEUtTk9ULUEtUkVBTC1VUk4
+                    region: EMEA
                     token: EXAMPLE-NOT-A-REAL-TOKEN
                     expiresAt: '2027-01-14T10:33:00Z'
-                blob:
-                  value:
-                    delivery: blob_glb
-                    versionId: 0193a7c2-0000-7000-8000-0000000000e3
-                    baseUrl: https://api.nexus.example/v1/model-content/0193a7c2-0000-7000-8000-0000000000e3/
-                    ticket: EXAMPLE-NOT-A-REAL-TICKET
-                    expiresAt: '2027-01-14T10:13:00Z'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '503':
-          description: '`model_host_unavailable`: the scene layer host did not give a token within the timeout. Try again.'
+          description: '`model_host_unavailable`: Autodesk did not give a token within the timeout. Show "Model unavailable" with "Try again". The building shapes on the map do not depend on this.'
           content:
             application/problem+json:
               schema:
@@ -474,6 +735,8 @@ paths:
     get:
       tags: [bim]
       operationId: listElementLinks
+      deprecated: true
+      x-adr-0026: Not built. Nobody edits element links; they return only when a source gives them (P2-43).
       summary: What picked model elements are linked to (zone, level or asset).
       x-permission: project.read
       x-scope: project
@@ -506,6 +769,8 @@ paths:
     get:
       tags: [bim]
       operationId: getModelContent
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: One GLB file of a model version.
       x-permission: model-ticket
       x-scope: none
@@ -513,9 +778,13 @@ paths:
         - modelTicket: []
       description: |
         Authorised by a model ticket, not by the Entra token. The ticket is bound to one user and one version and
-        lasts 10 minutes. Only checked files of that version are served. Range requests are supported.
-        `Cache-Control: private, max-age=31536000, immutable` (the version is in the address).
-        `X-Content-Type-Options: nosniff`. Source files (RVT, IFC, DWG) are never held or served. No listing.
+        lasts 10 minutes. It is taken only from the `Authorization` header: a ticket in the query is refused
+        with 401. Only checked files of that version are served, always whole (no byte ranges).
+        `Cache-Control: private, no-cache` with a strong ETag made from the address (the version is in it). The
+        browser keeps the file and asks before every use: the ticket is checked first, then a matching
+        `If-None-Match` answers 304 with no body. Never `must-revalidate`, `public` or `s-maxage`. Every 401
+        and 404 carries `Cache-Control: no-store`. `X-Content-Type-Options: nosniff`. `Content-Length` always.
+        Source files (RVT, IFC, DWG) are never held or served. No listing (ADR 0023).
       parameters:
         - name: versionId
           in: path
@@ -532,10 +801,10 @@ paths:
           content:
             model/gltf-binary:
               schema: { type: string, format: binary }
-        '206':
-          description: A byte range.
+        '304':
+          description: "The browser's copy is current. No body. `Cache-Control: private, no-cache`."
         '401':
-          description: Missing, bad or expired ticket.
+          description: 'Missing, bad or expired ticket, or a ticket sent in the query. `Cache-Control: no-store`.'
           content:
             application/problem+json:
               schema:
@@ -547,6 +816,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListModels
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Every model of a project with all its versions (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -569,6 +840,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminCreateModel
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Create a model by hand (admin). Tracking a Forma file also creates one.
       x-permission: admin.projects.manage
       x-scope: project
@@ -606,6 +879,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminCreateModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Create a draft version from a manifest (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -676,6 +951,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminGetModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: One version with its files, status and check report (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -699,6 +976,8 @@ paths:
     put:
       tags: [bim]
       operationId: adminPutModelFileBlock
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Upload one block of a file (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -736,6 +1015,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminCompleteModelFile
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Close a file after its last block (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -776,6 +1057,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminSubmitModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Send a draft version to the check job (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -803,6 +1086,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminPublishModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Make a checked version the live one (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -862,6 +1147,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRetireModelVersion
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Retire a version. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -892,6 +1179,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRetireModel
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Retire a model and its live version. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -918,6 +1207,8 @@ paths:
     post:
       tags: [spatial]
       operationId: adminCreateZone
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Draw a zone (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -962,7 +1253,9 @@ paths:
     patch:
       tags: [spatial]
       operationId: adminPatchZone
-      summary: Change a zone's name, type, level or boundary (admin).
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
+      summary: Change a zone's name, type, level or boundary (admin). Only the fields sent change.
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.bim
@@ -975,7 +1268,8 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ZoneInput'
+              $ref: '#/components/schemas/ZonePatch'
+            example: { name: Laydown area 2 }
       responses:
         '200':
           description: The zone.
@@ -996,6 +1290,8 @@ paths:
     post:
       tags: [spatial]
       operationId: adminRetireZone
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Retire a zone. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1015,6 +1311,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListPlans
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Every drawing given to a level of this project, in any state (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1037,6 +1335,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminAssignPlan
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Give a drawing file from the catalogue to a level (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1060,7 +1360,7 @@ paths:
                 levelId: { type: string, format: uuid }
                 sourceItemId: { type: string, format: uuid }
                 title: { type: string, maxLength: 160 }
-                pageNo: { type: integer, minimum: 1, default: 1 }
+                pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647, default: 1 }
                 sortOrder: { type: integer, minimum: 0, maximum: 100000 }
             example: { levelId: 0193a7c2-0000-7000-8000-0000000000f2, sourceItemId: 0193a7c2-0000-7000-8000-0000000000aa, pageNo: 1 }
       responses:
@@ -1083,6 +1383,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRetirePlan
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Take a drawing off its level. Nothing is deleted (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1101,6 +1403,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListBimSourceProjects
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The projects the bim connector can see in Autodesk Forma (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -1151,6 +1455,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminGetProjectBimSource
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The source projects linked to a Nexus project, and the sync state (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1175,6 +1481,8 @@ paths:
     put:
       tags: [bim]
       operationId: adminLinkProjectBimSource
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Link a source project to this Nexus project, or remove the link (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1217,6 +1525,8 @@ paths:
     get:
       tags: [bim]
       operationId: adminListBimSourceItems
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Folders, model files and drawings found in the linked source projects (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1260,6 +1570,8 @@ paths:
     patch:
       tags: [bim]
       operationId: adminTrackBimSourceItem
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Track a model file as a Nexus model, or stop tracking it (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1307,6 +1619,8 @@ paths:
     post:
       tags: [bim]
       operationId: adminRefreshBimSource
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Ask the worker to walk the linked source folders again soon (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1572,11 +1886,12 @@ paths:
     get:
       tags: [materials]
       operationId: getMaterialsSummary
+      x-adr-0026: Paused. The shape is revised with P2-49, when the materials system is named. Not built before then.
       summary: How many materials are tracked, and the count per status word.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.materials
-      description: The status words are the store's own. Nexus never works a status out from dates.
+      description: The status words are the source's own. Nexus never works a status out from dates, and draws every status word in the neutral tone.
       parameters:
         - $ref: '#/components/parameters/projectId'
       responses:
@@ -1588,14 +1903,13 @@ paths:
                 $ref: '#/components/schemas/MaterialsSummary'
               example:
                 projectId: 0193a7c2-0000-7000-8000-000000000001
-                sourceName: Site store list (uploaded)
+                sourceName: Materials source
                 total: 6
                 byStatus:
-                  - { status: On time, statusTone: positive, count: 3 }
-                  - { status: Possible delay, statusTone: caution, count: 2 }
-                  - { status: Delayed, statusTone: unknown, count: 1 }
-                lastImportAt: '2027-01-14T05:10:00Z'
-                lastImportByName: Admin User
+                  - { status: On time, statusTone: neutral, count: 3 }
+                  - { status: Possible delay, statusTone: neutral, count: 2 }
+                  - { status: Delayed, statusTone: neutral, count: 1 }
+                lastSyncAt: '2027-01-14T05:10:00Z'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1603,6 +1917,7 @@ paths:
     get:
       tags: [materials]
       operationId: listMaterials
+      x-adr-0026: Paused. The shape is revised with P2-49, when the materials system is named. Not built before then.
       summary: The tracked materials table.
       x-permission: project.read
       x-scope: project
@@ -1652,7 +1967,7 @@ paths:
                     requiredOnSiteDate: '2027-01-20'
                     expectedDeliveryDate: null
                     status: On time
-                    statusTone: positive
+                    statusTone: neutral
                     sourceUpdatedAt: '2027-01-12'
                     remarks: null
                     updatedAt: '2027-01-14T05:10:00Z'
@@ -1664,7 +1979,8 @@ paths:
     get:
       tags: [materials]
       operationId: getMaterial
-      summary: One material with its timeline.
+      x-adr-0026: Paused. The shape is revised with P2-49, when the materials system is named. Not built before then.
+      summary: One material, with its history only when the source gives one.
       x-permission: project.read
       x-scope: project
       x-feature-flag: project.materials
@@ -1676,19 +1992,47 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200':
-          description: The row plus `history[]`, newest first (at most 200).
+          description: The row. `history[]`, newest first (at most 200), is there only when the source gives one. Nexus works out no history of its own.
           content:
             application/json:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/Material'
                   - type: object
-                    required: [history]
                     properties:
                       history:
                         type: array
+                        description: Only when the source system gives a history itself (ADR 0026). Left out otherwise.
                         items:
                           $ref: '#/components/schemas/MaterialHistoryItem'
+              example:
+                id: 0193a7c2-0000-7000-8000-0000000000a1
+                serialNo: '001'
+                package: Facade panels T1
+                description: null
+                supplier: Supplier X
+                lpoNumber: LPO-123
+                orderDate: '2026-11-02'
+                requiredOnSiteDate: '2027-01-20'
+                expectedDeliveryDate: null
+                status: On time
+                statusTone: positive
+                sourceUpdatedAt: '2027-01-12'
+                remarks: null
+                updatedAt: '2027-01-14T05:10:00Z'
+                history:
+                  - at: '2027-01-14T05:10:00Z'
+                    change: changed
+                    status: On time
+                    sourceUpdatedAt: '2027-01-12'
+                    changedFields:
+                      status: { before: Possible delay, after: On time }
+                      sourceUpdatedAt: { before: '2027-01-05', after: '2027-01-12' }
+                  - at: '2027-01-06T05:10:00Z'
+                    change: created
+                    status: Possible delay
+                    sourceUpdatedAt: '2027-01-05'
+                    changedFields: null
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1696,6 +2040,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminListMaterialImports
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The applied imports of a project (admin).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1722,6 +2068,8 @@ paths:
     post:
       tags: [materials]
       operationId: adminImportMaterials
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Upload the site store's list (admin). The first write feature (ADR 0021).
       x-permission: admin.projects.manage
       x-scope: project
@@ -1835,6 +2183,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminGetMaterialsTemplate
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: An empty file with the column names of the current column map (admin).
       x-permission: admin.projects.manage
       x-scope: none
@@ -1856,6 +2206,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminGetMaterialsColumnMap
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Which column of the store's list holds each field (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -1883,6 +2235,8 @@ paths:
     put:
       tags: [materials]
       operationId: adminPutMaterialsColumnMap
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Set the column map (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -1916,6 +2270,8 @@ paths:
     get:
       tags: [materials]
       operationId: adminListMaterialStatusLabels
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: The status words seen in the data and the tone picked for each (admin).
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -1936,6 +2292,8 @@ paths:
     put:
       tags: [materials]
       operationId: adminPutMaterialStatusLabels
+      deprecated: true
+      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
       summary: Pick a tone for status words (admin). Colour only, never a rule.
       x-permission: admin.projects.manage
       x-scope: all-projects
@@ -2070,8 +2428,8 @@ paths:
                   type: string
                   format: uuid
                   description: The session this ticket continues. It must be the caller's own and still open.
-                from: { type: string, format: date-time, description: 'Playback only.' }
-                to: { type: string, format: date-time, description: 'Playback only. At most 60 minutes after `from`.' }
+                from: { type: string, format: date-time, description: 'Playback only, and then required.' }
+                to: { type: string, format: date-time, description: 'Playback only, and then required. After `from`, and at most 60 minutes after it.' }
             example: { mode: live }
       responses:
         '201':
@@ -2157,14 +2515,15 @@ paths:
     patch:
       tags: [cctv]
       operationId: adminPatchCamera
-      summary: Enable a camera and set where it is (admin).
+      summary: Switch a camera on or off, and set its place in the list (admin, an app setting).
       x-permission: admin.projects.manage
       x-scope: project
       x-feature-flag: project.cctv
       x-audit: cctv.camera_changed
       description: |
-        Admin-held fields only. Name and status belong to the source. Setting `enabled: false` revokes the open
-        sessions of the camera. `null` clears a position or a link. Latitude and longitude go together.
+        Two app settings only (ADR 0026). Name, status, position, building, level and zone belong to the
+        source and cannot be set here: nobody places a camera by hand. Setting `enabled: false` revokes the
+        open sessions of the camera.
       parameters:
         - $ref: '#/components/parameters/projectId'
         - $ref: '#/components/parameters/cameraId'
@@ -2178,14 +2537,8 @@ paths:
               minProperties: 1
               properties:
                 enabled: { type: boolean }
-                latitude: { type: [number, 'null'], minimum: -90, maximum: 90 }
-                longitude: { type: [number, 'null'], minimum: -180, maximum: 180 }
-                headingDeg: { type: [number, 'null'], minimum: 0, exclusiveMaximum: 360 }
-                buildingId: { type: [string, 'null'], format: uuid }
-                levelId: { type: [string, 'null'], format: uuid }
-                zoneId: { type: [string, 'null'], format: uuid }
                 displayOrder: { type: integer, minimum: 0, maximum: 100000 }
-            example: { enabled: true, latitude: 25.0452, longitude: 55.2621, levelId: null }
+            example: { enabled: true }
       responses:
         '200':
           description: The camera.
@@ -2212,15 +2565,81 @@ paths:
       x-scope: all-projects
       description: |
         Unchanged answer shape. New query `sourceSystem` (default `datoms`): any enabled code of
-        core.source_system. `jobs[]` then holds that source's jobs (`daily_facts_sync`, `camera_catalogue`,
-        `bim_source_sync`, `bim_check`). `GET /v1/admin/integrations/sources` lists the sources.
+        core.source_system. `jobs[]` then holds that source's jobs. `GET /v1/admin/integrations/sources`
+        lists the sources.
+
+        The Autodesk jobs (ADR 0026): `bim_source_sync` (the catalogue), `bim_model_sync` (models, versions,
+        levels, and the tie from a 2D view to a level: that tie is a step of this job, not a job of its own),
+        `bim_zone_sync` and `bim_shape_fill`. There is no `bim_check`. Later: `daily_facts_sync`,
+        `camera_catalogue`.
+
+        **Where "why is it missing" is said (P2-50, before the freeze).** Nobody links or fixes anything by
+        hand, so each of the Autodesk jobs writes into its run's `details` a list `notShown[]`
+        (`SyncNotShownItem`): a source project that no key links, a model whose viewable is not finished, a
+        building with no outline and its reason, a room with no boundary, a floor with no 2D view. This
+        answer is the one place where an admin reads it. The fix is always in the source.
+
+        **Each run writes the full current list,** not only what changed in that run, in a fixed order. So
+        the newest run alone is the whole picture, and the same run twice gives the same list. The list
+        holds at most 200 lines; `notShownCount` is the real number and `notShownTruncated` says that lines
+        were left out.
       parameters:
         - name: sourceSystem
           in: query
           schema: { type: string, default: datoms, maxLength: 60 }
       responses:
         '200':
-          description: As in phase 1.
+          description: As in phase 1. For the Autodesk jobs, `jobs[].lastRun.details.notShown[]` is new.
+          content:
+            application/json:
+              schema:
+                type: object
+                description: Only the addition is described. The rest is the phase 1 answer.
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        job: { type: string, description: 'The job''s name, as in phase 1.' }
+                        lastRun:
+                          type: [object, 'null']
+                          properties:
+                            details:
+                              type: [object, 'null']
+                              properties:
+                                notShown:
+                                  type: array
+                                  maxItems: 200
+                                  description: The full current list of this job, in a fixed order. At most the first 200 lines.
+                                  items:
+                                    $ref: '#/components/schemas/SyncNotShownItem'
+                                notShownCount:
+                                  type: integer
+                                  minimum: 0
+                                  description: How many lines the full list has, also when it is over 200.
+                                notShownTruncated:
+                                  type: boolean
+                                  description: True exactly when `notShownCount` is above 200.
+              example:
+                jobs:
+                  - job: bim_model_sync
+                    lastRun:
+                      details:
+                        notShown:
+                          - { kind: source_project, projectId: null, name: Example source project, reason: no_project_code_match }
+                        notShownCount: 1
+                        notShownTruncated: false
+                  - job: bim_shape_fill
+                    lastRun:
+                      details:
+                        notShown:
+                          - kind: building_shape
+                            projectId: 0193a7c2-0000-7000-8000-000000000001
+                            name: Building D
+                            reason: no_georeference
+                        notShownCount: 1
+                        notShownTruncated: false
 
   /v1/admin/integrations/sources:
     get:
@@ -2334,7 +2753,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: opaque
-      description: A model ticket from `POST …/models/{modelId}/access` (an HMAC made by the API). 10 minutes, one user, one version.
+      description: A model ticket from `POST …/models/{modelId}/access` (an HMAC made by the API). 10 minutes, one user, one version. Sent only in the `Authorization` header, never in an address.
     gatewaySecret:
       type: apiKey
       in: header
@@ -2500,9 +2919,36 @@ components:
         name: { type: string }
         code: { type: [string, 'null'] }
         state: { type: string }
+        type: { type: [string, 'null'] }
+        districtId: { type: [string, 'null'], format: uuid }
+        district: { type: [string, 'null'] }
+        emirate: { type: [string, 'null'] }
         latitude: { type: [number, 'null'] }
         longitude: { type: [number, 'null'] }
         equipmentCount: { type: integer }
+    ProjectDetailPhase1:
+      type: object
+      description: What the phase 1 detail adds to the item, unchanged (docs/10).
+      required: [address, timezone, boundary, clientName, consultantName, managerName, updatedAt]
+      properties:
+        address: { type: [string, 'null'] }
+        timezone: { type: string }
+        boundary: { type: [object, 'null'], description: 'Optional GeoJSON polygon of the site, as stored.' }
+        clientName: { type: [string, 'null'] }
+        consultantName: { type: [string, 'null'] }
+        managerName: { type: [string, 'null'], description: 'Project information, not who did an action.' }
+        updatedAt: { type: string, format: date-time }
+        sourceSites:
+          type: array
+          maxItems: 100
+          description: Optional. The source sites of the project, as in phase 1. Never a source id.
+          items:
+            type: object
+            required: [name, siteTypeName]
+            properties:
+              name: { type: [string, 'null'] }
+              siteTypeName: { type: [string, 'null'] }
+              sourceName: { type: [string, 'null'] }
     ProjectLiveFields:
       type: object
       required: [live, lastDataAt, liveSources]
@@ -2596,31 +3042,379 @@ components:
 
     Level:
       type: object
-      required: [id, name, sortOrder, planCount]
+      required: [id, name, elevationM, elevationSource, heightM, sortOrder, planCount, slice, sliceMissing]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
-        elevationM: { type: [number, 'null'] }
-        sortOrder: { type: integer }
-        planCount: { type: integer, description: 'Drawings of this level that are ready to show.' }
-        arcgisLevelValue: { type: [integer, 'null'], description: 'The value for the scene layer''s level filter.' }
+        elevationM:
+          type: [number, 'null']
+          minimum: -100000
+          maximum: 100000
+          multipleOf: 0.01
+          description: Metres above the building's zero, the model's own zero, with 2 decimals. Null = not known.
+        elevationSource:
+          type: [string, 'null']
+          enum: [model, legacy, null]
+          description: |
+            Where `elevationM` came from. `model`: the model's own level data, written by the worker. `legacy`:
+            a value that was in the table before phase 2; the worker replaces it when the model gives one.
+            Null exactly when `elevationM` is null.
+        heightM:
+          type: [number, 'null']
+          minimum: 0.01
+          maximum: 100
+          multipleOf: 0.01
+          description: |
+            The floor's own height in metres, when the model's level data gives it. Used for the last floor's
+            slice only; when null, the building's height closes the last floor. P2-48.
+        sortOrder: { type: integer, format: int32 }
+        planCount: { type: integer, description: 'The 2D views of the model that the worker tied to this level. 0 = "No plan for this floor yet".' }
+        arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
+        slice:
+          description: Null = this floor has no slice on the map. `sliceMissing` says why. P2-48.
+          oneOf:
+            - $ref: '#/components/schemas/LevelSlice'
+            - type: 'null'
+        sliceMissing:
+          type: [string, 'null']
+          enum: [elevation, below_ground_unknown_base, next_level_unknown, same_elevation, height, null]
+          description: |
+            Why `slice` is null. Null exactly when there is a slice. The first reason that applies, in this order:
+            - `elevation`: this level has no known elevation.
+            - `below_ground_unknown_base`: the building's base elevation is not known, and this level's
+              elevation is below the ground level (`shape.groundLevelElevationM`), or there is no ground level
+              because no level is at or above 0. It is in the floor list and not on the map.
+            - `next_level_unknown`: the next level above has no known elevation, so this floor has no top.
+            - `same_elevation`: the next level above is not higher than this one (a tie, or the order and the
+              elevations disagree).
+            - `height`: this is the last level, and neither its own `heightM` nor the building's height
+              (ground level plus `shape.heightM`) gives it a top above its bottom.
+    LevelSlice:
+      type: object
+      description: |
+        Where one floor sits in the stack, in metres above the building's zero (the same frame as
+        `Level.elevationM`). Worked out by the API from stored values only, in whole centimetres (P2-48).
+        No floor is ever stretched over a floor that is not known.
+
+        - The live levels are taken in `sortOrder`, then id. "The next level above" is the next one in that
+          order, whatever its elevation.
+        - `bottomM` is the level's own elevation.
+        - `topM` is the elevation of the next level above. If that level has no elevation, or is not higher,
+          this floor has no slice (`next_level_unknown`, `same_elevation`).
+        - For the last level only, and only when it has an elevation: `topM` is `elevationM + heightM` (its
+          own height). If its `heightM` is null, `topM` is the building's top, `groundLevelElevationM +
+          shape.heightM`, when both are known and that top is above the floor's elevation. All are stored
+          values.
+        - A slice may end above the building's top when the stored values disagree. It is given as stored:
+          the API does not cut it and does not pick a winner.
+        - "Lowest" and "ground level" always go by elevation. Only "next" and "last" go by `sortOrder`.
+
+        On the map the slice stands at `shape.drawOffsetM + bottomM` above the ground and is
+        `topM - bottomM` high.
+      required: [bottomM, topM]
+      additionalProperties: false
+      properties:
+        bottomM: { type: number, minimum: -100000, maximum: 100000, multipleOf: 0.01 }
+        topM: { type: number, minimum: -100000, maximum: 102000, multipleOf: 0.01, description: 'At most the largest elevation plus the largest building height: the last floor can close at the ground level plus `shape.heightM`.' }
+    GeoJsonPosition:
+      type: array
+      description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height. Stored with 7 decimals.'
+      minItems: 2
+      maxItems: 2
+      prefixItems:
+        - { type: number, minimum: -180, maximum: 180 }
+        - { type: number, minimum: -90, maximum: 90 }
+      items: false
+    GeoJsonLinearRing:
+      type: array
+      description: A closed ring with an area. The last position equals the first. It does not cross itself.
+      minItems: 4
+      maxItems: 500
+      items: { $ref: '#/components/schemas/GeoJsonPosition' }
+    GeoJsonPolygonCoordinates:
+      type: array
+      description: The outer ring, then at most 10 holes. Each hole lies inside the outer ring.
+      minItems: 1
+      maxItems: 11
+      items: { $ref: '#/components/schemas/GeoJsonLinearRing' }
+    BuildingFootprint:
+      description: |
+        A building's outline: a GeoJSON Polygon or MultiPolygon in WGS 84. At most 500 points in all, 20
+        polygons and 10 holes in a polygon. The polygons of a MultiPolygon do not overlap. It has no other
+        member (`bbox`, `crs`). The rings are in the RFC 7946 direction: outer rings counter-clockwise, holes
+        clockwise. The worker makes sure of all this before it stores an outline. An outline with more points
+        is simplified to 500, not refused. One that fails a check is not stored
+        (`footprintMissingReason: geometry_invalid`).
+      oneOf:
+        - type: object
+          title: Polygon
+          required: [type, coordinates]
+          additionalProperties: false
+          properties:
+            type: { type: string, const: Polygon }
+            coordinates: { $ref: '#/components/schemas/GeoJsonPolygonCoordinates' }
+        - type: object
+          title: MultiPolygon
+          required: [type, coordinates]
+          additionalProperties: false
+          properties:
+            type: { type: string, const: MultiPolygon }
+            coordinates:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items: { $ref: '#/components/schemas/GeoJsonPolygonCoordinates' }
+    BuildingShape:
+      type: object
+      description: |
+        The light shape of a building for the maps (P2-48): its outline and two heights, read from the
+        Autodesk model by the worker (ADR 0026). It is not the model: the detailed model stays in the model
+        panel (ADR 0025). No route changes it.
+      required:
+        - footprint
+        - footprintSource
+        - footprintKind
+        - footprintMissingReason
+        - sourceVersionId
+        - baseElevationM
+        - heightM
+        - groundLevelElevationM
+        - drawOffsetM
+        - display
+        - missing
+        - updatedAt
+      properties:
+        footprint:
+          description: Null = no outline. Nothing is drawn for this building. `footprintMissingReason` says why.
+          oneOf:
+            - $ref: '#/components/schemas/BuildingFootprint'
+            - type: 'null'
+        footprintSource:
+          type: [string, 'null']
+          enum: [model, null]
+          description: '`model` = the worker read it from the model. Null exactly when there is no outline.'
+        footprintKind:
+          type: [string, 'null']
+          enum: [outline, bounding_box, null]
+          description: |
+            What the outline is. `outline`: the building's own plan outline. `bounding_box`: the rectangle
+            around the model, an approximate outline; the screen says "Approximate outline (bounding box)".
+            Null exactly when there is no outline.
+        sourceVersionId:
+          type: [string, 'null']
+          format: uuid
+          description: |
+            The one model version the whole stored shape was read from: outline, kind and height together, or
+            the stored reason. It can be older than the model's current version: when the outline read of a
+            newer version fails, the whole shape (the height too) stays from the older one, while the levels
+            are already those of the newer version. Null exactly when the reason is `not_read_yet`.
+        footprintMissingReason:
+          type: [string, 'null']
+          enum: [not_read_yet, no_georeference, outline_not_readable, geometry_invalid, too_far_from_project, null]
+          description: |
+            Why `footprint` is null. Null exactly when there is an outline.
+            - `not_read_yet`: the worker has not written a result for this building yet. The API works this
+              one out (no outline and no stored reason); the worker never stores it.
+            - `no_georeference`: the model does not say where it stands on the earth. Nexus never places it
+              by a guess (not by the project's pin, and not by its name).
+            - `outline_not_readable`: the model gave no outline by the method in use.
+            - `geometry_invalid`: the outline failed a geometry check (a ring that is not closed, crosses
+              itself or has no area, a hole outside its outer ring, overlapping polygons).
+            - `too_far_from_project`: the outline's centre is farther from the project than the worker allows
+              (`SPATIAL_MAX_SHAPE_DISTANCE_M`, 5,000 m by default; measured to the project's boundary, or to
+              its point when it has no boundary). The model's location is then taken as wrong, for example a
+              default location nobody set.
+        baseElevationM:
+          type: [number, 'null']
+          minimum: -1000
+          maximum: 10000
+          multipleOf: 0.01
+          description: |
+            Metres above the ground, at the building, of the building's zero (the zero of its level elevations).
+            Null = not known: `missing` then holds `base_elevation`. No source gives this value today, so it is
+            null until one does.
+        heightM:
+          type: [number, 'null']
+          minimum: 0.01
+          maximum: 2000
+          multipleOf: 0.01
+          description: |
+            The building's physical height in metres, a size and not an elevation. The worker stores it from
+            the model: the building's top less the ground level (the smallest level elevation at or above 0),
+            or the height of the model's bounding box when no level is at or above 0. A block is this high,
+            standing on the ground. Null = not known.
+        groundLevelElevationM:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100000
+          multipleOf: 0.01
+          description: |
+            The smallest elevation at or above 0 among the live levels that have an elevation: the level that
+            stands on the ground. By elevation, not by `sortOrder`. Null when no level is at or above 0.
+            Worked out by the API.
+        drawOffsetM:
+          type: number
+          minimum: -100000
+          maximum: 10000
+          multipleOf: 0.01
+          description: |
+            What the map adds to a height in the building's frame to get metres above the ground. The API
+            works it out whenever the building has levels, whatever `display` is; it is never stored.
+            - **A known base:** `baseElevationM`. Everything is drawn as stored. A basement slice is then
+              below the ground.
+            - **No known base:** minus `groundLevelElevationM`, or 0 when that is null. The ground level then
+              stands on the ground, so a model whose levels are survey heights does not float. Every level
+              below it has no slice (`below_ground_unknown_base`); with no ground level, that is every level.
+
+            A block stands at `drawOffsetM + groundLevelElevationM` (0 for a null) and is `heightM` high. With
+            no known base that is always the ground.
+        display:
+          type: string
+          enum: [none, outline, block, slices]
+          description: |
+            What can be drawn from what is known. The API decides, so every screen agrees.
+            `none`: no outline. `outline`: a flat outline (neither a height nor a slice).
+            `block`: the outline raised as one piece, `heightM` high, standing at the ground level (a height,
+            but no slice). `slices`: one piece per level that has a slice (at least one slice).
+            A null `baseElevationM` never changes `display`.
+        missing:
+          type: array
+          uniqueItems: true
+          description: |
+            What is not known, for the screen to say. Each value has one exact condition:
+            - `footprint`: `footprint` is null.
+            - `georeference`: `footprintMissingReason` is `no_georeference`.
+            - `base_elevation`: `baseElevationM` is null. The shape stands on the ground.
+            - `height`: `heightM` is null, and either the last level has `sliceMissing: height` or no level
+              has a slice. It is not listed when every slice has its top without it.
+            - `level_elevation`: at least one live level has no elevation.
+            - `top_level_height`: the last level has an elevation and `sliceMissing: height`.
+          items:
+            type: string
+            enum: [footprint, georeference, base_elevation, height, level_elevation, top_level_height]
+        updatedAt: { type: [string, 'null'], format: date-time, description: 'The time of the worker''s last write of the shape, also when what it wrote was "no outline" with its reason. Null exactly when the reason is `not_read_yet`.' }
     Building:
       type: object
-      required: [id, name, levels]
+      required: [id, name, levels, shape]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         modelId: { type: [string, 'null'], format: uuid }
+        shape: { $ref: '#/components/schemas/BuildingShape' }
         levels:
           type: array
+          description: Live levels, in `sortOrder`, then id.
           items: { $ref: '#/components/schemas/Level' }
+    SyncNotShownItem:
+      type: object
+      description: |
+        One thing an Autodesk job could not show, and why (ADR 0026). Written by the worker into its run's
+        details. Fixed words only; `name` is the source's own name, shown as text.
+      required: [kind, projectId, name, reason]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [source_project, model_file, model_version, building_shape, zone, floor_plan]
+        projectId: { type: [string, 'null'], format: uuid, description: 'The Nexus project, when the thing is linked to one.' }
+        name: { type: [string, 'null'], maxLength: 300 }
+        reason:
+          type: string
+          enum:
+            - no_project_code_match
+            - several_project_code_matches
+            - viewable_not_finished
+            - level_unit_unknown
+            - no_georeference
+            - outline_not_readable
+            - geometry_invalid
+            - too_far_from_project
+            - no_boundary
+            - no_view_for_level
+            - several_views_for_level
+    ClientConfig:
+      type: object
+      description: |
+        The whole answer of `GET /v1/config`. Everything but `arcgis.buildingShapes` is the phase 1 shape
+        (`configResponseSchema` in `packages/shared`), written out here so that the example can be checked.
+      required: [arcgis, enums, featureFlags]
+      properties:
+        arcgis:
+          type: object
+          required: [apiKey, basemaps, extent, initialView, buildingShapes]
+          properties:
+            apiKey: { type: string, description: 'The referrer-restricted browser key. An empty string = no key configured. Never log it, store it or put it in an address.' }
+            basemaps:
+              type: object
+              description: ArcGIS basemap style ids.
+              required: [map2d, satellite, scene3d]
+              properties:
+                map2d: { type: string, minLength: 1 }
+                satellite: { type: string, minLength: 1 }
+                scene3d: { type: string, minLength: 1 }
+            extent:
+              type: object
+              description: The box the map is kept inside, in WGS 84 degrees.
+              required: [xmin, ymin, xmax, ymax]
+              properties:
+                xmin: { type: number, minimum: -180, maximum: 180 }
+                ymin: { type: number, minimum: -90, maximum: 90 }
+                xmax: { type: number, minimum: -180, maximum: 180 }
+                ymax: { type: number, minimum: -90, maximum: 90 }
+            initialView:
+              type: object
+              required: [latitude, longitude, zoom]
+              properties:
+                latitude: { type: number, minimum: -90, maximum: 90 }
+                longitude: { type: number, minimum: -180, maximum: 180 }
+                zoom: { type: number, minimum: 0, maximum: 24 }
+            buildingShapes:
+              $ref: '#/components/schemas/BuildingShapesConfig'
+        enums:
+          type: object
+          required: [projectStates, displayStatuses]
+          properties:
+            projectStates:
+              type: array
+              items: { $ref: '#/components/schemas/ConfigEnumEntry' }
+            displayStatuses:
+              type: array
+              items: { $ref: '#/components/schemas/ConfigEnumEntry' }
+        featureFlags:
+          type: object
+          description: Flag key to on or off.
+          additionalProperties: { type: boolean }
+    ConfigEnumEntry:
+      type: object
+      required: [key, label]
+      properties:
+        key: { type: string, minLength: 1 }
+        label: { type: string, minLength: 1 }
+    BuildingShapesConfig:
+      type: object
+      description: |
+        Settings of the building shapes on the maps (P2-48). They come from the API's environment, with
+        defaults (`MAP_BUILDING_SHAPES_MIN_SCALE` = 10000, `MAP_BUILDING_SHAPES_MAX_PROJECTS` = 4). The
+        defaults are first proposals; the frontend lead tunes them.
+      required: [portfolioMinScale, portfolioMaxProjects]
+      properties:
+        portfolioMinScale:
+          type: integer
+          minimum: 500
+          maximum: 1000000
+          description: The portfolio map shows building outlines only when its scale is closer than 1 to this number.
+        portfolioMaxProjects:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: The most projects whose buildings the portfolio map asks for at one time.
     Zone:
       type: object
       required: [id, name, kind, levelId, buildingId, boundary]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        kind: { type: [string, 'null'], description: 'The type word the admin typed. Colour by type only, never by a status.' }
+        kind: { type: [string, 'null'], description: 'The model''s own word for the element. Colour by it only, never by a status.' }
         levelId: { type: [string, 'null'], format: uuid }
         buildingId: { type: [string, 'null'], format: uuid }
         boundary:
@@ -2637,31 +3431,65 @@ components:
         boundary:
           type: object
           description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
-    FloorPlan:
+    ZonePatch:
       type: object
+      description: A partial change. At least one field. A field left out is not changed. `boundary` cannot be set to null.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        kind: { type: [string, 'null'], maxLength: 60 }
+        levelId: { type: [string, 'null'], format: uuid }
+        boundary:
+          type: object
+          description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
+    FloorPlanBase:
+      type: object
+      description: The fields of a drawing in any state. `planVersion` gets its minimum in FloorPlan and AdminFloorPlan.
       required: [id, levelId, title, format, pageNo, planVersion]
       properties:
         id: { type: string, format: uuid }
         levelId: { type: string, format: uuid }
         title: { type: string }
         format: { type: string, enum: [pdf] }
-        pageNo: { type: integer }
-        planVersion: { type: integer, description: 'Send as `?v=` to cache the drawing for good.' }
+        pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
+        planVersion: { type: integer, format: int32, maximum: 2147483647 }
         sizeBytes: { type: [integer, 'null'] }
         sourceName: { type: string }
         sourceUpdatedAt: { type: [string, 'null'], format: date-time, description: 'When the source version was made.' }
+    FloorPlan:
+      description: A drawing that is ready to show.
+      allOf:
+        - $ref: '#/components/schemas/FloorPlanBase'
+        - type: object
+          properties:
+            planVersion: { type: integer, minimum: 1, description: 'Send as `?v=` to cache the drawing for good. A listed drawing has a stored copy, so it is at least 1.' }
     AdminFloorPlan:
       allOf:
-        - $ref: '#/components/schemas/FloorPlan'
+        - $ref: '#/components/schemas/FloorPlanBase'
         - type: object
           required: [state, sourceItemId]
           properties:
+            planVersion: { type: integer, minimum: 0, description: '0 while no copy is stored yet (pending, or rejected before a first copy).' }
             state: { type: string, enum: [pending, ready, rejected] }
-            rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `not_pdf`, `too_large`, `page_missing`, `source_unavailable`.' }
+            rejectReason:
+              description: A fixed code. `fetch_failed` = the drawing could not be fetched from the source.
+              oneOf:
+                - $ref: '#/components/schemas/FloorPlanRejectReason'
+                - type: 'null'
             sourceItemId: { type: string, format: uuid }
             sourcePath: { type: string }
-            sortOrder: { type: integer }
+            sortOrder: { type: integer, format: int32 }
             retiredAt: { type: [string, 'null'], format: date-time }
+
+    FloorPlanRejectReason:
+      type: string
+      description: '`FLOOR_PLAN_REJECT_REASONS` in packages/shared.'
+      enum: [too_large, not_pdf, page_missing, fetch_failed]
+    ModelRejectReason:
+      type: string
+      description: '`MODEL_REJECT_REASONS` in packages/shared. Why one file of a model version was rejected.'
+      enum: [bad_glb_header, too_large, hash_mismatch]
 
     Georeference:
       type: [object, 'null']
@@ -2674,21 +3502,22 @@ components:
           properties:
             latitude: { type: number, minimum: -90, maximum: 90 }
             longitude: { type: number, minimum: -180, maximum: 180 }
-            heightM: { type: number }
+            heightM: { type: number, minimum: -100000, maximum: 100000 }
         headingDeg: { type: number, minimum: 0, exclusiveMaximum: 360 }
-        scale: { type: number, exclusiveMinimum: 0 }
-        statedCrsEpsg: { type: [integer, 'null'], description: 'As the BIM team stated it. For the record only.' }
-        statedVerticalDatum: { type: [string, 'null'] }
+        scale: { type: number, exclusiveMinimum: 0, maximum: 1000000 }
+        statedCrsEpsg: { type: [integer, 'null'], minimum: 1, maximum: 2147483647, description: 'As the BIM team stated it. For the record only.' }
+        statedVerticalDatum: { type: [string, 'null'], maxLength: 60 }
     ModelDelivery:
       type: string
-      enum: [arcgis_scene_layer, blob_glb, none]
+      enum: [aps_viewable, arcgis_scene_layer, blob_glb, none]
+      description: '`aps_viewable` is the only kind the worker makes (ADR 0025, ADR 0026). `arcgis_scene_layer` and `blob_glb` are not built.'
     ModelPart:
       type: object
       required: [path, levelId, sizeBytes]
       properties:
         path: { type: string, description: 'Add to `baseUrl` from the access answer.' }
         levelId: { type: [string, 'null'], format: uuid, description: 'Null = the shell or the whole model.' }
-        sizeBytes: { type: integer }
+        sizeBytes: { type: integer, minimum: 1, description: 'The size of the file as it is served, for a progress bar. It is the `Content-Length` of the content answer.' }
     Model:
       type: object
       required: [id, name, kind, currentVersion]
@@ -2704,31 +3533,44 @@ components:
           required: [id, versionNo, delivery, publishedAt, georeference, parts]
           properties:
             id: { type: string, format: uuid }
-            versionNo: { type: integer }
+            versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
             publishedAt: { type: string, format: date-time }
             georeference: { $ref: '#/components/schemas/Georeference' }
             parts:
               type: array
-              description: The GLB files of the version. Empty for a scene layer.
+              description: Always empty. It held the GLB files of an uploaded version, which is not built (ADR 0026).
               items: { $ref: '#/components/schemas/ModelPart' }
+    ModelAccessAps:
+      type: object
+      description: The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the model from Autodesk.
+      required: [delivery, versionId, urn, region, token, expiresAt]
+      properties:
+        delivery: { const: aps_viewable }
+        versionId: { type: string, format: uuid }
+        urn: { type: string, minLength: 1, maxLength: 2000, description: 'The viewable of the file version, as Autodesk names it.' }
+        region: { type: string, minLength: 1, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
+        token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
+        expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }
     ModelAccessArcgis:
       type: object
+      description: Not built (ADR 0026). Waits for route A1 (P2-21).
       required: [delivery, versionId, serviceUrl, token, expiresAt]
       properties:
         delivery: { const: arcgis_scene_layer }
         versionId: { type: string, format: uuid }
-        serviceUrl: { type: string, format: uri }
-        token: { type: string, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
+        serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
+        token: { type: string, minLength: 1, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
         expiresAt: { type: string, format: date-time }
     ModelAccessBlob:
       type: object
+      description: Not built (ADR 0026). It was for an uploaded GLB file.
       required: [delivery, versionId, baseUrl, ticket, expiresAt]
       properties:
         delivery: { const: blob_glb }
         versionId: { type: string, format: uuid }
-        baseUrl: { type: string, format: uri }
-        ticket: { type: string, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
+        baseUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
+        ticket: { type: string, minLength: 1, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
         expiresAt: { type: string, format: date-time }
     ElementLink:
       type: object
@@ -2750,9 +3592,17 @@ components:
         levelRef: { type: [string, 'null'] }
         contentType: { type: string }
         sizeBytes: { type: integer, minimum: 1 }
-        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          # P2-34: the mock makes an answer without an example from the schema and cannot follow a pattern.
+          example: 3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a
         state: { type: string, enum: [pending, uploaded, clean, rejected] }
-        rejectReason: { type: [string, 'null'], description: 'A fixed code, for example `bad_glb_header`, `too_large`, `hash_mismatch`.' }
+        rejectReason:
+          description: A fixed code, never file content.
+          oneOf:
+            - $ref: '#/components/schemas/ModelRejectReason'
+            - type: 'null'
     ModelVersionManifest:
       type: object
       required: [delivery]
@@ -2771,7 +3621,7 @@ components:
           properties:
             host: { type: string, enum: [online, enterprise] }
             itemId: { type: string, pattern: '^[0-9a-f]{32}$' }
-            serviceUrl: { type: string, format: uri }
+            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only, and the host is a name: never localhost or an IP address (IPv4 or IPv6). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused. The API keeps the allow-list of hosts (P2-21).' }
             credentialRef:
               type: string
               pattern: '^[a-z0-9-]{3,80}$'
@@ -2787,9 +3637,9 @@ components:
             additionalProperties: false
             properties:
               name: { type: string, minLength: 1, maxLength: 60 }
-              elevationM: { type: [number, 'null'] }
-              sortOrder: { type: integer }
-              arcgisLevelValue: { type: [integer, 'null'] }
+              elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
+              sortOrder: { type: integer, format: int32 }
+              arcgisLevelValue: { type: [integer, 'null'], format: int32 }
         files:
           type: array
           description: GLB files only. Empty or left out for a scene layer.
@@ -2802,7 +3652,7 @@ components:
               role: { type: string, enum: [model_3d] }
               relativePath: { type: string, maxLength: 300 }
               levelRef: { type: string, maxLength: 60 }
-              sizeBytes: { type: integer, minimum: 1 }
+              sizeBytes: { type: integer, minimum: 1, maximum: 2147483648, description: 'At most 2 GiB (the default of `bim.max_version_bytes`). The settings set the real limits.' }
               sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
               contentType: { type: string, maxLength: 100 }
         note: { type: string, maxLength: 500 }
@@ -2812,7 +3662,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         modelId: { type: string, format: uuid }
-        versionNo: { type: integer }
+        versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
         status:
           type: string
           enum: [draft, submitted, checking, ready, failed, published, superseded, retired, expired]
@@ -2864,7 +3714,7 @@ components:
           type: [object, 'null']
           properties:
             id: { type: string, format: uuid }
-            versionNo: { type: integer }
+            versionNo: { type: integer, format: int32 }
             sourceCreatedAt: { type: string, format: date-time }
             sizeBytes: { type: [integer, 'null'] }
             authoringVersion: { type: [string, 'null'] }
@@ -2888,7 +3738,7 @@ components:
           description: Set when the source has a version newer than the one the published version shows.
           properties:
             id: { type: string, format: uuid }
-            versionNo: { type: integer }
+            versionNo: { type: integer, format: int32 }
             sourceCreatedAt: { type: string, format: date-time }
         retiredAt: { type: [string, 'null'], format: date-time }
         versions:
@@ -2906,7 +3756,7 @@ components:
       type: object
       required: [dimension, values]
       properties:
-        dimension: { type: string }
+        dimension: { type: string, enum: [vehicleClass, direction, gate] }
         values:
           type: array
           items:
@@ -2950,7 +3800,7 @@ components:
         projectId: { type: string, format: uuid }
         sourceName: { type: string }
         bucket: { type: string, enum: [day, week, month] }
-        groupBy: { type: [string, 'null'] }
+        groupBy: { type: [string, 'null'], enum: [vehicleClass, direction, gate, company, trade, null] }
         valueOrigin: { type: string, enum: [source, counted] }
         points:
           type: array
@@ -2979,7 +3829,7 @@ components:
             type: object
             required: [key, values]
             properties:
-              key: { type: string }
+              key: { type: string, enum: [vehicleClass, direction, gate, company, trade] }
               values:
                 type: array
                 maxItems: 500
@@ -3024,7 +3874,7 @@ components:
     StatusTone:
       type: string
       enum: [positive, caution, negative, neutral, unknown]
-      description: The tone an admin picked for the status word. `unknown` = not mapped, draw hollow.
+      description: 'ADR 0026: nobody picks a tone. Every status word of phase 2 is `neutral`. The other values are kept for a source that gives a tone itself.'
     Material:
       type: object
       required: [id, serialNo, package, status, statusTone, updatedAt]
@@ -3038,9 +3888,9 @@ components:
         orderDate: { type: [string, 'null'], format: date }
         requiredOnSiteDate: { type: [string, 'null'], format: date }
         expectedDeliveryDate: { type: [string, 'null'], format: date }
-        status: { type: string, description: 'As the store wrote it. Never worked out from dates.' }
+        status: { type: string, description: 'As the source gives it. Never worked out from dates.' }
         statusTone: { $ref: '#/components/schemas/StatusTone' }
-        sourceUpdatedAt: { type: [string, 'null'], format: date, description: 'The store''s own "last update".' }
+        sourceUpdatedAt: { type: [string, 'null'], format: date, description: 'The source''s own "last update".' }
         remarks: { type: [string, 'null'] }
         updatedAt: { type: string, format: date-time }
     MaterialHistoryItem:
@@ -3053,15 +3903,18 @@ components:
         sourceUpdatedAt: { type: [string, 'null'], format: date }
         changedFields:
           type: [object, 'null']
+          description: Keyed by a field of the column map, in camelCase (`package`, `status`, ...). Never `serialNo`, which is the identity of the row. Values as text. A client drops any other key.
+          propertyNames:
+            enum: [package, status, description, supplier, lpoNumber, orderDate, requiredOnSiteDate, expectedDeliveryDate, sourceUpdatedAt, remarks]
           additionalProperties:
             type: object
+            required: [before, after]
             properties:
-              before: {}
-              after: {}
-        importId: { type: string, format: uuid }
+              before: { type: [string, 'null'], maxLength: 2000 }
+              after: { type: [string, 'null'], maxLength: 2000 }
     MaterialsSummary:
       type: object
-      required: [projectId, sourceName, total, byStatus, lastImportAt]
+      required: [projectId, sourceName, total, byStatus, lastSyncAt]
       properties:
         projectId: { type: string, format: uuid }
         sourceName: { type: string }
@@ -3075,7 +3928,7 @@ components:
               status: { type: string }
               statusTone: { $ref: '#/components/schemas/StatusTone' }
               count: { type: integer }
-        lastImportAt: { type: [string, 'null'], format: date-time }
+        lastSyncAt: { type: [string, 'null'], format: date-time, description: 'When the connector last read the source. Null = never.' }
     ImportCounts:
       type: object
       required: [rows, created, changed, retired, restored, unchanged]
@@ -3094,7 +3947,7 @@ components:
         status: { type: string, enum: [preview, applied, unchanged], description: 'Only `applied` is stored. A rejected file answers 422 and a refused one 409.' }
         fileName: { type: string }
         fileSha256: { type: string }
-        columnMapVersion: { type: integer }
+        columnMapVersion: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
         counts: { $ref: '#/components/schemas/ImportCounts' }
         importedAt: { type: [string, 'null'], format: date-time }
         importedByName: { type: [string, 'null'] }
@@ -3103,29 +3956,29 @@ components:
       required: [columns]
       additionalProperties: false
       properties:
-        sourceSystem: { type: string }
-        version: { type: integer }
+        sourceSystem: { type: string, minLength: 1, maxLength: 100 }
+        version: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
         columns:
           type: object
           description: Field name to the store's column name. `serialNo`, `package` and `status` are required.
           required: [serialNo, package, status]
           additionalProperties: false
           properties:
-            serialNo: { type: string, maxLength: 120 }
-            package: { type: string, maxLength: 120 }
-            status: { type: string, maxLength: 120 }
-            description: { type: string, maxLength: 120 }
-            supplier: { type: string, maxLength: 120 }
-            lpoNumber: { type: string, maxLength: 120 }
-            orderDate: { type: string, maxLength: 120 }
-            requiredOnSiteDate: { type: string, maxLength: 120 }
-            expectedDeliveryDate: { type: string, maxLength: 120 }
-            sourceUpdatedAt: { type: string, maxLength: 120 }
-            remarks: { type: string, maxLength: 120 }
+            serialNo: { type: string, minLength: 1, maxLength: 120 }
+            package: { type: string, minLength: 1, maxLength: 120 }
+            status: { type: string, minLength: 1, maxLength: 120 }
+            description: { type: string, minLength: 1, maxLength: 120 }
+            supplier: { type: string, minLength: 1, maxLength: 120 }
+            lpoNumber: { type: string, minLength: 1, maxLength: 120 }
+            orderDate: { type: string, minLength: 1, maxLength: 120 }
+            requiredOnSiteDate: { type: string, minLength: 1, maxLength: 120 }
+            expectedDeliveryDate: { type: string, minLength: 1, maxLength: 120 }
+            sourceUpdatedAt: { type: string, minLength: 1, maxLength: 120 }
+            remarks: { type: string, minLength: 1, maxLength: 120 }
         ignoredColumns:
           type: array
           maxItems: 50
-          items: { type: string, maxLength: 120 }
+          items: { type: string, minLength: 1, maxLength: 120 }
     MaterialStatusLabel:
       type: object
       required: [sourceSystem, status, statusTone, inUse]
@@ -3133,7 +3986,7 @@ components:
         sourceSystem: { type: string }
         status: { type: string }
         statusTone: { $ref: '#/components/schemas/StatusTone' }
-        sortOrder: { type: integer }
+        sortOrder: { type: integer, format: int32 }
         inUse: { type: integer, description: 'Live rows that carry this word.' }
 
     Camera:
@@ -3159,7 +4012,7 @@ components:
           required: [enabled, displayOrder]
           properties:
             enabled: { type: boolean }
-            displayOrder: { type: integer }
+            displayOrder: { type: integer, format: int32 }
             firstSeenAt: { type: [string, 'null'], format: date-time }
             lastSeenAt: { type: [string, 'null'], format: date-time }
             retiredAt: { type: [string, 'null'], format: date-time }
@@ -3170,7 +4023,7 @@ components:
       properties:
         sessionId: { type: string, format: uuid }
         protocol: { type: string, enum: [hls] }
-        url: { type: string, format: uri, description: 'The gateway playlist address. It holds a random path, never a camera or recorder address.' }
+        url: { type: string, format: uri, maxLength: 2000, description: 'The gateway playlist address, https only (http for localhost). It holds a random path, never a camera or recorder address. Printable ASCII only, and never trimmed: white space around it is refused.' }
         nativeUrl:
           type: [string, 'null']
           format: uri

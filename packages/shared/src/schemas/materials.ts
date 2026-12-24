@@ -3,6 +3,7 @@ import { cursorPageQuerySchema, pageSchema } from '../paging.js';
 import { problemDetailsSchema } from '../problem.js';
 import { hasNoControlCharacters, safeText } from '../safe-text.js';
 import { sourceSystemQuerySchema } from './modules.js';
+import { boundedText, count, day, int4, lowerUuid, orNull } from './phase2-common.js';
 
 /**
  * Phase 2 `materials` contract: long-lead materials from the site store's list, uploaded by an admin
@@ -13,12 +14,6 @@ import { sourceSystemQuerySchema } from './modules.js';
  * admin picked for a word, never a rule.
  */
 
-const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
-const lowerUuid = z.uuid().toLowerCase();
-const boundedText = z.string().max(600);
-const count = z.number().int().min(0);
-const day = z.iso.date();
-
 // ---- The contract enums ----
 
 /** The tones an admin can pick for a status word (`materials.status_label.display_tone`). */
@@ -26,7 +21,10 @@ export const MATERIAL_LABEL_TONES = ['positive', 'caution', 'negative', 'neutral
 export const materialLabelToneSchema = z.enum(MATERIAL_LABEL_TONES);
 export type MaterialLabelTone = z.infer<typeof materialLabelToneSchema>;
 
-/** The tone of a status word in an answer. `unknown` = no admin has mapped the word: draw it hollow. */
+/**
+ * The tone of a status word in an answer. ADR 0026: nobody picks a tone, so every status word of phase 2 is
+ * `neutral`. The other values are kept for a source that gives a tone itself; P2-49 trims the list.
+ */
 export const STATUS_TONES = [...MATERIAL_LABEL_TONES, 'unknown'] as const;
 export const statusToneSchema = z.enum(STATUS_TONES);
 export type StatusTone = z.infer<typeof statusToneSchema>;
@@ -112,6 +110,10 @@ export const MATERIAL_ROW_ERRORS_MAX = 200;
 /** Most timeline entries the detail of one material carries. */
 export const MATERIAL_HISTORY_MAX = 200;
 
+/** The longest text of one cell of the list, as an answer carries it. */
+export const MATERIAL_CELL_TEXT_MAX = 2000;
+const materialCellText = z.string().max(MATERIAL_CELL_TEXT_MAX);
+
 // A status word is matched exactly as the store wrote it, so it is never trimmed.
 const statusWord = z
   .string()
@@ -141,7 +143,7 @@ export const materialSchema = z.object({
   id: z.uuid(),
   serialNo: z.string(),
   package: z.string(),
-  description: orNull(z.string().max(2000)).optional(),
+  description: orNull(materialCellText).optional(),
   supplier: orNull(boundedText).optional(),
   lpoNumber: orNull(boundedText).optional(),
   orderDate: orNull(day).optional(),
@@ -152,7 +154,7 @@ export const materialSchema = z.object({
   statusTone: statusToneSchema,
   /** The store's own "last update". */
   sourceUpdatedAt: orNull(day).optional(),
-  remarks: orNull(z.string().max(2000)).optional(),
+  remarks: orNull(materialCellText).optional(),
   updatedAt: z.iso.datetime(),
 });
 export type Material = z.infer<typeof materialSchema>;
@@ -161,23 +163,63 @@ export type Material = z.infer<typeof materialSchema>;
 export const materialPageSchema = pageSchema(materialSchema);
 export type MaterialPage = z.infer<typeof materialPageSchema>;
 
+/**
+ * The fields a `changed` history entry can name: the column fields without `serialNo`, which is the identity of the
+ * row inside a project (`materials.material_package.external_id`) and so never changes. The import writes exactly
+ * these camelCase keys in `materials.package_history.changed_fields`.
+ */
+export const MATERIAL_CHANGED_FIELDS = [
+  'package',
+  'status',
+  'description',
+  'supplier',
+  'lpoNumber',
+  'orderDate',
+  'requiredOnSiteDate',
+  'expectedDeliveryDate',
+  'sourceUpdatedAt',
+  'remarks',
+] as const satisfies readonly Exclude<MaterialColumnField, 'serialNo'>[];
+export type MaterialChangedField = (typeof MATERIAL_CHANGED_FIELDS)[number];
+
+const materialFieldChange = z.object({
+  before: orNull(materialCellText),
+  after: orNull(materialCellText),
+});
+
 /** What one import changed on one material. `status` and `sourceUpdatedAt` are the values after the change. */
 export const materialHistoryItemSchema = z.object({
   at: z.iso.datetime(),
   change: materialChangeSchema,
   status: orNull(boundedText).optional(),
   sourceUpdatedAt: orNull(day).optional(),
-  /** `{ field: { before, after } }` for a `changed` entry. */
+  /**
+   * `{ field: { before, after } }` for a `changed` entry: only MATERIAL_CHANGED_FIELDS, as text or null. Like every
+   * answer, a key that is not one of them is dropped, not refused.
+   */
   changedFields: orNull(
-    z.record(z.string(), z.object({ before: z.unknown(), after: z.unknown() })),
+    z.object({
+      package: materialFieldChange.optional(),
+      status: materialFieldChange.optional(),
+      description: materialFieldChange.optional(),
+      supplier: materialFieldChange.optional(),
+      lpoNumber: materialFieldChange.optional(),
+      orderDate: materialFieldChange.optional(),
+      requiredOnSiteDate: materialFieldChange.optional(),
+      expectedDeliveryDate: materialFieldChange.optional(),
+      sourceUpdatedAt: materialFieldChange.optional(),
+      remarks: materialFieldChange.optional(),
+    } satisfies Record<MaterialChangedField, z.ZodType>),
   ).optional(),
-  importId: z.uuid().optional(),
 });
 export type MaterialHistoryItem = z.infer<typeof materialHistoryItemSchema>;
 
-/** One material with its timeline, newest first. */
+/**
+ * One material. `history`, newest first, is there only when the source gives one: Nexus works out no history of
+ * its own (ADR 0026).
+ */
 export const materialDetailSchema = materialSchema.extend({
-  history: z.array(materialHistoryItemSchema).max(MATERIAL_HISTORY_MAX),
+  history: z.array(materialHistoryItemSchema).max(MATERIAL_HISTORY_MAX).optional(),
 });
 export type MaterialDetail = z.infer<typeof materialDetailSchema>;
 
@@ -185,15 +227,15 @@ export type MaterialDetail = z.infer<typeof materialDetailSchema>;
 
 /**
  * How many materials are tracked, and the count per status word. The counts are plain counts of stored rows.
- * The answer names no person (open question Q371: the contract's example carries `lastImportByName`, its schema
- * does not).
+ * `lastSyncAt` is when the connector last read the source; null = never. A viewer route never shows the name of a
+ * person who did an action (Q371).
  */
 export const materialsSummarySchema = z.object({
   projectId: z.uuid(),
   sourceName: z.string(),
   total: count,
   byStatus: z.array(z.object({ status: z.string(), statusTone: statusToneSchema, count })),
-  lastImportAt: orNull(z.iso.datetime()),
+  lastSyncAt: orNull(z.iso.datetime()),
 });
 export type MaterialsSummary = z.infer<typeof materialsSummarySchema>;
 
@@ -227,7 +269,7 @@ export const materialImportSchema = z.object({
   status: materialImportStatusSchema,
   fileName: z.string(),
   fileSha256: z.string(),
-  columnMapVersion: z.number().int().optional(),
+  columnMapVersion: int4.min(0).optional(),
   counts: importCountsSchema,
   importedAt: orNull(z.iso.datetime()).optional(),
   importedByName: orNull(boundedText).optional(),
@@ -276,7 +318,13 @@ export const materialsColumnMapQuerySchema = z.strictObject({
 });
 export type MaterialsColumnMapQuery = z.infer<typeof materialsColumnMapQuerySchema>;
 
-const columnName = z.string().max(MATERIAL_COLUMN_NAME_MAX);
+// A column header of the store's list, exactly as it is written there (not trimmed), but not only white space.
+const columnName = z
+  .string()
+  .min(1)
+  .max(MATERIAL_COLUMN_NAME_MAX)
+  .refine(hasNoControlCharacters, { message: 'Must not contain control characters.' })
+  .refine((name) => name.trim() !== '', { message: 'Must not be only white space.' });
 
 /**
  * Which column of the store's list holds each field (the setting `materials.column_map.<source>`), as returned and
@@ -286,8 +334,8 @@ const columnName = z.string().max(MATERIAL_COLUMN_NAME_MAX);
  * `materials_column_map_invalid`.
  */
 export const materialsColumnMapSchema = z.strictObject({
-  sourceSystem: z.string().max(100).optional(),
-  version: z.number().int().optional(),
+  sourceSystem: safeText(100).optional(),
+  version: int4.min(0).optional(),
   columns: z.strictObject({
     serialNo: columnName,
     package: columnName,
@@ -310,7 +358,7 @@ export const materialStatusLabelSchema = z.object({
   sourceSystem: z.string().max(100),
   status: z.string(),
   statusTone: statusToneSchema,
-  sortOrder: z.number().int().optional(),
+  sortOrder: int4.optional(),
   inUse: count,
 });
 export type MaterialStatusLabel = z.infer<typeof materialStatusLabelSchema>;
@@ -326,7 +374,7 @@ export const materialStatusLabelsPutSchema = z.strictObject({
   items: z
     .array(
       z.strictObject({
-        sourceSystem: z.string().min(1).max(100),
+        sourceSystem: safeText(100),
         status: statusWord,
         statusTone: materialLabelToneSchema,
         sortOrder: z.number().int().min(0).max(MATERIAL_STATUS_SORT_ORDER_MAX).optional(),

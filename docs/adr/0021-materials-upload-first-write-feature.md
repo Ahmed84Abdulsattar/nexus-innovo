@@ -1,6 +1,7 @@
 # 0021 · Materials: an admin upload of the site store's list, the first write feature
 
 - **Status:** Proposed. Revised 2026-12-22 after the plan review (orchestrator answers S3, S23).
+- **Amended by ADR 0026 (accepted 2026-12-24, "automation first"):** **this ADR is paused and needs no acceptance now.** Nobody uploads the materials list; it comes from a system that Ahmed will name (P2-49). No history, status colour or import record is kept unless the source gives it.
 - **Date:** 2026-12-22
 - **Deciders:** Ahmed
 - **Amends:** the "read-only" line in CLAUDE.md and `docs/01-product-vision.md` (wording in `05` section 16). ADR 0008 stands: Microsoft Graph is still not used.

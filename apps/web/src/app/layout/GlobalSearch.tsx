@@ -87,8 +87,9 @@ export function GlobalSearch({ label = 'Project search in the header' }: { label
         onSubmit={submit}
         className={`max-md:absolute max-md:inset-x-0 max-md:top-full max-md:z-30 max-md:gap-2 max-md:border-b max-md:border-border max-md:bg-surface-raised max-md:p-3 max-md:shadow-pop md:flex md:w-full md:max-w-md ${open ? 'flex' : 'hidden'}`}
       >
-        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-4 text-fg-muted has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus-ring">
-          {icon}
+        {/* The field itself is the pill, so the element in focus carries the focus ring (base :focus-visible). */}
+        <label className="relative flex min-w-0 flex-1 items-center text-fg-muted">
+          <span className="pointer-events-none absolute left-4 inline-flex">{icon}</span>
           <span className="sr-only">Search projects</span>
           <input
             ref={input}
@@ -100,7 +101,7 @@ export function GlobalSearch({ label = 'Project search in the header' }: { label
             enterKeyHint="search"
             onChange={(event) => setText(event.target.value)}
             onKeyDown={closeOnEscape}
-            className="min-h-11 w-full min-w-0 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
+            className="min-h-11 w-full min-w-0 rounded-full border border-border bg-surface pr-4 pl-11 text-sm text-fg placeholder:text-fg-muted"
           />
         </label>
         <Button type="submit" className="md:hidden" onKeyDown={closeOnEscape}>

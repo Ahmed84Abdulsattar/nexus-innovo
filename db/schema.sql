@@ -454,7 +454,7 @@ CREATE TRIGGER project_field_owner BEFORE INSERT OR UPDATE ON core.project
 -- ---- Spatial hierarchy (BIM-ready). Nullable links on assets/events. ----
 -- source_system + external_id: set when a source (BIM, another platform) feeds the row; NULL when
 -- an admin created it. retired_at: never delete (CLAUDE.md rule 8).
--- Phase 2 (migration 0027; ADR 0026): the worker fills buildings, levels and zones from the model (source_system
+-- Phase 2 (migration 0028; ADR 0026): the worker fills buildings, levels and zones from the model (source_system
 -- 'bim'); nobody draws or types them, and the API only reads zones and the shape columns. Names are unique among LIVE rows that are
 -- not from the model (the partial unique indexes below): a retired row never blocks its name, and a row of the model
 -- is identified by its source key, so a model's own names never fail a sync. A zone name is unique per level; NULLS NOT DISTINCT makes the
@@ -469,7 +469,7 @@ CREATE TABLE core.building (
   external_id   text,
   retired_at    timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now(),
-  -- The shape of the building, for the light 3D blocks on the map (migrations 0027 and 0028): an outline plus a height,
+  -- The shape of the building, for the light 3D blocks on the map (migrations 0028 and 0029): an outline plus a height,
   -- with the floors stacked. The worker reads it from the model (ADR 0026); the API only reads. Every column is NULL
   -- when it is not known; nothing is guessed (a building with no height is a flat outline). The worker checks the
   -- geometry; the database only the type and the size (64 KB as text).
@@ -511,9 +511,9 @@ CREATE TABLE core.level (
   external_id   text,
   retired_at    timestamptz,
   -- A floor's slice runs from its elevation_m to the next level's elevation_m, or to its own height_m for the top
-  -- level (migration 0027). NULL when not known.
+  -- level (migration 0028). NULL when not known.
   height_m      numeric(6,2) CONSTRAINT level_height_chk CHECK (height_m > 0 AND height_m <= 100),
-  -- Where elevation_m came from: 'model' (read from the model) or 'legacy' (stored before migration 0027). NULL
+  -- Where elevation_m came from: 'model' (read from the model) or 'legacy' (stored before migration 0028). NULL
   -- exactly when elevation_m is.
   elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'legacy')),
   UNIQUE (source_system, external_id),
@@ -542,7 +542,7 @@ CREATE UNIQUE INDEX zone_live_name_uq ON core.zone (project_id, level_id, name) 
 CREATE TRIGGER zone_touch BEFORE UPDATE ON core.zone
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
--- Who may write which spatial row (migration 0027; service sessions only, like the other guards): a worker session
+-- Who may write which spatial row (migration 0028; service sessions only, like the other guards): a worker session
 -- writes only rows of the model (source_system 'bim'); an API session never writes one.
 CREATE FUNCTION core.spatial_source_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -1847,8 +1847,7 @@ CREATE INDEX api_call_at_idx ON integration.api_call (source_system, at DESC);
 CREATE TABLE integration.link_todo (
   id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_system         text NOT NULL,
-  entity_type           text NOT NULL   -- a technical list owned by Nexus; the last three are phase 2 (migration 0027)
-                        CHECK (entity_type IN ('site', 'asset', 'asset_type', 'status_value')),
+  entity_type           text NOT NULL CHECK (entity_type IN ('site','asset','asset_type','status_value')),
   external_id           text NOT NULL,
   payload               jsonb NOT NULL,
   suggested_project_id  uuid REFERENCES core.project(id),
@@ -1957,7 +1956,7 @@ WHERE a.retired_at IS NULL
   AND a.project_id IS NOT NULL;
 
 -- =====================================================================
--- BIM: the model registry (phase 2, migration 0028; docs/06 section 3 item 22)
+-- BIM: the model registry (phase 2, migration 0029; docs/06 section 3 item 22)
 -- =====================================================================
 -- A read copy that the worker fills from Autodesk (ADR 0026): a model is one model file of the source, a version is
 -- one version of it that the worker synced. The API only reads. Nexus converts nothing and stores no model bytes.
@@ -2098,7 +2097,7 @@ CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
 -- =====================================================================
 INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platform');
 -- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
--- the site_layout row of core.project_module (migration 0027). A source inside Nexus: no connector polls it.
+-- the site_layout row of core.project_module (migration 0028). A source inside Nexus: no connector polls it.
 INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
 
 INSERT INTO core.setting (key, value, description) VALUES
@@ -2313,5 +2312,5 @@ SELECT core.create_range_partitions('audit.log',                        'month',
 --     order_date, required_on_site_date, source_state, last_update_at, source_system, external_id)
 -- manpower.daily_count (project_id, day, direct, subcontractor, manhours, safe_manhours, ltifr, source_system)
 -- media.item (id, project_id, kind photo|video|drone|cctv, blob_path, captured_at, uploaded_by)
--- (bim.model and bim.model_version exist since migration 0028. The Autodesk source catalogue, bim.source_* and
+-- (bim.model and bim.model_version exist since migration 0029. The Autodesk source catalogue, bim.source_* and
 --  bim.floor_plan, comes with later phase 2 migrations.)

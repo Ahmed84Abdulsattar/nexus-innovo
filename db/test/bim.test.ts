@@ -7,17 +7,17 @@ import { applyRoles, migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /**
- * Migration 0028_bim (P2-05; docs/proposals/phase2/05-architecture.md sections 8.5a and 8.6; ADR 0026): the two
+ * Migration 0029_bim (P2-05; docs/proposals/phase2/05-architecture.md sections 8.5a and 8.6; ADR 0026): the two
  * tables of the model registry, their checks and indexes, worker-only writes (the API reads), the guard of the sync
  * life cycle, core.building.shape_source_version_id, "retire, never delete", and the down.
  * In Azure a service logs in as a MEMBER of its role, so member logins are tried too.
  */
 
-/** 0028 and every migration after it: the down test reverts them all, so a later migration does not break it. */
-const FROM_0028 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
+/** 0029 and every migration after it: the down test reverts them all, so a later migration does not break it. */
+const FROM_0029 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
   .filter((f) => /^\d{4}_.+\.sql$/.test(f))
   .map((f) => f.replace(/\.sql$/, ''))
-  .filter((name) => name >= '0028_bim')
+  .filter((name) => name >= '0029_bim')
   .sort();
 
 const TABLES = ['bim.model', 'bim.model_version'] as const;
@@ -65,7 +65,7 @@ const EXPECTED_GRANTS = [
   },
 ];
 
-describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () => {
+describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () => {
   let db: TestDatabase;
   let admin: pg.Client;
   let api: pg.Client;
@@ -488,8 +488,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () 
       await c.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v]);
       await c.query(`UPDATE core.building SET shape_source_version_id = $2, height_m = 12 WHERE id = $1`, [b, v]);
 
-      const reverted = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0028.length, confirmDatabase: fresh.name });
-      expect(reverted.applied).toEqual(FROM_0028);
+      const reverted = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0029.length, confirmDatabase: fresh.name });
+      expect(reverted.applied).toEqual(FROM_0029);
       const gone = await c.query(
         `SELECT (SELECT count(*)::int FROM pg_namespace WHERE nspname = 'bim') AS schemas,
                 (SELECT count(*)::int FROM pg_proc WHERE proname = 'model_version_guard') AS functions,
@@ -501,7 +501,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () 
       expect(gone.rows).toEqual([{ schemas: 0, functions: 0, columns: 0, buildings: 1, source: 1 }]);
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
-      expect(up.applied).toEqual(FROM_0028);
+      expect(up.applied).toEqual(FROM_0029);
       expect(await grants(c)).toEqual(EXPECTED_GRANTS);
       expect((await c.query(`SELECT 1 FROM bim.model`)).rowCount).toBe(0);
       expect((await c.query(`SELECT shape_source_version_id FROM core.building WHERE id = $1`, [b])).rows).toEqual([{ shape_source_version_id: null }]);

@@ -15,7 +15,7 @@ import type {
 const ID = '00000000-0000-4000-8000-000000000001';
 
 /**
- * The worker's write types follow the column grants and the guard of migrations 0027 and 0028 (ADR 0026: the worker
+ * The worker's write types follow the column grants and the guard of migrations 0028 and 0029 (ADR 0026: the worker
  * writes, the API reads), so a wrong write fails at compile time (`pnpm typecheck` checks the @ts-expect-error lines).
  */
 describe('bim and spatial write types (compile-time)', () => {

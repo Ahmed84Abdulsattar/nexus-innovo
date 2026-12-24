@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { boundedText, count, int4, lowerUuid, orNull, webUrl } from './phase2-common.js';
 
 /**
  * Phase 2 `media` contract: cameras and stream tickets (05-architecture.md sections 7.6, 8.9 and 11.5, ADR 0019,
@@ -7,12 +8,11 @@ import { z } from 'zod';
  *
  * No public answer carries a camera or recorder address, a channel, a stream path or a snapshot: no schema here
  * for a public route has such a field. A ticket and a `nativeUrl` are never shown, stored or logged.
+ *
+ * Open objects, on purpose, both on the internal gateway routes only: `streamRef` is a `looseObject` (what the
+ * gateway needs to find a stream; its shape follows the connector), and `mediaAuthorizeRequestSchema` is not strict
+ * (the media server chosen in P2-16 decides what it sends, and an extra key from it must not refuse a viewer).
  */
-
-const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
-const lowerUuid = z.uuid().toLowerCase();
-const boundedText = z.string().max(600);
-const count = z.number().int().min(0);
 
 // ---- The contract enums ----
 
@@ -98,8 +98,8 @@ export type CameraList = z.infer<typeof cameraListSchema>;
 
 /**
  * Body of the stream ticket request. `renewsSessionId` is the session this ticket continues: the caller's own and
- * still open. `from` and `to` are for playback only. Whether playback is on at all (422 `cctv_playback_disabled`),
- * and which range it may take, are the API's checks from its settings; they are not made here.
+ * still open. `from` and `to` are for playback only; playback needs both, with `to` after `from`. Whether playback
+ * is on at all (422 `cctv_playback_disabled`), and how long a range may be, are the API's checks from its settings.
  */
 export const streamTicketRequestSchema = z
   .strictObject({
@@ -109,11 +109,18 @@ export const streamTicketRequestSchema = z
     to: z.iso.datetime({ offset: true }).optional(),
   })
   .superRefine((body, ctx) => {
-    if (body.mode !== 'live') return;
-    for (const key of ['from', 'to'] as const) {
-      if (body[key] !== undefined) {
-        ctx.addIssue({ code: 'custom', path: [key], message: 'Only for playback.' });
-      }
+    const issue = (path: 'from' | 'to', message: string): void => {
+      ctx.addIssue({ code: 'custom', path: [path], message });
+    };
+    if (body.mode === 'live') {
+      if (body.from !== undefined) issue('from', 'Only for playback.');
+      if (body.to !== undefined) issue('to', 'Only for playback.');
+      return;
+    }
+    if (body.from === undefined) issue('from', 'Required for playback.');
+    if (body.to === undefined) issue('to', 'Required for playback.');
+    if (body.from !== undefined && body.to !== undefined) {
+      if (Date.parse(body.to) <= Date.parse(body.from)) issue('to', 'Must be after `from`.');
     }
   });
 export type StreamTicketRequest = z.infer<typeof streamTicketRequestSchema>;
@@ -127,8 +134,8 @@ export type StreamTicketRequest = z.infer<typeof streamTicketRequestSchema>;
 export const streamTicketSchema = z.object({
   sessionId: z.uuid(),
   protocol: streamProtocolSchema,
-  url: z.url(),
-  nativeUrl: orNull(z.url()).optional(),
+  url: webUrl,
+  nativeUrl: orNull(webUrl).optional(),
   ticket: z.string().min(1),
   expiresAt: z.iso.datetime(),
   sessionEndsAt: z.iso.datetime(),
@@ -140,7 +147,7 @@ export type StreamTicket = z.infer<typeof streamTicketSchema>;
 /** A camera as an admin sees it, enabled or not. Still no address or path. */
 export const adminCameraSchema = cameraSchema.extend({
   enabled: z.boolean(),
-  displayOrder: z.number().int(),
+  displayOrder: int4,
   firstSeenAt: orNull(z.iso.datetime()).optional(),
   lastSeenAt: orNull(z.iso.datetime()).optional(),
   retiredAt: orNull(z.iso.datetime()).optional(),
@@ -152,31 +159,17 @@ export const adminCameraListSchema = z.object({ items: z.array(adminCameraSchema
 export type AdminCameraList = z.infer<typeof adminCameraListSchema>;
 
 /**
- * Body of the admin camera change: the admin-held fields only (name and status belong to the source). At least one
- * field. `null` clears a position or a link. Latitude and longitude go together: both numbers, both null, or
- * neither sent.
+ * Body of the admin camera change: two app settings only (ADR 0026). Name, status, position, building, level and
+ * zone belong to the source: nobody places a camera by hand. At least one field.
  */
 export const adminCameraPatchSchema = z
   .strictObject({
     enabled: z.boolean().optional(),
-    latitude: orNull(z.number().min(-90).max(90)).optional(),
-    longitude: orNull(z.number().min(-180).max(180)).optional(),
-    headingDeg: orNull(z.number().min(0).lt(360)).optional(),
-    buildingId: orNull(lowerUuid).optional(),
-    levelId: orNull(lowerUuid).optional(),
-    zoneId: orNull(lowerUuid).optional(),
     displayOrder: z.number().int().min(0).max(CAMERA_DISPLAY_ORDER_MAX).optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: 'At least one field is required.',
-  })
-  .refine(
-    (body) =>
-      (body.latitude === undefined && body.longitude === undefined) ||
-      (body.latitude === null && body.longitude === null) ||
-      (typeof body.latitude === 'number' && typeof body.longitude === 'number'),
-    { path: ['longitude'], message: 'Latitude and longitude go together.' },
-  );
+  });
 export type AdminCameraPatch = z.infer<typeof adminCameraPatchSchema>;
 
 // ---- Internal routes for the media gateway (private listener, shared secret) ----

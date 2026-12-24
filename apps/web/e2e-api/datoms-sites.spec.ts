@@ -190,7 +190,7 @@ for (const viewport of [
       await dialog.getByRole('button', { name: 'Confirm link' }).click();
       await expect(page.getByRole('status')).toContainText('Linked site');
       await page.getByRole('tab', { name: 'DATOMS sites' }).click();
-      await page.getByLabel('Project').selectOption('true');
+      await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('true');
       await expect(site(MATCH)).toContainText('Linked by an administrator');
       await site(MATCH).getByRole('link', { name: PROJECT, exact: true }).click();
 

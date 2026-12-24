@@ -37,7 +37,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migration 0028: trigger functions only
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migration 0029: trigger functions only
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
@@ -90,7 +90,7 @@ GRANT INSERT (user_id, action, target_type, target_id, details, ip, user_agent, 
 -- location_origin and type_origin (migration 0020) are not granted: the trigger project_field_owner sets them to
 -- 'admin' on every API insert and whenever the API changes the position or the type.
 GRANT INSERT ON core.project, core.district TO nexus_api;
--- Spatial rows (migration 0027, ADR 0026): the worker fills them from the model, so the API's INSERT on a building or
+-- Spatial rows (migration 0028, ADR 0026): the worker fills them from the model, so the API's INSERT on a building or
 -- a level leaves out the columns the worker owns (the shape, the elevation and its source, the heights), and the API
 -- only reads zones. The REVOKEs take back the wider phase 1 grants on a database that has them.
 REVOKE INSERT ON core.building, core.level FROM nexus_api;
@@ -115,7 +115,7 @@ GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason, retired_at)
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
--- The worker's writes to the spatial tables (migrations 0027 and 0028, ADR 0026). The shape of a building (the light
+-- The worker's writes to the spatial tables (migrations 0028 and 0029, ADR 0026). The shape of a building (the light
 -- 3D blocks on the map), a level's elevation, its source and its height, and the zones: all read from the model. The
 -- API has none of these. The worker also upserts and retires the buildings and levels of a model (Q459). It never
 -- chooses created_at or updated_at, and never changes the identity or the source key of a row. Nobody has DELETE.
@@ -288,7 +288,7 @@ GRANT INSERT (user_id, data_issue_id) ON events.data_issue_read TO nexus_api;
 REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_worker;
 
 -- ---------------------------------------------------------------------
--- Model registry (schema bim, migration 0028; docs/proposals/phase2/05-architecture.md sections 8.6 and 8.11).
+-- Model registry (schema bim, migration 0029; docs/proposals/phase2/05-architecture.md sections 8.6 and 8.11).
 -- ---------------------------------------------------------------------
 -- No schema-wide grant: each table is named. Both roles read the two tables. Nobody has DELETE or TRUNCATE (rows are
 -- retired, never deleted). The REVOKE also removes any older, wider grant before the narrow ones are given back.

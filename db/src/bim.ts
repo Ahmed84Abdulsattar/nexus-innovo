@@ -2,8 +2,8 @@ import type { Insertable, Updateable } from 'kysely';
 import type { BimModel, BimModelVersion, CoreBuilding, CoreLevel, CoreZone } from './types.js';
 
 /**
- * What the worker may write to the model registry (schema `bim`, migration 0028) and to the spatial tables
- * (migration 0027); docs/06 section 3 items 21 and 22. ADR 0026: these are read copies that the worker fills from the
+ * What the worker may write to the model registry (schema `bim`, migration 0029) and to the spatial tables
+ * (migration 0028); docs/06 section 3 items 21 and 22. ADR 0026: these are read copies that the worker fills from the
  * model. The API has SELECT only, so there is no API write type. The column grants and the trigger
  * `model_version_guard` refuse anything else at run time (42501); these types make a wrong insert or update fail at
  * compile time first. They follow the grants column by column (`db/test/bim.test.ts` and
