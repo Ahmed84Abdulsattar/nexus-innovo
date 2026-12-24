@@ -1487,14 +1487,14 @@ sequenceDiagram
     WEB->>API: GET /model-content/{versionId}/shell.glb with the ticket
     API->>API: verify the HMAC, the expiry and that the path is a model_3d file of the version
     API->>BSV: read the blob, range requests allowed
-    API-->>WEB: bytes, nosniff, private cache that asks again (no-cache, ETag, 304)
+    API-->>WEB: bytes, nosniff, private and immutable cache
   end
   U->>WEB: picks level L02 and opens its drawing
   WEB->>API: GET /projects/{id}/levels/{levelId}/plans
   API-->>WEB: the drawings of the level
   WEB->>API: GET /projects/{id}/plans/{planId}/content?v=3
   API->>BSV: read the stored PDF
-  API-->>WEB: application/pdf, inline, nosniff, private cache that asks again (no-cache, ETag, 304)
+  API-->>WEB: application/pdf, inline, nosniff, private and immutable cache
   Note over WEB,API: Before expiresAt the wrapper asks for access again. Removed access ends there.
 ```
 
@@ -2205,7 +2205,7 @@ Each line is a fact the design leans on that no document or test has proved. Eac
 | V-10 | What SkadAI is and what it returns | The connector. The table and the API are built for the smallest useful shape. | P2-19 | Q351 |
 | V-11 | The biometric product and whether it has a daily report with a distinct total | Counting in memory, or stored as reported | P2-20 | Q354 |
 | V-12 | Whether the site has HikCentral or recorders only | Which half of the Hikvision connector is built first | P2-17 | Q352 |
-| V-13 | That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor | The content route also accepts the ticket as a query value for GLB. The address then changes every 10 minutes, so the browser cache (and its 304) is lost for those files: each new ticket downloads them again. | P2-09 | Q366 |
+| V-13 | That the ArcGIS JS SDK sends our header for GLB requests through a request interceptor | The content route also accepts the ticket as a query value for GLB. The address then changes every 10 minutes, so the "immutable" cache is lost for those files. | P2-09 | Q366 |
 | V-14 | The Autodesk prices (the pricing pages refused the researcher) | None for the build: Nexus uses only calls that are not metered | — | Q360 |
 
 ---

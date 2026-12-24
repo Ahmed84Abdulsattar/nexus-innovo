@@ -416,7 +416,7 @@ sequenceDiagram
   W->>A: GET .../levels/{levelId}/plan?version=7
   A->>BL: read the plan blob
   BL-->>A: GeoJSON
-  A-->>W: plan (private, immutable cache)
+  A-->>W: plan (private cache that asks again: no-cache, ETag, 304)
   Note over W,A: Before expiresAt the web app asks /access again.
 ```
 
@@ -428,7 +428,7 @@ sequenceDiagram
 | ArcGIS app token | API memory, one per credential | Renewed 5 minutes before expiry. Never logged. Never in a URL we log (same care as the API key in `docs/09` §5a). |
 | `/models`, `/zones` | TanStack Query in the browser, `ETag` on the API | `Cache-Control: private, max-age=60`. Changes only when an admin publishes. |
 | `/access` | Not cached | `Cache-Control: no-store`. |
-| Floor plan of a version | Browser | The version is in the URL, so `private, max-age=31536000, immutable`. |
+| Floor plan of a version | Browser | `private, no-cache` with a strong ETag: the browser keeps the file but asks before every reuse, and gets a 304 only after the permission check. |
 | GLB (fallback route D) | Browser | Same as floor plans: the version is in the URL. |
 
 Model data is static between uploads. It adds no load to the 60-second poll, the worker or Web PubSub.
