@@ -47,7 +47,7 @@
 - New schema `materials`, migration `0029_materials`, a source system `materials_sheet`.
 - New API module `materials` and the package `packages/connectors/materials-sheet` (column map, template and parser, no network).
 - CLAUDE.md gains hard rule 16: the only user writes are admin set-up and the audited admin actions of ADR 0018 and this ADR.
-- A spreadsheet parser is a new dependency with a real attack surface (zip bombs, formulas). It is chosen and pinned in task P2-11 (candidates: `exceljs` for `.xlsx` and `csv-parse` for `.csv`; the npm `xlsx` package is no longer updated there), with a size guard, runs in a limited thread, and gets a security review.
+- A spreadsheet parser is a new dependency with a real attack surface (zip bombs, formulas). It is chosen and pinned in task P2-11 (candidates: `exceljs` for `.xlsx` and `csv-parse` for `.csv`; the npm `xlsx` package is no longer updated there), with a size guard, runs in a limited thread, and gets a security review. **Update 2026-12-23:** the security review of P2-11 found that exceljs could not be bounded, so the package has its own `.xlsx` reader (Node `zlib`, `saxes` for XML) and no spreadsheet library; `csv-parse` stays (`docs/04-tech-stack.md`, Q421).
 - Text cells are stored as text and escaped on any export, so a formula in a cell cannot run later.
 - If the store renames a column, the next import fails with `missing_column` until an admin updates the map. That is the wanted behaviour.
 - The module's freshness is "last import". It is a static feed and never makes a pin blink.

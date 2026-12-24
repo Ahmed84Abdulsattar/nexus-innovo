@@ -244,20 +244,23 @@ nexus/
 │   │   └── test/
 │   ├── connectors/
 │   │   ├── core/                     # SourceConnector interface + Source* types
-│   │   └── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
+│   │   ├── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
 │   │   └── materials-sheet/          # the site store's materials list (ADR 0021): bytes in, rows or fixed codes out; no network, no fs
 │   │       ├── src/
 │   │       │   ├── column-map.ts     # MaterialsSheetColumnMap, the default map (= the template), checkMaterialsColumnMap
 │   │       │   ├── parse.ts          # parseMaterialsSheet: parsed | rejected (all row errors) | refused (fixed reason)
-│   │       │   ├── zip-guard.ts      # reads the .xlsx archive itself, with caps, BEFORE exceljs sees it (zip bombs, macros, DTD)
-│   │       │   ├── read-xlsx.ts      # exceljs: first visible sheet, stored values of formulas, no merged copies
+│   │       │   ├── zip-guard.ts      # the ONLY zip reader: strict archive checks, allowlisted part names, verified bytes of one part at a time
+│   │       │   ├── xml.ts            # saxes, fed in pieces; refuses DOCTYPE, entities and UTF-16; elements matched by name and depth
+│   │       │   ├── read-xlsx.ts      # own workbook reader: first visible sheet, cells and merged ranges only; never formulas or other ranges
+│   │       │   ├── number-formats.ts # which cell styles are dates; date serials (1900 and 1904 systems)
 │   │       │   ├── read-csv.ts       # csv-parse: UTF-8 only, comma unless the caller gives a delimiter
 │   │       │   ├── validate.ts       # header row, columns, row checks → MATERIAL_ROW_ERROR_CODES
 │   │       │   ├── dates.ts          # date cells and ISO text → Dubai days; never guessed
-│   │       │   ├── template.ts       # buildMaterialsTemplate (.xlsx, .csv) from a column map
+│   │       │   ├── template.ts       # buildMaterialsTemplate (.xlsx written by hand, .csv) from a column map
+│   │       │   ├── zip-write.ts      # stored-only zip writer for the template
 │   │       │   ├── row-errors.ts     # capRowErrors, countRowErrorCodes (for the 422 answer and the audit row)
 │   │       │   └── limits.ts, raw-sheet.ts, types.ts
-│   │       └── test/                 # every fixture is made in the test run (helpers.ts); nothing real is stored
+│   │       └── test/                 # fixtures are made in the test run (helpers.ts); fixtures/ holds one synthetic list saved by Excel
 │   ├── config/                       # shared eslint/tsconfig/vitest presets
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
