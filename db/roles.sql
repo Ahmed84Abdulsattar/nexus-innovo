@@ -32,10 +32,12 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
 -- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
--- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard, bim.model_version_guard,
+-- bim.file_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migration 0028: trigger functions only
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
@@ -105,7 +107,9 @@ GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason, retired_at)
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
-GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_api;
+-- updated_by (migration 0027): who last changed a zone. created_by is written at INSERT only and never updated;
+-- updated_at is stamped by the trigger zone_touch.
+GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at, updated_by) ON core.zone TO nexus_api;
 GRANT UPDATE (project_id, asset_type_id, building_id, level_id, zone_id) ON core.asset TO nexus_api;    -- assign/link assets (not `kind`: set by the connector, ADR 0009)
 GRANT INSERT, UPDATE ON core.asset_type, core.feature_flag TO nexus_api;                            -- incl. asset_type.poll_interval_seconds (ADR 0006)
 -- core.setting: INSERT, and UPDATE of the edited columns only. The sensitive keys (budget.*, poll.*, retention.*,
@@ -261,3 +265,37 @@ GRANT INSERT (user_id, data_issue_id) ON events.data_issue_read TO nexus_api;
 -- The worker has NO privilege on either table, not even SELECT (the schema-wide events grant above would give it
 -- one): it never reads or writes user text. db/test/data-issues.test.ts checks 42501 for every statement.
 REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_worker;
+
+-- ---------------------------------------------------------------------
+-- Model registry (schema bim, migration 0028; docs/proposals/phase2/05-architecture.md sections 8.6 and 8.11).
+-- ---------------------------------------------------------------------
+-- No schema-wide grant: each table is named. Both roles read the four tables. Nobody has DELETE or TRUNCATE (rows are
+-- retired, never deleted). The REVOKE also removes any older, wider grant before the narrow ones are given back.
+-- API: it makes models, versions (always a draft: no INSERT of status), file rows (always pending: no INSERT of state)
+-- and element links. It never chooses created_at, updated_at or checked_at, never changes the identity of a row or
+-- what the admin declared (manifest, delivery, provider_ref, georeference, declared size and hash), and never writes
+-- the worker's check results (check_report, check_claimed_at, check_attempts, checked_at, reject_reason).
+-- Worker: no INSERT anywhere (it never makes a version). It updates only the check columns of a version and the
+-- state, reject reason and blob place of a file.
+-- A grant cannot name rows or steps, so two triggers do, for both service roles (SQLSTATE 42501):
+--   * model_version_guard: the state diagram of 05 section 10.1. Only the worker's check makes a version 'ready' or
+--     'failed'; the API submits a draft, publishes a 'ready' or 'superseded' version and retires; the worker changes
+--     only a version it is checking, and may expire a draft.
+--   * file_guard: the API adds files and marks them uploaded only while the version is a draft; the worker marks an
+--     uploaded file clean or rejected only while the version is 'checking'.
+GRANT USAGE ON SCHEMA bim TO nexus_api, nexus_worker;
+REVOKE ALL ON bim.model, bim.model_version, bim.file, bim.element_link FROM nexus_api, nexus_worker;
+GRANT SELECT ON bim.model, bim.model_version, bim.file, bim.element_link TO nexus_api, nexus_worker;
+GRANT INSERT (id, project_id, building_id, kind, name, created_by) ON bim.model TO nexus_api;
+GRANT UPDATE (building_id, name, current_version_id, retired_at, retired_by) ON bim.model TO nexus_api;
+GRANT INSERT (id, model_id, project_id, version_no, delivery, provider_ref, georeference, manifest, note, created_by)
+  ON bim.model_version TO nexus_api;
+GRANT UPDATE (status, submitted_at, published_by, published_at, retired_by, retired_at) ON bim.model_version TO nexus_api;
+GRANT INSERT (id, model_version_id, project_id, role, relative_path, level_ref, content_type, size_bytes, sha256,
+              blob_container, blob_path) ON bim.file TO nexus_api;
+GRANT UPDATE (state, blob_container, blob_path, uploaded_at) ON bim.file TO nexus_api;
+GRANT INSERT (id, model_id, project_id, element_key, key_kind, category, level_id, zone_id, asset_id,
+              first_version_id, last_seen_version_id, created_by) ON bim.element_link TO nexus_api;
+GRANT UPDATE (category, level_id, zone_id, asset_id, last_seen_version_id, retired_at) ON bim.element_link TO nexus_api;
+GRANT UPDATE (status, check_report, check_claimed_at, check_attempts, checked_at) ON bim.model_version TO nexus_worker;
+GRANT UPDATE (state, reject_reason, blob_container, blob_path) ON bim.file TO nexus_worker;

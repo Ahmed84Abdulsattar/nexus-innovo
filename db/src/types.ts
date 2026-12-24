@@ -95,6 +95,80 @@ export interface AuditLog {
   user_id: string | null;
 }
 
+export interface BimElementLink {
+  asset_id: string | null;
+  category: string | null;
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  element_key: string;
+  first_version_id: string | null;
+  id: Generated<string>;
+  key_kind: string;
+  last_seen_version_id: string | null;
+  level_id: string | null;
+  model_id: string;
+  project_id: string;
+  retired_at: Timestamp | null;
+  updated_at: Generated<Timestamp>;
+  zone_id: string | null;
+}
+
+export interface BimFile {
+  blob_container: string | null;
+  blob_path: string | null;
+  content_type: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  level_ref: string | null;
+  model_version_id: string;
+  project_id: string;
+  reject_reason: string | null;
+  relative_path: string;
+  role: string;
+  sha256: string;
+  size_bytes: Int8;
+  state: Generated<string>;
+  uploaded_at: Timestamp | null;
+}
+
+export interface BimModel {
+  building_id: string | null;
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  current_version_id: string | null;
+  id: Generated<string>;
+  kind: string;
+  name: string;
+  project_id: string;
+  retired_at: Timestamp | null;
+  retired_by: string | null;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface BimModelVersion {
+  check_attempts: Generated<number>;
+  check_claimed_at: Timestamp | null;
+  check_report: Json | null;
+  checked_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  delivery: string;
+  georeference: Json | null;
+  id: Generated<string>;
+  manifest: Json;
+  model_id: string;
+  note: string | null;
+  project_id: string;
+  provider_ref: Json | null;
+  published_at: Timestamp | null;
+  published_by: string | null;
+  retired_at: Timestamp | null;
+  retired_by: string | null;
+  status: Generated<string>;
+  submitted_at: Timestamp | null;
+  version_no: number;
+}
+
 export interface CoreAsset {
   asset_info: Generated<Json>;
   asset_type_id: string | null;
@@ -326,6 +400,7 @@ export interface CoreVSiteMetricLive {
 export interface CoreZone {
   bim_ref: Json | null;
   boundary: Json | null;
+  created_by: string | null;
   external_id: string | null;
   id: Generated<string>;
   kind: string | null;
@@ -334,6 +409,8 @@ export interface CoreZone {
   project_id: string;
   retired_at: Timestamp | null;
   source_system: string | null;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
 }
 
 export interface EventsDataIssue {
@@ -550,6 +627,10 @@ export interface DB {
   "access.role_permission": AccessRolePermission;
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
+  "bim.element_link": BimElementLink;
+  "bim.file": BimFile;
+  "bim.model": BimModel;
+  "bim.model_version": BimModelVersion;
   "core.asset": CoreAsset;
   "core.asset_project_period": CoreAssetProjectPeriod;
   "core.asset_type": CoreAssetType;
