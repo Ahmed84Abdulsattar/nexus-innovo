@@ -11,9 +11,18 @@ info:
     When a task is built, its paths move into apps/api/openapi.json, which stays the single contract.
 
     **ADR 0026 (2026-12-24): automation first.** Nexus shows data and models; it records none. Nobody draws,
-    types or uploads data. Every operation here that let an admin enter or change data is marked
-    `deprecated: true` with `x-adr-0026`: it is not built. Its data now arrives by an automatic sync, and the
-    read routes beside it stay.
+    types or uploads data. Every operation that let an admin enter or change project data was removed from
+    this file (P2-01d): the model registry and its uploads, the zone, plan and source catalogue forms, the
+    materials upload with its column map and status labels, and the uploaded GLB delivery. That data now
+    arrives by an automatic sync, and the read routes stay.
+
+    Two things are kept and marked "not built", because ADR 0026 lets them wait and does not drop them:
+    `GET …/models/{modelId}/element-links` (`deprecated: true`, waits for a source that gives the links,
+    P2-43) and the `arcgis_scene_layer` delivery with its access answer (route A1, P2-21, needs its own
+    decision). The materials read routes are paused (`x-adr-0026`), not dropped.
+
+    The admin routes left are read routes and app settings: integration health and its sources, the camera
+    list, and the camera's `enabled` and `displayOrder`.
 
     Conventions used in this file:
     - `x-permission`: the permission key of `@RequirePermission`. "any-signed-in" and "internal" are the exceptions.
@@ -21,6 +30,7 @@ info:
       "all-projects" means only a role with all projects may call it. "none" means not project data.
     - `x-feature-flag`: the route answers 404 while this flag in core.feature_flag is off.
     - `x-audit`: the audit action written in the same transaction as the change.
+    - `x-adr-0026`: a note on an operation that ADR 0026 pauses or keeps as "not built".
     - `x-changed`: an endpoint that exists in phase 1 and gains fields. Only the additions are described.
     - Errors are RFC 9457 problem+json. 401, 403, 404, 422 (zod), 429 and 5xx are as in phase 1 on every path and
       are listed only where a path adds a `code`.
@@ -554,86 +564,6 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /v1/projects/{projectId}/levels/{levelId}/plans:
-    get:
-      tags: [bim]
-      operationId: listLevelPlans
-      deprecated: true
-      x-adr-0026: Not built. A floor's 2D view is shown by the Autodesk viewer (ADR 0025), and Nexus stores no copy of a drawing.
-      summary: The drawings of one level.
-      x-permission: project.read
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        Drawings an admin gave to this level, from the Autodesk Forma catalogue. Only drawings in state `ready`
-        (a stored PDF). Titles are as the source names the file unless the admin typed one.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/levelId'
-      responses:
-        '200':
-          description: Drawings in display order.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/FloorPlan'
-              example:
-                items:
-                  - id: 0193a7c2-0000-7000-8000-0000000000f9
-                    levelId: 0193a7c2-0000-7000-8000-0000000000f2
-                    title: Level 02 general arrangement
-                    format: pdf
-                    pageNo: 1
-                    planVersion: 3
-                    sizeBytes: 1820344
-                    sourceName: Autodesk Forma
-                    sourceUpdatedAt: '2027-01-05T06:12:00Z'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/projects/{projectId}/plans/{planId}/content:
-    get:
-      tags: [bim]
-      operationId: getPlanContent
-      deprecated: true
-      x-adr-0026: Not built. A floor's 2D view is shown by the Autodesk viewer (ADR 0025), and Nexus stores no copy of a drawing.
-      summary: One drawing, as a PDF.
-      x-permission: project.read
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        The stored copy of the drawing. Show it in a drawing panel, not on the map: it has no coordinates.
-        `Cache-Control: private, no-cache` with a strong ETag made from the plan id and the plan version, with
-        or without `?v=` (the `planVersion`, which names the version). The browser keeps the file and asks
-        before every use: after the scope check a matching `If-None-Match` answers 304 with no body. Never
-        `must-revalidate`, `public` or `s-maxage`. Every 401, 403 and 404 carries `Cache-Control: no-store`.
-        Always `X-Content-Type-Options: nosniff` and `Content-Disposition: inline` (`attachment` with
-        `?download=1`). Range requests are supported. The answer is never compressed (ADR 0023).
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/planId'
-        - name: v
-          in: query
-          schema: { type: integer, minimum: 1 }
-      responses:
-        '200':
-          description: The PDF.
-          content:
-            application/pdf:
-              schema: { type: string, format: binary }
-        '206':
-          description: A byte range.
-        '304':
-          description: "The browser's copy is current. No body. `Cache-Control: private, no-cache`."
-        '404':
-          $ref: '#/components/responses/NotFound'
-
   /v1/projects/{projectId}/models:
     get:
       tags: [bim]
@@ -672,7 +602,6 @@ paths:
                       delivery: aps_viewable
                       publishedAt: '2027-01-12T05:10:00Z'
                       georeference: null
-                      parts: []
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -693,8 +622,8 @@ paths:
         expiry, so the number of users does not change the number of calls to Autodesk. A token with less than
         15 minutes left is never handed out. The token is never logged and never put in an address.
 
-        The two other answers are **not built (ADR 0026)**: `arcgis_scene_layer` waits for route A1 (P2-21),
-        and `blob_glb` was for an uploaded GLB file, which is dropped. They stay in this file only as a record.
+        The `arcgis_scene_layer` answer is **not built (ADR 0026)**: it waits for route A1 (P2-21), which
+        needs its own decision. It stays in this file so that the answer keeps one shape when it comes.
 
         A version with `delivery: none` answers 409 `model_has_no_3d`.
       parameters:
@@ -709,7 +638,6 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ModelAccessAps'
                   - $ref: '#/components/schemas/ModelAccessArcgis'
-                  - $ref: '#/components/schemas/ModelAccessBlob'
               examples:
                 autodeskViewer:
                   summary: The live answer (ADR 0025)
@@ -736,7 +664,7 @@ paths:
       tags: [bim]
       operationId: listElementLinks
       deprecated: true
-      x-adr-0026: Not built. Nobody edits element links; they return only when a source gives them (P2-43).
+      x-adr-0026: Not built, and kept on purpose. ADR 0026 drops the edited table; the route returns only when a source gives the links (P2-43).
       summary: What picked model elements are linked to (zone, level or asset).
       x-permission: project.read
       x-scope: project
@@ -764,889 +692,6 @@ paths:
                       $ref: '#/components/schemas/ElementLink'
         '404':
           $ref: '#/components/responses/NotFound'
-
-  /v1/model-content/{versionId}/{path}:
-    get:
-      tags: [bim]
-      operationId: getModelContent
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: One GLB file of a model version.
-      x-permission: model-ticket
-      x-scope: none
-      security:
-        - modelTicket: []
-      description: |
-        Authorised by a model ticket, not by the Entra token. The ticket is bound to one user and one version and
-        lasts 10 minutes. It is taken only from the `Authorization` header: a ticket in the query is refused
-        with 401. Only checked files of that version are served, always whole (no byte ranges).
-        `Cache-Control: private, no-cache` with a strong ETag made from the address (the version is in it). The
-        browser keeps the file and asks before every use: the ticket is checked first, then a matching
-        `If-None-Match` answers 304 with no body. Never `must-revalidate`, `public` or `s-maxage`. Every 401
-        and 404 carries `Cache-Control: no-store`. `X-Content-Type-Options: nosniff`. `Content-Length` always.
-        Source files (RVT, IFC, DWG) are never held or served. No listing (ADR 0023).
-      parameters:
-        - name: versionId
-          in: path
-          required: true
-          schema: { type: string, format: uuid }
-        - name: path
-          in: path
-          required: true
-          description: The file's `relativePath`, for example `levels/L02.glb`. May contain `/`.
-          schema: { type: string, maxLength: 300 }
-      responses:
-        '200':
-          description: The file.
-          content:
-            model/gltf-binary:
-              schema: { type: string, format: binary }
-        '304':
-          description: "The browser's copy is current. No body. `Cache-Control: private, no-cache`."
-        '401':
-          description: 'Missing, bad or expired ticket, or a ticket sent in the query. `Cache-Control: no-store`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/admin/projects/{projectId}/models:
-    get:
-      tags: [bim]
-      operationId: adminListModels
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Every model of a project with all its versions (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      responses:
-        '200':
-          description: Models, retired ones included, each with `versions[]`.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AdminModel'
-    post:
-      tags: [bim]
-      operationId: adminCreateModel
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Create a model by hand (admin). Tracking a Forma file also creates one.
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.model_created
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name, kind]
-              additionalProperties: false
-              properties:
-                name: { type: string, minLength: 1, maxLength: 120 }
-                kind: { type: string, enum: [building, site] }
-            example: { name: Building A model, kind: building }
-      responses:
-        '201':
-          description: The model.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminModel'
-        '409':
-          description: '`model_name_taken`, `project_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions:
-    post:
-      tags: [bim]
-      operationId: adminCreateModelVersion
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Create a draft version from a manifest (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        Only an admin creates a version. The worker never does. `sourceVersionId` says which Autodesk Forma
-        version this one shows (optional). For a scene layer, `arcgis.credentialRef` names the project's own
-        ArcGIS credential, and `levels` may be left out: the check job reads them from the layer.
-        A draft that is not submitted within `bim.draft_expiry_days` becomes `expired`.
-        422 `model_delivery_not_allowed` when `delivery` is not in the setting `bim.delivery_allowed`.
-        422 `model_manifest_invalid` for a file whose `levelRef` is not in `levels`, a path used twice, a size
-        over the limits, a file in a scene layer version, or a `sourceVersionId` of another project.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ModelVersionManifest'
-            examples:
-              sceneLayer:
-                summary: Route A1, a building scene layer in ArcGIS Online
-                value:
-                  delivery: arcgis_scene_layer
-                  arcgis:
-                    host: online
-                    itemId: 0123456789abcdef0123456789abcdef
-                    serviceUrl: https://services.arcgis.com/EXAMPLE/arcgis/rest/services/EXAMPLE_B01/SceneServer
-                    credentialRef: arcgis-project-example
-                  sourceVersionId: 0193a7c2-0000-7000-8000-0000000000a9
-                  georeference: null
-                  note: Published from source version 12
-              glb:
-                summary: Route B, a ready GLB file uploaded by an admin
-                value:
-                  delivery: blob_glb
-                  georeference:
-                    anchor: { latitude: 25.0451, longitude: 55.2623, heightM: 4.5 }
-                    headingDeg: 12.5
-                    scale: 1
-                    statedCrsEpsg: 3997
-                    statedVerticalDatum: DMD
-                  levels:
-                    - { name: GF, elevationM: 0, sortOrder: 1 }
-                    - { name: L01, elevationM: 3.6, sortOrder: 2 }
-                  files:
-                    - { role: model_3d, relativePath: shell.glb, sizeBytes: 18200344, sha256: 3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a, contentType: model/gltf-binary }
-                    - { role: model_3d, relativePath: levels/GF.glb, levelRef: GF, sizeBytes: 9200111, sha256: 5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c, contentType: model/gltf-binary }
-      responses:
-        '201':
-          description: The draft version with one id per declared file.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminModelVersion'
-        '409':
-          description: '`model_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}:
-    get:
-      tags: [bim]
-      operationId: adminGetModelVersion
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: One version with its files, status and check report (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      description: Poll this after submit, every few seconds, until `status` is `ready` or `failed`.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-      responses:
-        '200':
-          description: The version.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminModelVersion'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/blocks/{blockNo}:
-    put:
-      tags: [bim]
-      operationId: adminPutModelFileBlock
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Upload one block of a file (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        Raw bytes, at most `bim.upload_block_bytes` (8 MiB). This route has its own body limit and its own rate
-        bucket. A block may be sent again (it overwrites). Only while the version is `draft`.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-        - $ref: '#/components/parameters/fileId'
-        - name: blockNo
-          in: path
-          required: true
-          schema: { type: integer, minimum: 0, maximum: 49999 }
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema: { type: string, format: binary }
-      responses:
-        '204':
-          description: Stored.
-        '409':
-          description: '`model_version_not_draft`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '413':
-          description: The block is larger than the limit.
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/complete:
-    post:
-      tags: [bim]
-      operationId: adminCompleteModelFile
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Close a file after its last block (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-        - $ref: '#/components/parameters/fileId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [blockCount]
-              additionalProperties: false
-              properties:
-                blockCount: { type: integer, minimum: 1, maximum: 50000 }
-            example: { blockCount: 3 }
-      responses:
-        '200':
-          description: 'The file with `state: uploaded`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ModelFile'
-        '409':
-          description: |
-            `model_file_incomplete` (a block is missing, or the size differs from the declared size),
-            `model_file_hash_mismatch` (the SHA-256 differs from the declared one) or `model_version_not_draft`.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/submit:
-    post:
-      tags: [bim]
-      operationId: adminSubmitModelVersion
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Send a draft version to the check job (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.version_submitted
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-      responses:
-        '200':
-          description: 'The version with `status: submitted`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminModelVersion'
-        '409':
-          description: '`model_version_not_draft` or `model_files_missing` (a declared file is not uploaded).'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/publish:
-    post:
-      tags: [bim]
-      operationId: adminPublishModelVersion
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Make a checked version the live one (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.version_published
-      description: |
-        One transaction: buildings and levels are upserted by external id from the checked level list, what is
-        gone is retired, the old version becomes `superseded`, and the audit row is written. A `superseded`
-        version may be published again (a revert). Zones and drawings are not touched: they have their own routes.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [expectedCurrentVersionId]
-              additionalProperties: false
-              properties:
-                expectedCurrentVersionId:
-                  type: [string, 'null']
-                  format: uuid
-                  description: The version the admin saw as live. Null when the model has none.
-                buildingName:
-                  type: string
-                  maxLength: 120
-                  description: Only at the first publish of a `building` model. Default is the model name.
-            example: { expectedCurrentVersionId: null, buildingName: Building A }
-      responses:
-        '200':
-          description: The published version, with the counts of what changed.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/AdminModelVersion'
-                  - type: object
-                    properties:
-                      applied:
-                        type: object
-                        properties:
-                          levels: { $ref: '#/components/schemas/UpsertCounts' }
-                          elementLinksRetired: { type: integer }
-        '409':
-          description: |
-            `model_version_not_ready`, `model_version_changed` (another version went live meanwhile),
-            `building_name_taken`, `model_retired` or `data_busy`.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/retire:
-    post:
-      tags: [bim]
-      operationId: adminRetireModelVersion
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Retire a version. Nothing is deleted (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.version_retired
-      description: |
-        Retiring the published version leaves the model with no live version: it leaves the viewer list, and its
-        buildings and levels are retired. Assets, zones and drawings that pointed to them keep the link.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-        - $ref: '#/components/parameters/versionId'
-      responses:
-        '200':
-          description: 'The version with `status: retired`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminModelVersion'
-        '409':
-          description: '`model_version_already_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/models/{modelId}/retire:
-    post:
-      tags: [bim]
-      operationId: adminRetireModel
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Retire a model and its live version. Nothing is deleted (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.model_retired
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/modelId'
-      responses:
-        '200':
-          description: The model with `retiredAt` set.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminModel'
-        '409':
-          description: '`model_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/zones:
-    post:
-      tags: [spatial]
-      operationId: adminCreateZone
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Draw a zone (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: spatial.zone_created
-      description: |
-        An admin draws the zone once on the map. `kind` is a free type word: Nexus colours by it and never gives
-        it a meaning. 422 `zone_boundary_invalid` for a boundary that is not a Polygon or MultiPolygon in WGS 84,
-        has more than 2,000 points or crosses itself.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ZoneInput'
-            example:
-              name: Laydown area 1
-              kind: Laydown
-              levelId: null
-              boundary:
-                type: Polygon
-                coordinates: [[[55.2621, 25.0451], [55.2629, 25.0451], [55.2629, 25.0457], [55.2621, 25.0457], [55.2621, 25.0451]]]
-      responses:
-        '201':
-          description: The zone.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Zone'
-        '409':
-          description: '`zone_name_taken`, `project_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
-  /v1/admin/projects/{projectId}/zones/{zoneId}:
-    patch:
-      tags: [spatial]
-      operationId: adminPatchZone
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Change a zone's name, type, level or boundary (admin). Only the fields sent change.
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: spatial.zone_changed
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/zoneId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ZonePatch'
-            example: { name: Laydown area 2 }
-      responses:
-        '200':
-          description: The zone.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Zone'
-        '409':
-          description: '`zone_name_taken`, `zone_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
-  /v1/admin/projects/{projectId}/zones/{zoneId}/retire:
-    post:
-      tags: [spatial]
-      operationId: adminRetireZone
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Retire a zone. Nothing is deleted (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: spatial.zone_retired
-      description: Assets and cameras that pointed to the zone keep the link.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/zoneId'
-      responses:
-        '204':
-          description: Retired, or already retired.
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/admin/projects/{projectId}/plans:
-    get:
-      tags: [bim]
-      operationId: adminListPlans
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Every drawing given to a level of this project, in any state (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      responses:
-        '200':
-          description: Drawings, retired ones included.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AdminFloorPlan'
-    post:
-      tags: [bim]
-      operationId: adminAssignPlan
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Give a drawing file from the catalogue to a level (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.plan_assigned
-      description: |
-        The worker then fetches the drawing from Autodesk Forma and stores a copy. Poll the list until `state` is
-        `ready` or `rejected`. The drawing follows its file: a new version in Forma is fetched by itself and
-        `planVersion` goes up. Only PDF files can be shown. 422 `plan_item_not_pdf` for any other file.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [levelId, sourceItemId]
-              additionalProperties: false
-              properties:
-                levelId: { type: string, format: uuid }
-                sourceItemId: { type: string, format: uuid }
-                title: { type: string, maxLength: 160 }
-                pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647, default: 1 }
-                sortOrder: { type: integer, minimum: 0, maximum: 100000 }
-            example: { levelId: 0193a7c2-0000-7000-8000-0000000000f2, sourceItemId: 0193a7c2-0000-7000-8000-0000000000aa, pageNo: 1 }
-      responses:
-        '201':
-          description: 'The drawing with `state: pending`.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminFloorPlan'
-        '409':
-          description: '`plan_already_assigned` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
-  /v1/admin/projects/{projectId}/plans/{planId}/retire:
-    post:
-      tags: [bim]
-      operationId: adminRetirePlan
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Take a drawing off its level. Nothing is deleted (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.plan_retired
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/planId'
-      responses:
-        '204':
-          description: Retired, or already retired.
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/admin/bim-source/projects:
-    get:
-      tags: [bim]
-      operationId: adminListBimSourceProjects
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: The projects the bim connector can see in Autodesk Forma (admin).
-      x-permission: admin.projects.manage
-      x-scope: all-projects
-      x-feature-flag: project.bim
-      description: |
-        Every project the service account was invited to. Read from Nexus's own catalogue, which the worker
-        keeps in step with the source. The API never calls the source. Names are as the source reports them.
-      parameters:
-        - $ref: '#/components/parameters/limit'
-        - $ref: '#/components/parameters/cursor'
-        - name: linked
-          in: query
-          description: Only linked, or only not linked, source projects.
-          schema: { type: boolean }
-        - name: q
-          in: query
-          schema: { type: string, maxLength: 100 }
-      responses:
-        '200':
-          description: A page of source projects.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items, nextCursor]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/BimSourceProject'
-                  nextCursor:
-                    type: [string, 'null']
-              example:
-                items:
-                  - id: 0193a7c2-0000-7000-8000-0000000000a7
-                    sourceSystem: autodesk_forma
-                    sourceName: Autodesk Forma
-                    hubName: Example Hub
-                    name: Example Project
-                    region: EMEA
-                    projectId: null
-                    rootFolderId: null
-                    lastSeenAt: '2027-01-05T06:00:00Z'
-                    retiredAt: null
-                nextCursor: null
-
-  /v1/admin/projects/{projectId}/bim-source:
-    get:
-      tags: [bim]
-      operationId: adminGetProjectBimSource
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: The source projects linked to a Nexus project, and the sync state (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      responses:
-        '200':
-          description: The linked source projects. Empty when none is linked.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/BimSourceProject'
-                  lastSyncAt: { type: [string, 'null'], format: date-time }
-                  lastSyncOk: { type: [boolean, 'null'] }
-    put:
-      tags: [bim]
-      operationId: adminLinkProjectBimSource
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Link a source project to this Nexus project, or remove the link (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.source_linked
-      description: |
-        One Nexus project may link several source projects. A source project belongs to one Nexus project.
-        `linked: false` removes the link: tracked models keep their published versions.
-        `rootFolderId` limits the walk to one folder and what is under it.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [sourceProjectId]
-              additionalProperties: false
-              properties:
-                sourceProjectId: { type: string, format: uuid }
-                linked: { type: boolean, default: true }
-                rootFolderId: { type: [string, 'null'], format: uuid }
-            example: { sourceProjectId: 0193a7c2-0000-7000-8000-0000000000a7, linked: true, rootFolderId: null }
-      responses:
-        '200':
-          description: The link.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BimSourceProject'
-        '409':
-          description: '`bim_source_already_linked` (the source project belongs to another Nexus project) or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/bim-source/items:
-    get:
-      tags: [bim]
-      operationId: adminListBimSourceItems
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Folders, model files and drawings found in the linked source projects (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        One folder level at a time (`parentId`), or a search over file names (`q`). Folders are shown as the
-        BIM team keeps them. A file carries its versions count, its latest version and whether it is tracked.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/limit'
-        - $ref: '#/components/parameters/cursor'
-        - name: parentId
-          in: query
-          description: A folder. Left out means the top level.
-          schema: { type: string, format: uuid }
-        - name: q
-          in: query
-          schema: { type: string, maxLength: 100 }
-        - name: tracked
-          in: query
-          schema: { type: boolean }
-      responses:
-        '200':
-          description: A page of folders and files.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items, nextCursor]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/BimSourceItem'
-                  nextCursor:
-                    type: [string, 'null']
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /v1/admin/projects/{projectId}/bim-source/items/{itemId}:
-    patch:
-      tags: [bim]
-      operationId: adminTrackBimSourceItem
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Track a model file as a Nexus model, or stop tracking it (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      x-audit: bim.source_item_tracked
-      description: |
-        Tracking a file creates a model in the registry (or links an existing one with `modelId`). The worker
-        then checks the file for new versions every `bim.source_poll_minutes`. It never creates a model version:
-        the admin sees "newer source version available" and creates one. Stopping does not retire the model.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - name: itemId
-          in: path
-          required: true
-          schema: { type: string, format: uuid }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [tracked]
-              additionalProperties: false
-              properties:
-                tracked: { type: boolean }
-                modelId: { type: string, format: uuid }
-                modelName: { type: string, maxLength: 120 }
-                kind: { type: string, enum: [building, site], default: building }
-            example: { tracked: true, modelName: Building A model, kind: building }
-      responses:
-        '200':
-          description: The item.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BimSourceItem'
-        '409':
-          description: '`bim_source_item_not_file`, `model_name_taken`, `model_retired` or `data_busy`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-
-  /v1/admin/projects/{projectId}/bim-source/refresh:
-    post:
-      tags: [bim]
-      operationId: adminRefreshBimSource
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Ask the worker to walk the linked source folders again soon (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.bim
-      description: |
-        Sets a request time that the worker's next run picks up. The API calls nothing. Asking again while a
-        request is waiting changes nothing. Without this, folders are walked once a day.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-      responses:
-        '202':
-          description: Requested.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [requestedAt]
-                properties:
-                  requestedAt: { type: string, format: date-time }
-                  lastWalkAt: { type: [string, 'null'], format: date-time }
-        '409':
-          description: '`bim_source_not_linked`.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
 
   /v1/projects/{projectId}/trips/summary:
     get:
@@ -2005,334 +1050,56 @@ paths:
                         description: Only when the source system gives a history itself (ADR 0026). Left out otherwise.
                         items:
                           $ref: '#/components/schemas/MaterialHistoryItem'
-              example:
-                id: 0193a7c2-0000-7000-8000-0000000000a1
-                serialNo: '001'
-                package: Facade panels T1
-                description: null
-                supplier: Supplier X
-                lpoNumber: LPO-123
-                orderDate: '2026-11-02'
-                requiredOnSiteDate: '2027-01-20'
-                expectedDeliveryDate: null
-                status: On time
-                statusTone: positive
-                sourceUpdatedAt: '2027-01-12'
-                remarks: null
-                updatedAt: '2027-01-14T05:10:00Z'
-                history:
-                  - at: '2027-01-14T05:10:00Z'
-                    change: changed
+              examples:
+                noHistory:
+                  summary: The usual answer. The source gives no history, so there is no `history` key.
+                  value:
+                    id: 0193a7c2-0000-7000-8000-0000000000a1
+                    serialNo: '001'
+                    package: Facade panels T1
+                    description: null
+                    supplier: Supplier X
+                    lpoNumber: LPO-123
+                    orderDate: '2026-11-02'
+                    requiredOnSiteDate: '2027-01-20'
+                    expectedDeliveryDate: null
                     status: On time
+                    statusTone: neutral
                     sourceUpdatedAt: '2027-01-12'
-                    changedFields:
-                      status: { before: Possible delay, after: On time }
-                      sourceUpdatedAt: { before: '2027-01-05', after: '2027-01-12' }
-                  - at: '2027-01-06T05:10:00Z'
-                    change: created
-                    status: Possible delay
-                    sourceUpdatedAt: '2027-01-05'
-                    changedFields: null
+                    remarks: null
+                    updatedAt: '2027-01-14T05:10:00Z'
+                sourceHistory:
+                  summary: Only for a source system that gives a history itself. Nexus works none out.
+                  value:
+                    id: 0193a7c2-0000-7000-8000-0000000000a1
+                    serialNo: '001'
+                    package: Facade panels T1
+                    description: null
+                    supplier: Supplier X
+                    lpoNumber: LPO-123
+                    orderDate: '2026-11-02'
+                    requiredOnSiteDate: '2027-01-20'
+                    expectedDeliveryDate: null
+                    status: On time
+                    statusTone: neutral
+                    sourceUpdatedAt: '2027-01-12'
+                    remarks: null
+                    updatedAt: '2027-01-14T05:10:00Z'
+                    history:
+                      - at: '2027-01-14T05:10:00Z'
+                        change: changed
+                        status: On time
+                        sourceUpdatedAt: '2027-01-12'
+                        changedFields:
+                          status: { before: Possible delay, after: On time }
+                          sourceUpdatedAt: { before: '2027-01-05', after: '2027-01-12' }
+                      - at: '2027-01-06T05:10:00Z'
+                        change: created
+                        status: Possible delay
+                        sourceUpdatedAt: '2027-01-05'
+                        changedFields: null
         '404':
           $ref: '#/components/responses/NotFound'
-
-  /v1/admin/projects/{projectId}/materials/imports:
-    get:
-      tags: [materials]
-      operationId: adminListMaterialImports
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: The applied imports of a project (admin).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.materials
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - $ref: '#/components/parameters/limit'
-        - $ref: '#/components/parameters/cursor'
-      responses:
-        '200':
-          description: Imports, newest first.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items, nextCursor]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MaterialImport'
-                  nextCursor:
-                    type: [string, 'null']
-    post:
-      tags: [materials]
-      operationId: adminImportMaterials
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Upload the site store's list (admin). The first write feature (ADR 0021).
-      x-permission: admin.projects.manage
-      x-scope: project
-      x-feature-flag: project.materials
-      x-audit: materials.imported, materials.import_rejected
-      description: |
-        `.xlsx` or `.csv`, read through the column map, at most 5 MiB and 20,000 rows. The whole file is checked before
-        anything is written. One import replaces the picture of the project: rows are upserted by serial number
-        and rows missing from the file are retired. The change, its history, the import record and the audit row
-        are one transaction. The same file sent again answers `status: unchanged`.
-      parameters:
-        - $ref: '#/components/parameters/projectId'
-        - name: dryRun
-          in: query
-          description: Check and count only. Nothing is written.
-          schema: { type: boolean, default: false }
-        - name: confirmRetire
-          in: query
-          description: Needed when the import would retire more than `materials.retire_confirm_fraction` of the rows.
-          schema: { type: boolean, default: false }
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file:
-                  type: string
-                  format: binary
-      responses:
-        '200':
-          description: 'A dry run, or `status: unchanged`. Nothing was written.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MaterialImport'
-              example:
-                id: null
-                status: preview
-                fileName: long-lead.xlsx
-                fileSha256: 7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e
-                counts: { rows: 6, created: 1, changed: 2, retired: 0, restored: 0, unchanged: 3 }
-                importedAt: null
-                importedByName: null
-                columnMapVersion: 1
-        '201':
-          description: Applied.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MaterialImport'
-        '409':
-          description: |
-            `materials_retire_confirmation_required` (carries `counts`; send again with `confirmRetire=true`),
-            `project_retired` or `data_busy`.
-          content:
-            application/problem+json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/Problem'
-                  - type: object
-                    properties:
-                      counts:
-                        $ref: '#/components/schemas/ImportCounts'
-        '413':
-          description: The file is larger than `materials.max_file_bytes`.
-        '415':
-          description: '`materials_file_type`: not `.xlsx` or `.csv`, or a workbook with macros.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          description: '`materials_file_rejected`: one or more rows are bad. Nothing changed.'
-          content:
-            application/problem+json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/Problem'
-                  - type: object
-                    required: [rowErrors]
-                    properties:
-                      rowErrors:
-                        type: array
-                        maxItems: 200
-                        items:
-                          type: object
-                          required: [row, column, code]
-                          properties:
-                            row: { type: integer, description: 'The sheet row number. 0 for a header problem.' }
-                            column: { type: string }
-                            code:
-                              type: string
-                              enum: [required, bad_date, too_long, duplicate_serial, unknown_column, missing_column, too_many_rows, empty_file]
-                      rowErrorsOmitted: { type: integer }
-              example:
-                type: about:blank
-                title: Unprocessable Content
-                status: 422
-                detail: The file did not pass validation.
-                code: materials_file_rejected
-                correlationId: 5b0f6c1e-7d2a-4c53-9a44-0d1f2e3a4b5c
-                rowErrors:
-                  - { row: 4, column: Required-on-site date, code: bad_date }
-                  - { row: 9, column: Serial No, code: duplicate_serial }
-                rowErrorsOmitted: 0
-
-  /v1/admin/materials/template:
-    get:
-      tags: [materials]
-      operationId: adminGetMaterialsTemplate
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: An empty file with the column names of the current column map (admin).
-      x-permission: admin.projects.manage
-      x-scope: none
-      x-feature-flag: project.materials
-      parameters:
-        - name: format
-          in: query
-          schema: { type: string, enum: [xlsx, csv], default: xlsx }
-      responses:
-        '200':
-          description: The file, as an attachment.
-          content:
-            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
-              schema: { type: string, format: binary }
-            text/csv:
-              schema: { type: string }
-
-  /v1/admin/materials/column-map:
-    get:
-      tags: [materials]
-      operationId: adminGetMaterialsColumnMap
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Which column of the store's list holds each field (admin).
-      x-permission: admin.projects.manage
-      x-scope: all-projects
-      x-feature-flag: project.materials
-      parameters:
-        - name: sourceSystem
-          in: query
-          schema: { type: string, default: materials_sheet, maxLength: 60 }
-      responses:
-        '200':
-          description: The map in use.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MaterialsColumnMap'
-              example:
-                sourceSystem: materials_sheet
-                version: 1
-                columns:
-                  serialNo: Serial No
-                  package: Package
-                  status: Status
-                  requiredOnSiteDate: Required-on-site date
-                ignoredColumns: []
-    put:
-      tags: [materials]
-      operationId: adminPutMaterialsColumnMap
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Set the column map (admin).
-      x-permission: admin.projects.manage
-      x-scope: all-projects
-      x-feature-flag: project.materials
-      x-audit: materials.column_map_changed
-      description: |
-        The store keeps its own list as it is. The map says which of its column names holds each field.
-        `serialNo`, `package` and `status` must be mapped. A column of the file that is neither mapped nor in
-        `ignoredColumns` makes an import fail (`unknown_column`). 422 `materials_column_map_invalid`.
-      parameters:
-        - name: sourceSystem
-          in: query
-          schema: { type: string, default: materials_sheet, maxLength: 60 }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MaterialsColumnMap'
-      responses:
-        '200':
-          description: The new map, with its version raised by one.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MaterialsColumnMap'
-        '422':
-          $ref: '#/components/responses/CodedUnprocessable'
-
-  /v1/admin/materials/status-labels:
-    get:
-      tags: [materials]
-      operationId: adminListMaterialStatusLabels
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: The status words seen in the data and the tone picked for each (admin).
-      x-permission: admin.projects.manage
-      x-scope: all-projects
-      x-feature-flag: project.materials
-      responses:
-        '200':
-          description: Every word in use, mapped or not.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MaterialStatusLabel'
-    put:
-      tags: [materials]
-      operationId: adminPutMaterialStatusLabels
-      deprecated: true
-      x-adr-0026: Not built. Nexus records no data of its own; this data arrives by an automatic sync.
-      summary: Pick a tone for status words (admin). Colour only, never a rule.
-      x-permission: admin.projects.manage
-      x-scope: all-projects
-      x-feature-flag: project.materials
-      x-audit: materials.status_labels_changed
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [items]
-              additionalProperties: false
-              properties:
-                items:
-                  type: array
-                  minItems: 1
-                  maxItems: 100
-                  items:
-                    type: object
-                    required: [sourceSystem, status, statusTone]
-                    additionalProperties: false
-                    properties:
-                      sourceSystem: { type: string }
-                      status: { type: string, maxLength: 120 }
-                      statusTone: { type: string, enum: [positive, caution, negative, neutral] }
-                      sortOrder: { type: integer, minimum: 0, maximum: 1000 }
-      responses:
-        '200':
-          description: The full list after the change.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MaterialStatusLabel'
 
   /v1/projects/{projectId}/cameras:
     get:
@@ -2749,11 +1516,6 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Microsoft Entra ID access token, as in phase 1.
-    modelTicket:
-      type: http
-      scheme: bearer
-      bearerFormat: opaque
-      description: A model ticket from `POST …/models/{modelId}/access` (an HMAC made by the API). 10 minutes, one user, one version. Sent only in the `Authorization` header, never in an address.
     gatewaySecret:
       type: apiKey
       in: header
@@ -2768,31 +1530,6 @@ components:
       schema: { type: string, format: uuid }
     modelId:
       name: modelId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    versionId:
-      name: versionId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    fileId:
-      name: fileId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    levelId:
-      name: levelId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    zoneId:
-      name: zoneId
-      in: path
-      required: true
-      schema: { type: string, format: uuid }
-    planId:
-      name: planId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -2878,33 +1615,9 @@ components:
       type: string
       description: New values for `PROBLEM_CODES` in packages/shared. The phase 1 values stay.
       enum:
-        - model_name_taken
-        - model_retired
         - model_has_no_3d
         - model_host_unavailable
-        - model_delivery_not_allowed
-        - model_manifest_invalid
-        - model_version_not_draft
-        - model_version_not_ready
-        - model_version_changed
-        - model_version_already_retired
-        - bim_source_already_linked
-        - bim_source_not_linked
-        - bim_source_item_not_file
-        - plan_item_not_pdf
-        - plan_already_assigned
-        - zone_retired
-        - zone_boundary_invalid
-        - materials_column_map_invalid
-        - model_files_missing
-        - model_file_incomplete
-        - model_file_hash_mismatch
-        - zone_name_taken
-        - building_name_taken
         - headcount_not_summable
-        - materials_file_type
-        - materials_file_rejected
-        - materials_retire_confirmation_required
         - camera_retired
         - cctv_playback_disabled
         - cctv_session_limit
@@ -3420,80 +2133,9 @@ components:
         boundary:
           type: [object, 'null']
           description: GeoJSON Polygon or MultiPolygon, WGS 84. Null = no outline.
-    ZoneInput:
-      type: object
-      required: [name, boundary]
-      additionalProperties: false
-      properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
-        kind: { type: [string, 'null'], maxLength: 60 }
-        levelId: { type: [string, 'null'], format: uuid }
-        boundary:
-          type: object
-          description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
-    ZonePatch:
-      type: object
-      description: A partial change. At least one field. A field left out is not changed. `boundary` cannot be set to null.
-      additionalProperties: false
-      minProperties: 1
-      properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
-        kind: { type: [string, 'null'], maxLength: 60 }
-        levelId: { type: [string, 'null'], format: uuid }
-        boundary:
-          type: object
-          description: GeoJSON Polygon or MultiPolygon, WGS 84, at most 2,000 points.
-    FloorPlanBase:
-      type: object
-      description: The fields of a drawing in any state. `planVersion` gets its minimum in FloorPlan and AdminFloorPlan.
-      required: [id, levelId, title, format, pageNo, planVersion]
-      properties:
-        id: { type: string, format: uuid }
-        levelId: { type: string, format: uuid }
-        title: { type: string }
-        format: { type: string, enum: [pdf] }
-        pageNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
-        planVersion: { type: integer, format: int32, maximum: 2147483647 }
-        sizeBytes: { type: [integer, 'null'] }
-        sourceName: { type: string }
-        sourceUpdatedAt: { type: [string, 'null'], format: date-time, description: 'When the source version was made.' }
-    FloorPlan:
-      description: A drawing that is ready to show.
-      allOf:
-        - $ref: '#/components/schemas/FloorPlanBase'
-        - type: object
-          properties:
-            planVersion: { type: integer, minimum: 1, description: 'Send as `?v=` to cache the drawing for good. A listed drawing has a stored copy, so it is at least 1.' }
-    AdminFloorPlan:
-      allOf:
-        - $ref: '#/components/schemas/FloorPlanBase'
-        - type: object
-          required: [state, sourceItemId]
-          properties:
-            planVersion: { type: integer, minimum: 0, description: '0 while no copy is stored yet (pending, or rejected before a first copy).' }
-            state: { type: string, enum: [pending, ready, rejected] }
-            rejectReason:
-              description: A fixed code. `fetch_failed` = the drawing could not be fetched from the source.
-              oneOf:
-                - $ref: '#/components/schemas/FloorPlanRejectReason'
-                - type: 'null'
-            sourceItemId: { type: string, format: uuid }
-            sourcePath: { type: string }
-            sortOrder: { type: integer, format: int32 }
-            retiredAt: { type: [string, 'null'], format: date-time }
-
-    FloorPlanRejectReason:
-      type: string
-      description: '`FLOOR_PLAN_REJECT_REASONS` in packages/shared.'
-      enum: [too_large, not_pdf, page_missing, fetch_failed]
-    ModelRejectReason:
-      type: string
-      description: '`MODEL_REJECT_REASONS` in packages/shared. Why one file of a model version was rejected.'
-      enum: [bad_glb_header, too_large, hash_mismatch]
-
     Georeference:
       type: [object, 'null']
-      description: Where a GLB model sits. Null for a scene layer, which carries its own position.
+      description: Where the model sits on the earth, as the worker read it from the model's own georeference. Null = the model gives none, or it is not read yet. Nobody types it.
       required: [anchor, headingDeg, scale]
       properties:
         anchor:
@@ -3509,15 +2151,8 @@ components:
         statedVerticalDatum: { type: [string, 'null'], maxLength: 60 }
     ModelDelivery:
       type: string
-      enum: [aps_viewable, arcgis_scene_layer, blob_glb, none]
-      description: '`aps_viewable` is the only kind the worker makes (ADR 0025, ADR 0026). `arcgis_scene_layer` and `blob_glb` are not built.'
-    ModelPart:
-      type: object
-      required: [path, levelId, sizeBytes]
-      properties:
-        path: { type: string, description: 'Add to `baseUrl` from the access answer.' }
-        levelId: { type: [string, 'null'], format: uuid, description: 'Null = the shell or the whole model.' }
-        sizeBytes: { type: integer, minimum: 1, description: 'The size of the file as it is served, for a progress bar. It is the `Content-Length` of the content answer.' }
+      enum: [aps_viewable, arcgis_scene_layer, none]
+      description: '`aps_viewable` is the only kind the worker makes (ADR 0025, ADR 0026). `arcgis_scene_layer` is not built (route A1, P2-21). `none` = no 3D part.'
     Model:
       type: object
       required: [id, name, kind, currentVersion]
@@ -3530,17 +2165,13 @@ components:
         levelCount: { type: integer }
         currentVersion:
           type: object
-          required: [id, versionNo, delivery, publishedAt, georeference, parts]
+          required: [id, versionNo, delivery, publishedAt, georeference]
           properties:
             id: { type: string, format: uuid }
             versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
             publishedAt: { type: string, format: date-time }
             georeference: { $ref: '#/components/schemas/Georeference' }
-            parts:
-              type: array
-              description: Always empty. It held the GLB files of an uploaded version, which is not built (ADR 0026).
-              items: { $ref: '#/components/schemas/ModelPart' }
     ModelAccessAps:
       type: object
       description: The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the model from Autodesk.
@@ -3562,16 +2193,6 @@ components:
         serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
         token: { type: string, minLength: 1, description: 'A short-lived ArcGIS token. Register it for `serviceUrl` only. Never log it.' }
         expiresAt: { type: string, format: date-time }
-    ModelAccessBlob:
-      type: object
-      description: Not built (ADR 0026). It was for an uploaded GLB file.
-      required: [delivery, versionId, baseUrl, ticket, expiresAt]
-      properties:
-        delivery: { const: blob_glb }
-        versionId: { type: string, format: uuid }
-        baseUrl: { type: string, format: uri, maxLength: 2000, description: 'https only (http for localhost). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused.' }
-        ticket: { type: string, minLength: 1, description: 'Send as `Authorization: Bearer`. Never log it or put it in an address.' }
-        expiresAt: { type: string, format: date-time }
     ElementLink:
       type: object
       required: [elementKey, keyKind]
@@ -3582,176 +2203,6 @@ components:
         levelId: { type: [string, 'null'], format: uuid }
         zoneId: { type: [string, 'null'], format: uuid }
         assetId: { type: [string, 'null'], format: uuid }
-    ModelFile:
-      type: object
-      required: [id, role, relativePath, sizeBytes, sha256, state]
-      properties:
-        id: { type: string, format: uuid }
-        role: { type: string, enum: [model_3d] }
-        relativePath: { type: string, maxLength: 300, pattern: '^[A-Za-z0-9_\-./]+$' }
-        levelRef: { type: [string, 'null'] }
-        contentType: { type: string }
-        sizeBytes: { type: integer, minimum: 1 }
-        sha256:
-          type: string
-          pattern: '^[0-9a-f]{64}$'
-          # P2-34: the mock makes an answer without an example from the schema and cannot follow a pattern.
-          example: 3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a
-        state: { type: string, enum: [pending, uploaded, clean, rejected] }
-        rejectReason:
-          description: A fixed code, never file content.
-          oneOf:
-            - $ref: '#/components/schemas/ModelRejectReason'
-            - type: 'null'
-    ModelVersionManifest:
-      type: object
-      required: [delivery]
-      additionalProperties: false
-      properties:
-        delivery: { $ref: '#/components/schemas/ModelDelivery' }
-        sourceVersionId:
-          type: [string, 'null']
-          format: uuid
-          description: The Autodesk Forma version this one shows. Optional. Must belong to this project.
-        arcgis:
-          type: object
-          description: Required when `delivery` is `arcgis_scene_layer`. Never a token or a secret.
-          required: [host, itemId, serviceUrl, credentialRef]
-          additionalProperties: false
-          properties:
-            host: { type: string, enum: [online, enterprise] }
-            itemId: { type: string, pattern: '^[0-9a-f]{32}$' }
-            serviceUrl: { type: string, format: uri, maxLength: 2000, description: 'https only, and the host is a name: never localhost or an IP address (IPv4 or IPv6). No user name or password. At most 2,000 characters. Printable ASCII only, and never trimmed: white space around it is refused. The API keeps the allow-list of hosts (P2-21).' }
-            credentialRef:
-              type: string
-              pattern: '^[a-z0-9-]{3,80}$'
-              description: The name of this project's ArcGIS credential in Key Vault (or `.env.demo`). One per project.
-        georeference: { $ref: '#/components/schemas/Georeference' }
-        levels:
-          type: array
-          description: Needed for a GLB version. For a scene layer, leave it out and the check job reads the levels.
-          maxItems: 200
-          items:
-            type: object
-            required: [name, sortOrder]
-            additionalProperties: false
-            properties:
-              name: { type: string, minLength: 1, maxLength: 60 }
-              elevationM: { type: [number, 'null'], minimum: -100000, maximum: 100000 }
-              sortOrder: { type: integer, format: int32 }
-              arcgisLevelValue: { type: [integer, 'null'], format: int32 }
-        files:
-          type: array
-          description: GLB files only. Empty or left out for a scene layer.
-          maxItems: 200
-          items:
-            type: object
-            required: [role, relativePath, sizeBytes, sha256, contentType]
-            additionalProperties: false
-            properties:
-              role: { type: string, enum: [model_3d] }
-              relativePath: { type: string, maxLength: 300 }
-              levelRef: { type: string, maxLength: 60 }
-              sizeBytes: { type: integer, minimum: 1, maximum: 2147483648, description: 'At most 2 GiB (the default of `bim.max_version_bytes`). The settings set the real limits.' }
-              sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
-              contentType: { type: string, maxLength: 100 }
-        note: { type: string, maxLength: 500 }
-    AdminModelVersion:
-      type: object
-      required: [id, modelId, versionNo, status, delivery, files, createdAt]
-      properties:
-        id: { type: string, format: uuid }
-        modelId: { type: string, format: uuid }
-        versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
-        status:
-          type: string
-          enum: [draft, submitted, checking, ready, failed, published, superseded, retired, expired]
-        delivery: { $ref: '#/components/schemas/ModelDelivery' }
-        georeference: { $ref: '#/components/schemas/Georeference' }
-        note: { type: [string, 'null'] }
-        files:
-          type: array
-          items: { $ref: '#/components/schemas/ModelFile' }
-        sourceVersionId: { type: [string, 'null'], format: uuid }
-        checkReport:
-          type: [object, 'null']
-          description: Written by the worker. Counts, per-file results, warning codes, and for a scene layer the levels found. Never file content.
-        createdAt: { type: string, format: date-time }
-        createdByName: { type: [string, 'null'] }
-        submittedAt: { type: [string, 'null'], format: date-time }
-        checkedAt: { type: [string, 'null'], format: date-time }
-        publishedAt: { type: [string, 'null'], format: date-time }
-        publishedByName: { type: [string, 'null'] }
-        retiredAt: { type: [string, 'null'], format: date-time }
-    BimSourceProject:
-      type: object
-      required: [id, sourceSystem, sourceName, hubName, name, projectId]
-      properties:
-        id: { type: string, format: uuid }
-        sourceSystem: { type: string }
-        sourceName: { type: string }
-        hubName: { type: string }
-        name: { type: string }
-        region: { type: [string, 'null'] }
-        projectId: { type: [string, 'null'], format: uuid }
-        rootFolderId: { type: [string, 'null'], format: uuid }
-        lastWalkAt: { type: [string, 'null'], format: date-time }
-        lastWalkComplete: { type: [boolean, 'null'] }
-        lastSeenAt: { type: [string, 'null'], format: date-time }
-        retiredAt: { type: [string, 'null'], format: date-time }
-    BimSourceItem:
-      type: object
-      required: [id, kind, name, path, tracked]
-      properties:
-        id: { type: string, format: uuid }
-        parentId: { type: [string, 'null'], format: uuid }
-        kind: { type: string, enum: [folder, file] }
-        name: { type: string }
-        path: { type: string }
-        fileType: { type: [string, 'null'] }
-        versionCount: { type: [integer, 'null'] }
-        latestVersion:
-          type: [object, 'null']
-          properties:
-            id: { type: string, format: uuid }
-            versionNo: { type: integer, format: int32 }
-            sourceCreatedAt: { type: string, format: date-time }
-            sizeBytes: { type: [integer, 'null'] }
-            authoringVersion: { type: [string, 'null'] }
-            hasDerivative: { type: [boolean, 'null'], description: 'Whether the source already holds a converted view of this version.' }
-        tracked: { type: boolean }
-        modelId: { type: [string, 'null'], format: uuid }
-        lastSeenAt: { type: [string, 'null'], format: date-time }
-        retiredAt: { type: [string, 'null'], format: date-time }
-    AdminModel:
-      type: object
-      required: [id, name, kind, currentVersionId, versions]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        kind: { type: string, enum: [building, site] }
-        buildingId: { type: [string, 'null'], format: uuid }
-        currentVersionId: { type: [string, 'null'], format: uuid }
-        sourceItemId: { type: [string, 'null'], format: uuid, description: 'The tracked Autodesk Forma file, if any.' }
-        newerSourceVersion:
-          type: [object, 'null']
-          description: Set when the source has a version newer than the one the published version shows.
-          properties:
-            id: { type: string, format: uuid }
-            versionNo: { type: integer, format: int32 }
-            sourceCreatedAt: { type: string, format: date-time }
-        retiredAt: { type: [string, 'null'], format: date-time }
-        versions:
-          type: array
-          items: { $ref: '#/components/schemas/AdminModelVersion' }
-    UpsertCounts:
-      type: object
-      properties:
-        created: { type: integer }
-        changed: { type: integer }
-        retired: { type: integer }
-        restored: { type: integer }
-
     DimensionSplit:
       type: object
       required: [dimension, values]
@@ -3903,7 +2354,7 @@ components:
         sourceUpdatedAt: { type: [string, 'null'], format: date }
         changedFields:
           type: [object, 'null']
-          description: Keyed by a field of the column map, in camelCase (`package`, `status`, ...). Never `serialNo`, which is the identity of the row. Values as text. A client drops any other key.
+          description: Keyed by a field of the material, in camelCase (`package`, `status`, ...). Never `serialNo`, which is the identity of the row. Values as text. A client drops any other key.
           propertyNames:
             enum: [package, status, description, supplier, lpoNumber, orderDate, requiredOnSiteDate, expectedDeliveryDate, sourceUpdatedAt, remarks]
           additionalProperties:
@@ -3929,66 +2380,6 @@ components:
               statusTone: { $ref: '#/components/schemas/StatusTone' }
               count: { type: integer }
         lastSyncAt: { type: [string, 'null'], format: date-time, description: 'When the connector last read the source. Null = never.' }
-    ImportCounts:
-      type: object
-      required: [rows, created, changed, retired, restored, unchanged]
-      properties:
-        rows: { type: integer }
-        created: { type: integer }
-        changed: { type: integer }
-        retired: { type: integer }
-        restored: { type: integer }
-        unchanged: { type: integer }
-    MaterialImport:
-      type: object
-      required: [id, status, fileName, fileSha256, counts]
-      properties:
-        id: { type: [string, 'null'], format: uuid, description: 'Null for a dry run.' }
-        status: { type: string, enum: [preview, applied, unchanged], description: 'Only `applied` is stored. A rejected file answers 422 and a refused one 409.' }
-        fileName: { type: string }
-        fileSha256: { type: string }
-        columnMapVersion: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
-        counts: { $ref: '#/components/schemas/ImportCounts' }
-        importedAt: { type: [string, 'null'], format: date-time }
-        importedByName: { type: [string, 'null'] }
-    MaterialsColumnMap:
-      type: object
-      required: [columns]
-      additionalProperties: false
-      properties:
-        sourceSystem: { type: string, minLength: 1, maxLength: 100 }
-        version: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
-        columns:
-          type: object
-          description: Field name to the store's column name. `serialNo`, `package` and `status` are required.
-          required: [serialNo, package, status]
-          additionalProperties: false
-          properties:
-            serialNo: { type: string, minLength: 1, maxLength: 120 }
-            package: { type: string, minLength: 1, maxLength: 120 }
-            status: { type: string, minLength: 1, maxLength: 120 }
-            description: { type: string, minLength: 1, maxLength: 120 }
-            supplier: { type: string, minLength: 1, maxLength: 120 }
-            lpoNumber: { type: string, minLength: 1, maxLength: 120 }
-            orderDate: { type: string, minLength: 1, maxLength: 120 }
-            requiredOnSiteDate: { type: string, minLength: 1, maxLength: 120 }
-            expectedDeliveryDate: { type: string, minLength: 1, maxLength: 120 }
-            sourceUpdatedAt: { type: string, minLength: 1, maxLength: 120 }
-            remarks: { type: string, minLength: 1, maxLength: 120 }
-        ignoredColumns:
-          type: array
-          maxItems: 50
-          items: { type: string, minLength: 1, maxLength: 120 }
-    MaterialStatusLabel:
-      type: object
-      required: [sourceSystem, status, statusTone, inUse]
-      properties:
-        sourceSystem: { type: string }
-        status: { type: string }
-        statusTone: { $ref: '#/components/schemas/StatusTone' }
-        sortOrder: { type: integer, format: int32 }
-        inUse: { type: integer, description: 'Live rows that carry this word.' }
-
     Camera:
       type: object
       required: [id, name, status, statusDisplay, latitude, longitude, buildingId, levelId, zoneId, canPlayback]

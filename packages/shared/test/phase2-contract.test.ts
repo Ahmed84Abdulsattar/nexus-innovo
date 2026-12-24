@@ -24,7 +24,7 @@ const architecture = readFileSync(new URL('05-architecture.md', docs), 'utf8');
 
 const HTTP_METHODS = ['get', 'put', 'post', 'patch', 'delete'];
 
-/** Every example of the YAML's paths, by an id such as `GET /v1/x 200` or `POST /v1/x request#glb`. */
+/** Every example of the YAML's paths, by an id such as `GET /v1/x 200` or `POST /v1/x 200#name`. */
 function collectExamples(): Map<string, unknown> {
   const found = new Map<string, unknown>();
   const add = (id: string, content: unknown): void => {
@@ -85,17 +85,6 @@ const enumOf = (schemaName: string, ...path: string[]): unknown => {
   return (node as Json)['enum'];
 };
 
-/** The first value under `key`, at any depth. */
-function findKey(node: unknown, key: string): unknown {
-  if (typeof node !== 'object' || node === null) return undefined;
-  for (const [name, value] of Object.entries(node)) {
-    if (name === key) return value;
-    const below = findKey(value, key);
-    if (below !== undefined) return below;
-  }
-  return undefined;
-}
-
 const without = (value: Json, key: string): Json =>
   Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
 
@@ -135,11 +124,12 @@ function propertyNames(schema: z.ZodType): string[] {
 
 const ID = '0193a7c2-0000-7000-8000-0000000000a1';
 const ID2 = '0193a7c2-0000-7000-8000-0000000000a2';
+/** An import id of the old upload design: no answer may carry one. Its own value, so a leak is easy to tell. */
+const IMPORT_ID = '0193a7c2-0000-7000-8000-0000000000c9';
 const AT = '2027-01-14T10:02:11Z';
-const SHA = '3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a';
 /**
- * The two model access answers that openapi-phase2.yaml keeps as schemas marked "not built (ADR 0026)". The YAML
- * has no example of them any more, so the cases that still guard their shape use these.
+ * The model access answer that openapi-phase2.yaml keeps as a schema marked "not built (ADR 0026)". The YAML has
+ * no example of it any more, so the cases that still guard its shape use this.
  */
 const SCENE_LAYER_ACCESS = {
   delivery: 'arcgis_scene_layer',
@@ -148,12 +138,13 @@ const SCENE_LAYER_ACCESS = {
   token: 'EXAMPLE-NOT-A-REAL-TOKEN',
   expiresAt: '2027-01-14T10:33:00Z',
 };
-const BLOB_ACCESS = {
-  delivery: 'blob_glb',
-  versionId: '0193a7c2-0000-7000-8000-0000000000e3',
-  baseUrl: 'https://api.nexus.example/v1/model-content/0193a7c2-0000-7000-8000-0000000000e3/',
-  ticket: 'EXAMPLE-NOT-A-REAL-TICKET',
-  expiresAt: '2027-01-14T10:13:00Z',
+/** A georeference as the worker reads it from a model. Made up. */
+const GEOREFERENCE = {
+  anchor: { latitude: 25.0452, longitude: 55.2621, heightM: 4.2 },
+  headingDeg: 12.5,
+  scale: 1,
+  statedCrsEpsg: 3997,
+  statedVerticalDatum: 'DMD',
 };
 
 describe('the contract lists', () => {
@@ -218,6 +209,14 @@ describe('the contract lists', () => {
       expect(shared.PROBLEM_CODES).toContain(code);
     }
     refuses(shared.problemCodeSchema, 'model_exploded');
+    // ADR 0026: the codes of the removed admin routes went with them.
+    for (const code of [
+      'model_manifest_invalid',
+      'zone_boundary_invalid',
+      'materials_file_rejected',
+    ]) {
+      refuses(shared.problemCodeSchema, code);
+    }
     refuses(shared.phase2ProblemCodeSchema, 'data_busy');
   });
 
@@ -252,6 +251,11 @@ describe('the contract lists', () => {
     }
     expect(new Set(shared.AUDIT_ACTIONS).size).toBe(shared.AUDIT_ACTIONS.length);
     refuses(shared.auditActionSchema, 'bim.model_uploaded');
+    // ADR 0026: the actions of the admin changes to project data went with their routes.
+    for (const action of ['bim.version_published', 'spatial.zone_created', 'materials.imported']) {
+      refuses(shared.auditActionSchema, action);
+    }
+    expect([...shared.PHASE2_AUDIT_ACTIONS].sort()).toEqual([...xAudit].sort());
     refuses(shared.phase2AuditActionSchema, 'auth.sign_in');
   });
 
@@ -295,18 +299,7 @@ describe('the contract lists', () => {
       [shared.VALUE_ORIGINS, enumOf('TripsSummary', 'properties', 'valueOrigin')],
       [shared.MODEL_DELIVERIES, enumOf('ModelDelivery')],
       [shared.MODEL_KINDS, enumOf('Model', 'properties', 'kind')],
-      [shared.MODEL_VERSION_STATUSES, enumOf('AdminModelVersion', 'properties', 'status')],
-      [shared.MODEL_FILE_ROLES, enumOf('ModelFile', 'properties', 'role')],
-      [shared.MODEL_FILE_STATES, enumOf('ModelFile', 'properties', 'state')],
-      [
-        shared.ARCGIS_HOSTS,
-        enumOf('ModelVersionManifest', 'properties', 'arcgis', 'properties', 'host'),
-      ],
       [shared.ELEMENT_KEY_KINDS, enumOf('ElementLink', 'properties', 'keyKind')],
-      [shared.FLOOR_PLAN_FORMATS, enumOf('FloorPlanBase', 'properties', 'format')],
-      [shared.FLOOR_PLAN_REJECT_REASONS, enumOf('FloorPlanRejectReason')],
-      [shared.MODEL_REJECT_REASONS, enumOf('ModelRejectReason')],
-      [shared.BIM_SOURCE_ITEM_KINDS, enumOf('BimSourceItem', 'properties', 'kind')],
       [shared.FACT_BUCKETS, enumOf('FactSeries', 'properties', 'bucket')],
       [
         shared.FACT_POINT_STATES,
@@ -315,7 +308,6 @@ describe('the contract lists', () => {
       [shared.FACT_DAY_STATES, enumOf('ManpowerSummary', 'properties', 'state')],
       [shared.STATUS_TONES, enumOf('StatusTone')],
       [shared.MATERIAL_CHANGES, enumOf('MaterialHistoryItem', 'properties', 'change')],
-      [shared.MATERIAL_IMPORT_STATUSES, enumOf('MaterialImport', 'properties', 'status')],
       [shared.STREAM_PROTOCOLS, enumOf('StreamTicket', 'properties', 'protocol')],
     ];
     for (const [ours, theirs] of pairs) expect([...ours]).toEqual(theirs);
@@ -358,14 +350,11 @@ describe('the contract lists', () => {
       ),
     );
     expect(accessKinds).toEqual(shared.MODEL_DELIVERIES.filter((d) => d !== 'none'));
-
-    const columns = openapi.components.schemas['MaterialsColumnMap']?.['properties'] as Json;
-    const columnFields = (columns['columns'] as Json)['properties'] as Json;
-    expect([...shared.MATERIAL_COLUMN_FIELDS].sort()).toEqual(Object.keys(columnFields).sort());
-    expect([...shared.MATERIAL_REQUIRED_COLUMN_FIELDS]).toEqual(
-      (columns['columns'] as Json)['required'],
-    );
-    expect(shared.MATERIAL_LABEL_TONES).toEqual(shared.STATUS_TONES.filter((t) => t !== 'unknown'));
+    // ADR 0026: the uploaded GLB delivery is gone, here and in the YAML.
+    expect(shared.MODEL_DELIVERIES).not.toContain('blob_glb');
+    refuses(shared.modelDeliverySchema, 'blob_glb');
+    expect(openapi.components.schemas).not.toHaveProperty('ModelAccessBlob');
+    expect(openapi.components.schemas).not.toHaveProperty('ModelPart');
   });
 });
 
@@ -720,29 +709,6 @@ describe('spatial: buildings, levels and zones', () => {
     expect(at(multi, 'properties', 'coordinates', 'maxItems')).toBe(shared.FOOTPRINT_MAX_POLYGONS);
   });
 
-  it('accepts the zone body example and refuses an unknown key', () => {
-    const body = example('POST /v1/admin/projects/{projectId}/zones request');
-    strictCase(shared.zoneInputSchema, body);
-    accepts(shared.zoneBoundarySchema, body['boundary']);
-    refuses(shared.zoneInputSchema, { ...body, name: '' });
-    refuses(shared.zoneInputSchema, { ...body, name: 'x'.repeat(121) });
-    refuses(shared.zoneInputSchema, { ...body, kind: 'x'.repeat(61) });
-    refuses(shared.zoneInputSchema, { ...body, boundary: null });
-    refuses(shared.zoneInputSchema, { name: 'Zone' });
-    // The stored zone, as the list returns it.
-    const zone = {
-      id: ID,
-      name: body['name'],
-      kind: body['kind'],
-      levelId: null,
-      buildingId: null,
-    };
-    answerCase(shared.zoneSchema, { ...zone, boundary: body['boundary'] });
-    answerCase(shared.zoneSchema, { ...zone, boundary: null });
-    answerCase(shared.zoneListSchema, { items: [{ ...zone, boundary: null }] });
-    refuses(shared.zoneSchema, { ...zone, boundary: { type: 'Point', coordinates: [55, 25] } });
-  });
-
   it('zoneBoundarySchema holds the shape rules of a boundary', () => {
     const ring = [
       [55.2621, 25.0451],
@@ -783,86 +749,14 @@ describe('spatial: buildings, levels and zones', () => {
     });
   });
 
-  it('accepts the zone change example: a partial body with at least one field (Q374)', () => {
-    const body = example('PATCH /v1/admin/projects/{projectId}/zones/{zoneId} request');
-    strictCase(shared.zonePatchSchema, body);
-    expect(Object.keys(body)).toEqual(['name']);
-    const full = example('POST /v1/admin/projects/{projectId}/zones request');
-    accepts(shared.zonePatchSchema, full);
-    accepts(shared.zonePatchSchema, { kind: null });
-    accepts(shared.zonePatchSchema, { levelId: null });
-    accepts(shared.zonePatchSchema, { boundary: full['boundary'] });
-    refuses(shared.zonePatchSchema, {});
-    refuses(shared.zonePatchSchema, { boundary: null });
-    refuses(shared.zonePatchSchema, { name: '' });
-    refuses(shared.zonePatchSchema, { name: null });
-    refuses(shared.zonePatchSchema, { kind: 'x'.repeat(61) });
-    refuses(shared.zonePatchSchema, { name: 'Zone', status: 'open' });
-    // The create body still needs a name and a boundary.
-    refuses(shared.zoneInputSchema, body);
-  });
-
-  it('zone list query and admin zone path', () => {
+  it('zone list query', () => {
     expect(shared.zoneListQuerySchema.parse({})).toEqual({ scope: 'all' });
     strictCase(shared.zoneListQuerySchema, { levelId: ID, scope: 'level' });
     refuses(shared.zoneListQuerySchema, { scope: 'building' });
-    accepts(shared.adminZoneParamsSchema, { projectId: ID, zoneId: ID2 });
-    refuses(shared.adminZoneParamsSchema, { projectId: ID, zoneId: 'x' });
   });
 });
 
-describe('bim: models, versions, plans and the source catalogue', () => {
-  const file = {
-    id: ID,
-    role: 'model_3d',
-    relativePath: 'levels/GF.glb',
-    levelRef: 'GF',
-    contentType: 'model/gltf-binary',
-    sizeBytes: 9200111,
-    sha256: SHA,
-    state: 'uploaded',
-    rejectReason: null,
-  };
-  const version = {
-    id: ID,
-    modelId: ID2,
-    versionNo: 1,
-    status: 'draft',
-    delivery: 'blob_glb',
-    georeference: null,
-    note: null,
-    files: [file],
-    sourceVersionId: null,
-    checkReport: null,
-    createdAt: AT,
-    createdByName: 'Admin User',
-    submittedAt: null,
-    checkedAt: null,
-    publishedAt: null,
-    publishedByName: null,
-    retiredAt: null,
-  };
-
-  it('accepts the level plans example', () => {
-    const body = example('GET /v1/projects/{projectId}/levels/{levelId}/plans 200');
-    answerCase(shared.floorPlanListSchema, body);
-    const plan = (body['items'] as Json[])[0] as Json;
-    answerCase(shared.floorPlanSchema, plan);
-    refuses(shared.floorPlanSchema, { ...plan, format: 'dwg' });
-    const adminPlan = {
-      ...plan,
-      state: 'pending',
-      rejectReason: null,
-      sourceItemId: ID,
-      sortOrder: 0,
-    };
-    answerCase(shared.adminFloorPlanSchema, adminPlan);
-    answerCase(shared.adminFloorPlanListSchema, {
-      items: [{ ...adminPlan, state: 'rejected', rejectReason: 'not_pdf' }],
-    });
-    refuses(shared.adminFloorPlanSchema, plan);
-  });
-
+describe('bim: models and their delivery to the viewer', () => {
   it('accepts the models example', () => {
     const body = example('GET /v1/projects/{projectId}/models 200');
     answerCase(shared.modelListSchema, body);
@@ -870,21 +764,25 @@ describe('bim: models, versions, plans and the source catalogue', () => {
     answerCase(shared.modelSchema, model);
     refuses(shared.modelSchema, { ...model, kind: 'campus' });
     refuses(shared.modelSchema, { ...model, currentVersion: null });
-    const glb = example(
-      'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request#glb',
+    const version = model['currentVersion'] as Json;
+    expect(version['delivery']).toBe('aps_viewable');
+    expect(component('Model', 'properties', 'currentVersion', 'required')).toEqual(
+      Object.keys(shared.modelSchema.shape.currentVersion.shape),
     );
+    // A georeference the worker read from the model.
     accepts(shared.modelSchema, {
       ...model,
-      currentVersion: {
-        ...(model['currentVersion'] as Json),
-        delivery: 'blob_glb',
-        georeference: glb['georeference'],
-        parts: [{ path: 'shell.glb', levelId: null, sizeBytes: 18200344 }],
-      },
+      currentVersion: { ...version, georeference: GEOREFERENCE },
     });
+    refuses(shared.modelSchema, { ...model, currentVersion: { ...version, delivery: 'blob_glb' } });
+    // ADR 0026: no uploaded files, so a version lists none.
+    expect(
+      shared.modelSchema.parse({ ...model, currentVersion: { ...version, parts: [] } })
+        .currentVersion,
+    ).not.toHaveProperty('parts');
   });
 
-  it('accepts the model access example, the two kinds that are not built, and nothing else', () => {
+  it('accepts the model access example, the kind that is not built, and nothing else', () => {
     const id = 'POST /v1/projects/{projectId}/models/{modelId}/access 200';
     // The live answer (ADR 0025): the Autodesk viewer.
     const aps = example(`${id}#autodeskViewer`);
@@ -907,237 +805,31 @@ describe('bim: models, versions, plans and the source catalogue', () => {
     expect(component('ModelAccessAps', 'properties', 'region', 'maxLength')).toBe(
       shared.MODEL_REGION_MAX,
     );
-    // The two kinds the YAML keeps as "not built (ADR 0026)" have no example any more; their shape is unchanged.
+    // The kind the YAML keeps as "not built (ADR 0026)" has no example any more; its shape is unchanged.
     const sceneLayer = { ...SCENE_LAYER_ACCESS };
-    const blob = { ...BLOB_ACCESS };
-    for (const [name, value] of [
-      ['ModelAccessArcgis', sceneLayer],
-      ['ModelAccessBlob', blob],
-    ] as const) {
-      expect(component(name, 'required')).toEqual(Object.keys(value));
-    }
+    expect(component('ModelAccessArcgis', 'required')).toEqual(Object.keys(sceneLayer));
     expect(component('ModelAccessArcgis', 'required')).toEqual(
       Object.keys(shared.modelAccessArcgisSchema.shape),
     );
-    expect(component('ModelAccessBlob', 'required')).toEqual(
-      Object.keys(shared.modelAccessBlobSchema.shape),
-    );
-    // A token, a ticket, a URN and a region are never empty, here and in the YAML.
+    // A token, a URN and a region are never empty, here and in the YAML.
     for (const [name, key] of [
       ['ModelAccessAps', 'urn'],
       ['ModelAccessAps', 'region'],
       ['ModelAccessAps', 'token'],
       ['ModelAccessArcgis', 'token'],
-      ['ModelAccessBlob', 'ticket'],
     ] as const) {
       expect(component(name, 'properties', key, 'minLength')).toBe(1);
     }
     refuses(shared.modelAccessApsSchema, { ...aps, region: '' });
     refuses(shared.modelAccessArcgisSchema, { ...sceneLayer, token: '' });
-    refuses(shared.modelAccessBlobSchema, { ...blob, ticket: '' });
     refuses(shared.modelAccessApsSchema, sceneLayer);
     refuses(shared.modelAccessArcgisSchema, aps);
     answerCase(shared.modelAccessSchema, sceneLayer);
-    answerCase(shared.modelAccessSchema, blob);
     answerCase(shared.modelAccessArcgisSchema, sceneLayer);
-    answerCase(shared.modelAccessBlobSchema, blob);
-    refuses(shared.modelAccessArcgisSchema, blob);
-    refuses(shared.modelAccessSchema, { ...blob, delivery: 'none' });
+    // The uploaded GLB answer is gone (ADR 0026).
+    refuses(shared.modelAccessSchema, { ...sceneLayer, delivery: 'blob_glb' });
+    refuses(shared.modelAccessSchema, { ...sceneLayer, delivery: 'none' });
     refuses(shared.modelAccessSchema, { ...sceneLayer, serviceUrl: 'not a url' });
-  });
-
-  it('accepts the create model example and refuses an unknown key', () => {
-    const body = example('POST /v1/admin/projects/{projectId}/models request');
-    strictCase(shared.adminModelCreateSchema, body);
-    refuses(shared.adminModelCreateSchema, { ...body, kind: 'campus' });
-    refuses(shared.adminModelCreateSchema, { ...body, name: 'x'.repeat(121) });
-    refuses(shared.adminModelCreateSchema, { kind: 'site' });
-  });
-
-  it('accepts both manifest examples and refuses an unknown key at every depth', () => {
-    const id = 'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request';
-    const sceneLayer = example(`${id}#sceneLayer`);
-    const glb = example(`${id}#glb`);
-    strictCase(shared.modelVersionManifestSchema, sceneLayer);
-    strictCase(shared.modelVersionManifestSchema, glb);
-
-    const arcgis = sceneLayer['arcgis'] as Json;
-    const georeference = glb['georeference'] as Json;
-    const levels = glb['levels'] as Json[];
-    const files = glb['files'] as Json[];
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, token: 'x' },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      georeference: { ...georeference, pitch: 1 },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      georeference: { ...georeference, anchor: { ...(georeference['anchor'] as Json), x: 1 } },
-    });
-    refuses(shared.modelVersionManifestSchema, { ...glb, levels: [{ ...levels[0], height: 3 }] });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      files: [{ ...files[0], url: 'https://x.example' }],
-    });
-
-    // A scene layer names its host and the project's credential by reference.
-    refuses(shared.modelVersionManifestSchema, { delivery: 'arcgis_scene_layer' });
-    accepts(shared.modelVersionManifestSchema, { delivery: 'none' });
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, itemId: 'ABC' },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, credentialRef: 'Has Space' },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, host: 'cloud' },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, serviceUrl: 'http://services.example/SceneServer' },
-    });
-    refuses(shared.modelVersionManifestSchema, { ...glb, delivery: 'blob_3dtiles' });
-    refuses(shared.modelVersionManifestSchema, { ...glb, note: 'x'.repeat(501) });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      georeference: { ...georeference, headingDeg: 360 },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      georeference: { ...georeference, scale: 0 },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      files: [{ ...files[0], role: 'original' }],
-    });
-    refuses(shared.modelVersionManifestSchema, { ...glb, files: [{ ...files[0], sha256: 'ABC' }] });
-    refuses(shared.modelVersionManifestSchema, { ...glb, files: [{ ...files[0], sizeBytes: 0 }] });
-    refuses(shared.modelVersionManifestSchema, {
-      ...glb,
-      files: Array.from({ length: 201 }, (_, i) => ({ ...files[0], relativePath: `f${i}.glb` })),
-    });
-  });
-
-  it('modelRelativePathSchema refuses a path that could leave the version', () => {
-    for (const path of ['shell.glb', 'levels/L02.glb', 'a/b/c_d-e.glb']) {
-      accepts(shared.modelRelativePathSchema, path);
-    }
-    for (const path of [
-      '',
-      '../x.glb',
-      'a/../b.glb',
-      '/a.glb',
-      'a//b.glb',
-      'a/./b.glb',
-      'a\\b.glb',
-      'a b.glb',
-      'a/',
-      'x'.repeat(301),
-    ]) {
-      refuses(shared.modelRelativePathSchema, path);
-    }
-    accepts(shared.modelContentParamsSchema, { versionId: ID, path: 'levels/L02.glb' });
-    refuses(shared.modelContentParamsSchema, { versionId: ID, path: '../secret' });
-  });
-
-  it('accepts the complete and publish examples and refuses an unknown key', () => {
-    const complete = example(
-      'POST /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/complete request',
-    );
-    strictCase(shared.modelFileCompleteSchema, complete);
-    refuses(shared.modelFileCompleteSchema, { blockCount: 0 });
-    refuses(shared.modelFileCompleteSchema, { blockCount: 50001 });
-    accepts(shared.modelFileCompleteSchema, { blockCount: 50000 });
-
-    const publish = example(
-      'POST /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/publish request',
-    );
-    strictCase(shared.modelVersionPublishSchema, publish);
-    accepts(shared.modelVersionPublishSchema, { expectedCurrentVersionId: ID });
-    refuses(shared.modelVersionPublishSchema, { buildingName: 'Building A' });
-    refuses(shared.modelVersionPublishSchema, { expectedCurrentVersionId: 'x' });
-  });
-
-  it('reject reasons are one fixed list per kind (Q373)', () => {
-    expect([...shared.FLOOR_PLAN_REJECT_REASONS]).toEqual([
-      'too_large',
-      'not_pdf',
-      'page_missing',
-      'fetch_failed',
-    ]);
-    // The list of 05 section 8.6.
-    const row = architecture.split('\n').find((line) => line.includes('A fixed code (`too_large`'));
-    const inPlan = [...(row ?? '').matchAll(/`([a-z_]+)`/g)]
-      .map((m) => m[1])
-      .filter((c) => c !== 'reject_reason');
-    expect(inPlan).toEqual([...shared.FLOOR_PLAN_REJECT_REASONS]);
-    expect([...shared.MODEL_REJECT_REASONS]).toEqual([
-      'bad_glb_header',
-      'too_large',
-      'hash_mismatch',
-    ]);
-    refuses(shared.floorPlanRejectReasonSchema, 'source_unavailable');
-    refuses(shared.modelRejectReasonSchema, 'virus');
-    const plan = (
-      example('GET /v1/projects/{projectId}/levels/{levelId}/plans 200')['items'] as Json[]
-    )[0] as Json;
-    const adminPlan = { ...plan, state: 'rejected', sourceItemId: ID };
-    for (const reason of shared.FLOOR_PLAN_REJECT_REASONS) {
-      accepts(shared.adminFloorPlanSchema, { ...adminPlan, rejectReason: reason });
-    }
-    refuses(shared.adminFloorPlanSchema, { ...adminPlan, rejectReason: 'source_unavailable' });
-    refuses(shared.adminFloorPlanSchema, { ...adminPlan, rejectReason: 'bad_glb_header' });
-    for (const reason of shared.MODEL_REJECT_REASONS) {
-      accepts(shared.modelFileSchema, { ...file, state: 'rejected', rejectReason: reason });
-    }
-    refuses(shared.modelFileSchema, { ...file, state: 'rejected', rejectReason: 'not_pdf' });
-    refuses(shared.modelFileSchema, {
-      ...file,
-      state: 'rejected',
-      rejectReason: 'a free sentence',
-    });
-  });
-
-  it('admin model, version and file answers', () => {
-    answerCase(shared.modelFileSchema, file);
-    refuses(shared.modelFileSchema, { ...file, state: 'scanned' });
-    answerCase(shared.adminModelVersionSchema, version);
-    accepts(shared.adminModelVersionSchema, {
-      ...version,
-      status: 'ready',
-      checkReport: { files: 1, warnings: [], levels: [{ name: 'GF' }] },
-    });
-    refuses(shared.adminModelVersionSchema, { ...version, status: 'approved' });
-    answerCase(shared.modelVersionPublishedSchema, {
-      ...version,
-      status: 'published',
-      publishedAt: AT,
-      applied: {
-        levels: { created: 2, changed: 0, retired: 0, restored: 0 },
-        elementLinksRetired: 0,
-      },
-    });
-    answerCase(shared.upsertCountsSchema, { created: 1 });
-    const model = {
-      id: ID2,
-      name: 'A model',
-      kind: 'building',
-      buildingId: null,
-      currentVersionId: null,
-      sourceItemId: null,
-      newerSourceVersion: { id: ID, versionNo: 13, sourceCreatedAt: AT },
-      retiredAt: null,
-      versions: [version],
-    };
-    answerCase(shared.adminModelSchema, model);
-    answerCase(shared.adminModelListSchema, { items: [model] });
-    refuses(shared.adminModelSchema, { ...model, versions: undefined });
   });
 
   it('element links and their query', () => {
@@ -1161,92 +853,7 @@ describe('bim: models, versions, plans and the source catalogue', () => {
     expect(shared.parseElementKeys('')).toBeNull();
   });
 
-  it('accepts the assign plan example and refuses an unknown key', () => {
-    const body = example('POST /v1/admin/projects/{projectId}/plans request');
-    strictCase(shared.floorPlanAssignSchema, body);
-    expect(shared.floorPlanAssignSchema.parse(without(body, 'pageNo')).pageNo).toBe(1);
-    refuses(shared.floorPlanAssignSchema, { ...body, pageNo: 0 });
-    refuses(shared.floorPlanAssignSchema, { ...body, sortOrder: 100001 });
-    refuses(shared.floorPlanAssignSchema, { ...body, title: 'x'.repeat(161) });
-    strictCase(shared.floorPlanContentQuerySchema, { v: '3' });
-    refuses(shared.floorPlanContentQuerySchema, { v: '0' });
-  });
-
-  it('accepts the source project examples', () => {
-    const page = example('GET /v1/admin/bim-source/projects 200');
-    answerCase(shared.bimSourceProjectPageSchema, page);
-    const sourceProject = (page['items'] as Json[])[0] as Json;
-    answerCase(shared.bimSourceProjectSchema, sourceProject);
-    answerCase(shared.projectBimSourceSchema, {
-      items: [sourceProject],
-      lastSyncAt: null,
-      lastSyncOk: null,
-    });
-    refuses(shared.bimSourceProjectSchema, { ...sourceProject, hubName: undefined });
-    strictCase(shared.bimSourceProjectListQuerySchema, {
-      limit: '10',
-      linked: 'false',
-      q: 'tower',
-    });
-    refuses(shared.bimSourceProjectListQuerySchema, { linked: 'yes' });
-
-    const link = example('PUT /v1/admin/projects/{projectId}/bim-source request');
-    strictCase(shared.bimSourceLinkSchema, link);
-    expect(shared.bimSourceLinkSchema.parse({ sourceProjectId: ID }).linked).toBe(true);
-    refuses(shared.bimSourceLinkSchema, { linked: false });
-  });
-
-  it('accepts the track example, and source items', () => {
-    const track = example('PATCH /v1/admin/projects/{projectId}/bim-source/items/{itemId} request');
-    strictCase(shared.bimSourceItemTrackSchema, track);
-    expect(shared.bimSourceItemTrackSchema.parse({ tracked: false }).kind).toBe('building');
-    refuses(shared.bimSourceItemTrackSchema, { modelName: 'A model' });
-    const item = {
-      id: ID,
-      parentId: null,
-      kind: 'file',
-      name: 'A-Model.rvt',
-      path: 'Project Files/A-Model.rvt',
-      fileType: 'rvt',
-      versionCount: 12,
-      latestVersion: {
-        id: ID2,
-        versionNo: 12,
-        sourceCreatedAt: AT,
-        sizeBytes: 1,
-        authoringVersion: '2025',
-        hasDerivative: null,
-      },
-      tracked: true,
-      modelId: null,
-      lastSeenAt: AT,
-      retiredAt: null,
-    };
-    answerCase(shared.bimSourceItemSchema, item);
-    answerCase(shared.bimSourceItemPageSchema, { items: [item], nextCursor: null });
-    refuses(shared.bimSourceItemSchema, { ...item, kind: 'link' });
-    strictCase(shared.bimSourceItemListQuerySchema, { parentId: ID, tracked: 'true' });
-    answerCase(shared.bimSourceRefreshSchema, { requestedAt: AT, lastWalkAt: null });
-  });
-
   it('path parameters', () => {
-    accepts(shared.projectModelFileBlockParamsSchema, {
-      projectId: ID,
-      modelId: ID,
-      versionId: ID,
-      fileId: ID,
-      blockNo: '49999',
-    });
-    refuses(shared.projectModelFileBlockParamsSchema, {
-      projectId: ID,
-      modelId: ID,
-      versionId: ID,
-      fileId: ID,
-      blockNo: '50000',
-    });
-    accepts(shared.projectLevelParamsSchema, { projectId: ID, levelId: ID });
-    accepts(shared.projectPlanParamsSchema, { projectId: ID, planId: ID });
-    refuses(shared.projectBimSourceItemParamsSchema, { projectId: ID, itemId: '1' });
     expect(
       shared.projectModelParamsSchema.parse({ projectId: ID.toUpperCase(), modelId: ID }),
     ).toEqual({
@@ -1440,11 +1047,10 @@ describe('materials', () => {
     expect(shared.materialDetailSchema.parse(material)).not.toHaveProperty('history');
     refuses(shared.materialDetailSchema, { ...material, history: 'none' });
     expect(
-      shared.materialHistoryItemSchema.parse({ ...history[0], importId: ID }),
+      shared.materialHistoryItemSchema.parse({ ...history[0], importId: IMPORT_ID }),
     ).not.toHaveProperty('importId');
     expect(component('MaterialHistoryItem', 'properties')).not.toHaveProperty('importId');
-    const detail = example('GET /v1/projects/{projectId}/materials/{materialId} 200');
-    expect((detail['history'] as Json[]).length).toBeGreaterThan(0);
+    const detail = example('GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory');
     answerCase(shared.materialDetailSchema, detail);
     accepts(shared.projectMaterialParamsSchema, { projectId: ID, materialId: ID2 });
   });
@@ -1463,109 +1069,6 @@ describe('materials', () => {
     refuses(shared.materialListQuerySchema, { status: 'x'.repeat(121) });
     // A status word is matched exactly as stored: it is not trimmed.
     expect(shared.materialListQuerySchema.parse({ status: ' On time' }).status).toBe(' On time');
-  });
-
-  it('accepts the dry run example and the import lists', () => {
-    const body = example('POST /v1/admin/projects/{projectId}/materials/imports 200');
-    answerCase(shared.materialImportSchema, body);
-    const applied = {
-      ...body,
-      id: ID,
-      status: 'applied',
-      importedAt: AT,
-      importedByName: 'Admin User',
-    };
-    answerCase(shared.materialImportPageSchema, { items: [applied], nextCursor: null });
-    refuses(shared.materialImportSchema, { ...body, status: 'rejected' });
-    refuses(shared.materialImportSchema, { ...body, counts: { rows: 6 } });
-    answerCase(shared.importCountsSchema, body['counts'] as Json);
-    expect(shared.materialImportQuerySchema.parse({})).toEqual({
-      dryRun: 'false',
-      confirmRetire: 'false',
-    });
-    strictCase(shared.materialImportQuerySchema, { dryRun: 'true', confirmRetire: 'true' });
-    refuses(shared.materialImportQuerySchema, { dryRun: '1' });
-    strictCase(shared.materialImportListQuerySchema, { limit: '10' });
-  });
-
-  it('accepts the rejected file example', () => {
-    const body = example('POST /v1/admin/projects/{projectId}/materials/imports 422');
-    answerCase(shared.materialsFileRejectedProblemSchema, body);
-    const rowErrors = body['rowErrors'] as Json[];
-    answerCase(shared.materialRowErrorSchema, rowErrors[0] as Json);
-    refuses(shared.materialRowErrorSchema, { ...rowErrors[0], code: 'bad_cell' });
-    refuses(shared.materialsFileRejectedProblemSchema, { ...body, code: 'data_busy' });
-    refuses(shared.materialsFileRejectedProblemSchema, {
-      ...body,
-      rowErrors: Array.from({ length: 201 }, () => rowErrors[0]),
-    });
-    const post = openapi.paths['/v1/admin/projects/{projectId}/materials/imports']?.['post'];
-    const rowErrorsInYaml = findKey(post, 'rowErrors') as { items: { properties: { code: Json } } };
-    expect([...shared.MATERIAL_ROW_ERROR_CODES]).toEqual(
-      rowErrorsInYaml.items.properties.code['enum'],
-    );
-    const counts = { rows: 10, created: 0, changed: 0, retired: 6, restored: 0, unchanged: 4 };
-    answerCase(shared.materialsRetireConfirmationProblemSchema, {
-      type: 'about:blank',
-      title: 'Conflict',
-      status: 409,
-      detail: 'Confirmation needed.',
-      code: 'materials_retire_confirmation_required',
-      counts,
-    });
-  });
-
-  it('accepts the column map example and refuses a field that is not in the map', () => {
-    const body = example('GET /v1/admin/materials/column-map 200');
-    strictCase(shared.materialsColumnMapSchema, body);
-    const columns = body['columns'] as Json;
-    refuses(shared.materialsColumnMapSchema, {
-      ...body,
-      columns: { ...columns, unitPrice: 'Price' },
-    });
-    refuses(shared.materialsColumnMapSchema, {
-      ...body,
-      columns: { ...columns, requestedBy: 'Requested by' },
-    });
-    refuses(shared.materialsColumnMapSchema, { ...body, columns: without(columns, 'status') });
-    refuses(shared.materialsColumnMapSchema, {
-      ...body,
-      columns: { ...columns, remarks: 'x'.repeat(121) },
-    });
-    refuses(shared.materialsColumnMapSchema, {
-      ...body,
-      ignoredColumns: Array.from({ length: 51 }, (_, i) => `c${i}`),
-    });
-    expect(shared.materialsColumnMapQuerySchema.parse({})).toEqual({
-      sourceSystem: 'materials_sheet',
-    });
-    strictCase(shared.materialsColumnMapQuerySchema, { sourceSystem: 'materials_sheet' });
-    expect(shared.materialsTemplateQuerySchema.parse({})).toEqual({ format: 'xlsx' });
-    strictCase(shared.materialsTemplateQuerySchema, { format: 'csv' });
-    refuses(shared.materialsTemplateQuerySchema, { format: 'pdf' });
-  });
-
-  it('status labels: an admin picks a tone, never `unknown`', () => {
-    const label = {
-      sourceSystem: 'materials_sheet',
-      status: 'On time',
-      statusTone: 'positive',
-      sortOrder: 1,
-    };
-    answerCase(shared.materialStatusLabelSchema, { ...label, inUse: 3 });
-    answerCase(shared.materialStatusLabelListSchema, {
-      items: [
-        { sourceSystem: 'materials_sheet', status: 'Delayed', statusTone: 'unknown', inUse: 1 },
-      ],
-    });
-    strictCase(shared.materialStatusLabelsPutSchema, { items: [label] });
-    refuses(shared.materialStatusLabelsPutSchema, { items: [{ ...label, inUse: 3 }] });
-    refuses(shared.materialStatusLabelsPutSchema, { items: [{ ...label, statusTone: 'unknown' }] });
-    refuses(shared.materialStatusLabelsPutSchema, { items: [] });
-    refuses(shared.materialStatusLabelsPutSchema, {
-      items: Array.from({ length: 101 }, () => label),
-    });
-    refuses(shared.materialStatusLabelsPutSchema, { items: [{ ...label, sortOrder: 1001 }] });
   });
 });
 
@@ -1710,37 +1213,15 @@ describe('coverage of the YAML', () => {
     'GET /v1/projects/{projectId}/modules 200': shared.projectModulesSchema,
     'GET /v1/projects/{projectId}/overview 200': shared.projectOverviewSchema,
     'GET /v1/projects/{projectId}/buildings 200': shared.buildingListSchema,
-    'GET /v1/projects/{projectId}/levels/{levelId}/plans 200': shared.floorPlanListSchema,
     'GET /v1/projects/{projectId}/models 200': shared.modelListSchema,
     'POST /v1/projects/{projectId}/models/{modelId}/access 200#autodeskViewer':
       shared.modelAccessSchema,
-    'POST /v1/admin/projects/{projectId}/models request': shared.adminModelCreateSchema,
-    'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request#sceneLayer':
-      shared.modelVersionManifestSchema,
-    'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request#glb':
-      shared.modelVersionManifestSchema,
-    'POST /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/complete request':
-      shared.modelFileCompleteSchema,
-    'POST /v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/publish request':
-      shared.modelVersionPublishSchema,
-    'POST /v1/admin/projects/{projectId}/zones request': shared.zoneInputSchema,
-    'PATCH /v1/admin/projects/{projectId}/zones/{zoneId} request': shared.zonePatchSchema,
-    'POST /v1/admin/projects/{projectId}/plans request': shared.floorPlanAssignSchema,
-    'GET /v1/admin/bim-source/projects 200': shared.bimSourceProjectPageSchema,
-    'PUT /v1/admin/projects/{projectId}/bim-source request': shared.bimSourceLinkSchema,
-    'PATCH /v1/admin/projects/{projectId}/bim-source/items/{itemId} request':
-      shared.bimSourceItemTrackSchema,
     'GET /v1/projects/{projectId}/trips/summary 200': shared.tripsSummarySchema,
     'GET /v1/projects/{projectId}/trips/series 200': shared.factSeriesSchema,
     'GET /v1/projects/{projectId}/trips/dimensions 200': shared.factDimensionsSchema,
     'GET /v1/projects/{projectId}/manpower/summary 200': shared.manpowerSummarySchema,
     'GET /v1/projects/{projectId}/materials/summary 200': shared.materialsSummarySchema,
     'GET /v1/projects/{projectId}/materials 200': shared.materialPageSchema,
-    'GET /v1/projects/{projectId}/materials/{materialId} 200': shared.materialDetailSchema,
-    'POST /v1/admin/projects/{projectId}/materials/imports 200': shared.materialImportSchema,
-    'POST /v1/admin/projects/{projectId}/materials/imports 422':
-      shared.materialsFileRejectedProblemSchema,
-    'GET /v1/admin/materials/column-map 200': shared.materialsColumnMapSchema,
     'GET /v1/projects/{projectId}/cameras 200': shared.cameraListSchema,
     'POST /v1/projects/{projectId}/cameras/{cameraId}/stream-tickets request':
       shared.streamTicketRequestSchema,
@@ -1748,42 +1229,95 @@ describe('coverage of the YAML', () => {
       shared.streamTicketSchema,
     'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId} request':
       shared.adminCameraPatchSchema,
+    'GET /v1/projects/{projectId}/materials/{materialId} 200#noHistory':
+      shared.materialDetailSchema,
+    'GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory':
+      shared.materialDetailSchema,
   };
-  // The column map is one strict shape for the answer and the body.
-  const STRICT_ANSWERS = new Set(['GET /v1/admin/materials/column-map 200']);
 
   it('has a schema for every example of the YAML, and no entry for an example that is gone', () => {
-    expect(examples.size).toBeGreaterThan(25);
+    expect(examples.size).toBeGreaterThan(15);
     expect(Object.keys(EXAMPLE_SCHEMAS).sort()).toEqual([...examples.keys()].sort());
+  });
+
+  it('has no path that lets a person enter or change project data (ADR 0026)', () => {
+    const writes: string[] = [];
+    for (const [path, operations] of Object.entries(openapi.paths)) {
+      for (const method of HTTP_METHODS) {
+        if (method !== 'get' && operations[method] !== undefined) {
+          writes.push(`${method.toUpperCase()} ${path}`);
+        }
+      }
+    }
+    // What is left: asking for access or a ticket, ending a session, two app settings of a camera, and the
+    // gateway's own question on its private listener.
+    expect(writes.sort()).toEqual([
+      'DELETE /v1/projects/{projectId}/cameras/{cameraId}/stream-sessions/{sessionId}',
+      'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId}',
+      'POST /internal/media/authorize',
+      'POST /v1/projects/{projectId}/cameras/{cameraId}/stream-tickets',
+      'POST /v1/projects/{projectId}/models/{modelId}/access',
+    ]);
+    // The admin routes are read routes and that one camera setting.
+    expect(
+      Object.keys(openapi.paths)
+        .filter((path) => path.startsWith('/v1/admin/'))
+        .sort(),
+    ).toEqual([
+      '/v1/admin/integrations/health',
+      '/v1/admin/integrations/sources',
+      '/v1/admin/projects/{projectId}/cameras',
+      '/v1/admin/projects/{projectId}/cameras/{cameraId}',
+    ]);
+    // An operation the ADR keeps as "not built" says so; no other operation is deprecated.
+    const deprecated: string[] = [];
+    for (const operations of Object.values(openapi.paths)) {
+      for (const method of HTTP_METHODS) {
+        const operation = operations[method];
+        if (operation?.['deprecated'] !== true) continue;
+        deprecated.push(String(operation['operationId']));
+        expect(String(operation['x-adr-0026'])).toContain('Not built');
+      }
+    }
+    expect(deprecated).toEqual(['listElementLinks']);
+  });
+
+  it('the material detail has a history only in the example of a source that gives one (ADR 0026)', () => {
+    const id = 'GET /v1/projects/{projectId}/materials/{materialId} 200';
+    const usual = example(`${id}#noHistory`);
+    const withHistory = example(`${id}#sourceHistory`);
+    expect(usual).not.toHaveProperty('history');
+    expect((withHistory['history'] as Json[]).length).toBeGreaterThan(0);
+    expect(without(withHistory, 'history')).toEqual(usual);
+    // The mock serves the first example, so the practice server shows the usual case.
+    const named = at(
+      openapi.paths['/v1/projects/{projectId}/materials/{materialId}']?.['get'],
+      'responses',
+      '200',
+      'content',
+      'application/json',
+      'examples',
+    ) as Json;
+    expect(Object.keys(named)).toEqual(['noHistory', 'sourceHistory']);
+    expect(usual['statusTone']).toBe('neutral');
   });
 
   it.each(Object.keys(EXAMPLE_SCHEMAS))('%s: its schema accepts the example', (id) => {
     const schema = EXAMPLE_SCHEMAS[id] as z.ZodType;
-    if (/ request(#|$)/.test(id) || STRICT_ANSWERS.has(id)) strictCase(schema, example(id));
+    if (/ request(#|$)/.test(id)) strictCase(schema, example(id));
     else answerCase(schema, example(id));
   });
 });
 
 describe('fixes from the review of P2-01', () => {
   const ticket = example('POST /v1/projects/{projectId}/cameras/{cameraId}/stream-tickets 201');
-  const manifests = 'POST /v1/admin/projects/{projectId}/models/{modelId}/versions request';
-  const sceneLayer = example(`${manifests}#sceneLayer`);
-  const glb = example(`${manifests}#glb`);
-  const arcgis = sceneLayer['arcgis'] as Json;
-  const georeference = glb['georeference'] as Json;
-  const level = (glb['levels'] as Json[])[0] as Json;
 
   it('an address in an answer is https, or http on this machine, and never another scheme', () => {
     // Addresses a browser calls: https, or http for localhost and 127.0.0.1.
     const answers: [z.ZodType, Json, string][] = [
       [shared.modelAccessSchema, { ...SCENE_LAYER_ACCESS }, 'serviceUrl'],
-      [shared.modelAccessSchema, { ...BLOB_ACCESS }, 'baseUrl'],
       [shared.streamTicketSchema, ticket, 'url'],
       [shared.streamTicketSchema, ticket, 'nativeUrl'],
-    ];
-    // An address an admin stores and the API sends a credential to: https only.
-    const stored: [z.ZodType, Json, string][] = [
-      [shared.modelArcgisRefSchema, arcgis, 'serviceUrl'],
     ];
     const https = [
       'https://host.example/a/b',
@@ -1799,7 +1333,8 @@ describe('fixes from the review of P2-01', () => {
       'HTTP://LOCALHOST:3001/a',
     ];
     const TOO_LONG = `https://host.example/${'a'.repeat(2001 - 'https://host.example/'.length)}`;
-    // Refused only where an admin stores the address: this machine and every IP address.
+    // Taken in an answer too: https to this machine or to an IP address. (No address is stored by an admin any
+    // more, ADR 0026, so there is no stricter rule left to test.)
     const notANamedHost = [
       'https://localhost/a',
       'https://LOCALHOST:8443/a',
@@ -1887,98 +1422,13 @@ describe('fixes from the review of P2-01', () => {
       }
       for (const url of bad) refuses(schema, { ...value, [key]: url });
     }
-    for (const [schema, value, key] of stored) {
-      for (const url of https) accepts(schema, { ...value, [key]: url });
-      for (const url of [...bad, ...loopback, ...notANamedHost]) {
-        refuses(schema, { ...value, [key]: url });
-      }
-    }
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, serviceUrl: 'https://user:secret@services.example/SceneServer' },
-    });
-    refuses(shared.modelVersionManifestSchema, {
-      ...sceneLayer,
-      arcgis: { ...arcgis, serviceUrl: 'http://localhost:6080/SceneServer' },
-    });
     expect(component('ModelAccessArcgis', 'properties', 'serviceUrl', 'maxLength')).toBe(2000);
-    // The address comes back exactly as it was sent, and the generated OpenAPI still calls it a uri.
-    const sent = { ...arcgis, serviceUrl: 'HTTPS://Host.Example/SceneServer' };
-    expect(shared.modelArcgisRefSchema.parse(sent).serviceUrl).toBe(sent.serviceUrl);
     expect(
       at(z.toJSONSchema(shared.streamTicketSchema, { io: 'input' }), 'properties', 'url'),
     ).toMatchObject({ type: 'string', format: 'uri', maxLength: 2000 });
-    expect(
-      at(z.toJSONSchema(shared.modelArcgisRefSchema, { io: 'input' }), 'properties', 'serviceUrl'),
-    ).toMatchObject({ type: 'string', format: 'uri', maxLength: 2000 });
   });
 
-  it('planVersion: at least 1 on a listed drawing, 0 only for an admin before a first copy', () => {
-    const plan = (
-      example('GET /v1/projects/{projectId}/levels/{levelId}/plans 200')['items'] as Json[]
-    )[0] as Json;
-    refuses(shared.floorPlanSchema, { ...plan, planVersion: 0 });
-    accepts(shared.floorPlanSchema, { ...plan, planVersion: 1 });
-    const adminPlan = { ...plan, state: 'pending', sourceItemId: ID };
-    accepts(shared.adminFloorPlanSchema, { ...adminPlan, planVersion: 0 });
-    refuses(shared.adminFloorPlanSchema, { ...adminPlan, planVersion: -1 });
-    // `allOf` can only add limits, so the shared base has none and each of the two sets its own.
-    const base = component('FloorPlanBase', 'properties', 'planVersion') as Json;
-    expect(base).not.toHaveProperty('minimum');
-    const own = (name: string): unknown => {
-      const parts = component(name, 'allOf') as Json[];
-      expect(parts[0]).toEqual({ $ref: '#/components/schemas/FloorPlanBase' });
-      return at(parts[1], 'properties', 'planVersion', 'minimum');
-    };
-    expect(own('FloorPlan')).toBe(1);
-    expect(own('AdminFloorPlan')).toBe(0);
-    expect(base['maximum']).toBe(2147483647);
-  });
-
-  it('a page number, a version number and a file size have an upper limit, here and in the plan', () => {
-    const plan = (
-      example('GET /v1/projects/{projectId}/levels/{levelId}/plans 200')['items'] as Json[]
-    )[0] as Json;
-    const INT4 = 2147483647;
-    accepts(shared.floorPlanSchema, { ...plan, pageNo: INT4 });
-    refuses(shared.floorPlanSchema, { ...plan, pageNo: INT4 + 1 });
-    const pageNo = component('FloorPlanBase', 'properties', 'pageNo') as Json;
-    expect([pageNo['minimum'], pageNo['maximum'], pageNo['format']]).toEqual([1, INT4, 'int32']);
-    const bodyPageNo = findKey(
-      openapi.paths['/v1/admin/projects/{projectId}/plans']?.['post'],
-      'pageNo',
-    ) as Json;
-    expect([bodyPageNo['minimum'], bodyPageNo['maximum'], bodyPageNo['format']]).toEqual([
-      1,
-      INT4,
-      'int32',
-    ]);
-
-    const file = (glb['files'] as Json[])[0] as Json;
-    const withSize = (sizeBytes: number): Json => ({ ...glb, files: [{ ...file, sizeBytes }] });
-    expect(shared.MODEL_FILE_SIZE_BYTES_MAX).toBe(2_147_483_648);
-    accepts(shared.modelVersionManifestSchema, withSize(shared.MODEL_FILE_SIZE_BYTES_MAX));
-    refuses(shared.modelVersionManifestSchema, withSize(shared.MODEL_FILE_SIZE_BYTES_MAX + 1));
-    expect(findKey(component('ModelVersionManifest'), 'sizeBytes')).toMatchObject({
-      maximum: shared.MODEL_FILE_SIZE_BYTES_MAX,
-    });
-    // 05 section 8.6: the default of `bim.max_version_bytes`, which no file can pass.
-    expect(architecture).toContain(
-      `\`bim.max_version_bytes\` = ${String(shared.MODEL_FILE_SIZE_BYTES_MAX)}`,
-    );
-
-    const map = example('GET /v1/admin/materials/column-map 200');
-    accepts(shared.materialsColumnMapSchema, { ...map, version: 0 });
-    refuses(shared.materialsColumnMapSchema, { ...map, version: -1 });
-    refuses(shared.materialsColumnMapSchema, { ...map, version: INT4 + 1 });
-    refuses(shared.materialsColumnMapSchema, { ...map, version: 1.5 });
-    refuses(shared.materialsColumnMapSchema, { ...map, sourceSystem: '' });
-    refuses(shared.materialsColumnMapSchema, { ...map, sourceSystem: 'x'.repeat(101) });
-    refuses(shared.materialsColumnMapSchema, { ...map, sourceSystem: 'a\u0000b' });
-    const yamlMap = component('MaterialsColumnMap', 'properties') as Json;
-    expect(yamlMap['version']).toMatchObject({ minimum: 0, maximum: INT4, format: 'int32' });
-    expect(yamlMap['sourceSystem']).toMatchObject({ minLength: 1, maxLength: 100 });
-
+  it('a display order has an upper limit', () => {
     const viewerCamera = (
       example('GET /v1/projects/{projectId}/cameras 200')['items'] as Json[]
     )[0] as Json;
@@ -1991,7 +1441,7 @@ describe('fixes from the review of P2-01', () => {
       openSessions: 0,
     };
     accepts(shared.adminCameraSchema, adminCamera);
-    refuses(shared.adminCameraSchema, { ...adminCamera, displayOrder: INT4 + 1 });
+    refuses(shared.adminCameraSchema, { ...adminCamera, displayOrder: 2147483647 + 1 });
   });
 
   it('a daily-fact dimension is one of the allow-list: `driver` is refused everywhere', () => {
@@ -2023,7 +1473,7 @@ describe('fixes from the review of P2-01', () => {
     );
   });
 
-  it('materials history: changed fields are fields of the column map, as text', () => {
+  it('materials history: changed fields are a fixed list of fields, as text', () => {
     const item = { at: AT, change: 'changed' };
     const ok = { before: 'On time', after: null };
     accepts(shared.materialHistoryItemSchema, {
@@ -2056,37 +1506,7 @@ describe('fixes from the review of P2-01', () => {
     expect(
       component('MaterialHistoryItem', 'properties', 'changedFields', 'propertyNames', 'enum'),
     ).toEqual([...shared.MATERIAL_CHANGED_FIELDS]);
-    expect([...shared.MATERIAL_CHANGED_FIELDS]).toEqual(
-      shared.MATERIAL_COLUMN_FIELDS.filter((field) => field !== 'serialNo'),
-    );
-  });
-
-  it('a column name of the column map is not empty and has no control character', () => {
-    const map = example('GET /v1/admin/materials/column-map 200');
-    const columns = map['columns'] as Json;
-    refuses(shared.materialsColumnMapSchema, { ...map, columns: { ...columns, status: '' } });
-    refuses(shared.materialsColumnMapSchema, { ...map, columns: { ...columns, status: '   ' } });
-    accepts(shared.materialsColumnMapSchema, {
-      ...map,
-      columns: { ...columns, status: ' Status ' },
-    });
-    refuses(shared.materialsColumnMapSchema, {
-      ...map,
-      columns: { ...columns, remarks: 'Re\u0000marks' },
-    });
-    refuses(shared.materialsColumnMapSchema, { ...map, ignoredColumns: [''] });
-    refuses(shared.materialsColumnMapSchema, { ...map, ignoredColumns: ['a\tb'] });
-    // As the store writes it: not trimmed.
-    const parsed = shared.materialsColumnMapSchema.parse({
-      ...map,
-      columns: { ...columns, status: ' Status ' },
-    });
-    expect(parsed.columns.status).toBe(' Status ');
-    const label = { sourceSystem: 'materials_sheet', status: 'On time', statusTone: 'positive' };
-    refuses(shared.materialStatusLabelsPutSchema, { items: [{ ...label, sourceSystem: '' }] });
-    refuses(shared.materialStatusLabelsPutSchema, {
-      items: [{ ...label, sourceSystem: 'a\u0007b' }],
-    });
+    expect(shared.MATERIAL_CHANGED_FIELDS).not.toContain('serialNo');
   });
 
   it('numbers stay inside what the database columns hold', () => {
@@ -2098,67 +1518,26 @@ describe('fixes from the review of P2-01', () => {
     refuses(shared.levelSchema, { ...storedLevel, arcgisLevelValue: -tooBig - 1 });
     refuses(shared.levelSchema, { ...storedLevel, elevationM: 100_001 });
     accepts(shared.levelSchema, { ...storedLevel, sortOrder: tooBig - 1, elevationM: -100_000 });
-    const withLevel = (change: Json): Json => ({ ...glb, levels: [{ ...level, ...change }] });
-    refuses(shared.modelVersionManifestSchema, withLevel({ sortOrder: tooBig }));
-    refuses(shared.modelVersionManifestSchema, withLevel({ arcgisLevelValue: tooBig }));
-    refuses(shared.modelVersionManifestSchema, withLevel({ elevationM: -100_001 }));
-    accepts(shared.modelVersionManifestSchema, withLevel({ sortOrder: -3, arcgisLevelValue: 0 }));
+    const model = (
+      example('GET /v1/projects/{projectId}/models 200')['items'] as Json[]
+    )[0] as Json;
     const withGeo = (change: Json): Json => ({
-      ...glb,
-      georeference: { ...georeference, ...change },
+      ...model,
+      currentVersion: {
+        ...(model['currentVersion'] as Json),
+        georeference: { ...GEOREFERENCE, ...change },
+      },
     });
-    refuses(shared.modelVersionManifestSchema, withGeo({ statedCrsEpsg: 0 }));
-    refuses(shared.modelVersionManifestSchema, withGeo({ statedCrsEpsg: tooBig }));
-    refuses(shared.modelVersionManifestSchema, withGeo({ scale: 1_000_001 }));
-    refuses(shared.modelVersionManifestSchema, withGeo({ statedVerticalDatum: 'x'.repeat(61) }));
-    refuses(shared.modelVersionManifestSchema, withGeo({ statedVerticalDatum: 'D\u0000MD' }));
-    refuses(
-      shared.modelVersionManifestSchema,
-      withGeo({ anchor: { ...(georeference['anchor'] as Json), heightM: 100_001 } }),
-    );
-    accepts(shared.modelVersionManifestSchema, withGeo({ scale: 0.001, statedCrsEpsg: null }));
-    refuses(shared.materialStatusLabelSchema, {
-      sourceSystem: 'materials_sheet',
-      status: 'On time',
-      statusTone: 'positive',
-      sortOrder: tooBig,
-      inUse: 1,
-    });
-  });
-
-  it('a number in a path or a query is plain digits', () => {
-    const ids = { projectId: ID, modelId: ID, versionId: ID, fileId: ID };
-    expect(shared.projectModelFileBlockParamsSchema.parse({ ...ids, blockNo: '0' }).blockNo).toBe(
-      0,
-    );
-    expect(
-      shared.projectModelFileBlockParamsSchema.parse({ ...ids, blockNo: '49999' }).blockNo,
-    ).toBe(49999);
-    for (const blockNo of [
-      '',
-      ' 1',
-      '007',
-      '1e3',
-      '0x10',
-      '-1',
-      '1.0',
-      '50000',
-      'true',
-      '99999999999',
-    ]) {
-      refuses(shared.projectModelFileBlockParamsSchema, { ...ids, blockNo });
-    }
-    expect(shared.floorPlanContentQuerySchema.parse({ v: '12' })).toEqual({ v: 12 });
-    expect(shared.floorPlanContentQuerySchema.parse({})).toEqual({});
-    for (const v of ['', '0', '03', '1e2', '1.5', '-2', '2147483648']) {
-      refuses(shared.floorPlanContentQuerySchema, { v });
-    }
-    const blockNo = parameter(
-      '/v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/blocks/{blockNo}',
-      'put',
-      'blockNo',
-    );
-    expect(blockNo['maximum']).toBe(shared.MODEL_FILE_MAX_BLOCK_NO);
+    accepts(shared.modelSchema, withGeo({}));
+    refuses(shared.modelSchema, withGeo({ statedCrsEpsg: 0 }));
+    refuses(shared.modelSchema, withGeo({ statedCrsEpsg: tooBig }));
+    refuses(shared.modelSchema, withGeo({ scale: 1_000_001 }));
+    refuses(shared.modelSchema, withGeo({ scale: 0 }));
+    refuses(shared.modelSchema, withGeo({ headingDeg: 360 }));
+    refuses(shared.modelSchema, withGeo({ statedVerticalDatum: 'x'.repeat(61) }));
+    refuses(shared.modelSchema, withGeo({ anchor: { ...GEOREFERENCE.anchor, heightM: 100_001 } }));
+    accepts(shared.modelSchema, withGeo({ scale: 0.001, statedCrsEpsg: null }));
+    accepts(shared.georeferenceSchema, GEOREFERENCE);
   });
 
   it('zone list query: scope=level needs a level, scope=site takes none', () => {
@@ -2237,9 +1616,6 @@ describe('fixes from the review of P2-01', () => {
     expect([...shared.STREAM_MODES]).toEqual(
       at(bodySchema(tickets, 'post'), 'properties', 'mode', 'enum'),
     );
-    expect([...shared.MATERIALS_TEMPLATE_FORMATS]).toEqual(
-      parameter('/v1/admin/materials/template', 'get', 'format')['enum'],
-    );
     expect([...shared.TRIP_DIMENSIONS]).toEqual(
       parameter('/v1/projects/{projectId}/trips/series', 'get', 'groupBy')['enum'],
     );
@@ -2252,22 +1628,8 @@ describe('fixes from the review of P2-01', () => {
     expect([...shared.FACT_BUCKETS]).toEqual(
       at(openapi.components, 'parameters', 'bucket', 'schema', 'enum'),
     );
-    expect([...shared.MATERIAL_LABEL_TONES]).toEqual(
-      at(
-        bodySchema('/v1/admin/materials/status-labels', 'put'),
-        'properties',
-        'items',
-        'items',
-        'properties',
-        'statusTone',
-        'enum',
-      ),
-    );
     expect(shared.TRIPS_DEFAULT_METRIC).toBe(
       parameter('/v1/projects/{projectId}/trips/summary', 'get', 'metric')['default'],
-    );
-    expect(shared.MATERIALS_SHEET_SOURCE_SYSTEM).toBe(
-      parameter('/v1/admin/materials/column-map', 'get', 'sourceSystem')['default'],
     );
     expect(shared.INTEGRATION_HEALTH_DEFAULT_SOURCE).toBe(
       parameter('/v1/admin/integrations/health', 'get', 'sourceSystem')['default'],
@@ -2275,38 +1637,8 @@ describe('fixes from the review of P2-01', () => {
   });
 
   it('the length and size limits equal the YAML', () => {
-    const models = '/v1/admin/projects/{projectId}/models';
-    const plans = bodySchema('/v1/admin/projects/{projectId}/plans', 'post');
-    const labels = at(
-      bodySchema('/v1/admin/materials/status-labels', 'put'),
-      'properties',
-      'items',
-    ) as Json;
     const camera = bodySchema('/v1/admin/projects/{projectId}/cameras/{cameraId}', 'patch');
-    const manifest = (...path: string[]): unknown =>
-      component('ModelVersionManifest', 'properties', ...path);
     const pairs: [number, unknown][] = [
-      [shared.ZONE_NAME_MAX, component('ZoneInput', 'properties', 'name', 'maxLength')],
-      [shared.ZONE_KIND_MAX, component('ZoneInput', 'properties', 'kind', 'maxLength')],
-      [shared.ZONE_NAME_MAX, component('ZonePatch', 'properties', 'name', 'maxLength')],
-      [shared.ZONE_KIND_MAX, component('ZonePatch', 'properties', 'kind', 'maxLength')],
-      [shared.MODEL_NAME_MAX, at(bodySchema(models, 'post'), 'properties', 'name', 'maxLength')],
-      [shared.MODEL_NOTE_MAX, manifest('note', 'maxLength')],
-      [shared.MODEL_LEVEL_NAME_MAX, manifest('levels', 'items', 'properties', 'name', 'maxLength')],
-      [
-        shared.MODEL_LEVEL_NAME_MAX,
-        manifest('files', 'items', 'properties', 'levelRef', 'maxLength'),
-      ],
-      [
-        shared.MODEL_RELATIVE_PATH_MAX,
-        manifest('files', 'items', 'properties', 'relativePath', 'maxLength'),
-      ],
-      [
-        shared.MODEL_CONTENT_TYPE_MAX,
-        manifest('files', 'items', 'properties', 'contentType', 'maxLength'),
-      ],
-      [shared.MODEL_MANIFEST_MAX_LEVELS, manifest('levels', 'maxItems')],
-      [shared.MODEL_MANIFEST_MAX_FILES, manifest('files', 'maxItems')],
       [
         shared.VERTICAL_DATUM_MAX,
         component('Georeference', 'properties', 'statedVerticalDatum', 'maxLength'),
@@ -2347,8 +1679,6 @@ describe('fixes from the review of P2-01', () => {
         shared.ELEVATION_M_MAX,
         component('Georeference', 'properties', 'anchor', 'properties', 'heightM', 'maximum'),
       ],
-      [shared.FLOOR_PLAN_TITLE_MAX, at(plans, 'properties', 'title', 'maxLength')],
-      [shared.FLOOR_PLAN_SORT_ORDER_MAX, at(plans, 'properties', 'sortOrder', 'maximum')],
       [
         shared.ELEMENT_LINK_KEYS_QUERY_MAX,
         parameter('/v1/projects/{projectId}/models/{modelId}/element-links', 'get', 'keys')[
@@ -2379,31 +1709,6 @@ describe('fixes from the review of P2-01', () => {
         shared.MATERIAL_STATUS_MAX,
         parameter('/v1/projects/{projectId}/materials', 'get', 'status')['maxLength'],
       ],
-      [shared.MATERIAL_STATUS_MAX, at(labels, 'items', 'properties', 'status', 'maxLength')],
-      [shared.MATERIAL_STATUS_LABELS_MAX, labels['maxItems']],
-      [
-        shared.MATERIAL_STATUS_SORT_ORDER_MAX,
-        at(labels, 'items', 'properties', 'sortOrder', 'maximum'),
-      ],
-      [
-        shared.MATERIAL_COLUMN_NAME_MAX,
-        component(
-          'MaterialsColumnMap',
-          'properties',
-          'columns',
-          'properties',
-          'serialNo',
-          'maxLength',
-        ),
-      ],
-      [
-        shared.MATERIAL_COLUMN_NAME_MAX,
-        component('MaterialsColumnMap', 'properties', 'ignoredColumns', 'items', 'maxLength'),
-      ],
-      [
-        shared.MATERIAL_IGNORED_COLUMNS_MAX,
-        component('MaterialsColumnMap', 'properties', 'ignoredColumns', 'maxItems'),
-      ],
       [
         shared.MATERIAL_CELL_TEXT_MAX,
         component(
@@ -2427,21 +1732,5 @@ describe('fixes from the review of P2-01', () => {
       expect(typeof ours).toBe('number');
       expect(ours).toBe(theirs);
     }
-    const rowErrors = findKey(
-      openapi.paths['/v1/admin/projects/{projectId}/materials/imports']?.['post'],
-      'rowErrors',
-    ) as Json;
-    expect(shared.MATERIAL_ROW_ERRORS_MAX).toBe(rowErrors['maxItems']);
-    expect(
-      at(
-        bodySchema(
-          '/v1/admin/projects/{projectId}/models/{modelId}/versions/{versionId}/files/{fileId}/complete',
-          'post',
-        ),
-        'properties',
-        'blockCount',
-        'maximum',
-      ),
-    ).toBe(shared.MODEL_FILE_MAX_BLOCK_NO + 1);
   });
 });
