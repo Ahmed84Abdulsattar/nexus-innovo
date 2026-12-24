@@ -91,7 +91,17 @@ export interface BlobCopyOptions extends BlobCallOptions {
  * touches storage.
  */
 export interface BlobStore {
-  /** Writes a whole blob. Replaces one that is there, except in a write-once container (see `overwrite`). */
+  /**
+   * Writes a whole blob. Replaces one that is there, except in a write-once container (see `overwrite`).
+   *
+   * With a stream as `data`:
+   * - The caller must destroy its stream when this call rejects, whatever the reason. The store destroys it only
+   *   on an abort; after a refusal (`BlobExistsError`, a storage error) it may be unread or half read.
+   * - When the stream itself fails, the call rejects with that very error, not cut down. It is the caller's own
+   *   error and may not be safe to log (an HTTP client's error can hold a signed address). A stream from `read`
+   *   is safe: its errors are cut down already.
+   * - A stream that closes before its end with no error rejects the call with a store error.
+   */
   put(ref: BlobRef, data: Buffer | Readable, options: BlobWriteOptions): Promise<void>;
   /**
    * Keeps one block of a blob that is being uploaded in parts. Blocks may arrive in any order and may be sent

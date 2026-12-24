@@ -47,7 +47,7 @@ import {
   BlobStoreError,
   LocalBlobStoreRefusedError,
 } from './errors.js';
-import { abortError, guardStream, watchSource } from './stream.js';
+import { abortError, guardStream, throwIfAborted, watchSource } from './stream.js';
 
 /**
  * The `APP_ENV` values in which the local folder store may run. One explicit list: adding a name here is a
@@ -108,26 +108,40 @@ export class LocalBlobStore implements BlobStore {
   async put(ref: BlobRef, data: Buffer | Readable, options: BlobWriteOptions): Promise<void> {
     assertBlobRef(ref);
     assertContentType(options.contentType);
-    options.signal?.throwIfAborted();
+    const { signal } = options;
+    throwIfAborted(signal);
     const once = isWriteOnce(ref, options.overwrite);
-    // Asked again at the rename; this early answer saves reading the whole source for nothing.
-    if (once && (await this.regularFile(this.blobFile(ref))) !== null) throw new BlobExistsError();
-    const temp = await this.tempFile();
     const source = Buffer.isBuffer(data) ? Readable.from([data]) : data;
-    const watch = watchSource(source, options.signal);
+    // Before the first await: from here on an error of the caller's stream always has a listener.
+    const watch = watchSource(source, signal);
+    let temp: string | undefined;
+    let targetError: unknown;
     try {
+      // Asked again at the rename; this early answer saves reading the whole source for nothing.
+      if (once && (await this.regularFile(this.blobFile(ref))) !== null)
+        throw new BlobExistsError();
+      temp = await this.tempFile();
+      // The stream may have failed or closed while the store was looking at the disk.
+      watch.check();
       const target = createWriteStream(temp, { flags: 'wx' });
-      await (options.signal
-        ? pipeline(source, target, { signal: options.signal })
-        : pipeline(source, target));
+      target.on('error', (error) => {
+        // Only when the file failed FIRST. When the caller's stream fails, the pipeline destroys the file with
+        // that same error, and it is still the caller's.
+        if (watch.failure() === undefined) targetError ??= error;
+      });
+      await (signal ? pipeline(source, target, { signal }) : pipeline(source, target));
       await this.publish(temp, ref, options.contentType, once);
     } catch (error) {
-      if (options.signal?.aborted) throw abortError(options.signal);
-      // The caller's own stream failed: its error, as it is (the same in the Azure store).
-      throw watch.failure() ?? local(error);
+      if (signal?.aborted) throw abortError(signal);
+      const own = watch.failure();
+      // The caller's own stream failed: its error, as it is (the same in the Azure store). But when the FILE
+      // failed, the pipeline destroys the caller's stream with the file's error, which names the full path: that
+      // one is ours and is cut down like every other file error.
+      if (own !== undefined && own !== targetError && !isFileError(own)) throw own;
+      throw local(error);
     } finally {
       watch.done();
-      await removeTemp(temp);
+      if (temp !== undefined) await removeTemp(temp);
     }
   }
 
@@ -139,7 +153,7 @@ export class LocalBlobStore implements BlobStore {
   ): Promise<void> {
     assertBlobRef(ref);
     assertBlock(blockNo, data);
-    options.signal?.throwIfAborted();
+    throwIfAborted(options.signal);
     const target = join(await this.safeDir(this.stagingDir(ref)), blockName(blockNo));
     const temp = await this.tempFile();
     try {
@@ -157,7 +171,7 @@ export class LocalBlobStore implements BlobStore {
     assertBlockCount(blockCount);
     assertContentType(options.contentType);
     assertExpectedSize(options.expectedSizeBytes);
-    options.signal?.throwIfAborted();
+    throwIfAborted(options.signal);
     const staging = this.stagingDir(ref);
     await this.contained(staging);
     const blocks: string[] = [];
@@ -196,7 +210,7 @@ export class LocalBlobStore implements BlobStore {
 
   async stat(ref: BlobRef, options: BlobCallOptions = {}): Promise<BlobInfo | null> {
     assertBlobRef(ref);
-    options.signal?.throwIfAborted();
+    throwIfAborted(options.signal);
     const stats = await this.regularFile(this.blobFile(ref));
     if (stats === null) return null;
     return {
@@ -251,7 +265,7 @@ export class LocalBlobStore implements BlobStore {
 
   async delete(ref: BlobRef, options: BlobCallOptions = {}): Promise<boolean> {
     assertDeletable(ref);
-    options.signal?.throwIfAborted();
+    throwIfAborted(options.signal);
     // regularFile proves, with links resolved, that each file lies inside the store before it is removed.
     const existed = (await this.regularFile(this.blobFile(ref))) !== null;
     if (existed) await this.remove(this.blobFile(ref), false);
@@ -268,7 +282,7 @@ export class LocalBlobStore implements BlobStore {
     options: BlobCallOptions = {},
   ): Promise<number> {
     assertPurgePrefix(container, prefix);
-    options.signal?.throwIfAborted();
+    throwIfAborted(options.signal);
     const ref = { container, path: prefix };
     const targets = [this.blobFile(ref), this.metaFile(ref), this.stagingDir(ref)];
     // All three are proven to lie inside the store before anything is counted or removed.
@@ -483,6 +497,12 @@ function local(error: unknown): Error {
   return new BlobStoreError(
     `Local store error: ${/^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unknown'}.`,
   );
+}
+
+/** A Node file system error: it carries the full path, so it never leaves the store as it is. */
+function isFileError(error: unknown): boolean {
+  const raw = error as { path?: unknown; syscall?: unknown } | null;
+  return typeof raw?.path === 'string' || typeof raw?.syscall === 'string';
 }
 
 /** Removes a temp file. A failure here must never hide the result or the error of the write itself. */

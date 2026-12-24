@@ -772,14 +772,63 @@ describe("AzureBlobStore: a write from the caller's stream", () => {
     expect((await attempt).message).toBe('stop the test');
   });
 
-  it('an abort in the middle of a copy stops it and keeps nothing', async () => {
-    await store.put(incoming('big.glb'), Buffer.alloc(256 * 1024, 7), { contentType: GLB });
+  it('an abort in the middle of a copy stops it, destroys the download and keeps nothing', async () => {
+    await store.put(incoming('big.glb'), Buffer.from('0123456789'), { contentType: GLB });
+    // The download gives one byte and then waits: the copy is in the middle for as long as we like.
+    service.holdNextBody = true;
     const controller = new AbortController();
     const attempt = caught(
       store.copy(incoming('big.glb'), served('big.glb'), { signal: controller.signal }),
     );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const body = service.lastBody as Readable;
+    expect(body.destroyed).toBe(false);
     controller.abort();
-    expect((await attempt).name).toBe('AbortError');
+    const error = await attempt;
+    expect(error.name).toBe('AbortError');
+    expect(error).not.toBeInstanceOf(BlobStoreError);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(body.destroyed).toBe(true);
     expect(await store.exists(served('big.glb'))).toBe(false);
+  });
+
+  it('a stream that fails while the store is still asking storage fails the write, with a listener there', async () => {
+    const boom = new Error('failed early');
+    const body = endless();
+    service.delayNext = { call: 'getProperties', ms: 30 };
+    const attempt = caught(store.put(served('v1/early.glb'), body, { contentType: GLB }));
+    body.destroy(boom);
+    expect(await attempt).toBe(boom);
+    expect(await store.exists(served('v1/early.glb'))).toBe(false);
+  });
+
+  it('a stream that closes with no error during that time, or before the call, is refused', async () => {
+    const closing = endless();
+    service.delayNext = { call: 'getProperties', ms: 30 };
+    const attempt = caught(store.put(served('v1/early.glb'), closing, { contentType: GLB }));
+    closing.destroy();
+    const error = await attempt;
+    expect(error).toBeInstanceOf(BlobStoreError);
+    expect(error.message).toBe('The source stream closed before its end.');
+
+    const gone = endless();
+    gone.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const late = await caught(store.put(served('v1/early.glb'), gone, { contentType: GLB }));
+    expect(late).toBeInstanceOf(BlobStoreError);
+    expect(late.message).toBe('The source stream closed before its end.');
+    expect(await store.exists(served('v1/early.glb'))).toBe(false);
+  });
+
+  it('a stream that closes in the middle with no error and no end cannot make the write wait for ever', async () => {
+    const body = endless();
+    service.hangNextUpload = true;
+    const attempt = caught(store.put(incoming('a.glb'), body, { contentType: GLB }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    body.destroy();
+    const error = await attempt;
+    expect(error).toBeInstanceOf(BlobStoreError);
+    expect(error.message).toBe('The source stream closed before its end.');
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
   });
 });

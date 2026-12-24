@@ -70,6 +70,14 @@ export class FakeAzureService implements AzureServiceLike {
   listExtra: string[] = [];
   /** When set, the body of the next download fails with it after its first bytes. */
   breakNextBody: Error | null = null;
+  /** When true, the body of the next download gives its first byte and then waits for ever. */
+  holdNextBody = false;
+  /** The body of the last download, as the service made it. */
+  lastBody: Readable | null = null;
+  /** When set, the next call of that name answers only after this many milliseconds. */
+  delayNext: { call: string; ms: number } | null = null;
+  /** When true, the next streamed upload never answers (the SDK waiting on a stream that gives no end). */
+  hangNextUpload = false;
   private version = 0;
 
   private nextEtag(): string {
@@ -86,6 +94,13 @@ export class FakeAzureService implements AzureServiceLike {
       this.failNext = null;
       throw error;
     }
+  }
+
+  private async pause(call: string): Promise<void> {
+    if (this.delayNext?.call !== call) return;
+    const { ms } = this.delayNext;
+    this.delayNext = null;
+    await new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   getContainerClient(containerName: string): AzureContainerLike {
@@ -145,6 +160,10 @@ export class FakeAzureService implements AzureServiceLike {
               `/${blobName} ${bufferSize} ${maxConcurrency}${flags(options)}`,
               options,
             );
+            if (this.hangNextUpload) {
+              this.hangNextUpload = false;
+              await new Promise(() => undefined);
+            }
             const chunks: Buffer[] = [];
             for await (const chunk of stream) chunks.push(chunk as Buffer);
             // As in Azure: the condition is checked when the blocks are committed, after the upload.
@@ -190,6 +209,7 @@ export class FakeAzureService implements AzureServiceLike {
           },
           getProperties: async (options?: AzureCallOptions) => {
             note('getProperties', `/${blobName}`, options);
+            await this.pause('getProperties');
             const blob = blobs?.get(blobName);
             if (blob === undefined) throw headError(404, 'BlobNotFound');
             return {
@@ -220,7 +240,18 @@ export class FakeAzureService implements AzureServiceLike {
               etag: blob.etag,
               lastModified: new Date(0),
             };
-            const body = (data: Buffer): Readable => {
+            const make = (data: Buffer): Readable => {
+              if (this.holdNextBody) {
+                this.holdNextBody = false;
+                let sent = false;
+                return new Readable({
+                  read() {
+                    if (sent) return;
+                    sent = true;
+                    this.push(data.subarray(0, 1));
+                  },
+                });
+              }
               const error = this.breakNextBody;
               if (error === null) return Readable.from([data]);
               this.breakNextBody = null;
@@ -230,6 +261,10 @@ export class FakeAzureService implements AzureServiceLike {
                   throw error;
                 })(),
               );
+            };
+            const body = (data: Buffer): Readable => {
+              this.lastBody = make(data);
+              return this.lastBody;
             };
             // The SDK sends no Range header for "from 0, no count": a plain 200 with no Content-Range.
             if (offset === undefined || (offset === 0 && count === undefined)) {

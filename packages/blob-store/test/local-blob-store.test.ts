@@ -1,8 +1,9 @@
+import type * as NodeCrypto from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BlobBlockError,
   BlobChangedError,
@@ -17,6 +18,20 @@ import {
   LocalBlobStore,
   LocalBlobStoreRefusedError,
 } from '../src/index.js';
+
+/** When set, the next temp file of the store gets this name instead of a random one. */
+const uuid = vi.hoisted(() => ({ next: null as string | null }));
+vi.mock('node:crypto', async (original) => {
+  const real = await original<typeof NodeCrypto>();
+  return {
+    ...real,
+    randomUUID: () => {
+      const forced = uuid.next;
+      uuid.next = null;
+      return forced ?? real.randomUUID();
+    },
+  };
+});
 
 const GLB = 'model/gltf-binary';
 const incoming = (path: string): BlobRef => ({ container: 'bim-incoming', path });
@@ -728,14 +743,107 @@ describe("LocalBlobStore: a write from the caller's stream", () => {
     expect((await attempt).message).toBe('stop the test');
   });
 
-  it('an abort in the middle of a copy stops it and keeps nothing', async () => {
-    await store.put(incoming('big.glb'), Buffer.alloc(256 * 1024, 7), { contentType: GLB });
+  it('an abort in the middle of a copy stops it, destroys the source and keeps nothing', async () => {
+    await store.put(incoming('big.glb'), Buffer.from('0123456789'), { contentType: GLB });
+    // The source gives one chunk and then waits: the copy is in the middle for as long as we like.
+    const body = endless();
+    const info = await store.read(incoming('big.glb'));
+    info.stream.destroy();
+    const read = vi.spyOn(store, 'read').mockResolvedValue({ ...info, stream: body });
     const controller = new AbortController();
     const attempt = caught(
       store.copy(incoming('big.glb'), served('big.glb'), { signal: controller.signal }),
     );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(body.destroyed).toBe(false);
     controller.abort();
-    expect((await attempt).name).toBe('AbortError');
+    const error = await attempt;
+    read.mockRestore();
+    expect(error.name).toBe('AbortError');
+    expect(error).not.toBeInstanceOf(BlobStoreError);
+    expect(body.destroyed).toBe(true);
     expect(await store.exists(served('big.glb'))).toBe(false);
+    expect(await readdir(join(root, '.tmp'))).toEqual([]);
+  });
+
+  it('a stream that fails while the store is still asking storage fails the write, with a listener there', async () => {
+    const boom = new Error('failed early');
+    const body = endless();
+    const attempt = caught(store.put(served('v1/early.glb'), body, { contentType: GLB }));
+    body.destroy(boom);
+    expect(await attempt).toBe(boom);
+    expect(await store.exists(served('v1/early.glb'))).toBe(false);
+  });
+
+  it('a stream that closes with no error during that time, or before the call, is refused', async () => {
+    const closing = endless();
+    const attempt = caught(store.put(served('v1/early.glb'), closing, { contentType: GLB }));
+    closing.destroy();
+    const error = await attempt;
+    expect(error).toBeInstanceOf(BlobStoreError);
+    expect(error.message).toBe('The source stream closed before its end.');
+
+    const gone = endless();
+    gone.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const late = await caught(store.put(served('v1/early.glb'), gone, { contentType: GLB }));
+    expect(late).toBeInstanceOf(BlobStoreError);
+    expect(late.message).toBe('The source stream closed before its end.');
+    expect(await store.exists(served('v1/early.glb'))).toBe(false);
+  });
+
+  it('a stream that closes in the middle with no error and no end cannot make the write wait for ever', async () => {
+    const body = endless();
+    const attempt = caught(store.put(incoming('a.glb'), body, { contentType: GLB }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    body.destroy();
+    const error = await attempt;
+    expect(error).toBeInstanceOf(BlobStoreError);
+    expect(error.message).toBe('The source stream closed before its end.');
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
+  });
+
+  it('a file error of the store during a streamed write is cut down: no path of this machine', async () => {
+    for (const data of [Readable.from([Buffer.from('bytes')]), endless(), Buffer.from('bytes')]) {
+      // The temp file gets a name in a folder that is not there, so opening it fails with ENOENT.
+      uuid.next = 'not-there/x';
+      const error = await caught(store.put(incoming('a.glb'), data, { contentType: GLB }));
+      expect(error).toBeInstanceOf(BlobStoreError);
+      expect(error.message).toBe('Local store error: ENOENT.');
+      expect((error as { path?: unknown }).path).toBeUndefined();
+      expect(JSON.stringify({ ...error, m: error.message, s: error.stack })).not.toContain(
+        'not-there',
+      );
+      if (!Buffer.isBuffer(data)) data.destroy();
+    }
+    expect(await store.exists(incoming('a.glb'))).toBe(false);
+  });
+
+  it('the same for a copy', async () => {
+    await store.put(incoming('a.glb'), Buffer.from('bytes'), { contentType: GLB });
+    uuid.next = 'not-there/x';
+    const error = await caught(store.copy(incoming('a.glb'), served('a.glb')));
+    expect(error).toBeInstanceOf(BlobStoreError);
+    expect(error.message).toBe('Local store error: ENOENT.');
+    expect((error as { path?: unknown }).path).toBeUndefined();
+    expect(await store.exists(served('a.glb'))).toBe(false);
+    // The store works again with the next call.
+    await store.copy(incoming('a.glb'), served('a.glb'));
+    expect(await content(served('a.glb'))).toBe('bytes');
+  });
+
+  it('an aborted signal with a reason of its own still gives an AbortError', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('the request went away'));
+    const { signal } = controller;
+    for (const attempt of [
+      store.put(incoming('a.glb'), Buffer.from('x'), { contentType: GLB, signal }),
+      store.stat(incoming('a.glb'), { signal }),
+      store.delete(incoming('a.glb'), { signal }),
+    ]) {
+      const error = await caught(attempt);
+      expect(error.name).toBe('AbortError');
+      expect(error.message).toBe('The operation was aborted.');
+    }
   });
 });

@@ -131,13 +131,18 @@ export class AzureBlobStore implements BlobStore {
       await run(() => blob.uploadData(data, write), once ? 'write-once' : undefined);
       return;
     }
-    // Azure checks "only if nothing is there" at the end of a streamed upload, after every byte was sent. Asked
-    // first, a write that cannot succeed costs one small call. The condition stays on the upload for the race.
-    if (once && (await this.stat(ref, options)) !== null) throw new BlobExistsError();
     const { signal } = options;
+    // Before the first await: from here on an error of the caller's stream always has a listener.
     const watch = watchSource(data, signal);
     try {
-      await blob.uploadStream(data, UPLOAD_BUFFER_BYTES, UPLOAD_CONCURRENCY, write);
+      // Azure checks "only if nothing is there" at the end of a streamed upload, after every byte was sent.
+      // Asked first, a write that cannot succeed costs one small call. The condition stays on the upload for
+      // the race.
+      if (once && (await this.stat(ref, options)) !== null) throw new BlobExistsError();
+      // The stream may have failed or closed during that call. The SDK would then wait for ever on a stream
+      // that never gives its end; the race below covers the same case during the upload.
+      watch.check();
+      await watch.race(blob.uploadStream(data, UPLOAD_BUFFER_BYTES, UPLOAD_CONCURRENCY, write));
     } catch (error) {
       if (signal?.aborted) throw abortError(signal);
       // The caller's own stream failed: its error, as it is (the same in the local store).
@@ -220,11 +225,9 @@ export class AzureBlobStore implements BlobStore {
     if (range === undefined) {
       const download = await run(() => blob.download(undefined, undefined, call));
       const info = toInfo(download);
-      return {
-        ...info,
-        stream: toReadable(download),
-        range: resolveRange(undefined, info.sizeBytes),
-      };
+      const whole = resolveRange(undefined, info.sizeBytes);
+      // The stream is made last: once it exists, it is the caller's to read or to close.
+      return { ...info, stream: toReadable(download), range: whole };
     }
     // Checks the shape of the range before any call; the size is not known yet, so the end is checked after.
     resolveRange(range, Number.MAX_SAFE_INTEGER);
