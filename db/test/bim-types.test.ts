@@ -52,6 +52,8 @@ describe('bim write types (compile-time)', () => {
     const aps: BimModelVersionApiInsert = { ...version, delivery: 'aps_viewable' };
     // @ts-expect-error only the check job makes a version ready
     const skipped: BimModelVersionApiUpdate = { status: 'ready' };
+    // @ts-expect-error only the worker's maintenance job expires a draft
+    const expired: BimModelVersionApiUpdate = { status: 'expired' };
     // @ts-expect-error the manifest never changes after the insert
     const edited: BimModelVersionApiUpdate = { manifest: '{}' };
     // @ts-expect-error the API never writes a check result
@@ -65,6 +67,6 @@ describe('bim write types (compile-time)', () => {
     // @ts-expect-error the declared size never changes
     const resized: BimFileWorkerUpdate = { size_bytes: 1 };
     expect([model, retire, version, submit, claim, file, uploaded, clean]).toHaveLength(8);
-    expect([backdated, kind, born, aps, skipped, edited, report, published, born2, cleaned, resized]).toHaveLength(11);
+    expect([backdated, kind, born, aps, skipped, expired, edited, report, published, born2, cleaned, resized]).toHaveLength(12);
   });
 });

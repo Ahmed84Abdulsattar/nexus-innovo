@@ -24,7 +24,7 @@ const TABLES = ['bim.model', 'bim.model_version', 'bim.file', 'bim.element_link'
 const SETTINGS = {
   'bim.arcgis_host': 'online',
   'bim.arcgis_token_timeout_ms': 5000,
-  'bim.delivery_allowed': ['arcgis_scene_layer', 'blob_glb'],
+  'bim.delivery_allowed': ['blob_glb'],
   'bim.draft_expiry_days': 7,
   'bim.max_file_bytes': 524288000,
   'bim.max_files_per_version': 200,
@@ -518,7 +518,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () 
     expect(await sqlState(api.query(`UPDATE bim.file SET state = 'pending' WHERE id = $1`, [f]))).toBe('42501');
 
     // The API cannot skip the check.
-    for (const s of ['checking', 'ready', 'failed', 'published', 'superseded', 'retired']) {
+    for (const s of ['checking', 'ready', 'failed', 'published', 'superseded', 'retired', 'expired']) {
       expect(await sqlState(setStatus(api, v, s, ', submitted_at = now(), published_at = now(), retired_at = now()')), s).toBe('42501');
     }
     await setStatus(api, v, 'submitted', ', submitted_at = now()');
@@ -592,7 +592,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () 
     expect((await admin.query(`SELECT state, blob_container FROM bim.file WHERE id = $1`, [f])).rows).toEqual([{ state: 'clean', blob_container: 'bim-served' }]);
   });
 
-  it('guard: failed and expired are ends; a ready version can be dropped unpublished; a draft expires', async () => {
+  it('guard: only an admin clears a failed check; a ready version can be dropped unpublished; only the worker expires a draft', async () => {
     const p = await project();
     const m = await model(admin, p);
 
@@ -601,25 +601,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_bim (PostgreSQL)', () 
     await worker.query(`UPDATE bim.file SET state = 'rejected', reject_reason = 'unsupported_feature' WHERE id = $1`, [rejectedFile]);
     await setStatus(worker, failed, 'failed', ', checked_at = now()');
     for (const c of [api, worker]) {
-      for (const s of ['submitted', 'checking', 'ready', 'draft', 'published', 'retired']) {
+      for (const s of ['submitted', 'checking', 'ready', 'draft', 'published', 'superseded', 'expired']) {
         expect(await sqlState(setStatus(c, failed, s)), s).toBe('42501');
       }
     }
+    // A failed check is never served and never checked again; an admin clears it (Q451). The worker cannot.
+    expect(await sqlState(setStatus(worker, failed, 'retired'))).toBe('42501');
+    await setStatus(entra, failed, 'retired', ', retired_at = now()');
+    expect(await statusOf(failed)).toBe('retired');
+    expect(await sqlState(setStatus(api, failed, 'failed'))).toBe('42501');
+    // Its files stay as the check left them.
+    expect((await admin.query(`SELECT state, reject_reason FROM bim.file WHERE id = $1`, [rejectedFile])).rows).toEqual([
+      { state: 'rejected', reject_reason: 'unsupported_feature' },
+    ]);
 
     const dropped = await versionIn(m, p, 'ready');
     await setStatus(api, dropped, 'retired', ', retired_at = now()');
 
-    for (const c of [api, worker]) {
-      const draft = await version(admin, m, p);
-      await setStatus(c, draft, 'expired');
-      expect(await statusOf(draft)).toBe('expired');
-      for (const s of ['draft', 'submitted', 'checking']) {
-        expect(await sqlState(setStatus(api, draft, s, ', submitted_at = now()')), s).toBe('42501');
-        expect(await sqlState(setStatus(worker, draft, s)), s).toBe('42501');
-      }
-      // Its files are frozen too.
-      expect(await sqlState(file(api, draft, p))).toBe('42501');
+    // Draft expiry is the worker's maintenance job. The API, by role or as a member login, cannot expire a draft.
+    const draft = await version(admin, m, p);
+    for (const c of [api, entra]) {
+      expect(await sqlState(setStatus(c, draft, 'expired'))).toBe('42501');
     }
+    expect(await statusOf(draft)).toBe('draft');
+    await setStatus(worker, draft, 'expired');
+    expect(await statusOf(draft)).toBe('expired');
+    for (const s of ['draft', 'submitted', 'checking', 'retired']) {
+      expect(await sqlState(setStatus(api, draft, s, ', submitted_at = now(), retired_at = now()')), s).toBe('42501');
+      expect(await sqlState(setStatus(worker, draft, s)), s).toBe('42501');
+    }
+    // Its files are frozen too.
+    expect(await sqlState(file(api, draft, p))).toBe('42501');
   });
 
   it('guard: a member login is held to the same rules, and a SECURITY DEFINER function does not get a session around them', async () => {
