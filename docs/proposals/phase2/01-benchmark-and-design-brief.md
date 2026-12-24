@@ -2,6 +2,8 @@
 
 Status: **proposal** (planning only, 2026-12-22). Nothing here is built. Nothing here changes `docs/01` to `docs/14` until the orchestrator accepts it.
 
+> **Amended:** ADR 0026 (accepted 2026-12-24, "automation first") wins over this file: nobody uploads, draws, types or links project data in phase 2. Every admin form in this brief for models, zones, plans, materials and the source catalogue is not built, and so are the upload, publish and placing steps. See `docs/adr/0026-automation-first-no-manual-data-entry.md` and section 0 of `docs/sprints/P2.md`.
+
 Audience: the frontend engineers who build every screen, and the architect who plans the API behind them. This file contains no code. Where it names data, it names what the API must return, not how.
 
 Contents:

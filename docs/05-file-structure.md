@@ -119,7 +119,10 @@ nexus/
 │   │       │   │   └── legend/
 │   │       │   ├── charts/           # TrendChart, Timeline, Gauge (ECharts wrappers)
 │   │       │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ReadMark, unreadCount, ClockIcon; labels.ts (freshness words, one place)
-│   │       │   └── feedback/         # Loading, Empty, Error, RefreshFailed
+│   │       │   ├── feedback/         # Loading, Empty, Error, RefreshFailed
+│   │       │   └── model-viewer/     # phase 2, ADR 0025 (planned, frontend package F-3b): <ModelViewer>, the model panel of the
+│   │       │       │                 #   project page; pages import only from here, never a viewer library
+│   │       │       └── aps/          # the ONLY place that loads the Autodesk viewer script or uses Autodesk.* (twin of map/arcgis/)
 │   │       ├── features/             # one folder per screen area; each has components/, hooks/, routes
 │   │       │   ├── portfolio/        # top-level map, project list, summary tiles, filters
 │   │       │   ├── project/          # project page: site map, info boxes, asset side panel
@@ -167,6 +170,10 @@ nexus/
 │   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
 │   │   │       ├── spatial/          # buildings, levels, zones
+│   │   │       ├── bim/              # phase 2: model registry, publish, viewer access (P2-07, P2-09)
+│   │   │       │   └── autodesk/     # ADR 0025 (planned, P2-38): the viewer token cache, the timeout and the 503 only.
+│   │   │       │                     #   The second bounded outbound call of the API. Sign-in code is imported from
+│   │   │       │                     #   packages/connectors/autodesk-forma, never written here
 │   │   │       ├── assets/           # assets, asset types
 │   │   │       ├── telemetry/        # latest, history (rollups), parameters
 │   │   │       ├── equipment/        # equipment list + counts (views over assets/telemetry)
@@ -264,7 +271,11 @@ nexus/
 │   │   └── test/
 │   ├── connectors/
 │   │   ├── core/                     # SourceConnector interface + Source* types
-│   │   └── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
+│   │   ├── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
+│   │   └── autodesk-forma/           # phase 2 (planned, P2-29): ALL Autodesk knowledge lives here. ModelSourceConnector for the worker
+│   │                                 #   (hubs, projects, folders, versions, a version's manifest, sheets and views, AECModelData levels).
+│   │                                 #   Also exports the Autodesk sign-in client (signed assertion, token address, scopes) that
+│   │                                 #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025). No call can start a conversion
 │   ├── config/                       # shared eslint/tsconfig/vitest presets
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │

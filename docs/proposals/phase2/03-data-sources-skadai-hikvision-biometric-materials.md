@@ -1,6 +1,7 @@
 # Phase 2 proposal 03 · New data sources: SkadAI, Hikvision, biometric manpower, materials
 
 - **Status:** proposal for review. Nothing here is built. Nothing here changes `docs/` rules until an ADR is accepted.
+- **Amended:** ADR 0026 (accepted 2026-12-24, "automation first") wins over this file: nobody uploads, draws, types or links project data in phase 2. The materials upload is paused (the list comes from a system, P2-49), and no admin maps a source, places a camera or picks a status colour. See `docs/adr/0026-automation-first-no-manual-data-entry.md` and section 0 of `docs/sprints/P2.md`.
 - **Date:** 2026-12-22
 - **Author:** integration specialist (Fable planning team)
 - **Goal:** a mid-January demo for Innovo Build, starting with Ghaf Woods, built as production code.
