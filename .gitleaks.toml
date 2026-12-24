@@ -78,6 +78,14 @@ keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
     '''^infra/scripts/release\.test\.mjs$''',
   ]
 
+  # One commit, not a path. Commit 5d67cd8 added db/test/entra-url-cases.json with a made-up password written
+  # out in one test URL ("made-up-value"; it was never a credential). The next commit replaced it with
+  # <password>, which the tests fill in. The scan reads the whole history, so that one commit is named here.
+  # The file itself stays scanned: a password written into it again is a finding.
+  [[rules.allowlists]]
+  description = "A made-up test password in one commit of db/test/entra-url-cases.json, since replaced by <password>"
+  commits = ["5d67cd8ba129cf19ff71218776a2b40907563eee"]
+
   [[rules.allowlists]]
   description = "The throw-away PostgreSQL container of the CI job (ci.yml); it protects nothing"
   regexTarget = "line"

@@ -504,6 +504,15 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
   // Locations only: a finding is never printed with its text.
   assert.deepEqual(found, []);
 
+  // An allow-list by commit names whole commit ids, and opens no file: the shared URL list of the database tests
+  // had a made-up password in one commit, and a password written into it again is still a finding.
+  const toml = readFileSync(new URL('.gitleaks.toml', root), 'utf8');
+  const commits = [...toml.matchAll(/^\s*commits = \[(.*)\]$/gm)].flatMap((m) => m[1].split(',').map((c) => c.trim()));
+  assert.deepEqual(commits, ['"5d67cd8ba129cf19ff71218776a2b40907563eee"']);
+  const withPassword = ['postgresql://someone', 'made-up-value@db.example.com/nexus'].join(':');
+  assert.deepEqual(findings('db/test/entra-url-cases.json', `"url": "${withPassword}"`), ['nexus-database-url-password']);
+  assert.deepEqual(findings('db/test/entra-url-cases.json', '"url": "postgresql://someone:<password>@db.example.com/nexus"'), []);
+
   // M1: the two lines of ci.yml with the login of the throw-away database are allowed as whole lines...
   const ci = readFileSync(new URL('.github/workflows/ci.yml', root), 'utf8').split('\n');
   const database = { regexTarget: 'line' };
