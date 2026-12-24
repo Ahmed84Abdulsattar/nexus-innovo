@@ -60,13 +60,13 @@ const KIT_MENTION =
   /connectors-core\/|connectors[\\/]core[\\/]testing|core[\\/]testing[\\/]|Synthetic(DailyFact|Camera|ModelSource)Connector|AUTODESK_SHAPED_FIXTURE/;
 /**
  * Inside the core package the kit is also a plain relative path: `../testing` from src, `./testing` from a file of
- * the package root (vitest.config.ts). The same pattern as `KIT_SPECIFIER_IN_CORE` in eslint/boundaries.js, here
+ * the package root (vitest.config.ts), or a roundabout one (`./src/../testing`, `.//testing`). The same pattern as `KIT_SPECIFIER_IN_CORE` in eslint/boundaries.js, here
  * for a specifier between quotes, in files that can import (the export map in package.json names `./testing` on
  * purpose and is checked on its own below).
  */
 const CORE_PACKAGE = 'packages/connectors/core/';
 const CAN_IMPORT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const KIT_RELATIVE_SPECIFIER = /^(\.\.?\/)+testing(\/|$)/;
+const KIT_RELATIVE_SPECIFIER = /^\.{1,2}\/(.*\/)?testing(\/|$)/;
 const namesKitRelatively = (text: string): boolean =>
   [...text.matchAll(/['"`]([^'"`\n]*)['"`]/g)].some((m) => KIT_RELATIVE_SPECIFIER.test(m[1] ?? ''));
 /** Does this file name the kit? `name` is the path from the repository root. */
@@ -132,6 +132,8 @@ describe('the connector test kit cannot reach run time', () => {
       "include: ['./testing/contract/checks.ts']",
       "export * from '../testing/index.js';",
       "export * from '../../testing/index.js';",
+      "export * from './src/../testing/index.js';",
+      "export * from './/testing';",
     ]) {
       expect(namesKit(config, code), code).toBe(true);
     }

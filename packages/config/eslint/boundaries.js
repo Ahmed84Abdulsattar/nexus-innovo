@@ -46,12 +46,14 @@ const kitMessage =
   'The connector test kit (@nexus/connectors-core/testing) is test-only: synthetic connectors and made-up fixtures. Import it from a test file, never from src (ADR 0020 decision 15).';
 // The package entry, or a relative path into packages/connectors/core/testing.
 const KIT_SPECIFIER = '^@nexus/connectors-core/testing(/|$)|(^|/)core/testing(/|$)';
-// Inside the core package itself the folder is one or more levels up from src (`../testing`), or beside a file
-// of the package root such as vitest.config.ts (`./testing`).
-const KIT_SPECIFIER_IN_CORE = `${KIT_SPECIFIER}|^(\\.\\.?/)+testing(/|$)`;
+// Inside the core package itself ANY relative path that has a `testing` folder in it is the kit: `../testing`
+// from src, `./testing` from a file of the package root (vitest.config.ts), and the roundabout ways
+// (`./src/../testing`, `.//testing`). The package has no other folder of that name.
+const KIT_SPECIFIER_IN_CORE = `${KIT_SPECIFIER}|^\\.{1,2}/(.*/)?testing(/|$)`;
 // esquery regex literals cannot hold a slash: `.` stands for it.
 const KIT_SELECTOR = 'connectors-core.testing|(^|.)core.testing(.|$)';
-const KIT_SELECTOR_IN_CORE = `${KIT_SELECTOR}|^(\\.\\.?.)+testing(.|$)`;
+// The same pattern as KIT_SPECIFIER_IN_CORE, the slash written as its escape (\u002F) so it stays exact.
+const KIT_SELECTOR_IN_CORE = `${KIT_SELECTOR}|^\\.{1,2}\\u002F(.*\\u002F)?testing(\\u002F|$)`;
 
 const kitRules = (specifier, selector) => ({
   // Static `import … from` and `export … from`.

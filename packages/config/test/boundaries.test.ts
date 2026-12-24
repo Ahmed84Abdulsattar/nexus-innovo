@@ -187,12 +187,23 @@ describe('import boundary rules', () => {
         "export const kit = await import('./testing/index.js');\n",
         "export const kit = require('./testing/index.js');\n",
         "export type T = import('./testing/index.js').SyntheticDailyFactDay;\n",
+        // The roundabout ways to the same folder.
+        "export * from './src/../testing/index.js';\n",
+        "export * from './/testing';\n",
+        "export const kit = await import('./src/../testing/index.js');\n",
+        "export const kit = await import('.//testing');\n",
       ]) {
         expect(await kitMessages(file, code), code).toHaveLength(1);
       }
       // A file that only has "testing" in its name is not the kit folder, and other packages keep `./testing`.
       expect(await kitMessages(file, "export * from './testing.js';\n")).toHaveLength(0);
       expect(await kitMessages(file, "export * from './src/testing-notes.js';\n")).toHaveLength(0);
+      expect(
+        await kitMessages(file, "export const m = await import('./testing.js');\n"),
+      ).toHaveLength(0);
+      expect(
+        await kitMessages(file, "export const m = await import('./src/my-testing/x.js');\n"),
+      ).toHaveLength(0);
       expect(
         await kitMessages('packages/shared/vitest.config.ts', "export * from './testing/x.js';\n"),
       ).toHaveLength(0);
