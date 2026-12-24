@@ -24,3 +24,4 @@ export { loadSiteRetireBaseline } from './site-retire.js';
 export { SERVER_ROLE_LOCK } from './locks.js';
 export type * from './types.js';
 export type { DataIssueApiInsert, DataIssueApiUpdate } from './data-issues.js';
+export type { ProjectModuleApiInsert, ProjectModuleApiUpdate } from './project-module.js';

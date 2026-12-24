@@ -436,6 +436,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
       ['core.source_site', ['SELECT']], // INSERT and UPDATE are column-level, checked in source-sites.test.ts (0020)
+      ['core.project_module', rw], // the worker writes every module (0026, phase 2); no DELETE; project-module.test.ts
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['SELECT'] : rw]), // parameter: INSERT and UPDATE are column-level, checked below (0017 review M1)
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below

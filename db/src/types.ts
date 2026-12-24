@@ -218,6 +218,19 @@ export interface CoreProject {
   updated_at: Generated<Timestamp>;
 }
 
+export interface CoreProjectModule {
+  connected_at: Generated<Timestamp>;
+  feed_kind: string;
+  last_checked_at: Timestamp | null;
+  last_data_at: Timestamp | null;
+  module_key: string;
+  poll_interval_seconds: number | null;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_system: string;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface CoreProjectSource {
   external_id: string;
   feeds_fields: Generated<boolean>;
@@ -546,6 +559,7 @@ export interface DB {
   "core.level": CoreLevel;
   "core.nameplate_field": CoreNameplateField;
   "core.project": CoreProject;
+  "core.project_module": CoreProjectModule;
   "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;
   "core.source_site": CoreSourceSite;

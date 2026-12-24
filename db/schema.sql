@@ -866,6 +866,90 @@ CREATE TRIGGER project_source_api_retire BEFORE UPDATE ON core.project_source
   FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
   EXECUTE FUNCTION core.api_site_retire_guard();
 
+-- Modules of a project (migration 0026, phase 2; docs/06 section 3 item 20): one row per project, module and source.
+-- The read model behind the blinking pin and the tab list: the worker stores when each feed last delivered data, the
+-- API decides stale and live when it reads (ADR 0013). A module with no row is not connected: no tab, no box.
+--   * module_key: a short technical list owned by Nexus, like core.asset.kind; it mirrors MODULE_KEYS
+--     (packages/shared/src/schemas/modules.ts). Display names and source names come from data, never from this list.
+--   * feed_kind: only 'live' can make a pin blink. poll_interval_seconds: the feed's current interval, written by the
+--     worker (the "twice the interval" floor of the stale rule); a static feed has none.
+--   * last_data_at: NULL = connected, no data yet. It only moves forward: writers write GREATEST(old, new), one
+--     set-based INSERT ... ON CONFLICT per run. last_checked_at: the last complete run that looked at the project.
+--   * retired_at: the project no longer has data of this kind from this source (for equipment and energy: no asset left that is not retired, Q375); for a static module, the API retired it.
+--     A row is never deleted.
+-- No index besides the key (at most 500 projects x 7 modules). fillfactor, as on telemetry.latest_packet: the live rows
+-- are updated after every poll and no updated column is indexed, so an update can stay on its page (HOT) whenever the
+-- page has room; the free 30% makes that likely, it does not promise it.
+CREATE TABLE core.project_module (
+  project_id            uuid NOT NULL REFERENCES core.project(id),
+  module_key            text NOT NULL
+                        CONSTRAINT project_module_key_chk
+                        CHECK (module_key IN ('equipment', 'energy', 'site_layout', 'manpower', 'trips', 'materials', 'cctv')),
+  source_system         text NOT NULL REFERENCES core.source_system(code),
+  feed_kind             text NOT NULL
+                        CONSTRAINT project_module_feed_kind_chk CHECK (feed_kind IN ('live', 'catalogue', 'static')),
+  poll_interval_seconds int
+                        CONSTRAINT project_module_poll_interval_chk
+                        CHECK (poll_interval_seconds IS NULL OR (poll_interval_seconds > 0 AND feed_kind <> 'static')),
+  connected_at          timestamptz NOT NULL DEFAULT now(),
+  last_data_at          timestamptz,
+  last_checked_at       timestamptz,
+  retired_at            timestamptz,
+  updated_at            timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT project_module_pkey PRIMARY KEY (project_id, module_key, source_system)
+) WITH (fillfactor = 70);
+CREATE TRIGGER project_module_touch BEFORE UPDATE ON core.project_module
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- The API feeds two modules itself: 'materials' (an applied import) and 'site_layout' (a published model version).
+-- Its column grants (db/roles.sql) cannot say "only these rows" and there is no row-level security, so for an API
+-- session (role membership, the 0011 pattern) this trigger refuses any other module, any feed kind but 'static' (an API
+-- session can never make a pin blink), and a last_data_at that is cleared, moved back or set more than 5 minutes in the
+-- future. SQLSTATE 42501.
+-- Worker, migrator and superuser sessions pass. A login must not be a member of both app roles: it would count as the API.
+CREATE FUNCTION core.project_module_api_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  -- The OLD test is defence in depth: the API's column grants do not let it change module_key or feed_kind, so OLD
+  -- equals NEW there today. It keeps a row of another module closed even if a later grant widens the columns.
+  IF NEW.module_key NOT IN ('materials', 'site_layout') OR NEW.feed_kind <> 'static'
+     OR (TG_OP = 'UPDATE' AND (OLD.module_key NOT IN ('materials', 'site_layout') OR OLD.feed_kind <> 'static')) THEN
+    RAISE EXCEPTION 'core.project_module: the API writes only the static rows of materials and site_layout; every other module is the worker''s (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.last_data_at IS NOT NULL
+     AND (NEW.last_data_at IS NULL OR NEW.last_data_at < OLD.last_data_at) THEN
+    RAISE EXCEPTION 'core.project_module: last_data_at only moves forward (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The API stamps the time itself (an import applied, a version published), so it is never ahead of the clock. A time
+  -- in the future could not be corrected by the API afterwards (forward only). 5 minutes allow for clock differences.
+  -- clock_timestamp(), not now(): now() is the start of the transaction, so a long one would refuse a correct time.
+  IF NEW.last_data_at > clock_timestamp() + interval '5 minutes'
+     AND (TG_OP = 'INSERT' OR NEW.last_data_at IS DISTINCT FROM OLD.last_data_at) THEN
+    RAISE EXCEPTION 'core.project_module: last_data_at is more than 5 minutes in the future (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER project_module_api_guard BEFORE INSERT OR UPDATE ON core.project_module
+  FOR EACH ROW EXECUTE FUNCTION core.project_module_api_guard();
+
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
   name             text NOT NULL,
@@ -1838,9 +1922,11 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),
   ('project.manpower',    false, 'Info box 1 manpower / HSE (phase 2)'),
   ('project.materials',   false, 'Info box 4 tracked materials (phase 2)'),
-  ('project.gallery',     false, 'Gallery, drone library, CCTV overlay (phase 2)'),
-  ('project.bim',         false, 'BIM digital twin (phase 3)'),
-  ('explorer.csv_export', true,  'CSV export in data explorer');
+  ('project.gallery',     false, 'Gallery, drone library (phase 2)'),
+  ('project.bim',         false, 'Site layout: model, floor plans, zones (phase 2)'),
+  ('explorer.csv_export', true,  'CSV export in data explorer'),
+  ('project.trips',       false, 'Trips: vehicle movement (phase 2)'),
+  ('project.cctv',        false, 'CCTV: camera list and live view (phase 2)');
 
 INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category) VALUES
   ('datoms', 'DG Set', 'watt',              'Generator Total Active Power',  'kW',   'energy'),
