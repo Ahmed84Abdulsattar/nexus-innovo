@@ -164,7 +164,8 @@ export class RequestBudget<C extends string = string> {
   private readonly now: () => number;
   private readonly defaultRetryAfterMs: number;
   private currentShare = 1;
-  private restored = false;
+  /** The classes a snapshot was already taken back for: counts are added, so each class is restored once. */
+  private readonly restoredClasses = new Set<string>();
 
   constructor(options: RequestBudgetOptions<C>) {
     this.now = options.now ?? Date.now;
@@ -308,24 +309,31 @@ export class RequestBudget<C extends string = string> {
    * on the safe side: every request of a restored minute counts until that minute is 60 s old. `usage().lastMinute`
    * of a class with no per-minute limit starts again at 0.
    *
-   * ONCE per budget: counts are added, so a second snapshot would count the same requests twice. Returns true
-   * when the snapshot was taken, false when it was not usable or one was taken before (nothing changes then).
-   * A minute up to one minute in the future is accepted (the clock that wrote it may run ahead).
+   * ONCE PER CLASS: counts are added, so a second snapshot of the same class would count the same requests twice
+   * and is ignored. A snapshot may hold one class or many (the job stores one per class), so they can be given
+   * one by one. A class counts as restored only when an entry of it was really read: a known class whose entry
+   * has a `minuteCounts` list or a `pausedUntilMs` number. Returns true when at least one class was restored by
+   * this call. An empty snapshot, unknown classes and junk return false and lock nothing: a good snapshot may
+   * still follow. A minute up to one minute in the future is accepted (the clock that wrote it may run ahead).
    */
   restore(snapshot: RequestBudgetSnapshot): boolean {
     const now = this.now();
-    if (this.restored) return false;
     if (typeof snapshot !== 'object' || snapshot === null) return false;
     const classes: unknown = snapshot.classes;
     if (typeof classes !== 'object' || classes === null) return false;
-    this.restored = true;
+    let restoredAny = false;
     for (const [name, saved] of Object.entries(classes as Record<string, unknown>)) {
       const state = this.states.get(name);
       if (!state || typeof saved !== 'object' || saved === null) continue;
+      if (this.restoredClasses.has(name)) continue;
       const { minuteCounts, pausedUntilMs } = saved as {
         minuteCounts?: unknown;
         pausedUntilMs?: unknown;
       };
+      // Not an entry of a snapshot at all: nothing is read, and the class stays open for a good one.
+      if (!Array.isArray(minuteCounts) && !isCount(pausedUntilMs)) continue;
+      this.restoredClasses.add(name);
+      restoredAny = true;
       if (Array.isArray(minuteCounts)) {
         for (const entry of minuteCounts as unknown[]) {
           if (!Array.isArray(entry)) continue;
@@ -355,7 +363,7 @@ export class RequestBudget<C extends string = string> {
       }
       this.prune(state, now);
     }
-    return true;
+    return restoredAny;
   }
 
   private state(endpointClass: string): ClassState {

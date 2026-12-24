@@ -473,6 +473,62 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
     expect(r.budget.usage('api').pausedUntilMs).toBe(T0 + MAX_RETRY_AFTER_MS);
   });
 
+  it('an empty snapshot, unknown classes and junk return false and lock nothing: a good one still follows', () => {
+    const r = rig({ api: { perDay: 10 } });
+    const junk = [
+      { takenAtMs: T0, classes: {} },
+      { takenAtMs: T0, classes: { other: { minuteCounts: [[T0, 4]] } } },
+      { takenAtMs: T0, classes: { api: null } },
+      { takenAtMs: T0, classes: { api: {} } },
+      { takenAtMs: T0, classes: { api: { minuteCounts: 'x', pausedUntilMs: 'y' } } },
+    ];
+    for (const snapshot of junk) {
+      expect(r.budget.restore(snapshot as never), JSON.stringify(snapshot)).toBe(false);
+    }
+    expect(r.budget.usage('api').lastDay).toBe(0);
+    const good = {
+      takenAtMs: T0,
+      classes: { api: { minuteCounts: [[T0, 4]] as [number, number][] } },
+    };
+    expect(r.budget.restore(good)).toBe(true);
+    expect(r.budget.usage('api').lastDay).toBe(4);
+    // And that one is the one: the class is now restored.
+    expect(r.budget.restore(good)).toBe(false);
+    expect(r.budget.usage('api').lastDay).toBe(4);
+  });
+
+  it('restores per class: snapshots stored per class are taken back one by one, each class once', () => {
+    const r = rig({ data: { perDay: 10 }, derivative: { perDay: 10 }, idle: { perDay: 10 } });
+    const of = (name: string, count: number) => ({
+      takenAtMs: T0,
+      classes: { [name]: { minuteCounts: [[T0, count]] as [number, number][] } },
+    });
+    expect(r.budget.restore(of('data', 4))).toBe(true);
+    expect(r.budget.restore(of('derivative', 6))).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(4);
+    expect(r.budget.usage('derivative').lastDay).toBe(6);
+    // A second snapshot of a restored class is refused; nothing is counted twice.
+    expect(r.budget.restore(of('data', 4))).toBe(false);
+    expect(r.budget.usage('data').lastDay).toBe(4);
+    // A snapshot of several classes: only the class not yet restored is read.
+    expect(
+      r.budget.restore({
+        takenAtMs: T0,
+        classes: {
+          data: { minuteCounts: [[T0, 4]] },
+          derivative: { minuteCounts: [[T0, 6]] },
+          idle: { minuteCounts: [] },
+        },
+      }),
+    ).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(4);
+    expect(r.budget.usage('derivative').lastDay).toBe(6);
+    expect(r.budget.usage('idle').lastDay).toBe(0);
+    // A class with nothing used is restored too (its snapshot is a real entry), so it is not read again.
+    expect(r.budget.restore(of('idle', 3))).toBe(false);
+    expect(r.budget.usage('idle').lastDay).toBe(0);
+  });
+
   it('restores once only: a second snapshot would count the same requests twice (N3)', () => {
     const r = rig({ api: { perDay: 10 } });
     const snapshot = {
