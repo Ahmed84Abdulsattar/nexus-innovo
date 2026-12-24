@@ -15,7 +15,9 @@ import { sourceSystemQuerySchema } from './modules.js';
 
 const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
 const lowerUuid = z.uuid().toLowerCase();
-const boundedText = z.string().max(600);
+/** Most characters (UTF-16 units, as zod counts) of a supplier, an LPO number and the other short texts. */
+export const MATERIAL_SHORT_TEXT_MAX = 600;
+const boundedText = z.string().max(MATERIAL_SHORT_TEXT_MAX);
 const count = z.number().int().min(0);
 const day = z.iso.date();
 
