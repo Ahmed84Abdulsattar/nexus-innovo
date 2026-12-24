@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ABORT_GRACE_MS,
   DEFAULT_CALL_TIMEOUT_MS,
+  DEFAULT_STUCK_AFTER_MS,
   JobAbandonedError,
   JobCallTimeoutError,
   JobCancelledError,
@@ -458,6 +459,60 @@ describe('isolatedJob: maximum run time', () => {
     expect(bodies).toBe(0);
     expect(statuses()).toEqual(['cancelled']);
   });
+
+  it('does not start a body when the leader lock is lost while the limit is read (N-1)', async () => {
+    const leader = new AbortController();
+    let bodies = 0;
+    const { job, results } = rig({
+      // The limit comes from the database and takes 2 s; the lock goes after 1 s.
+      maxRunMs: () => new Promise<number>((resolve) => setTimeout(() => resolve(30_000), 2_000)),
+      run: () => {
+        bodies += 1;
+        return Promise.resolve();
+      },
+    });
+    const running = job.run(leader.signal);
+    await vi.advanceTimersByTimeAsync(1_000);
+    leader.abort();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(running).resolves.toBeUndefined();
+    expect(bodies).toBe(0);
+    expect(results).toEqual([
+      expect.objectContaining({ status: 'cancelled', durationMs: 2_000, maxRunMs: 30_000 }),
+    ]);
+    // Nothing is left behind: no limit timer, and the next tick is a normal run.
+    expect(vi.getTimerCount()).toBe(0);
+    const next = job.run(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await next;
+    expect(bodies).toBe(1);
+    expect(results[1]).toMatchObject({ status: 'completed' });
+  });
+
+  it('counts the time left of the run on a clock that does not jump with the wall clock (N-3)', async () => {
+    const left: number[] = [];
+    const { job, results } = rig({
+      maxRunMs: () => 30_000,
+      run: async (ctx) => {
+        left.push(ctx.remainingMs());
+        await waitOrAbort(10_000, ctx.signal);
+        // The wall clock is set one hour ahead (NTP, a resumed VM): the run has still used 10 s only.
+        vi.setSystemTime(Date.now() + 60 * MINUTE);
+        left.push(ctx.remainingMs());
+        // A call with a timeout shorter than what is left still gets its own timeout, not the run's end.
+        await ctx
+          .call(() => never(), { timeoutMs: 5_000 })
+          .catch((e: unknown) => {
+            left.push(e instanceof JobCallTimeoutError ? -1 : -2);
+          });
+      },
+    });
+    const running = job.run(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await running;
+    expect(left).toEqual([30_000, 20_000, -1]);
+    expect(results).toEqual([expect.objectContaining({ status: 'completed', durationMs: 15_000 })]);
+  });
 });
 
 describe('isolatedJob: no overlap', () => {
@@ -494,10 +549,11 @@ describe('isolatedJob: no overlap', () => {
     expect(statuses()).toEqual(['abandoned', 'skipped_overlap', 'skipped_overlap', 'completed']);
   });
 
-  it('from the third skipped tick in a row the run throws JobStuckError, until the body ends (S6)', async () => {
+  /** A job whose first body ignores its signal until `release()`; it is abandoned 11 s after the first tick. */
+  async function abandonedRig(spec: Partial<IsolatedJobSpec> = {}) {
     let release: (() => void) | undefined;
     let bodies = 0;
-    const { job, results } = rig({
+    const r = rig({
       maxRunMs: () => 10_000,
       abortGraceMs: 1_000,
       run: () => {
@@ -506,30 +562,96 @@ describe('isolatedJob: no overlap', () => {
           ? new Promise<void>((resolve) => (release = resolve))
           : Promise.resolve();
       },
+      ...spec,
     });
-    const first = job.run(alive).catch((e: unknown) => e);
+    const first = r.job.run(alive).catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(11_000);
-    await first;
+    expect(await first).toBeInstanceOf(JobAbandonedError);
+    return { ...r, release: () => release?.() };
+  }
 
+  it('a stuck job needs three skipped ticks in a row AND five minutes since it was abandoned (S6, N-2)', async () => {
+    const { job, results, release } = await abandonedRig();
+    expect(DEFAULT_STUCK_AFTER_MS).toBe(5 * MINUTE);
+
+    // Five quick ticks (a job with a short interval): many skips, but the stop is only seconds old.
+    for (let i = 0; i < 5; i++) await expect(job.run(alive)).resolves.toBeUndefined();
+    // One millisecond before the five minutes: still not stuck.
+    await vi.advanceTimersByTimeAsync(DEFAULT_STUCK_AFTER_MS - 1);
     await expect(job.run(alive)).resolves.toBeUndefined();
-    await expect(job.run(alive)).resolves.toBeUndefined();
-    const third = await job.run(alive).catch((e: unknown) => e);
-    expect(third).toBeInstanceOf(JobStuckError);
-    expect(third).toMatchObject({ name: 'JobStuckError', job: 'slow-source', consecutiveSkips: 3 });
-    await expect(job.run(alive)).rejects.toMatchObject({ consecutiveSkips: 4 });
-    expect(results.slice(1).map((r) => [r.status, r.consecutiveSkips])).toEqual([
-      ['skipped_overlap', 1],
-      ['skipped_overlap', 2],
-      ['skipped_overlap', 3],
-      ['skipped_overlap', 4],
-    ]);
+    // Five minutes after the body was abandoned: stuck.
+    await vi.advanceTimersByTimeAsync(1);
+    const stuck = await job.run(alive).catch((e: unknown) => e);
+    expect(stuck).toBeInstanceOf(JobStuckError);
+    expect(stuck).toMatchObject({ name: 'JobStuckError', job: 'slow-source', consecutiveSkips: 7 });
+    // Every tick was counted, the quiet ones too.
+    expect(results.slice(1).map((r) => [r.status, r.consecutiveSkips])).toEqual(
+      Array.from({ length: 7 }, (_, i) => ['skipped_overlap', i + 1]),
+    );
 
     // The body ends: the job runs again and the count starts from nothing.
-    release?.();
+    release();
     await vi.advanceTimersByTimeAsync(0);
     await expect(job.run(alive)).resolves.toBeUndefined();
     expect(results[results.length - 1]).toMatchObject({ status: 'completed' });
     expect(results[results.length - 1]?.consecutiveSkips).toBeUndefined();
+  });
+
+  it('time alone is not enough: a long wait with fewer than three skipped ticks is not stuck (N-2)', async () => {
+    const { job } = await abandonedRig();
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    await expect(job.run(alive)).resolves.toBeUndefined();
+    await expect(job.run(alive)).resolves.toBeUndefined();
+    await expect(job.run(alive)).rejects.toMatchObject({ consecutiveSkips: 3 });
+  });
+
+  it('reports a stuck body once, not on every tick; a new stuck body is reported again (N-2)', async () => {
+    let release: (() => void) | undefined;
+    let hang = true;
+    const { job, results } = rig({
+      maxRunMs: () => 10_000,
+      abortGraceMs: 1_000,
+      stuckAfterMs: 2 * MINUTE,
+      run: () => (hang ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve()),
+    });
+    const abandon = async (): Promise<void> => {
+      const run = job.run(alive).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(await run).toBeInstanceOf(JobAbandonedError);
+    };
+    /** Ten ticks, one a minute. Returns the numbers of the ticks that threw. */
+    const ticks = async (): Promise<number[]> => {
+      const thrown: number[] = [];
+      for (let i = 1; i <= 10; i++) {
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        const error = await job.run(alive).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        if (error !== undefined) {
+          expect(error).toBeInstanceOf(JobStuckError);
+          thrown.push(i);
+        }
+      }
+      return thrown;
+    };
+
+    await abandon();
+    // Tick 2 is two minutes old but only the second skip; tick 3 has both. After it: silence.
+    expect(await ticks()).toEqual([3]);
+    // The skipped ticks are still counted, all ten of them.
+    expect(results.slice(1).map((r) => [r.status, r.consecutiveSkips])).toEqual(
+      Array.from({ length: 10 }, (_, i) => ['skipped_overlap', i + 1]),
+    );
+
+    // The body ends, a run completes, and the next body hangs again: a new stuck body, a new report.
+    release?.();
+    await vi.advanceTimersByTimeAsync(0);
+    hang = false;
+    await expect(job.run(alive)).resolves.toBeUndefined();
+    hang = true;
+    await abandon();
+    expect(await ticks()).toEqual([3]);
   });
 
   it('the scheduler never starts a second body while one runs (a tick and an early request)', async () => {

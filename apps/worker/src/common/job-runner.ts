@@ -40,8 +40,9 @@ export const MIN_MAX_RUN_MS = 1_000;
  * - `cancelled`: the leader lock was lost or the worker is shutting down, and the body stopped.
  * - `failed`: the body threw.
  * - `abandoned`: the body did not stop within the grace time after its signal aborted. It may still be running.
- * - `skipped_overlap`: an abandoned body of an earlier tick is still running, so this tick did not start one. From
- *   the third such tick in a row the run also throws `JobStuckError`, so the scheduler logs an error.
+ * - `skipped_overlap`: an abandoned body of an earlier tick is still running, so this tick did not start one. Once
+ *   that has lasted three ticks in a row AND five minutes since the body was abandoned, the run also throws
+ *   `JobStuckError`, so the scheduler logs an error: one time per stuck body, not on every tick.
  */
 export type JobRunStatus =
   'completed' | 'partial' | 'cancelled' | 'failed' | 'abandoned' | 'skipped_overlap';
@@ -109,6 +110,12 @@ export interface IsolatedJobSpec {
   callTimeoutMs?: number;
   /** Default 5 s. */
   abortGraceMs?: number;
+  /**
+   * How long an abandoned body must have gone on before the job is reported as stuck (`JobStuckError`), beside
+   * the three skipped ticks in a row. Default 5 minutes: a job with a short interval is not called stuck for a
+   * stop that is only slow.
+   */
+  stuckAfterMs?: number;
   /** As `ScheduledJob.minEarlyGapMs`. */
   minEarlyGapMs?: number;
   run: (context: JobRunContext) => Promise<void>;
@@ -119,6 +126,11 @@ export interface IsolatedJobSpec {
   onResult?: (result: JobRunResult) => void | Promise<void>;
   /** `onResult` threw or timed out. Message only. */
   onReportError?: (message: string) => void;
+  /**
+   * The clock, for tests. Default: `Date.now` for the times that are reported (`startedAt`, `deadlineAt`) and
+   * `performance.now` for every length of time (what is left of the run, `durationMs`, how long a body has been
+   * abandoned), so a step of the wall clock never shortens or stretches a run. When given, it is used for both.
+   */
   now?: () => number;
 }
 
@@ -161,8 +173,9 @@ export class JobAbandonedError extends Error {
 }
 
 /**
- * A tick found an abandoned body still running for the third time in a row, or more: the job is stuck. Thrown to
- * the scheduler, which logs it at error level.
+ * An abandoned body is still running after three skipped ticks in a row and the stuck time (5 minutes by default):
+ * the job is stuck. Thrown to the scheduler, which logs it at error level, ONCE per stuck body: the later ticks are
+ * still skipped and counted (`skipped_overlap`), without another error line.
  */
 export class JobStuckError extends Error {
   override readonly name = 'JobStuckError';
@@ -175,8 +188,10 @@ export class JobStuckError extends Error {
 }
 
 const REPORT_TIMEOUT_MS = 5_000;
-/** Skipped ticks in a row from which the job is reported as stuck. */
+/** Skipped ticks in a row from which the job can be reported as stuck. */
 export const STUCK_AFTER_SKIPS = 3;
+/** The shortest time since the body was abandoned before the job is reported as stuck. */
+export const DEFAULT_STUCK_AFTER_MS = 5 * 60_000;
 
 /**
  * A timer length within what `setTimeout` takes. A value that is not a finite number (NaN from a broken setting,
@@ -218,23 +233,33 @@ function aborted(signal: AbortSignal): { promise: Promise<void>; stop: () => voi
 /**
  * Wraps a job body with the isolation rules. Register the result with `SchedulerService.register`, like any job.
  * The returned `run` resolves for `completed`, `partial`, `cancelled` and `skipped_overlap`, and throws for
- * `failed` (the body's own error), `abandoned` (`JobAbandonedError`) and a third skipped tick in a row
- * (`JobStuckError`): the scheduler logs a thrown run as failed, at error level.
+ * `failed` (the body's own error), `abandoned` (`JobAbandonedError`) and, once per stuck body, the tick that finds
+ * the job stuck (`JobStuckError`): the scheduler logs a thrown run as failed, at error level.
  */
 export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
+  /** The wall clock: only for the times that are reported. */
   const now = spec.now ?? Date.now;
+  /** A clock that never jumps: for every length of time. Not an epoch time. */
+  const tick = spec.now ?? ((): number => performance.now());
   const callTimeoutMs = clampTimer(
     spec.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
     1,
     'callTimeoutMs',
   );
   const abortGraceMs = clampTimer(spec.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS, 0, 'abortGraceMs');
+  const stuckAfterMs = clampTimer(spec.stuckAfterMs ?? DEFAULT_STUCK_AFTER_MS, 0, 'stuckAfterMs');
   /**
    * The body of an abandoned run that has not settled yet. While it is set, no new body starts. It is state of
-   * THIS process: after a restart or a change of leader nothing of the old body is left running, so it starts
-   * empty, and a second instance is kept out by the leader lock, not by this.
+   * THIS process, kept for as long as the process lives: it starts empty after a restart (the old process and its
+   * body are gone), but it is NOT cleared when the leader lock is lost. The body may still be running here, so if
+   * this process becomes leader again its ticks are still skipped until the body really ends. Another instance
+   * is kept out by the leader lock, not by this.
    */
   let zombie: Promise<void> | undefined;
+  /** When the body was abandoned, on the `tick` clock. */
+  let abandonedAt = 0;
+  /** True once this abandoned body was reported as stuck: one error line per stuck body. */
+  let stuckReported = false;
   /** Ticks in a row that found the abandoned body still running. */
   let consecutiveSkips = 0;
 
@@ -259,6 +284,7 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
 
   const run = async (leaderSignal: AbortSignal): Promise<void> => {
     const startedAt = now();
+    const startedTick = tick();
     if (zombie) {
       consecutiveSkips += 1;
       await report({
@@ -268,10 +294,17 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
         durationMs: 0,
         consecutiveSkips,
       });
-      // One or two skipped ticks are a slow stop. More means the job is stuck: say so at error level (the
-      // scheduler logs a thrown run as an error), on this tick and on every later one, until the body ends.
-      if (consecutiveSkips >= STUCK_AFTER_SKIPS)
+      // One or two skipped ticks, or a few minutes, are a slow stop. Both more ticks AND more time mean the job
+      // is stuck: say so at error level (the scheduler logs a thrown run as an error), one time for this body.
+      // Every later tick is still skipped and reported to `onResult`, so the count goes on without a log flood.
+      if (
+        !stuckReported &&
+        consecutiveSkips >= STUCK_AFTER_SKIPS &&
+        tick() - abandonedAt >= stuckAfterMs
+      ) {
+        stuckReported = true;
         throw new JobStuckError(spec.name, consecutiveSkips);
+      }
       return;
     }
     consecutiveSkips = 0;
@@ -294,10 +327,23 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
         job: spec.name,
         status: 'failed',
         startedAt,
-        durationMs: now() - startedAt,
+        durationMs: Math.round(tick() - startedTick),
         error: sanitizeErrorText(error),
       });
       throw error;
+    }
+
+    // The limit may have been read from the database, and that takes time: the lock can be gone by now. No body
+    // is started then.
+    if (leaderSignal.aborted) {
+      await report({
+        job: spec.name,
+        status: 'cancelled',
+        startedAt,
+        durationMs: Math.round(tick() - startedTick),
+        maxRunMs,
+      });
+      return;
     }
 
     const controller = new AbortController();
@@ -305,17 +351,17 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
     // same tick the limit timer below is armed. A deadline counted from `startedAt` would lie before that timer
     // fires, and a call cut to "what is left of the run" would end with a call timeout while the run goes on.
     const deadlineAt = now() + maxRunMs;
+    // The same moment on the clock that never jumps: what is left of the run is counted on this one.
+    const deadlineTick = tick() + maxRunMs;
     const limit = timer(maxRunMs);
     let timedOut = false;
     const onLeaderAbort = (): void => controller.abort(new JobCancelledError(spec.name));
-    // The limit may have been read from the database: the lock can be gone by now.
-    if (leaderSignal.aborted) onLeaderAbort();
-    else leaderSignal.addEventListener('abort', onLeaderAbort, { once: true });
+    leaderSignal.addEventListener('abort', onLeaderAbort, { once: true });
 
     const context: JobRunContext = {
       signal: controller.signal,
       deadlineAt,
-      remainingMs: () => Math.max(0, deadlineAt - now()),
+      remainingMs: () => Math.max(0, deadlineTick - tick()),
       get timedOut() {
         return timedOut;
       },
@@ -327,7 +373,7 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
           options?.timeoutMs === undefined
             ? callTimeoutMs
             : clampTimer(options.timeoutMs, 1, 'timeoutMs'),
-          () => deadlineAt - now(),
+          () => deadlineTick - tick(),
         ),
     };
 
@@ -387,6 +433,8 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
             if (zombie === pending) zombie = undefined;
           });
           zombie = pending;
+          abandonedAt = tick();
+          stuckReported = false;
         } else {
           result.status = cause === 'max_run_time' ? 'partial' : 'cancelled';
           // A body that stops by throwing the abort reason is a normal stop; another error is worth a line.
@@ -403,7 +451,7 @@ export function isolatedJob(spec: IsolatedJobSpec): ScheduledJob {
       if (!controller.signal.aborted) controller.abort(new JobCancelledError(spec.name));
     }
 
-    result.durationMs = now() - startedAt;
+    result.durationMs = Math.round(tick() - startedTick);
     await report(result);
     if (failed) throw toThrow;
   };
