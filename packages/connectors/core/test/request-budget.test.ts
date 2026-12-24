@@ -473,74 +473,150 @@ describe('RequestBudget: snapshot and restore (a restart must not forget the day
     expect(r.budget.usage('api').pausedUntilMs).toBe(T0 + MAX_RETRY_AFTER_MS);
   });
 
-  it('an empty snapshot, unknown classes and junk return false and lock nothing: a good one still follows', () => {
-    const r = rig({ api: { perDay: 10 } });
+  const M0 = T0 - (T0 % MINUTE);
+  type Counts = Record<string, [number, number][]>;
+  const snap = (classes: Counts, pauses: Record<string, number> = {}) => ({
+    takenAtMs: T0,
+    classes: Object.fromEntries(
+      Object.entries(classes).map(([name, minuteCounts]) => [
+        name,
+        {
+          minuteCounts,
+          ...(pauses[name] !== undefined ? { pausedUntilMs: pauses[name] } : {}),
+        },
+      ]),
+    ),
+  });
+  const two = () => rig({ data: { perMinute: 500, perDay: 100 }, derivative: { perDay: 100 } });
+  // A FULL snapshot (every class) as it was stored in each class's row: one written early, one later.
+  const stale = snap({ data: [[M0 - 2 * MINUTE, 3]], derivative: [[M0 - 2 * MINUTE, 2]] });
+  const fresh = snap({
+    data: [
+      [M0 - 2 * MINUTE, 3],
+      [M0 - MINUTE, 4],
+    ],
+    derivative: [
+      [M0 - 2 * MINUTE, 5],
+      [M0 - MINUTE, 4],
+    ],
+  });
+
+  it('an empty snapshot, unknown classes and junk return false and change nothing: a good one still follows', () => {
+    const r = two();
     const junk = [
       { takenAtMs: T0, classes: {} },
-      { takenAtMs: T0, classes: { other: { minuteCounts: [[T0, 4]] } } },
-      { takenAtMs: T0, classes: { api: null } },
-      { takenAtMs: T0, classes: { api: {} } },
-      { takenAtMs: T0, classes: { api: { minuteCounts: 'x', pausedUntilMs: 'y' } } },
+      { takenAtMs: T0, classes: { other: { minuteCounts: [[M0, 4]] } } },
+      { takenAtMs: T0, classes: { data: null } },
+      { takenAtMs: T0, classes: { data: {} } },
+      { takenAtMs: T0, classes: { data: { minuteCounts: [] } } },
+      { takenAtMs: T0, classes: { data: { minuteCounts: 'x', pausedUntilMs: 'y' } } },
+      // Entries that are not counts.
+      { takenAtMs: T0, classes: { data: { minuteCounts: [['x', 'y']] } } },
+      // A pause that is not in the future.
+      { takenAtMs: T0, classes: { derivative: { pausedUntilMs: 0 } } },
+      { takenAtMs: T0, classes: { derivative: { pausedUntilMs: T0 } } },
+      // Minutes all in the future (past the clock skew), or already out of the 24 hours.
+      {
+        takenAtMs: T0,
+        classes: {
+          data: {
+            minuteCounts: [
+              [M0 + 5 * MINUTE, 9],
+              [M0 + DAY, 9],
+            ],
+          },
+        },
+      },
+      { takenAtMs: T0, classes: { data: { minuteCounts: [[M0 - 2 * DAY, 9]] } } },
     ];
     for (const snapshot of junk) {
       expect(r.budget.restore(snapshot as never), JSON.stringify(snapshot)).toBe(false);
     }
-    expect(r.budget.usage('api').lastDay).toBe(0);
-    const good = {
-      takenAtMs: T0,
-      classes: { api: { minuteCounts: [[T0, 4]] as [number, number][] } },
-    };
-    expect(r.budget.restore(good)).toBe(true);
-    expect(r.budget.usage('api').lastDay).toBe(4);
-    // And that one is the one: the class is now restored.
-    expect(r.budget.restore(good)).toBe(false);
-    expect(r.budget.usage('api').lastDay).toBe(4);
+    expect(r.budget.usage('data')).toMatchObject({ lastDay: 0, lastMinute: 0 });
+    expect(r.budget.usage('derivative').lastDay).toBe(0);
+    expect(r.budget.usage('derivative').pausedUntilMs).toBeUndefined();
+    // Junk locked nothing: the real snapshot is taken in full, for both classes.
+    expect(r.budget.restore(fresh)).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(7);
+    expect(r.budget.usage('derivative').lastDay).toBe(9);
   });
 
-  it('restores per class: snapshots stored per class are taken back one by one, each class once', () => {
-    const r = rig({ data: { perDay: 10 }, derivative: { perDay: 10 }, idle: { perDay: 10 } });
-    const of = (name: string, count: number) => ({
-      takenAtMs: T0,
-      classes: { [name]: { minuteCounts: [[T0, count]] as [number, number][] } },
+  it('a stale full snapshot then a fresher one gives the fresher counts (S-1a)', () => {
+    const r = two();
+    expect(r.budget.restore(stale)).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(3);
+    expect(r.budget.usage('derivative').lastDay).toBe(2);
+    expect(r.budget.restore(fresh)).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(7);
+    expect(r.budget.usage('derivative').lastDay).toBe(9);
+  });
+
+  it('the fresher snapshot first, then the stale one: the same result', () => {
+    const r = two();
+    expect(r.budget.restore(fresh)).toBe(true);
+    expect(r.budget.restore(stale)).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(7);
+    expect(r.budget.usage('derivative').lastDay).toBe(9);
+  });
+
+  it('the same snapshot twice, or many times, counts once (N3)', () => {
+    const r = two();
+    for (let i = 0; i < 4; i++) expect(r.budget.restore(fresh)).toBe(true);
+    // The minute before this one ended 1 ms ago: its 4 requests are still inside the last 60 s, once.
+    expect(r.budget.usage('data')).toMatchObject({ lastDay: 7, lastMinute: 4 });
+    expect(r.budget.usage('derivative').lastDay).toBe(9);
+    // The minute window too: a minute still inside the last 60 s is rebuilt once, not once per restore.
+    const q = two();
+    const recent = snap({ data: [[M0, 6]] });
+    for (let i = 0; i < 3; i++) q.budget.restore(recent);
+    expect(q.budget.usage('data')).toMatchObject({ lastDay: 6, lastMinute: 6 });
+    q.budget.restore(snap({ data: [[M0, 8]] }));
+    expect(q.budget.usage('data')).toMatchObject({ lastDay: 8, lastMinute: 8 });
+  });
+
+  it('snapshots of one class each are merged one by one', () => {
+    const r = two();
+    expect(r.budget.restore(snap({ data: [[M0 - MINUTE, 4]] }))).toBe(true);
+    expect(r.budget.restore(snap({ derivative: [[M0 - MINUTE, 6]] }))).toBe(true);
+    expect(r.budget.usage('data').lastDay).toBe(4);
+    expect(r.budget.usage('derivative').lastDay).toBe(6);
+  });
+
+  it('requests counted live stay on top of what is restored, whenever the snapshot comes', () => {
+    const r = two();
+    // Two live requests in the current minute, before any snapshot was read.
+    expect(r.take('data', 2)).toBe(2);
+    // The snapshot knows 5 requests of this same minute (from before the restart) and 3 of an older one.
+    const saved = snap({
+      data: [
+        [M0 - 10 * MINUTE, 3],
+        [M0, 5],
+      ],
     });
-    expect(r.budget.restore(of('data', 4))).toBe(true);
-    expect(r.budget.restore(of('derivative', 6))).toBe(true);
-    expect(r.budget.usage('data').lastDay).toBe(4);
-    expect(r.budget.usage('derivative').lastDay).toBe(6);
-    // A second snapshot of a restored class is refused; nothing is counted twice.
-    expect(r.budget.restore(of('data', 4))).toBe(false);
-    expect(r.budget.usage('data').lastDay).toBe(4);
-    // A snapshot of several classes: only the class not yet restored is read.
-    expect(
-      r.budget.restore({
-        takenAtMs: T0,
-        classes: {
-          data: { minuteCounts: [[T0, 4]] },
-          derivative: { minuteCounts: [[T0, 6]] },
-          idle: { minuteCounts: [] },
-        },
-      }),
-    ).toBe(true);
-    expect(r.budget.usage('data').lastDay).toBe(4);
-    expect(r.budget.usage('derivative').lastDay).toBe(6);
-    expect(r.budget.usage('idle').lastDay).toBe(0);
-    // A class with nothing used is restored too (its snapshot is a real entry), so it is not read again.
-    expect(r.budget.restore(of('idle', 3))).toBe(false);
-    expect(r.budget.usage('idle').lastDay).toBe(0);
+    expect(r.budget.restore(saved)).toBe(true);
+    expect(r.budget.usage('data')).toMatchObject({ lastDay: 10, lastMinute: 7 });
+    // More live requests, then the snapshot again and a stale one: only the live ones are added.
+    expect(r.take('data', 4)).toBe(4);
+    expect(r.budget.restore(saved)).toBe(true);
+    expect(r.budget.restore(snap({ data: [[M0, 1]] }))).toBe(true);
+    expect(r.budget.usage('data')).toMatchObject({ lastDay: 14, lastMinute: 11 });
+    // A fresher snapshot of the old process raises the restored part only.
+    expect(r.budget.restore(snap({ data: [[M0, 6]] }))).toBe(true);
+    expect(r.budget.usage('data')).toMatchObject({ lastDay: 15, lastMinute: 12 });
+    // The day limit sees the sum.
+    expect(r.take('data', 100)).toBe(85);
+    expect(r.budget.check('data')).toMatchObject({ allowed: false, reason: 'per_day' });
   });
 
-  it('restores once only: a second snapshot would count the same requests twice (N3)', () => {
-    const r = rig({ api: { perDay: 10 } });
-    const snapshot = {
-      takenAtMs: T0,
-      classes: { api: { minuteCounts: [[T0, 4]] as [number, number][] } },
-    };
-    // An unusable snapshot is not "the one": a good one may still follow.
-    expect(r.budget.restore(null as never)).toBe(false);
-    expect(r.budget.restore(snapshot)).toBe(true);
-    expect(r.budget.restore(snapshot)).toBe(false);
-    expect(r.budget.restore(snapshot)).toBe(false);
-    expect(r.budget.usage('api').lastDay).toBe(4);
+  it('a pause takes the latest future end, in any order, and a future pause alone is a usable snapshot', () => {
+    const r = two();
+    const until = (ms: number) => snap({ derivative: [] }, { derivative: ms });
+    expect(r.budget.restore(until(T0 + 5 * MINUTE))).toBe(true);
+    expect(r.budget.restore(until(T0 + 9 * MINUTE))).toBe(true);
+    expect(r.budget.restore(until(T0 + 2 * MINUTE))).toBe(true);
+    expect(r.budget.restore(until(T0 - MINUTE))).toBe(false);
+    expect(r.budget.usage('derivative').pausedUntilMs).toBe(T0 + 9 * MINUTE);
+    expect(r.budget.usage('data').pausedUntilMs).toBeUndefined();
   });
 
   it('accepts a minute up to one minute in the future (clock skew), and nothing later (S4)', () => {

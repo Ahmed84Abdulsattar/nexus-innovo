@@ -130,6 +130,11 @@ interface ClassState {
   recent: number[];
   /** Requests per minute bucket (key: the minute's start, epoch ms) over the last 24 h, oldest first. */
   minutes: Map<number, number>;
+  /**
+   * The part of `minutes` that came from snapshots: per minute, the highest count any snapshot gave. It makes
+   * `restore` a merge that can be repeated.
+   */
+  restored: Map<number, number>;
   pausedUntilMs: number;
 }
 
@@ -164,8 +169,6 @@ export class RequestBudget<C extends string = string> {
   private readonly now: () => number;
   private readonly defaultRetryAfterMs: number;
   private currentShare = 1;
-  /** The classes a snapshot was already taken back for: counts are added, so each class is restored once. */
-  private readonly restoredClasses = new Set<string>();
 
   constructor(options: RequestBudgetOptions<C>) {
     this.now = options.now ?? Date.now;
@@ -186,6 +189,7 @@ export class RequestBudget<C extends string = string> {
         limits: { ...limits },
         recent: [],
         minutes: new Map(),
+        restored: new Map(),
         pausedUntilMs: 0,
       });
     }
@@ -288,7 +292,8 @@ export class RequestBudget<C extends string = string> {
 
   /**
    * The counts of the last 24 hours and the running pauses, JSON-safe. A job that must not forget its daily use
-   * over a restart stores this (for example in `integration.cursor`) and gives it back to `restore`.
+   * over a restart stores this (for example in `integration.cursor`) and gives it back to `restore`. It holds
+   * every class, and may be stored whole in more than one row: `restore` merges, it does not add twice.
    */
   snapshot(): RequestBudgetSnapshot {
     const now = this.now();
@@ -304,66 +309,79 @@ export class RequestBudget<C extends string = string> {
   }
 
   /**
-   * Takes back a snapshot: counts are ADDED to what is already counted, pauses only get longer. Unknown classes
-   * and unusable entries are ignored (the snapshot is stored data, not trusted input). The minute window is rebuilt
-   * on the safe side: every request of a restored minute counts until that minute is 60 s old. `usage().lastMinute`
-   * of a class with no per-minute limit starts again at 0.
+   * Takes back a snapshot. It is a MERGE that can be repeated: for every minute the budget remembers the highest
+   * count any snapshot gave for it, and only what a snapshot adds above that is counted. So the same snapshot
+   * twice counts once, a stale snapshot then a fresher one gives the fresher counts, and the order does not
+   * matter: the restored part of a minute is always the highest count over all snapshots seen. Requests counted
+   * live by this budget stay on top of the restored part. A pause only gets longer: the latest end wins.
    *
-   * ONCE PER CLASS: counts are added, so a second snapshot of the same class would count the same requests twice
-   * and is ignored. A snapshot may hold one class or many (the job stores one per class), so they can be given
-   * one by one. A class counts as restored only when an entry of it was really read: a known class whose entry
-   * has a `minuteCounts` list or a `pausedUntilMs` number. Returns true when at least one class was restored by
-   * this call. An empty snapshot, unknown classes and junk return false and lock nothing: a good snapshot may
-   * still follow. A minute up to one minute in the future is accepted (the clock that wrote it may run ahead).
+   * A snapshot may hold one class or all of them, and a full snapshot may be stored in every class's row: each
+   * one is merged, none locks another out.
+   *
+   * Unknown classes and unusable entries are ignored (the snapshot is stored data, not trusted input). The minute
+   * window is rebuilt on the safe side: every request of a restored minute counts until that minute is 60 s old.
+   * `usage().lastMinute` of a class with no per-minute limit starts again at 0. A minute up to one minute in the
+   * future is accepted (the clock that wrote it may run ahead).
+   *
+   * Returns true when the snapshot held at least one usable entry of a known class: a valid minute count that is
+   * still inside the 24 hours, or a pause that ends in the future (whether or not it changed anything). An empty
+   * snapshot, unknown classes and junk return false and change nothing.
    */
   restore(snapshot: RequestBudgetSnapshot): boolean {
     const now = this.now();
     if (typeof snapshot !== 'object' || snapshot === null) return false;
     const classes: unknown = snapshot.classes;
     if (typeof classes !== 'object' || classes === null) return false;
-    let restoredAny = false;
+    let accepted = false;
     for (const [name, saved] of Object.entries(classes as Record<string, unknown>)) {
       const state = this.states.get(name);
       if (!state || typeof saved !== 'object' || saved === null) continue;
-      if (this.restoredClasses.has(name)) continue;
       const { minuteCounts, pausedUntilMs } = saved as {
         minuteCounts?: unknown;
         pausedUntilMs?: unknown;
       };
-      // Not an entry of a snapshot at all: nothing is read, and the class stays open for a good one.
-      if (!Array.isArray(minuteCounts) && !isCount(pausedUntilMs)) continue;
-      this.restoredClasses.add(name);
-      restoredAny = true;
+      this.prune(state, now);
       if (Array.isArray(minuteCounts)) {
+        let changed = false;
         for (const entry of minuteCounts as unknown[]) {
           if (!Array.isArray(entry)) continue;
           const [minute, count] = entry as unknown[];
           if (!isCount(minute) || !isCount(count) || count === 0) continue;
           if (minute > now + RESTORE_CLOCK_SKEW_MS || minute % MINUTE_MS !== 0) continue;
-          state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + count);
+          // Already out of the 24 hours: nothing to take back.
+          if (minute + MINUTE_MS + DAY_MS <= now) continue;
+          accepted = true;
+          const before = state.restored.get(minute) ?? 0;
+          if (count <= before) continue;
+          changed = true;
+          state.restored.set(minute, count);
+          state.minutes.set(minute, (state.minutes.get(minute) ?? 0) + count - before);
           // The exact times are not kept: place them at the end of their minute (the safe side).
           const at = Math.min(now, minute + MINUTE_MS - 1);
           // Only a class with a per-minute limit needs them, and never more of them than that limit.
           const cap = this.effective(state.limits.perMinute);
           if (cap !== undefined && at > now - MINUTE_MS) {
-            for (let i = 0; i < Math.min(count, cap); i++) state.recent.push(at);
+            const more = Math.min(count, cap) - Math.min(before, cap);
+            for (let i = 0; i < more; i++) state.recent.push(at);
           }
         }
-        state.recent.sort((a, b) => a - b);
-        // Keep the map oldest first: `decide` relies on it.
-        const ordered = [...state.minutes.entries()].sort((a, b) => a[0] - b[0]);
-        state.minutes.clear();
-        for (const [minute, count] of ordered) state.minutes.set(minute, count);
+        if (changed) {
+          state.recent.sort((a, b) => a - b);
+          // Keep the map oldest first: `decide` relies on it.
+          const ordered = [...state.minutes.entries()].sort((a, b) => a[0] - b[0]);
+          state.minutes.clear();
+          for (const [minute, count] of ordered) state.minutes.set(minute, count);
+        }
       }
-      if (isCount(pausedUntilMs)) {
+      if (isCount(pausedUntilMs) && pausedUntilMs > now) {
+        accepted = true;
         state.pausedUntilMs = Math.max(
           state.pausedUntilMs,
           Math.min(pausedUntilMs, now + MAX_RETRY_AFTER_MS),
         );
       }
-      this.prune(state, now);
     }
-    return restoredAny;
+    return accepted;
   }
 
   private state(endpointClass: string): ClassState {
@@ -421,6 +439,9 @@ export class RequestBudget<C extends string = string> {
     // A minute bucket counts until its END is 24 h old: up to one minute longer than exact, never shorter.
     for (const minute of state.minutes.keys()) {
       if (minute + MINUTE_MS + DAY_MS <= now) state.minutes.delete(minute);
+    }
+    for (const minute of state.restored.keys()) {
+      if (minute + MINUTE_MS + DAY_MS <= now) state.restored.delete(minute);
     }
   }
 }
