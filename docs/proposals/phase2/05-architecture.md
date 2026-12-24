@@ -1060,7 +1060,9 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 - **Not added (ADR 0026):** `shape_updated_by`. Nobody changes a shape.
 - **Making a version current** (P2-50) upserts `core.building` and `core.level`, writes `elevation_m` with `elevation_source = 'model'` only where the model gives a value with a known unit, and leaves both columns alone where it gives none. It does not touch the shape columns; the shape fill (P2-48b) does, afterwards.
 - **Grants:** the worker role may update these columns. The API role may not.
-- **Never deleted, and not wiped by a failed read:** the stored outline stays until a read of a newer version succeeds. The sync-run detail keeps what happened.
+- **The shape is one unit from one version.** `footprint`, `footprint_kind`, `footprint_source`, `height_m`, `shape_updated_at` and `shape_source_version_id` are written together, in one statement, for the new version. If the outline read of the new version fails or ends with a reason, none of them is written: the whole shape, the height too, stays from the old version, and the reason goes into `notShown[]` of the sync-run detail. The levels still come from the new version. Only a building with no stored outline gets the unit without one (the height, and `footprint_missing_reason`).
+- **A height that mixes two frames:** the bounding box's top less a level elevation is stored only when the spike (P2-41a) has proven that the box and the levels share one zero. Until then it is null.
+- **Never deleted.** The sync-run detail keeps what happened.
 - **Size:** 20,000 buildings at the design target × a few KB is tens of MB. No index is needed: the rows are read by `project_id`.
 
 ### 8.6 `bim` schema: the registry

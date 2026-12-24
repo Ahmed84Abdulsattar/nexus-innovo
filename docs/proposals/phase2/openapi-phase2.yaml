@@ -2551,10 +2551,14 @@ paths:
 
         **Where "why is it missing" is said (P2-50, before the freeze).** Nobody links or fixes anything by
         hand, so each of the Autodesk jobs writes into its run's `details` a list `notShown[]`
-        (`SyncNotShownItem`, at most 200 lines a run, the newest run only): a source project that no key
-        links, a model whose viewable is not finished, a building with no outline and its reason, a room with
-        no boundary, a floor with no 2D view. This answer is the one place where an admin reads it. The fix is
-        always in the source.
+        (`SyncNotShownItem`): a source project that no key links, a model whose viewable is not finished, a
+        building with no outline and its reason, a room with no boundary, a floor with no 2D view. This
+        answer is the one place where an admin reads it. The fix is always in the source.
+
+        **Each run writes the full current list,** not only what changed in that run, in a fixed order. So
+        the newest run alone is the whole picture, and the same run twice gives the same list. The list
+        holds at most 200 lines; `notShownCount` is the real number and `notShownTruncated` says that lines
+        were left out.
       parameters:
         - name: sourceSystem
           in: query
@@ -2582,8 +2586,16 @@ paths:
                                 notShown:
                                   type: array
                                   maxItems: 200
+                                  description: The full current list of this job, in a fixed order. At most the first 200 lines.
                                   items:
                                     $ref: '#/components/schemas/SyncNotShownItem'
+                                notShownCount:
+                                  type: integer
+                                  minimum: 0
+                                  description: How many lines the full list has, also when it is over 200.
+                                notShownTruncated:
+                                  type: boolean
+                                  description: True exactly when `notShownCount` is above 200.
               example:
                 jobs:
                   - job: bim_model_sync
@@ -2591,6 +2603,8 @@ paths:
                       details:
                         notShown:
                           - { kind: source_project, projectId: null, name: Example source project, reason: no_project_code_match }
+                        notShownCount: 1
+                        notShownTruncated: false
                   - job: bim_shape_fill
                     lastRun:
                       details:
@@ -2599,6 +2613,8 @@ paths:
                             projectId: 0193a7c2-0000-7000-8000-000000000001
                             name: Building D
                             reason: no_georeference
+                        notShownCount: 1
+                        notShownTruncated: false
 
   /v1/admin/integrations/sources:
     get:
@@ -3163,9 +3179,10 @@ components:
           type: [string, 'null']
           format: uuid
           description: |
-            The model version the stored shape, or the stored reason, was read from. It can be older than the
-            model's current version: an outline stays until a read of a newer version succeeds. Null exactly
-            when the reason is `not_read_yet`.
+            The one model version the whole stored shape was read from: outline, kind and height together, or
+            the stored reason. It can be older than the model's current version: when the outline read of a
+            newer version fails, the whole shape (the height too) stays from the older one, while the levels
+            are already those of the newer version. Null exactly when the reason is `not_read_yet`.
         footprintMissingReason:
           type: [string, 'null']
           enum: [not_read_yet, no_georeference, outline_not_readable, geometry_invalid, too_far_from_project, null]
