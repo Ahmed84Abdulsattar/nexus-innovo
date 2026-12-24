@@ -201,6 +201,9 @@ nexus/
 │       └── src/
 │           ├── main.ts
 │           ├── worker.module.ts
+│           ├── common/               # job-runner.ts (P2-04): isolatedJob() for the phase 2 sources: own schedule, no overlap,
+│           │                         #   per-call timeout, maximum run time; a hanging job never delays another (docs/07b section 5).
+│           │                         #   The DATOMS jobs do not use it.
 │           ├── leader/               # pg advisory-lock leader election (dedicated connection, re-checked before each job)
 │           ├── scheduler/            # in-process scheduler: no overlap, leader check per run, early-run rule
 │           ├── catalogue/            # catalogue: assets and sites. Kysely CatalogueRepository (batched; site records in
@@ -270,13 +273,28 @@ nexus/
 │   │   │                             # live runs use id mode by default; fleet mode needs --fleet (ADR 0005)
 │   │   └── test/
 │   ├── connectors/
-│   │   ├── core/                     # SourceConnector interface + Source* types
+│   │   ├── core/                     # the connector interfaces + Source* types (docs/07b)
+│   │   │   ├── src/
+│   │   │   │   ├── connector.ts              # SourceConnector (assets and packets; DATOMS). Not changed by phase 2.
+│   │   │   │   ├── daily-fact-connector.ts   # DailyFactConnector: counts per day with dimensions (trips, manpower).
+│   │   │   │   │                             #   COUNTS ONLY: no field can hold a person or a plate (ADR 0020)
+│   │   │   │   ├── camera-connector.ts       # CameraConnector: the camera list; streamRef = recorder + channel, no address
+│   │   │   │   ├── model-source-connector.ts # ModelSourceConnector: projects, folders, versions, download. Read-only (ADR 0018)
+│   │   │   │   ├── connector-health.ts       # ConnectorHealth, ConnectorCallOptions (shared by the three above)
+│   │   │   │   └── request-budget.ts         # RequestBudget: per endpoint class, per-minute rate, daily limit, 429 Retry-After
+│   │   │   ├── testing/              # THE TEST-ONLY KIT, entry `@nexus/connectors-core/testing` (TypeScript source, not built,
+│   │   │   │   │                     #   not shipped). Lint forbids it in every src and script folder. Everything in it is made up.
+│   │   │   │   ├── contract/         # describe…ConnectorContract(): the same checks for any connector, incl. the dims allow-list
+│   │   │   │   ├── synthetic-*.ts    # scripted connectors, one per interface (no network)
+│   │   │   │   └── fixtures/         # synthetic answers: trips, manpower, cameras, Autodesk-shaped model source
+│   │   │   └── test/                 # incl. daily-fact-page.guard.test.ts (the type-level guard) and contract-synthetic.test.ts
 │   │   ├── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
 │   │   └── autodesk-forma/           # phase 2 (planned, P2-29): ALL Autodesk knowledge lives here. ModelSourceConnector for the worker
 │   │                                 #   (hubs, projects, folders, versions, a version's manifest, sheets and views, AECModelData levels).
 │   │                                 #   Also exports the Autodesk sign-in client (signed assertion, token address, scopes) that
 │   │                                 #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025). No call can start a conversion
-│   ├── config/                       # shared eslint/tsconfig/vitest presets
+│   ├── config/                       # shared eslint/tsconfig/vitest presets; eslint/boundaries.js holds the import bans
+│   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests)
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
 ├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)

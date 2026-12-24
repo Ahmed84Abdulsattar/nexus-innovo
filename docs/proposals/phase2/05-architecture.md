@@ -290,7 +290,7 @@ flowchart TB
 - The worker never imports a connector package by name in a job. A job gets its connector through the interface, as today (`worker-connector.ts`).
 - `bim-check` reads `bim-incoming`, writes `bim-served`, and asks ArcGIS about a published layer.
 - `maintenance` (built) also expires old drafts and purges their incoming blobs.
-- **The testing kit is test-only.** `packages/connectors/core/testing` holds synthetic connectors and fixtures for the contract tests. It is a dev dependency. A lint rule forbids importing it from `apps/` source, and no setting can load it at run time.
+- **The testing kit is test-only.** `packages/connectors/core/testing` holds synthetic connectors and fixtures for the contract tests. It is a dev dependency. A lint rule forbids importing it from `apps/` source, and no setting can load it at run time. **Amended 2026-12-23 (P2-04):** the kit is not a dev dependency but a sub-path export of the core package, `@nexus/connectors-core/testing`, because the worker needs the core package at run time. It is kept out of run time by the lint rule (banned in every file except tests and the kit), by `files: ["dist"]` in the package (the kit is outside `dist`, so the image does not get it) and by `.dockerignore`.
 
 **Job isolation (hard rule 17, proposed).** One slow source must never delay the 60 s DATOMS poll.
 
@@ -299,7 +299,7 @@ flowchart TB
 | Own schedule | Each job has its own timer. No job waits for another to finish. |
 | No overlap | A job that is still running is not started again. The skipped run is counted in `sync_run`. |
 | Per-call timeout | Every outbound call has a timeout (10 s default, 60 s for a file download) and an `AbortSignal`. |
-| Maximum run time | Each job has a limit (`<job>.max_run_seconds`). At the limit it stops, keeps what is complete and records a partial run. |
+| Maximum run time | Each job has a limit: a default in code beside the job, which the setting `job.<name>.max_run_seconds` can override (Q382). At the limit it stops, keeps what is complete and records a partial run. |
 | Own budget | Each source has its own `RequestBudget`, per endpoint class where the source has classes (Autodesk: projects 50 a minute, folders 300, versions 800). Nexus uses a share of each (`bim.source_budget_share`). |
 | Complete reads only | A day of facts, a camera list or a folder is replaced or retired only after its read was complete. A partial read changes nothing that exists. |
 | One leader | All jobs run in the leader. They run side by side as async tasks, not one after another. |
@@ -1387,7 +1387,7 @@ Unique: (`source_item_id`, `external_id`). No name or email of a person is store
 
 **How a day is written.** Only after the day's read is complete. In one transaction the worker deletes the rows of that project, source and day, inserts the new rows and upserts the `daily_fact_day` row. These are aggregates that the source restates, not synced business rows, so rule 8 does not apply to them (ADR 0020 records this).
 
-**Settings:** `trips.poll_interval_minutes` = 60, `trips.close_time_local` = `"00:30"`, `trips.reread_days` = 3, `manpower.poll_interval_minutes` = 15, `manpower.close_time_local` = `"02:00"`, `manpower.reread_days` = 3, and one field map per biometric source, for example `manpower.field_map.<source>` = `{"company": "department", "trade": "position"}`.
+**Settings:** `trips.poll_interval_minutes` = 60, `trips.close_time_local` = `"00:30"`, `trips.reread_days` = 3, `manpower.poll_interval_minutes` = 15, `manpower.close_time_local` = `"02:00"`, `manpower.reread_days` = 3, `trips.settle_days` = 2, `manpower.settle_days` = 2 (per source: how long after the Dubai day ends a provisional day becomes final when the source gives no final marker; Q380, ADR 0020 decision 13 as amended), and one field map per biometric source, for example `manpower.field_map.<source>` = `{"company": "department", "trade": "position"}`.
 
 ### 8.9 `media` schema
 
@@ -1520,7 +1520,9 @@ sequenceDiagram
     W->>DB: unknown site id goes to integration.link_todo, no guess
     W->>DB: only after a complete read of the day, one transaction per project and day, replace trips.daily_count and upsert daily_fact_day
   end
-  W->>DB: at 00:30 Dubai time mark yesterday final
+  W->>DB: at 00:30 Dubai time write yesterday as provisional, is_final false and ledger state open
+  W->>DB: mark a day final when the source says so, or when trips.settle_days (2) have passed
+  Note over W,DB: A late change inside the settle window updates the provisional day. After final, a change is logged as a data issue and is not applied.
   W->>DB: move the cursor only after a complete walk
   W->>DB: upsert core.project_module, last_data_at only moves forward
   W->>DB: insert integration.sync_run, counts only
@@ -2049,12 +2051,12 @@ classDiagram
 
 Used in: `packages/connectors/core` (interfaces), `packages/connectors/skadai`, `biometric-<vendor>`, `hikvision`, `autodesk-forma`, `apps/worker/src/jobs/daily-facts-sync.job.ts`, `camera-catalogue.job.ts`, `bim-source-sync.job.ts`. The same idea serves model delivery: one `ModelDelivery` strategy per `delivery` value inside the `bim` module, so the registry does not care where the 3D files live.
 
-Interface sketch (the final names are fixed in task P2-04; ADR 0020 uses the same ones):
+The interfaces as built in task P2-04 (`packages/connectors/core/src/`; ADR 0020 uses the same names). The full types, and where they differ from the first sketch of this section, are in `docs/07b-other-sources.md` sections 1 and 2.
 
 ```ts
 export interface ConnectorHealth {
   ok: boolean;
-  checkedAt: string;
+  checkedAt: Date;
   code?: string; // a fixed code, never a vendor message
 }
 
@@ -2065,8 +2067,16 @@ export interface DailyFactConnector {
   readDailyFacts(
     window: { fromDay: string; toDay: string; siteExternalId?: string },
     options?: { signal?: AbortSignal },
-  ): AsyncIterable<SourceDailyFactPage>; // each page says whether the day's read is complete
+  ): AsyncIterable<SourceDailyFactPage>;
   health(options?: { signal?: AbortSignal }): Promise<ConnectorHealth>;
+}
+
+export interface SourceDailyFactPage {
+  timeZone: string; // the IANA zone the days are in
+  facts: SourceDailyFact[];
+  completedDays: SourceDailyFactDay[]; // the site and day pairs whose read became complete with this page
+  invalidRows: number;
+  attempts: number;
 }
 
 export interface SourceDailyFact {
@@ -2074,17 +2084,23 @@ export interface SourceDailyFact {
   day: string; // YYYY-MM-DD in the page's time zone
   metric: string; // as the source names it
   grain: string; // manpower: total | company | trade | company_trade. trips: the dimension set
-  dims: Record<string, string>; // as reported; keys must be in the module's allow-list
+  dims: { vehicleClass?: string; direction?: string; gate?: string; company?: string; trade?: string }; // a closed type
   value: number;
-  extra?: { manHours?: number }; // only from the source's own report
-  origin: 'source' | 'counted';
-  final: boolean;
-  sourceUpdatedAt?: string; // the source's own update time, when it has one
+  manHours?: number; // only from the source's own report
+  valueOrigin: 'source' | 'counted';
+  sourceUpdatedAt?: Date; // the source's own update time, when it has one
+}
+
+export interface SourceDailyFactDay {
+  siteExternalId: string;
+  day: string;
+  final?: boolean; // only when the source itself says the day is closed
+  sourceUpdatedAt?: Date;
 }
 
 export interface CameraConnector {
   readonly sourceSystem: string;
-  // each camera carries its streamRef (recorder reference and channel); there is no separate call
+  // each camera carries its streamRef ({ recorderRef, channel }: no address, no account); there is no separate call
   listCameras(options?: { signal?: AbortSignal }): Promise<SourceCameraCatalogue>;
   health(options?: { signal?: AbortSignal }): Promise<ConnectorHealth>;
   readEvents?(window: SourceEventWindow, options?: ReadEventsOptions): AsyncIterable<SourceEventPage>;
@@ -2095,20 +2111,23 @@ export interface ModelSourceConnector {
   listProjects(options?: { signal?: AbortSignal }): AsyncIterable<SourceModelProjectPage>;
   walkFolders(
     project: { externalId: string; hubExternalId: string; region?: string },
-    from?: { folderExternalId: string },
-    options?: { signal?: AbortSignal; maxDepth?: number; fileTypes?: string[] },
-  ): AsyncIterable<SourceModelItemPage>; // the last page says whether the walk was complete
-  listVersions(item: { externalId: string }, options?: { signal?: AbortSignal }): Promise<SourceModelVersion[]>;
+    from?: { folderExternalId: string; path: string }, // path: the start folder's own absolute path
+    options?: { signal?: AbortSignal; maxDepth?: number; fileTypes?: readonly string[] },
+  ): AsyncIterable<SourceModelItemPage>; // every page: completedFolders; the last page: whether the walk was complete
+  listVersions(
+    item: { externalId: string; project: SourceModelProjectRef },
+    options?: { signal?: AbortSignal },
+  ): Promise<SourceModelVersionList>; // { versions, skippedInvalid }
   downloadVersion(
-    version: { externalId: string },
+    version: { externalId: string; project: SourceModelProjectRef },
     options: { signal?: AbortSignal; maxBytes: number },
   ): Promise<NodeJS.ReadableStream>;
   health(options?: { signal?: AbortSignal }): Promise<ConnectorHealth>;
 }
 ```
 
-- `SourceDailyFact` has no field that can hold a person. That is the type-level guard for manpower.
-- `dims` is an open record, so the type alone is not enough. **A contract test in the kit checks that every key a connector returns is inside the module's allow-list** (`vehicleClass`, `direction`, `gate` for trips; `company`, `trade` for manpower), and the job drops and counts any other key.
+- `SourceDailyFact`, `SourceDailyFactDay` and `SourceDailyFactPage` have no field that can hold a person or a plate. A type-level guard test pins their keys (`packages/connectors/core/test/daily-fact-page.guard.test.ts`).
+- `dims` is a closed type whose keys are the allow-lists (`vehicleClass`, `direction`, `gate` for trips; `company`, `trade` for manpower). A type cannot stop an object with an extra key at run time, so **a contract test in the kit checks that every key a connector returns is inside the module's allow-list**, and the job drops and counts any other key.
 - `ModelSourceConnector` has no method that writes and none that starts a conversion.
 
 ### 11.2 Repository with `withProjectScope`
