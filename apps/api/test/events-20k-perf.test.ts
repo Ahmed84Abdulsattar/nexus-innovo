@@ -20,7 +20,7 @@ import { repeatedPeriodScans, sharedBuffers } from './helpers/plan-checks.js';
  * `pnpm --filter @nexus/api test:perf`. Two users: leadership (all projects) and the project manager (20 projects).
  */
 const P95_LIMIT_MS = 300;
-/** A quarter of the pool's `statement_timeout` (5 s). Measured: 489 ms for leadership (2026-12-25). */
+/** A quarter of the pool's `statement_timeout` (5 s). Measured: 489 and 628 ms for leadership (2026-12-25). */
 const FORCED_PLAN_LIMIT_MS = 1_250;
 const EVENTS = 1_000_000;
 const PROJECTS = 500;
@@ -335,7 +335,8 @@ describe.skipIf(!enabled)(
      * The statement timeout of the pool is 5 s. The costly shape would be one full scan of the periods for every
      * unread event (seen once on 5,000 periods, with a condition that is no longer in the statement: the fixture
      * `unread-count-periods-rescanned.txt`). Here the planner is pushed away from hash and merge joins, so that it
-     * must reach the periods once per event: it does so by `asset_project_period_asset_idx`, and the whole statement
+     * must reach the periods by an index (`asset_project_period_asset_idx` once per event for leadership, the
+     * periods of the 20 projects by `asset_project_period_project_idx` for the project manager), and the statement
      * stays under a quarter of the timeout.
      */
     it('nested loops only: the periods are reached by their index, far under the statement timeout', async () => {
@@ -345,7 +346,7 @@ describe.skipIf(!enabled)(
         const plan = await explain(name, await countStatement(user), nestedOnly);
         expect(repeatedPeriodScans(plan), name).toEqual([]);
         expect(
-          plan.some((l) => l.includes('asset_project_period_asset_idx')),
+          plan.some((l) => /asset_project_period_(asset|project)_idx/.test(l)),
           name,
         ).toBe(true);
         const ms = Number(/Execution Time: ([\d.]+) ms/.exec(plan.join('\n'))?.[1]);
