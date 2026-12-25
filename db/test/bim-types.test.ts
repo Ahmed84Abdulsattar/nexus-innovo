@@ -45,11 +45,17 @@ describe('bim and spatial write types (compile-time)', () => {
     expect([model, retire, version, ready, shape, level, zone, zoneGone, building, floor]).toHaveLength(10);
 
     // @ts-expect-error a model's kind is one of the two
-    const badKind: BimModelWorkerInsert = { project_id: ID, kind: 'campus', name: 'x' };
+    const badKind: BimModelWorkerInsert = { project_id: ID, kind: 'campus', name: 'x', source_system: 'bim', external_id: 'x' };
     // @ts-expect-error no backdating a model
-    const backdated: BimModelWorkerInsert = { project_id: ID, kind: 'site', name: 'x', created_at: new Date() };
+    const backdated: BimModelWorkerInsert = { project_id: ID, kind: 'site', name: 'x', source_system: 'bim', external_id: 'x', created_at: new Date() };
     // @ts-expect-error a model never moves to another project
     const moved: BimModelWorkerUpdate = { project_id: ID };
+    // @ts-expect-error a model always has its source key
+    const noModelKey: BimModelWorkerInsert = { project_id: ID, kind: 'site', name: 'x' };
+    // @ts-expect-error a model keeps no pointer to its current version: it is the one ready version
+    const pointer: BimModelWorkerUpdate = { current_version_id: ID };
+    // @ts-expect-error "not read yet" is never stored
+    const notRead: BuildingShapeWorkerUpdate = { footprint_missing_reason: 'not_read_yet' };
     // @ts-expect-error a new version is always syncing
     const born: BimModelVersionWorkerInsert = { ...version, status: 'ready' };
     // @ts-expect-error a version's source id is required
@@ -70,6 +76,8 @@ describe('bim and spatial write types (compile-time)', () => {
     const noKey: ZoneWorkerInsert = { project_id: ID, name: 'x' };
     // @ts-expect-error a building of another source is not the worker's
     const other: BuildingWorkerInsert = { project_id: ID, name: 'x', source_system: 'datoms', external_id: 'x' };
-    expect([badKind, backdated, moved, born, noSource, published, swapped, drawn, renamed, legacy, zoneMoved, noKey, other]).toHaveLength(13);
+    expect([badKind, backdated, moved, noModelKey, pointer, notRead, born, noSource, published, swapped, drawn, renamed, legacy, zoneMoved, noKey, other]).toHaveLength(
+      16,
+    );
   });
 });

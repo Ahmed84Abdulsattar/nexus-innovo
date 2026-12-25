@@ -46,6 +46,13 @@ const spatialShape = async (c: pg.Client) => ({
       `SELECT indexdef AS d FROM pg_indexes WHERE schemaname = 'core' AND indexname LIKE '%\\_live\\_name\\_uq'`,
     )
   ).rows.map((r) => r.d).sort(),
+  // The plain indexes for the reads (review M2).
+  readIndexes: (
+    await c.query<{ d: string }>(
+      `SELECT regexp_replace(indexdef, '^CREATE INDEX ', '') AS d FROM pg_indexes WHERE schemaname = 'core' AND indexname = ANY($1)`,
+      [['building_live_project_idx', 'level_live_building_idx', 'zone_live_project_level_idx', 'zone_live_level_idx']],
+    )
+  ).rows.map((r) => r.d).sort(),
   entityTypes: (
     await c.query<{ d: string }>(
       `SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'link_todo_entity_type_check'`,
@@ -90,7 +97,7 @@ const spatialShape = async (c: pg.Client) => ({
     await c.query<{ d: string }>(
       `SELECT conname::text AS d FROM pg_constraint
         WHERE conrelid IN ${SPATIAL} AND contype IN ('c', 'f')
-          AND conname ~ '^(building_(footprint|height|shape)|level_(height|elevation))'`,
+          AND conname ~ '^(building_(footprint|height|shape|base)|level_(height|elevation))'`,
     )
   ).rows.map((r) => r.d).sort(),
 });
@@ -109,6 +116,12 @@ const AFTER = {
     "CREATE UNIQUE INDEX level_live_name_uq ON core.level USING btree (building_id, name) WHERE ((retired_at IS NULL) AND (source_system IS DISTINCT FROM 'bim'::text))",
     "CREATE UNIQUE INDEX zone_live_name_uq ON core.zone USING btree (project_id, level_id, name) NULLS NOT DISTINCT WHERE ((retired_at IS NULL) AND (source_system IS DISTINCT FROM 'bim'::text))",
   ],
+  readIndexes: [
+    'building_live_project_idx ON core.building USING btree (project_id) WHERE (retired_at IS NULL)',
+    'level_live_building_idx ON core.level USING btree (building_id) WHERE (retired_at IS NULL)',
+    'zone_live_level_idx ON core.zone USING btree (level_id) WHERE (retired_at IS NULL)',
+    'zone_live_project_level_idx ON core.zone USING btree (project_id, level_id) WHERE (retired_at IS NULL)',
+  ],
   // Not changed: no to-do types for a person to link by hand (ADR 0026).
   entityTypes: "CHECK ((entity_type = ANY (ARRAY['site'::text, 'asset'::text, 'asset_type'::text, 'status_value'::text])))",
   bimSource: [{ name: 'BIM model registry', enabled: true }],
@@ -126,13 +139,9 @@ const AFTER = {
     'core.zone.updated_at timestamp with time zone NOT NULL DEFAULT now()',
   ],
   userLinks: 0,
-  // The worker writes the buildings, levels and zones of a model, with the shape and the elevations. The API keeps only
-  // its phase 1 columns of a building and a level, and reads zones. The trigger spatial_source_guard keeps the rows apart.
+  // The worker writes the buildings, levels and zones of a model, with the shape and the elevations. The API writes
+  // none of the three tables (review L8). The trigger spatial_source_guard stays as defence in depth.
   writes: [
-    'nexus_api INSERT core.building: id project_id name code bim_ref source_system external_id',
-    'nexus_api INSERT core.level: id building_id name sort_order bim_ref source_system external_id',
-    'nexus_api UPDATE core.building: name code bim_ref retired_at',
-    'nexus_api UPDATE core.level: name sort_order bim_ref retired_at',
     'nexus_worker INSERT core.building: id project_id name code bim_ref source_system external_id',
     'nexus_worker INSERT core.level: id building_id name elevation_m sort_order bim_ref source_system external_id height_m elevation_source',
     'nexus_worker INSERT core.zone: id project_id level_id name kind boundary bim_ref source_system external_id',
@@ -142,6 +151,7 @@ const AFTER = {
   ],
   wholeTable: [],
   checks: [
+    'building_base_elevation_chk',
     'building_footprint_chk',
     'building_footprint_kind_chk',
     'building_footprint_kind_pair_chk',
@@ -291,10 +301,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     expect(await set(`footprint_kind = NULL`)).toBe('23514');
     expect(await set(`footprint = NULL`)).toBe('23514');
     expect(await set(`footprint = NULL, footprint_source = NULL`)).toBe('23514');
-    // A reason only when there is no outline, and only one of the five.
+    // A reason only when there is no outline, and only one of the four. "Not read yet" is never stored: it is what
+    // the API says for no outline and no reason (review L7).
     expect(await set(`footprint_missing_reason = 'no_georeference'`)).toBe('23514');
     expect(await set(`footprint = NULL, footprint_source = NULL, footprint_kind = NULL, footprint_missing_reason = 'because'`)).toBe('23514');
-    for (const reason of ['no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project', 'not_read_yet']) {
+    expect(await set(`footprint = NULL, footprint_source = NULL, footprint_kind = NULL, footprint_missing_reason = 'not_read_yet'`)).toBe('23514');
+    for (const reason of ['no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project']) {
       expect(await set(`footprint = NULL, footprint_source = NULL, footprint_kind = NULL, footprint_missing_reason = '${reason}'`), reason).toBeUndefined();
     }
     expect(await set(`footprint_source = 'model'`)).toBe('23514'); // a source with no outline
@@ -305,6 +317,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     for (const bad of ['0', '-3', '1000.01']) expect(await set(`height_m = ${bad}`), bad).toBe('23514');
     expect(await set(`height_m = 1000, base_elevation_m = -12.5`)).toBeUndefined();
     expect(await set(`height_m = 0.01`)).toBeUndefined();
+    // The base is from -1,000 to 10,000 m (review L7).
+    for (const bad of ['-1000.01', '10000.01']) expect(await set(`base_elevation_m = ${bad}`), bad).toBe('23514');
+    for (const good of ['-1000', '10000', '0', 'NULL']) expect(await set(`base_elevation_m = ${good}`), good).toBeUndefined();
   });
 
   it('level: the elevation and its source come and go together; the height is above 0 and at most 100 m', async () => {
@@ -468,12 +483,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
           expect(await sqlState(a.query(`UPDATE core.${table} SET bim_ref = '{}' WHERE id = $1`, [id])), table).toBe('42501');
           expect(await sqlState(a.query(`UPDATE core.${table} SET retired_at = now() WHERE id = $1`, [id])), table).toBe('42501');
         }
-        // Its phase 1 rows pass (Q495), also one fed by another source.
-        await a.query(`UPDATE core.building SET name = 'Site office 2' WHERE id = $1`, [manual]);
-        await a.query(`UPDATE core.building SET bim_ref = '{}' WHERE id = $1`, [other]);
-        await a.query(`UPDATE core.level SET name = 'Ground' WHERE id = $1`, [manualLevel]);
-        const made = await one(a, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, $2, 'datoms', $2) RETURNING id`, [p, tag()]);
-        await a.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [made]);
+        // It has no write grant at all on a building or a level, whatever the row (review L8).
+        expect(await sqlState(a.query(`UPDATE core.building SET name = 'Site office 2' WHERE id = $1`, [manual]))).toBe('42501');
+        expect(await sqlState(a.query(`UPDATE core.building SET bim_ref = '{}' WHERE id = $1`, [other]))).toBe('42501');
+        expect(await sqlState(a.query(`UPDATE core.level SET name = 'Ground' WHERE id = $1`, [manualLevel]))).toBe('42501');
+        expect(await sqlState(a.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [manualLevel]))).toBe('42501');
+        expect(await sqlState(a.query(`INSERT INTO core.building (project_id, name) VALUES ($1, $2)`, [p, tag()]))).toBe('42501');
+        expect(await sqlState(a.query(`INSERT INTO core.level (building_id, name) VALUES ($1, $2)`, [manual, tag()]))).toBe('42501');
       }
 
       // A definer function owned by nexus_migrator runs with current_user = nexus_migrator, which holds every
@@ -503,9 +519,116 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
       await entraApi.query(`SELECT public.${fn}($1, $2, $3)`, [manual, manualLevel, manualZone]);
       await admin.query(`UPDATE core.building SET name = 'Tower' WHERE id = $1`, [model]);
       await admin.query(`UPDATE core.zone SET source_system = 'bim', external_id = $2 WHERE id = $1`, [manualZone, tag()]);
+
+      // ---- The parent counts too (review M1). ----
+      const q = await project();
+      const foreignModel = await one(admin, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Far', 'bim', $2) RETURNING id`, [q, tag()]);
+      const foreignLevel = await one(admin, `INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'L01', 'bim', $2) RETURNING id`, [foreignModel, tag()]);
+      const bimLevel = (c: pg.Client, buildingId: string) =>
+        c.query(`INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'L', 'bim', $2)`, [buildingId, tag()]);
+      const bimZone = (c: pg.Client, projectId: string, levelId: string | null) =>
+        c.query(`INSERT INTO core.zone (project_id, level_id, name, source_system, external_id) VALUES ($1, $2, 'Z', 'bim', $3)`, [projectId, levelId, tag()]);
+      // Definer functions (owned by the migrator) for the writes a role has no grant for: they show the guard itself.
+      await admin.query(`CREATE FUNCTION public.${fn}_lvl(uuid, text, uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+                           INSERT INTO core.level (building_id, name, source_system, external_id)
+                           VALUES ($1, 'via definer', $2, CASE WHEN $2 IS NULL THEN NULL ELSE gen_random_uuid()::text END);
+                           UPDATE core.level SET building_id = $1 WHERE id = $3 $$`);
+      await admin.query(`CREATE FUNCTION public.${fn}_zone(uuid, uuid, text, uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+                           INSERT INTO core.zone (project_id, level_id, name, source_system, external_id)
+                           VALUES ($1, $2, 'via definer ' || gen_random_uuid()::text, $3, CASE WHEN $3 IS NULL THEN NULL ELSE gen_random_uuid()::text END);
+                           UPDATE core.zone SET level_id = $2 WHERE id = $4 $$`);
+      for (const sig of [`${fn}_lvl(uuid, text, uuid)`, `${fn}_zone(uuid, uuid, text, uuid)`]) {
+        await admin.query(`ALTER FUNCTION public.${sig} OWNER TO nexus_migrator`);
+        await admin.query(`GRANT EXECUTE ON FUNCTION public.${sig} TO nexus_api, nexus_worker`);
+      }
+      const lvl = (c: pg.Client, buildingId: string, source: string | null, move: string = none) =>
+        sqlState(c.query(`SELECT public.${fn}_lvl($1, $2, $3)`, [buildingId, source, move]));
+      const zn = (c: pg.Client, projectId: string, levelId: string | null, source: string | null, move: string = none) =>
+        sqlState(c.query(`SELECT public.${fn}_zone($1, $2, $3, $4)`, [projectId, levelId, source, move]));
+
+      for (const w of [worker, entraWorker]) {
+        // Level: the worker places one only in a building of the model.
+        expect(await sqlState(bimLevel(w, manual))).toBe('42501');
+        expect(await sqlState(bimLevel(w, other))).toBe('42501');
+        expect(await sqlState(bimLevel(w, model))).toBeUndefined();
+        // Zone: on a level of a building of the model, in the zone's own project; or on no level.
+        expect(await sqlState(bimZone(w, p, manualLevel))).toBe('42501');
+        expect(await sqlState(bimZone(w, p, foreignLevel))).toBe('23514');
+        expect(await sqlState(bimZone(w, p, modelLevel))).toBeUndefined();
+        expect(await sqlState(bimZone(w, p, null))).toBeUndefined();
+        // Moving a zone (the worker's own column level_id) is checked the same way.
+        expect(await sqlState(w.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [modelZone, manualLevel]))).toBe('42501');
+        expect(await sqlState(w.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [modelZone, foreignLevel]))).toBe('23514');
+        expect(await sqlState(w.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [modelZone, modelLevel]))).toBeUndefined();
+        expect(await sqlState(w.query(`UPDATE core.zone SET level_id = NULL WHERE id = $1`, [modelZone]))).toBeUndefined();
+      }
+      // Moving a level: the worker has no grant on building_id, so through the definer function. Both ways.
+      expect(await sqlState(entraWorker.query(`UPDATE core.level SET building_id = $2 WHERE id = $1`, [modelLevel, model]))).toBe('42501');
+      expect(await lvl(entraWorker, manual, 'bim')).toBe('42501');
+      expect(await lvl(entraWorker, model, 'bim', modelLevel)).toBeUndefined(); // the same building: not a move
+      const model2 = await one(admin, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Tower 2', 'bim', $2) RETURNING id`, [p, tag()]);
+      const moving = await one(admin, `INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'Moving', 'bim', $2) RETURNING id`, [model, tag()]);
+      expect(await lvl(entraWorker, model2, 'bim', moving)).toBeUndefined();
+      expect(await lvl(entraWorker, model, 'bim', manualLevel)).toBe('42501'); // not its row
+      const mv = `spatial_move_${tag()}`;
+      await admin.query(`CREATE FUNCTION public.${mv}(uuid, uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+                         AS $$ UPDATE core.level SET building_id = $2 WHERE id = $1 $$`);
+      await admin.query(`ALTER FUNCTION public.${mv}(uuid, uuid) OWNER TO nexus_migrator`);
+      await admin.query(`GRANT EXECUTE ON FUNCTION public.${mv}(uuid, uuid) TO nexus_api, nexus_worker`);
+      try {
+        const move = (c: pg.Client, levelId: string, buildingId: string) => sqlState(c.query(`SELECT public.${mv}($1, $2)`, [levelId, buildingId]));
+        expect(await move(entraWorker, moving, manual)).toBe('42501'); // out of the model
+        expect(await move(entraWorker, moving, other)).toBe('42501');
+        expect(await move(entraWorker, moving, model)).toBeUndefined();
+        // The API: a level that is not from the model never goes into a building of the model; elsewhere it passes.
+        expect(await move(entraApi, manualLevel, model)).toBe('42501');
+        expect(await move(entraApi, manualLevel, other)).toBeUndefined();
+        expect(await move(entraApi, manualLevel, manual)).toBeUndefined();
+        // The administrator passes both.
+        expect(await move(admin, manualLevel, model)).toBeUndefined();
+        expect(await move(admin, manualLevel, manual)).toBeUndefined();
+      } finally {
+        await admin.query(`DROP FUNCTION public.${mv}(uuid, uuid)`);
+      }
+      // The API, at INSERT (through the definer function: it has no grant).
+      expect(await lvl(entraApi, model, null)).toBe('42501');
+      expect(await lvl(entraApi, manual, null)).toBeUndefined();
+      const plainZone = await zone(admin, p, null, `Plain ${tag()}`);
+      expect(await zn(entraApi, p, modelLevel, null)).toBe('42501');
+      expect(await zn(entraApi, p, manualLevel, null, plainZone)).toBeUndefined();
+      expect(await zn(entraApi, p, foreignLevel, null)).toBe('23514');
+      expect(await zn(entraWorker, p, manualLevel, 'bim')).toBe('42501');
+      expect(await zn(entraWorker, p, modelLevel, 'bim', modelZone)).toBeUndefined();
+      // For every session, the administrator too: a zone and its level are in one project (Q456). Both ways.
+      expect(await sqlState(zone(admin, p, foreignLevel, `Z ${tag()}`))).toBe('23514');
+      expect(await sqlState(zone(admin, q, foreignLevel, `Z ${tag()}`))).toBeUndefined();
+      expect(await sqlState(admin.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [plainZone, foreignLevel]))).toBe('23514');
+      expect(await sqlState(admin.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [plainZone, manualLevel]))).toBeUndefined();
+      expect(await sqlState(admin.query(`UPDATE core.zone SET project_id = $2 WHERE id = $1`, [plainZone, q]))).toBe('23514');
+      // A parent made by the same statement cannot be seen, so a service session is refused; the administrator is not.
+      const both = `WITH b AS (INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Same statement', 'bim', $2) RETURNING id)
+                    INSERT INTO core.level (building_id, name, source_system, external_id) SELECT id, 'L', 'bim', $3 FROM b`;
+      expect(await sqlState(worker.query(both, [p, tag(), tag()]))).toBe('42501');
+      expect(await sqlState(admin.query(both, [p, tag(), tag()]))).toBeUndefined();
+
+      // ---- The worker never writes the source 'legacy' (review L4). ----
+      const lv = await one(admin, `INSERT INTO core.level (building_id, name, elevation_m, elevation_source, source_system, external_id)
+                                   VALUES ($1, 'Old', 3, 'legacy', 'bim', $2) RETURNING id`, [model, tag()]);
+      for (const w of [worker, entraWorker]) {
+        expect(await sqlState(w.query(`INSERT INTO core.level (building_id, name, elevation_m, elevation_source, source_system, external_id)
+                                       VALUES ($1, 'New', 3, 'legacy', 'bim', $2)`, [model, tag()]))).toBe('42501');
+        expect(await sqlState(w.query(`UPDATE core.level SET elevation_m = 4, elevation_source = 'legacy' WHERE id = $1`, [modelLevel]))).toBe('42501');
+        // A level that is 'legacy' already is still the worker's to rename; the model's value then replaces it.
+        expect(await sqlState(w.query(`UPDATE core.level SET name = 'Old level' WHERE id = $1`, [lv]))).toBeUndefined();
+      }
+      expect(await sqlState(worker.query(`UPDATE core.level SET elevation_m = 3.2, elevation_source = 'model' WHERE id = $1`, [lv]))).toBeUndefined();
+      expect(await sqlState(worker.query(`UPDATE core.level SET elevation_source = 'legacy' WHERE id = $1`, [lv]))).toBe('42501');
+      expect(await sqlState(admin.query(`UPDATE core.level SET elevation_source = 'legacy' WHERE id = $1`, [lv]))).toBeUndefined();
     } finally {
       await admin.query(`REVOKE USAGE ON SCHEMA public FROM nexus_api, nexus_worker`);
       await admin.query(`DROP FUNCTION IF EXISTS public.${fn}(uuid, uuid, uuid)`);
+      await admin.query(`DROP FUNCTION IF EXISTS public.${fn}_lvl(uuid, text, uuid)`);
+      await admin.query(`DROP FUNCTION IF EXISTS public.${fn}_zone(uuid, uuid, text, uuid)`);
       await entraWorker.end();
       await entraApi.end();
       await admin.query(`DROP ROLE "${wLogin}"`);
@@ -513,38 +636,84 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     }
   });
 
-  it('API: cannot write the shape, an elevation or a height, at INSERT or at UPDATE', async () => {
+  it('API: reads buildings and levels and writes nothing on them, at INSERT or at UPDATE (L8)', async () => {
     const p = await project();
     const b = await building(admin, p, 'Tower');
     const l = await level(admin, b, 'L01');
+    expect((await api.query(`SELECT name FROM core.building WHERE id = $1 UNION ALL SELECT name FROM core.level WHERE id = $2`, [b, l])).rowCount).toBe(2);
     for (const sql of [
       `footprint = '${POLYGON}', footprint_source = 'model', footprint_kind = 'outline'`,
-      `footprint_missing_reason = 'not_read_yet'`,
+      `footprint_missing_reason = 'no_georeference'`,
       `base_elevation_m = 1`,
       `height_m = 10`,
       `shape_updated_at = now()`,
+      `name = 'Tower 2'`,
+      `code = 'T'`,
+      `bim_ref = '{}'`,
+      `retired_at = now()`,
     ]) {
       expect(await sqlState(api.query(`UPDATE core.building SET ${sql} WHERE id = $1`, [b])), sql).toBe('42501');
     }
-    for (const sql of [`elevation_m = 3, elevation_source = 'model'`, `elevation_source = NULL`, `height_m = 3`]) {
+    for (const sql of [`elevation_m = 3, elevation_source = 'model'`, `elevation_source = NULL`, `height_m = 3`, `name = 'G'`, `sort_order = 2`, `retired_at = now()`]) {
       expect(await sqlState(api.query(`UPDATE core.level SET ${sql} WHERE id = $1`, [l])), sql).toBe('42501');
     }
     expect(await sqlState(api.query(`INSERT INTO core.building (project_id, name, height_m) VALUES ($1, 'Annex', 10)`, [p]))).toBe('42501');
+    expect(await sqlState(api.query(`INSERT INTO core.building (project_id, name, code) VALUES ($1, 'Annex', 'AX')`, [p]))).toBe('42501');
     expect(
       await sqlState(api.query(`INSERT INTO core.level (building_id, name, elevation_m, elevation_source) VALUES ($1, 'L02', 3, 'model')`, [b])),
     ).toBe('42501');
-    expect(await sqlState(api.query(`INSERT INTO core.level (building_id, name, height_m) VALUES ($1, 'L02', 3)`, [b]))).toBe('42501');
-    // Its phase 1 columns still work (Q459 asks whether they should).
-    const annex = await one(api, `INSERT INTO core.building (project_id, name, code) VALUES ($1, 'Annex', 'AX') RETURNING id`, [p]);
-    await api.query(`UPDATE core.building SET name = 'Annex 2' WHERE id = $1`, [annex]);
-    const l2 = await one(api, `INSERT INTO core.level (building_id, name, sort_order) VALUES ($1, 'L02', 2) RETURNING id`, [b]);
-    await api.query(`UPDATE core.level SET name = 'L02a', retired_at = now() WHERE id = $1`, [l2]);
+    expect(await sqlState(api.query(`INSERT INTO core.level (building_id, name, sort_order) VALUES ($1, 'L02', 2)`, [b]))).toBe('42501');
+    for (const t of ['core.building', 'core.level']) {
+      expect(await sqlState(api.query(`DELETE FROM ${t}`))).toBe('42501');
+    }
+  });
+
+  it('reads use the plain partial indexes, on a few thousand rows (M2)', async () => {
+    const t = tag();
+    const projects = (
+      await admin.query<{ id: string }>(`INSERT INTO core.project (name) SELECT 'Plan ' || $1 || ' ' || g FROM generate_series(1, 40) g RETURNING id`, [t])
+    ).rows.map((r) => r.id);
+    await admin.query(
+      `INSERT INTO core.building (project_id, name, source_system, external_id)
+       SELECT p, 'B' || g, 'bim', gen_random_uuid()::text FROM unnest($1::uuid[]) p, generate_series(1, 100) g`,
+      [projects],
+    );
+    await admin.query(
+      `INSERT INTO core.level (building_id, name, source_system, external_id)
+       SELECT id, 'L01', 'bim', gen_random_uuid()::text FROM core.building WHERE project_id = ANY($1)`,
+      [projects],
+    );
+    await admin.query(
+      `INSERT INTO core.zone (project_id, level_id, name, source_system, external_id)
+       SELECT b.project_id, l.id, 'Room', 'bim', gen_random_uuid()::text
+         FROM core.level l JOIN core.building b ON b.id = l.building_id WHERE b.project_id = ANY($1)`,
+      [projects],
+    );
+    await admin.query(`ANALYZE core.building, core.level, core.zone`);
+    const pick = (
+      await admin.query<{ project_id: string; building_id: string; level_id: string }>(
+        `SELECT b.project_id, b.id AS building_id, l.id AS level_id FROM core.building b JOIN core.level l ON l.building_id = b.id
+          WHERE b.project_id = $1 LIMIT 1`,
+        [projects[7]],
+      )
+    ).rows[0]!;
+    expect((await admin.query(`SELECT 1 FROM core.zone WHERE project_id = ANY($1)`, [projects])).rowCount).toBe(4000);
+    // The literal values are in the text, so the planner sees them (a parameter could get a generic plan).
+    const plan = async (sql: string): Promise<string> =>
+      (await admin.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`)).rows.map((r) => r['QUERY PLAN']).join('\n');
+    expect(await plan(`SELECT * FROM core.building WHERE project_id = '${pick.project_id}' AND retired_at IS NULL`)).toMatch(/building_live_project_idx/);
+    expect(await plan(`SELECT * FROM core.level WHERE building_id = '${pick.building_id}' AND retired_at IS NULL`)).toMatch(/level_live_building_idx/);
+    expect(await plan(`SELECT * FROM core.zone WHERE project_id = '${pick.project_id}' AND retired_at IS NULL`)).toMatch(/zone_live_project_level_idx/);
+    expect(await plan(`SELECT * FROM core.zone WHERE level_id = '${pick.level_id}' AND retired_at IS NULL`)).toMatch(/zone_live_level_idx/);
+    expect(
+      await plan(`SELECT * FROM core.zone WHERE project_id = '${pick.project_id}' AND level_id = '${pick.level_id}' AND retired_at IS NULL`),
+    ).toMatch(/zone_live_(project_level|level)_idx/);
   });
 
   it('zones: the worker syncs them by its columns and retires them; the API only reads', async () => {
     const p = await project();
-    const b = await building(admin, p, 'Tower');
-    const l = await level(admin, b, 'L01');
+    const b = await one(admin, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Tower', 'bim', $2) RETURNING id`, [p, tag()]);
+    const l = await one(admin, `INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'L01', 'bim', $2) RETURNING id`, [b, tag()]);
     const z = await one(
       worker,
       `INSERT INTO core.zone (project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
@@ -619,8 +788,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
       expect(await spatialShape(c)).toEqual(before);
       await c.query(`UPDATE core.building SET name = 'Tower 2', source_system = NULL, external_id = NULL WHERE id = $1`, [twin]);
 
-      // 4. A row that names the source system bim: the foreign key keeps it.
-      expect(await sqlState(down())).toBe('23503');
+      // 4. A row of a model (source system bim): refused with a message of its own.
+      const refusal = (await down().then(
+        () => undefined,
+        (e: unknown) => e,
+      )) as { code?: string; message?: string } | undefined;
+      expect(refusal?.code).toBe('23503');
+      expect(refusal?.message).toMatch(/buildings, levels or zones of a model exist/);
       // Every refusal left the whole run undone: 0029 is still there too.
       expect(await spatialShape(c)).toEqual(before);
       expect((await c.query(`SELECT to_regclass('bim.model') IS NOT NULL AS there`)).rows[0]).toEqual({ there: true });
@@ -651,6 +825,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
           'core.zone: UNIQUE (source_system, external_id)',
         ],
         liveIndexes: [],
+        readIndexes: [],
         entityTypes: AFTER.entityTypes,
         bimSource: [],
         newColumns: [],
@@ -693,6 +868,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
       await c.query(`GRANT INSERT, UPDATE ON core.zone TO nexus_api`);
       await c.query(`GRANT INSERT ON core.building, core.level TO nexus_api`);
       await c.query(`GRANT UPDATE (elevation_m) ON core.level TO nexus_api`);
+      await c.query(`GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api`);
       await c.query('SET ROLE nexus_migrator');
       await applyRoles(c);
       await applyRoles(c);

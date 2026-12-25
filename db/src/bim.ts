@@ -4,22 +4,27 @@ import type { BimModel, BimModelVersion, CoreBuilding, CoreLevel, CoreZone } fro
 /**
  * What the worker may write to the model registry (schema `bim`, migration 0029) and to the spatial tables
  * (migration 0028); docs/06 section 3 items 21 and 22. ADR 0026: these are read copies that the worker fills from the
- * model. The API has SELECT only, so there is no API write type. The column grants and the trigger
- * `model_version_guard` refuse anything else at run time (42501); these types make a wrong insert or update fail at
+ * model. The API has SELECT only on all of them, so there is no API write type. The column grants and the triggers
+ * `model_guard`, `model_version_guard` and `spatial_source_guard` refuse anything else at run time (42501); these
+ * types make a wrong insert or update fail at
  * compile time first. They follow the grants column by column (`db/test/bim.test.ts` and
  * `db/test/spatial-phase2.test.ts` check the grants, `db/test/bim-types.test.ts` these types).
  *
  * Nobody deletes: a model, a version and a zone are retired.
  */
 
-/** A model. Never `created_at` or `updated_at` (no backdating); `kind`, the project and the source key never change. */
+/**
+ * A model. Never `created_at` or `updated_at` (no backdating); `kind`, the project and the source key never change.
+ * The source key is required. `building_id` is a building of the model (source system `bim`) of the same project.
+ * There is no pointer to the current version: it is the model's one `ready` version.
+ */
 export type BimModelWorkerInsert = Pick<
   Insertable<BimModel>,
   'id' | 'project_id' | 'building_id' | 'name' | 'source_system' | 'external_id'
 > & {
   kind: 'building' | 'site';
 };
-export type BimModelWorkerUpdate = Pick<Updateable<BimModel>, 'building_id' | 'name' | 'current_version_id' | 'retired_at'>;
+export type BimModelWorkerUpdate = Pick<Updateable<BimModel>, 'building_id' | 'name' | 'retired_at'>;
 
 /** A new version is always `syncing`: there is no `status` here. What was read from the source never changes afterwards. */
 export type BimModelVersionWorkerInsert = Pick<
@@ -31,7 +36,8 @@ export type BimModelVersionWorkerInsert = Pick<
 /**
  * The steps of the sync: `syncing` to `ready`, `failed` or `retired`; `failed` back to `syncing` or to `retired`;
  * `ready` to `superseded` or `retired`; `superseded` to `ready` (the newest version is gone from the source) or
- * `retired`. The trigger checks the step itself.
+ * `retired`. The trigger checks the step itself. `retired_at` is set exactly when the status is `retired`. Only a
+ * `failed` version has a `failure_reason` (it stays when that version is retired): clear it on `failed` to `syncing`.
  */
 export type BimModelVersionWorkerUpdate = Pick<Updateable<BimModelVersion>, 'failure_reason' | 'ready_at' | 'retired_at'> & {
   status?: 'syncing' | 'ready' | 'failed' | 'superseded' | 'retired';
@@ -56,11 +62,16 @@ export type LevelWorkerInsert = Pick<
 };
 export type LevelWorkerUpdate = Pick<Updateable<CoreLevel>, 'name' | 'sort_order' | 'bim_ref' | 'retired_at'> & LevelShapeWorkerUpdate;
 
-/** The shape of a building, read from the model. Never its project or its identity. */
+/**
+ * The shape of a building, read from the model. Never its project or its identity. No outline and no
+ * `footprint_missing_reason` means "not read yet": the API says so, nothing stores it. The 64 KB limit of `footprint`
+ * is measured on the jsonb text form PostgreSQL stores: simplify the outline until it fits, never fail on the size.
+ */
 export type BuildingShapeWorkerUpdate = Pick<
   Updateable<CoreBuilding>,
-  'footprint' | 'footprint_missing_reason' | 'base_elevation_m' | 'height_m' | 'shape_updated_at' | 'shape_source_version_id'
+  'footprint' | 'base_elevation_m' | 'height_m' | 'shape_updated_at' | 'shape_source_version_id'
 > & {
+  footprint_missing_reason?: 'no_georeference' | 'outline_not_readable' | 'geometry_invalid' | 'too_far_from_project' | null;
   footprint_source?: 'model' | null;
   footprint_kind?: 'outline' | 'bounding_box' | null;
 };

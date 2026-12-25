@@ -26,14 +26,16 @@
 --     reads the shape from the model (P2-48). core.building gains
 --       - footprint                a GeoJSON Polygon or MultiPolygon in WGS 84 (longitude, latitude), at most 64 KB as
 --                                  text. The database checks only that it is an object of one of the two types; the
---                                  worker checks the geometry before it writes.
+--                                  worker checks the geometry before it writes. The 64 KB are measured on the text
+--                                  form that PostgreSQL stores (footprint::text), so the worker measures that form
+--                                  and simplifies the outline until it fits; it never fails on the size.
 --       - footprint_source         'model', the only source (ADR 0026). NULL exactly when the footprint is NULL.
 --       - footprint_kind           'outline' (the building's real outline) or 'bounding_box' (the model's box). NULL
 --                                  exactly when the footprint is NULL.
 --       - footprint_missing_reason why there is no outline: 'no_georeference', 'outline_not_readable',
---                                  'geometry_invalid', 'too_far_from_project' or 'not_read_yet'. NULL when there is an
---                                  outline. It may also be NULL with no outline (a building nothing has looked at).
---       - base_elevation_m         the ground level of the building, in metres.
+--                                  'geometry_invalid' or 'too_far_from_project'. NULL when there is an outline. NULL
+--                                  with no outline means "not read yet": the API says so, the worker never stores it.
+--       - base_elevation_m         the ground level of the building, in metres, from -1,000 to 10,000.
 --       - height_m                 the building's physical height: a size above its ground level, NOT an elevation.
 --                                  Above 0 and at most 1,000 m.
 --       - shape_updated_at         when the worker last wrote the shape.
@@ -63,29 +65,35 @@
 --       core.zone      INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
 --                      UPDATE (level_id, name, kind, boundary, bim_ref, retired_at)
 --     Never created_at, updated_at, or the identity or the source key of a row after the insert.
---   * nexus_api
---       core.zone      SELECT only: the INSERT and UPDATE of phase 1 are revoked.
---       core.level     loses UPDATE (elevation_m). Its INSERT becomes a column list without elevation_m,
---                      elevation_source and height_m.
---       core.building  its INSERT becomes a column list without the shape columns. No UPDATE on them.
---     The API keeps its phase 1 grants on the other columns of core.building and core.level, for rows that are not
---     from the model (Q495: the manual work of phase 1 stays until DATOMS sends sites).
+--   * nexus_api: SELECT only on the three tables. Its INSERT and UPDATE of phase 1 on core.building, core.level and
+--     core.zone are revoked: no route used them, and nobody enters project data (ADR 0026).
 --
 -- Guard. A grant cannot say "only these rows" and there is no row-level security (decided), so the trigger function
 -- core.spatial_source_guard does, on core.building, core.level and core.zone, for service sessions only (membership of
 -- nexus_api or nexus_worker and not of nexus_migrator, current_user or session_user: the 0011, 0020, 0023 and 0026
 -- pattern; SECURITY INVOKER, pinned search_path; SQLSTATE 42501):
 --   * a worker session writes only rows whose source_system is 'bim' (the new row, and the old row of an UPDATE);
---   * an API session never inserts, updates or retires a row whose source_system is 'bim'.
--- Migrator and superuser sessions pass untouched. A login in both roles is treated as the API.
+--   * an API session never inserts, updates or retires a row whose source_system is 'bim' (it has no grant either:
+--     the guard is defence in depth, also against a SECURITY DEFINER function);
+--   * the parent counts too. A level is placed (INSERT, or a change of building_id) only in a building of the model
+--     by the worker, and never in one by the API. A zone on a level follows that level's building the same way;
+--   * a worker session never writes elevation_source = 'legacy'.
+-- Migrator and superuser sessions pass these untouched. A login in both roles is treated as the API.
+-- One rule of the same function holds for EVERY session, an administrator too (SQLSTATE 23514): a zone on a level is
+-- in the project of that level's building (Q456).
+--
+-- Indexes for the reads (the name indexes leave out the rows of the model): building_live_project_idx (project_id),
+-- level_live_building_idx (building_id), zone_live_project_level_idx (project_id, level_id) and zone_live_level_idx
+-- (level_id), each WHERE retired_at IS NULL.
 --
 -- Down: puts the three table constraints back and drops the guard, zone.updated_at and the shape columns (every footprint and
 -- height and the source of every elevation is lost; the buildings, the levels and their elevations stay). It gives
 -- the API role its phase 1 grants back. It REFUSES, and changes nothing, while the data needs the new rules:
 --   - two rows that share a name under the old rule (a retired row and a live one, two zones on different levels, or
 --     two rows of the model with one name);
---   - any row that names the source system 'bim' (the foreign keys refuse the DELETE): buildings, levels and zones of
---     a model, a core.project_module row. Nothing is deleted to make the down pass.
+--   - any row that names the source system 'bim': buildings, levels and zones of a model (refused with a message of
+--     its own, SQLSTATE 23503), a core.project_module row (the foreign key refuses the DELETE). Nothing is deleted to
+--     make the down pass.
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -106,6 +114,12 @@ ALTER TABLE core.zone DROP CONSTRAINT zone_project_id_name_key;
 CREATE UNIQUE INDEX zone_live_name_uq ON core.zone (project_id, level_id, name) NULLS NOT DISTINCT
   WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 
+-- Plain indexes for the reads of a site layout (the unique name indexes above leave out the rows of the model).
+CREATE INDEX building_live_project_idx ON core.building (project_id) WHERE retired_at IS NULL;
+CREATE INDEX level_live_building_idx ON core.level (building_id) WHERE retired_at IS NULL;
+CREATE INDEX zone_live_project_level_idx ON core.zone (project_id, level_id) WHERE retired_at IS NULL;
+CREATE INDEX zone_live_level_idx ON core.zone (level_id) WHERE retired_at IS NULL;
+
 ALTER TABLE core.zone
   ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
 CREATE TRIGGER zone_touch BEFORE UPDATE ON core.zone
@@ -123,9 +137,10 @@ ALTER TABLE core.building
   ADD COLUMN footprint_kind text CONSTRAINT building_footprint_kind_chk CHECK (footprint_kind IN ('outline', 'bounding_box')),
   ADD COLUMN footprint_missing_reason text
     CONSTRAINT building_footprint_missing_reason_chk CHECK (
-      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project', 'not_read_yet')
+      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project')
     ),
-  ADD COLUMN base_elevation_m numeric(8,2),
+  ADD COLUMN base_elevation_m numeric(8,2)
+    CONSTRAINT building_base_elevation_chk CHECK (base_elevation_m BETWEEN -1000 AND 10000),
   ADD COLUMN height_m numeric(7,2) CONSTRAINT building_height_chk CHECK (height_m > 0 AND height_m <= 1000),
   ADD COLUMN shape_updated_at timestamptz,
   ADD CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL)),
@@ -148,7 +163,34 @@ DECLARE
   has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
   is_api boolean;
   is_worker boolean;
+  placed boolean := false;       -- this write places the row under a parent building
+  has_parent boolean := false;   -- that building was found
+  parent_source text;
+  parent_project uuid;
 BEGIN
+  -- The parent building: of a level when it is placed (INSERT, or building_id changes), of a zone when it is placed on
+  -- a level (INSERT, or level_id or project_id changes).
+  IF TG_TABLE_NAME = 'level' THEN
+    IF TG_OP = 'INSERT' OR NEW.building_id IS DISTINCT FROM OLD.building_id THEN
+      placed := true;
+      SELECT b.source_system INTO parent_source FROM core.building b WHERE b.id = NEW.building_id;
+      has_parent := FOUND;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'zone' THEN
+    IF NEW.level_id IS NOT NULL
+       AND (TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id) THEN
+      placed := true;
+      SELECT b.source_system, b.project_id INTO parent_source, parent_project
+        FROM core.level l JOIN core.building b ON b.id = l.building_id WHERE l.id = NEW.level_id;
+      has_parent := FOUND;
+      -- For EVERY session, an administrator too: a zone and its level are in one project (Q456).
+      IF has_parent AND parent_project IS DISTINCT FROM NEW.project_id THEN
+        RAISE EXCEPTION 'zone: the level of a zone is in a building of the zone''s own project (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+  END IF;
+
   is_api := to_regrole('nexus_api') IS NOT NULL AND (
     (pg_has_role(current_user, 'nexus_api', 'MEMBER')
      AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
@@ -172,6 +214,11 @@ BEGIN
       RAISE EXCEPTION '%: a row of the model (source system bim) is written by the worker only (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    -- A parent this statement cannot see (made by the same statement) is refused too: the rule must be checked.
+    IF placed AND (NOT has_parent OR parent_source IS NOT DISTINCT FROM 'bim') THEN
+      RAISE EXCEPTION '%: a building of the model takes only rows of the model, written by the worker (docs/06 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -179,6 +226,18 @@ BEGIN
      OR (TG_OP = 'UPDATE' AND OLD.source_system IS DISTINCT FROM 'bim') THEN
     RAISE EXCEPTION '%: the worker writes only rows of the model (source system bim; docs/06 section 3)', TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF placed AND (NOT has_parent OR parent_source IS DISTINCT FROM 'bim') THEN
+    RAISE EXCEPTION '%: the worker places a row only in a building of the model (docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_TABLE_NAME = 'level' THEN
+    -- 'legacy' marks an elevation stored before migration 0028. Nothing writes it afterwards.
+    IF NEW.elevation_source IS NOT DISTINCT FROM 'legacy'
+       AND (TG_OP = 'INSERT' OR OLD.elevation_source IS DISTINCT FROM 'legacy') THEN
+      RAISE EXCEPTION 'level: the worker writes an elevation with the source model, never legacy (docs/06 section 3)'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -195,10 +254,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN
     REVOKE INSERT, UPDATE ON core.zone FROM nexus_api;
     REVOKE UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone FROM nexus_api;
-    REVOKE UPDATE (elevation_m) ON core.level FROM nexus_api;
-    REVOKE INSERT ON core.building, core.level FROM nexus_api;
-    GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_api;
-    GRANT INSERT (id, building_id, name, sort_order, bim_ref, source_system, external_id) ON core.level TO nexus_api;
+    REVOKE INSERT, UPDATE ON core.building, core.level FROM nexus_api;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
     GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
@@ -230,6 +286,12 @@ BEGIN
     RAISE EXCEPTION '0028_spatial_phase2 down: buildings, levels or zones share a name under the old rule (a retired row and a live one, or zones on two levels). Nothing was changed.'
       USING ERRCODE = 'unique_violation';
   END IF;
+  IF EXISTS (SELECT 1 FROM core.building WHERE source_system = 'bim')
+     OR EXISTS (SELECT 1 FROM core.level WHERE source_system = 'bim')
+     OR EXISTS (SELECT 1 FROM core.zone WHERE source_system = 'bim') THEN
+    RAISE EXCEPTION '0028_spatial_phase2 down: buildings, levels or zones of a model exist (source system bim), and the down deletes that source system. Nothing was changed.'
+      USING ERRCODE = 'foreign_key_violation';
+  END IF;
 END $$;
 
 -- The roles first: a column grant goes with its column, the others are taken back or given back by name.
@@ -246,10 +308,9 @@ BEGIN
     REVOKE UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone FROM nexus_worker;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN
-    REVOKE INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building FROM nexus_api;
-    REVOKE INSERT (id, building_id, name, sort_order, bim_ref, source_system, external_id) ON core.level FROM nexus_api;
     GRANT INSERT ON core.building, core.level, core.zone TO nexus_api;
-    GRANT UPDATE (elevation_m) ON core.level TO nexus_api;
+    GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
+    GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
     GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_api;
   END IF;
 END $$;
@@ -267,6 +328,10 @@ ALTER TABLE core.building
 DROP TRIGGER zone_touch ON core.zone;
 ALTER TABLE core.zone DROP COLUMN updated_at;
 
+DROP INDEX core.zone_live_level_idx;
+DROP INDEX core.zone_live_project_level_idx;
+DROP INDEX core.level_live_building_idx;
+DROP INDEX core.building_live_project_idx;
 DROP INDEX core.zone_live_name_uq;
 ALTER TABLE core.zone ADD CONSTRAINT zone_project_id_name_key UNIQUE (project_id, name);
 DROP INDEX core.level_live_name_uq;

@@ -484,9 +484,10 @@ CREATE TABLE core.building (
   footprint_kind    text CONSTRAINT building_footprint_kind_chk CHECK (footprint_kind IN ('outline', 'bounding_box')),
   footprint_missing_reason text    -- why there is no outline; NULL when there is one
                     CONSTRAINT building_footprint_missing_reason_chk CHECK (
-                      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project', 'not_read_yet')
+                      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project')
                     ),
-  base_elevation_m  numeric(8,2),  -- the ground level, metres
+  base_elevation_m  numeric(8,2)   -- the ground level, metres
+                    CONSTRAINT building_base_elevation_chk CHECK (base_elevation_m BETWEEN -1000 AND 10000),
   -- The building's physical height: a size above its ground level, not an elevation.
   height_m          numeric(7,2) CONSTRAINT building_height_chk CHECK (height_m > 0 AND height_m <= 1000),
   shape_updated_at  timestamptz,
@@ -542,8 +543,15 @@ CREATE UNIQUE INDEX zone_live_name_uq ON core.zone (project_id, level_id, name) 
 CREATE TRIGGER zone_touch BEFORE UPDATE ON core.zone
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
+-- Plain indexes for the reads of a site layout (the unique name indexes leave out the rows of the model; migration 0028).
+CREATE INDEX building_live_project_idx ON core.building (project_id) WHERE retired_at IS NULL;
+CREATE INDEX level_live_building_idx ON core.level (building_id) WHERE retired_at IS NULL;
+CREATE INDEX zone_live_project_level_idx ON core.zone (project_id, level_id) WHERE retired_at IS NULL;
+CREATE INDEX zone_live_level_idx ON core.zone (level_id) WHERE retired_at IS NULL;
+
 -- Who may write which spatial row (migration 0028; service sessions only, like the other guards): a worker session
--- writes only rows of the model (source_system 'bim'); an API session never writes one.
+-- writes only rows of the model (source_system 'bim') and places them only in a building of the model; an API session
+-- never writes one. For every session: a zone on a level is in the project of that level's building.
 CREATE FUNCTION core.spatial_source_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -552,7 +560,34 @@ DECLARE
   has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
   is_api boolean;
   is_worker boolean;
+  placed boolean := false;       -- this write places the row under a parent building
+  has_parent boolean := false;   -- that building was found
+  parent_source text;
+  parent_project uuid;
 BEGIN
+  -- The parent building: of a level when it is placed (INSERT, or building_id changes), of a zone when it is placed on
+  -- a level (INSERT, or level_id or project_id changes).
+  IF TG_TABLE_NAME = 'level' THEN
+    IF TG_OP = 'INSERT' OR NEW.building_id IS DISTINCT FROM OLD.building_id THEN
+      placed := true;
+      SELECT b.source_system INTO parent_source FROM core.building b WHERE b.id = NEW.building_id;
+      has_parent := FOUND;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'zone' THEN
+    IF NEW.level_id IS NOT NULL
+       AND (TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id) THEN
+      placed := true;
+      SELECT b.source_system, b.project_id INTO parent_source, parent_project
+        FROM core.level l JOIN core.building b ON b.id = l.building_id WHERE l.id = NEW.level_id;
+      has_parent := FOUND;
+      -- For EVERY session, an administrator too: a zone and its level are in one project (Q456).
+      IF has_parent AND parent_project IS DISTINCT FROM NEW.project_id THEN
+        RAISE EXCEPTION 'zone: the level of a zone is in a building of the zone''s own project (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+  END IF;
+
   is_api := to_regrole('nexus_api') IS NOT NULL AND (
     (pg_has_role(current_user, 'nexus_api', 'MEMBER')
      AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
@@ -576,6 +611,11 @@ BEGIN
       RAISE EXCEPTION '%: a row of the model (source system bim) is written by the worker only (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    -- A parent this statement cannot see (made by the same statement) is refused too: the rule must be checked.
+    IF placed AND (NOT has_parent OR parent_source IS NOT DISTINCT FROM 'bim') THEN
+      RAISE EXCEPTION '%: a building of the model takes only rows of the model, written by the worker (docs/06 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -583,6 +623,18 @@ BEGIN
      OR (TG_OP = 'UPDATE' AND OLD.source_system IS DISTINCT FROM 'bim') THEN
     RAISE EXCEPTION '%: the worker writes only rows of the model (source system bim; docs/06 section 3)', TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF placed AND (NOT has_parent OR parent_source IS DISTINCT FROM 'bim') THEN
+    RAISE EXCEPTION '%: the worker places a row only in a building of the model (docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_TABLE_NAME = 'level' THEN
+    -- 'legacy' marks an elevation stored before migration 0028. Nothing writes it afterwards.
+    IF NEW.elevation_source IS NOT DISTINCT FROM 'legacy'
+       AND (TG_OP = 'INSERT' OR OLD.elevation_source IS DISTINCT FROM 'legacy') THEN
+      RAISE EXCEPTION 'level: the worker writes an elevation with the source model, never legacy (docs/06 section 3)'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -1993,8 +2045,11 @@ WHERE a.retired_at IS NULL
 -- delivery: 'arcgis_scene_layer', 'blob_glb' or 'none' until the Autodesk route ('aps_viewable', ADR 0025) is added by
 -- a later migration, which replaces model_version_delivery_chk and model_version_provider_ref_chk.
 -- provider_ref holds a credential NAME and never a token or a secret: only its four keys are accepted.
--- The guard trigger applies to service sessions only (members of nexus_api or nexus_worker that are not members of
--- nexus_migrator; current_user or session_user): only the worker writes a version, and only by the steps above.
+-- The current version of a model is its one 'ready' version (model_version_current_uq); bim.model has no pointer.
+-- The guards apply to service sessions only (members of nexus_api or nexus_worker that are not members of
+-- nexus_migrator; current_user or session_user): only the worker writes a model or a version, a version only by the
+-- steps above, and a failure_reason only on a failed version or one retired from failed. For every session, a
+-- model's building is a building of the model (source system bim).
 
 CREATE TABLE bim.model (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2002,15 +2057,13 @@ CREATE TABLE bim.model (
   building_id         uuid,
   kind                text NOT NULL CONSTRAINT model_kind_chk CHECK (kind IN ('building', 'site')),
   name                text NOT NULL CONSTRAINT model_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 300),
-  source_system       text REFERENCES core.source_system(code),
-  external_id         text CONSTRAINT model_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
-  current_version_id  uuid,
+  source_system       text NOT NULL REFERENCES core.source_system(code),
+  external_id         text NOT NULL CONSTRAINT model_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
   retired_at          timestamptz,
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT model_id_project_key UNIQUE (id, project_id),
   CONSTRAINT model_source_key UNIQUE (source_system, external_id),
-  CONSTRAINT model_source_pair_chk CHECK ((source_system IS NULL) = (external_id IS NULL)),
   CONSTRAINT model_site_no_building_chk CHECK (kind <> 'site' OR building_id IS NULL),
   CONSTRAINT model_building_project_fk FOREIGN KEY (building_id, project_id) REFERENCES core.building (id, project_id)
 );
@@ -2038,7 +2091,6 @@ CREATE TABLE bim.model_version (
   retired_at         timestamptz,
   CONSTRAINT model_version_model_no_key UNIQUE (model_id, version_no),
   CONSTRAINT model_version_model_source_key UNIQUE (model_id, source_version_id),
-  CONSTRAINT model_version_id_model_key UNIQUE (id, model_id),       -- target of bim.model.current_version_id
   CONSTRAINT model_version_id_project_key UNIQUE (id, project_id),   -- target of core.building.shape_source_version_id
   CONSTRAINT model_version_model_project_fk FOREIGN KEY (model_id, project_id) REFERENCES bim.model (id, project_id),
   -- A scene layer version names where the layer is hosted, with these keys only; every other version has none.
@@ -2050,18 +2102,51 @@ CREATE TABLE bim.model_version (
     END
   ),
   CONSTRAINT model_version_ready_chk CHECK (status NOT IN ('ready', 'superseded') OR ready_at IS NOT NULL),
-  CONSTRAINT model_version_retired_chk CHECK (status <> 'retired' OR retired_at IS NOT NULL)
+  CONSTRAINT model_version_retired_chk CHECK ((status = 'retired') = (retired_at IS NOT NULL)),
+  -- Only a failed version has a reason, or one that was retired from failed (the guard checks the "from failed").
+  CONSTRAINT model_version_failure_status_chk CHECK (failure_reason IS NULL OR status IN ('failed', 'retired'))
 );
 CREATE UNIQUE INDEX model_version_current_uq ON bim.model_version (model_id) WHERE status = 'ready';
 CREATE INDEX model_version_syncing_idx ON bim.model_version (created_at) WHERE status = 'syncing';   -- the sync's open work
 CREATE INDEX model_version_project_model_idx ON bim.model_version (project_id, model_id, version_no DESC);
 
-ALTER TABLE bim.model
-  ADD CONSTRAINT model_current_version_fk FOREIGN KEY (current_version_id, id) REFERENCES bim.model_version (id, model_id);
-
 ALTER TABLE core.building
   ADD CONSTRAINT building_shape_source_version_fk FOREIGN KEY (shape_source_version_id, project_id)
     REFERENCES bim.model_version (id, project_id);
+
+CREATE FUNCTION bim.model_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_api boolean;
+BEGIN
+  -- For EVERY session: the building of a model is a building of the model (the composite foreign key already says
+  -- it is in the model's project).
+  IF NEW.building_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.building_id IS DISTINCT FROM OLD.building_id) THEN
+    IF NOT EXISTS (SELECT 1 FROM core.building b WHERE b.id = NEW.building_id AND b.source_system = 'bim') THEN
+      RAISE EXCEPTION 'bim.model: the building of a model is a building of the model (source system bim; docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  -- Defence in depth: the API has no write grant. A login in both roles is treated as the API.
+  is_api := to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  IF is_api THEN
+    RAISE EXCEPTION 'bim.model: only the worker writes a model (ADR 0026; docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER model_guard BEFORE INSERT OR UPDATE ON bim.model
+  FOR EACH ROW EXECUTE FUNCTION bim.model_guard();
 
 CREATE FUNCTION bim.model_version_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -2100,6 +2185,14 @@ BEGIN
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     RETURN NEW;
+  END IF;
+
+  -- A reason belongs to a failed version, and stays on one that was retired from failed. Nothing else carries one.
+  IF NEW.failure_reason IS NOT NULL AND NEW.status <> 'failed'
+     AND NOT (NEW.status = 'retired' AND OLD.status IN ('failed', 'retired')
+              AND NEW.failure_reason IS NOT DISTINCT FROM OLD.failure_reason) THEN
+    RAISE EXCEPTION 'bim.model_version: only a failed version has a failure reason (status "%"; docs/06 section 3)', NEW.status
+      USING ERRCODE = 'insufficient_privilege';
   END IF;
 
   IF NEW.status = OLD.status THEN

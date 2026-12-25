@@ -56,7 +56,7 @@ const EXPECTED_GRANTS = [
   {
     who: 'nexus_worker bim.model', usage: true, sel: true, whole_table: false, del: false,
     insert_cols: 'id project_id building_id kind name source_system external_id',
-    update_cols: 'building_id name current_version_id retired_at',
+    update_cols: 'building_id name retired_at',
   },
   {
     who: 'nexus_worker bim.model_version', usage: true, sel: true, whole_table: false, del: false,
@@ -117,7 +117,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
   /** A version put in a status by the administrator (who passes the guard), with the times its checks ask for. */
   const versionIn = async (modelId: string, projectId: string, status: string): Promise<string> => {
     const v = await version(admin, modelId, projectId);
-    await admin.query(`UPDATE bim.model_version SET status = $2, ready_at = now(), retired_at = now() WHERE id = $1`, [v, status]);
+    await admin.query(
+      `UPDATE bim.model_version SET status = $2, ready_at = now(), retired_at = CASE WHEN $2 = 'retired' THEN now() END WHERE id = $1`,
+      [v, status],
+    );
     return v;
   };
   const statusOf = async (versionId: string): Promise<string> =>
@@ -166,9 +169,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         'building_id uuid',
         'kind text NOT NULL',
         'name text NOT NULL',
-        'source_system text',
-        'external_id text',
-        'current_version_id uuid',
+        'source_system text NOT NULL',
+        'external_id text NOT NULL',
         `retired_at ${ts}`,
         `created_at ${ts} NOT NULL DEFAULT now()`,
         `updated_at ${ts} NOT NULL DEFAULT now()`,
@@ -194,8 +196,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     ).toBe(0);
     expect((await admin.query(`SELECT 1 FROM core.setting WHERE key LIKE 'bim.%'`)).rowCount).toBe(0);
     expect(
-      (await admin.query(`SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace`)).rows,
-    ).toEqual([{ proname: 'model_version_guard' }]);
+      (await admin.query(`SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace ORDER BY 1`)).rows,
+    ).toEqual([{ proname: 'model_guard' }, { proname: 'model_version_guard' }]);
+    // The current version is the one 'ready' version: the model keeps no pointer to it (review L1).
+    expect(
+      (await admin.query(`SELECT conname::text FROM pg_constraint WHERE conrelid = 'bim.model'::regclass AND confrelid = 'bim.model_version'::regclass`)).rows,
+    ).toEqual([]);
   });
 
   it('has the indexes of the design and nothing else', async () => {
@@ -210,7 +216,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         'UNIQUE model_pkey ON bim.model USING btree (id)',
         'UNIQUE model_source_key ON bim.model USING btree (source_system, external_id)',
         "UNIQUE model_version_current_uq ON bim.model_version USING btree (model_id) WHERE (status = 'ready'::text)",
-        'UNIQUE model_version_id_model_key ON bim.model_version USING btree (id, model_id)',
         'UNIQUE model_version_id_project_key ON bim.model_version USING btree (id, project_id)',
         'UNIQUE model_version_model_no_key ON bim.model_version USING btree (model_id, version_no)',
         'UNIQUE model_version_model_source_key ON bim.model_version USING btree (model_id, source_version_id)',
@@ -224,7 +229,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
   it('grants the worker exactly its columns and the API nothing but SELECT; nobody may delete or truncate', async () => {
     expect(await grants(admin)).toEqual(EXPECTED_GRANTS);
     const { rows } = await admin.query(
-      `SELECT r, has_function_privilege(r, 'bim.model_version_guard()', 'EXECUTE') AS x
+      `SELECT r, has_function_privilege(r, 'bim.model_version_guard()', 'EXECUTE')
+                 OR has_function_privilege(r, 'bim.model_guard()', 'EXECUTE') AS x
          FROM unnest(ARRAY['nexus_api', 'nexus_worker', 'public']) AS r ORDER BY r`,
     );
     expect(rows).toEqual([
@@ -248,9 +254,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     expect(await sqlState(model(admin, p, { kind: 'campus' }))).toBe('23514');
     expect(await sqlState(model(admin, p, { name: '' }))).toBe('23514');
     expect(await sqlState(model(admin, p, { name: 'x'.repeat(301) }))).toBe('23514');
-    // The source key: both or neither, never empty, and one model per source file.
-    expect(await sqlState(model(admin, p, { external_id: null }))).toBe('23514');
-    expect(await sqlState(model(admin, p, { source_system: null }))).toBe('23514');
+    // The source key: always there (review L5), never empty, and one model per source file.
+    expect(await sqlState(model(admin, p, { external_id: null }))).toBe('23502');
+    expect(await sqlState(model(admin, p, { source_system: null }))).toBe('23502');
     expect(await sqlState(model(admin, p, { external_id: '' }))).toBe('23514');
     expect(await sqlState(model(admin, p, { source_system: 'no-such-source' }))).toBe('23503');
     await model(admin, p, { external_id: 'file-1', name: 'Tower' });
@@ -296,17 +302,72 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
 
     // The reason is a fixed code. The times go with the status.
     expect(await sqlState(admin.query(`UPDATE bim.model_version SET failure_reason = 'Not a code!' WHERE id = $1`, [v]))).toBe('23514');
+    // Only a failed version has a reason, or a retired one (review L2).
+    expect(await sqlState(admin.query(`UPDATE bim.model_version SET failure_reason = 'viewable_failed' WHERE id = $1`, [v]))).toBe('23514');
     await admin.query(`UPDATE bim.model_version SET status = 'failed', failure_reason = 'viewable_failed' WHERE id = $1`, [v]);
+    expect(await sqlState(setStatus(admin, v, 'syncing'))).toBe('23514');
+    expect(await sqlState(setStatus(admin, v, 'ready', ', ready_at = now()'))).toBe('23514');
+    expect(await sqlState(setStatus(admin, v, 'superseded', ', ready_at = now()'))).toBe('23514');
+    await setStatus(admin, v, 'retired', ', retired_at = now()'); // retired from failed keeps its reason
+    await setStatus(admin, v, 'failed', ', retired_at = NULL, failure_reason = NULL'); // a failed version may have none
+    // retired_at is set exactly when the status is retired.
+    expect(await sqlState(setStatus(admin, v, 'retired'))).toBe('23514');
+    expect(await sqlState(admin.query(`UPDATE bim.model_version SET retired_at = now() WHERE id = $1`, [v]))).toBe('23514');
+    await setStatus(admin, v, 'retired', ', retired_at = now()');
+    expect(await sqlState(setStatus(admin, v, 'syncing'))).toBe('23514');
+    await setStatus(admin, v, 'syncing', ', retired_at = NULL');
     expect(await sqlState(setStatus(admin, v, 'ready'))).toBe('23514');
     expect(await sqlState(setStatus(admin, v, 'superseded'))).toBe('23514');
-    expect(await sqlState(setStatus(admin, v, 'retired'))).toBe('23514');
     await setStatus(admin, v, 'ready', ', ready_at = now()');
-    // One current version per model; the model's current version is one of its own.
+    // One current version per model: the one 'ready' version. The model keeps no pointer to it (review L1).
     const second = await version(admin, m, p);
     expect(await sqlState(setStatus(admin, second, 'ready', ', ready_at = now()'))).toBe('23505');
-    const foreign = await version(admin, m2, p);
-    expect(await sqlState(admin.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, foreign]))).toBe('23503');
-    await admin.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v]);
+    expect(
+      (await admin.query(`SELECT id FROM bim.model_version WHERE model_id = $1 AND status = 'ready'`, [m])).rows,
+    ).toEqual([{ id: v }]);
+  });
+
+  it('bim.model: its building is a building of the model, for every session; only the worker writes a model (M4)', async () => {
+    const p = await project();
+    const bim = await building(p);
+    const bim2 = await building(p);
+    const manual = await one(admin, `INSERT INTO core.building (project_id, name) VALUES ($1, $2) RETURNING id`, [p, `Manual ${tag()}`]);
+    const other = await one(
+      admin, `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, $2, 'datoms', $2) RETURNING id`, [p, `D ${tag()}`],
+    );
+    // Both ways, at INSERT and at UPDATE, for the administrator, the worker role and a worker login.
+    for (const c of [admin, worker, entraWorker]) {
+      expect(await sqlState(model(c, p, { building_id: manual }))).toBe('23514');
+      expect(await sqlState(model(c, p, { building_id: other }))).toBe('23514');
+      const m = await model(c, p);
+      expect(await sqlState(c.query(`UPDATE bim.model SET building_id = $2 WHERE id = $1`, [m, manual]))).toBe('23514');
+      expect(await sqlState(c.query(`UPDATE bim.model SET building_id = $2 WHERE id = $1`, [m, other]))).toBe('23514');
+      await c.query(`UPDATE bim.model SET building_id = NULL, name = 'No building' WHERE id = $1`, [m]);
+    }
+    const m = await model(worker, p, { building_id: bim });
+    await worker.query(`UPDATE bim.model SET building_id = $2 WHERE id = $1`, [m, bim2]);
+    await admin.query(`UPDATE bim.model SET building_id = $2 WHERE id = $1`, [m, bim]);
+    // The check is made when the building is set: a write that leaves building_id alone is not checked again.
+    await admin.query(`UPDATE core.building SET source_system = NULL, external_id = NULL WHERE id = $1`, [bim]);
+    await admin.query(`UPDATE bim.model SET name = 'Renamed' WHERE id = $1`, [m]);
+    await admin.query(`UPDATE core.building SET source_system = 'bim', external_id = $2 WHERE id = $1`, [bim, tag()]);
+
+    // An API session through a SECURITY DEFINER function owned by the migrator: the guard still refuses it.
+    const fn = `bim_model_force_${tag()}`;
+    await admin.query(`CREATE FUNCTION public.${fn}(uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+                       AS $$ UPDATE bim.model SET name = 'forced' WHERE id = $1 $$`);
+    await admin.query(`ALTER FUNCTION public.${fn}(uuid) OWNER TO nexus_migrator`);
+    await admin.query(`GRANT EXECUTE ON FUNCTION public.${fn}(uuid) TO nexus_api, nexus_worker`);
+    await admin.query(`GRANT USAGE ON SCHEMA public TO nexus_api, nexus_worker`);
+    try {
+      expect(await sqlState(entraApi.query(`SELECT public.${fn}($1)`, [m]))).toBe('42501');
+      expect((await admin.query(`SELECT name FROM bim.model WHERE id = $1`, [m])).rows).toEqual([{ name: 'Renamed' }]);
+      await entraWorker.query(`SELECT public.${fn}($1)`, [m]);
+      expect((await admin.query(`SELECT name FROM bim.model WHERE id = $1`, [m])).rows).toEqual([{ name: 'forced' }]);
+    } finally {
+      await admin.query(`REVOKE USAGE ON SCHEMA public FROM nexus_api, nexus_worker`);
+      await admin.query(`DROP FUNCTION public.${fn}(uuid)`);
+    }
   });
 
   it('worker: makes a model and a version by its columns only', async () => {
@@ -316,7 +377,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       const m = await model(c, p);
       expect(await sqlState(model(c, p, { created_at: '2000-01-01' }))).toBe('42501');
       expect(await sqlState(model(c, p, { retired_at: new Date() }))).toBe('42501');
-      expect(await sqlState(model(c, p, { current_version_id: null }))).toBe('42501');
       const v = await version(c, m, p);
       expect(await sqlState(version(c, m, p, { status: 'syncing' }))).toBe('42501'); // never status at INSERT
       expect(await sqlState(version(c, m, p, { created_at: '2000-01-01' }))).toBe('42501');
@@ -347,7 +407,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       expect(await sqlState(version(c, m, p))).toBe('42501');
       expect(await sqlState(c.query(`UPDATE bim.model SET name = 'x' WHERE id = $1`, [m]))).toBe('42501');
       expect(await sqlState(c.query(`UPDATE bim.model SET retired_at = now() WHERE id = $1`, [m]))).toBe('42501');
-      expect(await sqlState(c.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v]))).toBe('42501');
       expect(await sqlState(setStatus(c, v, 'ready', ', ready_at = now()'))).toBe('42501');
       expect(await sqlState(setStatus(c, v, 'retired', ', retired_at = now()'))).toBe('42501');
     }
@@ -360,15 +419,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     const v1 = await version(worker, m, p);
     // syncing -> ready: the worker makes it the current version.
     await setStatus(worker, v1, 'ready', ', ready_at = now()');
-    await worker.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v1]);
     // A newer version: it fails first, is tried again, then replaces the current one in one transaction.
     const v2 = await version(entraWorker, m, p);
     await setStatus(entraWorker, v2, 'failed', `, failure_reason = 'viewable_not_finished'`);
+    // The reason leaves with the failure: a syncing or ready version has none (review L2).
+    expect(await sqlState(setStatus(entraWorker, v2, 'syncing'))).toBe('42501');
     await setStatus(entraWorker, v2, 'syncing', ', failure_reason = NULL');
+    expect(await sqlState(entraWorker.query(`UPDATE bim.model_version SET failure_reason = 'late' WHERE id = $1`, [v2]))).toBe('42501');
     await entraWorker.query('BEGIN');
     await setStatus(entraWorker, v1, 'superseded');
     await setStatus(entraWorker, v2, 'ready', ', ready_at = now()');
-    await entraWorker.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v2]);
     await entraWorker.query('COMMIT');
     expect([await statusOf(v1), await statusOf(v2)]).toEqual(['superseded', 'ready']);
     // The same status again (writing a column of its own) is not a step.
@@ -379,11 +439,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     await worker.query('BEGIN');
     await setStatus(worker, v2, 'retired', ', retired_at = now()');
     await setStatus(worker, v1, 'ready', ', ready_at = now()');
-    await worker.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v1]);
     await worker.query('COMMIT');
     expect([await statusOf(v1), await statusOf(v2)]).toEqual(['ready', 'retired']);
     // The file is gone from the source: everything is retired.
     await setStatus(worker, v1, 'retired', ', retired_at = now()');
+    // A reason on a retired version: only one that failed keeps it; nothing gets one at, or after, its retirement.
+    const v3 = await version(worker, m, p);
+    await setStatus(worker, v3, 'failed', `, failure_reason = 'source_gone'`);
+    await setStatus(worker, v3, 'retired', ', retired_at = now()');
+    expect((await admin.query(`SELECT failure_reason FROM bim.model_version WHERE id = $1`, [v3])).rows).toEqual([{ failure_reason: 'source_gone' }]);
+    expect(await sqlState(worker.query(`UPDATE bim.model_version SET failure_reason = 'other' WHERE id = $1`, [v3]))).toBe('42501');
+    expect(await sqlState(worker.query(`UPDATE bim.model_version SET failure_reason = 'late' WHERE id = $1`, [v1]))).toBe('42501');
+    const v4 = await version(worker, m, p);
+    expect(await sqlState(setStatus(worker, v4, 'retired', `, retired_at = now(), failure_reason = 'late'`))).toBe('42501');
+    expect(await sqlState(setStatus(worker, v4, 'ready', `, ready_at = now(), failure_reason = 'late'`))).toBe('42501');
 
     // Every pair of statuses: only the nine steps pass.
     const all = ['syncing', 'ready', 'failed', 'superseded', 'retired'];
@@ -396,7 +465,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       for (const to of all.filter((s) => s !== from)) {
         const mm = await model(admin, p);
         const v = await versionIn(mm, p, from);
-        const state = await sqlState(setStatus(worker, v, to));
+        const state = await sqlState(setStatus(worker, v, to, `, retired_at = ${to === 'retired' ? 'now()' : 'NULL'}`));
         if (state === undefined) passed.push(`${from}>${to}`);
         else expect(state, `${from}>${to}`).toBe('42501');
         expect(await statusOf(v)).toBe(state === undefined ? to : from);
@@ -430,7 +499,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       await admin.query(`DROP FUNCTION public.${fn}(uuid)`);
     }
     // The administrator (and a migration) passes: a wrong row can still be corrected.
-    await admin.query(`UPDATE bim.model_version SET status = 'syncing' WHERE id = $1`, [v]);
+    await admin.query(`UPDATE bim.model_version SET status = 'syncing', retired_at = NULL WHERE id = $1`, [v]);
     expect(await statusOf(v)).toBe('syncing');
   });
 
@@ -476,37 +545,54 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     }
   });
 
-  it('down drops the registry and keeps the buildings; up brings it back; roles.sql is safe to repeat', async () => {
+  it('down refuses while a model exists, unless nexus.allow_lossy_down = 0029; then it drops the registry and keeps the buildings; up brings it back (M3)', async () => {
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
+    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0029.length, confirmDatabase: fresh.name });
+    const state = async (b: string) =>
+      (
+        await c.query(
+          `SELECT (SELECT count(*)::int FROM pg_namespace WHERE nspname = 'bim') AS schemas,
+                  (SELECT count(*)::int FROM pg_proc WHERE proname IN ('model_version_guard', 'model_guard')) AS functions,
+                  (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'core.building'::regclass AND attname = 'shape_source_version_id' AND NOT attisdropped) AS columns,
+                  (SELECT count(*)::int FROM core.building WHERE id = $1 AND source_system = 'bim' AND height_m = 12) AS buildings,
+                  (SELECT count(*)::int FROM core.source_system WHERE code = 'bim') AS source`,
+          [b],
+        )
+      ).rows;
     try {
       const p = await project(c);
       const b = await building(p, c);
       const m = await insert(c, 'bim.model', { project_id: p, building_id: b, kind: 'building', name: 'Tower', source_system: 'bim', external_id: 'f1' });
       const v = await insert(c, 'bim.model_version', { model_id: m, project_id: p, version_no: 1, source_version_id: 'v1', delivery: 'none' });
-      await c.query(`UPDATE bim.model SET current_version_id = $2 WHERE id = $1`, [m, v]);
       await c.query(`UPDATE core.building SET shape_source_version_id = $2, height_m = 12 WHERE id = $1`, [b, v]);
 
-      const reverted = await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0029.length, confirmDatabase: fresh.name });
+      // Lossy: refused while a model exists, with no setting and with another migration's setting. Nothing changes.
+      await expect(down()).rejects.toThrow(/would drop every model and model version/);
+      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0028'`);
+      await expect(down()).rejects.toThrow(/would drop every model and model version/);
+      expect(await state(b)).toEqual([{ schemas: 1, functions: 2, columns: 1, buildings: 1, source: 1 }]);
+      expect((await c.query(`SELECT 1 FROM bim.model_version WHERE id = $1`, [v])).rowCount).toBe(1);
+      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0029'`);
+      const reverted = await down();
       expect(reverted.applied).toEqual(FROM_0029);
-      const gone = await c.query(
-        `SELECT (SELECT count(*)::int FROM pg_namespace WHERE nspname = 'bim') AS schemas,
-                (SELECT count(*)::int FROM pg_proc WHERE proname = 'model_version_guard') AS functions,
-                (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'core.building'::regclass AND attname = 'shape_source_version_id' AND NOT attisdropped) AS columns,
-                (SELECT count(*)::int FROM core.building WHERE id = $1 AND source_system = 'bim' AND height_m = 12) AS buildings,
-                (SELECT count(*)::int FROM core.source_system WHERE code = 'bim') AS source`,
-        [b],
-      );
-      expect(gone.rows).toEqual([{ schemas: 0, functions: 0, columns: 0, buildings: 1, source: 1 }]);
+      await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
+      expect(await state(b)).toEqual([{ schemas: 0, functions: 0, columns: 0, buildings: 1, source: 1 }]);
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(up.applied).toEqual(FROM_0029);
       expect(await grants(c)).toEqual(EXPECTED_GRANTS);
       expect((await c.query(`SELECT 1 FROM bim.model`)).rowCount).toBe(0);
       expect((await c.query(`SELECT shape_source_version_id FROM core.building WHERE id = $1`, [b])).rows).toEqual([{ shape_source_version_id: null }]);
-      expect((await c.query(`SELECT 1 FROM pg_trigger WHERE tgname IN ('model_version_guard', 'model_touch') AND NOT tgisinternal`)).rowCount).toBe(2);
+      expect(
+        (await c.query(`SELECT 1 FROM pg_trigger WHERE tgname IN ('model_version_guard', 'model_guard', 'model_touch') AND NOT tgisinternal`)).rowCount,
+      ).toBe(3);
       expect(await sqlState(c.query(`SET ROLE nexus_worker; UPDATE core.building SET shape_source_version_id = NULL WHERE id = '${b}'; RESET ROLE`))).toBeUndefined();
+
+      // With no model, the down needs no setting: an empty registry loses nothing.
+      expect((await down()).applied).toEqual(FROM_0029);
+      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0029);
 
       // Idempotent: roles.sql twice more leaves the same grants, and wider grants made by hand are taken back.
       await c.query(`GRANT INSERT, UPDATE, DELETE ON bim.model_version TO nexus_worker`);

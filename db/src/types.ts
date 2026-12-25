@@ -99,14 +99,13 @@ export interface AuditLog {
 export interface BimModel {
   building_id: string | null;
   created_at: Generated<Timestamp>;
-  current_version_id: string | null;
-  external_id: string | null;
+  external_id: string;
   id: Generated<string>;
   kind: string;
   name: string;
   project_id: string;
   retired_at: Timestamp | null;
-  source_system: string | null;
+  source_system: string;
   updated_at: Generated<Timestamp>;
 }
 
