@@ -30,6 +30,7 @@ interface Listing {
 @Injectable()
 export class ModulesService {
   private readonly logger = new Logger('Modules');
+  private readonly missingLogged = new Set<ModuleKey>();
 
   constructor(
     @Inject(MODULES_REPOSITORY) private readonly repository: ModulesRepository,
@@ -129,7 +130,11 @@ export class ModulesService {
     const provider = this.providers.find((p) => p.key === key);
     if (provider === undefined) {
       // A listed module whose summary is not built yet: its box says "Could not load", it shows no made-up figure.
-      this.logger.warn(JSON.stringify({ event: 'nexus.modules.summary_missing', module: key }));
+      // Logged once per module and process: the panel asks again every 60 s.
+      if (!this.missingLogged.has(key)) {
+        this.missingLogged.add(key);
+        this.logger.warn(JSON.stringify({ event: 'nexus.modules.summary_missing', module: key }));
+      }
       return { state: 'error' };
     }
     try {
