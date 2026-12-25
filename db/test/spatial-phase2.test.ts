@@ -605,10 +605,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
       expect(await sqlState(admin.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [plainZone, foreignLevel]))).toBe('23514');
       expect(await sqlState(admin.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [plainZone, manualLevel]))).toBeUndefined();
       expect(await sqlState(admin.query(`UPDATE core.zone SET project_id = $2 WHERE id = $1`, [plainZone, q]))).toBe('23514');
-      // A parent made by the same statement cannot be seen, so a service session is refused; the administrator is not.
+      // A parent made by the same statement is seen by the trigger, so the rule holds there too.
       const both = `WITH b AS (INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Same statement', 'bim', $2) RETURNING id)
                     INSERT INTO core.level (building_id, name, source_system, external_id) SELECT id, 'L', 'bim', $3 FROM b`;
-      expect(await sqlState(worker.query(both, [p, tag(), tag()]))).toBe('42501');
+      expect(await sqlState(worker.query(both, [p, tag(), tag()]))).toBeUndefined();
       expect(await sqlState(admin.query(both, [p, tag(), tag()]))).toBeUndefined();
 
       // ---- The worker never writes the source 'legacy' (review L4). ----

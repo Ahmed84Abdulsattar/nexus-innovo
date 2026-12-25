@@ -214,7 +214,7 @@ BEGIN
       RAISE EXCEPTION '%: a row of the model (source system bim) is written by the worker only (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
         USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- A parent this statement cannot see (made by the same statement) is refused too: the rule must be checked.
+    -- A parent that is not found is refused too: the rule is never skipped.
     IF placed AND (NOT has_parent OR parent_source IS NOT DISTINCT FROM 'bim') THEN
       RAISE EXCEPTION '%: a building of the model takes only rows of the model, written by the worker (docs/06 section 3)', TG_TABLE_NAME
         USING ERRCODE = 'insufficient_privilege';
