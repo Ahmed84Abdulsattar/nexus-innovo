@@ -1444,6 +1444,7 @@ describe('coverage of the YAML', () => {
     'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId} request':
       shared.adminCameraPatchSchema,
     'GET /v1/projects/{projectId}/zones 200': shared.zoneListSchema,
+    'POST /v1/projects/{projectId}/models/{modelId}/access 503': shared.problemDetailsSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#noHistory':
       shared.materialDetailSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory':
@@ -1515,6 +1516,17 @@ describe('coverage of the YAML', () => {
     ) as Json;
     expect(Object.keys(named)).toEqual(['noHistory', 'sourceHistory']);
     expect(usual['statusTone']).toBe('neutral');
+  });
+
+  it('the "model unavailable" sample is the coded 503 the model panel shows (P2-40)', () => {
+    const problem = example('POST /v1/projects/{projectId}/models/{modelId}/access 503');
+    expect(problem['status']).toBe(503);
+    expect(problem['code']).toBe('model_host_unavailable');
+    accepts(shared.problemCodeSchema, problem['code']);
+    // No token, URN or address in an error.
+    expect(Object.keys(problem).sort()).toEqual(
+      ['code', 'correlationId', 'detail', 'status', 'title', 'type'].sort(),
+    );
   });
 
   it.each(Object.keys(EXAMPLE_SCHEMAS))('%s: its schema accepts the example', (id) => {

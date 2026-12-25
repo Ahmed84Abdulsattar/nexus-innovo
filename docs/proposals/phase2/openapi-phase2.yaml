@@ -761,6 +761,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Service Unavailable
+                status: 503
+                detail: The model host did not answer in time.
+                code: model_host_unavailable
+                correlationId: 5b0f6c1e-7d2a-4c53-9a44-0d1f2e3a4b5d
 
   /v1/projects/{projectId}/models/{modelId}/element-links:
     get:
