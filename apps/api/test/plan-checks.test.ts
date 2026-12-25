@@ -68,6 +68,34 @@ describe('plan checks', () => {
     ]);
   });
 
+  it('finds that Materialize through the nodes between it and the scan, and stops at a join', () => {
+    const through = [
+      'Aggregate (actual time=1.0..1.0 rows=1 loops=1)',
+      '  ->  Nested Loop (actual time=0.1..9.0 rows=60 loops=1)',
+      '        ->  Hash Anti Join (actual time=0.1..1.0 rows=60 loops=1)',
+      '        ->  Materialize (actual time=0.000..0.2 rows=5000 loops=60)',
+      '              ->  Sort (actual time=0.9..1.0 rows=5000 loops=1)',
+      '                    Sort Key: pp.asset_id',
+      '                    ->  Subquery Scan on x (actual time=0.0..0.8 rows=5000 loops=1)',
+      '                          ->  Seq Scan on asset_project_period pp (actual time=0.0..0.5 rows=5000 loops=1)',
+    ];
+    expect(repeatedPeriodScans(through)).toEqual([
+      '->  Materialize (actual time=0.000..0.2 rows=5000 loops=60)',
+    ]);
+    // The Materialize holds a join result here: the periods went into a hash once, which is the good shape.
+    const behindJoin = [
+      'Aggregate (actual time=1.0..1.0 rows=1 loops=1)',
+      '  ->  Nested Loop (actual time=0.1..9.0 rows=60 loops=1)',
+      '        ->  Seq Scan on project pr (actual time=0.0..0.0 rows=110 loops=1)',
+      '        ->  Materialize (actual time=0.0..0.2 rows=60 loops=110)',
+      '              ->  Hash Join (actual time=0.1..1.0 rows=60 loops=1)',
+      '                    ->  Seq Scan on event_p202612 e (actual time=0.0..9.0 rows=97585 loops=1)',
+      '                    ->  Hash (actual time=1.0..1.0 rows=5000 loops=1)',
+      '                          ->  Seq Scan on asset_project_period pp (actual time=0.0..0.5 rows=5000 loops=1)',
+    ];
+    expect(repeatedPeriodScans(behindJoin)).toEqual([]);
+  });
+
   it('accepts one scan into a hash, a Materialize read once, an index scan per event, and other tables', () => {
     const plan = [
       'Aggregate (actual time=1.0..1.0 rows=1 loops=1)',
