@@ -80,7 +80,7 @@ A route without exactly one access decorator fails here and in `default-deny.tes
 Run it alone: `TEST_DATABASE_ADMIN_URL=postgres://nexus@localhost:5432/postgres pnpm --filter @nexus/api exec vitest run test/permission-matrix --maxWorkers=1`.
 
 ## Real-API browser tests (`test:e2e:api`)
-The specs in `apps/web/e2e-api/` drive the web app against the **real** local API (`AUTH_MODE=dev`, `APP_ENV=local`, MSW mocks off) and a local PostgreSQL (`docker compose up -d` or `scripts/pg-local.ps1 start`). They are not part of `pnpm test` or CI. Config: `apps/web/playwright.api.config.ts`.
+The specs in `apps/web/e2e-api/` drive the web app against the **real** local API (`AUTH_MODE=dev`, `APP_ENV=local`, MSW mocks off) and a local PostgreSQL (`docker compose up -d` or `scripts/pg-local.ps1 start`). They are not part of `pnpm test`; CI runs them in `e2e.yml` (see "Browser tests in CI"). Config: `apps/web/playwright.api.config.ts`.
 
 ```
 pnpm exec turbo run build --filter=@nexus/web^... --filter=@nexus/api^...   # once: the API and web read the built packages
@@ -108,6 +108,23 @@ E2E_PORT=5402 E2E_API_PORT=3402 pnpm --filter @nexus/web test:e2e:api
 ```
 
 PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/web test:e2e:api`. To see which run databases exist: `SELECT datname FROM pg_database WHERE datname LIKE 'nexus_e2e_api%';`. The old shared database `nexus_e2e_api` (no suffix) is no longer used. Once no worktree runs an older branch, drop it with `DROP DATABASE nexus_e2e_api;`.
+
+## Browser tests in CI (`.github/workflows/e2e.yml`)
+The three Playwright suites of `apps/web` run on every pull request and on every push to `main`, next to `ci.yml`. One job definition, five parallel jobs:
+
+| Job | Script | Folder | What it starts | Tests (2026-12-25) | Whole job |
+|---|---|---|---|---|---|
+| `e2e (mock)` | `test:e2e` | `e2e/` | Vite; the app answers from its MSW mocks or `page.route` | 69 passed, 8 skipped | about 8.5 min |
+| `e2e (nav)` | `test:e2e:nav` | `e2e-nav/` | Vite with the dev sign-in picker; `page.route` answers the API | 41 passed | about 3.5 min |
+| `e2e (api-1)` to `e2e (api-3)` | `test:e2e:api --shard=n/3` | `e2e-api/` | the real API (`AUTH_MODE=dev`, `APP_ENV=local`), Vite and a seeded database | 183 in all | see below |
+
+- **What a job does.** The same pnpm and Node steps as `ci.yml`; a build of the workspace packages the web app and the API import; Chromium (the download is cached by the Playwright version, its system libraries are installed every time); then the suite's own script. The configs start the servers themselves (`webServer`). For the api suite the config also creates the run's database, `nexus_e2e_api_3300`, and runs `pnpm db:migrate` and `pnpm db:seed` on it, exactly as on a laptop ("Real-API browser tests" above).
+- **PostgreSQL.** A `postgres:16` service with the superuser `nexus` and trust authentication, as in `docker-compose.yml`: the guard in `e2e-api/db.ts` accepts only `postgres://nexus@localhost:5432`, and the API signs in as `nexus_api_local`, which the seed creates without a password. The container lives for one job. On a laptop the api suite skips when PostgreSQL does not answer; in CI a step checks the connection first, so the suite can never pass by skipping.
+- **No secrets, no DATOMS.** The workflow holds no secret and reads none. No suite starts the worker, and `DATOMS_LIVE` is never set. There is no ArcGIS key, so the eight real-basemap tests of `e2e/map.spec.ts` skip (they need a key, Q4 and Q23) and the keyless and stand-in ones run.
+- **Shards.** On one runner the api suite takes 23 minutes: its 183 tests run one at a time because they share a database. CI runs it as three shards, each with a runner and a PostgreSQL of its own. Playwright deals whole spec files to the shards, so a spec file must not depend on rows another file left behind (it never could: "Writing specs" above). The slowest tests of the mock suite are the stand-in map tests (about a minute each, software WebGL).
+- **On failure** the job uploads the artifact `playwright-<job>` (kept 7 days): the HTML report and, for each failed test, its trace and `error-context.md`. Open a trace with `pnpm --filter @nexus/web exec playwright show-trace <trace.zip>`. The configs keep traces off, because with a real ArcGIS key the key is in the tile URLs; CI has no key and turns them on from the command line (`--trace=retain-on-failure`). A trace of the api suite holds the token of the dev sign-in. That token is for a sample user, and only the API of that job accepted it (its key pair is made in memory at start).
+- **Other options CI adds:** `--forbid-only` (a `test.only` left behind fails the run) and the `list`, `github` and `html` reporters. There are no retries: a test that passes only the second time is reported as a failure.
+- **Not a release gate yet.** `release-checks.mjs` asks for a green `ci.yml` on `main` only. Make `e2e` a required check in the branch protection of `main` to block a merge on it.
 
 ## Response time tests (`apps/api/test/*-perf.test.ts`)
 - They seed a large data set (events: 1,000,000) and compare the p95 of the real routes with the limits of N-04.

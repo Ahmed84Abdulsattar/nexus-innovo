@@ -23,14 +23,19 @@ jobs:
   e2e:
     name: e2e (${{ matrix.suite.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         suite:
           - { name: mock, script: 'test:e2e', args: '' }
           - { name: nav, script: 'test:e2e:nav', args: '' }
-          - { name: api, script: 'test:e2e:api', args: '' }
+          # The api suite takes 23 minutes on one runner (183 tests, one at a time: they share a database), so it
+          # runs as three shards, each on a runner and a PostgreSQL of its own. Playwright deals whole spec files
+          # to the shards, and every file seeds and removes its own rows.
+          - { name: api-1, script: 'test:e2e:api', args: '--shard=1/3' }
+          - { name: api-2, script: 'test:e2e:api', args: '--shard=2/3' }
+          - { name: api-3, script: 'test:e2e:api', args: '--shard=3/3' }
     # A throw-away PostgreSQL 16, the same image as ci.yml. Only the api suite uses it; the other two ignore it
     # (one job definition for the three suites is worth the few seconds it takes to start).
     # The superuser is `nexus` with trust authentication, as in docker-compose.yml: the suite connects as
@@ -85,12 +90,14 @@ jobs:
       # Without PostgreSQL the api suite skips every spec and would pass with nothing checked
       # (playwright.api.config.ts: "the real-API specs skip"). That is right on a laptop and wrong here.
       - name: PostgreSQL answers as nexus
-        if: matrix.suite.name == 'api'
+        if: startsWith(matrix.suite.name, 'api')
         run: psql "postgres://nexus@localhost:5432/postgres" -v ON_ERROR_STOP=1 -c 'SELECT version()'
       # The configs start what they need (`webServer`): Vite, and for the api suite also the API, after the config
       # has created, migrated and seeded the run's own database (`pnpm db:migrate`, `pnpm db:seed`, APP_ENV=local).
       # Traces are off in the configs because a real ArcGIS key would be in the tile URLs. There is no key here, so
-      # a trace is kept for every failed test. `--forbid-only` fails the run on a `test.only` left behind.
+      # a trace is kept for every failed test. A trace of the api suite holds the token of the dev sign-in: the API
+      # of this job made it for a sample user (AUTH_MODE=dev) and stops with the job, so it opens nothing.
+      # `--forbid-only` fails the run on a `test.only` left behind.
       - name: Playwright (${{ matrix.suite.name }})
         env:
           E2E_SCRIPT: ${{ matrix.suite.script }}
