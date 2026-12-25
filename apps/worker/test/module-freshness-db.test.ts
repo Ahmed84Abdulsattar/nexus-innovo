@@ -440,15 +440,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
       expect(placed.rows[0]).toEqual({ assets: '20000', readings: '20000', periods: '20000' });
 
-      // The plan, as the worker role: each asset's stored reading and open period are found through their unique
-      // indexes, and the packet history (telemetry.packet and its partitions) is not read at all.
+      // The plan, as the worker role: each asset's stored reading and its periods are found by the asset's id
+      // through an index, and the packet history (telemetry.packet and its partitions) is not read at all. For the
+      // open period the planner may take either index on asset_id: the partial unique one (open periods only) or
+      // (asset_id, valid_from); with one period per asset, as here, they cost the same.
       const explained = await sql<{
         'QUERY PLAN': string;
       }>`EXPLAIN (VERBOSE, COSTS OFF) ${moduleFreshnessStatement(60, 'datoms')}`.execute(rig.db);
       const plan = explained.rows.map((r) => r['QUERY PLAN']).join('\n');
       console.log(`\nP2-03 plan of the module-freshness statement:\n${plan}`);
       expect(plan).toMatch(/latest_packet_pkey/);
-      expect(plan).toMatch(/asset_project_period_open_uq/);
+      expect(plan).toMatch(/Index Scan using asset_project_period_(open_uq|asset_idx)/);
+      expect(plan).not.toMatch(/Seq Scan on core\.asset_project_period/);
       expect(plan).not.toMatch(/\bpacket/); // "latest_packet" does not match: "_" is a word character
       expect(plan).not.toMatch(/Seq Scan on telemetry\.latest_packet/);
 

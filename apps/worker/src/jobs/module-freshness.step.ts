@@ -78,7 +78,8 @@ export function moduleFreshnessStatement(
 ) {
   const toleranceSeconds = FUTURE_TOLERANCE_MS / 1000;
   return sql<{ written: number; retired: number }>`
-      WITH placed AS (
+      -- MATERIALIZED: each asset's owned reading is looked up once, not once per module it counts for.
+      WITH placed AS MATERIALIZED (
         SELECT a.project_id, a.source_system,
                coalesce(t.category = 'energy', false) AS is_energy,
                coalesce(t.poll_interval_seconds, ${pollIntervalSeconds}::int) AS interval_seconds,
