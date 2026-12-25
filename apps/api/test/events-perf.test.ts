@@ -2,12 +2,14 @@ import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@ne
 import type { Database } from '@nexus/db';
 import { eventPageSchema, unreadCountSchema } from '@nexus/shared';
 import type { CompiledQuery } from 'kysely';
+import os from 'node:os';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB } from '../src/common/db/database.module.js';
 import { ReadStateRepository } from '../src/modules/events/read-state.repository.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
-import { repeatedPeriodScans, sharedBuffers } from './helpers/plan-checks.js';
+import { EventsRepository } from '../src/modules/events/events.repository.js';
+import { repeatedPeriodScans, repeatedProjectScans, sharedBuffers } from './helpers/plan-checks.js';
 
 /**
  * N-04 (docs/02): the event endpoints answer in under 300 ms (p95) on 1,000,000 events (D21-04a, D21-04b acceptance;
@@ -49,6 +51,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
   const report: string[] = [];
 
   beforeAll(async () => {
+    // The p95 figures differ by about 1.5 times between runners (docs/14): the report says which one this was.
+    report.push(`processor: ${os.cpus()[0]?.model ?? 'unknown'} x ${String(os.cpus().length)}`);
     db = await createTestDatabase({ seed: true });
     admin = new pg.Client({ connectionString: db.adminUrl });
     await admin.connect();
@@ -222,6 +226,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     report.push(`${name}: ${String(buffers)} shared buffers (limit ${MAX_UNREAD_COUNT_BUFFERS})`);
     expect(buffers, `${name}: shared buffers`).toBeLessThan(MAX_UNREAD_COUNT_BUFFERS);
     expect(repeatedPeriodScans(plan), `${name}: the periods are read once per event`).toEqual([]);
+    expect(repeatedProjectScans(plan), `${name}: the projects are read once per event`).toEqual([]);
   }
 
   /**
@@ -575,6 +580,86 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
       () => `/v1/events?unread=true&from=${new Date(Date.now() - 30 * 86_400_000).toISOString()}`,
       (b) => {
         expect(eventPageSchema.parse(JSON.parse(b)).items).toHaveLength(10);
+      },
+    );
+  }, 240_000);
+
+  // P1-PERF-20K. 3,000 bell events of a second retired project, all inside the 7 days of the list and stored after
+  // the global marker: unread for ever, never shown. Before `inLiveProject` (event-scope.ts) each of them cost the
+  // list one scan of core.project. The list and the count must answer as they did without them.
+  it('leadership: 3,000 unread events of a retired project inside 7 days change nothing (list and count)', async () => {
+    const list = async (): Promise<string[]> =>
+      eventPageSchema
+        .parse((await t.get('/v1/events?unread=true', 'leadership')).json())
+        .items.map((e) => e.id);
+    const before = await list();
+    expect(before.length).toBeGreaterThan(0);
+    const retired = (
+      await admin.query<{ id: string }>(
+        `INSERT INTO core.project (name, code, state, state_origin)
+         VALUES ('Perf retired project 2', 'RET-002', 'active', 'admin') RETURNING id`,
+      )
+    ).rows[0]?.id as string;
+    await admin.query(
+      `INSERT INTO core.asset (project_id, kind, name, source_system, external_id, source_type_name, source_type_id,
+                               created_at, first_seen_at)
+       SELECT $1::uuid, 'physical', 'Perf RET-002-' || n, 'datoms', 'pf-RET-002-' || n, 'DG Set', '18',
+              now() - interval '400 days', now() - interval '400 days'
+         FROM generate_series(1, $2::int) n`,
+      [retired, ASSETS_PER_PROJECT],
+    );
+    const added = await admin.query(
+      `INSERT INTO events.event (occurred_at, source_system, external_id, asset_id, category, source_state, title,
+                                 message, payload)
+       SELECT now() - interval '1 hour' - g * interval '2 minutes', 'datoms', 'pf-ret2-' || g, a.id,
+              (ARRAY['fault','violation','maintenance'])[1 + g % 3], 'violation', 'Late rule', 'Late event',
+              '{"entityType":"asset","ruleParams":[]}'::jsonb
+         FROM generate_series(1, 3000) g
+         JOIN LATERAL (SELECT a.id FROM core.asset a WHERE a.project_id = $1::uuid
+                        ORDER BY a.external_id OFFSET g % 7 LIMIT 1) a ON true
+        WHERE now() - interval '1 hour' - g * interval '2 minutes' > now() - interval '7 days'`,
+      [retired],
+    );
+    expect(added.rowCount).toBe(3_000);
+    await admin.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [retired]);
+
+    const spy = vi.spyOn(t.app.get(EventsRepository), 'pageQuery');
+    let statement: CompiledQuery;
+    try {
+      expect(await list()).toEqual(before);
+      expect(spy).toHaveBeenCalledTimes(1);
+      statement = (
+        spy.mock.results[0] as { value: { compile: (db: Database) => CompiledQuery } }
+      ).value.compile(t.app.get<Database>(DB));
+    } finally {
+      spy.mockRestore();
+    }
+    const name = 'unread list, leadership, 3,000 unread events of a retired project in 7 days';
+    const plan = await explain(name, statement);
+    expect(repeatedPeriodScans(plan), name).toEqual([]);
+    expect(repeatedProjectScans(plan), name).toEqual([]);
+    await checkUnreadCountPlan(
+      'unread count, leadership, 3,000 unread events of a retired project in 7 days',
+      'leadership',
+    );
+    await measure(
+      'GET /events?unread=true (leadership, 3,000 unread events of a retired project in 7 days)',
+      'leadership',
+      () => '/v1/events?unread=true',
+      (b) => {
+        expect(eventPageSchema.parse(JSON.parse(b)).items.map((e) => e.id)).toEqual(before);
+      },
+    );
+    await measure(
+      'GET /events/unread-count (leadership, 3,000 unread events of a retired project in 7 days)',
+      'leadership',
+      () => '/v1/events/unread-count',
+      (b) => {
+        expect(unreadCountSchema.parse(JSON.parse(b))).toEqual({
+          count: 10,
+          capped: false,
+          windowDays: 30,
+        });
       },
     );
   }, 240_000);

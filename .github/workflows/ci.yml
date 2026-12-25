@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # By hand (Actions, "Run workflow", or `gh workflow run ci.yml --ref <branch>`): the same jobs, and the api-perf
+  # part also runs the bell at 20,000 assets (P1-PERF-20K).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -67,7 +70,7 @@ jobs:
   # 25-minute limit. Measured on 2026-12-25, whole job: web, api, api-perf and rest about 3.5 min
   # each, db 1 min. db is short and still stays a part of its own. Each part builds what it needs
   # (turbo `^build`). fail-fast is off so one red part does not hide the others.
-  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, six files), one file
+  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, seven files), one file
   # at a time on a runner and a PostgreSQL of their own. In the api part they shared both with a hundred other test
   # files, and their p95 figures doubled (docs/14). The api part leaves them out (apps/api/vitest.config.ts).
   test:
@@ -116,6 +119,9 @@ jobs:
         env:
           TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
+          # P1-PERF-20K: the bell at the design target (20,000 assets, events-20k-perf.test.ts) runs in the api-perf
+          # part of a run started by hand only: with it the part took 4 min 53 s and 6 min 29 s (2026-12-25).
+          PERF_SCALE_20K: ${{ matrix.part.name == 'api-perf' && 'true' || 'false' }} # TEMP (experiment): by hand only
         # The task and the filter come from the fixed matrix above, never from the event.
         run: pnpm turbo run "$TEST_TASK" $TEST_FILTER
 

@@ -25,11 +25,16 @@ function nodeIndent(line: string): number {
 
 const loopsOf = (line: string): number => Number(/loops=(\d+)/.exec(line)?.[1] ?? 0);
 
+/** A join node: what is under it runs once per row of its other side, so the walk up from a scan stops there. */
+const isJoin = (line: string): boolean =>
+  /(Nested Loop|Hash|Merge)( \w+)* Join\b|Nested Loop\b/.test(line);
+
 /**
  * The plan lines that read all of `core.asset_project_period` once per row of something else:
  *  - a `Seq Scan on asset_project_period` that ran more than once (`loops` > 1), or
- *  - a `Materialize` right above such a scan that was read more than once: the table is scanned once, but its copy is
- *    walked again for every row.
+ *  - a `Materialize` above such a scan that was read more than once: the table is scanned once, but its copy is
+ *    walked again for every row. The Materialize is looked for from the scan up to the first join, through the nodes
+ *    in between (a Sort, a Subquery Scan, a Result and so on).
  * Either way the cost is (rows left) x (periods), so it grows with the number of assets. An empty list is a good plan.
  */
 export function repeatedPeriodScans(plan: readonly string[]): string[] {
@@ -40,14 +45,40 @@ export function repeatedPeriodScans(plan: readonly string[]): string[] {
       found.push(line.trim());
       return;
     }
-    const indent = nodeIndent(line);
+    let indent = nodeIndent(line);
     for (let j = i - 1; j >= 0; j--) {
       const above = plan[j] as string;
       const at = nodeIndent(above);
       if (at < 0 || at >= indent) continue;
-      if (/Materialize/.test(above) && loopsOf(above) > 1) found.push(above.trim());
-      break;
+      // `above` is the parent of the node the walk is on.
+      if (isJoin(above)) break;
+      if (/Materialize/.test(above) && loopsOf(above) > 1) {
+        found.push(above.trim());
+        break;
+      }
+      indent = at;
     }
   });
   return found;
+}
+
+/**
+ * The plan lines that read all of `core.project` once per row of something else: a `Seq Scan on project` with
+ * `loops` > 1. It means the planner joined the projects last, by a nested loop without the primary key: one scan for
+ * every event that was left, also for events the caller never sees (P1-PERF-20K: 0.085 ms a scan on 510 projects,
+ * 172 ms for 2,060 unread events of a retired project). The event statements no longer join `core.project` to filter
+ * (event-scope.ts, `inLiveProject`), so an empty list is expected.
+ *
+ * Not counted: the scan that fills a hashed SubPlan (`inLiveProject` itself). Every scan node that uses the filter
+ * builds its own hash, so on the partitioned `events.event` the scan runs once per partition read (`loops=2` for two
+ * months), never once per row. A SubPlan that is not hashed runs once per row and is counted.
+ */
+export function repeatedProjectScans(plan: readonly string[]): string[] {
+  return plan
+    .filter((line, i) => {
+      if (!/Seq Scan on project\b/.test(line) || loopsOf(line) <= 1) return false;
+      const subPlan = /^\s*(SubPlan \d+)\s*$/.exec(plan[i - 1] ?? '')?.[1];
+      return subPlan === undefined || !plan.some((l) => l.includes(`(hashed ${subPlan})`));
+    })
+    .map((line) => line.trim());
 }
