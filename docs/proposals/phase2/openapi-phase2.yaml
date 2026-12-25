@@ -390,6 +390,7 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 1
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000001
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d1
                           versionId: 0193a7c2-0000-7000-8000-0000000000e7
@@ -407,6 +408,7 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 2
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000002
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d1
                           versionId: 0193a7c2-0000-7000-8000-0000000000e7
@@ -424,6 +426,7 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 3
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000003
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d1
                           versionId: 0193a7c2-0000-7000-8000-0000000000e7
@@ -461,6 +464,7 @@ paths:
                         elevationSource: null
                         heightM: null
                         sortOrder: 1
+                        modelLevelGuid: null
                         plan: null
                         planMissing: not_read_yet
                         arcgisLevelValue: null
@@ -492,6 +496,7 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 1
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000005
                         plan: null
                         planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
@@ -503,6 +508,7 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 2
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000006
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d3
                           versionId: 0193a7c2-0000-7000-8000-0000000000e9
@@ -520,6 +526,7 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 3
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000007
                         plan: null
                         planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
@@ -548,6 +555,7 @@ paths:
                         elevationSource: model
                         heightM: 4
                         sortOrder: 1
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000008
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d4
                           versionId: 0193a7c2-0000-7000-8000-0000000000ea
@@ -1858,7 +1866,7 @@ components:
 
     Level:
       type: object
-      required: [id, name, elevationM, elevationSource, heightM, sortOrder, plan, planMissing, slice, sliceMissing]
+      required: [id, name, elevationM, elevationSource, heightM, sortOrder, modelLevelGuid, plan, planMissing, slice, sliceMissing]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
@@ -1884,6 +1892,15 @@ components:
             The floor's own height in metres, when the model's level data gives it. Used for the last floor's
             slice only; when null, the building's height closes the last floor. P2-48.
         sortOrder: { type: integer, format: int32 }
+        modelLevelGuid:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+          description: |
+            The level's own id inside the model, as the model's level data gives it, written by the worker.
+            Null = the level did not come from a model. The model panel finds this floor inside the Autodesk
+            viewer by it. Only when it is null may the panel match by the exact `name`; when there is not
+            one single match, it isolates nothing. Never match by a look-alike name or by an elevation.
         plan:
           description: |
             The floor's 2D view: a sheet or a view of the current model version, as the Autodesk manifest names

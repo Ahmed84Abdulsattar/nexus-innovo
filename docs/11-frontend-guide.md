@@ -319,7 +319,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   - When they are equal, load the view.
   - When they differ, a new version became current in between: read `GET …/buildings` (and `…/models`) again first, then use the new `plan`. Never load an old `viewableGuid` into a new version.
   - The same holds after a token refresh: if the refreshed answer names another `versionId`, read the buildings again and reload the model. Tell the user with one line, "The model was updated."
-- **3D.** Open on the default 3D view with the camera above the model. A click on a floor of the rail isolates that level through `Autodesk.AEC.LevelsExtension`, inside `aps/`. Match our level to the viewer's level by the level `name`, exactly as sent (both come from the same model). When no single viewer level has that name, isolate nothing and keep the whole model: never pick the nearest name or elevation (Q496 asks for an id to match by).
+- **3D.** Open on the default 3D view with the camera above the model. A click on a floor of the rail isolates that level through `Autodesk.AEC.LevelsExtension`, inside `aps/`. Match our level to the viewer's level by `modelLevelGuid`, the level's own id inside the model. Only when `modelLevelGuid` is null, match by the level `name`, exactly as sent. When there is not one single match, isolate nothing and keep the whole model: never pick the nearest name or elevation (Q507).
 - **2D: how the panel uses `plan`.** Each level has `plan` and `planMissing`; exactly one of them is null.
   - `plan` is `{ modelId, versionId, viewableGuid, name, role: '2d', kind }`. "2D" loads that viewable **by `viewableGuid`** in the same viewer, with the same URN and token. `name` is the label, as Autodesk names it. `kind` (`sheet` or `view`) is for a small label only.
   - `plan.modelId` says which model to open. It is the building's own model.
@@ -340,7 +340,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
 
   "Try again" calls `POST …/access` once more. It never reloads the page.
 - **Ties to the map.** A click on a building's floor slice on a map opens this panel at that floor (see "Building shapes on the maps"): the 2D view when the level has a `plan`, otherwise the floor in 3D. A click on a zone that belongs to a building opens the panel at the zone's level. These are the only ties: the model is not drawn on the ArcGIS map.
-- **Sign-out.** Drop the token variable and unload the viewer on sign-out. The Autodesk viewer keeps its own cache; Nexus does not empty it. (`05` section 12.4 describes a sign-out call that empties the browser cache of the API's origin. It is not in the OpenAPI file yet, so do not build against it.)
+- **Sign-out.** Drop the token variable and unload the viewer on sign-out. The Autodesk viewer keeps its own cache; Nexus does not empty it.
 - **Timing marks.** Send the marks of `docs/proposals/phase2/06-model-loading-performance.md` section 8.5 for this viewer. No token, URN or name in a mark.
 - **Building against the mock.**
   - `GET …/buildings` and `GET …/models` give four sample buildings with their four models. Building A has a plan on every floor (two sheets and a view). Building B is `not_read_yet`. Building C mixes a plan with `no_2d_view_for_level`. Building D has a plan and no outline.

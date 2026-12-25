@@ -723,6 +723,32 @@ describe('spatial: buildings, levels and zones', () => {
     expect(plan['versionId']).toBe((model['currentVersion'] as Json)['id']);
   });
 
+  it('a level carries its id inside the model, or null (Q507)', () => {
+    const levels = (
+      example('GET /v1/projects/{projectId}/buildings 200')['items'] as { levels: Json[] }[]
+    ).flatMap((building) => building.levels);
+    const guids = levels.map((level) => level['modelLevelGuid']);
+    // Always sent. The samples have both cases, and no two levels share an id.
+    for (const level of levels) expect(level).toHaveProperty('modelLevelGuid');
+    expect(guids).toContain(null);
+    const given = guids.filter((guid) => guid !== null);
+    expect(given.length).toBeGreaterThan(3);
+    expect(new Set(given).size).toBe(given.length);
+    const level = levels.find((item) => item['modelLevelGuid'] !== null) as Json;
+    refuses(shared.levelSchema, without(level, 'modelLevelGuid'));
+    accepts(shared.levelSchema, { ...level, modelLevelGuid: null });
+    refuses(shared.levelSchema, { ...level, modelLevelGuid: '' });
+    refuses(shared.levelSchema, { ...level, modelLevelGuid: 'x'.repeat(101) });
+    refuses(shared.levelSchema, { ...level, modelLevelGuid: 7 });
+    const yaml = component('Level', 'properties', 'modelLevelGuid') as Json;
+    expect([yaml['minLength'], yaml['maxLength']]).toEqual([1, shared.MODEL_LEVEL_GUID_MAX]);
+    expect(yaml['type']).toEqual(['string', 'null']);
+    // A level with a plan came from a model, so it has its id.
+    for (const item of levels) {
+      if (item['plan'] !== null) expect(item['modelLevelGuid']).not.toBeNull();
+    }
+  });
+
   it('every sample plan belongs to its own building, and no building mixes a plan with "not read yet"', () => {
     const buildings = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
     const models = example('GET /v1/projects/{projectId}/models 200')['items'] as Json[];
