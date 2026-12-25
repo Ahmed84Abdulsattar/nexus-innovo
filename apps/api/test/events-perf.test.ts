@@ -7,13 +7,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB } from '../src/common/db/database.module.js';
 import { ReadStateRepository } from '../src/modules/events/read-state.repository.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { repeatedPeriodScans, sharedBuffers } from './helpers/plan-checks.js';
 
 /**
  * N-04 (docs/02): the event endpoints answer in under 300 ms (p95) on 1,000,000 events (D21-04a, D21-04b acceptance;
  * docs/sprints/D21-events.md section 7 item 7). Run it with `pnpm --filter @nexus/api test:perf`, never next to
  * other test files (docs/14, "Response time tests").
  * The data: 100 projects x 50 assets, events over 180 days, one in ten a site event (every asset keeps nine in ten of
- * its events), every asset with a project period. The project manager's group gets 20 of the projects. Parallel query is off in these reads (events.repository.ts withoutParallelQuery).
+ * its events), every asset with a project period. The project manager's group gets 20 of the projects. Parallel
+ * query is off in these reads (events.repository.ts withoutParallelQuery).
  * `received_at` (when Nexus stored the event; the markers are compared with it, Q89) is up to 2 minutes after
  * `occurred_at`, and one event in a hundred arrives late, up to 6 hours after (never later than the seed).
  */
@@ -23,10 +25,12 @@ const PROJECTS = 100;
 const ASSETS_PER_PROJECT = 50;
 const RUNS = 40;
 /**
- * Shared buffers (8 kB pages, hit + read) one leadership unread count may touch on this data set. Measured: 76,600
- * when every bell event of the window was read one by one (the worst case: about 125,000 events and as many read
- * rows; 66,000 of the pages are the site events, read through their index, and their read rows). Twice that is the
- * limit: enough for the late events of the cases below, and far under a plan that has lost an index.
+ * Shared buffers (8 kB pages, hit + read) one leadership unread count may touch on this data set. It catches a
+ * nested loop that blows up: a plan that reads a table or an index again for every event. Measured for the good
+ * plan: 76,900 when every bell event of the window was read one by one (about 125,000 events and as many read rows;
+ * 66,000 of the pages are the site events, read through their index, and their read rows). The limit is twice
+ * that. What it does not catch is a small blow-up: 60 scans of the 52 pages of the periods are 3,000 pages (2,000
+ * scans would be 104,000). That is what the plan shape check is for (`repeatedPeriodScans`).
  */
 const MAX_UNREAD_COUNT_BUFFERS = 150_000;
 const PM_GROUP = '00000000-0000-4000-8000-00000000a003';
@@ -207,23 +211,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
    * Checks that do not depend on how busy the machine is, on the plan of `user`'s unread count as the route runs it:
    *  - the shared buffers the statement touched (hit + read, the first Buffers line is the whole statement) stay under
    *    MAX_UNREAD_COUNT_BUFFERS;
-   *  - no sequential scan of core.asset_project_period runs more than once. A plan that scans the periods once per
-   *    surviving event costs (unread events) x (periods): it grows with the assets and can reach statement_timeout.
+   *  - core.asset_project_period is never read in full once per event (a repeated Seq Scan, or a Materialize of it
+   *    that is read again and again). Such a plan costs (unread events) x (periods): it grows with the assets and
+   *    can reach statement_timeout. `helpers/plan-checks.ts`, tested on a recorded bad plan in plan-checks.test.ts.
    */
   async function checkUnreadCountPlan(name: string, user: string): Promise<void> {
     const plan = await explain(name, await unreadCountStatement(user));
-    const top = /Buffers: shared(?: hit=(\d+))?(?: read=(\d+))?/.exec(
-      plan.find((l) => l.includes('Buffers: shared')) ?? '',
-    );
-    expect(top, `${name}: no Buffers line`).not.toBeNull();
-    const buffers = Number(top?.[1] ?? 0) + Number(top?.[2] ?? 0);
-    report.push(`${name}: ${buffers} shared buffers (limit ${MAX_UNREAD_COUNT_BUFFERS})`);
+    const buffers = sharedBuffers(plan);
+    expect(buffers, `${name}: no Buffers line`).not.toBeNull();
+    report.push(`${name}: ${String(buffers)} shared buffers (limit ${MAX_UNREAD_COUNT_BUFFERS})`);
     expect(buffers, `${name}: shared buffers`).toBeLessThan(MAX_UNREAD_COUNT_BUFFERS);
-    const repeated = plan.filter((l) => {
-      const loops = /Seq Scan on asset_project_period\b.*loops=(\d+)/.exec(l);
-      return loops !== null && Number(loops[1]) > 1;
-    });
-    expect(repeated, `${name}: the periods are scanned once per event`).toEqual([]);
+    expect(repeatedPeriodScans(plan), `${name}: the periods are read once per event`).toEqual([]);
   }
 
   /**
@@ -467,9 +465,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     );
   }, 240_000);
 
-  // The three cases below leave the statistics as the case above left them: they say that the user has read nearly
-  // every bell event of the window. Then unread events arrive, with no ANALYZE. A plan that trusts "nearly nothing is
-  // left" must still be cheap for each event that is left.
+  // The three cases below add unread events after the case above and run no ANALYZE: the planner may still believe
+  // that the user has read nearly every bell event of the window (autovacuum decides). Whatever it believes, the
+  // plan must stay cheap for each event that is left: the plan checks say so, and they do not depend on the load.
 
   // 2,000 bell events the user cannot see (a retired project): they are unread for ever, and the cap never stops
   // the count on them.
@@ -509,40 +507,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
   }, 240_000);
 
   // 60 unread events the user can see: fewer than the cap, so the count reads the whole window.
-  it('leadership, all read one by one, then 60 late events with stale statistics', async () => {
+  it('leadership, all read one by one, then 60 late events and no ANALYZE', async () => {
     await addLateEvents('stale-a', 60, projects);
     await checkUnreadCountPlan(
       'unread count, leadership, all read one by one + 60 late events',
       'leadership',
     );
-    // EXPERIMENT (P1-FLAKE-FIX, removed before the end): the window bound on event_read, and why its plan scans the
-    // periods sequentially.
-    {
-      const q = await unreadCountStatement('leadership');
-      const from = /e\.occurred_at >= (\$\d+)::timestamptz/.exec(q.sql)?.[1] as string;
-      const bounded = {
-        ...q,
-        sql: q.sql.replaceAll(
-          'r.occurred_at = e.occurred_at)',
-          `r.occurred_at = e.occurred_at AND r.occurred_at >= ${from}::timestamptz)`,
-        ),
-      };
-      expect(bounded.sql).not.toBe(q.sql);
-      const coalesce = {
-        ...bounded,
-        sql: bounded.sql.replaceAll(
-          '(pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)',
-          "e.occurred_at < COALESCE(pp.valid_to, 'infinity'::timestamptz)",
-        ),
-      };
-      expect(coalesce.sql).not.toBe(bounded.sql);
-      await explain('EXPERIMENT bound', bounded);
-      await explain('EXPERIMENT bound, enable_seqscan off', bounded, ['enable_seqscan = off']);
-      await explain('EXPERIMENT bound, COALESCE(valid_to)', coalesce);
-      await explain('EXPERIMENT bound, random_page_cost 1.1', bounded, ['random_page_cost = 1.1']);
-    }
     await measure(
-      'GET /events/unread-count (leadership, all read one by one, 60 late events, stale statistics)',
+      'GET /events/unread-count (leadership, all read one by one, 60 late events, no ANALYZE)',
       'leadership',
       () => '/v1/events/unread-count',
       (b) => {
@@ -556,14 +528,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
   }, 240_000);
 
   // 1,000 more: the count stops at the cap.
-  it('leadership, all read one by one, then 1,000 more late events with stale statistics', async () => {
+  it('leadership, all read one by one, then 1,000 more late events and no ANALYZE', async () => {
     await addLateEvents('stale-b', 1_000, projects);
     await checkUnreadCountPlan(
       'unread count, leadership, all read one by one + 1,060 late events',
       'leadership',
     );
     await measure(
-      'GET /events/unread-count (leadership, all read one by one, 1,060 late events, stale statistics)',
+      'GET /events/unread-count (leadership, all read one by one, 1,060 late events, no ANALYZE)',
       'leadership',
       () => '/v1/events/unread-count',
       (b) => {

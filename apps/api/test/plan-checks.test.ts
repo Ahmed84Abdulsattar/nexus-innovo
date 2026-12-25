@@ -1,0 +1,89 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { repeatedPeriodScans, sharedBuffers } from './helpers/plan-checks.js';
+
+/**
+ * The plan checks of `events-perf.test.ts`, on plans recorded in CI (P1-FLAKE-FIX). No database is needed.
+ *  - `unread-count-periods-rescanned.txt`: the bad plan (run 51583039323). The unread count had a window bound on
+ *    `event_read`, every bell event was read one by one, and 60 unread events arrived after ANALYZE. The planner
+ *    expected 1 row after the anti join and scanned the 5,000 periods once per event (`loops=60`).
+ *  - `unread-count-hash-joins.txt`: the good plan of today's statement (run 51588718968): the periods are read once,
+ *    into a hash.
+ */
+const fixture = (name: string): string[] =>
+  readFileSync(new URL(`./fixtures/plans/${name}`, import.meta.url), 'utf8')
+    .split(/\r?\n/)
+    .filter((l) => l !== '');
+
+describe('plan checks', () => {
+  const bad = fixture('unread-count-periods-rescanned.txt');
+  const good = fixture('unread-count-hash-joins.txt');
+
+  it('finds the periods scanned once per event in the recorded bad plan', () => {
+    const found = repeatedPeriodScans(bad);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/^-> {2}Seq Scan on asset_project_period pp .* loops=60\)$/);
+  });
+
+  it('finds nothing in the recorded good plan (the periods are scanned once)', () => {
+    expect(good.some((l) => /Seq Scan on asset_project_period pp .* loops=1\)/.test(l))).toBe(true);
+    expect(repeatedPeriodScans(good)).toEqual([]);
+  });
+
+  it('reads the shared buffers of the whole statement: hit, read, or both', () => {
+    expect(sharedBuffers(good)).toBe(76_856);
+    // 60 rescans of a 52-page table are 3,000 pages: too few for a buffer limit. The shape check is what catches it.
+    expect(sharedBuffers(bad)).toBe(79_902);
+    expect(
+      sharedBuffers(['Aggregate (actual rows=1 loops=1)', '  Buffers: shared hit=7 read=5']),
+    ).toBe(12);
+    expect(sharedBuffers(['Aggregate (actual rows=1 loops=1)', '  Buffers: shared read=5'])).toBe(
+      5,
+    );
+    expect(
+      sharedBuffers([
+        'Aggregate (actual rows=1 loops=1)',
+        '  Buffers: shared hit=10 read=2 written=1, temp read=9',
+        '  ->  Seq Scan on t (actual rows=1 loops=1)',
+        '        Buffers: shared hit=4',
+      ]),
+    ).toBe(12);
+    expect(sharedBuffers(['Result (actual rows=1 loops=1)'])).toBeNull();
+  });
+
+  // Hand-written shapes (PostgreSQL's layout), for the cases no recorded plan has.
+  it('finds a Materialize over the period scan that is read once per event', () => {
+    const plan = [
+      'Aggregate (actual time=1.0..1.0 rows=1 loops=1)',
+      '  ->  Nested Loop (actual time=0.1..9.0 rows=60 loops=1)',
+      '        Join Filter: (e.asset_id = pp.asset_id)',
+      '        Rows Removed by Join Filter: 299940',
+      '        ->  Hash Anti Join (actual time=0.1..1.0 rows=60 loops=1)',
+      '        ->  Materialize (actual time=0.000..0.2 rows=5000 loops=60)',
+      '              ->  Seq Scan on asset_project_period pp (actual time=0.0..0.5 rows=5000 loops=1)',
+      '                    Filter: (project_id IS NOT NULL)',
+    ];
+    expect(repeatedPeriodScans(plan)).toEqual([
+      '->  Materialize (actual time=0.000..0.2 rows=5000 loops=60)',
+    ]);
+  });
+
+  it('accepts one scan into a hash, a Materialize read once, an index scan per event, and other tables', () => {
+    const plan = [
+      'Aggregate (actual time=1.0..1.0 rows=1 loops=1)',
+      '  ->  Nested Loop (actual time=0.1..9.0 rows=60 loops=1)',
+      '        ->  Hash Join (actual time=0.1..1.0 rows=60 loops=1)',
+      '              ->  Seq Scan on event_p202612 e (actual time=0.0..9.0 rows=97585 loops=1)',
+      '              ->  Hash (actual time=1.0..1.0 rows=5000 loops=1)',
+      '                    ->  Seq Scan on asset_project_period pp (actual time=0.0..0.5 rows=5000 loops=1)',
+      '        ->  Materialize (actual time=0.0..0.2 rows=5000 loops=1)',
+      '              ->  Seq Scan on asset_project_period pp_1 (actual time=0.0..0.5 rows=5000 loops=1)',
+      '        ->  Index Scan using asset_project_period_asset_idx on asset_project_period pp_2 (actual time=0.0..0.0 rows=1 loops=60)',
+      '        ->  Seq Scan on project pr (actual time=0.0..0.0 rows=110 loops=60)',
+      '        ->  Seq Scan on asset_project_period pp_3 (never executed)',
+      '        ->  Materialize (actual time=0.0..0.0 rows=110 loops=60)',
+      '              ->  Seq Scan on project pr_1 (actual time=0.0..0.0 rows=110 loops=1)',
+    ];
+    expect(repeatedPeriodScans(plan)).toEqual([]);
+  });
+});
