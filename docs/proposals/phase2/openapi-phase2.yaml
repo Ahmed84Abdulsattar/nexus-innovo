@@ -654,12 +654,57 @@ paths:
                     kind: building
                     buildingId: 0193a7c2-0000-7000-8000-0000000000b1
                     buildingCount: 1
-                    levelCount: 14
+                    levelCount: 3
                     currentVersion:
                       id: 0193a7c2-0000-7000-8000-0000000000e7
                       versionNo: 7
                       delivery: aps_viewable
-                      publishedAt: '2027-01-12T05:10:00Z'
+                      currentSince: '2027-01-11T05:10:00Z'
+                      georeference:
+                        anchor: { latitude: 25.0451, longitude: 55.2623, heightM: 4.2 }
+                        headingDeg: 12.5
+                        scale: 1
+                  - id: 0193a7c2-0000-7000-8000-0000000000d2
+                    name: Building B model
+                    kind: building
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b2
+                    buildingCount: 1
+                    levelCount: 1
+                    currentVersion:
+                      id: 0193a7c2-0000-7000-8000-0000000000e8
+                      versionNo: 2
+                      delivery: aps_viewable
+                      currentSince: '2027-01-12T05:10:00Z'
+                      georeference:
+                        anchor: { latitude: 25.0452, longitude: 55.2624, heightM: 4.2 }
+                        headingDeg: 12.5
+                        scale: 1
+                  - id: 0193a7c2-0000-7000-8000-0000000000d3
+                    name: Building C model
+                    kind: building
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b3
+                    buildingCount: 1
+                    levelCount: 3
+                    currentVersion:
+                      id: 0193a7c2-0000-7000-8000-0000000000e9
+                      versionNo: 4
+                      delivery: aps_viewable
+                      currentSince: '2027-01-13T05:10:00Z'
+                      georeference:
+                        anchor: { latitude: 25.0453, longitude: 55.2625, heightM: 4.2 }
+                        headingDeg: 12.5
+                        scale: 1
+                  - id: 0193a7c2-0000-7000-8000-0000000000d4
+                    name: Building D model
+                    kind: building
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b4
+                    buildingCount: 1
+                    levelCount: 1
+                    currentVersion:
+                      id: 0193a7c2-0000-7000-8000-0000000000ea
+                      versionNo: 1
+                      delivery: aps_viewable
+                      currentSince: '2027-01-14T05:10:00Z'
                       georeference: null
         '404':
           $ref: '#/components/responses/NotFound'
@@ -2242,16 +2287,19 @@ components:
         levelCount: { type: integer }
         currentVersion:
           type: object
-          required: [id, versionNo, delivery, publishedAt, georeference]
+          required: [id, versionNo, delivery, currentSince, georeference]
           properties:
             id: { type: string, format: uuid }
             versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
-            publishedAt: { type: string, format: date-time, description: 'When the worker made this version current. Nobody publishes (ADR 0026).' }
+            currentSince: { type: string, format: date-time, description: 'When the worker made this version current. Nobody publishes (ADR 0026), so this is not a publish time.' }
             georeference: { $ref: '#/components/schemas/Georeference' }
     ModelAccessAps:
       type: object
-      description: The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the model from Autodesk.
+      description: |
+        The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the
+        model from Autodesk. `urn` and `region` are the stored `provider_ref` of the version, written by the
+        worker when it made the version (ADR 0025); the API adds only the token and its expiry.
       required: [delivery, versionId, urn, region, token, expiresAt]
       properties:
         delivery: { const: aps_viewable }

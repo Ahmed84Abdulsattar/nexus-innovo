@@ -612,7 +612,7 @@ There is **no conversion by Nexus**. Model Derivative gives no glTF, so the work
 
 #### What a version holds
 
-- A version records its `delivery`: `aps_viewable` (ADR 0025: the URN, the region and the source version are in `provider_ref`; `sourceVersionId` is required), `arcgis_scene_layer` (the host, item, service address and credential reference are in `provider_ref`), `blob_glb`, or `none`.
+- A version records its `delivery`: `aps_viewable` (ADR 0025: the URN, the region and the source version are in `provider_ref`; `sourceVersionId` is required), or `arcgis_scene_layer` (not built, route A1: the host, item, service address and credential reference are in `provider_ref`). The kinds `blob_glb` and `none` are gone (ADR 0026, P2-01d): nobody uploads a GLB, and a version becomes current only when its viewable is ready.
 - An `aps_viewable` version and a scene layer version have no files. A GLB version has its GLB files (a shell and, if wanted, one per level).
 - An optional `sourceVersionId` says which Forma version it shows.
 - The setting `bim.delivery_allowed` lists what admins may use.
@@ -1093,7 +1093,7 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 | `model_id`, `project_id` | uuid NOT NULL | FK (`model_id`, `project_id`) → `bim.model` (`id`, `project_id`). The project is copied so every query can use `withProjectScope` without a join. |
 | `version_no` | int NOT NULL | 1, 2, 3 … per model. |
 | `status` | text NOT NULL | CHECK in (`draft`, `submitted`, `checking`, `ready`, `failed`, `published`, `superseded`, `retired`, `expired`). Section 10.1. |
-| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`, `blob_glb`, `none`). `aps_viewable` is added by the P2-37 migration (ADR 0025). |
+| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`). `aps_viewable` is added by the P2-37 migration (ADR 0025). `blob_glb` and `none` are gone (ADR 0026, P2-01d). |
 | `provider_ref` | jsonb | Scene layer versions only: `{"host", "itemId", "serviceUrl", "credentialRef"}`. `credentialRef` is the name of the project's ArcGIS credential in Key Vault. Never a token or a secret. **`aps_viewable` versions (ADR 0025):** `{"urn", "region"}`, copied from the source version at creation. For this kind `source_version_id` must be set (CHECK). |
 | `source_version_id` | uuid → `bim.source_version` | Optional. The Forma version this one shows. Added by migration 0030. |
 | `georeference` | jsonb | GLB versions only: `{"anchor": {"latitude", "longitude", "heightM"}, "headingDeg", "scale"}`. A scene layer carries its own position. |
@@ -1177,7 +1177,7 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 - **Indexes:** (`asset_id`) `WHERE asset_id IS NOT NULL`. (`zone_id`) `WHERE zone_id IS NOT NULL`.
 - The table and its read endpoint are built with the registry. The admin screen that makes links waits for test T4 of `02` (are element ids stable between publishes).
 
-**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable","blob_glb"]` (`arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
+**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable"]` (ADR 0026: `blob_glb` is gone; `arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
 
 **Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb"]`, `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 200, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"`, `bim.arcgis_token_timeout_ms` = 5000, `bim.draft_expiry_days` = 7, `bim.max_plan_bytes` = 52428800.
 
@@ -2308,7 +2308,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 | Overview tab, Sources box (7.1) | `GET /projects/{projectId}/overview` | `modules[]` has `sourceName`, `lastDataAt`, `stale`. |
 | Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `plan` and `planMissing` per level. |
 | Building shapes on the site map and, zoomed in, on the portfolio map (7.2a) | `GET /projects/{projectId}/buildings`, `GET /config` | Each building's `shape` and each level's `slice`, filled by the worker from the model. The scale comes from `arcgis.buildingShapes`. The portfolio map is 2D and shows flat outlines only. Guide: `docs/11-frontend-guide.md`, "Building shapes on the maps". |
-| Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as typed by the admin, `levelId` or null. |
+| Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as the model gives it, `levelId` or null. |
 | Site layout: drawings of a level | `GET /projects/{projectId}/levels/{levelId}/plans`, then `GET /projects/{projectId}/plans/{planId}/content?v=` | A PDF, shown in a drawing panel. Not on the map. |
 | Site layout: model box and 3D view | `GET /projects/{projectId}/models`, then `POST …/models/{modelId}/access` | Section 12.4. |
 | Equipment and Energy tabs (7.3, 7.4) | Built endpoints | Unchanged. |
