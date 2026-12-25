@@ -1,4 +1,4 @@
-export { ComingSoon } from './ComingSoon';
+export { isAccessError } from '../../api/errors';
 export { EmptyState } from './EmptyState';
 export { ErrorState } from './ErrorState';
 export { LoadingState } from './LoadingState';
@@ -10,7 +10,6 @@ export {
   REFRESH_FOCUS_ATTRIBUTE,
   REFRESH_FOCUS_TARGET,
   RefreshFailedNote,
-  isAccessError,
   isRefreshFailure,
   showsErrorState,
   type RefreshableQuery,

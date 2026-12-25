@@ -32,7 +32,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
 -- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
--- access.admin_wide_role_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- access.admin_wide_role_guard, core.api_site_retire_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
@@ -92,14 +92,16 @@ GRANT UPDATE (name, code, state, state_origin, project_type, district_id, addres
               boundary, timezone, client_name, consultant_name, manager_name, retired_at) ON core.project TO nexus_api;
 -- Source links (ADR 0012 section 1): the API inserts links (an admin links or registers a source id) and may
 -- change only feeds_fields and the unlink columns. Never project_id, source_system, external_id,
--- link_method, linked_at or linked_by. Nobody has DELETE: unlinking keeps the row as history.
+-- link_method, linked_at or linked_by. Nobody has DELETE: unlinking keeps the row as history. And retired_at, for the
+-- admin action "retire this site" (migration 0023): the trigger project_source_api_retire lets the API only set it, on
+-- the link in force of a retired site record.
 -- Column-limited INSERT: an admin link names its project, source id and (if the source had reported it) the
 -- to-do item's first_seen_at and payload; never the worker's bookkeeping. Not link_method: it defaults to 'admin', so the API
 -- can only make admin links (a role-name trigger would not fire when the API logs in as an Entra member of nexus_api).
 REVOKE INSERT ON core.project_source FROM nexus_api, nexus_worker;
 GRANT INSERT (project_id, source_system, external_id, feeds_fields, linked_by, first_seen_at, source_payload)
   ON core.project_source TO nexus_api;
-GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason) ON core.project_source TO nexus_api;
+GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason, retired_at) ON core.project_source TO nexus_api;
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
 GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
@@ -163,9 +165,11 @@ GRANT INSERT (name, latitude, longitude, project_type) ON core.project TO nexus_
 GRANT UPDATE (latitude, longitude, project_type, retired_at) ON core.project TO nexus_worker;
 -- Site records (migration 0020): the catalogue sync inserts a site and updates what the source reports, last_seen_at
 -- and retired_at (set by the safe-retire rule, cleared when the site comes back). Never external_id, source_system or
--- first_seen_at after insert. Nobody has DELETE; the API only reads (schema-wide SELECT above).
+-- first_seen_at after insert. Nobody has DELETE. The API reads, and may set retired_at only (the admin action "retire
+-- this site", migration 0023): the trigger source_site_api_retire refuses to clear or move it and stamps now().
 REVOKE ALL ON core.source_site FROM nexus_worker, nexus_api;
 GRANT SELECT ON core.source_site TO nexus_worker, nexus_api;
+GRANT UPDATE (retired_at) ON core.source_site TO nexus_api;
 GRANT INSERT (source_system, external_id, name, site_type_id, site_type_name, latitude, longitude, first_seen_at, last_seen_at)
   ON core.source_site TO nexus_worker;
 GRANT UPDATE (name, site_type_id, site_type_name, latitude, longitude, last_seen_at, retired_at)

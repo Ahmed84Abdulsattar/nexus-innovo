@@ -655,8 +655,24 @@ export class SiteLinker {
           payload: payloadOf(site, row),
         })),
       );
-      await shortTx(this.db, this.signal, (trx) =>
-        sql`
+      await shortTx(this.db, this.signal, async (trx) => {
+        // The links are locked in a statement of their own: an admin who is retiring a site (D21-06j) holds its link, and
+        // only a statement that starts after that commit sees the site record retired. No deadlock with that or any
+        // other admin change of a link: this transaction waits for link rows only, in one order, and takes nothing else.
+        await trx
+          .selectFrom('core.project_source')
+          .select('id')
+          .where('source_system', '=', sourceSystem)
+          .where(
+            'external_id',
+            'in',
+            batch.map(({ site }) => site.externalId),
+          )
+          .where('unlinked_at', 'is', null)
+          .orderBy('external_id')
+          .forUpdate()
+          .execute();
+        await sql`
           UPDATE core.project_source s SET
             source_name    = p.name,
             source_payload = p.payload,
@@ -670,8 +686,8 @@ export class SiteLinker {
                                   THEN s.retired_at END
           FROM jsonb_to_recordset(${payload}::jsonb) AS p("externalId" text, name text, payload jsonb)
           WHERE s.source_system = ${sourceSystem} AND s.external_id = p."externalId" AND s.unlinked_at IS NULL
-        `.execute(trx),
-      );
+        `.execute(trx);
+      });
     }
   }
 

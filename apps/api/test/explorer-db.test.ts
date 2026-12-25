@@ -410,9 +410,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       const res = await post('/v1/explorer/export', body(ids, extra), user);
       expect(res.statusCode, `${user}: ${res.body}`).toBe(200);
       const out: Record<string, number[]> = {};
-      for (const line of res.body.split('\r\n').filter((l) => l !== '')) {
+      // The first line is the header, behind the byte order mark.
+      for (const line of res.body.split('\r\n').slice(1)) {
+        if (line === '') continue;
         const cells = line.split(',');
-        if (cells[0] === 'asset_id') continue;
         (out[cells[0]!.replaceAll('"', '')] ??= []).push(Number(cells[9]));
       }
       return out;
@@ -680,9 +681,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         /^attachment; filename="nexus-explorer-\d{4}-\d{2}-\d{2}\.csv"$/,
       );
       expect(res.headers['cache-control']).toBe('no-store');
+      // The file starts with the UTF-8 byte order mark, once, so Excel reads non-ASCII names correctly (N8).
+      expect([...res.rawPayload.subarray(0, 4)]).toEqual([0xef, 0xbb, 0xbf, 'a'.charCodeAt(0)]);
+      expect(res.body.split('\uFEFF')).toHaveLength(2);
       const lines = res.body.split('\r\n').filter((l) => l !== '');
       expect(lines[0]).toBe(
-        'asset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,resolution,min,avg,max,last,count,packets,expected_packets',
+        '\uFEFFasset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,resolution,min,avg,max,last,count,packets,expected_packets',
       );
       expect(lines).toHaveLength(1 + 6);
       const first = lines[1]!.split(',');
@@ -799,6 +803,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       );
       expect(res.statusCode).toBe(200);
       expect(res.body.split('\r\n').filter((l) => l !== '')).toHaveLength(1);
+      expect(res.body.startsWith('\uFEFFasset_id,')).toBe(true); // the mark also on a file without rows
       await admin.query(
         `UPDATE core.feature_flag SET enabled = false WHERE key = 'explorer.csv_export'`,
       );
@@ -900,8 +905,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
 
     it('lastSeenAt of a parameter seen after a move is null for the old project, never the period end (A-M3, L1)', async () => {
       await admin.query(
-        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
-         SELECT $1, id FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = 'kw'`,
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, first_seen_at)
+         SELECT $1, id, now() - interval '20 days' FROM telemetry.parameter
+          WHERE source_type_name = 'DGX' AND key = 'kw'`,
         [moved],
       );
       const t = (await dubaiMidnight(10)).toISOString();
@@ -934,10 +940,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         }
         for (const [key, daysAgo] of Object.entries(seen)) {
           await admin.query(
-            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at)
-             SELECT $1, id, $3 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
-            [id, key, at(daysAgo)],
+            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at, first_seen_at)
+             SELECT $1, id, $3, $4 FROM telemetry.parameter WHERE source_type_name = 'DGX' AND key = $2`,
+            [id, key, at(daysAgo), at(40)], // first seen before every period: these cases are about the last time
           );
+          // Also reported 25 days ago, so a period around that day names the key whatever its last time is (Q70).
+          if (daysAgo < 25) await rollup1d(id, [25], key);
         }
         return id;
       }
@@ -949,7 +957,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       };
 
       it('leaves out a key last seen before the caller first period', async () => {
-        const id = await assetWith('DG late joiner', [[P1, 10, null]], { kw: 20, hz: 1 });
+        const id = await assetWith(
+          'DG late joiner',
+          [
+            [P5, 30, 10],
+            [P1, 10, null],
+          ],
+          { kw: 20, hz: 1 },
+        );
         expect(await lastSeen(id, 'project_manager')).toEqual({ hz: at(1) });
         // An all-projects admin is not clamped.
         expect(await lastSeen(id, 'admin')).toEqual({ hz: at(1), kw: at(20) });

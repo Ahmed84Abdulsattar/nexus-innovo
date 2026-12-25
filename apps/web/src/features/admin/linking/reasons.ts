@@ -67,7 +67,7 @@ const REASONS: Record<string, ReasonView> = {
     label: 'Site no longer listed',
     text: 'DATOMS no longer lists this site, but at least one asset still names it. A link the site had stays retired, and Nexus links or creates nothing for it on its own. The asset keeps its project.',
     action:
-      'Check the site of that asset in DATOMS. If DATOMS lists the site again, its link comes back on its own at the next catalogue run. If nothing needs to change, dismiss this item.',
+      'Check the site of that asset in DATOMS. If DATOMS lists the site again, its link comes back on its own at the next catalogue run, as long as its project has not been retired. If nothing needs to change, dismiss this item.',
     saysUnlisted: true,
   },
   project_has_equipment: {
@@ -166,6 +166,16 @@ const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
     title: 'No suggestion to confirm',
     message: 'The item no longer has a suggested project.',
   },
+  source_site_not_missing: {
+    title: 'Not missing from DATOMS now',
+    message:
+      'DATOMS lists this site again, or it has not been missing for long enough, or no complete site list was read in the last 24 hours. Nothing was retired.',
+  },
+  source_site_project_changed: {
+    title: 'The link of this site changed',
+    message:
+      'Its link to a project is not the one this dialog showed. Nothing was retired. Close this dialog and choose “Retire this site” again to read what happens now.',
+  },
   data_busy: {
     title: 'Nexus was busy',
     message: 'Someone else was changing the same data, so nothing was done. Try again.',
@@ -173,16 +183,37 @@ const CONFLICTS: Partial<Record<ProblemCode, LinkProblem>> = {
 };
 
 /**
- * What an admin reads when a confirm or dismiss is refused. A 409 with a code the web knows has the web's own words
- * only; any other refusal also shows the API's `detail` as received.
+ * The same in an open confirm, when the list was read again and the link in it is another one (Q330). Nothing was sent
+ * for this, so it does not say what was retired.
  */
-export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss'): LinkProblem {
+export const SITE_LINK_CHANGED: LinkProblem = {
+  title: 'The link of this site changed',
+  message:
+    'Its link to a project is not the one this dialog showed. Close this dialog and choose “Retire this site” again to read what happens now.',
+};
+
+const codeOf = (error: unknown): string | undefined =>
+  error instanceof ApiError && error.status === 409
+    ? (error.problem as { code?: string } | undefined)?.code
+    : undefined;
+/** The 409 of Q330: the same dialog must not send again, because what it said is out of date. */
+export const isSiteProjectChanged = (error: unknown): boolean =>
+  codeOf(error) === 'source_site_project_changed';
+
+/**
+ * What an admin reads when a confirm, a dismiss or a "retire this site" is refused. A 409 with a code the web knows has
+ * the web's own words only; any other refusal also shows the API's `detail` as received.
+ */
+export function describeLinkProblem(
+  error: unknown,
+  action: 'confirm' | 'dismiss' | 'retire',
+): LinkProblem {
   const view = describeError(error);
   const detail = view.problemDetail;
   const withDetail = (p: Omit<LinkProblem, 'detail'>): LinkProblem =>
     detail ? { ...p, detail } : p;
   if (error instanceof ApiError && error.status === 409) {
-    const code = (error.problem as { code?: string } | undefined)?.code;
+    const code = codeOf(error);
     const known =
       code !== undefined && Object.hasOwn(CONFLICTS, code)
         ? CONFLICTS[code as ProblemCode]
@@ -198,8 +229,28 @@ export function describeLinkProblem(error: unknown, action: 'confirm' | 'dismiss
   if (view.kind === 'not-found') {
     return {
       title: 'No longer there',
-      message: 'The item was not found. The list was refreshed.',
+      message:
+        action === 'retire'
+          ? 'The site was not found, so nothing was retired.'
+          : 'The item was not found. The list was refreshed.',
     };
+  }
+  if (action === 'retire') {
+    if (view.kind === 'forbidden') {
+      return {
+        title: 'Not allowed',
+        message:
+          'Retiring a site needs an admin role that covers all projects. Nothing was retired.',
+      };
+    }
+    // No usable answer: the site may have been retired, so never say that nothing happened.
+    if (!(error instanceof ApiError) || error.status >= 500) {
+      return {
+        title: view.title,
+        message:
+          'Nexus did not get a clear answer, so the site may or may not have been retired. Check the site in the list before you try again. Trying again is safe.',
+      };
+    }
   }
   if (error instanceof ApiError && error.status === 422) {
     return withDetail({

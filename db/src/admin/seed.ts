@@ -3,6 +3,7 @@ import { parseAppEnv, readEnvironmentMarker, type AppEnv } from './environment.j
 import { isLocalHost } from './guards.js';
 import { MIGRATOR_ROLE } from './migrate.js';
 import { readSql, SEEDS_DIR } from './paths.js';
+import { assertNoServerWide } from './server-wide.js';
 
 export { parseAppEnv, type AppEnv };
 
@@ -64,6 +65,9 @@ export interface SeedResult {
  * Runs the seeds that belong to `appEnv`. The administrator connection is needed by
  * dev-login-roles.sql (it creates LOGIN roles); the others run as nexus_migrator, the owner of the
  * tables. Every dev file refuses to run unless the database's own marker says local or dev, as a second guard.
+ *
+ * Like `migrate` up, it first refuses a server-wide statement that is not on the allow-list (Q73): `seed` can be
+ * run on its own (`pnpm db:seed`, the `seed` argument of the migrate job), and a seed runs as the administrator.
  */
 export async function seed(options: {
   url: string;
@@ -71,6 +75,7 @@ export async function seed(options: {
   log?: (message: string) => void;
 }): Promise<SeedResult> {
   const log = options.log ?? ((): void => undefined);
+  assertNoServerWide();
   const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-seed' });
   await client.connect();
   const result: SeedResult = { ran: [], skipped: [] };

@@ -242,6 +242,8 @@ describe('route guards', () => {
   it.each([
     ['viewer', '/admin'],
     ['viewer', '/admin/users'],
+    // No such admin screen: not the landing page.
+    ['admin', '/admin/no-such-screen'],
     ['viewer', '/notifications'],
     ['viewer', '/notifications/data-issues'],
     ['site_user', '/notifications/data-issues'],
@@ -317,6 +319,45 @@ describe('signed out', () => {
     mockApi({ meStatus: 500 });
     await renderApp('/notifications', 'viewer');
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  });
+});
+
+describe('the /admin landing page (S3-07b)', () => {
+  const entries = async () => {
+    const list = await screen.findByRole('list', { name: 'Admin screens' });
+    return within(list)
+      .getAllByRole('link')
+      .map((a) => a.getAttribute('href'));
+  };
+
+  it('lists every admin screen with one line about it, and opens one', async () => {
+    mockApi();
+    await renderApp('/admin', 'admin');
+    expect(await entries()).toEqual([
+      '/admin/users',
+      '/admin/projects',
+      '/admin/linking',
+      '/admin/integrations',
+    ]);
+    const main = screen.getByRole('main');
+    expect(main).not.toHaveTextContent(/placeholder|coming later|S8/i);
+    const users = within(main).getByRole('link', { name: /^Users\s*Who can sign in/ });
+    await userEvent.setup().click(users);
+    expect(await screen.findByRole('heading', { name: 'Users and roles' })).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ permissions: ['admin.projects.manage'] as PermissionKey[] }, ['/admin/projects']],
+    [
+      { permissions: ['admin.integrations'] as PermissionKey[] },
+      ['/admin/linking', '/admin/integrations'],
+    ],
+    // Linking needs a role with all projects.
+    [{ allProjects: false }, ['/admin/users', '/admin/projects', '/admin/integrations']],
+  ])('lists only what %j may open', async (me, expected) => {
+    mockApi(me);
+    await renderApp('/admin', 'admin');
+    expect(await entries()).toEqual(expected);
   });
 });
 

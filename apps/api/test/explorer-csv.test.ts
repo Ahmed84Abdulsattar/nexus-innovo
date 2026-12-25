@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { csvNumber, csvRow, csvText, dubaiLocal } from '../src/modules/explorer/csv.js';
+import { CSV_BOM, csvNumber, csvRow, csvText, dubaiLocal } from '../src/modules/explorer/csv.js';
 import { ExportLimiter } from '../src/modules/explorer/export-limiter.js';
 
 describe('explorer CSV writing (R-50)', () => {
+  it('the byte order mark is the three bytes EF BB BF in UTF-8', () => {
+    expect([...Buffer.from(CSV_BOM, 'utf8')]).toEqual([0xef, 0xbb, 0xbf]);
+  });
+
   it.each(['=1+1', '+1', '-1', '@SUM(A1)', '\t=1', '\r=1'])(
     'prefixes %j with an apostrophe so a spreadsheet shows it as text',
     (value) => {

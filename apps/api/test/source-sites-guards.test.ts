@@ -9,6 +9,7 @@ import type {
   PermissionKey,
 } from '@nexus/shared';
 import { describe, expect, it, vi } from 'vitest';
+import type { AuditContext } from '../src/common/audit/audit-context.js';
 import type { AccessContext } from '../src/common/auth/access-context.js';
 import type { AuthPrincipal } from '../src/common/auth/request.js';
 import {
@@ -158,6 +159,17 @@ describe('all-projects-only routes refuse a caller with the permission but not e
       nextCursor: null,
     });
     expect(repo.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('POST /admin/source-sites/{id}/retire: the same 403, the repository is never called', async () => {
+    const repo = { retire: vi.fn() };
+    const controller = new AdminSourceSitesController(
+      repo as unknown as AdminSourceSitesRepository,
+    );
+    const audit = {} as AuditContext;
+    const params = { id: '00000000-0000-4000-8000-0000000000c1' };
+    await expect(controller.retire(principal(false), audit, params, {})).rejects.toThrow(NEEDS_ALL);
+    expect(repo.retire).not.toHaveBeenCalled();
   });
 
   it('GET /admin/link-todo: the same 403, the repository is never read', async () => {

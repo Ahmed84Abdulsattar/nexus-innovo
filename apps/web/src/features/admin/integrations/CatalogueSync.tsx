@@ -7,6 +7,7 @@ import {
   type CatalogueWarningCode,
   type IntegrationRun,
 } from '@nexus/shared';
+import { canManageLinking, useAccess } from '../../../auth';
 import { Dash, DETAILS_MISSING, plural, Row, words } from './format';
 
 /**
@@ -83,17 +84,21 @@ export const catalogueWarningHelp = (code: string): string | undefined =>
 
 type RetireBlocked = Extract<CatalogueWarning, { code: 'site_retire_blocked' }>;
 
+/** Not for an empty list: that counts as no miss, so it makes no site retirable (Q131). */
+const RETIRE_BY_HAND =
+  'If a site is gone for good, an administrator with all projects can retire it by hand under Linking, DATOMS sites.';
+
 function retireBlockedText(w: RetireBlocked): string {
   const sites = plural(w.wouldRetire, 'site');
   switch (w.reason) {
     case 'empty_walk':
       return `DATOMS sent an empty site list, although Nexus knows ${sites}. Nexus ignored the empty list: nothing was retired, and it does not count against any site. If it keeps happening, ask DATOMS.`;
     case 'over_cap':
-      return `${sites} disappeared from DATOMS, more than one run may retire (${w.maxPerRun}); nothing was retired. Check DATOMS before raising catalogue.retire_max_sites_per_run.`;
+      return `${sites} disappeared from DATOMS, more than one run may retire (${w.maxPerRun}); nothing was retired. Check DATOMS before raising catalogue.retire_max_sites_per_run. ${RETIRE_BY_HAND}`;
     case 'last_site':
-      return `${sites} disappeared from DATOMS and no other known site would be left, so nothing was retired. Check in DATOMS whether the sites were really removed.`;
+      return `${sites} disappeared from DATOMS and no other known site would be left, so nothing was retired. Check in DATOMS whether the sites were really removed. ${RETIRE_BY_HAND}`;
     case 'no_overlap':
-      return `${sites} disappeared from DATOMS, and the list holds none of the sites Nexus knew at that time, so nothing was retired. Check in DATOMS whether the site ids changed.`;
+      return `${sites} disappeared from DATOMS, and the list holds none of the sites Nexus knew at that time, so nothing was retired. Check in DATOMS whether the site ids changed. ${RETIRE_BY_HAND}`;
     case undefined:
       return `${sites} disappeared from DATOMS; nothing was retired. The run gave no reason.`;
   }
@@ -195,6 +200,7 @@ function SitesCounts({ sites }: { sites: CatalogueSitesDetails }) {
 
 /** The catalogue rows of the card: the sites step and the warnings of the last run, with their counts in words. */
 export function CatalogueSyncRows({ run }: { run: IntegrationRun | null }) {
+  const canOpenSites = canManageLinking(useAccess());
   if (!run) {
     return (
       <Row label="Sites, last run">
@@ -225,7 +231,17 @@ export function CatalogueSyncRows({ run }: { run: IntegrationRun | null }) {
         ) : (
           <ul className="flex flex-col gap-1">
             {details.warnings.map((w, i) => (
-              <li key={`${w.code}-${i}`}>{warningText(w, details.sites)}</li>
+              <li key={`${w.code}-${i}`}>
+                {warningText(w, details.sites)}
+                {canOpenSites && w.code === 'site_retire_blocked' && w.reason !== 'empty_walk' ? (
+                  <Link
+                    to="/admin/linking?tab=sites&status=missing"
+                    className="flex min-h-11 w-fit items-center font-medium underline underline-offset-2"
+                  >
+                    See the missing sites
+                  </Link>
+                ) : null}
+              </li>
             ))}
           </ul>
         )}

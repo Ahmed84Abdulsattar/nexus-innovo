@@ -28,11 +28,11 @@ function unique(options: FilterOption[]): FilterOption[] {
  * S6-06 step 3): the asset types, type categories and DATOMS status labels present in the project.
  * The table covers every physical asset, so both summaries are read: Box 2 (outside the energy
  * category) and Box 3's `equipment` (the energy category). Both are already cached by the project
- * page. An asset with no type or no status has nothing to filter by, so it adds no option.
+ * page, and refresh with the table, so a status that appears in a row can also be chosen. An asset with no type or no status has nothing to filter by, so it adds no option.
  */
 export function useFilterOptions(projectId: string): FilterOptions {
-  const equipment = useEquipmentSummary(projectId);
-  const energy = useEnergySummary(projectId);
+  const equipment = useEquipmentSummary(projectId, { refresh: true });
+  const energy = useEnergySummary(projectId, { refresh: true });
   return useMemo(() => {
     const types: TypeSummary[] = [
       ...(equipment.data?.byType ?? []),

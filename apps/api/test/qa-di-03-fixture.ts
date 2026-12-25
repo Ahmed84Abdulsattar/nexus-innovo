@@ -199,7 +199,8 @@ export async function createFixture(): Promise<Fixture> {
   const reports = async (assetId: string, parameterIds: number[]): Promise<void> => {
     for (const id of parameterIds) {
       await admin.query(
-        'INSERT INTO telemetry.asset_parameter (asset_id, parameter_id) VALUES ($1, $2)',
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, first_seen_at)
+         VALUES ($1, $2, now() - interval '400 days')`,
         [assetId, id],
       );
     }

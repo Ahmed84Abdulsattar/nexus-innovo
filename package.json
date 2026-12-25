@@ -22,6 +22,7 @@
     "format:check": "prettier --check .",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:perf": "turbo run test:perf",
     "prepare": "husky"
   },
   "lint-staged": {

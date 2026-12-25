@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionKey } from '@nexus/shared';
+import { createQueryClient } from '../src/app/queryClient';
 import { AccessProvider, type Access } from '../src/auth';
 import { ExplorerPage } from '../src/features/explorer/ExplorerPage';
 import {
@@ -72,7 +73,7 @@ function tree(client: QueryClient, search: string, permissions?: PermissionKey[]
 
 /** Renders the page; `withPermissions` re-renders it with other keys and the same query cache. */
 function renderPage(search = '', permissions?: PermissionKey[]) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const view = render(tree(client, search, permissions));
   return {
     ...view,
@@ -449,7 +450,12 @@ describe('explorer: CSV export', () => {
     expect(await screen.findByText('The CSV was downloaded.')).toBeInTheDocument();
     expect(click).toHaveBeenCalled();
     expect(created[0]?.type).toMatch(/^text\/csv/);
-    expect((await created[0]!.text()).split('\r\n')[0]).toMatch(/^asset_id,asset_name,parameter/);
+    // The API's bytes are saved as they came, the UTF-8 byte order mark included (Excel needs it).
+    const bytes = new Uint8Array(await created[0]!.arrayBuffer());
+    expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes).split('\r\n')[0]).toMatch(
+      /^asset_id,asset_name,parameter/,
+    );
   });
 
   it.each([

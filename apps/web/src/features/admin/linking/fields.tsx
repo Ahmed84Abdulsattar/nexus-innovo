@@ -2,6 +2,7 @@ import { Link } from 'react-router';
 import type { AdminSourceSiteLink } from '@nexus/shared';
 import { hasPermission, useAccess } from '../../../auth';
 import { Dash } from '../integrations/format';
+import { needsProjects, type LinkProblem } from './reasons';
 
 /** A link to a project's page, with its name as Nexus holds it. */
 export function ProjectLink({ id, name }: { id: string; name: string | null | undefined }) {
@@ -88,5 +89,20 @@ export function LinkConsequences() {
         project, or was taken out of one, does not move.
       </p>
     </>
+  );
+}
+
+/** Why the API refused a change, inside the dialog. */
+export function Refused({ problem }: { problem: LinkProblem }) {
+  return (
+    <div
+      role="alert"
+      className="rounded-md border border-l-4 border-border border-l-error bg-surface-raised p-3 text-sm"
+    >
+      <p className="font-semibold">{problem.title}</p>
+      <p className="mt-1">{problem.message}</p>
+      {needsProjects(problem.message) ? <AdminProjectsLink /> : null}
+      {problem.detail ? <p className="mt-1 text-fg-muted">{problem.detail}</p> : null}
+    </div>
   );
 }

@@ -10,8 +10,8 @@ export const sourceSitesKey = ['admin', 'source-sites'] as const;
 export const SOURCE_SITE_PAGE_SIZE = 25;
 
 export interface SourceSiteFilters {
-  /** `active`: the source still lists it; `retired`: it no longer does. */
-  status: 'active' | 'retired' | 'all';
+  /** `active`: not retired in Nexus; `missing`: those of them the source no longer lists (`retirable`); `retired`; `all`. */
+  status: 'active' | 'missing' | 'retired' | 'all';
   /** '' = any. */
   linked: '' | 'true' | 'false';
   q: string;

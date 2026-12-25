@@ -85,18 +85,24 @@ interface ParamRow {
  *   and sets `ts` and `values_ts`; a reading with no values moves only `ts`, so the last real values stay (Q93);
  * - `telemetry.parameter`: insert new (source type, key) pairs; `data_type` from the first value;
  * - `telemetry.asset_parameter`: insert new pairs only. The known pairs live in memory, so a poll
- *   does no bookkeeping UPDATE; `last_seen_at` of both tables is refreshed at most daily;
+ *   does no bookkeeping UPDATE; `last_seen_at` of both tables is refreshed once a day, and at once for a pair whose
+ *   stored time is a day behind (so a worker that restarts often still refreshes it). A pair's `first_seen_at`
+ *   and `last_seen_at` are reading times, not the time of the write: an asset may have moved in between (Q70). Only a
+ *   reading older than the stored `first_seen_at` moves it (earlier);
  * - runs as `nexus_worker` (INSERT/UPDATE on telemetry.*).
  * Caches are updated only AFTER the transaction commits.
  */
 export class PollStore {
   private loaded = false;
   private readonly params = new Map<string, ParamRow>();
-  private readonly pairs = new Set<string>();
+  /** Known `asset|parameter` pairs with their stored `first_seen_at` and `last_seen_at` (epoch ms). */
+  private readonly pairs = new Map<string, { first: number; last: number }>();
   /** Parameter ids whose data type was already decided in this process (set once, ADR 0011). */
   private readonly decided = new Set<number>();
-  private readonly touchParams = new Set<number>();
-  private readonly touchPairs = new Set<string>();
+  /** Pairs seen since the last daily refresh, with the newest reading time (epoch ms). */
+  private readonly touchPairs = new Map<string, number>();
+  /** The pairs of `touchPairs` whose stored `last_seen_at` is a day behind: refreshed without waiting for the day. */
+  private readonly overduePairs = new Set<string>();
   private lastTouchAt: number;
   private pairBudget = MAX_NEW_PAIRS_PER_TICK;
   private parameterBudget = MAX_NEW_PARAMETERS_PER_TICK;
@@ -193,9 +199,14 @@ export class PollStore {
     }
     const pairs = await this.db
       .selectFrom('telemetry.asset_parameter')
-      .select(['asset_id', 'parameter_id'])
+      .select(['asset_id', 'parameter_id', 'first_seen_at', 'last_seen_at'])
       .execute();
-    for (const p of pairs) this.pairs.add(`${p.asset_id}|${p.parameter_id}`);
+    for (const p of pairs) {
+      this.pairs.set(`${p.asset_id}|${p.parameter_id}`, {
+        first: p.first_seen_at.getTime(),
+        last: p.last_seen_at.getTime(),
+      });
+    }
     this.loaded = true;
   }
 
@@ -306,16 +317,16 @@ export class PollStore {
         return (this.params.get(pk) ?? newParams.get(pk))?.id;
       };
 
-      // 2. New (asset, parameter) pairs.
-      const newPairs: { a: string; p: number }[] = [];
+      // 2. New (asset, parameter) pairs, and known ones a late reading shows to be older than stored.
+      const newPairs: { a: string; p: number; ts: string }[] = [];
       const pairKeys: string[] = [];
       for (const { asset, reading } of accepted) {
         for (const key of reading.seenKeys) {
           const pid = idOf(asset.sourceTypeName, key);
           if (pid === undefined) continue;
           const pairKey = `${asset.id}|${pid}`;
-          if (!this.pairs.has(pairKey)) {
-            newPairs.push({ a: asset.id, p: pid });
+          if (reading.ts.getTime() < (this.pairs.get(pairKey)?.first ?? Infinity)) {
+            newPairs.push({ a: asset.id, p: pid, ts: reading.ts.toISOString() });
             pairKeys.push(pairKey);
           }
         }
@@ -327,12 +338,15 @@ export class PollStore {
       }
       let newAssetParameters = 0;
       if (newPairs.length > 0) {
-        const r = await sql<{ x: number }>`
-          INSERT INTO telemetry.asset_parameter (asset_id, parameter_id)
-          SELECT x.a, x.p FROM jsonb_to_recordset(${JSON.stringify(newPairs)}::jsonb) AS x(a uuid, p int)
-          ON CONFLICT DO NOTHING
-          RETURNING 1 AS x`.execute(trx);
-        newAssetParameters = r.rows.length;
+        // `xmax = 0`: the row was inserted, not updated.
+        const r = await sql<{ inserted: boolean }>`
+          INSERT INTO telemetry.asset_parameter AS ap (asset_id, parameter_id, first_seen_at, last_seen_at)
+          SELECT DISTINCT x.a, x.p, x.ts, x.ts
+          FROM jsonb_to_recordset(${JSON.stringify(newPairs)}::jsonb) AS x(a uuid, p int, ts timestamptz)
+          ON CONFLICT (asset_id, parameter_id) DO UPDATE SET first_seen_at = EXCLUDED.first_seen_at
+            WHERE EXCLUDED.first_seen_at < ap.first_seen_at
+          RETURNING (xmax = 0) AS inserted`.execute(trx);
+        newAssetParameters = r.rows.filter((x) => x.inserted).length;
       }
 
       // 3. History rows (only where a partition exists) and latest values.
@@ -384,6 +398,7 @@ export class PollStore {
         RETURNING 1 AS x`.execute(trx);
       return {
         newParams,
+        newPairs,
         pairKeys,
         packets,
         latest: latest.rows.length,
@@ -407,14 +422,20 @@ export class PollStore {
       this.decided.add(id);
       for (const row of this.params.values()) if (row.id === id) row.dataType = dt;
     }
-    for (const pairKey of result.pairKeys) this.pairs.add(pairKey);
+    result.pairKeys.forEach((k, i) => {
+      const first = Date.parse(result.newPairs[i]!.ts);
+      this.pairs.set(k, { first, last: Math.max(first, this.pairs.get(k)?.last ?? first) });
+    });
     this.pairBudget -= result.pairKeys.length;
     for (const { asset, reading } of accepted) {
       for (const key of reading.seenKeys) {
         const row = this.params.get(parameterKey(asset.sourceTypeName, key));
         if (row) {
-          this.touchParams.add(row.id);
-          this.touchPairs.add(`${asset.id}|${row.id}`);
+          const pairKey = `${asset.id}|${row.id}`;
+          const ts = reading.ts.getTime();
+          this.touchPairs.set(pairKey, Math.max(this.touchPairs.get(pairKey) ?? -Infinity, ts));
+          const stored = this.pairs.get(pairKey);
+          if (stored && ts - stored.last >= TOUCH_INTERVAL_MS) this.overduePairs.add(pairKey);
           // A known row whose type needed no change is decided by its first value too.
           if (firstType.has(parameterKey(asset.sourceTypeName, key))) this.decided.add(row.id);
         }
@@ -432,16 +453,22 @@ export class PollStore {
   }
 
   /**
-   * The only UPDATE the poll ever makes on dictionary tables: `last_seen_at`, at most once a day
-   * (docs/06 section 4). Returns the number of rows refreshed (0 when it is not time yet).
+   * The only UPDATE the poll ever makes on dictionary tables: `last_seen_at` (docs/06 section 4). Once a day for every
+   * pair seen since the last time; on the other ticks only for the overdue pairs, so each pair is written at most daily.
+   * Returns the number of rows refreshed.
    */
   async touchDaily(nowMs: number, signal?: AbortSignal): Promise<number> {
-    if (nowMs - this.lastTouchAt < TOUCH_INTERVAL_MS) return 0;
+    const daily = nowMs - this.lastTouchAt >= TOUCH_INTERVAL_MS;
+    const due = [...(daily ? this.touchPairs.keys() : this.overduePairs)];
     signal?.throwIfAborted();
-    this.lastTouchAt = nowMs;
+    if (daily) this.lastTouchAt = nowMs;
+    this.overduePairs.clear(); // after a failure the next reading marks them again
+    const pairs = due.map((key) => {
+      const [a, id] = key.split('|');
+      return { key, a: a!, p: Number(id), ms: this.touchPairs.get(key)! };
+    });
     let n = 0;
-    const ids = [...this.touchParams];
-    this.touchParams.clear();
+    const ids = [...new Set(pairs.map((x) => x.p))];
     for (let i = 0; i < ids.length; i += TOUCH_BATCH) {
       const part = ids.slice(i, i + TOUCH_BATCH);
       const r =
@@ -450,20 +477,23 @@ export class PollStore {
         );
       n += Number(r.numAffectedRows ?? 0);
     }
-    const pairs = [...this.touchPairs].map((p) => {
-      const [a, id] = p.split('|');
-      return { a: a!, p: Number(id) };
-    });
-    this.touchPairs.clear();
     for (let i = 0; i < pairs.length; i += TOUCH_BATCH) {
-      const payload = JSON.stringify(pairs.slice(i, i + TOUCH_BATCH));
+      const part = pairs.slice(i, i + TOUCH_BATCH);
+      const payload = JSON.stringify(
+        part.map(({ a, p, ms }) => ({ a, p, ts: new Date(ms).toISOString() })),
+      );
       const r = await shortTx(this.db, signal, (trx) =>
         sql`
-        UPDATE telemetry.asset_parameter ap SET last_seen_at = now()
-        FROM jsonb_to_recordset(${payload}::jsonb) AS x(a uuid, p int)
-        WHERE ap.asset_id = x.a AND ap.parameter_id = x.p`.execute(trx),
+        UPDATE telemetry.asset_parameter ap SET last_seen_at = x.ts
+        FROM jsonb_to_recordset(${payload}::jsonb) AS x(a uuid, p int, ts timestamptz)
+        WHERE ap.asset_id = x.a AND ap.parameter_id = x.p AND ap.last_seen_at < x.ts`.execute(trx),
       );
       n += Number(r.numAffectedRows ?? 0);
+      for (const { key, ms } of part) {
+        this.touchPairs.delete(key);
+        const stored = this.pairs.get(key);
+        if (stored) stored.last = Math.max(stored.last, ms);
+      }
     }
     return n;
   }

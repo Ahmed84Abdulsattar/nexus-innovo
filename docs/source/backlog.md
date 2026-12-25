@@ -9,7 +9,9 @@
 > Changed on 2026-10-22 (decisions by Ahmed, branch `S3-03-decisions-docs`): new task S1-11; new steps in S3-03 (DATOMS key file), S4-01 (rollups and retention, I6; replaces a hand-written note) and S7-02 (ArcGIS asset self-hosting, L6). Made in the spreadsheet, then regenerated with `scripts/gen-backlog.py`.
 > Changed on 2026-11-27 (API-only scope rule by Ahmed, ADR 0014, `docs/scope/api-availability.md`; branch `S3-10-api-scope-audit`): a last step "Scope (ADR 0014 …)" in S4-02, S4-03, S4-04, S4-05, S4-07, S5-01, S5-02, S5-05, S5-06, S5-07, S5-08, S6-01, S6-02, S6-03, S6-04, S6-05, S6-06, S6-07, S6-08, S7-01 and S8-04; External blocker of S6-04, S6-08 and S8-04; Status of S6-04 (Blocked); Acceptance check of S6-08. Same day, security re-check: S7-02 step 3 also checks the NSGs, the NAT gateway and the Key Vault grants. Final pass: S0-03 step 5 (deploy fails if `NEXUS_VAULT_PLACEHOLDERS` is set). Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
 > Changed on 2026-12-14 (S0-02 security review M2/M3, Q104 answered by Ahmed; branch `S0-02-azure-dev-bicep`): S7-02 rewritten (private network built in S0-02 and checked on dev, merged before S7-05, new acceptance check); S7-05 step 3 and dependency on S7-02. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-12-16 (branch `WEB-GAPS-1216`): S4-07b, S4-06b, S7-03b, S1-05b, S3-07b and S2-04b built (a Status line on each); the same note for the spreadsheet.
 > Changed on 2026-12-16 (docs refresh against the code; branch `DOCS-1216-refresh`): a state note in S0-08 and the new section "Open gaps found on 2026-12-16" at the end. Made in this markdown copy first: `Nexus_Phase1_Sprint_Plan.xlsx` needs the same edits by hand before the next regeneration.
+> Changed on 2026-12-17 (deployment files; branch `OPS-1217-deploy-files`): state notes in S0-03, S0-07, S7-02, S8-02 and S10-02. The spreadsheet needs the same notes by hand.
 
 ## Sprints
 
@@ -73,6 +75,7 @@
 - **Depends on:** S0-02
 - **Estimate (days):** 2
 - **Acceptance check:** Merge to main deploys to dev automatically
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** files written, nothing deployed: three Dockerfiles, `deploy-dev.yml`, `deploy-prod.yml`, `release.yml`, `infra/scripts/release.mjs`. Started by hand until Azure exists (Q290). **Paused by Ahmed on 2026-12-17 until the last stage**; what is open: `docs/runbooks/release.md` section 7. Still to do: build the images once, the first run on dev (Q25, Q26), then the trigger on merge. The acceptance check is open.
 
 ### S0-04 · Entra ID app registrations (API + web app), Nexus security groups, app-assigned groups claim
 - **Sprint:** S0
@@ -134,6 +137,7 @@
 - **Depends on:** S0-05
 - **Estimate (days):** 1
 - **Acceptance check:** Merge to main deploys web app to dev
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** files written, nothing deployed: `build-web.yml`, `apps/web/public/staticwebapp.config.json` with the cache rules of step 5. The acceptance check is open. A deployed web app has no sign-in before S0-08.
 
 ### S0-08 · Microsoft sign-in skeleton (MSAL)
 - **Sprint:** S0
@@ -925,6 +929,7 @@
 - **Requirement:** Innovo: security
 - **Estimate (days):** 2
 - **Acceptance check:** On dev: `az postgres flexible-server firewall-rule list` is empty; `az postgres flexible-server show --query network.publicNetworkAccess` and `az keyvault show --query properties.publicNetworkAccess` both say `Disabled`; the database does not answer from the internet; the apps reach the database and Key Vault through the private endpoints. A header scan of the web URL shows the CSP and security headers, and sign-in and the map still work with the CSP on
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** step 4 is written (headers and CSP in `staticwebapp.config.json`). The CSP still allows `https://js.arcgis.com` in `script-src`, `style-src` and `font-src`: remove it when step 6 (self-hosting) is done. Tested on 2026-12-17 in headless Chromium with a production build and a stand-in basemap: 2D, Satellite and 3D load; `connect-src` also needs `data:` (marker icons). Two libraries probe for `eval`, are refused and go on: expected lines in the browser console. Not tested: a real ArcGIS key, sign-in, a real host. The sign-in redirect page of S0-08 needs its own `frame-ancestors 'self'` rule if MSAL renews tokens in a hidden frame.
 
 ### S7-03 · Explorer screens: site and device picker, parameter tiles, chart with ranges and compare
 - **Sprint:** S7
@@ -1018,6 +1023,7 @@
 - **Requirement:** Risks
 - **Estimate (days):** 2
 - **Acceptance check:** Restore proven; alert fires on stopped sync
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** step 2 is written as Bicep (`infra/modules/alerts.bicep`, off in dev) on log lines and platform metrics, because the apps send nothing to Application Insights yet. Missing signals: `docs/runbooks/alerts.md` section 4. The restore test is described there (section 5), not done. The acceptance check is open.
 
 ### S8-03 · Accessibility and performance pass
 - **Sprint:** S8
@@ -1143,6 +1149,7 @@
 - **Requirement:** Risks: cost
 - **Estimate (days):** 2
 - **Acceptance check:** Cost alerts set; first monthly review done
+- **State (2026-12-17, branch `OPS-1217-deploy-files`):** nothing built: the alert rules of S8-02 hold no cost alert.
 
 ### S10-03 · Onboarding sessions with site teams
 - **Sprint:** S10
@@ -1411,6 +1418,16 @@
 - **Estimate (days):** 1.5
 - **Acceptance check:** Section 7 QA plan of `docs/sprints/D21-06-sites.md` passes; results pasted in the PR
 
+### D21-06j · Admin action "retire this site" (Q123): API and migration 0023 (built 2026-12-16), then the web action (built 2026-12-17)
+- **Sprint:** D21
+- **Work package:** DATOMS connector
+- **Steps (how to do it):** See `docs/sprints/D21-06-sites.md` (the D21-06j details in section 3).
+- **Now done by:** Both
+- **Requirement:** R-61, R-62
+- **Depends on:** D21-06f, D21-06g
+- **Estimate (days):** 1.5
+- **Acceptance check:** An all-projects admin retires a missing site, audited; a site that is not missing gives 409; the next complete run is no longer blocked; a site listed again comes back; the project follows the 24-hour rule
+
 ## Q64 · Report a data issue
 
 > Added 2026-12-08 (Q64 answered by Ahmed 2026-12-04, Q95 on 2026-12-07; plan `docs/sprints/Q64-data-issue.md`; ADR 0016). `Nexus_Phase1_Sprint_Plan.xlsx` needs the same rows added by hand.
@@ -1508,6 +1525,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-23
 - **Depends on:** S4-07, S6-02
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q250)
 - **Acceptance check:** The panel lists every parameter DATOMS returns for a crane and for a generator, and shows today's timeline
 
 ### S4-06b · 60 s refresh on the device card and the equipment table
@@ -1518,6 +1536,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-22, R-30, R-33
 - **Depends on:** S4-06
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q251)
 - **Acceptance check:** A status change in the database shows on both screens within about two minutes without a reload; refreshing stops while the tab is hidden
 
 ### S1-05b · Header search box: make it work or remove it
@@ -1528,6 +1547,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** Brief mockups
 - **Depends on:** S1-05
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q253)
 - **Acceptance check:** The header shows no control that does nothing
 
 ### S3-07b · `/admin` landing page
@@ -1537,6 +1557,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-60 to R-63
 - **Depends on:** S3-05, S3-06, S3-07, S3-09
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q254)
 - **Acceptance check:** `/admin` shows no placeholder text, and lists only the sections the role allows
 
 ### S7-03b · Explorer chart of `unix_seconds` parameters: the last value, not the average (Q91)
@@ -1548,6 +1569,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-50
 - **Depends on:** S7-03
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q252)
 - **Acceptance check:** The chart of a `unix_seconds` parameter shows only times DATOMS reported
 
 ### S2-04b · Client, consultant and project manager on a user screen (Q62)
@@ -1558,6 +1580,7 @@
 - **Now done by:** Colleague (frontend)
 - **Requirement:** R-13, R-63
 - **Depends on:** S2-04, S3-09
+- **Status:** Built 2026-12-16 (branch `WEB-GAPS-1216`; Q255)
 - **Acceptance check:** A value an admin enters shows to a user who can open the project
 
 ### S1-09b · `/health/ready` with a database check

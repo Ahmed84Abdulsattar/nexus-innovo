@@ -7,14 +7,16 @@ import {
   hintAxisLabel,
   hintAxisScale,
   unitForHint,
-  type DisplayFormat,
+  type SeriesFormat,
 } from '../../../lib/format-reported';
+import { bucketLine, drawnRange, drawsLast, seriesFormat } from '../../../lib/bucket-line';
 import { formatCount, unitSuffix } from '../format';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
 /**
  * ECharts options of the explorer chart, built from the API response only (CLAUDE.md hard rule 1):
- * per bucket the stored avg as a line and the stored min and max as a band. Nothing is summed or
+ * per bucket the stored avg as a line and the stored min and max as a band, or only the stored last
+ * value for a Unix time (Q91, `lib/bucket-line`). Nothing is summed or
  * combined across series. A bucket the API did not return is a gap: a null is put one bucket width
  * after the last bucket before it, so the line and the band break there (`connectNulls: false`).
  * Pure functions with no ECharts import at run time, so they are unit-tested without a canvas.
@@ -56,13 +58,17 @@ export interface ChartPalette {
 export interface ChartGroup {
   units: (string | null)[];
   /** Absent = no axis has a hint. */
-  formats?: (DisplayFormat | null)[];
+  formats?: (SeriesFormat | null)[];
   /** Positions in `response.series`. */
   members: number[];
 }
 
-const hintOf = (s: ExplorerSeries): DisplayFormat | null => s.displayFormat ?? null;
-const axisKey = (unit: string | null, format: DisplayFormat | null) =>
+/** How a series and its previous period read: the API's display hint, or plain numbers (Q320). */
+export function hintOf(s: ExplorerSeries): SeriesFormat | null {
+  const format = seriesFormat(s.points, s.displayFormat ?? null);
+  return s.compare ? seriesFormat(s.compare.points, format) : format;
+}
+const axisKey = (unit: string | null, format: SeriesFormat | null) =>
   `${format ?? ''}\u0000${unit ?? ''}`;
 
 /** The position of a series' axis in its chart (0 left, 1 right). */
@@ -75,7 +81,7 @@ export function axisIndexOf(group: ChartGroup, s: ExplorerSeries): number {
 }
 
 /** The name of an axis: the unit, or what a display hint shows instead of the unit "Sec". */
-export function axisName(unit: string | null, format: DisplayFormat | null): string {
+export function axisName(unit: string | null, format: SeriesFormat | null): string {
   if (format === 'unix_seconds') return 'date-time (Dubai)';
   if (format === 'duration_seconds') return 'duration (h, min)';
   return unit ?? 'no unit';
@@ -87,7 +93,7 @@ export function axisName(unit: string | null, format: DisplayFormat | null): str
  * different units (or display hints) never share an axis. Withheld series are left out (no points).
  */
 export function groupByUnit(series: readonly ExplorerSeries[]): ChartGroup[] {
-  const axes: { unit: string | null; format: DisplayFormat | null; key: string }[] = [];
+  const axes: { unit: string | null; format: SeriesFormat | null; key: string }[] = [];
   series.forEach((s) => {
     const key = axisKey(s.unit, hintOf(s));
     if (!s.withheld && !axes.some((axis) => axis.key === key)) {
@@ -114,7 +120,7 @@ export function seriesLabels(series: readonly ExplorerSeries[]): string[] {
   const seen = new Map<string, number>();
   return series.map((s) => {
     // A hinted series reads as a time or a duration, so its unit ("Sec") is not repeated here.
-    const unit = unitForHint(s.unit, s.displayFormat);
+    const unit = unitForHint(s.unit, hintOf(s));
     const base = `${s.assetName} · ${s.displayName ?? s.parameter}${unit ? ` (${unit})` : ''}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
@@ -131,7 +137,7 @@ export type GapPoint = [number, number | null];
 export function withGaps(
   points: readonly HistoryPoint[],
   bucketSeconds: number,
-  value: (p: HistoryPoint) => number,
+  value: (p: HistoryPoint) => number | null,
   shiftMs: number,
 ): { data: GapPoint[]; source: (HistoryPoint | null)[] } {
   const data: GapPoint[] = [];
@@ -190,31 +196,32 @@ function coverageText(p: HistoryPoint): string {
 /**
  * Tooltip line of one bucket: the stored numbers, never a computed one. With a display hint (Q84) a
  * positive number reads as a Dubai date-time or hours and minutes, with no unit after it; a 0 keeps
- * the API's unit, as everywhere (`lib/format-reported`).
+ * the API's unit, as everywhere (`lib/format-reported`). A Unix time names the bucket's last value (Q91).
  */
 export function bucketText(
   p: HistoryPoint,
   unit: string | null,
   raw: boolean,
-  format: DisplayFormat | null = null,
+  format: SeriesFormat | null = null,
 ): string {
   const n = (value: number) => formatHintedNumber(value, format);
   const withUnit = (value: number) =>
     formatByHint(value, format) ?? `${formatReportedNumber(value)}${unitSuffix(unit)}`;
-  if (raw) return withUnit(p.avg);
-  return `avg ${withUnit(p.avg)} (min ${n(p.min)}, max ${n(p.max)}) · ${formatCount(p.count)} readings · ${coverageText(p)}`;
+  if (raw) return withUnit(p.last);
+  const samples = `${formatCount(p.count)} readings · ${coverageText(p)}`;
+  if (drawsLast(format)) return `last ${withUnit(p.last)} · ${samples}`;
+  return `avg ${withUnit(p.avg)} (min ${n(p.min)}, max ${n(p.max)}) · ${samples}`;
 }
 
-/** The lowest stored min and highest stored max of the given series (and their previous periods). */
+/** The lowest and highest drawn value of the given series (and their previous periods). */
 function valueRange(series: readonly ExplorerSeries[], compare: boolean): [number, number] {
   let low = Infinity;
   let high = -Infinity;
   for (const s of series) {
     const points = compare && s.compare ? [...s.points, ...s.compare.points] : s.points;
-    for (const p of points) {
-      low = Math.min(low, p.min);
-      high = Math.max(high, p.max);
-    }
+    const [from, to] = drawnRange(points, hintOf(s));
+    low = Math.min(low, from);
+    high = Math.max(high, to);
   }
   return [low, high];
 }
@@ -222,7 +229,7 @@ function valueRange(series: readonly ExplorerSeries[], compare: boolean): [numbe
 interface Meta {
   label: string;
   unit: string | null;
-  format: DisplayFormat | null;
+  format: SeriesFormat | null;
   source: (HistoryPoint | null)[];
   previous: boolean;
 }
@@ -259,8 +266,9 @@ export function buildOption({
     const symbol = SERIES_SYMBOLS[index % SERIES_SYMBOLS.length]!;
     const yAxisIndex = axisIndexOf(group, s);
     const format = hintOf(s);
-    const avg = withGaps(s.points, response.bucketSeconds, (p) => p.avg, offsetMs);
-    meta.set(`avg:${index}`, { label, unit: s.unit, format, source: avg.source, previous: false });
+    const drawn = (p: HistoryPoint) => bucketLine(p, format);
+    const line = withGaps(s.points, response.bucketSeconds, drawn, offsetMs);
+    meta.set(`avg:${index}`, { label, unit: s.unit, format, source: line.source, previous: false });
     legend.push({ name: label, icon: symbol });
 
     if (raw) {
@@ -272,7 +280,7 @@ export function buildOption({
         symbol,
         symbolSize: 6,
         itemStyle: { color },
-        data: avg.data,
+        data: line.data,
       });
     } else {
       series.push({
@@ -286,8 +294,10 @@ export function buildOption({
         connectNulls: false,
         lineStyle: { color, width: 2 },
         itemStyle: { color },
-        data: markedItems(avg.data),
+        data: markedItems(line.data),
       });
+    }
+    if (!raw && !drawsLast(format)) {
       // The band: the stored min, then (max - min) stacked on it and filled. Drawing only; the
       // tooltip and the tables always show the stored min and max.
       const low = withGaps(s.points, response.bucketSeconds, (p) => p.min, offsetMs);
@@ -317,7 +327,7 @@ export function buildOption({
 
     if (compare && s.compare) {
       const shift = s.compare.shiftSeconds * 1000 + offsetMs;
-      const prev = withGaps(s.compare.points, response.bucketSeconds, (p) => p.avg, shift);
+      const prev = withGaps(s.compare.points, response.bucketSeconds, drawn, shift);
       const name = `${label} (previous period)`;
       meta.set(`cmp:${index}`, {
         label: name,

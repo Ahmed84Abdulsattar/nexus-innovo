@@ -3,7 +3,17 @@ import { Link, useParams } from 'react-router';
 import { describeError } from '../../api/errors';
 import { useEquipmentList, useProject } from '../../api/queries';
 import { useLayoutMode } from '../../app/layout';
-import { EmptyState, ErrorState, LoadingState, NotFound } from '../../components/feedback';
+import {
+  EmptyState,
+  ErrorState,
+  FOCUS_RING,
+  isRefreshFailure,
+  LoadingState,
+  NotFound,
+  REFRESH_FOCUS_TARGET,
+  RefreshFailedNote,
+  showsErrorState,
+} from '../../components/feedback';
 import { Button, PageHeading } from '../../components/ui';
 import { EquipmentCards, EquipmentTable } from './components/EquipmentRows';
 import { FilterBar } from './components/FilterBar';
@@ -23,6 +33,7 @@ const projectNotFound = (
  * nameplate fields, the DATOMS category, the DATOMS status as reported and the freshness labels
  * (docs/10 `GET /projects/{id}/equipment`). Filters and the sort live in the URL; "Load more"
  * follows the API's keyset cursor. A table from `md` up, cards on phones. Rows open the device card.
+ * The loaded pages refresh every 60 s while the tab is visible (ADR 0017).
  * No owned/hired column, no idle count, no alert: DATOMS sends none of them (ADR 0014).
  */
 export function EquipmentPage() {
@@ -38,7 +49,7 @@ export function EquipmentPage() {
 function EquipmentView({ projectId }: { projectId: string }) {
   const project = useProject(projectId);
   const { filters, search, update, clear } = useEquipmentFilters();
-  const list = useEquipmentList(projectId, filters);
+  const list = useEquipmentList(projectId, filters, { refresh: true });
   const options = useFilterOptions(projectId);
   const phone = useLayoutMode() === 'mobile';
 
@@ -54,7 +65,8 @@ function EquipmentView({ projectId }: { projectId: string }) {
   let body;
   if (list.isPending) {
     body = <LoadingState label="Loading equipment" />;
-  } else if (list.isError && !list.isFetchNextPageError) {
+  } else if (list.data === undefined || showsErrorState(list)) {
+    // A failed first load, or access ended (403). A failed refresh or "Load more" keeps the rows.
     body = (
       <ErrorState
         error={list.error}
@@ -143,7 +155,12 @@ function EquipmentView({ projectId }: { projectId: string }) {
       <section aria-label="Equipment filters" className="mt-4">
         <FilterBar filters={filters} options={options} onChange={update} onClear={clear} />
       </section>
-      <div className="mt-4 min-w-0">{body}</div>
+      <div {...REFRESH_FOCUS_TARGET} className={`mt-4 min-w-0 rounded-lg ${FOCUS_RING}`}>
+        {isRefreshFailure(list) && !list.isFetchNextPageError ? (
+          <RefreshFailedNote query={list} label="Equipment" className="mb-3" />
+        ) : null}
+        {body}
+      </div>
     </main>
   );
 }

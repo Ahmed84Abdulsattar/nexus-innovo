@@ -8,7 +8,10 @@ import {
 import { type SqlBool, sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { DB } from '../../common/db/database.module.js';
-import { openPeriodOwnsSql } from '../project-summary/project-summary.repository.js';
+import {
+  openPeriodOwnsSql,
+  parameterInPeriodSql,
+} from '../project-summary/project-summary.repository.js';
 import { reportableProjects, visibleDataIssues } from './data-issue-scope.js';
 
 /** UTC with microseconds (`2026-12-14T08:01:00.123456Z`): exact, so a keyset cursor never skips or repeats a row. */
@@ -26,17 +29,12 @@ export interface StoredReport {
   status: string;
 }
 
-/**
- * What the asset check returns: enough for the location rule and the time bound of the parameter check.
- * `rule`: `current` when the asset is in the reported project now (the device card rule), `period` when it is
- * reportable only through a past period of that project (the history rule; the asset is in another project now).
- * `period_from`: the start of the matched period (`period` only), the lower bound of the parameter's last sighting.
- */
+/** What the asset check returns: enough for the location rule of the parameter check. */
 export interface ReportableAsset {
   id: string;
   source_type_id: string | null;
-  rule: 'current' | 'period';
-  period_from: string | null;
+  /** The `core.asset_project_period` the reported time lies in; null when the report has no time. */
+  period_id: string | null;
 }
 
 /** The time the reporter looked at: one reading (`to` null) or a chart range `[from, to)`. */
@@ -168,9 +166,6 @@ export class DataIssuesRepository {
     range: DataRange | null,
     pastPeriods: boolean,
   ): Promise<ReportableAsset | null> {
-    const rule = sql<
-      'current' | 'period'
-    >`CASE WHEN a.project_id = pr.id THEN 'current' ELSE 'period' END`;
     const base = reportableProjects(trx, access)
       .innerJoin('core.asset as a', (j) => j.on('a.id', '=', assetId))
       .where('pr.id', '=', projectId)
@@ -178,15 +173,10 @@ export class DataIssuesRepository {
       .where('a.retired_at', 'is', null);
     if (range === null) {
       const row = await base
-        .select([
-          'a.id',
-          'a.source_type_id',
-          rule.as('rule'),
-          sql<string | null>`NULL::text`.as('period_from'),
-        ])
+        .select(['a.id', 'a.source_type_id'])
         .where(sql<SqlBool>`a.project_id = pr.id`)
         .executeTakeFirst();
-      return row ?? null;
+      return row ? { ...row, period_id: null } : null;
     }
     const from = sql`${range.from}::timestamptz`;
     const end =
@@ -200,15 +190,7 @@ export class DataIssuesRepository {
       .$if(!pastPeriods, (q) =>
         q.where(sql<SqlBool>`a.project_id = pr.id`).where('pp.valid_to', 'is', null),
       )
-      .select([
-        'a.id',
-        'a.source_type_id',
-        rule.as('rule'),
-        sql<string | null>`CASE WHEN a.project_id = pr.id THEN NULL
-          ELSE to_char(pp.valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END`.as(
-          'period_from',
-        ),
-      ])
+      .select(['a.id', 'a.source_type_id', 'pp.id as period_id'])
       .where(
         sql<SqlBool>`CASE WHEN pp.valid_to IS NULL THEN ${openPeriodOwnsSql('pp', from)}
           ELSE pp.valid_to > pp.valid_from AND pp.valid_from <= ${from} AND ${end} END`,
@@ -221,26 +203,29 @@ export class DataIssuesRepository {
 
   /**
    * Step 3: does the asset report this key (a `telemetry.asset_parameter` row, never a hard-coded list) whose
-   * dictionary row is not hidden? The key is matched exactly as stored. `seenSince` (an asset reportable only
-   * through a past period): the key must have been seen since that period began (`last_seen_at >= valid_from`, the
-   * explorer's parameters() rule; security review L2), so a key first reported elsewhere later is not named.
+   * dictionary row is not hidden? The key is matched exactly as stored. It must have been reported while the asset was
+   * in the project the report is about (`parameterInPeriodSql`, the rule of the explorer's parameter list; security
+   * review L2, Q70), so a key the asset reported only in another project is refused like an unknown one. `periodId` is
+   * the period the reported time lies in (`reportableAsset`); null (no time) means any period of the project.
    */
   async parameterReported(
     trx: Database,
+    projectId: string,
     assetId: string,
+    periodId: string | null,
     key: string,
-    seenSince: string | null,
   ): Promise<boolean> {
     const row = await trx
       .selectFrom('telemetry.asset_parameter as ap')
       .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
+      .innerJoin('core.asset_project_period as pp', 'pp.asset_id', 'ap.asset_id')
       .select('ap.asset_id')
+      .where('pp.project_id', '=', projectId)
       .where('ap.asset_id', '=', assetId)
       .where('p.key', '=', key)
       .where('p.is_hidden', '=', false)
-      .$if(seenSince !== null, (b) =>
-        b.where(sql<SqlBool>`ap.last_seen_at >= ${seenSince}::timestamptz`),
-      )
+      .where(parameterInPeriodSql())
+      .$if(periodId !== null, (q) => q.where('pp.id', '=', periodId))
       .limit(1)
       .executeTakeFirst();
     return row !== undefined;

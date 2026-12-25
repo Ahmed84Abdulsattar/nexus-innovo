@@ -1,5 +1,6 @@
-// Manual Container Apps job that runs `pnpm db:migrate` as the server administrator before each app
-// rollout (S0-03 sets the image and command). It runs inside the VNet, so it is also how the first
+// Manual Container Apps job that runs the migrations as the server administrator before each app
+// rollout. Image: db/Dockerfile. Without arguments it migrates, then seeds; infra/scripts/release.mjs
+// starts it with `migrate` and then with `seed`. It runs inside the VNet, so it is also how the first
 // migration of a new environment is done (PostgreSQL has no public endpoint).
 // DATABASE_ADMIN_URL carries no password; the pg client takes it from PGPASSWORD, a Key Vault
 // reference to postgres-admin-password, so the password is kept in exactly one place. With password

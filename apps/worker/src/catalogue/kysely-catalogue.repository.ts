@@ -15,7 +15,7 @@ import type {
   StoredSiteRecord,
   SyncRunRecord,
 } from '@nexus/connectors-core';
-import type { Database, DB } from '@nexus/db';
+import { loadSiteRetireBaseline, type Database, type DB } from '@nexus/db';
 import type { LinkingSettings } from '@nexus/shared';
 import { sql, type Transaction } from 'kysely';
 import { SiteLinker } from '../linking/site-linker.js';
@@ -334,8 +334,8 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
    * 2. update the reported fields only where they differ (`IS DISTINCT FROM` in the WHERE: an unchanged row is never
    *    written, so the touch trigger never moves its `updated_at`). Positions are compared as `numeric(9,6)`, the
    *    stored precision, so a value with more decimals is not a change on every run;
-   * 3. clear `retired_at` on listed retired records (`reappeared`);
-   * 4. move `last_seen_at` of every listed record (the miss rule needs it once per run).
+   * 3. move `last_seen_at` of every listed record (the miss rule needs it once per run);
+   * 4. clear `retired_at` on listed retired records (`reappeared`).
    */
   async upsertSites(
     sourceSystem: string,
@@ -392,6 +392,15 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
                 IS DISTINCT FROM (s.name, s.site_type_id, s.site_type_name, s.latitude, s.longitude)
           RETURNING s.external_id
         `.execute(trx);
+        // Before the clear: this waits for an admin who is retiring one of the sites (D21-06j), and the clear, a new
+        // statement, then sees that change.
+        await trx
+          .updateTable('core.source_site')
+          .set({ last_seen_at: at })
+          .where('source_system', '=', sourceSystem)
+          .where('external_id', 'in', ids)
+          .where(sql<boolean>`last_seen_at IS DISTINCT FROM ${at}::timestamptz`)
+          .execute();
         const reappeared = await trx
           .updateTable('core.source_site')
           .set({ retired_at: null })
@@ -399,13 +408,6 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
           .where('external_id', 'in', ids)
           .where('retired_at', 'is not', null)
           .returning('external_id')
-          .execute();
-        await trx
-          .updateTable('core.source_site')
-          .set({ last_seen_at: at })
-          .where('source_system', '=', sourceSystem)
-          .where('external_id', 'in', ids)
-          .where(sql<boolean>`last_seen_at IS DISTINCT FROM ${at}::timestamptz`)
           .execute();
         return {
           inserted: inserted.rows.length,
@@ -421,24 +423,9 @@ export class KyselyCatalogueRepository implements CatalogueRepository {
     return result;
   }
 
-  async loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined> {
-    if (count < 1) return undefined;
-    // Same as loadRetireBaseline, on the SITE walk's completeness (details.sites.complete). An empty list counts for
-    // nothing (Q131, Ahmed 2026-12-15): that run is skipped, so it is no miss and does not reset the count either.
-    const rows = await this.db
-      .selectFrom('integration.sync_run')
-      .select('started_at')
-      .where('source_system', '=', sourceSystem)
-      .where('job', '=', 'catalogue_sync')
-      .where('status', 'in', ['ok', 'partial'])
-      .where(sql<boolean>`details->'sites'->>'complete' = 'true'`)
-      .where(sql<boolean>`details->'sites'->>'listed' <> '0'`)
-      .orderBy('started_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(count)
-      .execute();
-    if (rows.length < count) return undefined;
-    return rows[rows.length - 1]!.started_at;
+  /** The rule is shared with the admin action "retire this site" (D21-06j), so both mean the same by "due". */
+  loadSiteRetireBaseline(sourceSystem: string, count: number): Promise<Date | undefined> {
+    return loadSiteRetireBaseline(this.db, sourceSystem, count);
   }
 
   /**
