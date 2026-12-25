@@ -1452,7 +1452,7 @@ Camera status colours reuse `telemetry.status_map`, which is already keyed by so
 | `integration.sync_run`, `integration.cursor`, `integration.api_call` | Every run, read mark and outbound call of the new jobs. `sync_run.details` holds counts only, never a name, a plate or an id of a person. |
 | `integration.link_todo` | An unknown site, camera, status label or material status word. |
 | `events.event` | Camera events later, as reported. Not in this build. |
-| `audit.log` | New actions: `bim.source_linked`, `bim.source_item_tracked`, `bim.plan_assigned`, `bim.plan_retired`, `bim.model_created`, `bim.model_retired`, `bim.version_submitted`, `bim.version_published`, `bim.version_retired`, `bim.element_links_changed`, `spatial.zone_created`, `spatial.zone_changed`, `spatial.zone_retired`, `materials.imported`, `materials.import_rejected`, `materials.status_labels_changed`, `materials.column_map_changed`, `cctv.stream_started`, `cctv.camera_changed`. |
+| `audit.log` | New actions: `cctv.stream_started`, `cctv.camera_changed`. (ADR 0026, P2-01d: the 17 actions of the admin changes to models, plans, zones and materials went with their routes. What the worker did is in the sync-run log.) |
 | `core.feature_flag` | `project.bim`, `project.materials`, `project.manpower` exist. `project.trips` and `project.cctv` are new. |
 
 ### 8.11 Database roles
@@ -2298,7 +2298,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 
 ### 12.2 Which call feeds which screen
 
-> **ADR 0026 (2026-12-24):** this table was written before "automation first". Every row that names an upload, a publish, an admin form for models, zones, plans, materials or the source catalogue, a stored drawing, an element link or a model ticket is **not built**: those routes are marked `deprecated` with `x-adr-0026` in the OpenAPI file. The live rows are the read routes. A model is shown with the `aps_viewable` answer of `POST …/models/{modelId}/access`; a floor's 2D view comes from the Autodesk viewer; what is missing and why is in `notShown[]` of `GET /v1/admin/integrations/health`. The table is rewritten in P2-27.
+> **ADR 0026 (2026-12-24):** this table was written before "automation first". Every row that names an upload, a publish, an admin form for models, zones, plans, materials or the source catalogue, a stored drawing or a model ticket is **not built**: those routes were removed from the OpenAPI file (P2-01d). Element links are kept there, marked `deprecated` with `x-adr-0026` (not built, P2-43), and the materials read routes are paused. The live rows are the other read routes. A model is shown with the `aps_viewable` answer of `POST …/models/{modelId}/access`; a floor's 2D view comes from the Autodesk viewer, by the `plan.viewableGuid` of the level; what is missing and why is in `notShown[]` of `GET /v1/admin/integrations/health`. The table is rewritten in P2-27.
 
 | Screen (design brief section) | Call | Notes |
 |---|---|---|
@@ -2306,7 +2306,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 | Panel under the map (5) | `GET /projects/{projectId}/overview` | One request: header, `modules[]`, and one small `summaries` entry per module, keyed by the module key as it is (`site_layout`). Draw one box per module in the list, in the order given. |
 | Project page frame and tabs (6) | `GET /projects/{projectId}/modules` | The tab list. A module that is not in the list has no tab. |
 | Overview tab, Sources box (7.1) | `GET /projects/{projectId}/overview` | `modules[]` has `sourceName`, `lastDataAt`, `stale`. |
-| Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `planCount` per level. |
+| Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `plan` and `planMissing` per level. |
 | Building shapes on the site map and, zoomed in, on the portfolio map (7.2a) | `GET /projects/{projectId}/buildings`, `GET /config` | Each building's `shape` and each level's `slice`, filled by the worker from the model. The scale comes from `arcgis.buildingShapes`. The portfolio map is 2D and shows flat outlines only. Guide: `docs/11-frontend-guide.md`, "Building shapes on the maps". |
 | Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as typed by the admin, `levelId` or null. |
 | Site layout: drawings of a level | `GET /projects/{projectId}/levels/{levelId}/plans`, then `GET /projects/{projectId}/plans/{planId}/content?v=` | A PDF, shown in a drawing panel. Not on the map. |

@@ -58,6 +58,7 @@ The phase 2 plan had grown several places where a person enters data: an admin l
 | Task | What it recorded or let a person edit | Fate |
 |---|---|---|
 | P2-03 | `core.project_module`: freshness times, written by the worker from the sources | **Stays.** A read copy filled by the worker. |
+| P2-02 | `core.project_module`: the API could write the `materials` and `site_layout` rows (after an import, after a publish) | **The API write goes** (P2-52). The worker writes every row. |
 | P2-05 | `bim.model`, `bim.model_version`: an admin made a model and a version, with a draft, submit and publish life | **Changes.** The worker writes them. A version row says what was synced and when. The states an admin drove (draft, submitted) go. |
 | P2-05 | `bim.file`: the files of an uploaded GLB version | **Goes** with route B. |
 | P2-05 | `bim.element_link`: links from an asset to a model element, edited by an admin | **Goes as an edited table.** It returns only when a source gives the links (P2-43 waits for that). |
@@ -99,6 +100,7 @@ Phase 1 is not changed by this ADR. It has three places where a person enters da
 | `bim.file`, `bim.element_link` (0028) | **Not created.** `bim.element_link` is created by P2-43, if a source gives the links. |
 | `core.building` (0027) | The worker gets UPDATE on the shape columns; the API gets none. `shape_updated_by` goes. Add `footprint_missing_reason` (text, null: `no_georeference`, `outline_not_readable`, `geometry_invalid`, `too_far_from_project`) and `shape_source_version_id` (which model version the shape was read from). The CHECK of `footprint_source` allows only `model` (`drawn` is dropped). Add `footprint_kind` (`outline` or `bounding_box`; null exactly when `footprint` is null). `height_m` is the building's physical height, a size (its top less the ground level), not an elevation. |
 | `core.level` (0027) | The worker writes `elevation_m`, `elevation_source = 'model'` and `height_m`. The API writes none of them. `elevation_source` is `model` or `legacy` (not `admin`): rows that had an elevation before the migration are backfilled to `legacy`, and the worker replaces them with the model's values. The both-ways null rule stays. |
+| `core.project_module` (0026, merged) | The API's INSERT and UPDATE are revoked: it keeps SELECT. They existed so the API could feed `materials` (an applied import) and `site_layout` (a published version), and both are gone. The trigger and function `core.project_module_api_guard()`, the types `ProjectModuleApiInsert` and `ProjectModuleApiUpdate`, and the API case of the mirror test go with them. The worker stays the only writer. Always a follow-up migration (P2-52), because 0026 has merged. This replaces the answer to Q376. |
 | `core.zone` (0027) | The worker gets INSERT and UPDATE; the API gets SELECT only. Rows carry `source_system` and `external_id`. `created_by` and `updated_by` are not added. |
 | `integration.link_todo` (0027) | The new entity types `camera`, `material_status` and `bim_source_project` are not added. |
 | `bim.floor_plan`, the catalogue (0030, P2-28) | The worker writes the plan link. The API reads. |

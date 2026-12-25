@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { safeLabel } from '../safe-text.js';
 import { boundedText, int4, lowerUuid, orNull } from './phase2-common.js';
 
 /**
@@ -11,9 +10,8 @@ import { boundedText, int4, lowerUuid, orNull } from './phase2-common.js';
  * and each level's slice. These schemas hold the shape of the answer only. The rules between the fields (a reason
  * is null exactly when there is an outline, how a slice is worked out) are the API's and are not checked here.
  *
- * Open objects, on purpose: the stored `boundary` of a zone answer is a `looseObject` (GeoJSON as stored, which may
- * carry members such as `bbox`), and the `boundary` of a zone body is any object until the API checks it with
- * `zoneBoundarySchema`.
+ * Open object, on purpose: the stored `boundary` of a zone answer is a `looseObject` (GeoJSON as stored, which may
+ * carry members such as `bbox`). No route takes a zone from a person: the admin zone bodies are gone (P2-01d).
  */
 
 /** The largest elevation or height, in metres, above or below zero. A bound, not a meaning. */
@@ -110,25 +108,66 @@ export const levelSliceSchema = z.object({
 });
 export type LevelSlice = z.infer<typeof levelSliceSchema>;
 
-/** One level of a building. Name, order and elevation are as the model gives them; never renamed. */
-export const levelSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
-  /** Metres above the building's zero. Null = not known. */
-  elevationM: orNull(metres(-ELEVATION_M_MAX, ELEVATION_M_MAX)),
-  /** Null exactly when `elevationM` is null. */
-  elevationSource: orNull(elevationSourceSchema),
-  /** The floor's own height, when the model gives it. Used for the last floor's slice only. */
-  heightM: orNull(metres(SHAPE_METRE_STEP, LEVEL_HEIGHT_M_MAX)),
-  sortOrder: int4,
-  /** The 2D views of the model that the worker tied to this level. */
-  planCount: z.number().int().min(0),
-  /** The value for the scene layer's level filter. */
-  arcgisLevelValue: orNull(int4).optional(),
-  /** Null = this floor has no slice on the map; `sliceMissing` says why. */
-  slice: orNull(levelSliceSchema),
-  sliceMissing: orNull(levelSliceMissingReasonSchema),
+/** Why a level has no 2D view. `no_2d_view_for_level`: the model's own data ties none to this level. */
+export const LEVEL_PLAN_MISSING_REASONS = [
+  'no_model',
+  'no_2d_view_for_level',
+  'not_read_yet',
+] as const;
+export const levelPlanMissingReasonSchema = z.enum(LEVEL_PLAN_MISSING_REASONS);
+export type LevelPlanMissingReason = z.infer<typeof levelPlanMissingReasonSchema>;
+
+/** A drawing sheet, or a 2D view of the model. */
+export const LEVEL_PLAN_KINDS = ['sheet', 'view'] as const;
+export const VIEWABLE_GUID_MAX = 100;
+export const LEVEL_PLAN_NAME_MAX = 255;
+
+/**
+ * The 2D viewable of a level in the current version of a model, as the Autodesk manifest names it. The Autodesk
+ * viewer loads it by `viewableGuid`. The worker ties a view to a level only from model data (ADR 0026 decision 7),
+ * never by a guessed name.
+ */
+export const levelPlanSchema = z.object({
+  /** The model to ask for access. */
+  modelId: z.uuid(),
+  /** The model version the guid belongs to. */
+  versionId: z.uuid(),
+  viewableGuid: z.string().min(1).max(VIEWABLE_GUID_MAX),
+  /** As the manifest names it. */
+  name: z.string().max(LEVEL_PLAN_NAME_MAX),
+  role: z.literal('2d'),
+  kind: z.enum(LEVEL_PLAN_KINDS),
 });
+export type LevelPlan = z.infer<typeof levelPlanSchema>;
+
+/**
+ * One level of a building. Name, order and elevation are as the model gives them; never renamed. `plan` is null
+ * exactly when `planMissing` is not null.
+ */
+export const levelSchema = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    /** Metres above the building's zero. Null = not known. */
+    elevationM: orNull(metres(-ELEVATION_M_MAX, ELEVATION_M_MAX)),
+    /** Null exactly when `elevationM` is null. */
+    elevationSource: orNull(elevationSourceSchema),
+    /** The floor's own height, when the model gives it. Used for the last floor's slice only. */
+    heightM: orNull(metres(SHAPE_METRE_STEP, LEVEL_HEIGHT_M_MAX)),
+    sortOrder: int4,
+    /** The floor's 2D view. Null = none; `planMissing` says why. */
+    plan: orNull(levelPlanSchema),
+    planMissing: orNull(levelPlanMissingReasonSchema),
+    /** The value for the scene layer's level filter. */
+    arcgisLevelValue: orNull(int4).optional(),
+    /** Null = this floor has no slice on the map; `sliceMissing` says why. */
+    slice: orNull(levelSliceSchema),
+    sliceMissing: orNull(levelSliceMissingReasonSchema),
+  })
+  .refine((level) => (level.plan === null) !== (level.planMissing === null), {
+    path: ['planMissing'],
+    message: 'Must be null exactly when there is a plan.',
+  });
 export type Level = z.infer<typeof levelSchema>;
 
 // `[longitude, latitude]` in WGS 84: two numbers, no height.
@@ -198,7 +237,7 @@ export type Building = z.infer<typeof buildingSchema>;
 export const buildingListSchema = z.object({ items: z.array(buildingSchema) });
 export type BuildingList = z.infer<typeof buildingListSchema>;
 
-// ---- Zones: GET /v1/projects/{projectId}/zones and the admin routes ----
+// ---- Zones: GET /v1/projects/{projectId}/zones ----
 
 /** A zone boundary is one GeoJSON geometry of these types, in WGS 84 (05 section 8.5). */
 export const ZONE_BOUNDARY_TYPES = ['Polygon', 'MultiPolygon'] as const;
@@ -206,9 +245,6 @@ export type ZoneBoundaryType = (typeof ZONE_BOUNDARY_TYPES)[number];
 
 /** Most points (positions, over all rings) one zone boundary may have. */
 export const ZONE_BOUNDARY_MAX_POINTS = 2000;
-
-export const ZONE_NAME_MAX = 120;
-export const ZONE_KIND_MAX = 60;
 
 // A GeoJSON position: longitude, latitude, and an optional height that is kept as sent.
 const position = z
@@ -239,9 +275,9 @@ const withinPointLimit = (rings: readonly (readonly unknown[])[]): boolean =>
 
 /**
  * The shape rules of a zone boundary: a GeoJSON Polygon or MultiPolygon, positions inside WGS 84, closed rings, at
- * most ZONE_BOUNDARY_MAX_POINTS points and no other member. The API parses the `boundary` of a zone body with it and
- * answers 422 `zone_boundary_invalid` when it fails. A ring that crosses itself is a geometry check the API adds;
- * it is not decided here.
+ * most ZONE_BOUNDARY_MAX_POINTS points and no other member. The zone sync (P2-51) checks a boundary it read from
+ * the model with it before it stores one; a boundary that fails is not stored, and the zone is listed with no
+ * outline. A ring that crosses itself is a geometry check the worker adds; it is not decided here.
  */
 export const zoneBoundarySchema = z.discriminatedUnion('type', [
   z
@@ -257,8 +293,8 @@ export const zoneBoundarySchema = z.discriminatedUnion('type', [
 export type ZoneBoundary = z.infer<typeof zoneBoundarySchema>;
 
 /**
- * One zone as stored. `kind` is the type word the admin typed: colour by it, never give it a meaning and never
- * colour by a status. `boundary` null = no outline.
+ * One zone as stored, read from the model's rooms and areas by the worker (ADR 0026). `kind` is the type word the
+ * model gives: colour by it, never give it a meaning and never colour by a status. `boundary` null = no outline.
  */
 export const zoneSchema = z.object({
   id: z.uuid(),
@@ -294,39 +330,3 @@ export const zoneListQuerySchema = z
     }
   });
 export type ZoneListQuery = z.infer<typeof zoneListQuerySchema>;
-
-const zoneInputShape = {
-  name: safeLabel(ZONE_NAME_MAX),
-  kind: orNull(safeLabel(ZONE_KIND_MAX)).optional(),
-  levelId: orNull(lowerUuid).optional(),
-  boundary: z.record(z.string(), z.unknown()),
-};
-
-/**
- * Body of POST /v1/admin/projects/{projectId}/zones. `boundary` is only required to be an object here: the API
- * checks it with `zoneBoundarySchema` and its own geometry check, so a bad boundary is the coded 422
- * `zone_boundary_invalid` and not a plain field error.
- */
-export const zoneInputSchema = z.strictObject(zoneInputShape);
-export type ZoneInput = z.infer<typeof zoneInputSchema>;
-
-/**
- * Body of PATCH …/zones/{zoneId}: a partial change (Q374). At least one field; a field left out is not changed, so a
- * zone with no outline can be renamed without drawing one. `null` clears the type word or the level. `boundary`
- * cannot be set to null.
- */
-export const zonePatchSchema = z
-  .strictObject({
-    name: zoneInputShape.name.optional(),
-    kind: zoneInputShape.kind,
-    levelId: zoneInputShape.levelId,
-    boundary: zoneInputShape.boundary.optional(),
-  })
-  .refine((body) => Object.values(body).some((value) => value !== undefined), {
-    message: 'At least one field is required.',
-  });
-export type ZonePatch = z.infer<typeof zonePatchSchema>;
-
-/** Path of the admin zone routes. */
-export const adminZoneParamsSchema = z.object({ projectId: lowerUuid, zoneId: lowerUuid });
-export type AdminZoneParams = z.infer<typeof adminZoneParamsSchema>;
