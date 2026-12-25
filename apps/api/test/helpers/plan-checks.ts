@@ -61,3 +61,16 @@ export function repeatedPeriodScans(plan: readonly string[]): string[] {
   });
   return found;
 }
+
+/**
+ * The plan lines that read all of `core.project` more than once: a `Seq Scan on project` with `loops` > 1. It means
+ * the planner joined the projects last, by a nested loop without the primary key: one scan for every event that was
+ * left, also for events the caller never sees (P1-PERF-20K: 0.085 ms a scan on 510 projects, 172 ms for 2,060 unread
+ * events of a retired project). The event statements no longer join `core.project` to filter (event-scope.ts,
+ * `inLiveProject`), so an empty list is expected.
+ */
+export function repeatedProjectScans(plan: readonly string[]): string[] {
+  return plan
+    .filter((line) => /Seq Scan on project\b/.test(line) && loopsOf(line) > 1)
+    .map((line) => line.trim());
+}

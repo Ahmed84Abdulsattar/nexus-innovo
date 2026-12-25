@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { repeatedPeriodScans, sharedBuffers } from './helpers/plan-checks.js';
+import { repeatedPeriodScans, repeatedProjectScans, sharedBuffers } from './helpers/plan-checks.js';
 
 /**
  * The plan checks of `events-perf.test.ts`, on plans recorded in CI (P1-FLAKE-FIX). No database is needed.
@@ -28,6 +28,20 @@ describe('plan checks', () => {
   it('finds nothing in the recorded good plan (the periods are scanned once)', () => {
     expect(good.some((l) => /Seq Scan on asset_project_period pp .* loops=1\)/.test(l))).toBe(true);
     expect(repeatedPeriodScans(good)).toEqual([]);
+  });
+
+  it('finds the projects scanned once per event (the recorded bad plan has that too)', () => {
+    const found = repeatedProjectScans(bad);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/^-> {2}Seq Scan on project pr .* loops=60\)$/);
+    expect(repeatedProjectScans(good)).toEqual([]);
+    // One scan inside a hashed SubPlan (today's statements) or a Hash is fine.
+    expect(
+      repeatedProjectScans([
+        '  SubPlan 1',
+        '    ->  Seq Scan on project lp  (cost=0.00..15.10 rows=510 width=16) (actual time=0.003..0.055 rows=510 loops=1)',
+      ]),
+    ).toEqual([]);
   });
 
   it('reads the shared buffers of the whole statement: hit, read, or both', () => {
