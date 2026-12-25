@@ -79,8 +79,8 @@ export type BuildingShapeMissing = z.infer<typeof buildingShapeMissingSchema>;
 export const SHAPE_METRE_STEP = 0.01;
 /** A floor's own height, in metres. */
 export const LEVEL_HEIGHT_M_MAX = 100;
-/** A building's height, in metres: a size, not an elevation. */
-export const BUILDING_HEIGHT_M_MAX = 2000;
+/** A building's height, in metres: a size, not an elevation. The database has the same limit (building_height_chk). */
+export const BUILDING_HEIGHT_M_MAX = 1000;
 /** The base elevation of a building, in metres above the ground. */
 export const BASE_ELEVATION_M_MIN = -1000;
 export const BASE_ELEVATION_M_MAX = 10_000;
