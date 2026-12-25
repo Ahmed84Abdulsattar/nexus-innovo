@@ -2306,7 +2306,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 | Panel under the map (5) | `GET /projects/{projectId}/overview` | One request: header, `modules[]`, and one small `summaries` entry per module, keyed by the module key as it is (`site_layout`). Draw one box per module in the list, in the order given. |
 | Project page frame and tabs (6) | `GET /projects/{projectId}/modules` | The tab list. A module that is not in the list has no tab. |
 | Overview tab, Sources box (7.1) | `GET /projects/{projectId}/overview` | `modules[]` has `sourceName`, `lastDataAt`, `stale`. |
-| Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `planCount` per level. |
+| Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `plan` and `planMissing` per level. |
 | Building shapes on the site map and, zoomed in, on the portfolio map (7.2a) | `GET /projects/{projectId}/buildings`, `GET /config` | Each building's `shape` and each level's `slice`, filled by the worker from the model. The scale comes from `arcgis.buildingShapes`. The portfolio map is 2D and shows flat outlines only. Guide: `docs/11-frontend-guide.md`, "Building shapes on the maps". |
 | Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as typed by the admin, `levelId` or null. |
 | Site layout: drawings of a level | `GET /projects/{projectId}/levels/{levelId}/plans`, then `GET /projects/{projectId}/plans/{planId}/content?v=` | A PDF, shown in a drawing panel. Not on the map. |

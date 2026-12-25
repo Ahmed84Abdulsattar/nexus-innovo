@@ -462,7 +462,7 @@ paths:
                         heightM: null
                         sortOrder: 1
                         plan: null
-                        planMissing: no_2d_view_for_level
+                        planMissing: not_read_yet
                         arcgisLevelValue: null
                         slice: null
                         sliceMissing: elevation
@@ -493,7 +493,7 @@ paths:
                         heightM: null
                         sortOrder: 1
                         plan: null
-                        planMissing: not_read_yet
+                        planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
                         slice: null
                         sliceMissing: below_ground_unknown_base
@@ -504,8 +504,8 @@ paths:
                         heightM: null
                         sortOrder: 2
                         plan:
-                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
-                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d3
+                          versionId: 0193a7c2-0000-7000-8000-0000000000e9
                           viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c04
                           name: Floor plan 4
                           role: 2d
@@ -549,8 +549,8 @@ paths:
                         heightM: 4
                         sortOrder: 1
                         plan:
-                          modelId: 0193a7c2-0000-7000-8000-0000000000d1
-                          versionId: 0193a7c2-0000-7000-8000-0000000000e7
+                          modelId: 0193a7c2-0000-7000-8000-0000000000d4
+                          versionId: 0193a7c2-0000-7000-8000-0000000000ea
                           viewableGuid: 6bfb4886-f2ee-9ccb-8db0-c5c170220c05
                           name: A-105 Floor plan
                           role: 2d
@@ -609,11 +609,11 @@ paths:
                     boundary:
                       type: Polygon
                       coordinates:
-                        - - [55.2621, 25.0451]
-                          - [55.2623, 25.0451]
-                          - [55.2623, 25.0453]
-                          - [55.2621, 25.0453]
-                          - [55.2621, 25.0451]
+                        - - [55.2624, 25.0453]
+                          - [55.2625, 25.0453]
+                          - [55.2625, 25.0454]
+                          - [55.2624, 25.0454]
+                          - [55.2624, 25.0453]
                   - id: 0193a7c2-0000-7000-8000-000000000a02
                     name: Laydown area
                     kind: Areas
@@ -1848,7 +1848,7 @@ components:
             Why `plan` is null. Null exactly when there is a plan.
             - `no_model`: the building has no model with a current version.
             - `no_2d_view_for_level`: the model was read, and it has no 2D view that its own data ties to
-              this level. Show "No plan for this floor".
+              this level. Show "No plan for this floor yet".
             - `not_read_yet`: there is a current version, and the worker has not read its views yet.
         arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
         slice:

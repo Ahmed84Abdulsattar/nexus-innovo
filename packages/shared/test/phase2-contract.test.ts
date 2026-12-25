@@ -723,6 +723,57 @@ describe('spatial: buildings, levels and zones', () => {
     expect(plan['versionId']).toBe((model['currentVersion'] as Json)['id']);
   });
 
+  it('every sample plan belongs to its own building, and no building mixes a plan with "not read yet"', () => {
+    const buildings = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
+    let plans = 0;
+    for (const building of buildings) {
+      const levels = building['levels'] as Json[];
+      const shape = building['shape'] as Json;
+      const reasons = new Set(levels.map((level) => level['planMissing']));
+      for (const level of levels) {
+        const plan = level['plan'] as Json | null;
+        if (plan === null) continue;
+        plans += 1;
+        // The building's own model, and the version its shape was read from.
+        expect(plan['modelId']).toBe(building['modelId']);
+        expect(plan['versionId']).toBe(shape['sourceVersionId']);
+      }
+      // The views of a version are read in one go: all read, or none yet.
+      if (reasons.has('not_read_yet')) expect([...reasons]).toEqual(['not_read_yet']);
+      // A building with a model never says "no model".
+      if (building['modelId'] !== null) expect(reasons.has('no_model')).toBe(false);
+    }
+    expect(plans).toBeGreaterThan(3);
+    // No two plans share a guid.
+    const guids = buildings
+      .flatMap((building) => building['levels'] as Json[])
+      .map((level) => (level['plan'] as Json | null)?.['viewableGuid'])
+      .filter((guid) => guid !== undefined);
+    expect(new Set(guids).size).toBe(guids.length);
+  });
+
+  it('the sample zone with an outline lies inside its building (P2-01d)', () => {
+    const zones = example('GET /v1/projects/{projectId}/zones 200')['items'] as Json[];
+    const zone = zones.find((item) => item['boundary'] !== null) as Json;
+    const building = (
+      example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[]
+    ).find((item) => item['id'] === zone['buildingId']) as Json;
+    const ring = (
+      at(building, 'shape', 'footprint', 'coordinates') as number[][][]
+    )[0] as number[][];
+    const xs = ring.map((p) => p[0] as number);
+    const ys = ring.map((p) => p[1] as number);
+    // The sample outline is a rectangle, so its bounds are the outline.
+    for (const [x, y] of (at(zone, 'boundary', 'coordinates') as number[][][])[0] as number[][]) {
+      expect(x).toBeGreaterThanOrEqual(Math.min(...xs));
+      expect(x).toBeLessThanOrEqual(Math.max(...xs));
+      expect(y).toBeGreaterThanOrEqual(Math.min(...ys));
+      expect(y).toBeLessThanOrEqual(Math.max(...ys));
+    }
+    const levelIds = (building['levels'] as Json[]).map((level) => level['id']);
+    expect(levelIds).toContain(zone['levelId']);
+  });
+
   it('the zones example has a zone with an outline and one without', () => {
     const zones = example('GET /v1/projects/{projectId}/zones 200')['items'] as Json[];
     answerCase(shared.zoneListSchema, { items: zones });
