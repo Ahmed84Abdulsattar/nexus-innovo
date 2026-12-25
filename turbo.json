@@ -14,6 +14,11 @@
       "dependsOn": ["^build"],
       "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL", "PG_DUMP", "NEXUS_PG_BIN"]
     },
+    "test:perf": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL"]
+    },
     "dev": {
       "dependsOn": ["^build"],
       "cache": false,

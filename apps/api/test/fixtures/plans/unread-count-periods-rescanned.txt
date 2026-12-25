@@ -1,0 +1,122 @@
+Aggregate  (cost=23421.55..23421.56 rows=1 width=4) (actual time=191.106..191.137 rows=1 loops=1)
+  Buffers: shared hit=79902
+  ->  Limit  (cost=6806.61..23421.52 rows=2 width=4) (actual time=108.936..191.119 rows=60 loops=1)
+        Buffers: shared hit=79902
+        ->  Result  (cost=6806.61..23421.52 rows=2 width=4) (actual time=108.934..191.109 rows=60 loops=1)
+              Buffers: shared hit=79902
+              ->  Append  (cost=6806.61..23421.50 rows=2 width=0) (actual time=108.933..191.097 rows=60 loops=1)
+                    Buffers: shared hit=79902
+                    ->  Subquery Scan on "*SELECT* 1"  (cost=6806.61..20302.66 rows=1 width=0) (actual time=108.932..144.083 rows=60 loops=1)
+                          Buffers: shared hit=13638
+                          ->  Nested Loop  (cost=6806.61..20302.65 rows=1 width=256) (actual time=108.931..144.075 rows=60 loops=1)
+                                Join Filter: (pr.id = pp.project_id)
+                                Rows Removed by Join Filter: 2430
+                                Buffers: shared hit=13638
+                                ->  Nested Loop Left Join  (cost=6806.61..20298.17 rows=1 width=16) (actual time=108.921..143.671 rows=60 loops=1)
+                                      Filter: (e.received_at > COALESCE(rm.read_before, '-infinity'::timestamp with time zone))
+                                      Buffers: shared hit=13562
+                                      ->  Nested Loop  (cost=6806.47..20297.99 rows=1 width=24) (actual time=108.905..143.559 rows=60 loops=1)
+                                            Join Filter: ((e.occurred_at >= pp.valid_from) AND ((pp.valid_to IS NULL) OR (e.occurred_at < pp.valid_to)) AND (e.asset_id = pp.asset_id))
+                                            Rows Removed by Join Filter: 299940
+                                            Buffers: shared hit=13502
+                                            ->  Hash Anti Join  (cost=6806.47..20108.49 rows=1 width=32) (actual time=108.882..108.986 rows=60 loops=1)
+                                                  Hash Cond: ((e.id = r.event_id) AND (e.occurred_at = r.occurred_at))
+                                                  Buffers: shared hit=10382
+                                                  ->  Append  (cost=1167.18..13536.28 rows=124389 width=48) (actual time=2.435..50.329 rows=124932 loops=1)
+                                                        Buffers: shared hit=9175
+                                                        ->  Bitmap Heap Scan on event_p202611 e_1  (cost=1167.18..6757.43 rows=26723 width=48) (actual time=2.435..16.860 rows=27014 loops=1)
+                                                              Recheck Cond: ((category = ANY ('{fault,violation,maintenance}'::text[])) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                                              Heap Blocks: exact=4891
+                                                              Buffers: shared hit=5138
+                                                              ->  Bitmap Index Scan on event_p202611_category_occurred_at_id_idx  (cost=0.00..1160.50 rows=26723 width=0) (actual time=1.917..1.917 rows=27014 loops=1)
+                                                                    Index Cond: ((category = ANY ('{fault,violation,maintenance}'::text[])) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                                                    Buffers: shared hit=247
+                                                        ->  Seq Scan on event_p202612 e_2  (cost=0.00..6156.91 rows=97664 width=48) (actual time=0.020..25.435 rows=97918 loops=1)
+                                                              Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                              Rows Removed by Filter: 32573
+                                                              Buffers: shared hit=4037
+                                                        ->  Seq Scan on event_p202701 e_3  (cost=0.00..0.00 rows=1 width=48) (actual time=0.004..0.005 rows=0 loops=1)
+                                                              Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                        ->  Seq Scan on event_p202702 e_4  (cost=0.00..0.00 rows=1 width=48) (actual time=0.002..0.002 rows=0 loops=1)
+                                                              Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                  ->  Hash  (cost=3766.40..3766.40 rows=124859 width=24) (actual time=32.761..32.765 rows=124872 loops=1)
+                                                        Buckets: 131072  Batches: 1  Memory Usage: 7853kB
+                                                        Buffers: shared hit=1207
+                                                        ->  Append  (cost=0.00..3766.40 rows=124859 width=24) (actual time=0.007..18.759 rows=124872 loops=1)
+                                                              Buffers: shared hit=1207
+                                                              ->  Seq Scan on event_read_p202611 r_1  (cost=0.00..759.23 rows=27009 width=24) (actual time=0.007..2.569 rows=27014 loops=1)
+                                                                    Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid))
+                                                                    Rows Removed by Filter: 4135
+                                                                    Buffers: shared hit=292
+                                                              ->  Seq Scan on event_read_p202612 r_2  (cost=0.00..2382.87 rows=97848 width=24) (actual time=0.006..8.911 rows=97858 loops=1)
+                                                                    Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid))
+                                                                    Buffers: shared hit=915
+                                                              ->  Seq Scan on event_read_p202701 r_3  (cost=0.00..0.00 rows=1 width=24) (actual time=0.005..0.005 rows=0 loops=1)
+                                                                    Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid))
+                                                              ->  Seq Scan on event_read_p202702 r_4  (cost=0.00..0.00 rows=1 width=24) (actual time=0.002..0.002 rows=0 loops=1)
+                                                                    Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid))
+                                            ->  Seq Scan on asset_project_period pp  (cost=0.00..102.00 rows=5000 width=48) (actual time=0.001..0.303 rows=5000 loops=60)
+                                                  Filter: (project_id IS NOT NULL)
+                                                  Buffers: shared hit=3120
+                                      ->  Index Scan using read_marker_user_project_uq on read_marker rm  (cost=0.14..0.17 rows=1 width=24) (actual time=0.001..0.001 rows=0 loops=60)
+                                            Index Cond: ((user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid) AND (project_id = pp.project_id))
+                                            Buffers: shared hit=60
+                                ->  Seq Scan on project pr  (cost=0.00..3.10 rows=110 width=16) (actual time=0.001..0.004 rows=42 loops=60)
+                                      Filter: (retired_at IS NULL)
+                                      Buffers: shared hit=76
+                    ->  Subquery Scan on "*SELECT* 2"  (cost=3.28..3118.84 rows=1 width=0) (actual time=46.999..47.005 rows=0 loops=1)
+                          Buffers: shared hit=66264
+                          ->  Nested Loop Anti Join  (cost=3.28..3118.83 rows=1 width=256) (actual time=46.998..47.003 rows=0 loops=1)
+                                Buffers: shared hit=66264
+                                ->  Merge Join  (cost=2.87..2806.06 rows=41 width=24) (actual time=0.062..16.306 rows=12418 loops=1)
+                                      Merge Cond: (e_5.project_id = pr_1.id)
+                                      Buffers: shared hit=16592
+                                      ->  Merge Left Join  (cost=1.27..27932.97 rows=411 width=40) (actual time=0.051..15.057 rows=12418 loops=1)
+                                            Merge Cond: (e_5.project_id = rm_1.project_id)
+                                            Filter: (e_5.received_at > COALESCE(rm_1.read_before, '-infinity'::timestamp with time zone))
+                                            Buffers: shared hit=16536
+                                            ->  Merge Append  (cost=1.13..27909.60 rows=1232 width=48) (actual time=0.046..13.893 rows=12418 loops=1)
+                                                  Sort Key: e_5.project_id
+                                                  Buffers: shared hit=16535
+                                                  ->  Index Scan using event_p202611_project_id_occurred_at_idx on event_p202611 e_6  (cost=0.42..11154.75 rows=266 width=48) (actual time=0.028..3.652 rows=2671 loops=1)
+                                                        Index Cond: ((project_id IS NOT NULL) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                                        Filter: ((asset_id IS NULL) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                        Rows Removed by Filter: 928
+                                                        Buffers: shared hit=3673
+                                                  ->  Index Scan using event_p202612_project_id_occurred_at_idx on event_p202612 e_7  (cost=0.42..16720.04 rows=964 width=48) (actual time=0.010..9.160 rows=9747 loops=1)
+                                                        Index Cond: ((project_id IS NOT NULL) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                                        Filter: ((asset_id IS NULL) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                        Rows Removed by Filter: 3282
+                                                        Buffers: shared hit=12860
+                                                  ->  Index Scan using event_p202701_project_id_occurred_at_idx on event_p202701 e_8  (cost=0.12..8.15 rows=1 width=48) (actual time=0.002..0.003 rows=0 loops=1)
+                                                        Index Cond: ((project_id IS NOT NULL) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                                        Filter: ((asset_id IS NULL) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                        Buffers: shared hit=1
+                                                  ->  Index Scan using event_p202702_project_id_occurred_at_idx on event_p202702 e_9  (cost=0.12..8.15 rows=1 width=48) (actual time=0.002..0.003 rows=0 loops=1)
+                                                        Index Cond: ((project_id IS NOT NULL) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                                        Filter: ((asset_id IS NULL) AND (category = ANY ('{fault,violation,maintenance}'::text[])))
+                                                        Buffers: shared hit=1
+                                            ->  Index Scan using read_marker_user_project_uq on read_marker rm_1  (cost=0.14..20.23 rows=5 width=24) (actual time=0.002..0.002 rows=0 loops=1)
+                                                  Index Cond: (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid)
+                                                  Buffers: shared hit=1
+                                      ->  Index Scan using project_pkey on project pr_1  (cost=0.14..17.63 rows=110 width=16) (actual time=0.005..0.043 rows=110 loops=1)
+                                            Filter: (retired_at IS NULL)
+                                            Buffers: shared hit=56
+                                ->  Append  (cost=0.41..7.59 rows=4 width=24) (actual time=0.002..0.002 rows=1 loops=12418)
+                                      Buffers: shared hit=49672
+                                      ->  Index Only Scan using event_read_p202611_pkey on event_read_p202611 r_6  (cost=0.41..2.35 rows=1 width=24) (actual time=0.002..0.002 rows=1 loops=2671)
+                                            Index Cond: ((user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid) AND (event_id = e_5.id) AND (occurred_at = e_5.occurred_at) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                            Heap Fetches: 2671
+                                            Buffers: shared hit=10684
+                                      ->  Index Only Scan using event_read_p202612_pkey on event_read_p202612 r_7  (cost=0.42..5.22 rows=1 width=24) (actual time=0.002..0.002 rows=1 loops=9747)
+                                            Index Cond: ((user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid) AND (event_id = e_5.id) AND (occurred_at = e_5.occurred_at) AND (occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone))
+                                            Heap Fetches: 9747
+                                            Buffers: shared hit=38988
+                                      ->  Seq Scan on event_read_p202701 r_8  (cost=0.00..0.00 rows=1 width=24) (never executed)
+                                            Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid) AND (event_id = e_5.id) AND (occurred_at = e_5.occurred_at))
+                                      ->  Seq Scan on event_read_p202702 r_9  (cost=0.00..0.00 rows=1 width=24) (never executed)
+                                            Filter: ((occurred_at >= '2026-11-24 12:18:28.569+00'::timestamp with time zone) AND (user_id = '5868e1bb-624c-4fa2-b627-bca749d9c8ee'::uuid) AND (event_id = e_5.id) AND (occurred_at = e_5.occurred_at))
+Planning:
+  Buffers: shared hit=52
+Planning Time: 1.588 ms
+Execution Time: 191.265 ms

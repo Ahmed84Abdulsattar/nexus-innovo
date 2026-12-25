@@ -27,7 +27,7 @@
 ## Database integration tests (S1-01)
 - They need a PostgreSQL 16 server and the variable `TEST_DATABASE_ADMIN_URL`, an administrator login on any database of a throw-away server (docs/04). Each test file creates its own database (`@nexus/db/testing`, `createTestDatabase()`), runs the real migrations, and drops it at the end, so files run in parallel and never touch your data. Point the URL at the `postgres` database, as the examples below do: template builds take `SERVER_ROLE_LOCK` on that connection, and an advisory lock only serialises sessions on the same database (the real-API e2e set-up takes the same lock in `postgres`).
 - **Locally:** start Postgres (`docker compose up -d` or `scripts/pg-local.ps1 start`), then `TEST_DATABASE_ADMIN_URL=postgres://nexus@localhost:5432/postgres pnpm test`. Without the variable the database tests are skipped with a warning.
-- **In CI:** `.github/workflows/ci.yml` starts a `postgres:16` service and sets the variable. The tests run in four parallel jobs (web, db, api, rest), each with its own service. When `CI` is set and the variable is missing, `@nexus/db/testing` throws, so these tests can never skip silently in CI. `turbo.json` passes both variables through to `pnpm test`. CI also runs `pnpm db:check` (needs `pg_dump`).
+- **In CI:** `.github/workflows/ci.yml` starts a `postgres:16` service and sets the variable. The tests run in five parallel jobs (web, db, api, api-perf, rest), each with its own service; api-perf is the response time tests of the API, alone (see "Response time tests"). When `CI` is set and the variable is missing, `@nexus/db/testing` throws, so these tests can never skip silently in CI. `turbo.json` passes both variables through to `pnpm test`. CI also runs `pnpm db:check` (needs `pg_dump`).
 - Role behaviour is tested by connecting as the administrator and running `SET ROLE nexus_api` (or `nexus_worker`), so a missing grant fails exactly as it would in Azure.
 
 ## Server-wide statements (Q73)
@@ -108,6 +108,13 @@ E2E_PORT=5402 E2E_API_PORT=3402 pnpm --filter @nexus/web test:e2e:api
 ```
 
 PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/web test:e2e:api`. To see which run databases exist: `SELECT datname FROM pg_database WHERE datname LIKE 'nexus_e2e_api%';`. The old shared database `nexus_e2e_api` (no suffix) is no longer used. Once no worktree runs an older branch, drop it with `DROP DATABASE nexus_e2e_api;`.
+
+## Response time tests (`apps/api/test/*-perf.test.ts`)
+- They seed a large data set (events: 1,000,000) and compare the p95 of the real routes with the limits of N-04.
+- **They run alone** (P1-FLAKE-FIX): `pnpm --filter @nexus/api test:perf` (or `pnpm test:perf`) runs them one file at a time (`apps/api/vitest.perf.config.ts`). `pnpm test` leaves them out (`apps/api/vitest.config.ts`). In CI they are the part `test (api-perf)` of `ci.yml`, with a runner and a PostgreSQL of their own. Reason: next to the other api test files, on the same cores and the same server, one statement with one plan gave a p95 from 134 to 357 ms.
+- Run them before a PR that changes a query, an index or the event, history or data issue reads: `TEST_DATABASE_ADMIN_URL=postgres://nexus@localhost:5432/postgres pnpm --filter @nexus/api test:perf`.
+- `events-perf.test.ts` also checks the plan of the heaviest statement (the unread count of a user who read every bell event one by one, with and without late events): the shared buffers it touches stay under a limit, and no plan scans `core.asset_project_period` once per event. These two checks do not depend on how busy the machine is (`test/helpers/plan-checks.ts`; `plan-checks.test.ts` proves them on a recorded bad plan, in the normal run).
+- A single user on one machine is not a load test: the p95 of N-04 with many users is for the load test below ("Not done").
 
 ## Data issue reports (DI-08)
 - **End to end:** `apps/web/e2e-api/{data-issues-report,data-issues-received,qa-di-05,qa-di-06}.spec.ts`, on the real API. `qa-di-06` holds the whole story (a viewer reports from the device card; who receives it and who does not; read, resolved, followed in "My reports", reopened) and checks that the assets, their values and the DATOMS events with their counts are unchanged.

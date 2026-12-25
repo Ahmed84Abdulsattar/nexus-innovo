@@ -1,0 +1,53 @@
+/**
+ * Checks on the text of `EXPLAIN (ANALYZE, BUFFERS)` (one string per line, as PostgreSQL returns it). They read what
+ * the statement did, not how long it took, so they give the same answer on a busy machine. Used by
+ * `events-perf.test.ts`; tested on recorded plans in `plan-checks.test.ts`.
+ */
+
+/**
+ * The shared buffers (8 kB pages, hit + read) of the whole statement: the first `Buffers:` line, which belongs to the
+ * top node. `null` when the plan has no such line (EXPLAIN without BUFFERS, or a statement that touched no page).
+ */
+export function sharedBuffers(plan: readonly string[]): number | null {
+  for (const line of plan) {
+    const m = /Buffers: shared(?: hit=(\d+))?(?: read=(\d+))?/.exec(line);
+    if (m !== null) return Number(m[1] ?? 0) + Number(m[2] ?? 0);
+  }
+  return null;
+}
+
+/** Where a plan node starts on its line: the column of its `->`, or 0 for the top node. -1 for a detail line. */
+function nodeIndent(line: string): number {
+  const arrow = line.indexOf('->');
+  if (arrow >= 0) return arrow;
+  return /^\s*\S.*\((cost=|actual |never executed)/.test(line) ? 0 : -1;
+}
+
+const loopsOf = (line: string): number => Number(/loops=(\d+)/.exec(line)?.[1] ?? 0);
+
+/**
+ * The plan lines that read all of `core.asset_project_period` once per row of something else:
+ *  - a `Seq Scan on asset_project_period` that ran more than once (`loops` > 1), or
+ *  - a `Materialize` right above such a scan that was read more than once: the table is scanned once, but its copy is
+ *    walked again for every row.
+ * Either way the cost is (rows left) x (periods), so it grows with the number of assets. An empty list is a good plan.
+ */
+export function repeatedPeriodScans(plan: readonly string[]): string[] {
+  const found: string[] = [];
+  plan.forEach((line, i) => {
+    if (!/Seq Scan on asset_project_period\b/.test(line)) return;
+    if (loopsOf(line) > 1) {
+      found.push(line.trim());
+      return;
+    }
+    const indent = nodeIndent(line);
+    for (let j = i - 1; j >= 0; j--) {
+      const above = plan[j] as string;
+      const at = nodeIndent(above);
+      if (at < 0 || at >= indent) continue;
+      if (/Materialize/.test(above) && loopsOf(above) > 1) found.push(above.trim());
+      break;
+    }
+  });
+  return found;
+}
