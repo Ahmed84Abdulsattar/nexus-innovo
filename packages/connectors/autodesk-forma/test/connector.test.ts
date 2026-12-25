@@ -485,6 +485,55 @@ describe('downloading a stored version', () => {
     });
   });
 
+  it('the request timeout ends when the file starts to come: a slow, large file is not cut', async () => {
+    const fake = fakeAutodesk();
+    fake.respondOnce(
+      (c) => c.host === STORAGE_HOST,
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(Buffer.from('first '));
+              await new Promise((resolve) => setTimeout(resolve, 150));
+              controller.enqueue(Buffer.from('second'));
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    const connector = makeConnector(fake, { timeoutMs: 40 });
+    const stream = await connector.downloadVersion(
+      { externalId: IDS.pdfVersion2, project },
+      { maxBytes: 1000 },
+    );
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
+    expect(Buffer.concat(chunks).toString('utf8')).toBe('first second');
+  });
+
+  it('gives up a request that gets no answer in time, with the code timeout', async () => {
+    const fake = fakeAutodesk();
+    let hanging = 0;
+    const connector = makeConnector(fake, {
+      timeoutMs: 30,
+      fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (!String(input).includes('/versions')) return fake.fetch(input, init);
+        hanging += 1;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }) as typeof fetch,
+    });
+    await expect(
+      connector.listVersions({ externalId: IDS.rvtItem, project }),
+    ).rejects.toMatchObject({
+      code: 'timeout',
+      message: 'autodesk: the item_versions request failed (timeout)',
+    });
+    expect(hanging).toBe(3);
+  });
+
   it('does not read a file whose upload is not finished, and follows only https', async () => {
     const fake = fakeAutodesk();
     fake.respondOnce(

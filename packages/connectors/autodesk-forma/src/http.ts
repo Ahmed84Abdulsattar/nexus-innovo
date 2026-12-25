@@ -44,6 +44,11 @@ export interface AutodeskCall {
   /** The hub's region, as the hub list reported it. */
   region?: string;
   signal?: AbortSignal;
+  /**
+   * The body is a file handed on as a stream: the request's timeout ends when the answer starts, so a large file
+   * is not cut after 30 s. The caller's signal still ends it.
+   */
+  streaming?: boolean;
 }
 
 export interface AutodeskAnswer<T> {
@@ -191,7 +196,11 @@ export class AutodeskHttp {
         headers.accept = '*/*';
         if (cookies && cookies.length > 0) headers.cookie = cookies.join('; ');
       }
-      const timeout = AbortSignal.timeout(this.timeoutMs);
+      // The timeout covers the answer and its body. For a streamed file it covers only the wait for the answer.
+      const timer = new AbortController();
+      const handle = setTimeout(() => timer.abort(), this.timeoutMs);
+      handle.unref?.();
+      const timeout = timer.signal;
       attempts += 1;
       let response: Response | undefined;
       let failure: AutodeskErrorCode | undefined;
@@ -204,9 +213,11 @@ export class AutodeskHttp {
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
       } catch {
+        clearTimeout(handle);
         signal?.throwIfAborted();
         failure = timeout.aborted ? 'timeout' : 'unreachable';
       }
+      if (call.streaming || !response?.ok) clearTimeout(handle);
       if (response?.ok) return { response, attempts };
 
       const status = response?.status;

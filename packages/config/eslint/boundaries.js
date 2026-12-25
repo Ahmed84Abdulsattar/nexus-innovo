@@ -34,6 +34,12 @@ const connectorsDatoms = {
   message: 'Only apps/worker may import @nexus/connectors-datoms.',
 };
 
+const connectorsAutodesk = {
+  group: ['@nexus/connectors-autodesk-forma', '@nexus/connectors-autodesk-forma/*'],
+  message:
+    'Only apps/worker may import @nexus/connectors-autodesk-forma (its sign-in client also in apps/api/src/modules/bim/autodesk/, P2-38).',
+};
+
 const mocks = {
   group: ['msw', 'msw/*', '**/test', '**/test/**'],
   message:
@@ -123,12 +129,14 @@ export const boundaries = [
   // The DATOMS connector wraps datoms-client and implements the core interface.
   {
     files: ['packages/connectors/datoms/**'],
-    rules: { 'no-restricted-imports': rule(arcgis) },
+    rules: { 'no-restricted-imports': rule(arcgis, connectorsAutodesk) },
   },
   // Core interface and test helpers may use the core package, nothing DATOMS-specific.
   {
     files: ['packages/connectors/core/**', 'packages/testing/**'],
-    rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms) },
+    rules: {
+      'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms, connectorsAutodesk),
+    },
   },
   // The Autodesk connector (P2-29, ADR 0025) implements the core interface. It may use the core package and
   // nothing else of the connectors, and nothing of DATOMS. Only apps/worker may import it (the default ban above);

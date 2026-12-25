@@ -138,8 +138,10 @@ describe('import boundary rules', () => {
         'packages/datoms-client/src/index.ts',
         'packages/connectors/core/src/index.ts',
         'packages/connectors/datoms/src/index.ts',
+        'packages/testing/src/index.ts',
       ]) {
         expect(await messages(file, connector), file).toHaveLength(1);
+        expect(await messages(file, signIn), file).toHaveLength(1);
       }
     });
     it('passes in apps/worker', async () => {

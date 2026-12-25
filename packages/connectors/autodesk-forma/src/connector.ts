@@ -467,7 +467,10 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     if (status !== 'complete' || typeof url !== 'string') {
       throw new AutodeskRequestError('storage', 'not_ready');
     }
-    const { response } = await this.http.getSigned(url, this.call('storage', signal, region));
+    const { response } = await this.http.getSigned(url, {
+      ...this.call('storage', signal, region),
+      streaming: true,
+    });
     const length = Number(response.headers.get('content-length'));
     if (Number.isFinite(length) && length > maxBytes) {
       await response.body?.cancel().catch(() => undefined);
