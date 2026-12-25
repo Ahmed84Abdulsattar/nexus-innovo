@@ -13,6 +13,7 @@ import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-syn
 import { EventsSyncJob } from './events-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
 import { MaintenanceJob } from './maintenance.job.js';
+import { ModuleFreshnessStep } from './module-freshness.step.js';
 import { RollupJob } from './rollup.job.js';
 import { WorkerConnector } from './worker-connector.js';
 
@@ -81,6 +82,7 @@ const connectorLogger = new Logger('DatomsClient');
           },
         ),
     },
+    ModuleFreshnessStep,
     CatalogueSyncJob,
     LivePollJob,
     AssetStateJob,

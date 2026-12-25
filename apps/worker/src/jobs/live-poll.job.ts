@@ -12,6 +12,7 @@ import { PollStore } from '../poll/poll-store.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
+import { ModuleFreshnessStep } from './module-freshness.step.js';
 import { WorkerConnector } from './worker-connector.js';
 
 export const LIVE_POLL_JOB_NAME = 'live-poll';
@@ -37,6 +38,7 @@ export class LivePollJob implements OnModuleInit {
     private readonly calls: ApiCallLog,
     @Optional() @Inject(SOURCE_MODE) mode: DatomsMode = datomsMode(process.env),
     @Optional() private readonly authGate?: DatomsAuthGate,
+    @Optional() private readonly freshness?: ModuleFreshnessStep,
   ) {
     this.poller = new LivePoller({
       db,
@@ -91,6 +93,9 @@ export class LivePollJob implements OnModuleInit {
           `written ${d.written}, unchanged ${d.unchanged}, unknown ${d.unknownIds}, ` +
           `slowdown x${d.slowdown}, ${d.durationMs} ms`,
       );
+      // The module-freshness step (P2-03): one statement over what is stored, after every tick, also one that was
+      // skipped or failed (an asset an admin moved still changes which modules a project has). It calls no source.
+      await this.freshness?.runAfter('live_poll', { sourceRead: result.status === 'ok', signal });
     } catch (error) {
       if (isSharedAuthFailure(error)) {
         this.authGate?.trip();

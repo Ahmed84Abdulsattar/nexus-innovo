@@ -148,7 +148,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
           expect(res.statusCode, `${p.key} ${id}`).toBe(200);
           expect(res.json<{ id: string }>().id).toBe(id);
         }
-        for (const suffix of ['equipment/summary', 'energy/summary', 'energy/assets', 'assets']) {
+        for (const suffix of [
+          'modules',
+          'overview',
+          'equipment/summary',
+          'energy/summary',
+          'energy/assets',
+          'assets',
+        ]) {
           const res = await get(`/v1/projects/${sample(7)}/${suffix}`, p);
           expect(res.statusCode, `${p.key} ${suffix}`).toBe(200);
         }

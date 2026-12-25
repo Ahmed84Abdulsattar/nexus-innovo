@@ -1,0 +1,144 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { Database } from '@nexus/db';
+import { MODULE_FEATURE_FLAGS } from '@nexus/shared';
+import { sql, type RawBuilder } from 'kysely';
+import type { AccessContext } from '../../common/auth/access-context.js';
+import { withProjectScope } from '../../common/auth/project-scope.js';
+import { DB } from '../../common/db/database.module.js';
+import { loadLiveSettings } from '../project-summary/live-settings.js';
+import { parseFeeds, type ModuleFeed } from './freshness.js';
+
+export const MODULES_REPOSITORY = Symbol('MODULES_REPOSITORY');
+
+/**
+ * The rows of `core.project_module` of one project as one JSON value, for a select list: `projectId` is the outer
+ * query's project id column (for example `sql.ref('p.id')`). The outer query is the one that goes through
+ * `withProjectScope`; this subquery reads only the rows of that one project, by the table's primary key, so the
+ * project list never scans telemetry (the worker's freshness step stores the times).
+ *
+ * Retired rows are left out. `a` is the age of the data by the database's clock; `freshness.ts` decides stale and
+ * live from it. Read back with `parseFeeds`.
+ */
+export function moduleFeedsJson(projectId: RawBuilder<unknown>, liveOnly: boolean) {
+  return sql<unknown>`(
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+             'k', m.module_key, 'c', m.source_system, 'n', sys.name, 'f', m.feed_kind,
+             'p', m.poll_interval_seconds,
+             't', to_char(m.last_data_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'a', extract(epoch FROM (now() - m.last_data_at))::double precision)
+           ORDER BY m.module_key, sys.name, m.source_system), '[]'::jsonb)
+      FROM core.project_module m
+      JOIN core.source_system sys ON sys.code = m.source_system
+     WHERE m.project_id = ${projectId} AND m.retired_at IS NULL
+       ${liveOnly ? sql`AND m.feed_kind = 'live'` : sql``})`;
+}
+
+/** What decides which feeds count, read once per request (a few rows; no cache, so a flag change applies at once). */
+export interface ModuleRules {
+  /** `core.feature_flag` of the module flags. A flag with no row is not in the map (off). */
+  flags: ReadonlyMap<string, boolean>;
+  /** `display.stale_after_seconds`, with the fallback of `loadLiveSettings` (ADR 0013). */
+  staleAfterSeconds: number;
+}
+
+const FLAG_KEYS = [
+  ...new Set(
+    Object.values(MODULE_FEATURE_FLAGS).filter((f): f is NonNullable<typeof f> => f !== null),
+  ),
+];
+
+/** Settings and flags, not project data, so no `withProjectScope`. */
+export async function loadModuleRules(db: Database): Promise<ModuleRules> {
+  const [flagRows, settings] = await Promise.all([
+    db
+      .selectFrom('core.feature_flag')
+      .select(['key', 'enabled'])
+      .where('key', 'in', FLAG_KEYS)
+      .execute(),
+    loadLiveSettings(db),
+  ]);
+  return {
+    flags: new Map(flagRows.map((r) => [r.key, r.enabled])),
+    staleAfterSeconds: settings.staleAfterSeconds,
+  };
+}
+
+/** One status label as the source reported it, with the number of assets that carry it now. */
+export interface StatusLine {
+  label: string;
+  count: number;
+}
+
+export interface AssetCounts {
+  total: number;
+  /** Assets by stored status label. An asset with no stored status is in `total` only: it has no label. */
+  byStatus: StatusLine[];
+}
+
+/**
+ * Reads of `core.project_module` and of the small figures of the overview. The API only reads this table (ADR 0026:
+ * the worker writes it). Every query goes through `withProjectScope` (CLAUDE.md rule 6).
+ */
+export interface ModulesRepository {
+  rules(): Promise<ModuleRules>;
+  /** The project's module rows that are not retired; null when the project does not exist, is retired or is out of scope. */
+  feeds(access: AccessContext, projectId: string): Promise<ModuleFeed[] | null>;
+  /**
+   * The project's physical assets that are not retired (ADR 0009), counted by stored status label. `energyOnly`
+   * keeps the assets whose type has category `energy`: the two definitions of the worker's freshness step
+   * (docs/06 section 3 item 20), so a module and its figure are about the same assets.
+   */
+  assetCounts(access: AccessContext, projectId: string, energyOnly: boolean): Promise<AssetCounts>;
+}
+
+@Injectable()
+export class PostgresModulesRepository implements ModulesRepository {
+  constructor(@Inject(DB) private readonly db: Database) {}
+
+  rules(): Promise<ModuleRules> {
+    return loadModuleRules(this.db);
+  }
+
+  async feeds(access: AccessContext, projectId: string): Promise<ModuleFeed[] | null> {
+    const row = await withProjectScope(
+      this.db
+        .selectFrom('core.project as p')
+        .where('p.id', '=', projectId)
+        .where('p.retired_at', 'is', null),
+      access,
+      'p.id',
+    )
+      .select(moduleFeedsJson(sql.ref('p.id'), false).as('feeds'))
+      .executeTakeFirst();
+    return row ? parseFeeds(row.feeds) : null;
+  }
+
+  async assetCounts(
+    access: AccessContext,
+    projectId: string,
+    energyOnly: boolean,
+  ): Promise<AssetCounts> {
+    let query = withProjectScope(
+      this.db
+        .selectFrom('core.asset as a')
+        .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
+        .leftJoin('telemetry.asset_status_current as s', 's.asset_id', 'a.id')
+        .where('a.project_id', '=', projectId)
+        .where('a.kind', '=', 'physical')
+        .where('a.retired_at', 'is', null),
+      access,
+      'a.project_id',
+    );
+    if (energyOnly) query = query.where(sql<boolean>`t.category = 'energy'`);
+    const rows = await query
+      .select(['s.source_value', sql<number>`count(*)::int`.as('n')])
+      .groupBy('s.source_value')
+      .execute();
+    return {
+      total: rows.reduce((sum, r) => sum + r.n, 0),
+      byStatus: rows
+        .filter((r): r is { source_value: string; n: number } => r.source_value !== null)
+        .map((r) => ({ label: r.source_value, count: r.n })),
+    };
+  }
+}

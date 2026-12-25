@@ -1,10 +1,22 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@nexus/db';
-import type { ProjectDetail, ProjectItem, ProjectListQuery, ProjectSummary } from '@nexus/shared';
+import type {
+  ProjectDetail,
+  ProjectListQuery,
+  ProjectLiveDetail,
+  ProjectLiveItem,
+  ProjectSummary,
+} from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { liveFields, parseFeeds, visibleFeeds } from '../modules/freshness.js';
+import {
+  loadModuleRules,
+  moduleFeedsJson,
+  type ModuleRules,
+} from '../modules/modules.repository.js';
 
 export const PROJECTS_REPOSITORY = Symbol('PROJECTS_REPOSITORY');
 
@@ -17,7 +29,7 @@ export interface ProjectKeyset {
 }
 
 export interface ProjectPageResult {
-  items: ProjectItem[];
+  items: ProjectLiveItem[];
   /** The keyset of the last item when another page may follow, else null. */
   next: ProjectKeyset | null;
 }
@@ -26,6 +38,10 @@ export interface ProjectPageResult {
  * Reads of core.project for the portfolio. Every query goes through withProjectScope (CLAUDE.md
  * rule 6, docs/08 step 5). Retired projects are never returned. No source id is returned (ADR 0012
  * section 6); the detail carries only the name and type of the project's own source sites (D21-06g).
+ *
+ * The live fields (phase 2, P2-03): `live`, `lastDataAt` and `liveSources` come from the project's live rows of
+ * core.project_module (read by primary key in the same scoped statement; telemetry is not read) and are worked out
+ * when the answer is built (`modules/freshness.ts`), only from the modules the caller may see.
  */
 export interface ProjectsRepository {
   list(
@@ -36,7 +52,7 @@ export interface ProjectsRepository {
     after: ProjectKeyset | null,
   ): Promise<ProjectPageResult>;
   /** null when the project does not exist, is retired or is out of the caller's scope. */
-  find(access: AccessContext, id: string): Promise<ProjectDetail | null>;
+  find(access: AccessContext, id: string): Promise<ProjectLiveDetail | null>;
   summary(access: AccessContext): Promise<ProjectSummary>;
 }
 
@@ -57,6 +73,16 @@ const clip = (value: string | null): string | null =>
   value === null ? null : value.slice(0, MAX_TEXT);
 
 const num = (value: string | null): number | null => (value === null ? null : Number(value));
+
+/** The project's live module rows that are not retired, as JSON (`parseFeeds` reads it). No telemetry is read. */
+const LIVE_FEEDS = moduleFeedsJson(sql.ref('p.id'), true);
+
+/** The live fields of one project row, from the feeds the caller may see. Source names are clipped like other text. */
+function liveOf(raw: unknown, rules: ModuleRules, access: AccessContext) {
+  const feeds = visibleFeeds(parseFeeds(raw), rules.flags, access.permissions);
+  const fields = liveFields(feeds, rules.staleAfterSeconds);
+  return { ...fields, liveSources: fields.liveSources.map((name) => name.slice(0, MAX_TEXT)) };
+}
 
 /** Equipment of one project: physical, not retired (ADR 0009). Uses asset_project_idx. */
 const EQUIPMENT_COUNT = sql<number>`(
@@ -79,13 +105,17 @@ export class PostgresProjectsRepository implements ProjectsRepository {
     );
   }
 
-  async list(
+  /**
+   * The one statement of the project list (public for the plan check of `apps/api/test/modules-db.test.ts`: it
+   * must read no telemetry table).
+   */
+  listQuery(
     access: AccessContext,
     filters: ProjectFilters,
     sort: ProjectListQuery['sort'],
     limit: number,
     after: ProjectKeyset | null,
-  ): Promise<ProjectPageResult> {
+  ) {
     const descending = sort.startsWith('-');
     const column = SORT_COLUMNS[descending ? sort.slice(1) : sort];
     // sql.raw below: never let an unknown sort reach it.
@@ -112,7 +142,7 @@ export class PostgresProjectsRepository implements ProjectsRepository {
       );
     }
 
-    const rows = await query
+    return query
       .select([
         'p.id',
         'p.name',
@@ -129,11 +159,24 @@ export class PostgresProjectsRepository implements ProjectsRepository {
           : sql<string>`${sql.raw(column)}::text`
         ).as('sort_value'),
         EQUIPMENT_COUNT.as('equipment_count'),
+        LIVE_FEEDS.as('live_feeds'),
       ])
       .orderBy(sql.raw(column), dir)
       .orderBy('p.id', dir)
-      .limit(limit + 1)
-      .execute();
+      .limit(limit + 1);
+  }
+
+  async list(
+    access: AccessContext,
+    filters: ProjectFilters,
+    sort: ProjectListQuery['sort'],
+    limit: number,
+    after: ProjectKeyset | null,
+  ): Promise<ProjectPageResult> {
+    const [rules, rows] = await Promise.all([
+      loadModuleRules(this.db),
+      this.listQuery(access, filters, sort, limit, after).execute(),
+    ]);
 
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
@@ -150,12 +193,13 @@ export class PostgresProjectsRepository implements ProjectsRepository {
         latitude: num(r.latitude),
         longitude: num(r.longitude),
         equipmentCount: r.equipment_count,
+        ...liveOf(r.live_feeds, rules, access),
       })),
       next: rows.length > limit && last ? { value: last.sort_value, id: last.id } : null,
     };
   }
 
-  async find(access: AccessContext, id: string): Promise<ProjectDetail | null> {
+  async find(access: AccessContext, id: string): Promise<ProjectLiveDetail | null> {
     const r = await this.scoped(access)
       .where('p.id', '=', id)
       .select([
@@ -179,9 +223,11 @@ export class PostgresProjectsRepository implements ProjectsRepository {
           'updated_at_iso',
         ),
         EQUIPMENT_COUNT.as('equipment_count'),
+        LIVE_FEEDS.as('live_feeds'),
       ])
       .executeTakeFirst();
     if (!r) return null;
+    const rules = await loadModuleRules(this.db);
     return {
       id: r.id,
       name: r.name,
@@ -202,6 +248,7 @@ export class PostgresProjectsRepository implements ProjectsRepository {
       managerName: r.manager_name,
       updatedAt: r.updated_at_iso,
       sourceSites: await this.sourceSites(access, r.id),
+      ...liveOf(r.live_feeds, rules, access),
     };
   }
 

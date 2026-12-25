@@ -15,6 +15,7 @@ import { WorkerConnector } from './worker-connector.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 import { assertLiveScope, loadSubset } from '../poll/poll-settings.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
+import { ModuleFreshnessStep } from './module-freshness.step.js';
 import { isSharedAuthFailure } from '../poll/live-poller.js';
 import { scopeConnector } from './scoped-connector.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
@@ -48,6 +49,7 @@ export class CatalogueSyncJob implements OnModuleInit {
     @Optional() @Inject(SOURCE_MODE) private readonly mode: DatomsMode = datomsMode(process.env),
     @Optional() @Inject(WORKER_CONFIG) private readonly config?: WorkerConfig,
     @Optional() private readonly authGate?: DatomsAuthGate,
+    @Optional() private readonly freshness?: ModuleFreshnessStep,
   ) {
     this.repo = new KyselyCatalogueRepository(db);
   }
@@ -149,6 +151,12 @@ export class CatalogueSyncJob implements OnModuleInit {
         `warnings ${details.warnings.length}`,
     );
     if (details.sites) await this.noteSitesState(details.sites.state);
+    // The module-freshness step (P2-03): assets were added, moved or retired, so a project may gain or lose a
+    // module. The sync read no telemetry, so `last_checked_at` is left alone.
+    await this.freshness?.runAfter('catalogue_sync', {
+      sourceRead: false,
+      ...(signal ? { signal } : {}),
+    });
     for (const listener of this.completed) listener();
     return details;
   }
