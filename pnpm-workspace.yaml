@@ -57,7 +57,7 @@ catalog:
   typescript: ~5.9.3
   typescript-eslint: ^8.71.1
   unplugin-swc: ^2.0.0
-  vite: ^7.3.7
+  vite: ^7.3.8
   vitest: ^3.2.7
   zod: ^4.6.6
   '@radix-ui/react-dialog': ^1.2.0
@@ -92,10 +92,27 @@ overrides:
   'fast-uri@>=3.0.0 <3.1.9': 3.1.9
   'fast-uri@>=4.0.0 <4.2.3': 4.2.3
   # @fastify/static and node-pg-migrate use glob 13; 13.0.7 fixes GHSA-3g3m-2fjr-6pw4.
-  # GHSA-qxr8-q827-836c is fixed only in glob 14 (major), so it stays open for now.
+  # GHSA-qxr8-q827-836c is fixed only in glob 14 (major), so it stays open for now. The same goes for glob's
+  # minimatch 10: GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 are fixed only in minimatch 11 (DEPS-1225).
   'glob@>=13.0.0 <13.0.7': 13.0.7
   # eslint-plugin-react-hooks and kysely-codegen allow the fixed zod; keep one zod copy (GHSA-mrhx-c7xc-m3w5).
   'zod@>=4.0.0 <4.6.6': 4.6.6
   # Dev only (jsdom for web tests). jsdom 30.x allows the fixed undici but no jsdom 30 release requires it
   # (GHSA-xjj6-f33q-929c, GHSA-4w7w-5xrc-9h26, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm and four moderates).
   'undici@>=8.0.0 <8.12.2': 8.12.2
+  # DEPS-1225. Dev tooling only (eslint, lint-staged, commitlint, turbo and others spawn through it). 7.0.6 is
+  # 2 years old and every parent allows ^7.0.x, so nothing pulls the fix in (GHSA-ghv9-86vm-4v8m critical,
+  # GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f: command and argument injection on Windows).
+  'cross-spawn@>=7.0.0 <7.1.1': 7.1.2
+  # DEPS-1225. Parents allow the fixed semver but the lockfile kept the old one (GHSA-rfgr-cjwv-66j6, ReDoS).
+  # semver 6 comes only from @babel/core under @vitejs/plugin-react.
+  'semver@>=7.0.0 <7.8.6': 7.8.6
+  'semver@>=6.0.0 <6.3.2': 6.3.2
+  # DEPS-1225. Dev only (jsdom for web tests); jsdom allows the fixed parse5 (GHSA-wp8c-jm64-5g84).
+  'parse5@>=8.0.0 <8.1.1': 8.1.1
+  # DEPS-1225. From @esri/calcite-components (under @arcgis/core, which is pinned) and commitlint
+  # (GHSA-mc5p-3gj7-h877, `compat` template injection).
+  'es-toolkit@>=1.26.0 <1.53.1': 1.53.2
+  # DEPS-1225. The catalog bump moves the direct vite, but vitest 3 brings its own vite (^5 || ^6 || ^7) and
+  # the lockfile kept 7.3.7 for it (GHSA-p4f5-76q4-ffq7 critical, dev server remote code execution).
+  'vite@>=7.0.0 <7.3.8': 7.3.8
