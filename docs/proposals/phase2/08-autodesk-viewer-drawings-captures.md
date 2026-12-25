@@ -16,7 +16,7 @@
 - **Author:** architect.
 - **Goes with:** ADR draft 0025, ADR 0018 (its "route D" is this route), ADR 0023, `05-architecture.md` sections 7.2 and 12.4, `06-model-loading-performance.md`, `docs/sprints/P2.md`, questions Q430 to Q441 in `docs/open-questions.md`.
 - **Facts were read on 2026-12-23** from Autodesk and Esri pages. Each fact has a source number like [S3]; the list is in section 19. What could not be read is in section 18.
-- **Numbers:** ADR 0024 and migration 0033 belong to the open-visibility task, so this work uses ADR 0025. Migration numbers are given at merge (`P2.md` section 3). This file is 08. `docs/sprints/P2.md` gives the gateway spike (P2-16) a findings file in this folder, so 07 is left for it.
+- **Numbers:** ADR 0024 and migration 0027 belong to the open-visibility task, so this work uses ADR 0025. Migration numbers are given at merge (`P2.md` section 3). This file is 08. `docs/sprints/P2.md` gives the gateway spike (P2-16) a findings file in this folder, so 07 is left for it.
 
 Contents
 

@@ -86,6 +86,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0022_admin_wide_roles (Post
   beforeAll(async () => {
     db = await createTestDatabase({ seed: true });
     admin = await connect();
+    // Open visibility (ADR 0024, migration 0027) gives every role all projects, so the rule binds nothing in the
+    // seed. These tests put the three roles back to "their projects only", the data change that restores
+    // per-project access, and prove that the rule then works as before. open-visibility.test.ts has the 0027 seed.
+    await admin.query(
+      `UPDATE access.role SET all_projects = false, is_default = false
+        WHERE code IN ('project_manager', 'site_user', 'viewer')`,
+    );
     await admin.query(`CREATE ROLE "${entraApi}" LOGIN IN ROLE nexus_api`);
     await admin.query(`CREATE ROLE "${entraWide}" LOGIN IN ROLE nexus_api`);
     await admin.query(`GRANT INSERT, UPDATE ON access.role_permission TO "${entraWide}"`);

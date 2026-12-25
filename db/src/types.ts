@@ -68,6 +68,7 @@ export interface AccessRole {
   code: string;
   created_at: Generated<Timestamp>;
   description: string | null;
+  is_default: Generated<boolean>;
   name: string;
 }
 

@@ -29,7 +29,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('trend API on PostgreSQL (S5
   let otherProject: string;
 
   beforeAll(async () => {
-    fx = await createHistoryFixture();
+    fx = await createHistoryFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     ({ app, admin, get, setSetting, addAsset, rollup1d } = fx);
     ({ dg, dgLoc, moved, straddle, unassigned, siteMetric, otherProject } = fx.ids);
   }, 180_000);

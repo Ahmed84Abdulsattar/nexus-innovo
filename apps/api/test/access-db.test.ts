@@ -13,6 +13,7 @@ import {
 import { PostgresAccessDirectory } from '../src/common/auth/postgres-access-directory.js';
 import { withProjectScope } from '../src/common/auth/project-scope.js';
 import type { AppConfig } from '../src/config/env.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 const TENANT = '11111111-2222-4333-8444-555555555555';
 const GROUP_PM = 'bbbbbbbb-0000-4000-8000-00000000000a';
@@ -53,6 +54,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('access directory on Postgre
 
   beforeAll(async () => {
     testDb = await createTestDatabase();
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
     db = createDatabase({

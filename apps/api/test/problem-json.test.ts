@@ -10,6 +10,8 @@ const OTHER_PROJECT = 'cccccccc-0000-4000-8000-00000000000b';
 let t: TestApp;
 beforeAll(async () => {
   t = await createTestApp({ withTestRoutes: true });
+  // Roles limited to their projects: the 404 of the scope guard, which ADR 0024 keeps.
+  t.directory.usePerProjectAccess();
   t.directory.assignUserRole(SITE_USER, 'site_user');
 });
 afterAll(async () => {

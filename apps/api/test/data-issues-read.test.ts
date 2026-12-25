@@ -37,7 +37,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let reporter: string;
 
     beforeAll(async () => {
-      f = await createFixture();
+      f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
       reporter = await f.addUser('Rana Reporter');
     }, 180_000);
 

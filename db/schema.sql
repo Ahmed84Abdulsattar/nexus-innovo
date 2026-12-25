@@ -1053,8 +1053,11 @@ CREATE TABLE access.role (
   name             text NOT NULL,
   description      text,
   all_projects     boolean NOT NULL DEFAULT false,  -- true: sees every project without assignment
-  created_at       timestamptz NOT NULL DEFAULT now()
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  -- true: the role of a signed-in user who has no role (ADR 0024, migration 0027). At most one role.
+  is_default       boolean NOT NULL DEFAULT false
 );
+CREATE UNIQUE INDEX role_default_uq ON access.role (is_default) WHERE is_default;
 
 CREATE TABLE access.permission (
   key          text PRIMARY KEY,          -- 'project.read', 'admin.users.manage', … (packages/shared/permissions.ts)
@@ -1100,12 +1103,18 @@ CREATE UNIQUE INDEX project_access_group_uq ON access.project_access (project_id
 CREATE INDEX project_access_user_idx  ON access.project_access (user_id);
 CREATE INDEX project_access_group_idx ON access.project_access (entra_group_id);
 
--- Effective roles for a user given the group ids from their token
+-- Effective roles for a user given the group ids from their token. A user with no role gets the default
+-- role (access.role.is_default, ADR 0024, migration 0027), so every signed-in user can read.
 CREATE OR REPLACE FUNCTION access.user_roles(p_user_id uuid, p_group_ids uuid[])
 RETURNS SETOF text LANGUAGE sql STABLE AS $$
-  SELECT role_code FROM access.user_role WHERE user_id = p_user_id
-  UNION
-  SELECT role_code FROM access.group_role WHERE entra_group_id = ANY (p_group_ids)
+  WITH own AS (
+    SELECT role_code FROM access.user_role WHERE user_id = p_user_id
+    UNION
+    SELECT role_code FROM access.group_role WHERE entra_group_id = ANY (p_group_ids)
+  )
+  SELECT role_code FROM own
+  UNION ALL
+  SELECT code FROM access.role WHERE is_default AND NOT EXISTS (SELECT 1 FROM own)
 $$;
 
 -- Effective project ids. Returns NULL row set + all_projects flag handled in app:
@@ -1202,6 +1211,8 @@ CREATE TRIGGER app_user_truncate_notify        AFTER TRUNCATE ON access.app_user
 -- A rename away from a listed key is refused. A new admin-wide key, or a rename of one, replaces
 -- access.admin_wide_permission_keys() in a migration and then calls access.assert_admin_wide_roles().
 -- No service role may write access.role, access.permission or access.role_permission, or run these functions.
+-- Open visibility (ADR 0024, migration 0027): every role has all_projects = true today, so the rule binds again only
+-- when a role is limited to its projects. The same check also refuses an admin-wide key, and any admin.* key, on the default role.
 CREATE FUNCTION access.admin_wide_permission_keys() RETURNS text[]
 LANGUAGE sql STABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
@@ -1235,6 +1246,20 @@ BEGIN
                    'one transaction: SET CONSTRAINTS access.role_permission_admin_wide_chk, '
                    'access.role_admin_wide_chk DEFERRED.';
   END IF;
+  -- The default role is given to every signed-in user without a role (ADR 0024, migration 0027).
+  -- It may hold no admin right at all: no admin-wide key and no other admin.* key (admin.projects.manage).
+  SELECT min(rp.role_code COLLATE "C"), min(rp.permission_key COLLATE "C") INTO v_role, v_key
+    FROM access.role_permission rp
+    JOIN access.role r ON r.code = rp.role_code
+   WHERE (rp.permission_key = ANY (v_keys) OR starts_with(rp.permission_key, 'admin.')) AND r.is_default;
+  IF v_role IS NOT NULL THEN
+    RAISE EXCEPTION 'Q115: the default role "%" may not hold the admin permission "%"', v_role, v_key
+      USING ERRCODE = 'check_violation',
+            DETAIL = 'Every signed-in user without a role gets the role with access.role.is_default = true, so an '
+                     'admin.* key or an admin-wide key on it would give every user that admin right '
+                     '(ADR 0024, migration 0027).',
+            HINT = 'Set is_default = false on the role before the grant, or remove the grant first.';
+  END IF;
 END $$;
 
 CREATE FUNCTION access.admin_wide_role_guard() RETURNS trigger
@@ -1260,7 +1285,9 @@ BEGIN
                      '(docs/08 section 3, open question Q115, migration 0022).';
     END IF;
   ELSIF TG_TABLE_NAME = 'role_permission' THEN
-    IF NEW.permission_key = ANY (v_keys) THEN
+    -- The role row is locked for every key the checks read: an admin-wide key (all_projects) and any admin.* key
+    -- (is_default, ADR 0024). A concurrent change of the role then waits, and is checked after this grant commits.
+    IF NEW.permission_key = ANY (v_keys) OR starts_with(NEW.permission_key, 'admin.') THEN
       PERFORM 1 FROM access.role r WHERE r.code = NEW.role_code FOR SHARE;
     END IF;
   END IF;
@@ -2248,12 +2275,14 @@ INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('truck',            'Truck',            'vehicle',   'truck'),
   ('generic',          'Equipment',        'other',     'generic');
 
-INSERT INTO access.role (code, name, description, all_projects) VALUES
-  ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true),
-  ('leadership',      'Leadership',      'All projects, read; receives and resolves data issue reports',                 true),
-  ('project_manager', 'Project manager', 'Assigned projects, read + explorer; receives and resolves data issue reports', false),
-  ('site_user',       'Site user',       'Assigned projects, read',                                                     false),
-  ('viewer',          'Viewer',          'Assigned projects, limited read',                                             false);
+-- Open visibility (ADR 0024, migration 0027): every role sees all projects, and viewer is the default role of a
+-- signed-in user without a role. Per-project access comes back by setting all_projects to false again.
+INSERT INTO access.role (code, name, description, all_projects, is_default) VALUES
+  ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true, false),
+  ('leadership',      'Leadership',      'All projects, read; receives and resolves data issue reports',                 true, false),
+  ('project_manager', 'Project manager', 'All projects, read + explorer; receives and resolves data issue reports',      true, false),
+  ('site_user',       'Site user',       'All projects, read',                                                          true, false),
+  ('viewer',          'Viewer',          'All projects, limited read; also the role of a user without a role',          true, true);
 
 INSERT INTO access.permission (key, description) VALUES
   ('portfolio.read',        'See the portfolio map and project list'),

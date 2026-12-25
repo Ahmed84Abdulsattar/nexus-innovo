@@ -98,7 +98,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-04h QA: Q89 and Q90 (Po
   };
 
   beforeAll(async () => {
-    f = await createEventsFixture();
+    f = await createEventsFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     now = f.now.getTime();
     XA = await f.addAsset({ project: A, name: 'QA-h A' });
     XB = await f.addAsset({ project: B, name: 'QA-h B' });

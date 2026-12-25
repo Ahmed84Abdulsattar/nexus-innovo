@@ -22,6 +22,7 @@ import { DB } from '../src/common/db/database.module.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../src/config/env.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * QA of D21-06j: the REAL API (as nexus_api) and the REAL catalogue sync of the worker (as nexus_worker) on one throwaway
@@ -66,9 +67,11 @@ export interface Rig {
 }
 
 export async function createRig(
-  env: { apiOptions?: string; config?: Record<string, string> } = {},
+  env: { apiOptions?: string; config?: Record<string, string>; perProjectAccess?: boolean } = {},
 ): Promise<Rig> {
   const testDb = await createTestDatabase({ seed: true });
+  // Per-project access for the suites about scope (helpers/per-project-access.ts); else as seeded (ADR 0024).
+  if (env.perProjectAccess) await usePerProjectAccess(testDb.adminUrl);
   const admin = new pg.Client({ connectionString: testDb.adminUrl });
   await admin.connect();
   const apiUrl = new URL(testDb.adminUrl);

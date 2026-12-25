@@ -993,7 +993,7 @@ The order is the order the demo needs. No migration names a project or a site.
 - The numbers in this table and in `docs/sprints/P2.md` are **names, not reservations**.
 - The person who merges renames the file, updates `db/schema.sql` and the tests that name the file, and runs `pnpm db:check`.
 - The reason: node-pg-migrate runs with `checkOrder: true`, so a migration with a lower number than one already applied is refused.
-- The open-visibility migration (provisionally `0033`) follows this rule too.
+- The open-visibility migration followed this rule too: written as `0033`, merged as `0027`.
 
 Each migration also adds its exact grants to `db/roles.sql` (section 8.11). The source system row of each vendor (`skadai`, `hikvision`, the biometric product) is added by the migration that comes with that vendor's connector, because the products are not confirmed yet.
 
