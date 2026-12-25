@@ -430,7 +430,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
       await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(await state()).toEqual({
         tbl: true,
-        fn: true,
+        fn: false, // 0026 makes the API guard; the migration worker_only (P2-52) drops it again
         flags: ['project.cctv', 'project.trips'],
         bim: 'Site layout: model, floor plans, zones (phase 2)',
         gallery: 'Photos of the site',
