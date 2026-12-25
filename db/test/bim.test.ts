@@ -195,11 +195,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         `retired_at ${ts}`,
       ],
     });
-    // No person column anywhere in the registry, and the migration seeds no setting.
+    // No person column anywhere in the registry. 0029 seeds no setting; 0031 adds exactly two (their test is below).
     expect(
       (await admin.query(`SELECT 1 FROM pg_constraint WHERE connamespace = 'bim'::regnamespace AND confrelid = 'access.app_user'::regclass`)).rowCount,
     ).toBe(0);
-    expect((await admin.query(`SELECT 1 FROM core.setting WHERE key LIKE 'bim.%'`)).rowCount).toBe(0);
+    expect((await admin.query(`SELECT 1 FROM core.setting WHERE key LIKE 'bim.%'`)).rowCount).toBe(2);
     expect(
       (await admin.query(`SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace ORDER BY 1`)).rows,
     ).toEqual([{ proname: 'model_guard' }, { proname: 'model_version_guard' }]);
