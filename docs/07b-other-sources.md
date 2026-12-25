@@ -351,10 +351,10 @@ One `RequestBudget` with a class per endpoint. Nexus uses a share of every limit
 - **The token class** takes the same share. One-file viewer tokens (ADR 0025 decision 7, choices 1 and 2) are one exchange per model version, against 10 a minute for the whole application: see Q430.
 - **Other failures.** 5xx and network errors: up to 3 tries with backoff and jitter; a 5xx with `Retry-After` is not retried sooner than it says, and is given up for this run if it asks for more than 30 s. 401: the token is asked for again, once. 400, 403 and 404: never retried. Every request has a timeout (30 s; the token 10 s) and takes the caller's signal. For a stored file the timeout covers the wait for the answer; after that the stream is ended with `timeout` if no byte comes for 60 s (`streamIdleTimeoutMs`).
 - **No redirect is followed,** on any host (`redirect: 'error'`): a redirect could carry the token or the signed cookies elsewhere.
-- **A signed address is read only on Autodesk's storage.** The address of a stored file or a derivative file comes from an answer. It must be `https`, on the default port, with no user part, and on a named host that ends in `.amazonaws.com` or `.autodesk.com` (`SIGNED_HOST_SUFFIXES`); an IP address in any spelling, and any other host, gives `host_not_allowed` and nothing is sent. The exact hosts are narrowed after the first real run (Q507).
+- **A signed address is read only on Autodesk's storage.** The address of a stored file or a derivative file comes from an answer. It must be `https`, on the default port, with no user part, and on a named host that ends in `.amazonaws.com` or `.autodesk.com` (`SIGNED_HOST_SUFFIXES`); an IP address in any spelling, and any other host, gives `host_not_allowed` and nothing is sent. The exact hosts are narrowed after the first real run (Q517).
 - **A stored file is checked** against the SHA-1 Autodesk gives with its address, when it gives one: other bytes end the stream with `checksum_mismatch`.
 - **Region.** A hub with no region: no header. A region that is not on Autodesk's list is never sent and never dropped in silence: the read fails with `region_unknown` before any request, `listProjects` leaves that hub out (and is then not complete), and `health()` answers `region_unknown`.
-- **The walk** asks for the Project Files folder only (`projectFilesOnly=true`) and skips folders and files that Autodesk marks `hidden` (Q508).
+- **The walk** asks for the Project Files folder only (`projectFilesOnly=true`) and skips folders and files that Autodesk marks `hidden` (Q518).
 - **Errors** carry a fixed message and code (`auth`, `forbidden`, `not_found`, `bad_request`, `rate_limited`, `server`, `timeout`, `unreachable`, `invalid_answer`, `not_ready`, `region_unknown`, `host_not_allowed`, `token_too_short`, `checksum_mismatch`, `aborted`), never Autodesk's text. `health()` reads the hub list once and answers with the same codes.
 
 ### 8.6 Access model
@@ -377,8 +377,8 @@ One `RequestBudget` with a class per endpoint. Nexus uses a share of every limit
 | The unit of the level elevations | P2-41a | Q503 |
 | Whether the georeference fields can place a building | P2-41a | Q504 |
 | The bounding box from the `.svf` pack: that a Forma manifest lists SVF, that the pack is a zip with `metadata.json`, and its field names | P2-41a | Q505, Q493 |
-| The exact hosts of signed addresses | P2-41b | Q507 |
-| `projectFilesOnly` with the service account, and that no model is marked hidden or lives outside Project Files | P2-41b | Q508 |
+| The exact hosts of signed addresses | P2-41b | Q517 |
+| `projectFilesOnly` with the service account, and that no model is marked hidden or lives outside Project Files | P2-41b | Q518 |
 | A read of rooms and areas that starts no job | P2-41a | Q506 |
 | That the level data downloads for a Forma file with the service account | P2-41b | Q432 |
 | The one-file scope on a service account token | P2-41b | Q430 |

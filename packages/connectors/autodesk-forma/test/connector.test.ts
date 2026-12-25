@@ -1068,6 +1068,29 @@ describe('review of P2-29: a body that stops coming', () => {
   });
 });
 
+describe('review of P2-29: the attempt count of a version with no manifest', () => {
+  it('is the real number of requests, also when a 401 came first', async () => {
+    const fake = fakeAutodesk();
+    const connector = makeConnector(fake);
+    const pdf = { externalId: IDS.pdfVersion2, project };
+    expect(await connector.readManifest(pdf)).toMatchObject({ exists: false, attempts: 1 });
+    fake.respondOnce(
+      (c) => c.path.endsWith('/manifest'),
+      () => new Response('', { status: 401 }),
+    );
+    expect(await connector.readManifest(pdf)).toMatchObject({ exists: false, attempts: 2 });
+    fake.respondOnce(
+      (c) => c.path.endsWith('/manifest'),
+      () => new Response('', { status: 503 }),
+    );
+    expect(await connector.readOutline(pdf)).toEqual({
+      found: false,
+      reason: 'no_manifest',
+      attempts: 2,
+    });
+  });
+});
+
 describe('review of P2-29: the walk', () => {
   it('L5: asks for the Project Files folder only, and skips what Autodesk marks hidden', async () => {
     const [firstPage] = AUTODESK_SHAPED_FIXTURE.contentsByFolder[IDS.archiveFolder] ?? [];

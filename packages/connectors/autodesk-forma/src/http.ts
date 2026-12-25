@@ -272,7 +272,7 @@ export class AutodeskHttp {
           rateLimited += 1;
           // The next `acquire` waits for the pause if it may, or throws RequestBudgetExceededError.
           if (rateLimited <= MAX_RATE_LIMIT_RETRIES) continue;
-          throw new AutodeskRequestError(endpointClass, 'rate_limited', status);
+          throw new AutodeskRequestError(endpointClass, 'rate_limited', status, attempts);
         }
         if (status === 401 && withToken && !tokenRetried) {
           tokenRetried = true;
@@ -286,14 +286,14 @@ export class AutodeskHttp {
       const retryable = failure === 'server' || failure === 'timeout' || failure === 'unreachable';
       failures += 1;
       if (!retryable || failures >= this.maxAttempts) {
-        throw new AutodeskRequestError(endpointClass, failure ?? 'unreachable', status);
+        throw new AutodeskRequestError(endpointClass, failure ?? 'unreachable', status, attempts);
       }
       const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (failures - 1));
       const jittered = Math.round(backoff * (0.5 + this.random() * 0.5));
       // A 5xx (a 503 above all) may say when to come back: never sooner than that. If it asks for longer than a
       // retry may wait, the request is given up now and tried on a later run.
       if (retryAfterMs !== undefined && retryAfterMs > MAX_SERVER_RETRY_AFTER_MS) {
-        throw new AutodeskRequestError(endpointClass, failure ?? 'server', status);
+        throw new AutodeskRequestError(endpointClass, failure ?? 'server', status, attempts);
       }
       await this.sleep(Math.max(jittered, retryAfterMs ?? 0), signal);
     }

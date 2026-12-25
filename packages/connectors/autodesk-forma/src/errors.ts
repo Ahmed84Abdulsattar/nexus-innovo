@@ -38,6 +38,8 @@ export class AutodeskRequestError extends Error {
     readonly code: AutodeskErrorCode,
     /** The HTTP status, when there was an answer. */
     readonly status?: number,
+    /** How many requests were sent before this failure, when the transport knows. */
+    readonly attempts?: number,
   ) {
     super(
       `autodesk: the ${endpointClass} request failed (${code}${status !== undefined ? `, HTTP ${status}` : ''})`,

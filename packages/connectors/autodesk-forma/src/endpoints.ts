@@ -89,7 +89,7 @@ export const autodeskUrls = {
   topFolders: (hubId: string, projectId: string): string =>
     // `projectFilesOnly=true`: "only the Project Files folder and its subfolders are returned" (the page says it
     // applies to BIM 360 Docs projects with a user context). Models live there; the other top folders (Plans,
-    // system folders) are not walked. VERIFY IN P2-41b (Q508) that it works for a Forma project with the service
+    // system folders) are not walked. VERIFY IN P2-41b (Q518) that it works for a Forma project with the service
     // account, and that no model lives outside Project Files.
     `${AUTODESK_API_ORIGIN}/project/v1/hubs/${seg(hubId)}/projects/${seg(projectId)}/topFolders?projectFilesOnly=true`,
   /** https://aps.autodesk.com/en/docs/data/v2/reference/http/projects-project_id-folders-folder_id-contents-GET/ */
@@ -196,7 +196,7 @@ export const REGION_HEADER_OF: Readonly<Partial<Record<AutodeskEndpointClass, st
  * derivative file; the connector then reads it (without its token). If that address could name any host, a wrong
  * or hostile answer could make the worker read an internal address. So the host must end in one of these.
  *
- * VERIFY IN P2-41b (Q507): the exact hosts. What the pages show: a stored file is on Amazon S3 or on Autodesk's
+ * VERIFY IN P2-41b (Q517): the exact hosts. What the pages show: a stored file is on Amazon S3 or on Autodesk's
  * CDN (the download tutorial and the signeds3download page); a derivative file is on Autodesk's derivative CDN,
  * with CloudFront cookies (the signedcookies page). Narrow this list to the hosts seen on the first real run.
  */

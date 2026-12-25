@@ -517,7 +517,7 @@ export function mapLevelData(body: unknown): AutodeskLevelData {
  * Whether Autodesk marks a folder or a file as hidden (`attributes.hidden`): deleted in Forma, or a system folder.
  * Hidden rows are not part of the catalogue and are skipped, not counted as invalid.
  * https://aps.autodesk.com/en/docs/data/v2/reference/http/projects-project_id-folders-folder_id-contents-GET/
- * VERIFY IN P2-41b (Q508): that no model the BIM team works with is ever marked hidden.
+ * VERIFY IN P2-41b (Q518): that no model the BIM team works with is ever marked hidden.
  */
 export const isHidden = (row: AutodeskResource): boolean => row.attributes?.hidden === true;
 

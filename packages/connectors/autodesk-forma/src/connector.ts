@@ -600,7 +600,8 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
       return { ...mapManifest(answer.body, encodedUrn), attempts: answer.attempts };
     } catch (error) {
       if (error instanceof AutodeskRequestError && error.status === 404) {
-        return { ...mapManifest(undefined, encodedUrn), attempts: 1 };
+        // The real count: a 404 can come after a 401 and a new token.
+        return { ...mapManifest(undefined, encodedUrn), attempts: error.attempts ?? 1 };
       }
       throw error;
     }
