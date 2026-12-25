@@ -15,7 +15,7 @@
 | One package per source (built later, each in its own task)  | `packages/connectors/<source>/`                                                                       |
 | One section per source (endpoints, limits, access)          | Added to this document by the task that builds the connector                                          |
 
-**Status (P2-04).** The interfaces, the budget, the kit and the job runner are built and tested. No real connector exists yet and no job uses them yet: the jobs are P2-14 (daily facts), P2-18 (camera list) and P2-28 (model source), the connectors P2-17, P2-19, P2-20 and P2-29. Until a real connector runs, a module has no tab (ADR 0020 decision 15).
+**Status (P2-04, P2-29).** The interfaces, the budget, the kit and the job runner are built and tested. One connector of the new interfaces is built: `autodesk-forma` (P2-29, section 8), against synthetic fixtures; it has not run against real Autodesk yet. No job uses the new interfaces yet: the jobs are P2-14 (daily facts), P2-18 (camera list) and P2-28 (model source), the connectors P2-17, P2-19, P2-20 and P2-29. Until a real connector runs, a module has no tab (ADR 0020 decision 15).
 
 ## 1. The four interfaces
 
@@ -256,3 +256,132 @@ A module with no real source connected has no tab. The demo runs real connectors
 11. **Docs:** add a section for the source to this document (endpoints, limits, access model, what is not verified), and its secrets to `.env.example` by name only.
 
 A review fails a connector that: returns a person or a plate in any field, puts a vendor's message into an error, names a project or a site, writes to the source, imports the kit from `src`, or runs outside the job runner.
+
+## 8. Autodesk Forma: `packages/connectors/autodesk-forma` (P2-29)
+
+**What it is.** The BIM team's own storage, Autodesk Forma (and BIM 360), read through Autodesk Platform Services (APS). The package implements `ModelSourceConnector` and adds the reads of ADR 0025 and ADR 0026. **All Autodesk knowledge lives in this package** (hard rule 2): addresses, header names, scopes, limits, the sign-in. Workspace name `@nexus/connectors-autodesk-forma`; source system code `autodesk_forma`.
+
+**Status.** Built and tested against synthetic fixtures shaped like Autodesk's documented answers. **It has never called Autodesk:** no APS application exists yet. The spike (P2-41a) and the first run against Innovo's hub (P2-41b) confirm what is marked "not verified" below. It is not wired into the worker yet: the job that uses it is `bim-source-sync` (P2-28, P2-39).
+
+### 8.1 Read-only, by construction
+
+- **Every request is a GET**, with one exception: the token exchange, which is a POST by OAuth's design and changes nothing at Autodesk.
+- **No call starts a conversion** (a Model Derivative job), writes a file or changes a project. The connector reads only what Forma has already made. A version that Forma has not converted has no manifest: the connector says so (`exists: false`), nothing is started, and the version waits.
+- **Read scopes only.** The sign-in client refuses any scope that is not `data:read`, `data:read:<urn>` or `viewables:read`, before a request is made. The worker's token carries `data:read` alone.
+- `test/no-write.test.ts` guards this three ways: a scan of the source (the only HTTP methods are GET and the one POST; no write or job address, scope or option is named, not even in a comment), a list of the read addresses the package may build, and a run of every method against a fake Autodesk that checks what was sent. The package has no dependency but `@nexus/connectors-core`: no Autodesk SDK that could bring a write call.
+
+### 8.2 The sign-in client (`src/sign-in.ts`)
+
+- **One server-to-server APS application and one Secure Service Account** (ADR 0018 decision 3, Q345). The client signs a short assertion (a JWT, RS256) with the service account's private key and exchanges it for a token. No person signs in.
+- **Configuration:** five environment variables, `AUTODESK_CLIENT_ID`, `AUTODESK_CLIENT_SECRET`, `AUTODESK_SERVICE_ACCOUNT_ID`, `AUTODESK_SERVICE_ACCOUNT_KEY_ID` and `AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY` (`04`, `.env.example`). **Start-up fails clearly when one is missing:** `createAutodeskFormaConnector(env)` and `createAutodeskSignInClient(env)` throw `AutodeskConfigError`, which names every missing variable and never a value. No request is made at start-up.
+- **Tokens stay in memory**, one per scope set, and are replaced before they expire (5 minutes before, by default). A caller can ask for a minimum life (`minValidMs`); `getViewerToken` asks for 15 minutes by default (ADR 0025 decision 6). If Autodesk's tokens live no longer than the caller needs, the answer is the fixed error `token_too_short`, not a new exchange on every call.
+- **Many callers, one exchange.** Callers that need the same token at once share one request. That request has only the client's own timeout (10 s): a caller that gives up ends its own wait and nothing else. After a 401 the caller passes the token Autodesk refused (`rejectedToken`); a new token is asked for only if the one in memory is still that one, so many requests refused at once make one exchange.
+- **The exchange limit is shared.** Autodesk allows 10 exchanges a minute for the application. The client has its own budget for it and takes a share (`budgetShare`, default 0.5; the connector factory passes the connector's share), because the worker and the API are two processes with one application. The token answer is read up to 64 KB.
+- **The secret and the private key never leave the client.** They are in private fields. They are in no error, no log line and no JSON form of the client. An answer of Autodesk and a network error are never copied into an error (`test/sign-in.test.ts`).
+- **Exported for the API** as `@nexus/connectors-autodesk-forma/sign-in`, for `apps/api/src/modules/bim/autodesk/` (P2-38), so the API holds no Autodesk address or scope. The lint rule that lets that one folder import it is added with the folder, in P2-38; until then only `apps/worker` may import the package, and `apps/web` never may (`packages/config/eslint/boundaries.js`).
+- **The browser token follows ADR 0025 decision 7, as a setting.** `getViewerToken(choice, versionUrn)` takes one of `VIEWER_TOKEN_CHOICES`:
+
+| Choice (the setting's value) | Grant | Scope asked for |
+| --- | --- | --- |
+| `service_account_one_file` (first) | The service account's assertion | `data:read:<version urn>` alone |
+| `two_legged_one_file` (second) | Two-legged (`client_credentials`), for the browser only | `data:read:<version urn>` alone |
+| `service_account_viewables` (third) | The service account's assertion | `viewables:read` alone |
+
+  The version urn is the file version's id as Autodesk lists it, not base64. Choices 4 and 5 of the decision are not token choices of one client and are not built. Which choice is used is fixed after P2-41a and P2-41b (Q430); P2-38 adds the setting.
+
+### 8.3 The reads, and the pages they come from
+
+All addresses are on `https://developer.api.autodesk.com`. They are in `src/endpoints.ts`, each with its page. Pages read on 2026-12-25.
+
+| Read | Address (GET) | Budget class | Autodesk's page |
+| --- | --- | --- | --- |
+| Hubs | `project/v1/hubs` | `hubs` | `aps.autodesk.com/en/docs/data/v2/reference/http/hubs-GET/` |
+| Projects of a hub | `project/v1/hubs/{hub}/projects` | `projects` | `…/reference/http/hubs-hub_id-projects-GET/` |
+| Top folders | `project/v1/hubs/{hub}/projects/{project}/topFolders` | `top_folders` | `…/reference/http/hubs-hub_id-projects-project_id-topFolders-GET/` |
+| Folder contents | `data/v1/projects/{project}/folders/{folder}/contents` | `folder_contents` | `…/reference/http/projects-project_id-folders-folder_id-contents-GET/` |
+| Versions of a file | `data/v1/projects/{project}/items/{item}/versions` | `item_versions` | `…/reference/http/projects-project_id-items-item_id-versions-GET/` |
+| One version (its storage and size) | `data/v1/projects/{project}/versions/{version}` | `version` | `…/reference/http/projects-project_id-versions-version_id-GET/` |
+| A short-lived address of the stored file | `oss/v2/buckets/{bucket}/objects/{object}/signeds3download` | `storage` | `…/reference/http/buckets-:bucketKey-objects-:objectKey-signeds3download-GET/`, `…/data/v2/tutorials/download-file/` |
+| The existing manifest | `modelderivative/v2/designdata/{urn}/manifest` | `manifest` | `aps.autodesk.com/en/docs/model-derivative/v2/reference/http/manifest/urn-manifest-GET/` |
+| A short-lived address of one existing derivative file, with its signed cookies | `modelderivative/v2/designdata/{urn}/manifest/{derivativeUrn}/signedcookies` | `derivative` | `…/model-derivative/v2/reference/http/urn-manifest-derivativeUrn-signedcookies-GET/` |
+| The token (POST) | `authentication/v2/token` | `token` | `aps.autodesk.com/en/docs/oauth/v2/reference/http/gettoken-POST/`, `aps.autodesk.com/en/docs/ssa/v1/developers_guide/jwt-assertions` |
+
+- **Paging.** Lists are asked page by page with `page[number]` (from 0) and `page[limit]` (200, the most Autodesk allows). **The connector reads only whether a next page exists; it never follows an address from an answer**, so its token cannot be sent to another host. The hub list and the top folders document no paging: if one ever has a next page, the walk is not complete.
+- **The region header.** A hub reports its region in the hub list. The connector sends it back with every call about that hub's projects: `x-ads-region` on Data Management and storage calls, `region` on Model Derivative calls. The hub list itself has none (no hub is known yet). A value outside Autodesk's list (US, EMEA, AUS, CAN, DEU, IND, JPN, GBR) is never sent.
+- **Signed addresses.** The stored file and a derivative file are read from a short-lived signed address that an answer of Autodesk gave. That request carries no token (a derivative carries the three signed cookies), is `https` only, and follows no redirect. A signed address is treated as a secret: it is in no error.
+- **`downloadVersion`** gives the file as stored (the Revit, IFC or PDF file), never a converted copy. It refuses a file the source says is larger than `maxBytes` before asking for its bytes, and ends the stream with an error once more bytes have passed. Nothing uses it today (ADR 0026: no PDF copies); the interface requires it.
+- **No person is carried.** Autodesk sends who created and who changed every folder, file and version. The mapping (`src/mapping.ts`) builds new objects from named fields only, so those fields cannot pass.
+
+### 8.4 The reads beyond the interface (ADR 0025, ADR 0026)
+
+They are methods of `AutodeskFormaConnector`, not of `ModelSourceConnector` (an interface is not widened for one source). Each takes a file version and reads what exists.
+
+| Method | What it gives | How |
+| --- | --- | --- |
+| `readManifest` | Whether a manifest exists, its state as reported (`success`, `inprogress`, …), the output types, and the 2D and 3D viewables with the guid, the name and the role of each, with their named views | One GET of the manifest. A 404 is "no manifest". |
+| `readLevelData` | The levels (name, elevation, height, guid, the storey mark), as reported, and the georeference fields | `AECModelData.json`: one GET for its signed address and cookies, one GET of the file |
+| `readGeoreference` | `refPointTransformation` (12 numbers) and the plain values of `locationParameters`, as reported | The same file (pass the level data already read) |
+| `readOutline` | The model's **bounding box** (two corners in model coordinates), its distance unit, and the placement fields of the same file, all as reported. Only when the manifest lists an **SVF** conversion; otherwise the reason. **Not proven on a real model.** | One GET of the manifest; then, for SVF, one GET for the signed address of the `.svf` pack and one GET of the pack. See below. |
+| `readRooms` | **Nothing yet**, with the reason | No request. See below. |
+
+A read that gives nothing answers `{ found: false, reason }` with a fixed code: `no_manifest`, `not_converted`, `no_level_data`, `no_georeference`, `no_3d_viewable`, `svf2_not_downloadable`, `no_graphics_pack`, `no_bounding_box`, `not_exposed`. Nothing is guessed (hard rule 1): a level whose elevation is not a number is listed with no elevation, and `elevationUnit` is absent because no page states the unit.
+
+**The outline is prepared and not proven; the rooms are not delivered.**
+
+- **The outline (Q505, option A).** The plan is the bounding box that the viewable already carries (`05` section 7.2a, candidate 1), read with no job (Q493).
+  - **How.** An SVF conversion has, for each 3D viewable, a small `.svf` file: a zip pack with a `metadata.json`. `mapManifest` keeps that file's urn (`graphicsUrn`, with its `mime`). `readOutline` fetches it like the level data (the signed address and its cookies, then the file, capped at 16 MB), takes `metadata.json` out of it with the package's own zip reader (`src/zip.ts`), and passes on: `world bounding box` (`minXYZ`, `maxXYZ`), `distance unit`, `georeference.positionLL84` and `refPointLMV`, and `custom values` `angleToTrueNorth` and `refPointTransform`. Each is as reported; nothing is worked out. An SVF viewable that names no `.svf` graphics file gives `no_graphics_pack`. A pack that is not a zip, has no `metadata.json` or has no usable box gives `no_bounding_box`.
+  - **The limit.** The manifest page says **"You cannot download 3D SVF2 derivatives"**, and SVF2 is the format Forma makes. A model whose manifest lists SVF2 only answers `svf2_not_downloadable` after the one manifest read. **Whether a Forma model's manifest ever lists an SVF output is the first thing the spike checks.** If it never does, option A gives nothing and Q505 goes to its other options (Q493).
+  - **Not verified.** No Autodesk reference page describes `metadata.json`; the field names are the ones the format is known by, and the fixtures are synthetic. P2-41a confirms the names, the order of `positionLL84`, the unit and whether the box and the levels share one zero. P2-48b turns the box into a shape only after that.
+  - **The zip reader** reads bytes from outside, so it is strict: it finds an entry by its exact name and never uses a name as a path, it writes nothing to disk, it caps the number of entries (1,000) and the size taken out (4 MB, enforced by the inflater whatever the archive claims), it checks that the method and the name are the same in both headers, verifies the size and the CRC-32 of the central directory on the bytes that come out, accepts no bytes after the end record, and it refuses encrypted entries, ZIP64 and other methods. No new dependency (`node:zlib`).
+- **The rooms and areas.** Neither the manifest nor the level data has a documented room or area field. The reads that list a model's objects and properties are not among the reads allowed before the spike. `readRooms` makes no request and answers `not_exposed` (Q506).
+
+### 8.5 Limits and the budget
+
+One `RequestBudget` with a class per endpoint. Nexus uses a share of every limit (`budgetShare`, from the setting `bim.source_budget_share`, default 0.5). The job keeps `connector.budget.snapshot()` in `integration.cursor` (section 4).
+
+| Class | Autodesk's limit, requests a minute | Source |
+| --- | --- | --- |
+| `hubs`, `projects` | 50 each | Data Management rate limits (`…/data/v2/developers_guide/rate-limiting/dm-rate-limits/`) |
+| `top_folders`, `folder_contents`, `version` | 300 each | The same page |
+| `item_versions` | 800 | The same page |
+| `token` | 10 | SSA best practices (`aps.autodesk.com/en/docs/ssa/v1/developers_guide/best-practices`) |
+| `storage`, `manifest`, `derivative` | 60 each: **Nexus's own cap**, no number was found | Q499 |
+
+- **429.** The budget is told, with `Retry-After` (seconds, as Model Derivative's rate limit page shows). The request is sent again only if the budget may wait that long (`maxBudgetWaitMs`, default 0: never wait); otherwise the caller gets `RequestBudgetExceededError` and tries on a later run. Data Management says its limits are counted per application and per endpoint, so a 429 of a Data Management class pauses that class only. A 429 of any other class pauses the whole source (Q383).
+- **The token class** takes the same share. One-file viewer tokens (ADR 0025 decision 7, choices 1 and 2) are one exchange per model version, against 10 a minute for the whole application: see Q430.
+- **Other failures.** 5xx and network errors: up to 3 tries with backoff and jitter; a 5xx with `Retry-After` is not retried sooner than it says, and is given up for this run if it asks for more than 30 s. 401: the token is asked for again, once. 400, 403 and 404: never retried. Every request has a timeout (30 s; the token 10 s) and takes the caller's signal. For a stored file the timeout covers the wait for the answer; after that the stream is ended with `timeout` if no byte comes for 60 s (`streamIdleTimeoutMs`).
+- **No redirect is followed,** on any host (`redirect: 'error'`): a redirect could carry the token or the signed cookies elsewhere.
+- **A signed address is read only on Autodesk's storage.** The address of a stored file or a derivative file comes from an answer. It must be `https`, on the default port, with no user part, and on a named host that ends in `.amazonaws.com` or `.autodesk.com` (`SIGNED_HOST_SUFFIXES`); an IP address in any spelling, and any other host, gives `host_not_allowed` and nothing is sent. The exact hosts are narrowed after the first real run (Q517).
+- **A stored file is checked** against the SHA-1 Autodesk gives with its address, when it gives one: other bytes end the stream with `checksum_mismatch`.
+- **Region.** A hub with no region: no header. A region that is not on Autodesk's list is never sent and never dropped in silence: the read fails with `region_unknown` before any request, `listProjects` leaves that hub out (and is then not complete), and `health()` answers `region_unknown`.
+- **The walk** asks for the Project Files folder only (`projectFilesOnly=true`) and skips folders and files that Autodesk marks `hidden` (Q518).
+- **Errors** carry a fixed message and code (`auth`, `forbidden`, `not_found`, `bad_request`, `rate_limited`, `server`, `timeout`, `unreachable`, `invalid_answer`, `not_ready`, `region_unknown`, `host_not_allowed`, `token_too_short`, `checksum_mismatch`, `aborted`), never Autodesk's text. `health()` reads the hub list once and answers with the same codes.
+
+### 8.6 Access model
+
+- The Forma hub admin adds the application's Client ID under Custom Integrations, and the service account is invited to each project with View and Download (Q357). The connector sees only the projects the account is invited to.
+- Forma has no region in the UAE. The model data stays where the hub is; Nexus copies none of it (ADR 0025).
+- Autodesk advises rotating the service account's key every 30 days, 90 at most. Several keys can be active, so a key is replaced with no downtime. Hosting stage.
+
+### 8.7 Not verified (no real Autodesk yet)
+
+| What | Checked in | Question |
+| --- | --- | --- |
+| The form of the assertion exchange (`grant_type`, the `scope` field). The reference page of the operation could not be read; the assertion itself is documented. | P2-41a | Q496 |
+| `x-ads-region` on Data Management and storage calls: the list pages document no region header | P2-41b | Q497 |
+| That the signed address of a stored file is given to a service account token (the reference page says "two-legged") | P2-41b | Q498, V-8 |
+| The limits of the manifest, the signed cookies and the storage address | P2-41a | Q499 |
+| `extension.data.revitProjectVersion` as the Revit release of a version | P2-41b | Q500 |
+| What tells a sheet from a plan view among the 2D viewables | P2-41a | Q501, Q492 |
+| The role of the level data node in the manifest (it is also found by its file name) | P2-41a | Q502 |
+| The unit of the level elevations | P2-41a | Q503 |
+| Whether the georeference fields can place a building | P2-41a | Q504 |
+| The bounding box from the `.svf` pack: that a Forma manifest lists SVF, that the pack is a zip with `metadata.json`, and its field names | P2-41a | Q505, Q493 |
+| The exact hosts of signed addresses | P2-41b | Q517 |
+| `projectFilesOnly` with the service account, and that no model is marked hidden or lives outside Project Files | P2-41b | Q518 |
+| A read of rooms and areas that starts no job | P2-41a | Q506 |
+| That the level data downloads for a Forma file with the service account | P2-41b | Q432 |
+| The one-file scope on a service account token | P2-41b | Q430 |
+| Whether a viewable's guid is the same in the next version | P2-41b | `05` section 8.6a |
+
+**The first run against the real account writes down what it finds** (folder layout, file types, Revit release, the publish set), in this section, so nobody has to ask the BIM team. Recorded real answers, with tokens and people removed, then replace the synthetic fixtures of the package.

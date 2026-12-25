@@ -109,6 +109,134 @@ describe('import boundary rules', () => {
       expect(await messages('packages/testing/src/index.ts', code)).toHaveLength(1);
     });
   });
+  describe('@nexus/connectors-autodesk-forma (P2-29, ADR 0025)', () => {
+    const connector =
+      "import { AutodeskFormaConnector } from '@nexus/connectors-autodesk-forma';\nexport const c = AutodeskFormaConnector;\n";
+    const signIn =
+      "import { AutodeskSignInClient } from '@nexus/connectors-autodesk-forma/sign-in';\nexport const c = AutodeskSignInClient;\n";
+
+    it('can never be imported by apps/web, by either entry, in any form', async () => {
+      const typeOnly =
+        "import type { AutodeskManifest } from '@nexus/connectors-autodesk-forma';\nexport type T = AutodeskManifest;\n";
+      const reExport = "export * from '@nexus/connectors-autodesk-forma/sign-in';\n";
+      for (const file of [
+        'apps/web/src/app/App.tsx',
+        'apps/web/src/components/map/arcgis/ArcgisMap.tsx',
+        'apps/web/src/components/model-viewer/aps/Viewer.tsx',
+        'apps/web/src/main.tsx',
+        'apps/web/vite.config.ts',
+      ]) {
+        for (const code of [connector, signIn, typeOnly, reExport]) {
+          expect(await messages(file, code), file).toHaveLength(1);
+        }
+      }
+    });
+    it('fails for import(), require() and a type import too, for every connector package (review L7)', async () => {
+      const ways = (name: string): string[] => [
+        `export const load = () => import('${name}');\n`,
+        `export const loaded = require('${name}');\n`,
+        `export type T = import('${name}').T;\n`,
+      ];
+      const packages = [
+        '@nexus/connectors-autodesk-forma',
+        '@nexus/connectors-autodesk-forma/sign-in',
+        '@nexus/connectors-datoms',
+        '@nexus/connectors-core',
+        '@nexus/connectors-a-later-one',
+      ];
+      for (const file of [
+        'apps/web/src/app/App.tsx',
+        'apps/web/src/components/map/arcgis/ArcgisMap.tsx',
+        'apps/web/src/main.tsx',
+        'apps/web/vite.config.ts',
+        'apps/web/src/app/App.test.tsx',
+        'apps/api/src/main.ts',
+        'packages/shared/src/index.ts',
+      ]) {
+        for (const name of packages) {
+          for (const code of ways(name)) {
+            expect(await kitMessages(file, code), `${file}: ${code}`).toHaveLength(1);
+          }
+        }
+      }
+      // The worker owns the connectors.
+      for (const name of packages) {
+        for (const code of ways(name)) {
+          expect(await kitMessages('apps/worker/src/main.ts', code), code).toHaveLength(0);
+        }
+      }
+      // A connector may load the core and itself, and no other connector.
+      const allowed: Record<string, string[]> = {
+        'packages/connectors/autodesk-forma/src/connector.ts': [
+          '@nexus/connectors-core',
+          '@nexus/connectors-autodesk-forma',
+          '@nexus/connectors-autodesk-forma/sign-in',
+        ],
+        'packages/connectors/datoms/src/index.ts': [
+          '@nexus/connectors-core',
+          '@nexus/connectors-datoms',
+        ],
+        'packages/connectors/core/src/index.ts': ['@nexus/connectors-core'],
+        'packages/connectors/core/test/kit.test.ts': ['@nexus/connectors-core'],
+      };
+      for (const [file, may] of Object.entries(allowed)) {
+        for (const name of packages) {
+          for (const code of ways(name)) {
+            expect(await kitMessages(file, code), `${file}: ${code}`).toHaveLength(
+              may.includes(name) ? 0 : 1,
+            );
+          }
+        }
+      }
+      // Other packages are not caught.
+      expect(
+        await kitMessages(
+          'apps/web/src/app/App.tsx',
+          "export const load = () => import('@nexus/shared');\n",
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('fails in the API outside the folder P2-38 adds, in shared code and in the other connectors', async () => {
+      for (const file of [
+        'apps/api/src/app.module.ts',
+        'packages/shared/src/index.ts',
+        'packages/datoms-client/src/index.ts',
+        'packages/connectors/core/src/index.ts',
+        'packages/connectors/datoms/src/index.ts',
+        'packages/testing/src/index.ts',
+      ]) {
+        expect(await messages(file, connector), file).toHaveLength(1);
+        expect(await messages(file, signIn), file).toHaveLength(1);
+      }
+    });
+    it('passes in apps/worker', async () => {
+      expect(await messages('apps/worker/src/worker.module.ts', connector)).toHaveLength(0);
+    });
+    it('lets the package use the core interface, and nothing of DATOMS or ArcGIS', async () => {
+      const file = 'packages/connectors/autodesk-forma/src/connector.ts';
+      const core =
+        "import type { ModelSourceConnector } from '@nexus/connectors-core';\nexport type T = ModelSourceConnector;\n";
+      expect(await messages(file, core)).toHaveLength(0);
+      for (const code of [
+        "import { DatomsConnector } from '@nexus/connectors-datoms';\nexport const c = DatomsConnector;\n",
+        "import { DatomsClient } from '@nexus/datoms-client';\nexport const c = DatomsClient;\n",
+        "import Map from '@arcgis/core/Map';\nexport const m = Map;\n",
+      ]) {
+        expect(await messages(file, code), code).toHaveLength(1);
+      }
+    });
+    it('may not import the test kit from its src', async () => {
+      const kit =
+        "import { drain } from '@nexus/connectors-core/testing';\nexport const d = drain;\n";
+      expect(
+        await kitMessages('packages/connectors/autodesk-forma/src/connector.ts', kit),
+      ).toHaveLength(1);
+      expect(
+        await kitMessages('packages/connectors/autodesk-forma/test/contract.test.ts', kit),
+      ).toHaveLength(0);
+    });
+  });
   describe('the connector test kit (@nexus/connectors-core/testing, P2-04)', () => {
     const KIT = '@nexus/connectors-core/testing';
     const staticImport = `import { SyntheticCameraConnector } from '${KIT}';\nexport const c = SyntheticCameraConnector;\n`;
