@@ -11,16 +11,18 @@
  * An error never holds Autodesk's text, an address or a token (see `errors.ts`).
  */
 
-import type { RequestBudget } from '@nexus/connectors-core';
+import { parseRetryAfter, type RequestBudget } from '@nexus/connectors-core';
 import {
   AUTODESK_API_ORIGIN,
   AUTODESK_REGIONS,
+  isAllowedSignedUrl,
   PER_ENDPOINT_CLASSES,
   REGION_HEADER_OF,
   SCOPE_DATA_READ,
   type AutodeskEndpointClass,
 } from './endpoints.js';
 import { AutodeskRequestError, SourceFileTooLargeError, type AutodeskErrorCode } from './errors.js';
+import { readCapped } from './body.js';
 import type { AutodeskSignInClient } from './sign-in.js';
 
 export interface AutodeskHttpOptions {
@@ -51,6 +53,16 @@ export interface AutodeskCall {
   streaming?: boolean;
 }
 
+/** An answer whose body is still to be read. */
+export interface AutodeskRawAnswer {
+  response: Response;
+  attempts: number;
+  /** Ends the request's timeout. Call it when the body has been read (a streamed body has none running). */
+  release: () => void;
+  /** Whether the request's timeout ended it while its body was being read. */
+  timedOut: () => boolean;
+}
+
 export interface AutodeskAnswer<T> {
   body: T;
   /** HTTP requests this took, retries included. */
@@ -62,6 +74,8 @@ const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 8_000;
 /** How often one request is sent again after a 429, when the budget may wait for the pause. */
 const MAX_RATE_LIMIT_RETRIES = 2;
+/** The longest `Retry-After` of a 5xx that a retry waits for. */
+const MAX_SERVER_RETRY_AFTER_MS = 30_000;
 /** No JSON answer of Autodesk that this package reads is larger (a folder page of 200 rows is far below). */
 const MAX_JSON_BYTES = 16 * 1024 * 1024;
 
@@ -88,15 +102,23 @@ function codeOfStatus(status: number): AutodeskErrorCode {
   return 'bad_request';
 }
 
-/** The region header of a call, or none: an unknown region value is never sent. */
+/** Whether a hub's region is one Autodesk lists (any letter case). */
+export const isKnownRegion = (region: string): boolean =>
+  (AUTODESK_REGIONS as readonly string[]).includes(region.trim().toUpperCase());
+
+/**
+ * The region header of a call. No region (the hub reported none): no header, Autodesk's default applies. A region
+ * that is NOT on Autodesk's list is never sent and never dropped in silence: the call fails with the fixed code
+ * `region_unknown` before any request, because a call routed to the wrong region reads the wrong data centre.
+ */
 export function regionHeaders(
   endpointClass: AutodeskEndpointClass,
   region: string | undefined,
 ): Record<string, string> {
   const name = REGION_HEADER_OF[endpointClass];
-  const value = region?.trim().toUpperCase();
-  if (name === undefined || value === undefined) return {};
-  return (AUTODESK_REGIONS as readonly string[]).includes(value) ? { [name]: value } : {};
+  if (name === undefined || region === undefined) return {};
+  if (!isKnownRegion(region)) throw new AutodeskRequestError(endpointClass, 'region_unknown');
+  return { [name]: region.trim().toUpperCase() };
 }
 
 export class AutodeskHttp {
@@ -126,28 +148,35 @@ export class AutodeskHttp {
     if (!url.startsWith(`${AUTODESK_API_ORIGIN}/`)) {
       throw new AutodeskRequestError(call.endpointClass, 'invalid_answer');
     }
-    const { response, attempts } = await this.send(url, call, true);
-    return { body: await this.readJson<T>(response, call), attempts, headers: response.headers };
+    const { response, attempts, release, timedOut } = await this.send(url, call, true);
+    try {
+      return { body: await this.readJson<T>(response, call), attempts, headers: response.headers };
+    } catch (error) {
+      // The body stopped because the request's time was up: that is a timeout, not a bad answer.
+      if (error instanceof AutodeskRequestError && timedOut()) {
+        throw new AutodeskRequestError(call.endpointClass, 'timeout', response.status);
+      }
+      throw error;
+    } finally {
+      release();
+    }
   }
 
   /**
    * GET a short-lived signed address that an answer of Autodesk gave (stored bytes, or a derivative file). The
    * service account's token is NOT sent: the address is on a storage host and carries its own signature. Only
-   * `https` is followed. `cookies` are the signed cookies of a derivative address.
+   * `https` on a host of Autodesk's storage is read, and no redirect is followed. `cookies` are the signed cookies
+   * of a derivative address.
    */
   async getSigned(
     url: string,
     call: AutodeskCall,
     cookies?: readonly string[],
-  ): Promise<{ response: Response; attempts: number }> {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new AutodeskRequestError(call.endpointClass, 'invalid_answer');
-    }
-    if (parsed.protocol !== 'https:') {
-      throw new AutodeskRequestError(call.endpointClass, 'invalid_answer');
+  ): Promise<AutodeskRawAnswer> {
+    // Only Autodesk's storage hosts, by name, over https (`SIGNED_HOST_SUFFIXES`): never an address an answer
+    // could point at the inside of our own network.
+    if (!isAllowedSignedUrl(url)) {
+      throw new AutodeskRequestError(call.endpointClass, 'host_not_allowed');
     }
     return this.send(url, call, false, cookies);
   }
@@ -169,12 +198,15 @@ export class AutodeskHttp {
     call: AutodeskCall,
     withToken: boolean,
     cookies?: readonly string[],
-  ): Promise<{ response: Response; attempts: number }> {
+  ): Promise<AutodeskRawAnswer> {
     const { endpointClass, signal } = call;
     let attempts = 0;
     let tokenRetried = false;
-    let forceNewToken = false;
+    let sentToken: string | undefined;
     let rateLimited = 0;
+    let rejectedToken: string | undefined;
+    // An unknown region fails here, before the budget is asked and before anything is sent.
+    const region = withToken ? regionHeaders(endpointClass, call.region) : {};
     for (let failures = 0; ;) {
       signal?.throwIfAborted();
       // Never ask for a token, and never send, when the budget says no.
@@ -186,12 +218,13 @@ export class AutodeskHttp {
       if (withToken) {
         const token = await this.signIn.getToken({
           scopes: [SCOPE_DATA_READ],
-          forceNew: forceNewToken,
+          // After a 401: a new token only if nobody has replaced the refused one yet.
+          ...(rejectedToken !== undefined ? { rejectedToken } : {}),
           ...(signal ? { signal } : {}),
         });
-        forceNewToken = false;
+        sentToken = token.accessToken;
         headers.authorization = `Bearer ${token.accessToken}`;
-        Object.assign(headers, regionHeaders(endpointClass, call.region));
+        Object.assign(headers, region);
       } else {
         headers.accept = '*/*';
         if (cookies && cookies.length > 0) headers.cookie = cookies.join('; ');
@@ -204,6 +237,7 @@ export class AutodeskHttp {
       attempts += 1;
       let response: Response | undefined;
       let failure: AutodeskErrorCode | undefined;
+      let retryAfterMs: number | undefined;
       try {
         response = await this.fetchFn(url, {
           method: 'GET',
@@ -218,7 +252,14 @@ export class AutodeskHttp {
         failure = timeout.aborted ? 'timeout' : 'unreachable';
       }
       if (call.streaming || !response?.ok) clearTimeout(handle);
-      if (response?.ok) return { response, attempts };
+      if (response?.ok) {
+        return {
+          response,
+          attempts,
+          release: () => clearTimeout(handle),
+          timedOut: () => timeout.aborted,
+        };
+      }
 
       const status = response?.status;
       if (response) {
@@ -235,10 +276,12 @@ export class AutodeskHttp {
         }
         if (status === 401 && withToken && !tokenRetried) {
           tokenRetried = true;
-          forceNewToken = true;
+          rejectedToken = sentToken;
           continue;
         }
         failure = codeOfStatus(status ?? 0);
+        retryAfterMs =
+          failure === 'server' ? parseRetryAfter(response.headers.get('retry-after')) : undefined;
       }
       const retryable = failure === 'server' || failure === 'timeout' || failure === 'unreachable';
       failures += 1;
@@ -246,23 +289,13 @@ export class AutodeskHttp {
         throw new AutodeskRequestError(endpointClass, failure ?? 'unreachable', status);
       }
       const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (failures - 1));
-      await this.sleep(Math.round(backoff * (0.5 + this.random() * 0.5)), signal);
+      const jittered = Math.round(backoff * (0.5 + this.random() * 0.5));
+      // A 5xx (a 503 above all) may say when to come back: never sooner than that. If it asks for longer than a
+      // retry may wait, the request is given up now and tried on a later run.
+      if (retryAfterMs !== undefined && retryAfterMs > MAX_SERVER_RETRY_AFTER_MS) {
+        throw new AutodeskRequestError(endpointClass, failure ?? 'server', status);
+      }
+      await this.sleep(Math.max(jittered, retryAfterMs ?? 0), signal);
     }
   }
-}
-
-/** Reads a body to its end, or throws `SourceFileTooLargeError` once more than `maxBytes` have come. */
-export async function readCapped(response: Response, maxBytes: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  if (!response.body) return Buffer.alloc(0);
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    total += chunk.byteLength;
-    if (total > maxBytes) {
-      await response.body.cancel().catch(() => undefined);
-      throw new SourceFileTooLargeError();
-    }
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
 }

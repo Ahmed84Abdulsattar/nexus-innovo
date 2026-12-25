@@ -87,7 +87,11 @@ export const autodeskUrls = {
    * (no paging documented)
    */
   topFolders: (hubId: string, projectId: string): string =>
-    `${AUTODESK_API_ORIGIN}/project/v1/hubs/${seg(hubId)}/projects/${seg(projectId)}/topFolders`,
+    // `projectFilesOnly=true`: "only the Project Files folder and its subfolders are returned" (the page says it
+    // applies to BIM 360 Docs projects with a user context). Models live there; the other top folders (Plans,
+    // system folders) are not walked. VERIFY IN P2-41b (Q508) that it works for a Forma project with the service
+    // account, and that no model lives outside Project Files.
+    `${AUTODESK_API_ORIGIN}/project/v1/hubs/${seg(hubId)}/projects/${seg(projectId)}/topFolders?projectFilesOnly=true`,
   /** https://aps.autodesk.com/en/docs/data/v2/reference/http/projects-project_id-folders-folder_id-contents-GET/ */
   folderContents: (projectId: string, folderId: string, page: number, limit: number): string =>
     paged(`/data/v1/projects/${seg(projectId)}/folders/${seg(folderId)}/contents`, page, limit),
@@ -186,3 +190,38 @@ export const REGION_HEADER_OF: Readonly<Partial<Record<AutodeskEndpointClass, st
   manifest: REGION_HEADER_MODEL_DERIVATIVE,
   derivative: REGION_HEADER_MODEL_DERIVATIVE,
 };
+
+/**
+ * THE ONLY HOSTS A SIGNED ADDRESS MAY POINT AT. An answer of Autodesk gives the address of a stored file or of a
+ * derivative file; the connector then reads it (without its token). If that address could name any host, a wrong
+ * or hostile answer could make the worker read an internal address. So the host must end in one of these.
+ *
+ * VERIFY IN P2-41b (Q507): the exact hosts. What the pages show: a stored file is on Amazon S3 or on Autodesk's
+ * CDN (the download tutorial and the signeds3download page); a derivative file is on Autodesk's derivative CDN,
+ * with CloudFront cookies (the signedcookies page). Narrow this list to the hosts seen on the first real run.
+ */
+export const SIGNED_HOST_SUFFIXES = ['.amazonaws.com', '.autodesk.com'] as const;
+
+/** Whether a signed address may be read: https, the default port, no user part, a named host on the list. */
+export function isAllowedSignedUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  // Never an IP address (v4, or v6 in brackets), in any spelling: a named host on the list only.
+  if (host.includes(':') || host.startsWith('[') || /^[0-9.]+$/.test(host) || /^0x/i.test(host))
+    return false;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host)) return false;
+  return SIGNED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}

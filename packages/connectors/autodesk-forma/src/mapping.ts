@@ -291,6 +291,13 @@ export interface AutodeskViewable {
   status?: string;
   /** The named views inside it, as reported. */
   views: AutodeskView[];
+  /**
+   * The `urn` of the viewable's graphics file (a child of type `resource`, role `graphics`), as reported, with its
+   * `mime`. For an SVF conversion it is the small `.svf` pack that holds the model's `metadata.json` (the bounding
+   * box). VERIFY IN P2-41a (Q505).
+   */
+  graphicsUrn?: string;
+  graphicsMime?: string;
 }
 
 export interface AutodeskManifest {
@@ -359,12 +366,18 @@ export function mapManifest(body: unknown, encodedUrn: string): AutodeskManifest
         const viewableId = text(node.viewableID);
         const status = text(node.status);
         const views: AutodeskView[] = [];
+        let graphicsUrn: string | undefined;
+        let graphicsMime: string | undefined;
         for (const child of childrenOf(node)) {
           const viewGuid = text(child.guid);
           const viewName = text(child.name);
           const viewRole = text(child.role);
           if (child.type === 'view' && viewGuid && viewName && viewRole) {
             views.push({ guid: viewGuid, name: viewName, role: viewRole });
+          }
+          if (graphicsUrn === undefined && child.type === 'resource' && child.role === 'graphics') {
+            graphicsUrn = text(child.urn);
+            graphicsMime = text(child.mime);
           }
         }
         viewables.set(guid, {
@@ -375,6 +388,8 @@ export function mapManifest(body: unknown, encodedUrn: string): AutodeskManifest
           ...(outputType !== undefined ? { outputType } : {}),
           ...(status !== undefined ? { status } : {}),
           views,
+          ...(graphicsUrn !== undefined ? { graphicsUrn } : {}),
+          ...(graphicsUrn !== undefined && graphicsMime !== undefined ? { graphicsMime } : {}),
         });
       }
     }
@@ -482,6 +497,8 @@ export function mapLevelData(body: unknown): AutodeskLevelData {
   ) {
     georeference.refPointTransformation = transform as number[];
   }
+  // TO NARROW AFTER THE SPIKE (P2-41a, Q504): today every plain value is passed on, because no page lists the
+  // keys. Once the spike has shown which keys place a building, only those named keys are kept here.
   if (isRecord(root.locationParameters)) {
     const plain: Record<string, string | number | boolean> = {};
     for (const [key, value] of Object.entries(root.locationParameters).slice(0, 32)) {
@@ -494,4 +511,78 @@ export function mapLevelData(body: unknown): AutodeskLevelData {
     if (Object.keys(plain).length > 0) georeference.locationParameters = plain;
   }
   return { levels, georeference, invalidRows };
+}
+
+/**
+ * Whether Autodesk marks a folder or a file as hidden (`attributes.hidden`): deleted in Forma, or a system folder.
+ * Hidden rows are not part of the catalogue and are skipped, not counted as invalid.
+ * https://aps.autodesk.com/en/docs/data/v2/reference/http/projects-project_id-folders-folder_id-contents-GET/
+ * VERIFY IN P2-41b (Q508): that no model the BIM team works with is ever marked hidden.
+ */
+export const isHidden = (row: AutodeskResource): boolean => row.attributes?.hidden === true;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The model's `metadata.json`, inside the `.svf` pack of an SVF conversion (Q505, option A).
+//
+// VERIFY IN P2-41a, ALL OF IT. No Autodesk reference page describes this file. The field names below are the
+// ones the SVF format is known by (the viewer reads them): `metadata["world bounding box"]` with `minXYZ` and
+// `maxXYZ`, `metadata["distance unit"].value`, `metadata.georeference` with `positionLL84` and `refPointLMV`, and
+// `metadata["custom values"]` with `angleToTrueNorth` and `refPointTransform`. The fixtures are synthetic. The
+// spike confirms the names, the order of `positionLL84` (believed longitude, latitude, height), the unit of the
+// box and whether the box and the levels share one zero.
+// ---------------------------------------------------------------------------------------------------------------
+
+export type Triple = [number, number, number];
+
+export interface AutodeskSvfMetadata {
+  /** `world bounding box`, in model coordinates and the model's distance unit, as reported. */
+  boundingBox?: { min: Triple; max: Triple };
+  /** `distance unit`.value, as reported (for example `foot`). */
+  distanceUnit?: string;
+  /** `georeference.positionLL84`, three numbers as reported. */
+  positionLL84?: Triple;
+  /** `georeference.refPointLMV`, three numbers as reported. */
+  refPointLMV?: Triple;
+  /** `custom values`.angleToTrueNorth, as reported (believed degrees). */
+  angleToTrueNorth?: number;
+  /** `custom values`.refPointTransform, 12 numbers as reported. */
+  refPointTransform?: number[];
+}
+
+const triple = (value: unknown): Triple | undefined =>
+  Array.isArray(value) && value.length === 3 && value.every((n) => finite(n) !== undefined)
+    ? (value as Triple)
+    : undefined;
+
+export function mapSvfMetadata(body: unknown): AutodeskSvfMetadata {
+  const metadata = isRecord(body) && isRecord(body.metadata) ? body.metadata : {};
+  const out: AutodeskSvfMetadata = {};
+  const box = isRecord(metadata['world bounding box']) ? metadata['world bounding box'] : undefined;
+  const min = triple(box?.minXYZ);
+  const max = triple(box?.maxXYZ);
+  // A box whose corners are out of order is not a box: nothing is repaired.
+  if (min && max && min.every((n, i) => n <= (max[i] ?? Number.NaN))) {
+    out.boundingBox = { min, max };
+  }
+  const unit = isRecord(metadata['distance unit'])
+    ? text(metadata['distance unit'].value)
+    : undefined;
+  if (unit !== undefined && unit.length <= 40) out.distanceUnit = unit;
+  const georeference = isRecord(metadata.georeference) ? metadata.georeference : undefined;
+  const position = triple(georeference?.positionLL84);
+  if (position) out.positionLL84 = position;
+  const refPoint = triple(georeference?.refPointLMV);
+  if (refPoint) out.refPointLMV = refPoint;
+  const custom = isRecord(metadata['custom values']) ? metadata['custom values'] : undefined;
+  const angle = finite(custom?.angleToTrueNorth);
+  if (angle !== undefined) out.angleToTrueNorth = angle;
+  const transform = custom?.refPointTransform;
+  if (
+    Array.isArray(transform) &&
+    transform.length === 12 &&
+    transform.every((n) => finite(n) !== undefined)
+  ) {
+    out.refPointTransform = transform as number[];
+  }
+  return out;
 }

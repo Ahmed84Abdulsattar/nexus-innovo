@@ -18,7 +18,17 @@ export type AutodeskErrorCode =
   | 'timeout'
   | 'unreachable'
   | 'invalid_answer'
-  | 'not_ready';
+  | 'not_ready'
+  /** The hub reported a region that is not on Autodesk's list: nothing is sent with a guessed region. */
+  | 'region_unknown'
+  /** A signed address that points at a host that is not Autodesk's storage. It is not read. */
+  | 'host_not_allowed'
+  /** Autodesk gave a token that lives no longer than the caller needs: a new one would be no better. */
+  | 'token_too_short'
+  /** The bytes that came are not the bytes Autodesk said (its SHA-1). */
+  | 'checksum_mismatch'
+  /** The caller's signal ended a stream that was being read. */
+  | 'aborted';
 
 /** A request to Autodesk failed. */
 export class AutodeskRequestError extends Error {

@@ -9,6 +9,7 @@
  * The addresses and limits are in `endpoints.ts`, the mapping in `mapping.ts`, the sign-in in `sign-in.ts`.
  */
 
+import { createHash } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import {
@@ -38,16 +39,19 @@ import {
   type AutodeskEndpointClass,
 } from './endpoints.js';
 import { AutodeskRequestError, SourceFileTooLargeError } from './errors.js';
-import { AutodeskHttp, readCapped, type AutodeskCall } from './http.js';
+import { readCapped } from './body.js';
+import { AutodeskHttp, isKnownRegion, type AutodeskCall } from './http.js';
 import {
   MANIFEST_STATE_DONE,
   hasNextPage,
+  isHidden,
   isListAnswer,
   mapHub,
   mapItem,
   mapLevelData,
   mapManifest,
   mapProject,
+  mapSvfMetadata,
   mapVersion,
   resourceOf,
   rowsOf,
@@ -57,8 +61,11 @@ import {
   type AutodeskHub,
   type AutodeskLevelData,
   type AutodeskManifest,
+  type AutodeskSvfMetadata,
+  type Triple,
 } from './mapping.js';
 import type { AutodeskSignInClient } from './sign-in.js';
+import { ZipReadError, readZipEntry } from './zip.js';
 
 /** `core.source_system.code` of this source (05 section 8.6a). */
 export const AUTODESK_FORMA_SOURCE_SYSTEM = 'autodesk_forma';
@@ -82,6 +89,10 @@ export interface AutodeskFormaConnectorOptions {
   maxAttempts?: number;
   /** The largest `AECModelData.json` that is read. Default 32 MB. */
   maxLevelDataBytes?: number;
+  /** The largest `.svf` pack that is read for the bounding box. Default 16 MB (it is a few KB to a few MB). */
+  maxSvfBytes?: number;
+  /** A stored file's stream that gives no byte for this long is ended with the code `timeout`. Default 60 s. */
+  streamIdleTimeoutMs?: number;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
@@ -115,8 +126,8 @@ export type AutodeskNothingReason =
    * bounding box cannot be read by a documented read. Q493 and Q505.
    */
   | 'svf2_not_downloadable'
-  /** A way to read it without starting a job is not proven yet (P2-41a). */
-  | 'method_not_proven'
+  /** The SVF pack was read and holds no usable bounding box (or is not the pack that was expected). */
+  | 'no_bounding_box'
   /** No data that can be read without starting a job exposes it. */
   | 'not_exposed';
 
@@ -129,16 +140,23 @@ export type AutodeskGeoreferenceRead =
   | { found: false; reason: AutodeskNothingReason; attempts: number };
 
 /**
- * The building's outline. The only kind planned without a job is the model's bounding box (05 section 7.2a,
- * candidate 1), stored as what it is (`footprint_kind = 'bounding_box'`).
+ * The building's outline. The only kind read without a job is the model's bounding box (05 section 7.2a,
+ * candidate 1), stored as what it is (`footprint_kind = 'bounding_box'`). It comes from the `metadata.json` of an
+ * SVF conversion, with what that file says about where the model is. VERIFY IN P2-41a (Q505, Q504).
  */
 export type AutodeskOutlineRead =
   | {
       found: true;
       kind: 'bounding_box';
-      /** Model coordinates, as reported. */
-      min: [number, number, number];
-      max: [number, number, number];
+      /** Model coordinates, as reported, in `distanceUnit`. */
+      min: Triple;
+      max: Triple;
+      /** As reported (for example `foot`). Absent when the file gives none: the box then has no known unit. */
+      distanceUnit?: string;
+      /** What the same file says about the model's place: passed on as reported, never worked out here. */
+      placement: Omit<AutodeskSvfMetadata, 'boundingBox' | 'distanceUnit'>;
+      /** The 3D viewable the box was read from. */
+      viewableGuid: string;
       attempts: number;
     }
   | { found: false; reason: AutodeskNothingReason; attempts: number };
@@ -172,6 +190,8 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
   private readonly http: AutodeskHttp;
   private readonly pageLimit: number;
   private readonly maxLevelDataBytes: number;
+  private readonly maxSvfBytes: number;
+  private readonly streamIdleTimeoutMs: number;
   private readonly now: () => number;
 
   constructor(options: AutodeskFormaConnectorOptions) {
@@ -199,6 +219,8 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     }
     this.pageLimit = pageLimit;
     this.maxLevelDataBytes = Math.max(1, options.maxLevelDataBytes ?? 32 * 1024 * 1024);
+    this.maxSvfBytes = Math.max(1, options.maxSvfBytes ?? 16 * 1024 * 1024);
+    this.streamIdleTimeoutMs = Math.max(1, options.streamIdleTimeoutMs ?? 60_000);
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -219,7 +241,9 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     const hubs: AutodeskHub[] = [];
     for (const row of rowsOf(hubsAnswer.body)) {
       const hub = mapHub(row);
-      if (hub) hubs.push(hub);
+      // A hub whose region is not on Autodesk's list is not read with a guessed region: it is left out, the list
+      // is then not complete, and `health()` answers `region_unknown`.
+      if (hub && (hub.region === undefined || isKnownRegion(hub.region))) hubs.push(hub);
       else carriedInvalid += 1;
     }
     let pending: SourceModelProjectPage | undefined;
@@ -306,6 +330,7 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
       // The page documents no paging. A next page would mean top folders were not listed.
       if (hasNextPage(answer.body)) incompleteReason = 'top_folders_paged';
       for (const row of rowsOf(answer.body)) {
+        if (isHidden(row)) continue;
         const mapped = row.type === 'folders' ? mapItem(row, undefined) : undefined;
         if (!mapped || seen.has(mapped.externalId)) {
           invalidRows += 1;
@@ -340,6 +365,7 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
           const items: SourceModelItem[] = [];
           let invalidRows = isListAnswer(answer.body) ? 0 : 1;
           for (const row of rowsOf(answer.body)) {
+            if (isHidden(row)) continue;
             const mapped = mapItem(row, current, tips);
             if (!mapped || seen.has(mapped.externalId)) {
               invalidRows += 1;
@@ -456,11 +482,12 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
       status?: unknown;
       url?: unknown;
       size?: unknown;
+      sha1?: unknown;
     }>(
       autodeskUrls.storedFileAddress(storage.bucketKey, storage.objectKey),
       this.call('storage', signal, region),
     );
-    const { status, url, size } = addressAnswer.body ?? {};
+    const { status, url, size, sha1 } = addressAnswer.body ?? {};
     if (typeof size === 'number' && size > maxBytes) throw new SourceFileTooLargeError();
     // `complete` is the one status with a single address of the whole file. `chunked` (an upload still being
     // put together) and `fallback` are not read: the file is taken on a later run.
@@ -477,18 +504,46 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
       throw new SourceFileTooLargeError();
     }
     if (!response.body) return Readable.from([]);
+    // "sha1: a hash of the object data, if available": when it is given, the bytes must match it.
+    const expectedSha1 =
+      typeof sha1 === 'string' && /^[0-9a-f]{40}$/i.test(sha1) ? sha1 : undefined;
+    const hash = expectedSha1 !== undefined ? createHash('sha1') : undefined;
+    const idleMs = this.streamIdleTimeoutMs;
     let passed = 0;
+    let idle: NodeJS.Timeout | undefined;
     const cap = new Transform({
       transform(chunk: Buffer, _encoding, done) {
+        arm();
         passed += chunk.byteLength;
         // The stream ends with an error once more bytes than allowed have passed.
-        if (passed > maxBytes) done(new SourceFileTooLargeError());
-        else done(null, chunk);
+        if (passed > maxBytes) return done(new SourceFileTooLargeError());
+        hash?.update(chunk);
+        done(null, chunk);
+      },
+      flush(done) {
+        clearTimeout(idle);
+        if (hash && hash.digest('hex') !== expectedSha1?.toLowerCase()) {
+          return done(new AutodeskRequestError('storage', 'checksum_mismatch'));
+        }
+        done();
       },
     });
+    // The request's own timeout ended when the answer started. From here: no byte for too long ends the stream.
+    const arm = (): void => {
+      clearTimeout(idle);
+      idle = setTimeout(() => cap.destroy(new AutodeskRequestError('storage', 'timeout')), idleMs);
+      idle.unref?.();
+    };
+    arm();
     const source = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
-    source.on('error', () => cap.destroy(new AutodeskRequestError('storage', 'unreachable')));
-    cap.on('close', () => source.destroy());
+    source.on('error', () =>
+      // The caller's own signal is reported as that, not as "Autodesk cannot be reached".
+      cap.destroy(new AutodeskRequestError('storage', signal?.aborted ? 'aborted' : 'unreachable')),
+    );
+    cap.on('close', () => {
+      clearTimeout(idle);
+      source.destroy();
+    });
     return source.pipe(cap);
   }
 
@@ -496,7 +551,17 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
   async health(options: ConnectorCallOptions = {}): Promise<ConnectorHealth> {
     options.signal?.throwIfAborted();
     try {
-      await this.http.getJson(autodeskUrls.hubs(), this.call('hubs', options.signal));
+      const answer = await this.http.getJson(
+        autodeskUrls.hubs(),
+        this.call('hubs', options.signal),
+      );
+      // A hub in a region this package does not know is left out of every read: said here, never silent.
+      const unknownRegion = rowsOf(answer.body)
+        .map(mapHub)
+        .some((hub) => hub?.region !== undefined && !isKnownRegion(hub.region));
+      if (unknownRegion) {
+        return { ok: false, checkedAt: new Date(this.now()), code: 'region_unknown' };
+      }
       return { ok: true, checkedAt: new Date(this.now()) };
     } catch (error) {
       options.signal?.throwIfAborted();
@@ -560,31 +625,18 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     if (manifest.levelDataUrn === undefined) {
       return { found: false, reason: 'no_level_data', attempts };
     }
-    const region = version.project.region;
-    const address = await this.http.getJson<{ url?: unknown; size?: unknown }>(
-      autodeskUrls.derivativeAddress(manifest.encodedUrn, manifest.levelDataUrn),
-      this.call('derivative', signal, region),
+    const file = await this.readDerivativeFile(
+      version,
+      manifest,
+      manifest.levelDataUrn,
+      this.maxLevelDataBytes,
+      signal,
     );
-    attempts += address.attempts;
-    const { url, size } = address.body ?? {};
-    if (typeof url !== 'string') throw new AutodeskRequestError('derivative', 'invalid_answer');
-    if (typeof size === 'number' && size > this.maxLevelDataBytes) {
-      throw new SourceFileTooLargeError();
-    }
-    // "There will be three headers in the response named Set-Cookie": only `name=value` of each is sent back.
-    const cookies = address.headers
-      .getSetCookie()
-      .map((cookie) => cookie.split(';', 1)[0]?.trim() ?? '')
-      .filter((cookie) => /^[\w.-]+=[^\s;]*$/.test(cookie));
-    const call = this.call('derivative', signal, region);
-    const file = await this.http.getSigned(url, call, cookies);
     attempts += file.attempts;
     let body: unknown;
     try {
-      body = JSON.parse((await readCapped(file.response, this.maxLevelDataBytes)).toString('utf8'));
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error instanceof SourceFileTooLargeError) throw error;
+      body = JSON.parse(file.bytes.toString('utf8'));
+    } catch {
       throw new AutodeskRequestError('derivative', 'invalid_answer');
     }
     return { found: true, ...mapLevelData(body), attempts };
@@ -612,12 +664,16 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
   }
 
   /**
-   * The building's outline, BY A READ THAT STARTS NO JOB (Q493: no Model Derivative export for now).
+   * The building's outline, BY A READ THAT STARTS NO JOB (Q493: no Model Derivative export for now): the model's
+   * bounding box (05 section 7.2a, candidate 1), and what the same file says about where the model is.
    *
-   * Planned first: the bounding box the viewable already carries (05 section 7.2a, candidate 1). NOT BUILT YET,
-   * because no documented read gives it: the manifest carries no box, and the manifest page says "You cannot
-   * download 3D SVF2 derivatives", the format Forma makes. So this method reads the existing manifest and answers
-   * with the reason; it never returns a box today. P2-41a proves a method, and P2-48b fills it in here (Q505).
+   * How (Q505, option A): when the manifest lists an SVF conversion, its 3D viewable has a small `.svf` pack. It is
+   * fetched like the level data (one read for a signed address and its cookies, one read of the file), and its
+   * `metadata.json` holds the world bounding box. For a model that Forma converted to SVF2 ONLY there is no such
+   * read ("You cannot download 3D SVF2 derivatives", the manifest page): the answer is `svf2_not_downloadable`.
+   *
+   * VERIFY IN P2-41a: built on synthetic fixtures only. The spike confirms that a Forma model's manifest lists an
+   * SVF output at all, that the `.svf` is a zip with `metadata.json`, and the field names (`mapSvfMetadata`).
    */
   async readOutline(
     version: AutodeskVersionRef,
@@ -625,17 +681,89 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
   ): Promise<AutodeskOutlineRead> {
     const read = options.manifest ? undefined : await this.readManifest(version, options);
     const manifest = options.manifest ?? read!;
-    const attempts = read?.attempts ?? 0;
+    let attempts = read?.attempts ?? 0;
     const nothing = this.nothingOf(manifest);
     if (nothing) return { found: false, reason: nothing, attempts };
     const threeD = manifest.viewables.filter((viewable) => viewable.role === '3d');
     if (threeD.length === 0) return { found: false, reason: 'no_3d_viewable', attempts };
-    const downloadable = threeD.some((viewable) => viewable.outputType !== 'svf2');
+    // Only the pack of an SVF conversion can be downloaded. The first 3D viewable that has one is read.
+    const viewable = threeD.find(
+      (candidate) =>
+        candidate.outputType === 'svf' &&
+        candidate.graphicsUrn !== undefined &&
+        candidate.graphicsMime === 'application/autodesk-svf',
+    );
+    if (!viewable?.graphicsUrn) return { found: false, reason: 'svf2_not_downloadable', attempts };
+    const file = await this.readDerivativeFile(
+      version,
+      manifest,
+      viewable.graphicsUrn,
+      this.maxSvfBytes,
+      options.signal,
+    );
+    attempts += file.attempts;
+    let metadata: AutodeskSvfMetadata;
+    try {
+      const entry = readZipEntry(file.bytes, 'metadata.json', { maxEntryBytes: 4 * 1024 * 1024 });
+      metadata = mapSvfMetadata(JSON.parse(entry.toString('utf8')));
+    } catch (error) {
+      // Not the pack that was expected, or no metadata in it: there is no box. Nothing is guessed.
+      if (error instanceof ZipReadError || error instanceof SyntaxError) {
+        return { found: false, reason: 'no_bounding_box', attempts };
+      }
+      throw error;
+    }
+    const { boundingBox, distanceUnit, ...placement } = metadata;
+    if (!boundingBox) return { found: false, reason: 'no_bounding_box', attempts };
     return {
-      found: false,
-      reason: downloadable ? 'method_not_proven' : 'svf2_not_downloadable',
+      found: true,
+      kind: 'bounding_box',
+      min: boundingBox.min,
+      max: boundingBox.max,
+      ...(distanceUnit !== undefined ? { distanceUnit } : {}),
+      placement,
+      viewableGuid: viewable.guid,
       attempts,
     };
+  }
+
+  /**
+   * One EXISTING derivative file of a version, whole, of at most `maxBytes`: one read for a short-lived signed
+   * address and its three cookies, one read of the file from Autodesk's storage, without the token. No job.
+   */
+  private async readDerivativeFile(
+    version: AutodeskVersionRef,
+    manifest: AutodeskManifest,
+    derivativeUrn: string,
+    maxBytes: number,
+    signal: AbortSignal | undefined,
+  ): Promise<{ bytes: Buffer; attempts: number }> {
+    const call = this.call('derivative', signal, version.project.region);
+    const address = await this.http.getJson<{ url?: unknown; size?: unknown }>(
+      autodeskUrls.derivativeAddress(manifest.encodedUrn, derivativeUrn),
+      call,
+    );
+    const { url, size } = address.body ?? {};
+    if (typeof url !== 'string') throw new AutodeskRequestError('derivative', 'invalid_answer');
+    if (typeof size === 'number' && size > maxBytes) throw new SourceFileTooLargeError();
+    // "There will be three headers in the response named Set-Cookie": only `name=value` of each is sent back.
+    const cookies = address.headers
+      .getSetCookie()
+      .map((cookie) => cookie.split(';', 1)[0]?.trim() ?? '')
+      .filter((cookie) => /^[\w.-]+=[^\s;]*$/.test(cookie));
+    const file = await this.http.getSigned(url, call, cookies);
+    try {
+      return {
+        bytes: await readCapped(file.response, maxBytes),
+        attempts: address.attempts + file.attempts,
+      };
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof SourceFileTooLargeError) throw error;
+      throw new AutodeskRequestError('derivative', file.timedOut() ? 'timeout' : 'unreachable');
+    } finally {
+      file.release();
+    }
   }
 
   /**

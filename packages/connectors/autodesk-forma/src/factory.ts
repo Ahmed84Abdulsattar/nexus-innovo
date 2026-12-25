@@ -5,7 +5,10 @@ export interface CreateAutodeskFormaConnectorOptions extends Omit<
   AutodeskFormaConnectorOptions,
   'signIn'
 > {
-  signInOptions?: Omit<AutodeskSignInClientOptions, 'serviceAccount' | 'fetch' | 'now'>;
+  signInOptions?: Omit<
+    AutodeskSignInClientOptions,
+    'serviceAccount' | 'fetch' | 'now' | 'budgetShare'
+  >;
 }
 
 /**
@@ -24,6 +27,8 @@ export function createAutodeskFormaConnector(
     ...signInOptions,
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.now ? { now: options.now } : {}),
+    // The same share of Autodesk's limits for the token exchange as for every other class.
+    ...(options.budgetShare !== undefined ? { budgetShare: options.budgetShare } : {}),
   });
   return new AutodeskFormaConnector({ ...connectorOptions, signIn });
 }

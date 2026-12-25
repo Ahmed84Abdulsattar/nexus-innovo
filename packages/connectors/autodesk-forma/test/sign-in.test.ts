@@ -1,7 +1,7 @@
 import { createVerify } from 'node:crypto';
 import { inspect } from 'node:util';
 import { RequestBudgetExceededError } from '@nexus/connectors-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AUTODESK_TOKEN_URL } from '../src/endpoints.js';
 import { AutodeskConfigError, AutodeskRequestError, AutodeskScopeError } from '../src/errors.js';
 import { createAutodeskFormaConnector } from '../src/factory.js';
@@ -160,7 +160,10 @@ describe('tokens stay in memory and are refreshed before they expire', () => {
     const tokens = await Promise.all(Array.from({ length: 20 }, () => client.getToken()));
     expect(new Set(tokens.map((t) => t.accessToken))).toEqual(new Set(['synthetic-token-1']));
     expect(fake.tokenCalls()).toHaveLength(1);
-    expect((await client.getToken({ forceNew: true })).accessToken).toBe('synthetic-token-2');
+    // A token Autodesk refused is replaced.
+    expect((await client.getToken({ rejectedToken: 'synthetic-token-1' })).accessToken).toBe(
+      'synthetic-token-2',
+    );
     client.forgetTokens();
     expect((await client.getToken()).accessToken).toBe('synthetic-token-3');
   });
@@ -443,5 +446,211 @@ describe('the secret, the private key and the tokens never appear in logs or err
     expect(second).toBeInstanceOf(RequestBudgetExceededError);
     expect((second as RequestBudgetExceededError).retryAtMs).toBe(now + 30_000);
     expect(fake.calls).toHaveLength(1);
+  });
+});
+
+describe('review of P2-29: many callers, one exchange', () => {
+  /** The fake, answering after a moment, so that callers really overlap. */
+  const slow = (fake: ReturnType<typeof fakeAutodesk>, ms = 15): typeof fetch =>
+    ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      new Promise((resolve, reject) => {
+        setTimeout(() => fake.fetch(input, init).then(resolve, reject), ms);
+      })) as typeof fetch;
+
+  it('M2: N requests refused at once (401) make ONE new exchange, not N', async () => {
+    const fake = fakeAutodesk();
+    const client = makeSignIn(fake, { fetch: slow(fake) });
+    const first = await client.getToken();
+    expect(fake.tokenCalls()).toHaveLength(1);
+    // Twenty callers come back with the same refused token.
+    const again = await Promise.all(
+      Array.from({ length: 20 }, () => client.getToken({ rejectedToken: first.accessToken })),
+    );
+    expect(new Set(again.map((t) => t.accessToken))).toEqual(new Set(['synthetic-token-2']));
+    expect(fake.tokenCalls()).toHaveLength(2);
+    // A straggler that was refused with the OLD token gets the newer one from memory: no exchange.
+    const late = await client.getToken({ rejectedToken: first.accessToken });
+    expect(late.accessToken).toBe('synthetic-token-2');
+    expect(fake.tokenCalls()).toHaveLength(2);
+    // Only a refusal of the CURRENT token makes another exchange.
+    const next = await client.getToken({ rejectedToken: 'synthetic-token-2' });
+    expect(next.accessToken).toBe('synthetic-token-3');
+    expect(fake.tokenCalls()).toHaveLength(3);
+  });
+
+  it('M3: one caller that gives up does not fail the others, and the exchange still ends', async () => {
+    const fake = fakeAutodesk();
+    let exchangeSignal: AbortSignal | null | undefined;
+    const fetchSlow = slow(fake, 30);
+    const client = makeSignIn(fake, {
+      fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        exchangeSignal = init?.signal;
+        return fetchSlow(input, init);
+      }) as typeof fetch,
+    });
+    const leaving = new AbortController();
+    const first = client.getToken({ signal: leaving.signal });
+    const others = Array.from({ length: 5 }, () => client.getToken());
+    const patient = client.getToken({ signal: new AbortController().signal });
+    setTimeout(() => leaving.abort(new Error('the caller left')), 5);
+    await expect(first).rejects.toThrow('the caller left');
+    const tokens = await Promise.all([...others, patient]);
+    expect(new Set(tokens.map((t) => t.accessToken))).toEqual(new Set(['synthetic-token-1']));
+    expect(fake.tokenCalls()).toHaveLength(1);
+    // The request itself was never tied to the caller that left: only to the client's own timeout.
+    expect(exchangeSignal?.aborted).toBe(false);
+  });
+
+  it('M3: when the ONLY caller gives up, the token still arrives and is kept for the next one', async () => {
+    const fake = fakeAutodesk();
+    const client = makeSignIn(fake, { fetch: slow(fake, 20) });
+    const leaving = new AbortController();
+    const first = client.getToken({ signal: leaving.signal });
+    leaving.abort();
+    await expect(first).rejects.toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect((await client.getToken()).accessToken).toBe('synthetic-token-1');
+    expect(fake.tokenCalls()).toHaveLength(1);
+  });
+
+  it('M3: the exchange has its own timeout, with the code timeout', async () => {
+    const fake = fakeAutodesk();
+    const client = makeSignIn(fake, {
+      timeoutMs: 20,
+      fetch: ((_input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        })) as typeof fetch,
+    });
+    const results = await Promise.allSettled([client.getToken(), client.getToken()]);
+    for (const result of results) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { code: 'timeout' } });
+    }
+  });
+
+  it('leaves no timer running after an exchange', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeAutodesk();
+      await makeSignIn(fake).getToken();
+      fake.respondOnce(
+        () => true,
+        () => new Response('{}', { status: 500 }),
+      );
+      const failing = makeSignIn(fake);
+      await expect(failing.getToken()).rejects.toMatchObject({ code: 'server' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('review of P2-29: the exchange limit, the viewer token and the token answer', () => {
+  it('L2: a process takes its share of the 10 exchanges a minute (half by default)', async () => {
+    const fake = fakeAutodesk();
+    const client = new AutodeskSignInClient({
+      serviceAccount: syntheticAccount(),
+      fetch: fake.fetch,
+    });
+    for (let n = 0; n < 5; n++) {
+      await client.getToken();
+      client.forgetTokens();
+    }
+    await expect(client.getToken()).rejects.toBeInstanceOf(RequestBudgetExceededError);
+    expect(fake.tokenCalls()).toHaveLength(5);
+  });
+
+  it('L2: the connector factory gives the sign-in client the same share as the other classes', async () => {
+    const fake = fakeAutodesk();
+    const env = {
+      AUTODESK_CLIENT_ID: 'SYNTHETICCLIENTID',
+      AUTODESK_CLIENT_SECRET: 'SYNTHETIC-CLIENT-SECRET-DO-NOT-LOG',
+      AUTODESK_SERVICE_ACCOUNT_ID: 'SYNTHETICSERVICEACCOUNT',
+      AUTODESK_SERVICE_ACCOUNT_KEY_ID: 'synthetic-key-id',
+      AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: syntheticKeyPair().pem,
+    };
+    const connector = createAutodeskFormaConnector(env, {
+      fetch: fake.fetch,
+      budgetShare: 0.2,
+      maxBudgetWaitMs: 0,
+    });
+    const refuseOnce = (): void =>
+      fake.respondOnce(
+        (c) => c.path === '/project/v1/hubs',
+        () => new Response('', { status: 401 }),
+      );
+    // Two exchanges a minute at a fifth of ten: the first token, and one after a 401.
+    refuseOnce();
+    expect((await connector.health()).ok).toBe(true);
+    expect(fake.tokenCalls()).toHaveLength(2);
+    // A third one is refused before it is sent.
+    refuseOnce();
+    expect(await connector.health()).toMatchObject({ ok: false, code: 'rate_limited' });
+    expect(fake.tokenCalls()).toHaveLength(2);
+  });
+
+  it('L3: a browser token has at least 15 minutes left by default', async () => {
+    let now = 1_800_000_000_000;
+    const fake = fakeAutodesk();
+    const client = makeSignIn(fake, { now: () => now });
+    const first = await client.getViewerToken('service_account_one_file', VERSION_URN);
+    now += 50 * 60_000;
+    // 9 minutes left: enough for the worker's margin, not for a browser.
+    const second = await client.getViewerToken('service_account_one_file', VERSION_URN);
+    expect(second.accessToken).not.toBe(first.accessToken);
+    expect(second.expiresAtMs - now).toBeGreaterThan(15 * 60_000);
+    expect(fake.tokenCalls()).toHaveLength(2);
+  });
+
+  it('L3: tokens that live no longer than the margin are a fixed error, not an exchange on every call', async () => {
+    let now = 1_800_000_000_000;
+    const fake = fakeAutodesk({ tokenLifeSeconds: 600 });
+    const client = makeSignIn(fake, { now: () => now });
+    for (let n = 0; n < 10; n++) {
+      await expect(
+        client.getViewerToken('service_account_one_file', VERSION_URN),
+      ).rejects.toMatchObject({ name: 'AutodeskRequestError', code: 'token_too_short' });
+    }
+    expect(fake.tokenCalls()).toHaveLength(1);
+    // The same token is long enough for a caller that needs less.
+    const short = await client.getViewerToken('service_account_one_file', VERSION_URN, {
+      minValidMs: 60_000,
+    });
+    expect(short.accessToken).toBe('synthetic-token-1');
+    expect(fake.tokenCalls()).toHaveLength(1);
+    // Once it is gone, one more exchange is tried: Autodesk may give longer tokens by then.
+    now += 11 * 60_000;
+    await expect(
+      client.getViewerToken('service_account_one_file', VERSION_URN),
+    ).rejects.toMatchObject({ code: 'token_too_short' });
+    expect(fake.tokenCalls()).toHaveLength(2);
+  });
+
+  it('reads at most a small token answer', async () => {
+    const fake = fakeAutodesk();
+    fake.respondOnce(
+      () => true,
+      () =>
+        new Response(JSON.stringify({ access_token: 'x'.repeat(200_000), expires_in: 3599 }), {
+          status: 200,
+        }),
+    );
+    const error = await makeSignIn(fake)
+      .getToken()
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ name: 'AutodeskRequestError', code: 'invalid_answer' });
+    expect(inspect(error)).not.toContain('xxxx');
+  });
+
+  it('L1: the exchange follows no redirect', async () => {
+    const fake = fakeAutodesk();
+    fake.respondOnce(
+      () => true,
+      () => new Response('', { status: 307, headers: { location: 'https://elsewhere.invalid/t' } }),
+    );
+    await expect(makeSignIn(fake).getToken()).rejects.toMatchObject({ code: 'unreachable' });
+    expect(fake.calls.map((c) => c.redirect)).toEqual(['error']);
+    expect(fake.calls.some((c) => c.host === 'elsewhere.invalid')).toBe(false);
   });
 });

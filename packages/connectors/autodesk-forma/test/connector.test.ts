@@ -9,9 +9,10 @@ import {
   modelProjectPagesViolations,
   type AutodeskShapedFixture,
 } from '@nexus/connectors-core/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AutodeskRequestError } from '../src/errors.js';
-import { encodeVersionUrn } from '../src/endpoints.js';
+import { SIGNED_HOST_SUFFIXES, encodeVersionUrn, isAllowedSignedUrl } from '../src/endpoints.js';
+import { mapSvfMetadata } from '../src/mapping.js';
 import {
   COOKIE_NAMES,
   DERIVATIVE_HOST,
@@ -24,9 +25,13 @@ import {
 import {
   SYNTHETIC_LEVEL_DATA,
   SYNTHETIC_MANIFEST,
+  SYNTHETIC_MANIFEST_BOTH,
   SYNTHETIC_MANIFEST_IN_PROGRESS,
   SYNTHETIC_MANIFEST_SVF,
+  SYNTHETIC_SVF_METADATA,
+  SYNTHETIC_SVF_URN,
 } from './fixtures.js';
+import { makeZip } from './zip-builder.js';
 
 /** P2-29: paging, the region header, 429 handling, the reads of ADR 0025 and ADR 0026, and what errors hold. */
 
@@ -220,15 +225,51 @@ describe('every call sends the hub region header', () => {
     }
   });
 
-  it('never sends a region value Autodesk does not list', async () => {
+  it('M4: a region Autodesk does not list is a fixed error before any request, never a call without it', async () => {
     const fake = fakeAutodesk();
     const connector = makeConnector(fake);
-    await drain(connector.walkFolders({ ...project, region: 'EMEA\r\nx-injected: 1' }));
-    await drain(connector.walkFolders({ ...project, region: 'MARS' }));
+    for (const region of ['MARS', 'EMEA\r\nx-injected: 1', '']) {
+      const error = await drain(connector.walkFolders({ ...project, region })).catch(
+        (e: unknown) => e,
+      );
+      expect(error, region).toBeInstanceOf(AutodeskRequestError);
+      expect(error, region).toMatchObject({ code: 'region_unknown', endpointClass: 'top_folders' });
+      await expect(
+        connector.readManifest({ externalId: IDS.rvtVersion3, project: { ...project, region } }),
+      ).rejects.toMatchObject({ code: 'region_unknown' });
+    }
+    // Nothing was sent, not even a token exchange.
+    expect(fake.calls).toEqual([]);
+    // No region at all (the hub reported none): Autodesk's default, no header.
     await drain(connector.walkFolders({ externalId: IDS.project1, hubExternalId: IDS.hub }));
     expect(fake.apiCalls().every((c) => c.headers['x-ads-region'] === undefined)).toBe(true);
     await drain(connector.walkFolders({ ...project, region: 'emea' }));
     expect(fake.apiCalls().at(-1)!.headers['x-ads-region']).toBe('EMEA');
+  });
+
+  it('M4: a hub in an unknown region is left out, the list is not complete, and health says region_unknown', async () => {
+    const hubs = (): Response =>
+      new Response(
+        JSON.stringify({
+          jsonapi: { version: '1.0' },
+          data: [
+            ...AUTODESK_SHAPED_FIXTURE.hubs.data,
+            { type: 'hubs', id: 'b.syn-hub-elsewhere', attributes: { name: 'X', region: 'MARS' } },
+          ],
+        }),
+        { status: 200 },
+      );
+    const fake = fakeAutodesk();
+    const connector = makeConnector(fake);
+    fake.respondOnce((c) => c.path === '/project/v1/hubs', hubs);
+    const pages = await drain(connector.listProjects());
+    expect(modelProjectPagesViolations(pages)).toEqual([]);
+    expect(pages.at(-1)).toMatchObject({ last: true, complete: false });
+    expect(pages.reduce((n, p) => n + p.invalidRows, 0)).toBe(1);
+    expect(fake.apiCalls().some((c) => c.path.includes('b.syn-hub-elsewhere'))).toBe(false);
+    fake.respondOnce((c) => c.path === '/project/v1/hubs', hubs);
+    expect(await connector.health()).toMatchObject({ ok: false, code: 'region_unknown' });
+    expect((await connector.health()).ok).toBe(true);
   });
 });
 
@@ -487,6 +528,15 @@ describe('downloading a stored version', () => {
 
   it('the request timeout ends when the file starts to come: a slow, large file is not cut', async () => {
     const fake = fakeAutodesk();
+    // The bytes below are not the fixture's: the address is given without a hash to check them against.
+    fake.respondOnce(
+      (c) => c.path.endsWith('/signeds3download'),
+      () =>
+        new Response(
+          JSON.stringify({ status: 'complete', url: `https://${STORAGE_HOST}/signed/x`, size: 12 }),
+          { status: 200 },
+        ),
+    );
     fake.respondOnce(
       (c) => c.host === STORAGE_HOST,
       () =>
@@ -555,7 +605,7 @@ describe('downloading a stored version', () => {
         ),
     );
     await expect(connector.downloadVersion(ref, { maxBytes: 1000 })).rejects.toMatchObject({
-      code: 'invalid_answer',
+      code: 'host_not_allowed',
     });
     expect(fake.calls.some((c) => c.host === 'plain.invalid')).toBe(false);
   });
@@ -581,6 +631,9 @@ describe('the manifest: what Forma has already converted', () => {
           outputType: 'svf2',
           status: 'success',
           views: [{ guid: 'syn-3d-view-guid', name: '{3D}', role: '3d' }],
+          graphicsUrn:
+            'urn:adsk.viewing:fs.file:c3ludGhldGlj/output/Resource/3D View/{3D}/{3D}.svf',
+          graphicsMime: 'application/autodesk-svf2',
         },
         {
           guid: 'syn-sheet-a101-guid',
@@ -778,9 +831,11 @@ describe('the level data, the georeference, the outline and the rooms', () => {
     const svf = makeConnector(
       fakeAutodesk({ manifests: { [IDS.rvtVersion3]: SYNTHETIC_MANIFEST_SVF } }),
     );
+    // An SVF conversion whose manifest names no pack to read: the same answer, and still one request.
     expect(await svf.readOutline(rvt3)).toMatchObject({
       found: false,
-      reason: 'method_not_proven',
+      reason: 'svf2_not_downloadable',
+      attempts: 1,
     });
     const no3d = makeConnector(
       fakeAutodesk({ manifests: { [IDS.rvtVersion3]: { status: 'success', derivatives: [] } } }),
@@ -807,5 +862,506 @@ describe('the level data, the georeference, the outline and the rooms', () => {
     );
     await drain(stream as AsyncIterable<unknown>);
     expect(JSON.stringify(connector)).not.toContain(SIGNED_QUERY);
+  });
+});
+
+describe('review of P2-29, M1: a signed address may only point at Autodesk storage', () => {
+  const HOSTILE = [
+    'https://169.254.169.254/latest/meta-data/',
+    'https://10.0.0.5/x',
+    'https://2130706433/x',
+    'https://0x7f000001/x',
+    'https://[::1]/x',
+    'https://[fd00::1]/x',
+    'https://localhost/x',
+    'https://internal/x',
+    'https://nexus-api.internal.corp/x',
+    'https://evil.example/x.amazonaws.com',
+    'https://amazonaws.com.evil.example/x',
+    'https://s3.amazonaws.com.evil.example/x',
+    'https://evilamazonaws.com/x',
+    'https://autodesk.com.evil.example/x',
+    'https://user:pass@bucket.s3.amazonaws.com/x',
+    'https://bucket.s3.amazonaws.com:8443/x',
+    'https://bucket.s3.amazonaws.com.:443/x',
+    'http://bucket.s3.amazonaws.com/x',
+    'ftp://bucket.s3.amazonaws.com/x',
+    'file:///etc/passwd',
+    'not an address',
+    '',
+  ];
+
+  it('knows the hosts by their ending, and nothing else', () => {
+    expect([...SIGNED_HOST_SUFFIXES]).toEqual(['.amazonaws.com', '.autodesk.com']);
+    for (const url of HOSTILE) expect(isAllowedSignedUrl(url), url).toBe(false);
+    for (const url of [
+      `https://${STORAGE_HOST}/signed/x?${SIGNED_QUERY}`,
+      `https://${DERIVATIVE_HOST}/derivative/x`,
+      'https://BUCKET.S3.AMAZONAWS.COM/x',
+      'https://bucket.s3.amazonaws.com:443/x',
+    ]) {
+      expect(isAllowedSignedUrl(url), url).toBe(true);
+    }
+  });
+
+  it('a stored file whose address points elsewhere is not read, and nothing is sent there', async () => {
+    for (const url of HOSTILE) {
+      const fake = fakeAutodesk();
+      fake.respondOnce(
+        (c) => c.path.endsWith('/signeds3download'),
+        () => new Response(JSON.stringify({ status: 'complete', url, size: 10 }), { status: 200 }),
+      );
+      const error = await makeConnector(fake)
+        .downloadVersion({ externalId: IDS.pdfVersion2, project }, { maxBytes: 1000 })
+        .catch((e: unknown) => e);
+      expect(error, url).toMatchObject({
+        name: 'AutodeskRequestError',
+        code: 'host_not_allowed',
+        endpointClass: 'storage',
+      });
+      // The hostile address is not in the error either.
+      if (url !== '') expect(JSON.stringify(error) + String(error), url).not.toContain(url);
+      expect(
+        fake.calls.every((c) => c.host === 'developer.api.autodesk.com'),
+        url,
+      ).toBe(true);
+    }
+  });
+
+  it('a derivative file whose address points elsewhere is not read, and the cookies do not go there', async () => {
+    const fake = withModel();
+    const headers = new Headers();
+    for (const name of COOKIE_NAMES) headers.append('set-cookie', `${name}=synthetic; Path=/`);
+    fake.respondOnce(
+      (c) => c.path.endsWith('/signedcookies'),
+      () =>
+        new Response(JSON.stringify({ url: 'https://169.254.169.254/x', size: 10 }), {
+          status: 200,
+          headers,
+        }),
+    );
+    await expect(makeConnector(fake).readLevelData(rvt3)).rejects.toMatchObject({
+      code: 'host_not_allowed',
+      endpointClass: 'derivative',
+    });
+    expect(fake.calls.every((c) => c.host === 'developer.api.autodesk.com')).toBe(true);
+  });
+});
+
+describe('review of P2-29: redirects, refused tokens, retries, timers', () => {
+  it('L1: every request says redirect: error, and a 3xx fails without the next host being asked', async () => {
+    const fake = withModel();
+    const connector = makeConnector(fake);
+    const redirect = (): Response =>
+      new Response('', { status: 302, headers: { location: 'https://elsewhere.invalid/x' } });
+    // The API host.
+    for (let n = 0; n < 3; n++) fake.respondOnce((c) => c.path === '/project/v1/hubs', redirect);
+    expect(await connector.health()).toMatchObject({ ok: false, code: 'unreachable' });
+    // The storage host of a stored file, and of a derivative file.
+    for (let n = 0; n < 3; n++) fake.respondOnce((c) => c.host === STORAGE_HOST, redirect);
+    await expect(
+      connector.downloadVersion({ externalId: IDS.pdfVersion2, project }, { maxBytes: 1000 }),
+    ).rejects.toMatchObject({ code: 'unreachable' });
+    for (let n = 0; n < 3; n++) fake.respondOnce((c) => c.host === DERIVATIVE_HOST, redirect);
+    await expect(connector.readLevelData(rvt3)).rejects.toMatchObject({ code: 'unreachable' });
+
+    expect(fake.calls.length).toBeGreaterThan(10);
+    expect(fake.calls.filter((c) => c.redirect !== 'error')).toEqual([]);
+    expect(fake.calls.some((c) => c.host === 'elsewhere.invalid')).toBe(false);
+  });
+
+  it('M2: many requests refused with one token make one new exchange', async () => {
+    const fake = fakeAutodesk();
+    const connector = makeConnector(fake);
+    await connector.health();
+    expect(fake.tokenCalls()).toHaveLength(1);
+    for (let n = 0; n < 8; n++) {
+      fake.respondOnce(
+        (c) => c.path === '/project/v1/hubs',
+        () => new Response('', { status: 401 }),
+      );
+    }
+    const results = await Promise.all(Array.from({ length: 8 }, () => connector.health()));
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(fake.tokenCalls()).toHaveLength(2);
+  });
+
+  it('a 5xx that says Retry-After is not retried sooner, and one that asks for too long is given up', async () => {
+    const fake = fakeAutodesk();
+    const sleeps: number[] = [];
+    const connector = makeConnector(fake, {
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    });
+    fake.respondOnce(
+      (c) => c.path === '/project/v1/hubs',
+      () => new Response('', { status: 503, headers: { 'retry-after': '7' } }),
+    );
+    expect((await connector.health()).ok).toBe(true);
+    expect(sleeps).toHaveLength(1);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(7000);
+    // No Retry-After: the usual short backoff.
+    fake.respondOnce(
+      (c) => c.path === '/project/v1/hubs',
+      () => new Response('', { status: 500 }),
+    );
+    expect((await connector.health()).ok).toBe(true);
+    expect(sleeps[1]).toBeLessThan(1000);
+    // Ten minutes: not waited for, and not sent again in this run.
+    const before = fake.apiCalls().length;
+    fake.respondOnce(
+      (c) => c.path === '/project/v1/hubs',
+      () => new Response('', { status: 503, headers: { 'retry-after': '600' } }),
+    );
+    expect(await connector.health()).toMatchObject({ ok: false, code: 'server' });
+    expect(fake.apiCalls()).toHaveLength(before + 1);
+    expect(sleeps).toHaveLength(2);
+  });
+
+  it('leaves no timer running after a read, a failed read or a read file', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = withModel();
+      const connector = makeConnector(fake);
+      await connector.health();
+      await connector.readLevelData(rvt3);
+      fake.respondOnce(
+        (c) => c.path === '/project/v1/hubs',
+        () => new Response('', { status: 403 }),
+      );
+      await connector.health();
+      fake.respondOnce(
+        (c) => c.path.endsWith('/manifest'),
+        () => new Response('not json', { status: 200 }),
+      );
+      await expect(connector.readManifest(rvt3)).rejects.toMatchObject({ code: 'invalid_answer' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('review of P2-29: a body that stops coming', () => {
+  it('is reported as a timeout, not as a bad answer', async () => {
+    const fake = fakeAutodesk();
+    const never = (signal: AbortSignal | null | undefined): Response =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"data":['));
+            signal?.addEventListener('abort', () => controller.error(new Error('aborted')));
+          },
+        }),
+        { status: 200 },
+      );
+    const connector = makeConnector(fake, {
+      timeoutMs: 30,
+      fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        String(input).endsWith('/project/v1/hubs')
+          ? Promise.resolve(never(init?.signal))
+          : fake.fetch(input, init)) as typeof fetch,
+    });
+    expect(await connector.health()).toMatchObject({ ok: false, code: 'timeout' });
+  });
+});
+
+describe('review of P2-29: the walk', () => {
+  it('L5: asks for the Project Files folder only, and skips what Autodesk marks hidden', async () => {
+    const [firstPage] = AUTODESK_SHAPED_FIXTURE.contentsByFolder[IDS.archiveFolder] ?? [];
+    const fixture: AutodeskShapedFixture = {
+      ...AUTODESK_SHAPED_FIXTURE,
+      contentsByFolder: {
+        ...AUTODESK_SHAPED_FIXTURE.contentsByFolder,
+        [IDS.archiveFolder]: [
+          {
+            jsonapi: { version: '1.0' },
+            data: [
+              ...(firstPage?.data ?? []),
+              {
+                type: 'folders',
+                id: 'urn:adsk.wipprod:fs.folder:co.syn-hidden-folder',
+                attributes: { name: 'Deleted folder', hidden: true },
+              },
+              {
+                type: 'items',
+                id: 'urn:adsk.wipprod:dm.lineage:syn-hidden-item',
+                attributes: { displayName: 'Deleted.rvt', hidden: true },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const fake = fakeAutodesk({ fixture });
+    const pages = await drain(makeConnector(fake).walkFolders(project));
+    const plain = await drain(makeConnector(fakeAutodesk()).walkFolders(project));
+    expect(modelItemPagesViolations(pages)).toEqual([]);
+    // Hidden rows are not items, not invalid rows, and never walked into.
+    expect(pages.flatMap((p) => p.items.map((i) => i.externalId))).toEqual(
+      plain.flatMap((p) => p.items.map((i) => i.externalId)),
+    );
+    expect(pages.reduce((n, p) => n + p.invalidRows, 0)).toBe(0);
+    expect(pages.at(-1)).toMatchObject({ last: true, complete: true });
+    expect(fake.apiCalls().some((c) => c.path.includes('syn-hidden-folder'))).toBe(false);
+    const top = fake.apiCalls().find((c) => c.path.endsWith('/topFolders'))!;
+    expect(top.search).toBe('?projectFilesOnly=true');
+  });
+});
+
+describe('review of P2-29: a stored file as it comes', () => {
+  const ref = { externalId: IDS.pdfVersion2, project };
+  const read = async (stream: NodeJS.ReadableStream): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
+    return Buffer.concat(chunks);
+  };
+  /** The fake, with the stored file replaced by a body the test controls. */
+  const withBody = (
+    fake: ReturnType<typeof fakeAutodesk>,
+    body: (signal: AbortSignal | undefined) => ReadableStream<Uint8Array>,
+  ): typeof fetch =>
+    ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      String(input).includes(STORAGE_HOST)
+        ? Promise.resolve(new Response(body(init?.signal ?? undefined), { status: 200 }))
+        : fake.fetch(input, init)) as typeof fetch;
+
+  it('checks the SHA-1 Autodesk gave: the right bytes pass, other bytes end the stream with an error', async () => {
+    const fake = fakeAutodesk();
+    const connector = makeConnector(fake);
+    const bytes = await read(await connector.downloadVersion(ref, { maxBytes: 1000 }));
+    expect(bytes.toString()).toBe(SYNTHETIC_PDF_TEXT);
+
+    fake.respondOnce(
+      (c) => c.host === STORAGE_HOST,
+      () =>
+        new Response('other bytes of the same length'.padEnd(bytes.length, '.'), { status: 200 }),
+    );
+    await expect(
+      read(await connector.downloadVersion(ref, { maxBytes: 1000 })),
+    ).rejects.toMatchObject({ name: 'AutodeskRequestError', code: 'checksum_mismatch' });
+
+    // No hash given, or something that is not a SHA-1: nothing to check against, the bytes pass.
+    for (const sha1 of [undefined, 'synthetic', 42]) {
+      fake.respondOnce(
+        (c) => c.path.endsWith('/signeds3download'),
+        () =>
+          new Response(
+            JSON.stringify({
+              status: 'complete',
+              url: `https://${STORAGE_HOST}/signed/${encodeURIComponent(IDS.pdfVersion2)}`,
+              size: bytes.length,
+              sha1,
+            }),
+            { status: 200 },
+          ),
+      );
+      expect(await read(await connector.downloadVersion(ref, { maxBytes: 1000 }))).toEqual(bytes);
+    }
+  });
+
+  it('L6: a stream that stops sending is ended with the code timeout', async () => {
+    const fake = fakeAutodesk();
+    const stalled = (): ReadableStream<Uint8Array> =>
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('the first bytes, then silence'));
+        },
+      });
+    const connector = makeConnector(fake, {
+      fetch: withBody(fake, stalled),
+      streamIdleTimeoutMs: 30,
+    });
+    const started = Date.now();
+    await expect(
+      read(await connector.downloadVersion(ref, { maxBytes: 1000 })),
+    ).rejects.toMatchObject({ name: 'AutodeskRequestError', code: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('L6: a slow stream that keeps sending is not cut by the idle timeout', async () => {
+    const fake = fakeAutodesk();
+    const dripping = (): ReadableStream<Uint8Array> => {
+      let sent = 0;
+      return new ReadableStream({
+        async pull(controller) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          controller.enqueue(new TextEncoder().encode('x'));
+          if (++sent === 8) controller.close();
+        },
+      });
+    };
+    const connector = makeConnector(fake, {
+      fetch: withBody(fake, dripping),
+      streamIdleTimeoutMs: 60,
+    });
+    fake.respondOnce(
+      (c) => c.path.endsWith('/signeds3download'),
+      () =>
+        new Response(
+          JSON.stringify({ status: 'complete', url: `https://${STORAGE_HOST}/signed/x`, size: 8 }),
+          { status: 200 },
+        ),
+    );
+    const bytes = await read(await connector.downloadVersion(ref, { maxBytes: 1000 }));
+    expect(bytes.toString()).toBe('xxxxxxxx');
+  });
+
+  it('a caller that aborts in the middle of the stream is reported as aborted, a broken line as unreachable', async () => {
+    const fake = fakeAutodesk();
+    const breaking = (signal: AbortSignal | undefined): ReadableStream<Uint8Array> =>
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('some bytes'));
+          if (signal) {
+            signal.addEventListener('abort', () => controller.error(new Error('aborted')));
+          } else {
+            setTimeout(() => controller.error(new Error('socket hang up')), 10);
+          }
+        },
+      });
+    const connector = makeConnector(fake, { fetch: withBody(fake, breaking) });
+    const leaving = new AbortController();
+    const stream = await connector.downloadVersion(ref, {
+      maxBytes: 1000,
+      signal: leaving.signal,
+    });
+    setTimeout(() => leaving.abort(), 10);
+    await expect(read(stream)).rejects.toMatchObject({
+      name: 'AutodeskRequestError',
+      code: 'aborted',
+    });
+
+    const broken = makeConnector(fake, {
+      fetch: withBody(fake, () => breaking(undefined)),
+    });
+    await expect(read(await broken.downloadVersion(ref, { maxBytes: 1000 }))).rejects.toMatchObject(
+      { code: 'unreachable' },
+    );
+  });
+});
+
+describe('review of P2-29, Q505 option A: the bounding box from the SVF pack, with no job', () => {
+  const pack = (metadata: unknown = SYNTHETIC_SVF_METADATA): Buffer =>
+    makeZip([
+      { name: 'manifest.json', data: '{"assets":[]}' },
+      { name: 'metadata.json', data: JSON.stringify(metadata) },
+    ]);
+  const withPack = (file: Buffer) =>
+    fakeAutodesk({
+      manifests: { [IDS.rvtVersion3]: SYNTHETIC_MANIFEST_BOTH },
+      derivativeFiles: { [SYNTHETIC_SVF_URN]: file },
+    });
+
+  it('the manifest keeps the graphics file of each 3D viewable, as reported', async () => {
+    const manifest = await makeConnector(withPack(pack())).readManifest(rvt3);
+    expect(manifest.outputTypes).toEqual(expect.arrayContaining(['svf2', 'svf']));
+    const threeD = manifest.viewables.filter((v) => v.role === '3d');
+    expect(threeD.map((v) => [v.outputType, v.graphicsMime, v.graphicsUrn])).toEqual([
+      [
+        'svf2',
+        'application/autodesk-svf2',
+        'urn:adsk.viewing:fs.file:c3ludGhldGlj/output/Resource/3D View/{3D}/{3D}.svf',
+      ],
+      ['svf', 'application/autodesk-svf', SYNTHETIC_SVF_URN],
+    ]);
+  });
+
+  it('reads the world bounding box, its unit and the placement fields: three GETs, no job', async () => {
+    const fake = withPack(pack());
+    const outline = await makeConnector(fake).readOutline(rvt3);
+    expect(outline).toEqual({
+      found: true,
+      kind: 'bounding_box',
+      min: [-120.5, -80.25, -4],
+      max: [95.75, 60, 88.5],
+      distanceUnit: 'foot',
+      placement: {
+        positionLL84: [55.2708, 25.2048, 0],
+        refPointLMV: [10, 20, 0],
+        angleToTrueNorth: 12.5,
+        refPointTransform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 12.5, -3.25, 0],
+      },
+      viewableGuid: 'syn-svf-3d-guid',
+      attempts: 3,
+    });
+    const sent = fake.calls.filter((c) => c.method === 'GET');
+    expect(sent.map((c) => [c.host, c.path.split('/').at(-1)])).toEqual([
+      ['developer.api.autodesk.com', 'manifest'],
+      ['developer.api.autodesk.com', 'signedcookies'],
+      [DERIVATIVE_HOST, encodeURIComponent(SYNTHETIC_SVF_URN)],
+    ]);
+    // The pack is read with the cookies and without the token; the SVF2 file is never asked for.
+    const file = sent[2]!;
+    expect(file.headers.authorization).toBeUndefined();
+    for (const name of COOKIE_NAMES) expect(file.headers.cookie).toContain(`${name}=`);
+    expect(fake.calls.filter((c) => c.method !== 'GET').map((c) => c.path)).toEqual([
+      '/authentication/v2/token',
+    ]);
+  });
+
+  it('a model converted to SVF2 only has no such read: svf2_not_downloadable, and only the manifest is read', async () => {
+    const fake = withModel();
+    expect(await makeConnector(fake).readOutline(rvt3)).toEqual({
+      found: false,
+      reason: 'svf2_not_downloadable',
+      attempts: 1,
+    });
+    expect(fake.apiCalls()).toHaveLength(1);
+  });
+
+  it('says no_bounding_box when the pack is not what was expected: nothing is guessed', async () => {
+    const cases: Buffer[] = [
+      Buffer.from('this is not a zip'),
+      makeZip([{ name: 'manifest.json', data: '{}' }]),
+      makeZip([{ name: '../metadata.json', data: JSON.stringify(SYNTHETIC_SVF_METADATA) }]),
+      makeZip([{ name: 'metadata.json', data: 'not json' }]),
+      pack({ metadata: {} }),
+      pack({ metadata: { 'world bounding box': { minXYZ: [0, 0], maxXYZ: [1, 1, 1] } } }),
+      pack({ metadata: { 'world bounding box': { minXYZ: [5, 0, 0], maxXYZ: [1, 1, 1] } } }),
+      pack({ metadata: { 'world bounding box': { minXYZ: ['0', 0, 0], maxXYZ: [1, 1, 1] } } }),
+      pack([]),
+    ];
+    for (const [index, file] of cases.entries()) {
+      expect(await makeConnector(withPack(file)).readOutline(rvt3), String(index)).toEqual({
+        found: false,
+        reason: 'no_bounding_box',
+        attempts: 3,
+      });
+    }
+  });
+
+  it('refuses a pack larger than the limit, before and while reading it', async () => {
+    const connector = makeConnector(withPack(pack()), { maxSvfBytes: 50 });
+    await expect(connector.readOutline(rvt3)).rejects.toMatchObject({
+      name: 'SourceFileTooLargeError',
+    });
+  });
+
+  it('takes only the fields it knows from metadata.json, each as reported', () => {
+    expect(mapSvfMetadata(SYNTHETIC_SVF_METADATA)).toEqual({
+      boundingBox: { min: [-120.5, -80.25, -4], max: [95.75, 60, 88.5] },
+      distanceUnit: 'foot',
+      positionLL84: [55.2708, 25.2048, 0],
+      refPointLMV: [10, 20, 0],
+      angleToTrueNorth: 12.5,
+      refPointTransform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 12.5, -3.25, 0],
+    });
+    // No georeference in the file: a box with no placement. Nothing is filled in.
+    expect(
+      mapSvfMetadata({
+        metadata: {
+          'world bounding box': { minXYZ: [0, 0, 0], maxXYZ: [1, 1, 1] },
+          georeference: { positionLL84: [55, 25] },
+          'custom values': { angleToTrueNorth: 'north', refPointTransform: [1, 2, 3] },
+          author: 'Synthetic Person',
+        },
+      }),
+    ).toEqual({ boundingBox: { min: [0, 0, 0], max: [1, 1, 1] } });
+    for (const nothing of [null, 'x', 4, [], {}, { metadata: 'x' }]) {
+      expect(mapSvfMetadata(nothing)).toEqual({});
+    }
   });
 });

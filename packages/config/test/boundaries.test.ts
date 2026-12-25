@@ -131,6 +131,72 @@ describe('import boundary rules', () => {
         }
       }
     });
+    it('fails for import(), require() and a type import too, for every connector package (review L7)', async () => {
+      const ways = (name: string): string[] => [
+        `export const load = () => import('${name}');\n`,
+        `export const loaded = require('${name}');\n`,
+        `export type T = import('${name}').T;\n`,
+      ];
+      const packages = [
+        '@nexus/connectors-autodesk-forma',
+        '@nexus/connectors-autodesk-forma/sign-in',
+        '@nexus/connectors-datoms',
+        '@nexus/connectors-core',
+        '@nexus/connectors-a-later-one',
+      ];
+      for (const file of [
+        'apps/web/src/app/App.tsx',
+        'apps/web/src/components/map/arcgis/ArcgisMap.tsx',
+        'apps/web/src/main.tsx',
+        'apps/web/vite.config.ts',
+        'apps/web/src/app/App.test.tsx',
+        'apps/api/src/main.ts',
+        'packages/shared/src/index.ts',
+      ]) {
+        for (const name of packages) {
+          for (const code of ways(name)) {
+            expect(await kitMessages(file, code), `${file}: ${code}`).toHaveLength(1);
+          }
+        }
+      }
+      // The worker owns the connectors.
+      for (const name of packages) {
+        for (const code of ways(name)) {
+          expect(await kitMessages('apps/worker/src/main.ts', code), code).toHaveLength(0);
+        }
+      }
+      // A connector may load the core and itself, and no other connector.
+      const allowed: Record<string, string[]> = {
+        'packages/connectors/autodesk-forma/src/connector.ts': [
+          '@nexus/connectors-core',
+          '@nexus/connectors-autodesk-forma',
+          '@nexus/connectors-autodesk-forma/sign-in',
+        ],
+        'packages/connectors/datoms/src/index.ts': [
+          '@nexus/connectors-core',
+          '@nexus/connectors-datoms',
+        ],
+        'packages/connectors/core/src/index.ts': ['@nexus/connectors-core'],
+        'packages/connectors/core/test/kit.test.ts': ['@nexus/connectors-core'],
+      };
+      for (const [file, may] of Object.entries(allowed)) {
+        for (const name of packages) {
+          for (const code of ways(name)) {
+            expect(await kitMessages(file, code), `${file}: ${code}`).toHaveLength(
+              may.includes(name) ? 0 : 1,
+            );
+          }
+        }
+      }
+      // Other packages are not caught.
+      expect(
+        await kitMessages(
+          'apps/web/src/app/App.tsx',
+          "export const load = () => import('@nexus/shared');\n",
+        ),
+      ).toHaveLength(0);
+    });
+
     it('fails in the API outside the folder P2-38 adds, in shared code and in the other connectors', async () => {
       for (const file of [
         'apps/api/src/app.module.ts',

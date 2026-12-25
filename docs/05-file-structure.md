@@ -296,15 +296,20 @@ nexus/
 │   │       │   ├── sign-in.ts        # AutodeskSignInClient: Secure Service Account, signed assertion, tokens in memory.
 │   │       │   │                     #   Also the entry `@nexus/connectors-autodesk-forma/sign-in`, which
 │   │       │   │                     #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025, P2-38)
-│   │       │   ├── http.ts           # the one GET transport: request budget, region header, 429 Retry-After, retries
-│   │       │   ├── mapping.ts        # Autodesk's answers -> Source* types, the manifest, AECModelData. Drops every person field
+│   │       │   ├── http.ts           # the one GET transport: request budget, region header, 429 Retry-After, retries,
+│   │       │   │                     #   no redirects, signed addresses only on Autodesk's storage hosts
+│   │       │   ├── body.ts           # reads a body up to a cap
+│   │       │   ├── zip.ts            # a small, strict, read-only zip reader (node:zlib): one named entry of the .svf pack
+│   │       │   ├── mapping.ts        # Autodesk's answers -> Source* types, the manifest, AECModelData, the .svf metadata.
+│   │       │   │                     #   Drops every person field
 │   │       │   ├── connector.ts      # AutodeskFormaConnector implements ModelSourceConnector; readManifest, readLevelData,
 │   │       │   │                     #   readGeoreference, readOutline, readRooms
 │   │       │   ├── factory.ts        # createAutodeskFormaConnector(env): start-up fails when no service account is configured
 │   │       │   └── errors.ts         # fixed messages and codes, never Autodesk's text
 │   │       └── test/                 # contract tests on synthetic fixtures (no network), no-write.test.ts (the read-only guard)
 │   ├── config/                       # shared eslint/tsconfig/vitest presets; eslint/boundaries.js holds the import bans
-│   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests)
+│   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests;
+│   │                                 #   the connector bans also cover import() and require())
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
 ├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)

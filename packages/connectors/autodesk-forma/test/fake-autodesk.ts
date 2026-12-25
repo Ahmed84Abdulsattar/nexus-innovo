@@ -1,4 +1,4 @@
-import { generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import {
   AUTODESK_SHAPED_FIXTURE,
   type AutodeskShapedFixture,
@@ -21,10 +21,14 @@ export interface RecordedCall {
   search: string;
   headers: Record<string, string>;
   body?: string;
+  /** The `redirect` option of the request, as given. */
+  redirect?: string;
 }
 
-export const STORAGE_HOST = 'storage.invalid';
-export const DERIVATIVE_HOST = 'cdn.invalid';
+// Hosts of the shape the allow-list takes (`SIGNED_HOST_SUFFIXES`). Nothing is ever sent: every request of a test
+// goes to the fake below.
+export const STORAGE_HOST = 'synthetic-bucket.s3.eu-west-1.amazonaws.com';
+export const DERIVATIVE_HOST = 'cdn.derivative.autodesk.com';
 /** Made up, and marked so a test can look for it in logs and errors. */
 export const SIGNED_QUERY = 'X-Amz-Signature=SYNTHETIC-SIGNATURE-DO-NOT-LOG';
 export const COOKIE_NAMES = ['CloudFront-Policy', 'CloudFront-Key-Pair-Id', 'CloudFront-Signature'];
@@ -35,6 +39,8 @@ export interface FakeAutodeskOptions {
   manifests?: Record<string, unknown>;
   /** The level data file, keyed by the derivative urn. */
   levelData?: Record<string, unknown>;
+  /** Other derivative files (the `.svf` pack), as bytes, keyed by the derivative urn. */
+  derivativeFiles?: Record<string, Buffer>;
   /** Seconds a token lives. Default 3599. */
   tokenLifeSeconds?: number;
 }
@@ -84,6 +90,8 @@ export function fakeAutodesk(options: FakeAutodeskOptions = {}): FakeAutodesk {
       if (!COOKIE_NAMES.every((name) => cookie.includes(`${name}=`))) {
         return new Response('missing cookies', { status: 403 });
       }
+      const file = options.derivativeFiles?.[parts[1] ?? ''];
+      if (file !== undefined) return new Response(new Uint8Array(file), { status: 200 });
       const data = options.levelData?.[parts[1] ?? ''];
       return data === undefined ? notFound() : json(data);
     }
@@ -150,7 +158,7 @@ export function fakeAutodesk(options: FakeAutodeskOptions = {}): FakeAutodesk {
         url: `https://${STORAGE_HOST}/signed/${encodeURIComponent(versionId)}?${SIGNED_QUERY}`,
         params: { 'content-type': 'application/octet-stream' },
         size: Buffer.byteLength(bytes),
-        sha1: 'synthetic',
+        sha1: createHash('sha1').update(bytes).digest('hex'),
       });
     }
     // modelderivative/v2/designdata/:urn/manifest[/:derivativeUrn/signedcookies]
@@ -160,8 +168,9 @@ export function fakeAutodesk(options: FakeAutodeskOptions = {}): FakeAutodesk {
       if (manifest === undefined) return notFound();
       if (parts.length === 5) return json(manifest);
       if (parts[6] === 'signedcookies') {
+        const file = options.derivativeFiles?.[parts[5] ?? ''];
         const data = options.levelData?.[parts[5] ?? ''];
-        if (data === undefined) return notFound();
+        if (data === undefined && file === undefined) return notFound();
         const headers = new Headers({ 'content-type': 'application/json' });
         for (const name of COOKIE_NAMES) {
           headers.append('set-cookie', `${name}=synthetic-${name}; Path=/; Secure; HttpOnly`);
@@ -169,7 +178,7 @@ export function fakeAutodesk(options: FakeAutodeskOptions = {}): FakeAutodesk {
         return new Response(
           JSON.stringify({
             etag: 'synthetic',
-            size: Buffer.byteLength(JSON.stringify(data)),
+            size: file?.byteLength ?? Buffer.byteLength(JSON.stringify(data)),
             url: `https://${DERIVATIVE_HOST}/derivative/${encodeURIComponent(parts[5] ?? '')}`,
             'content-type': 'application/json',
             expiration: 1_800_000_000_000,
@@ -197,6 +206,7 @@ export function fakeAutodesk(options: FakeAutodeskOptions = {}): FakeAutodesk {
       search: url.search,
       headers,
       ...(typeof init.body === 'string' ? { body: init.body } : {}),
+      ...(init.redirect !== undefined ? { redirect: init.redirect } : {}),
     };
     if (init.signal?.aborted) {
       return Promise.reject(
@@ -205,11 +215,12 @@ export function fakeAutodesk(options: FakeAutodeskOptions = {}): FakeAutodesk {
     }
     calls.push(call);
     const index = once.findIndex((entry) => entry.match(call));
-    if (index >= 0) {
-      const [entry] = once.splice(index, 1);
-      return Promise.resolve(entry!.answer());
+    const answer = index >= 0 ? once.splice(index, 1)[0]!.answer() : route(call, url);
+    // As `fetch` does: with `redirect: 'error'` a redirect is a network error, and the next host is never asked.
+    if (answer.status >= 300 && answer.status < 400 && call.redirect === 'error') {
+      return Promise.reject(new TypeError('fetch failed'));
     }
-    return Promise.resolve(route(call, url));
+    return Promise.resolve(answer);
   }) as typeof fetch;
 
   return {
@@ -254,6 +265,7 @@ export function makeSignIn(
   return new AutodeskSignInClient({
     serviceAccount: syntheticAccount(),
     fetch: fake.fetch,
+    budgetShare: 1,
     ...options,
   });
 }

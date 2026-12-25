@@ -9,7 +9,13 @@ import {
 import { describe, expect, it } from 'vitest';
 import { AUTODESK_TOKEN_URL, autodeskUrls } from '../src/endpoints.js';
 import { fakeAutodesk, makeConnector } from './fake-autodesk.js';
-import { SYNTHETIC_LEVEL_DATA, SYNTHETIC_MANIFEST } from './fixtures.js';
+import {
+  SYNTHETIC_LEVEL_DATA,
+  SYNTHETIC_MANIFEST_BOTH,
+  SYNTHETIC_SVF_METADATA,
+  SYNTHETIC_SVF_URN,
+} from './fixtures.js';
+import { makeZip } from './zip-builder.js';
 
 /**
  * P2-29, ADR 0025 decision 2: NO CALL OF THIS PACKAGE CAN WRITE TO AUTODESK OR START A CONVERSION THERE.
@@ -47,9 +53,50 @@ const FORBIDDEN: [what: string, pattern: RegExp][] = [
   ['a job option', /generateMasterViews|x-ads-force|x-ads-derivative-format/i],
 ];
 
+/**
+ * Every place a source names an HTTP method, however it is written: `method: 'GET'`, a quoted or computed key,
+ * the shorthand `{ method }`, a spread-in `method,` on its own line, and an assignment `x.method = …`. A way that
+ * is not a plain `method: '<literal>'` shows up in the list as it is written, and the list below then fails.
+ */
+function methodsOf(files: { name: string; text: string }[]): string[] {
+  const found: string[] = [];
+  for (const { name, text } of files) {
+    // Comments are not code: a sentence about "the method" is not a request.
+    const code = text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+    for (const m of code.matchAll(/['"`[]*\bmethod\b['"`\]]*\s*([:=])\s*([^,\n;]+)/g)) {
+      found.push(`${name}: ${m[2]!.trim()}`);
+    }
+    // The shorthand property and a bare variable or parameter of that name.
+    for (const m of code.matchAll(/[{,(]\s*\bmethod\b\s*(?=[,})])/g)) {
+      found.push(`${name}: shorthand ${m[0].trim().replace(/\s+/g, ' ')}`);
+    }
+    for (const m of code.matchAll(/\b(const|let|var)\s+method\b/g)) {
+      found.push(`${name}: variable ${m[0]}`);
+    }
+  }
+  return found;
+}
+
 describe('the source of the package', () => {
+  it('the method scan catches every way of writing one', () => {
+    const one = (text: string): string[] => methodsOf([{ name: 'x.ts', text }]);
+    expect(one("fetch(url, { method: 'GET' })")).toEqual(["x.ts: 'GET' })"]);
+    expect(one("fetch(url, { 'method': verb })")).toEqual(['x.ts: verb })']);
+    expect(one('fetch(url, { ["method"]: verb })')).toEqual(['x.ts: verb })']);
+    expect(one('fetch(url, { method })')).toEqual(['x.ts: shorthand { method']);
+    expect(one('fetch(url, { headers, method })')).toEqual(['x.ts: shorthand , method']);
+    expect(one('fetch(url, {\n  headers,\n  method,\n})')).toEqual(['x.ts: shorthand , method']);
+    expect(one("const method = 'PO' + 'ST';")).toEqual([
+      "x.ts: 'PO' + 'ST'",
+      'x.ts: variable const method',
+    ]);
+    expect(one("init.method = 'POST';")).toEqual(["x.ts: 'POST'"]);
+    expect(one('// the method: a sentence\n/* method: PUT */\nconst a = 1;')).toEqual([]);
+  });
+
   it('has source files to scan', () => {
     expect(sources.map((s) => s.name).sort()).toEqual([
+      'body.ts',
       'connector.ts',
       'endpoints.ts',
       'errors.ts',
@@ -58,6 +105,7 @@ describe('the source of the package', () => {
       'index.ts',
       'mapping.ts',
       'sign-in.ts',
+      'zip.ts',
     ]);
   });
 
@@ -73,10 +121,7 @@ describe('the source of the package', () => {
   });
 
   it('sends GET everywhere, and POST once: the token exchange', () => {
-    const methods = sources.flatMap(({ name, text }) =>
-      [...text.matchAll(/\bmethod\s*:\s*([^,\n]+)/g)].map((m) => `${name}: ${m[1]!.trim()}`),
-    );
-    expect(methods.sort()).toEqual(["http.ts: 'GET'", "sign-in.ts: 'POST'"]);
+    expect(methodsOf(sources).sort()).toEqual(["http.ts: 'GET'", "sign-in.ts: 'POST'"]);
     // The POST goes to the token address, a constant, and nowhere else.
     const signIn = sources.find((s) => s.name === 'sign-in.ts')!.text;
     expect(signIn).toMatch(/this\.#fetch\(AUTODESK_TOKEN_URL,\s*\{[^}]*method: 'POST'/s);
@@ -106,7 +151,10 @@ describe('the source of the package', () => {
       'node:stream',
       'node:stream/web',
       'node:util',
+      'node:zlib',
     ]);
+    // No `import()` and no `require()`: nothing is loaded by a name the scan above cannot see.
+    expect(sources.filter(({ text }) => /\bimport\s*\(|\brequire\s*\(/.test(text))).toEqual([]);
   });
 });
 
@@ -114,7 +162,7 @@ describe('every address the package can build is a known read address', () => {
   const READ_ADDRESSES = [
     /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs$/,
     /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs\/[^/]+\/projects\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
-    /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs\/[^/]+\/projects\/[^/]+\/topFolders$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs\/[^/]+\/projects\/[^/]+\/topFolders\?projectFilesOnly=true$/,
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/folders\/[^/]+\/contents\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/items\/[^/]+\/versions\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/versions\/[^/]+$/,
@@ -174,6 +222,7 @@ describe('what the connector really sends', () => {
         'readGeoreference',
         'readOutline',
         'readRooms',
+        'readDerivativeFile',
         'nothingOf',
         'call',
       ].sort(),
@@ -182,8 +231,14 @@ describe('what the connector really sends', () => {
 
   it('runs every method and sends only GETs, plus the token exchange with data:read', async () => {
     const fake = fakeAutodesk({
-      manifests: { [IDS.rvtVersion3]: SYNTHETIC_MANIFEST },
+      // Both conversions listed: the outline read then really fetches the `.svf` pack.
+      manifests: { [IDS.rvtVersion3]: SYNTHETIC_MANIFEST_BOTH },
       levelData: { [LEVEL_DATA_URN]: SYNTHETIC_LEVEL_DATA },
+      derivativeFiles: {
+        [SYNTHETIC_SVF_URN]: makeZip([
+          { name: 'metadata.json', data: JSON.stringify(SYNTHETIC_SVF_METADATA) },
+        ]),
+      },
     });
     const connector = makeConnector(fake);
     await connector.health();
@@ -205,7 +260,7 @@ describe('what the connector really sends', () => {
     await connector.readManifest(version);
     await connector.readLevelData(version);
     await connector.readGeoreference(version);
-    await connector.readOutline(version);
+    expect(await connector.readOutline(version)).toMatchObject({ found: true });
     await connector.readRooms(version);
     // A version with no manifest: the place where a careless client would start a conversion.
     const unconverted = { externalId: IDS.pdfVersion2, project };
@@ -214,6 +269,9 @@ describe('what the connector really sends', () => {
     await connector.readOutline(unconverted);
 
     expect(fake.calls.length).toBeGreaterThan(20);
+    // Review L1: no request follows a redirect, whichever host it goes to (the token, the API, the storage).
+    expect(fake.calls.filter((c) => c.redirect !== 'error').map((c) => c.url)).toEqual([]);
+    expect(new Set(fake.calls.map((c) => c.host)).size).toBe(3);
     const notGet = fake.calls.filter((c) => c.method !== 'GET');
     expect(notGet.map((c) => [c.method, c.url])).toEqual([['POST', AUTODESK_TOKEN_URL]]);
     const form = new URLSearchParams(notGet[0]!.body);

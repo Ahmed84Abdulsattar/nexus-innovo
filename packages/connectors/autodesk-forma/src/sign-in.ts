@@ -33,6 +33,7 @@ import {
   oneFileScope,
 } from './endpoints.js';
 import { AutodeskConfigError, AutodeskRequestError, AutodeskScopeError } from './errors.js';
+import { readCapped } from './body.js';
 
 /** The environment variables of the service account, by name. Values come from `.env` or Key Vault (hard rule 10). */
 export const AUTODESK_ENV = {
@@ -137,8 +138,12 @@ export interface GetTokenOptions {
    * 15 minutes (ADR 0025 decision 6).
    */
   minValidMs?: number;
-  /** Ask Autodesk even if a cached token would do (after a 401). */
-  forceNew?: boolean;
+  /**
+   * After a 401: the access token Autodesk refused. A new one is asked for ONLY if the token in memory is still
+   * that one. If another caller has already replaced it, or is replacing it now, that newer token is used. So many
+   * requests refused at once make one exchange, not one each (the exchange is limited to 10 a minute).
+   */
+  rejectedToken?: string;
   signal?: AbortSignal;
 }
 
@@ -156,12 +161,38 @@ export interface AutodeskSignInClientOptions {
   timeoutMs?: number;
   /** How many tokens are kept (one per scope set; the API keeps one per model version). Default 500. */
   maxCachedTokens?: number;
+  /**
+   * The part of the exchange limit (10 a minute for the whole application) this PROCESS may use: more than 0, at
+   * most 1. Default 0.5: the worker and the API are two processes with one application, so each takes half (Q430).
+   */
+  budgetShare?: number;
 }
 
 const DEFAULT_REFRESH_MARGIN_MS = 5 * 60_000;
 const DEFAULT_ASSERTION_LIFE_MS = 3 * 60_000;
 const MAX_ASSERTION_LIFE_MS = 5 * 60_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** A browser never gets a token with less than this left (ADR 0025 decision 6). */
+export const VIEWER_TOKEN_MIN_VALID_MS = 15 * 60_000;
+/** A token answer is a few hundred bytes. */
+const MAX_TOKEN_ANSWER_BYTES = 64 * 1024;
+
+/** A token in memory, with the life it had when Autodesk gave it. */
+interface CachedToken extends AutodeskToken {
+  lifeMs: number;
+}
+
+/** The caller's own signal against a promise shared with other callers: an abort ends only this caller's wait. */
+function withSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void =>
+      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 
 const base64url = (value: string | Buffer): string => Buffer.from(value).toString('base64url');
 
@@ -178,8 +209,8 @@ export class AutodeskSignInClient {
   readonly #assertionLifeMs: number;
   readonly #timeoutMs: number;
   readonly #maxCachedTokens: number;
-  readonly #tokens = new Map<string, AutodeskToken>();
-  readonly #pending = new Map<string, Promise<AutodeskToken>>();
+  readonly #tokens = new Map<string, CachedToken>();
+  readonly #pending = new Map<string, Promise<CachedToken>>();
   /** The token address has its own limit (10 exchanges a minute). */
   readonly #budget: RequestBudget<'token'>;
 
@@ -218,17 +249,24 @@ export class AutodeskSignInClient {
     );
     this.#timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     this.#maxCachedTokens = Math.max(1, options.maxCachedTokens ?? 500);
-    this.#budget = new RequestBudget({ classes: { token: AUTODESK_LIMITS.token }, now: this.#now });
+    this.#budget = new RequestBudget({
+      classes: { token: AUTODESK_LIMITS.token },
+      share: options.budgetShare ?? 0.5,
+      now: this.#now,
+    });
   }
 
   /**
    * A token with the scopes asked for, from memory when one with enough life left is there, otherwise from
-   * Autodesk. Concurrent calls for the same scopes share one request. Throws `AutodeskScopeError` for a scope that
-   * is not a read scope, `AutodeskRequestError` (class `token`) when Autodesk refuses or cannot be reached, and
-   * `RequestBudgetExceededError` when the token address's own limit is used up.
+   * Autodesk. Concurrent calls for the same scopes share ONE exchange; that exchange has its own timeout and is
+   * not tied to any caller's signal, so one caller that gives up does not fail the others. Throws
+   * `AutodeskScopeError` for a scope that is not a read scope, `AutodeskRequestError` (class `token`) when Autodesk
+   * refuses or cannot be reached, or gives a token shorter than the caller needs (`token_too_short`), and
+   * `RequestBudgetExceededError` when this process's share of the exchange limit is used up.
    */
   async getToken(options: GetTokenOptions = {}): Promise<AutodeskToken> {
-    options.signal?.throwIfAborted();
+    const { signal } = options;
+    signal?.throwIfAborted();
     const scopes = [...new Set(options.scopes ?? [SCOPE_DATA_READ])].sort();
     if (scopes.length === 0 || scopes.some((scope) => !READ_SCOPE.test(scope))) {
       throw new AutodeskScopeError();
@@ -236,31 +274,56 @@ export class AutodeskSignInClient {
     const grant = options.grant ?? 'service_account';
     const cacheKey = `${grant} ${scopes.join(' ')}`;
     const need = Math.max(this.#refreshMarginMs, options.minValidMs ?? 0);
-    if (!options.forceNew) {
-      const cached = this.#tokens.get(cacheKey);
-      if (cached && cached.expiresAtMs - this.#now() > need) return { ...cached };
-      const running = this.#pending.get(cacheKey);
-      if (running) return { ...(await running) };
+    const hand = (token: CachedToken): AutodeskToken => {
+      // Autodesk's tokens live no longer than the caller needs: a new exchange would give the same. A fixed error,
+      // not an exchange on every call.
+      if (token.expiresAtMs - this.#now() <= need) {
+        throw new AutodeskRequestError('token', 'token_too_short');
+      }
+      return { accessToken: token.accessToken, expiresAtMs: token.expiresAtMs };
+    };
+
+    const cached = this.#tokens.get(cacheKey);
+    if (cached && cached.accessToken === options.rejectedToken) {
+      // Autodesk refused this one: it is not handed out again.
+      this.#tokens.delete(cacheKey);
+    } else if (cached) {
+      if (cached.expiresAtMs - this.#now() > need) return hand(cached);
+      // Still alive, and it never had the life this caller needs.
+      if (cached.lifeMs <= need && cached.expiresAtMs > this.#now()) return hand(cached);
     }
-    const request = this.#exchange(grant, scopes, options.signal).finally(() => {
-      if (this.#pending.get(cacheKey) === request) this.#pending.delete(cacheKey);
-    });
-    this.#pending.set(cacheKey, request);
-    const token = await request;
-    this.#remember(cacheKey, token);
-    return { ...token };
+    let running = this.#pending.get(cacheKey);
+    if (!running) {
+      const request = this.#exchange(grant, scopes)
+        .then((token) => {
+          this.#remember(cacheKey, token);
+          return token;
+        })
+        .finally(() => {
+          if (this.#pending.get(cacheKey) === request) this.#pending.delete(cacheKey);
+        });
+      // Every caller may have left (aborted) before it ends: its failure is then nobody's to handle.
+      request.catch(() => undefined);
+      this.#pending.set(cacheKey, request);
+      running = request;
+    }
+    return hand(await withSignal(running, signal));
   }
 
   /**
-   * The token a browser gets for one file version, by the configured choice (ADR 0025 decision 7). The caller (the
-   * API, P2-38) passes `minValidMs` of 15 minutes.
+   * The token a browser gets for one file version, by the configured choice (ADR 0025 decision 7). It has at least
+   * 15 minutes left unless the caller asks for another minimum (ADR 0025 decision 6).
    */
   getViewerToken(
     choice: ViewerTokenChoice,
     versionUrn: string,
-    options: Pick<GetTokenOptions, 'minValidMs' | 'forceNew' | 'signal'> = {},
+    options: Pick<GetTokenOptions, 'minValidMs' | 'rejectedToken' | 'signal'> = {},
   ): Promise<AutodeskToken> {
-    return this.getToken({ ...viewerTokenRequest(choice, versionUrn), ...options });
+    return this.getToken({
+      minValidMs: VIEWER_TOKEN_MIN_VALID_MS,
+      ...viewerTokenRequest(choice, versionUrn),
+      ...options,
+    });
   }
 
   /** Forgets every cached token (for example after a 401 on a token that used to work). */
@@ -277,7 +340,7 @@ export class AutodeskSignInClient {
     return 'AutodeskSignInClient {}';
   }
 
-  #remember(cacheKey: string, token: AutodeskToken): void {
+  #remember(cacheKey: string, token: CachedToken): void {
     const now = this.#now();
     for (const [key, cached] of this.#tokens) {
       if (cached.expiresAtMs <= now) this.#tokens.delete(key);
@@ -313,13 +376,12 @@ export class AutodeskSignInClient {
     return `${signingInput}.${base64url(signature)}`;
   }
 
+  /** One exchange. It takes no caller's signal: it is shared, and it has its own timeout. */
   async #exchange(
     grant: 'service_account' | 'two_legged',
     scopes: readonly string[],
-    signal: AbortSignal | undefined,
-  ): Promise<AutodeskToken> {
-    signal?.throwIfAborted();
-    await this.#budget.acquire('token', signal ? { signal } : {});
+  ): Promise<CachedToken> {
+    await this.#budget.acquire('token');
     const startedAt = this.#now();
     // Form fields. `scope` in the form is the space-separated list (OAuth); for the assertion exchange the scopes
     // are also inside the assertion. VERIFY IN P2-41a (Q496): the exact form of the assertion exchange.
@@ -332,68 +394,79 @@ export class AutodeskSignInClient {
           }
         : { grant_type: GRANT_CLIENT_CREDENTIALS, scope: scopes.join(' ') },
     );
-    const timeout = AbortSignal.timeout(this.#timeoutMs);
-    let response: Response;
+    const timer = new AbortController();
+    const handle = setTimeout(() => timer.abort(), this.#timeoutMs);
+    handle.unref?.();
     try {
-      response = await this.#fetch(AUTODESK_TOKEN_URL, {
-        // The only request of this package that is not a GET. It creates a token and changes nothing at Autodesk.
-        method: 'POST',
-        headers: {
-          // `Basic base64(client_id:client_secret)`, as the token page asks.
-          authorization: `Basic ${Buffer.from(`${this.#clientId}:${this.#clientSecret}`).toString('base64')}`,
-          'content-type': 'application/x-www-form-urlencoded',
-          accept: 'application/json',
-        },
-        body: form.toString(),
-        redirect: 'error',
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-    } catch {
-      signal?.throwIfAborted();
-      // The transport's error is dropped: it can hold the request.
-      throw new AutodeskRequestError('token', timeout.aborted ? 'timeout' : 'unreachable');
+      let response: Response;
+      try {
+        response = await this.#fetch(AUTODESK_TOKEN_URL, {
+          // The only request of this package that is not a GET. It creates a token and changes nothing at Autodesk.
+          method: 'POST',
+          headers: {
+            // `Basic base64(client_id:client_secret)`, as the token page asks.
+            authorization: `Basic ${Buffer.from(`${this.#clientId}:${this.#clientSecret}`).toString('base64')}`,
+            'content-type': 'application/x-www-form-urlencoded',
+            accept: 'application/json',
+          },
+          body: form.toString(),
+          redirect: 'error',
+          signal: timer.signal,
+        });
+      } catch {
+        // The transport's error is dropped: it can hold the request.
+        throw new AutodeskRequestError('token', timer.signal.aborted ? 'timeout' : 'unreachable');
+      }
+      if (!response.ok) {
+        const status = response.status;
+        if (status === 429) {
+          this.#budget.noteRateLimited('token', response.headers.get('retry-after'));
+        }
+        // The body is never read into an error: it can repeat what was sent.
+        await response.body?.cancel().catch(() => undefined);
+        throw new AutodeskRequestError(
+          'token',
+          status === 429
+            ? 'rate_limited'
+            : status === 401 || status === 400
+              ? 'auth'
+              : status === 403
+                ? 'forbidden'
+                : status >= 500
+                  ? 'server'
+                  : 'bad_request',
+          status,
+        );
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse((await readCapped(response, MAX_TOKEN_ANSWER_BYTES)).toString('utf8'));
+      } catch {
+        throw new AutodeskRequestError(
+          'token',
+          timer.signal.aborted ? 'timeout' : 'invalid_answer',
+          response.status,
+        );
+      }
+      const { access_token: accessToken, expires_in: expiresIn } = (body ?? {}) as {
+        access_token?: unknown;
+        expires_in?: unknown;
+      };
+      if (
+        typeof accessToken !== 'string' ||
+        accessToken === '' ||
+        typeof expiresIn !== 'number' ||
+        !Number.isFinite(expiresIn) ||
+        expiresIn <= 0
+      ) {
+        throw new AutodeskRequestError('token', 'invalid_answer', response.status);
+      }
+      const lifeMs = Math.floor(expiresIn * 1000);
+      // Counted from before the request was sent: the safe side.
+      return { accessToken, expiresAtMs: startedAt + lifeMs, lifeMs };
+    } finally {
+      clearTimeout(handle);
     }
-    if (!response.ok) {
-      const status = response.status;
-      if (status === 429)
-        this.#budget.noteRateLimited('token', response.headers.get('retry-after'));
-      // The body is never read into an error: it can repeat what was sent.
-      await response.body?.cancel().catch(() => undefined);
-      throw new AutodeskRequestError(
-        'token',
-        status === 429
-          ? 'rate_limited'
-          : status === 401 || status === 400
-            ? 'auth'
-            : status === 403
-              ? 'forbidden'
-              : status >= 500
-                ? 'server'
-                : 'bad_request',
-        status,
-      );
-    }
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      throw new AutodeskRequestError('token', 'invalid_answer', response.status);
-    }
-    const { access_token: accessToken, expires_in: expiresIn } = (body ?? {}) as {
-      access_token?: unknown;
-      expires_in?: unknown;
-    };
-    if (
-      typeof accessToken !== 'string' ||
-      accessToken === '' ||
-      typeof expiresIn !== 'number' ||
-      !Number.isFinite(expiresIn) ||
-      expiresIn <= 0
-    ) {
-      throw new AutodeskRequestError('token', 'invalid_answer', response.status);
-    }
-    // Counted from before the request was sent: the safe side.
-    return { accessToken, expiresAtMs: startedAt + Math.floor(expiresIn * 1000) };
   }
 }
 

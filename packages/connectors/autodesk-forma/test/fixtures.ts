@@ -126,6 +126,64 @@ export const SYNTHETIC_MANIFEST_SVF = {
   ],
 };
 
+export const SYNTHETIC_SVF_URN =
+  'urn:adsk.viewing:fs.file:c3ludGhldGlj/output/Resource/3D View/{3D} 1/{3D}.svf';
+
+/**
+ * A manifest that lists BOTH conversions, SVF2 and SVF: the case in which the bounding box can be read with no
+ * job (Q505, option A). Whether Forma ever lists an SVF output is for the spike (P2-41a).
+ */
+export const SYNTHETIC_MANIFEST_BOTH = {
+  ...SYNTHETIC_MANIFEST,
+  derivatives: [
+    ...SYNTHETIC_MANIFEST.derivatives,
+    {
+      name: 'Synthetic-Architecture.rvt',
+      outputType: 'svf',
+      status: 'success',
+      progress: 'complete',
+      children: [
+        {
+          guid: 'syn-svf-3d-guid',
+          type: 'geometry',
+          role: '3d',
+          name: '{3D}',
+          viewableID: 'syn-svf-3d-viewable',
+          status: 'success',
+          children: [
+            { guid: 'syn-svf-view', type: 'view', role: '3d', name: '{3D}', status: 'success' },
+            {
+              guid: 'syn-svf-graphics',
+              type: 'resource',
+              role: 'graphics',
+              mime: 'application/autodesk-svf',
+              urn: SYNTHETIC_SVF_URN,
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+/**
+ * `metadata.json` of an `.svf` pack. MADE UP: the field names are the ones the SVF format is known by, and no
+ * Autodesk reference page lists them. P2-41a replaces this with what a real model gives (Q505).
+ */
+export const SYNTHETIC_SVF_METADATA = {
+  version: '1.0',
+  metadata: {
+    'world bounding box': { minXYZ: [-120.5, -80.25, -4], maxXYZ: [95.75, 60, 88.5] },
+    'world up vector': { XYZ: [0, 0, 1] },
+    'distance unit': { type: 'string', value: 'foot' },
+    georeference: { positionLL84: [55.2708, 25.2048, 0], refPointLMV: [10, 20, 0] },
+    'custom values': {
+      angleToTrueNorth: 12.5,
+      refPointTransform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 12.5, -3.25, 0],
+    },
+  },
+};
+
 /** `AECModelData.json`, shaped like the sample of Autodesk's article. The unit of the numbers is not stated. */
 export const SYNTHETIC_LEVEL_DATA = {
   version: '1.0',
