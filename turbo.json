@@ -16,6 +16,7 @@
     },
     "test:perf": {
       "dependsOn": ["^build"],
+      "cache": false,
       "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL"]
     },
     "dev": {

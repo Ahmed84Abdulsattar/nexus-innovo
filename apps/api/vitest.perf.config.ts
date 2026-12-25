@@ -6,11 +6,10 @@ import { nest } from '@nexus/config/vitest';
  * One file at a time, and nothing else running: each file seeds a large data set and compares a p95 with a limit, so
  * another file on the same cores and the same PostgreSQL server would be measured with it (docs/14).
  */
-export default mergeConfig(
+const config = mergeConfig(
   nest,
   defineConfig({
     test: {
-      include: ['test/**/*-perf.test.ts'],
       fileParallelism: false,
       testTimeout: 30_000,
       // Seeding 1,000,000 events takes about a minute on the CI machine; the files set their own longer limits.
@@ -18,3 +17,8 @@ export default mergeConfig(
     },
   }),
 );
+// Set after the merge: mergeConfig adds arrays together, so an `include` given above would be added to the preset's
+// `test/**/*.test.ts` and every test file of the package would run here.
+config.test = { ...config.test, include: ['test/**/*-perf.test.ts'] };
+
+export default config;
