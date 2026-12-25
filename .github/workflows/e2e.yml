@@ -1,0 +1,113 @@
+name: e2e
+
+# The three Playwright suites of apps/web (docs/14 "Browser tests in CI"), on the same triggers as ci.yml:
+#   mock  `test:e2e`      e2e/      the app on its MSW mocks (or page.route), no API and no database;
+#   nav   `test:e2e:nav`  e2e-nav/  the dev sign-in picker with page.route mocks, no API and no database;
+#   api   `test:e2e:api`  e2e-api/  the real API (AUTH_MODE=dev) on a seeded PostgreSQL 16, MSW off.
+# No suite starts the worker and none calls DATOMS: DATOMS_LIVE is never set here. There is no secret in this file
+# and it reads none. There is no ArcGIS key either, so the specs that need a real basemap skip (map.spec.ts) and the
+# keyless ones run.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.suite.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - { name: mock, script: 'test:e2e', args: '' }
+          - { name: nav, script: 'test:e2e:nav', args: '' }
+          - { name: api, script: 'test:e2e:api', args: '' }
+    # A throw-away PostgreSQL 16, the same image as ci.yml. Only the api suite uses it; the other two ignore it
+    # (one job definition for the three suites is worth the few seconds it takes to start).
+    # The superuser is `nexus` with trust authentication, as in docker-compose.yml: the suite connects as
+    # postgres://nexus@localhost:5432 without a password (apps/web/e2e-api/db.ts refuses any other URL), and the API
+    # signs in as `nexus_api_local`, a login the seed creates without a password. Safe only because this container
+    # lives for one job.
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+          TZ: UTC
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexus -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The HTML report is written, never opened or served.
+      PLAYWRIGHT_HTML_OPEN: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Vite and the API (run from source) import the built workspace packages (shared, db, connectors).
+      - name: Build the workspace packages the web app and the API import
+        run: pnpm turbo run build "--filter=@nexus/web^..." "--filter=@nexus/api^..."
+      # The browser download is cached by the Playwright version; its system libraries are not, so they are
+      # installed on every run (`install-deps`, about 20 s).
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm --filter @nexus/web exec playwright --version | tr -dc '0-9.')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      - name: Install Chromium with its system libraries
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @nexus/web exec playwright install --with-deps chromium
+      - name: Install the system libraries of Chromium
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm --filter @nexus/web exec playwright install-deps chromium
+      # Without PostgreSQL the api suite skips every spec and would pass with nothing checked
+      # (playwright.api.config.ts: "the real-API specs skip"). That is right on a laptop and wrong here.
+      - name: PostgreSQL answers as nexus
+        if: matrix.suite.name == 'api'
+        run: psql "postgres://nexus@localhost:5432/postgres" -v ON_ERROR_STOP=1 -c 'SELECT version()'
+      # The configs start what they need (`webServer`): Vite, and for the api suite also the API, after the config
+      # has created, migrated and seeded the run's own database (`pnpm db:migrate`, `pnpm db:seed`, APP_ENV=local).
+      # Traces are off in the configs because a real ArcGIS key would be in the tile URLs. There is no key here, so
+      # a trace is kept for every failed test. `--forbid-only` fails the run on a `test.only` left behind.
+      - name: Playwright (${{ matrix.suite.name }})
+        env:
+          E2E_SCRIPT: ${{ matrix.suite.script }}
+          E2E_ARGS: ${{ matrix.suite.args }}
+        # The script and the arguments come from the fixed matrix above, never from the event.
+        run: >-
+          pnpm --filter @nexus/web run "$E2E_SCRIPT"
+          --forbid-only --trace=retain-on-failure --reporter=list,github,html $E2E_ARGS
+      - name: Upload the HTML report and the traces
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-${{ matrix.suite.name }}
+          path: |
+            apps/web/playwright-report/
+            apps/web/e2e/results/
+            apps/web/e2e-nav/results/
+            apps/web/e2e-api/results/
+          if-no-files-found: ignore
+          retention-days: 7
