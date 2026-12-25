@@ -11,6 +11,7 @@ import type {
   ZoneWorkerInsert,
   ZoneWorkerUpdate,
 } from '../src/index.js';
+import { bimProviderRefJson } from '../src/index.js';
 
 const ID = '00000000-0000-4000-8000-000000000001';
 
@@ -27,7 +28,8 @@ describe('bim and spatial write types (compile-time)', () => {
       project_id: ID,
       version_no: 1,
       source_version_id: 'v1',
-      delivery: 'none',
+      delivery: 'aps_viewable',
+      provider_ref: bimProviderRefJson({ urn: 'dXJu', region: 'EMEA' }),
     };
     const ready: BimModelVersionWorkerUpdate = { status: 'ready', ready_at: new Date() };
     const shape: BuildingShapeWorkerUpdate = {
@@ -59,7 +61,11 @@ describe('bim and spatial write types (compile-time)', () => {
     // @ts-expect-error a new version is always syncing
     const born: BimModelVersionWorkerInsert = { ...version, status: 'ready' };
     // @ts-expect-error a version's source id is required
-    const noSource: BimModelVersionWorkerInsert = { model_id: ID, project_id: ID, version_no: 1, delivery: 'none' };
+    const noSource: BimModelVersionWorkerInsert = { model_id: ID, project_id: ID, version_no: 1, delivery: 'aps_viewable', provider_ref: '{}' };
+    // @ts-expect-error the only delivery is the Autodesk viewer
+    const oldKind: BimModelVersionWorkerInsert = { ...version, delivery: 'none' };
+    // @ts-expect-error a version always says where Autodesk keeps the viewable
+    const noRef: BimModelVersionWorkerInsert = { model_id: ID, project_id: ID, version_no: 1, source_version_id: 'v1', delivery: 'aps_viewable' };
     // @ts-expect-error the admin states are gone
     const published: BimModelVersionWorkerUpdate = { status: 'published' };
     // @ts-expect-error what was read from the source never changes
@@ -76,8 +82,10 @@ describe('bim and spatial write types (compile-time)', () => {
     const noKey: ZoneWorkerInsert = { project_id: ID, name: 'x' };
     // @ts-expect-error a building of another source is not the worker's
     const other: BuildingWorkerInsert = { project_id: ID, name: 'x', source_system: 'datoms', external_id: 'x' };
-    expect([badKind, backdated, moved, noModelKey, pointer, notRead, born, noSource, published, swapped, drawn, renamed, legacy, zoneMoved, noKey, other]).toHaveLength(
-      16,
+    expect([badKind, backdated, moved, noModelKey, pointer, notRead, born, noSource, oldKind, noRef, published, swapped, drawn, renamed, legacy, zoneMoved, noKey, other]).toHaveLength(
+      18,
     );
+    // The JSON text holds the two keys and nothing else, whatever the object carried.
+    expect(JSON.parse(bimProviderRefJson({ urn: 'dXJu', region: 'EMEA', token: 'x' } as never))).toEqual({ urn: 'dXJu', region: 'EMEA' });
   });
 });

@@ -2,7 +2,7 @@ import type { Insertable, Updateable } from 'kysely';
 import type { BimModel, BimModelVersion, CoreBuilding, CoreLevel, CoreZone } from './types.js';
 
 /**
- * What the worker may write to the model registry (schema `bim`, migration 0029) and to the spatial tables
+ * What the worker may write to the model registry (schema `bim`, migrations 0029 and 0031) and to the spatial tables
  * (migration 0028); docs/06 section 3 items 21 and 22. ADR 0026: these are read copies that the worker fills from the
  * model. The API has SELECT only on all of them, so there is no API write type. The column grants and the triggers
  * `model_guard`, `model_version_guard` and `spatial_source_guard` refuse anything else at run time (42501); these
@@ -26,13 +26,30 @@ export type BimModelWorkerInsert = Pick<
 };
 export type BimModelWorkerUpdate = Pick<Updateable<BimModel>, 'building_id' | 'name' | 'retired_at'>;
 
-/** A new version is always `syncing`: there is no `status` here. What was read from the source never changes afterwards. */
+/**
+ * `provider_ref` of a version: where Autodesk keeps the viewable (`apsProviderRefSchema` of @nexus/shared, and the
+ * CHECK `model_version_provider_ref_chk` of migration 0031). Never a token.
+ */
+export interface BimProviderRef {
+  urn: string;
+  region: string;
+}
+
+/**
+ * A new version is always `syncing`: there is no `status` here. What was read from the source never changes
+ * afterwards. The delivery is the Autodesk viewer, and `provider_ref` is required: pass it as JSON text
+ * (`JSON.stringify` of a `BimProviderRef`), as the pg driver wants a jsonb value.
+ */
 export type BimModelVersionWorkerInsert = Pick<
   Insertable<BimModelVersion>,
-  'id' | 'model_id' | 'project_id' | 'version_no' | 'source_version_id' | 'provider_ref'
+  'id' | 'model_id' | 'project_id' | 'version_no' | 'source_version_id'
 > & {
-  delivery: 'arcgis_scene_layer' | 'blob_glb' | 'none';
+  delivery: 'aps_viewable';
+  provider_ref: string;
 };
+/** The JSON text of a `provider_ref`, with exactly its two keys. */
+export const bimProviderRefJson = (ref: BimProviderRef): string =>
+  JSON.stringify({ urn: ref.urn, region: ref.region });
 /**
  * The steps of the sync: `syncing` to `ready`, `failed` or `retired`; `failed` back to `syncing` or to `retired`;
  * `ready` to `superseded` or `retired`; `superseded` to `ready` (the newest version is gone from the source) or

@@ -2042,9 +2042,10 @@ WHERE a.retired_at IS NULL
 -- Rows are retired, never deleted.
 -- status: syncing -> ready | failed | retired;  failed -> syncing | retired;  ready -> superseded | retired;
 -- superseded -> ready | retired. 'ready' is the current version of its model (at most one).
--- delivery: 'arcgis_scene_layer', 'blob_glb' or 'none' until the Autodesk route ('aps_viewable', ADR 0025) is added by
--- a later migration, which replaces model_version_delivery_chk and model_version_provider_ref_chk.
--- provider_ref holds a credential NAME and never a token or a secret: only its four keys are accepted.
+-- delivery: 'aps_viewable' only, the Autodesk viewer (ADR 0025; migration 0031_bim_delivery). The kinds of 0029 are
+-- gone: 'blob_glb' and 'none' by ADR 0026, 'arcgis_scene_layer' until route A1 is built (P2-21).
+-- provider_ref is required: where Autodesk keeps the viewable, exactly {"urn", "region"} (apsProviderRefSchema of
+-- @nexus/shared). Never a token or a secret: no other key is accepted.
 -- The current version of a model is its one 'ready' version (model_version_current_uq); bim.model has no pointer.
 -- The guards apply to service sessions only (members of nexus_api or nexus_worker that are not members of
 -- nexus_migrator; current_user or session_user): only the worker writes a model or a version, a version only by the
@@ -2083,7 +2084,7 @@ CREATE TABLE bim.model_version (
                      CONSTRAINT model_version_status_chk
                      CHECK (status IN ('syncing', 'ready', 'failed', 'superseded', 'retired')),
   delivery           text NOT NULL
-                     CONSTRAINT model_version_delivery_chk CHECK (delivery IN ('arcgis_scene_layer', 'blob_glb', 'none')),
+                     CONSTRAINT model_version_delivery_chk CHECK (delivery IN ('aps_viewable')),
   provider_ref       jsonb,
   failure_reason     text CONSTRAINT model_version_failure_reason_chk CHECK (failure_reason ~ '^[a-z0-9_]{1,64}$'),
   created_at         timestamptz NOT NULL DEFAULT now(),
@@ -2093,13 +2094,19 @@ CREATE TABLE bim.model_version (
   CONSTRAINT model_version_model_source_key UNIQUE (model_id, source_version_id),
   CONSTRAINT model_version_id_project_key UNIQUE (id, project_id),   -- target of core.building.shape_source_version_id
   CONSTRAINT model_version_model_project_fk FOREIGN KEY (model_id, project_id) REFERENCES bim.model (id, project_id),
-  -- A scene layer version names where the layer is hosted, with these keys only; every other version has none.
+  -- Where Autodesk keeps the viewable: exactly "urn" and "region" (apsProviderRefSchema of @nexus/shared). Required.
+  -- coalesce: a missing key gives NULL, which a CHECK would let through.
   CONSTRAINT model_version_provider_ref_chk CHECK (
-    CASE
-      WHEN delivery <> 'arcgis_scene_layer' THEN provider_ref IS NULL
-      WHEN provider_ref IS NULL OR jsonb_typeof(provider_ref) <> 'object' THEN false
-      ELSE provider_ref - ARRAY['host', 'itemId', 'serviceUrl', 'credentialRef'] = '{}'::jsonb
-    END
+    coalesce(
+      jsonb_typeof(provider_ref) = 'object'
+      AND provider_ref - ARRAY['urn', 'region'] = '{}'::jsonb
+      AND jsonb_typeof(provider_ref -> 'urn') = 'string'
+      AND jsonb_typeof(provider_ref -> 'region') = 'string'
+      AND char_length(provider_ref ->> 'urn') BETWEEN 1 AND 2000
+      AND (provider_ref ->> 'urn') ~ '^[A-Za-z0-9_-]+$'
+      AND char_length(provider_ref ->> 'region') BETWEEN 1 AND 20,
+      false
+    )
   ),
   CONSTRAINT model_version_ready_chk CHECK (status NOT IN ('ready', 'superseded') OR ready_at IS NOT NULL),
   CONSTRAINT model_version_retired_chk CHECK ((status = 'retired') = (retired_at IS NOT NULL)),
@@ -2265,7 +2272,9 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('events.bell_categories',         '["fault","violation","maintenance"]', 'The DATOMS event categories the header bell counts as unread, matched exactly as stored (Q88, Ahmed 2026-12-04). The Notifications list always shows every category. A JSON array of 1 to 20 texts of 1 to 64 characters; anything else falls back to these three. Read by the API.'),
   ('data_issue.max_per_user_per_hour', '10', 'The most data issue reports one user may send in a rolling hour (429 above). 1 to 100. Deploy-only (ADR 0016).'),
   ('data_issue.max_per_user_per_day',  '30', 'The most data issue reports one user may send in a rolling 24 hours (429 above). 1 to 1,000, and at least data_issue.max_per_user_per_hour. Deploy-only (ADR 0016).'),
-  ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).');
+  ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).'),
+  ('bim.delivery_allowed', '["aps_viewable"]', 'The delivery kinds the model sync may make. Only aps_viewable (the Autodesk viewer, ADR 0025 and ADR 0026). Deploy-only.'),
+  ('bim.autodesk_token_timeout_ms', '5000', 'How long the API waits for a viewer token from Autodesk before it answers 503 model_host_unavailable (milliseconds). Deploy-only (ADR 0025).');
 
 -- The documented DATOMS status labels (21 Oct 2026 reference) and their colour bucket (migration 0014, Q78 (a)).
 -- The label is stored and shown exactly as reported; this only picks the colour. Never a label list in code.

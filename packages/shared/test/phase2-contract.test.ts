@@ -1020,6 +1020,50 @@ describe('bim: models and their delivery to the viewer', () => {
       refuses(shared.apsProviderRefSchema, { ...providerRef, urn });
       refuses(shared.modelAccessApsSchema, { ...aps, urn });
     }
+    // The provider_ref values of the database test (db/test/bim.test.ts, migration 0031_bim_delivery): the CHECK
+    // model_version_provider_ref_chk takes the first four and refuses the rest. Change the two lists together.
+    const ARCGIS_REF = {
+      host: 'online',
+      itemId: '0'.repeat(32),
+      serviceUrl: 'https://example.invalid/layer',
+      credentialRef: 'arcgis-p1',
+    };
+    const APS_REF = { urn: 'dXJuOlNZTlRIRVRJQy1OT1QtQS1SRUFMLVVSTg', region: 'EMEA' };
+    const databaseRefs: unknown[] = [
+      APS_REF,
+      { urn: 'a', region: 'x' },
+      { urn: 'A-b_9', region: 'US' },
+      { urn: 'x'.repeat(2000), region: 'r'.repeat(20) },
+      null,
+      {},
+      [],
+      'dXJu',
+      7,
+      { urn: APS_REF.urn },
+      { region: 'EMEA' },
+      { ...APS_REF, token: 'not-a-token' },
+      { ...APS_REF, credentialRef: 'x' },
+      ARCGIS_REF,
+      { urn: '', region: 'EMEA' },
+      { urn: APS_REF.urn, region: '' },
+      { urn: 'x'.repeat(2001), region: 'EMEA' },
+      { urn: APS_REF.urn, region: 'r'.repeat(21) },
+      { urn: 7, region: 'EMEA' },
+      { urn: APS_REF.urn, region: null },
+      { urn: null, region: 'EMEA' },
+      { urn: 'dXJu=', region: 'EMEA' },
+      { urn: 'dXJu+', region: 'EMEA' },
+      { urn: 'dXJu/x', region: 'EMEA' },
+      { urn: 'urn:adsk.wipprod:fs.file:vf.x?version=1', region: 'EMEA' },
+      { urn: 'dX Ju', region: 'EMEA' },
+      { urn: 'dXJu\n', region: 'EMEA' },
+      { urn: '\ndXJu', region: 'EMEA' },
+    ];
+    databaseRefs.forEach((ref, index) => {
+      expect(shared.apsProviderRefSchema.safeParse(ref).success, `value ${String(index)}`).toBe(
+        index < 4,
+      );
+    });
     // The access answer is exactly: the kind, the version, the provider_ref, a token and its expiry.
     expect(Object.keys(shared.modelAccessApsSchema.shape)).toEqual([
       'delivery',
