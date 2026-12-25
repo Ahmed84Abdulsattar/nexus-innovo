@@ -1,9 +1,14 @@
 import { memo, useEffect, useRef } from 'react';
-import type { components } from '../../../api/schema';
+import type { ProjectItem as SharedProjectItem } from '@nexus/shared';
 import { orDash, placeOf } from '../format';
 import { StateTag } from './StateTag';
 
-export type ProjectItem = components['schemas']['ProjectPageDto_Output']['items'][number];
+/**
+ * A project as `useProjectList` returns it: the phase 1 item (`projectPageSchema`). The API also sends the phase 2
+ * live fields (`live`, `lastDataAt`, `liveSources`, P2-03); this screen starts reading them in F-1, with
+ * `projectLivePageSchema`.
+ */
+export type ProjectItem = SharedProjectItem;
 
 function ProjectRowBase({
   project,

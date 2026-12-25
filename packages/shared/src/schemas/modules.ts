@@ -197,9 +197,13 @@ export const projectOverviewHeaderSchema = projectDetailSchema
     state: true,
     district: true,
     emirate: true,
-    clientName: true,
-    consultantName: true,
-    managerName: true,
+  })
+  // The same three fields as the project detail. Written as a union with a length bound because they sit below
+  // the top level of the answer here: that renders as `anyOf` in OpenAPI (see apps/api common/http/dto.ts).
+  .extend({
+    clientName: orNull(boundedText),
+    consultantName: orNull(boundedText),
+    managerName: orNull(boundedText),
   })
   .extend(
     projectItemSchema.pick({ latitude: true, longitude: true, equipmentCount: true }).partial()

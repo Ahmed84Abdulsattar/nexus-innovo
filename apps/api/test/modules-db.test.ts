@@ -70,13 +70,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     /** The same application, but the energy summary throws. */
     let brokenApp: NestFastifyApplication;
     const tokens: Record<string, string> = {};
+    /** The broken application signs its own dev tokens. */
+    const brokenTokens: Record<string, string> = {};
     let counter = 0;
 
     const getFrom = (target: NestFastifyApplication) => (url: string, user: string) =>
       target.inject({
         method: 'GET',
         url,
-        headers: { authorization: `Bearer ${tokens[user]}` },
+        headers: {
+          authorization: `Bearer ${(target === brokenApp ? brokenTokens : tokens)[user]}`,
+        },
       });
     const get = (url: string, user = 'viewer') => getFrom(app)(url, user);
 
@@ -299,6 +303,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           summary: () => Promise.reject(new Error('the energy summary is broken on purpose')),
         },
       ]);
+      const res = await brokenApp.inject({
+        method: 'POST',
+        url: '/v1/dev/token',
+        payload: { user: 'viewer' },
+      });
+      brokenTokens['viewer'] = res.json<{ accessToken: string }>().accessToken;
     }, 180_000);
 
     afterAll(async () => {
@@ -810,8 +820,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(plan).toMatch(/core\.project_module/);
           // The module rows of each project are found through the primary key, not by walking the table per row.
           expect(plan).toMatch(
-            /Index (Only )?Scan using project_module_pkey on core\.project_module/,
+            /Index (Only )?Scan using project_module_pkey on core\.project_module|Bitmap Index Scan on project_module_pkey/,
           );
+          expect(plan).not.toMatch(/Seq Scan on core\.project_module/);
         }
         console.log(
           `\nP2-03 plan of GET /v1/projects (limit 500, ${PROJECTS} projects):\n${plans[0]}`,

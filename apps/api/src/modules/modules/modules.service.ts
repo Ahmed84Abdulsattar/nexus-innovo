@@ -13,6 +13,11 @@ import { MODULE_NAMES, MODULE_TAB_ORDER } from './module-catalogue.js';
 import { MODULE_SUMMARY_PROVIDERS, type ModuleSummaryProvider } from './module-summaries.js';
 import { MODULES_REPOSITORY, type ModulesRepository } from './modules.repository.js';
 
+/** The length bound of the header's text fields (`projectOverviewHeaderSchema`): one long stored value cannot fail the answer. */
+const MAX_HEADER_TEXT = 600;
+const clip = (value: string | null): string | null =>
+  value === null ? null : value.slice(0, MAX_HEADER_TEXT);
+
 interface Listing {
   feeds: ModuleFeed[];
   staleAfterSeconds: number;
@@ -100,9 +105,9 @@ export class ModulesService {
         state: project.state,
         district: project.district,
         emirate: project.emirate,
-        clientName: project.clientName,
-        consultantName: project.consultantName,
-        managerName: project.managerName,
+        clientName: clip(project.clientName),
+        consultantName: clip(project.consultantName),
+        managerName: clip(project.managerName),
         latitude: project.latitude,
         longitude: project.longitude,
         equipmentCount: project.equipmentCount,
