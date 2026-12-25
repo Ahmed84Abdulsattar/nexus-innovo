@@ -75,6 +75,36 @@ export interface AssetCounts {
   byStatus: StatusLine[];
 }
 
+/** The two asset counts of the overview, from one statement. */
+export interface ProjectAssetCounts {
+  /** Every physical asset that is not retired (ADR 0009): the `equipment` module. Energy assets are in it too. */
+  equipment: AssetCounts;
+  /** Those whose asset type has category `energy`: the `energy` module. */
+  energy: AssetCounts;
+}
+
+/** The project fields of the overview header, as stored (the service clips the text). */
+export interface OverviewHeaderRow {
+  id: string;
+  name: string;
+  code: string | null;
+  state: string;
+  district: string | null;
+  emirate: string | null;
+  clientName: string | null;
+  consultantName: string | null;
+  managerName: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  equipmentCount: number;
+}
+
+export interface OverviewRead {
+  header: OverviewHeaderRow;
+  /** The project's module rows that are not retired. */
+  feeds: ModuleFeed[];
+}
+
 /**
  * Reads of `core.project_module` and of the small figures of the overview. The API only reads this table (ADR 0026:
  * the worker writes it). Every query goes through `withProjectScope` (CLAUDE.md rule 6).
@@ -84,12 +114,20 @@ export interface ModulesRepository {
   /** The project's module rows that are not retired; null when the project does not exist, is retired or is out of scope. */
   feeds(access: AccessContext, projectId: string): Promise<ModuleFeed[] | null>;
   /**
-   * The project's physical assets that are not retired (ADR 0009), counted by stored status label. `energyOnly`
-   * keeps the assets whose type has category `energy`: the two definitions of the worker's freshness step
-   * (docs/06 section 3 item 20), so a module and its figure are about the same assets.
+   * The header of the overview and the project's module rows in ONE statement: only what the header shows (no
+   * source sites, no boundary), so the overview does not pay for the project detail. Null as `feeds`.
    */
-  assetCounts(access: AccessContext, projectId: string, energyOnly: boolean): Promise<AssetCounts>;
+  overview(access: AccessContext, projectId: string): Promise<OverviewRead | null>;
+  /**
+   * The project's physical assets that are not retired (ADR 0009), counted by stored status label, in ONE
+   * statement for both modules: all of them (`equipment`) and those whose type has category `energy` (`energy`).
+   * These are the two definitions of the worker's freshness step (docs/06 section 3 item 20), so a module and its
+   * figure are about the same assets.
+   */
+  assetCounts(access: AccessContext, projectId: string): Promise<ProjectAssetCounts>;
 }
+
+const num = (value: string | null): number | null => (value === null ? null : Number(value));
 
 @Injectable()
 export class PostgresModulesRepository implements ModulesRepository {
@@ -113,12 +151,60 @@ export class PostgresModulesRepository implements ModulesRepository {
     return row ? parseFeeds(row.feeds) : null;
   }
 
-  async assetCounts(
-    access: AccessContext,
-    projectId: string,
-    energyOnly: boolean,
-  ): Promise<AssetCounts> {
-    let query = withProjectScope(
+  async overview(access: AccessContext, projectId: string): Promise<OverviewRead | null> {
+    const r = await withProjectScope(
+      this.db
+        .selectFrom('core.project as p')
+        .leftJoin('core.district as d', 'd.id', 'p.district_id')
+        .where('p.id', '=', projectId)
+        .where('p.retired_at', 'is', null),
+      access,
+      'p.id',
+    )
+      .select([
+        'p.id',
+        'p.name',
+        'p.code',
+        'p.state',
+        'd.name as district_name',
+        'd.emirate',
+        'p.client_name',
+        'p.consultant_name',
+        'p.manager_name',
+        'p.latitude',
+        'p.longitude',
+        // The same count as the project list and detail (`projects.repository.ts`): physical, not retired (ADR 0009).
+        sql<number>`(
+          SELECT count(*)::int FROM core.asset a
+           WHERE a.project_id = p.id AND a.kind = 'physical' AND a.retired_at IS NULL)`.as(
+          'equipment_count',
+        ),
+        moduleFeedsJson(sql.ref('p.id'), false).as('feeds'),
+      ])
+      .executeTakeFirst();
+    if (!r) return null;
+    return {
+      header: {
+        id: r.id,
+        name: r.name,
+        code: r.code,
+        state: r.state,
+        district: r.district_name,
+        emirate: r.emirate,
+        clientName: r.client_name,
+        consultantName: r.consultant_name,
+        managerName: r.manager_name,
+        latitude: num(r.latitude),
+        longitude: num(r.longitude),
+        equipmentCount: r.equipment_count,
+      },
+      feeds: parseFeeds(r.feeds),
+    };
+  }
+
+  async assetCounts(access: AccessContext, projectId: string): Promise<ProjectAssetCounts> {
+    const isEnergy = sql<boolean>`coalesce(t.category = 'energy', false)`;
+    const rows = await withProjectScope(
       this.db
         .selectFrom('core.asset as a')
         .leftJoin('core.asset_type as t', 't.id', 'a.asset_type_id')
@@ -128,17 +214,23 @@ export class PostgresModulesRepository implements ModulesRepository {
         .where('a.retired_at', 'is', null),
       access,
       'a.project_id',
-    );
-    if (energyOnly) query = query.where(sql<boolean>`t.category = 'energy'`);
-    const rows = await query
-      .select(['s.source_value', sql<number>`count(*)::int`.as('n')])
-      .groupBy('s.source_value')
+    )
+      .select([isEnergy.as('is_energy'), 's.source_value', sql<number>`count(*)::int`.as('n')])
+      .groupBy([isEnergy, 's.source_value'])
       .execute();
-    return {
-      total: rows.reduce((sum, r) => sum + r.n, 0),
-      byStatus: rows
-        .filter((r): r is { source_value: string; n: number } => r.source_value !== null)
-        .map((r) => ({ label: r.source_value, count: r.n })),
+
+    const counts = (keep: (r: (typeof rows)[number]) => boolean): AssetCounts => {
+      const byLabel = new Map<string, number>();
+      let total = 0;
+      for (const r of rows) {
+        if (!keep(r)) continue;
+        total += r.n;
+        if (r.source_value !== null) {
+          byLabel.set(r.source_value, (byLabel.get(r.source_value) ?? 0) + r.n);
+        }
+      }
+      return { total, byStatus: [...byLabel].map(([label, count]) => ({ label, count })) };
     };
+    return { equipment: counts(() => true), energy: counts((r) => r.is_energy) };
   }
 }

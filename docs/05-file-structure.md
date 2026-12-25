@@ -158,6 +158,7 @@ nexus/
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
+│   │   │   │   ├── text/             # clip-text.ts (P2-03): cut stored text to an answer's bound, never half a surrogate pair
 │   │   │   │   └── logging/
 │   │   │   └── modules/
 │   │   │       ├── access/           # me, users, roles, group mappings, project access

@@ -1,5 +1,6 @@
 import { MODULE_SUMMARY_MAX_LINES, type ModuleKey, type ModuleSummary } from '@nexus/shared';
 import type { AccessContext } from '../../common/auth/access-context.js';
+import { clipText } from '../../common/text/clip-text.js';
 import type { ModuleFeed } from './freshness.js';
 import type { ModulesRepository } from './modules.repository.js';
 
@@ -16,16 +17,40 @@ export const MODULE_SUMMARY_PROVIDERS = Symbol('MODULE_SUMMARY_PROVIDERS');
  */
 export interface ModuleSummaryProvider {
   readonly key: ModuleKey;
-  /** `feeds`: the module's own rows of `core.project_module` (at least one). */
+  /**
+   * `feeds`: the module's own rows of `core.project_module` (at least one). `request`: what the summaries of one
+   * overview request share.
+   */
   summary(
     access: AccessContext,
     projectId: string,
     feeds: readonly ModuleFeed[],
+    request: SummaryRequest,
   ): Promise<ModuleSummary>;
 }
 
-/** Longest label a line carries: a status label is stored text, so one over-long value cannot fail the answer. */
-const MAX_LABEL = 500;
+/**
+ * One overview request. `once` runs `load` the first time a key is asked for and gives every later caller of the
+ * same key the same promise, so two summaries that need the same rows cost one statement. It lives for one request
+ * only (it is not a cache), and a failed load fails every summary that asked for it, each in its own box.
+ */
+export interface SummaryRequest {
+  once<T>(key: string, load: () => Promise<T>): Promise<T>;
+}
+
+export function newSummaryRequest(): SummaryRequest {
+  const loaded = new Map<string, Promise<unknown>>();
+  return {
+    once<T>(key: string, load: () => Promise<T>): Promise<T> {
+      let pending = loaded.get(key) as Promise<T> | undefined;
+      if (pending === undefined) {
+        pending = load();
+        loaded.set(key, pending);
+      }
+      return pending;
+    },
+  };
+}
 
 /** The newest data time of a module over its sources; null when none delivered yet. */
 export function newestDataAt(feeds: readonly ModuleFeed[]): string | null {
@@ -53,8 +78,12 @@ export class AssetCountSummaryProvider implements ModuleSummaryProvider {
     access: AccessContext,
     projectId: string,
     feeds: readonly ModuleFeed[],
+    request: SummaryRequest,
   ): Promise<ModuleSummary> {
-    const counts = await this.repository.assetCounts(access, projectId, this.key === 'energy');
+    const both = await request.once('asset-counts', () =>
+      this.repository.assetCounts(access, projectId),
+    );
+    const counts = both[this.key];
     const asOf = newestDataAt(feeds);
     return {
       state: asOf === null ? 'no_data' : 'ok',
@@ -64,7 +93,7 @@ export class AssetCountSummaryProvider implements ModuleSummaryProvider {
       lines: [...counts.byStatus]
         .sort((a, b) => b.count - a.count || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))
         .slice(0, MODULE_SUMMARY_MAX_LINES)
-        .map((line) => ({ label: line.label.slice(0, MAX_LABEL), value: line.count })),
+        .map((line) => ({ label: clipText(line.label), value: line.count })),
     };
   }
 }

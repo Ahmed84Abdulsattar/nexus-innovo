@@ -13,7 +13,7 @@ import {
   type ProjectLiveItem,
 } from '@nexus/shared';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAppModule } from '../src/app.module.js';
 import type { AccessContext } from '../src/common/auth/access-context.js';
 import { configureApp } from '../src/common/http/configure-app.js';
@@ -609,6 +609,79 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(body.project).toMatchObject({ id: BARE, code: null, live: false, lastDataAt: null });
       });
 
+      it('an over-long stored name is clipped the same way on the detail and on the overview', async () => {
+        const long = 'c'.repeat(599) + '😀' + 'tail';
+        await admin.query(
+          `UPDATE core.project SET client_name = $2, consultant_name = $3, manager_name = $2 WHERE id = $1`,
+          [BARE, long, 'k'.repeat(650)],
+        );
+        try {
+          const detail = projectLiveDetailSchema.parse((await get(`/v1/projects/${BARE}`)).json());
+          const header = (await overviewOf(BARE)).project;
+          // The emoji sits across the bound: it is dropped whole, never cut in half.
+          expect(detail.clientName).toBe('c'.repeat(599));
+          expect(detail.consultantName).toHaveLength(600);
+          expect(detail.managerName).toBe('c'.repeat(599));
+          expect([header.clientName, header.consultantName, header.managerName]).toEqual([
+            detail.clientName,
+            detail.consultantName,
+            detail.managerName,
+          ]);
+        } finally {
+          await admin.query(
+            `UPDATE core.project SET client_name = NULL, consultant_name = NULL, manager_name = NULL WHERE id = $1`,
+            [BARE],
+          );
+        }
+      });
+
+      it('one overview costs a fixed, small number of statements: one more than the modules list', async () => {
+        // Every statement any connection of this process sends while one request runs.
+        async function statementsOf(url: string): Promise<string[]> {
+          const spy = vi.spyOn(pg.Client.prototype, 'query');
+          try {
+            expect((await get(url)).statusCode).toBe(200);
+            return spy.mock.calls.map(([first]) =>
+              typeof first === 'string' ? first : ((first as { text?: string }).text ?? ''),
+            );
+          } finally {
+            spy.mockRestore();
+          }
+        }
+        const mentions = (texts: string[], word: string): number =>
+          texts.filter((t) => t.includes(word)).length;
+
+        // Warm up, so a first-request statement (a new connection, the user row) is not counted.
+        await statementsOf(`/v1/projects/${FRESH}/modules`);
+        await statementsOf(`/v1/projects/${FRESH}/overview`);
+        const modules = await statementsOf(`/v1/projects/${FRESH}/modules`);
+        const overview = await statementsOf(`/v1/projects/${FRESH}/overview`);
+
+        // The modules list: the flags, the settings, and the module rows.
+        expect(mentions(modules, 'project_module')).toBe(1);
+        expect(mentions(modules, 'feature_flag')).toBe(1);
+        // The overview: the same rules once, ONE statement for the header with the module rows, and ONE count of
+        // the assets for the equipment and the energy box together.
+        expect(mentions(overview, 'project_module')).toBe(1);
+        expect(mentions(overview, 'feature_flag')).toBe(1);
+        expect(mentions(overview, 'asset_status_current')).toBe(1);
+        // Nothing of the project detail the header does not show.
+        expect(mentions(overview, 'project_source')).toBe(0);
+        expect(mentions(overview, 'source_site')).toBe(0);
+        // The settings are read once in each (Kysely quotes the table name).
+        expect(mentions(modules, '"setting"')).toBeGreaterThanOrEqual(1);
+        expect(mentions(overview, '"setting"')).toBe(mentions(modules, '"setting"'));
+        // So the overview's own statements are the list's three plus the one count. Counted over the statements
+        // that name a table either route reads, so signing in and background writes cannot move the figure.
+        const own = (texts: string[]): number =>
+          texts.filter((t) =>
+            /project_module|feature_flag|"setting"|asset_status_current|project_source|source_site/.test(
+              t,
+            ),
+          ).length;
+        expect(own(overview)).toBe(own(modules) + 1);
+      });
+
       it('one failing summary does not fail the overview', async () => {
         const body = await overviewOf(FRESH, 'viewer', getFrom(brokenApp));
         expect(body.summaries.energy).toEqual({ state: 'error' });
@@ -705,11 +778,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(await repository.feeds(scoped([STALE]), FRESH)).toBeNull();
           expect(await repository.feeds(scoped([]), FRESH)).toBeNull();
           expect(await repository.feeds(scoped([FRESH]), FRESH)).toHaveLength(2);
-          expect(await repository.assetCounts(scoped([STALE]), FRESH, false)).toEqual({
-            total: 0,
-            byStatus: [],
+          expect(await repository.assetCounts(scoped([STALE]), FRESH)).toEqual({
+            equipment: { total: 0, byStatus: [] },
+            energy: { total: 0, byStatus: [] },
           });
-          expect((await repository.assetCounts(scoped([FRESH]), FRESH, false)).total).toBe(5);
+          const own = await repository.assetCounts(scoped([FRESH]), FRESH);
+          expect(own.equipment.total).toBe(5);
+          expect(own.energy.total).toBe(1);
+          expect(await repository.overview(scoped([STALE]), FRESH)).toBeNull();
+          expect((await repository.overview(scoped([FRESH]), FRESH))?.header.id).toBe(FRESH);
           const projects = new PostgresProjectsRepository(db);
           expect(await projects.find(scoped([STALE]), FRESH)).toBeNull();
         });

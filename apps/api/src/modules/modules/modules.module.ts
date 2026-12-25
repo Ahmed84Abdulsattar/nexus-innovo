@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ProjectsModule } from '../projects/projects.module.js';
 import {
   AssetCountSummaryProvider,
   MODULE_SUMMARY_PROVIDERS,
@@ -18,7 +17,6 @@ import { ModulesService } from './modules.service.js';
  * feature module adds its summary to the list of `MODULE_SUMMARY_PROVIDERS` below.
  */
 @Module({
-  imports: [ProjectsModule],
   controllers: [ModulesController],
   providers: [
     { provide: MODULES_REPOSITORY, useClass: PostgresModulesRepository },

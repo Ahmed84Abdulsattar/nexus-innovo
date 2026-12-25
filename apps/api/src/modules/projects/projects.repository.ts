@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { clipOrNull, clipText } from '../../common/text/clip-text.js';
 import { liveFields, parseFeeds, visibleFeeds } from '../modules/freshness.js';
 import {
   loadModuleRules,
@@ -68,9 +69,7 @@ const SORT_COLUMNS: Record<string, string | undefined> = {
 } as const;
 
 /** Longest text a response field takes (the schema bound), so one over-long stored value cannot fail the whole list. */
-const MAX_TEXT = 600;
-const clip = (value: string | null): string | null =>
-  value === null ? null : value.slice(0, MAX_TEXT);
+const clip = clipOrNull;
 
 const num = (value: string | null): number | null => (value === null ? null : Number(value));
 
@@ -81,7 +80,7 @@ const LIVE_FEEDS = moduleFeedsJson(sql.ref('p.id'), true);
 function liveOf(raw: unknown, rules: ModuleRules, access: AccessContext) {
   const feeds = visibleFeeds(parseFeeds(raw), rules.flags, access.permissions);
   const fields = liveFields(feeds, rules.staleAfterSeconds);
-  return { ...fields, liveSources: fields.liveSources.map((name) => name.slice(0, MAX_TEXT)) };
+  return { ...fields, liveSources: fields.liveSources.map((name) => clipText(name)) };
 }
 
 /** Equipment of one project: physical, not retired (ADR 0009). Uses asset_project_idx. */
@@ -243,9 +242,10 @@ export class PostgresProjectsRepository implements ProjectsRepository {
       address: r.address,
       timezone: r.timezone,
       boundary: isGeoObject(r.boundary) ? r.boundary : null,
-      clientName: r.client_name,
-      consultantName: r.consultant_name,
-      managerName: r.manager_name,
+      // Clipped like the overview header's (P2-03), so the two routes never show a different name.
+      clientName: clip(r.client_name),
+      consultantName: clip(r.consultant_name),
+      managerName: clip(r.manager_name),
       updatedAt: r.updated_at_iso,
       sourceSites: await this.sourceSites(access, r.id),
       ...liveOf(r.live_feeds, rules, access),

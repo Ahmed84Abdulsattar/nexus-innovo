@@ -3,7 +3,6 @@ import {
   projectOverviewSchema,
   type ModuleSummary,
   type PermissionKey,
-  type ProjectLiveDetail,
 } from '@nexus/shared';
 import { describe, expect, it } from 'vitest';
 import type { AccessContext } from '../src/common/auth/access-context.js';
@@ -20,11 +19,15 @@ import {
 import { MODULE_NAMES, MODULE_TAB_ORDER } from '../src/modules/modules/module-catalogue.js';
 import {
   AssetCountSummaryProvider,
+  newSummaryRequest,
   type ModuleSummaryProvider,
 } from '../src/modules/modules/module-summaries.js';
-import type { ModulesRepository } from '../src/modules/modules/modules.repository.js';
+import type {
+  ModulesRepository,
+  OverviewHeaderRow,
+} from '../src/modules/modules/modules.repository.js';
 import { ModulesService } from '../src/modules/modules/modules.service.js';
-import type { ProjectsRepository } from '../src/modules/projects/projects.repository.js';
+import { MAX_ANSWER_TEXT, clipOrNull, clipText } from '../src/common/text/clip-text.js';
 
 /** P2-03: the staleness rule `max(display.stale_after_seconds, 2 x poll interval)`, at its edges. No database. */
 
@@ -241,54 +244,49 @@ describe('the modules service', () => {
     allProjects: true,
     projectIds: new Set(),
   };
-  const detail = {
+  const header: OverviewHeaderRow = {
     id: PROJECT,
     name: 'Example Project',
     code: 'EX-01',
     state: 'active',
-    type: null,
-    districtId: null,
     district: 'Dubai',
     emirate: 'Dubai',
-    latitude: 25.045,
-    longitude: 55.262,
-    equipmentCount: 3,
-    address: null,
-    timezone: 'Asia/Dubai',
-    boundary: null,
     clientName: null,
     consultantName: null,
     managerName: null,
-    updatedAt: '2027-01-10T08:00:00.000Z',
-    sourceSites: [],
-    live: false,
-    lastDataAt: null,
-    liveSources: [],
-  } as ProjectLiveDetail;
+    latitude: 25.045,
+    longitude: 55.262,
+    equipmentCount: 3,
+  };
 
+  const calls = { rules: 0, assetCounts: 0 };
   const repository = (
     feeds: ModuleFeed[] | null,
     flags: [string, boolean][] = [],
+    found: OverviewHeaderRow = header,
   ): ModulesRepository => ({
-    rules: () => Promise.resolve({ flags: new Map(flags), staleAfterSeconds: 300 }),
+    rules: () => {
+      calls.rules += 1;
+      return Promise.resolve({ flags: new Map(flags), staleAfterSeconds: 300 });
+    },
     feeds: () => Promise.resolve(feeds),
-    assetCounts: (_a, _p, energyOnly) =>
-      Promise.resolve(
-        energyOnly
-          ? { total: 1, byStatus: [{ label: 'Running', count: 1 }] }
-          : {
-              total: 12,
-              byStatus: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((label, i) => ({
-                label,
-                count: i === 3 ? 4 : 1,
-              })),
-            },
-      ),
+    overview: () => Promise.resolve(feeds === null ? null : { header: found, feeds }),
+    assetCounts: () => {
+      calls.assetCounts += 1;
+      return Promise.resolve({
+        equipment: {
+          total: 12,
+          byStatus: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((label, i) => ({
+            label,
+            count: i === 3 ? 4 : 1,
+          })),
+        },
+        energy: { total: 1, byStatus: [{ label: 'Running', count: 1 }] },
+      });
+    },
   });
-  const projects = (found: ProjectLiveDetail | null) =>
-    ({ find: () => Promise.resolve(found) }) as unknown as ProjectsRepository;
-  const service = (repo: ModulesRepository, providers: ModuleSummaryProvider[], found = detail) =>
-    new ModulesService(repo, projects(found), providers);
+  const service = (repo: ModulesRepository, providers: ModuleSummaryProvider[]) =>
+    new ModulesService(repo, providers);
 
   it('lists the feeds in tab order, whatever order the rows come in', async () => {
     const repo = repository(
@@ -329,12 +327,40 @@ describe('the modules service', () => {
   it('answers null when the project is not found or out of scope', async () => {
     expect(await service(repository(null), []).modules(access, PROJECT)).toBeNull();
     expect(await service(repository(null), []).overview(access, PROJECT)).toBeNull();
-    expect(
-      await service(repository([feed()]), [], null as unknown as ProjectLiveDetail).overview(
-        access,
-        PROJECT,
-      ),
-    ).toBeNull();
+  });
+
+  it('one overview loads the rules once, and equipment and energy share one count of the assets', async () => {
+    const repo = repository([feed(), feed({ moduleKey: 'energy' })]);
+    calls.rules = 0;
+    calls.assetCounts = 0;
+    const overview = await service(repo, [
+      new AssetCountSummaryProvider('equipment', repo),
+      new AssetCountSummaryProvider('energy', repo),
+    ]).overview(access, PROJECT);
+    expect(calls).toEqual({ rules: 1, assetCounts: 1 });
+    expect(overview?.summaries.equipment?.headline).toEqual({ value: 12, label: 'assets' });
+    expect(overview?.summaries.energy).toMatchObject({
+      headline: { value: 1, label: 'assets' },
+      lines: [{ label: 'Running', value: 1 }],
+    });
+  });
+
+  it('the header and the module rows clip over-long stored text, never failing the answer', async () => {
+    const long = 'n'.repeat(599) + '😀' + 'tail';
+    const repo = repository(
+      [feed({ sourceName: 'S'.repeat(700), sourceSystem: 'c'.repeat(150) })],
+      [],
+      { ...header, clientName: long, consultantName: 'x'.repeat(601), managerName: 'short' },
+    );
+    const overview = await service(repo, []).overview(access, PROJECT);
+    expect(() => projectOverviewSchema.parse(overview)).not.toThrow();
+    // The emoji would be cut in half at 600: it is dropped whole.
+    expect(overview?.project.clientName).toBe('n'.repeat(599));
+    expect(overview?.project.consultantName).toHaveLength(600);
+    expect(overview?.project.managerName).toBe('short');
+    expect(overview?.modules[0]?.sourceName).toHaveLength(600);
+    expect(overview?.modules[0]?.sourceSystem).toHaveLength(100);
+    expect(overview?.project.liveSources[0]).toHaveLength(600);
   });
 
   it('one failing summary does not fail the overview, and its error is not shown', async () => {
@@ -390,5 +416,42 @@ describe('the modules service', () => {
     );
     const overview = await service(repo, []).overview(access, PROJECT);
     expect(overview?.summaries).toEqual({ trips: { state: 'error' } });
+  });
+});
+
+describe('clipText', () => {
+  it('returns text that fits as it is, and cuts longer text to the bound', () => {
+    expect(clipText('abc', 3)).toBe('abc');
+    expect(clipText('abcd', 3)).toBe('abc');
+    expect(clipText('', 3)).toBe('');
+    expect(clipText('x'.repeat(MAX_ANSWER_TEXT + 5))).toHaveLength(MAX_ANSWER_TEXT);
+    expect(clipOrNull(null)).toBeNull();
+    expect(clipOrNull('abcd', 2)).toBe('ab');
+  });
+
+  it('never leaves half of a surrogate pair', () => {
+    const face = '😀'; // two UTF-16 units
+    expect(clipText(`ab${face}c`, 3)).toBe('ab'); // the cut falls inside the pair: the pair is dropped
+    expect(clipText(`ab${face}c`, 4)).toBe(`ab${face}`); // the cut falls after the pair: it is kept
+    expect(clipText(face, 1)).toBe('');
+    expect(clipText(face, 0)).toBe('');
+  });
+});
+
+describe('newSummaryRequest', () => {
+  it('runs a load once per key and gives every caller the same result, also a failure', async () => {
+    const request = newSummaryRequest();
+    let runs = 0;
+    const load = () => {
+      runs += 1;
+      return Promise.resolve(runs);
+    };
+    expect(await Promise.all([request.once('a', load), request.once('a', load)])).toEqual([1, 1]);
+    expect(await request.once('b', load)).toBe(2);
+    const failing = () => Promise.reject(new Error('down'));
+    await expect(request.once('c', failing)).rejects.toThrow('down');
+    await expect(request.once('c', load)).rejects.toThrow('down');
+    // Another request starts clean.
+    expect(await newSummaryRequest().once('a', load)).toBe(3);
   });
 });

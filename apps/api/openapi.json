@@ -8291,7 +8291,8 @@
                   "maxLength": 100
                 },
                 "sourceName": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 600
                 },
                 "feedKind": {
                   "type": "string",
@@ -8521,7 +8522,8 @@
                   "maxLength": 100
                 },
                 "sourceName": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 600
                 },
                 "feedKind": {
                   "type": "string",

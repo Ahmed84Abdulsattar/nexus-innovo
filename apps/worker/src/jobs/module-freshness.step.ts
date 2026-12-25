@@ -20,15 +20,16 @@ const intervalSchema = z.number().int().min(60).max(3600);
 
 export interface ModuleFreshnessOptions {
   /**
-   * True when the run that called the step read the source to its end (a live poll with status `ok`). Only then
-   * `last_checked_at` moves: it says when Nexus last read the source, not when this step last ran.
+   * The source system (`core.source_system.code`) the run that called the step read to its end: the live poll's
+   * own source after a poll with status `ok`, else null. Only the rows of that source get a new `last_checked_at`:
+   * it says when Nexus last read that source, not when this step last ran.
    */
-  sourceRead: boolean;
+  checkedSource: string | null;
   signal?: AbortSignal;
 }
 
 export interface ModuleFreshnessResult {
-  /** Rows added or updated: one per project, module and source that has assets now. */
+  /** Rows added or changed. A row whose stored values already say the same is not written (`updated_at` = changed). */
   written: number;
   /** Rows retired: the project has no such asset left (or it, or the source, is no longer in use). */
   retired: number;
@@ -57,23 +58,26 @@ export interface ModuleFreshnessResult {
  *   4. `last_data_at` is a device time and only moves forward (`GREATEST`), so a time too far in the future must
  *      never reach it: the poll refuses such a reading (`isTooFarInFuture`), and the statement leaves out a
  *      stored time beyond the same tolerance as well.
- * `telemetry.latest_packet` is read (one row per asset); `telemetry.packet` is not.
+ *   5. A row is written only when a stored value would change (`IS DISTINCT FROM`), so `updated_at` says when the
+ *      row last changed, and a run over unchanged data writes nothing.
+ * `telemetry.latest_packet` is read (one row per asset, by its primary key); `telemetry.packet` is not.
+ *
+ * Two runs at once. In one worker the runs go one after the other (`ModuleFreshnessStep`). At a leader handover the
+ * old leader's last run and the new leader's first can overlap for a moment. Both statements lock their rows in
+ * the same order (project, module, source: the `ORDER BY` of the insert and of `gone`), so the second waits for the
+ * first. Should the two still cross (their snapshots differ, so a row can be "wanted" in one and "gone" in the
+ * other), PostgreSQL ends one of them with a deadlock error: the step reports it as a warning and never fails its
+ * job, and the next run, at most one poll later, writes the same rows from what is stored. Nothing is lost:
+ * `last_data_at` only moves forward and every other column is worked out again on every run.
+ *
+ * Exported so a test can read its plan (`EXPLAIN`).
  */
-export async function runModuleFreshness(
-  db: Database,
-  options: ModuleFreshnessOptions,
-): Promise<ModuleFreshnessResult> {
-  const setting = await db
-    .selectFrom('core.setting')
-    .select('value')
-    .where('key', '=', 'poll.interval_seconds')
-    .executeTakeFirst();
-  const parsed = intervalSchema.safeParse(setting?.value);
-  const pollIntervalSeconds = parsed.success ? parsed.data : DEFAULT_POLL_SECONDS;
+export function moduleFreshnessStatement(
+  pollIntervalSeconds: number,
+  checkedSource: string | null,
+) {
   const toleranceSeconds = FUTURE_TOLERANCE_MS / 1000;
-
-  const result = await shortTx(db, options.signal, (trx) =>
-    sql<{ written: number; retired: number }>`
+  return sql<{ written: number; retired: number }>`
       WITH placed AS (
         SELECT a.project_id, a.source_system,
                coalesce(t.category = 'energy', false) AS is_energy,
@@ -106,29 +110,65 @@ export async function runModuleFreshness(
         INSERT INTO core.project_module
                (project_id, module_key, source_system, feed_kind, poll_interval_seconds, last_data_at, last_checked_at)
         SELECT w.project_id, w.module_key, w.source_system, 'live', w.poll_interval_seconds, w.last_data_at,
-               CASE WHEN ${options.sourceRead}::boolean THEN now() END
+               CASE WHEN w.source_system = ${checkedSource}::text THEN now() END
           FROM wanted w
-         -- One fixed order, so two runs that ever met would lock the rows in the same order.
+         -- One fixed order of row locks (see "Two runs at once" above).
          ORDER BY w.project_id, w.module_key, w.source_system
         ON CONFLICT (project_id, module_key, source_system) DO UPDATE
            SET last_data_at = GREATEST(core.project_module.last_data_at, EXCLUDED.last_data_at),
                poll_interval_seconds = EXCLUDED.poll_interval_seconds,
                last_checked_at = coalesce(EXCLUDED.last_checked_at, core.project_module.last_checked_at),
                retired_at = NULL
+         -- Only a row that would change is written.
+         WHERE (core.project_module.last_data_at, core.project_module.poll_interval_seconds,
+                core.project_module.last_checked_at, core.project_module.retired_at)
+               IS DISTINCT FROM
+               (GREATEST(core.project_module.last_data_at, EXCLUDED.last_data_at), EXCLUDED.poll_interval_seconds,
+                coalesce(EXCLUDED.last_checked_at, core.project_module.last_checked_at), NULL::timestamptz)
         RETURNING 1
       ),
-      retired AS (
-        UPDATE core.project_module m
-           SET retired_at = now()
+      gone AS (
+        -- The rows to retire, locked in the same fixed order as the insert above.
+        SELECT m.project_id, m.module_key, m.source_system
+          FROM core.project_module m
          WHERE m.module_key IN (${EQUIPMENT}, ${ENERGY})
            AND m.retired_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM wanted w
                             WHERE w.project_id = m.project_id AND w.module_key = m.module_key
                               AND w.source_system = m.source_system)
+         ORDER BY m.project_id, m.module_key, m.source_system
+           FOR UPDATE OF m
+      ),
+      retired AS (
+        UPDATE core.project_module m
+           SET retired_at = now()
+          FROM gone g
+         WHERE m.project_id = g.project_id AND m.module_key = g.module_key
+           AND m.source_system = g.source_system
         RETURNING 1
       )
       SELECT (SELECT count(*)::int FROM written) AS written, (SELECT count(*)::int FROM retired) AS retired
-    `.execute(trx),
+    `;
+}
+
+/** `poll.interval_seconds` as the live poll reads it; 60 when it is missing or invalid. */
+export async function loadFreshnessPollSeconds(db: Database): Promise<number> {
+  const setting = await db
+    .selectFrom('core.setting')
+    .select('value')
+    .where('key', '=', 'poll.interval_seconds')
+    .executeTakeFirst();
+  const parsed = intervalSchema.safeParse(setting?.value);
+  return parsed.success ? parsed.data : DEFAULT_POLL_SECONDS;
+}
+
+export async function runModuleFreshness(
+  db: Database,
+  options: ModuleFreshnessOptions,
+): Promise<ModuleFreshnessResult> {
+  const pollIntervalSeconds = await loadFreshnessPollSeconds(db);
+  const result = await shortTx(db, options.signal, (trx) =>
+    moduleFreshnessStatement(pollIntervalSeconds, options.checkedSource).execute(trx),
   );
   const row = result.rows[0];
   return { written: row?.written ?? 0, retired: row?.retired ?? 0, pollIntervalSeconds };
@@ -143,7 +183,8 @@ export class ModuleFreshnessStep {
   private readonly logger = new Logger('ModuleFreshness');
   /**
    * The poll and the catalogue sync are two jobs of this one process and may overlap: their runs of the step go
-   * one after the other. (No database lock: only the leader runs jobs, and the leader holds the one advisory lock.)
+   * one after the other. No database lock is taken: the leader lock stays the worker's only advisory lock. For two
+   * workers at a leader handover see `moduleFreshnessStatement`.
    */
   private tail: Promise<unknown> = Promise.resolve();
 

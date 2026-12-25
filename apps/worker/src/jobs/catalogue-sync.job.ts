@@ -80,6 +80,20 @@ export class CatalogueSyncJob implements OnModuleInit {
   }
 
   async run(signal?: AbortSignal): Promise<CatalogueSyncDetails> {
+    try {
+      return await this.sync(signal);
+    } finally {
+      // The module-freshness step (P2-03), after every run, also a refused or failed one: assets were added, moved
+      // or retired, so a project may gain or lose a module. The sync reads no telemetry, so no source counts as
+      // checked and `last_checked_at` is left alone. The step never throws.
+      await this.freshness?.runAfter('catalogue_sync', {
+        checkedSource: null,
+        ...(signal ? { signal } : {}),
+      });
+    }
+  }
+
+  private async sync(signal?: AbortSignal): Promise<CatalogueSyncDetails> {
     // budget.max_share is re-read at the start of EVERY job (ADR 0005).
     if (this.authGate?.paused) {
       this.logger.warn(
@@ -151,12 +165,6 @@ export class CatalogueSyncJob implements OnModuleInit {
         `warnings ${details.warnings.length}`,
     );
     if (details.sites) await this.noteSitesState(details.sites.state);
-    // The module-freshness step (P2-03): assets were added, moved or retired, so a project may gain or lose a
-    // module. The sync read no telemetry, so `last_checked_at` is left alone.
-    await this.freshness?.runAfter('catalogue_sync', {
-      sourceRead: false,
-      ...(signal ? { signal } : {}),
-    });
     for (const listener of this.completed) listener();
     return details;
   }

@@ -3,7 +3,12 @@ import type { SourceConnector } from '@nexus/connectors-core';
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CatalogueSyncJob } from '../src/jobs/catalogue-sync.job.js';
-import { ModuleFreshnessStep, runModuleFreshness } from '../src/jobs/module-freshness.step.js';
+import { sql } from 'kysely';
+import {
+  ModuleFreshnessStep,
+  moduleFreshnessStatement,
+  runModuleFreshness,
+} from '../src/jobs/module-freshness.step.js';
 import type { WorkerConnector } from '../src/jobs/worker-connector.js';
 import { Metrics } from '../src/observability/metrics.js';
 import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
@@ -39,7 +44,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let rig: DbRig;
     let counter = 0;
 
-    const run = (sourceRead = true) => runModuleFreshness(rig.db, { sourceRead });
+    /** `checked`: the source the calling run read to its end (null = none). */
+    const run = (checked: string | null = 'datoms') =>
+      runModuleFreshness(rig.db, { checkedSource: checked });
 
     async function newProject(): Promise<string> {
       const n = ++counter;
@@ -284,6 +291,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(rows.map((r) => r.source_system)).toEqual(['datoms', 'frs_other']);
       expect(rows[0]?.age).toBeLessThan(100);
       expect(rows[1]?.age).toBeGreaterThan(600);
+
+      // The run above read 'datoms' only: the other source's row is not marked as checked.
+      const checked = async () =>
+        (
+          await rig.admin.query<{ source_system: string; checked: boolean }>(
+            `SELECT source_system, last_checked_at IS NOT NULL AS checked
+               FROM core.project_module WHERE project_id = $1 AND module_key = 'equipment' ORDER BY source_system`,
+            [project],
+          )
+        ).rows.map((r) => [r.source_system, r.checked]);
+      expect(await checked()).toEqual([
+        ['datoms', true],
+        ['frs_other', false],
+      ]);
+      await run('frs_other');
+      expect(await checked()).toEqual([
+        ['datoms', true],
+        ['frs_other', true],
+      ]);
     });
 
     it('poll_interval_seconds is the longest interval among the assets behind the row', async () => {
@@ -311,13 +337,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     it('last_checked_at moves only when the calling run read the source', async () => {
       const project = await newProject();
       await addAsset({ project, type: 'hoist', ageSeconds: 10 });
-      await run(false);
+      await run(null);
       expect((await rowsOf(project)).get('equipment')?.last_checked_at).toBeNull();
-      await run(true);
+      await run('datoms');
       const checked = (await rowsOf(project)).get('equipment')?.last_checked_at as Date;
       expect(checked).not.toBeNull();
-      await run(false);
+      await run(null);
       expect((await rowsOf(project)).get('equipment')?.last_checked_at).toEqual(checked);
+    });
+
+    it('writes only the rows that change, so updated_at says when a row last changed', async () => {
+      const project = await newProject();
+      const asset = await addAsset({ project, type: 'solar', ageSeconds: 50 });
+      await run(null);
+      const stamps = async () =>
+        (
+          await rig.admin.query<{ module_key: string; updated_at: Date }>(
+            `SELECT module_key, updated_at FROM core.project_module WHERE project_id = $1 ORDER BY module_key`,
+            [project],
+          )
+        ).rows.map((r) => [r.module_key, r.updated_at.getTime()]);
+      const first = await stamps();
+      expect(first.map((r) => r[0])).toEqual(['energy', 'equipment']);
+
+      // Nothing changed and no source was read: no row of this project is written.
+      await run(null);
+      expect(await stamps()).toEqual(first);
+
+      // A newer reading changes both rows.
+      await setReading(asset, 5);
+      await run(null);
+      const second = await stamps();
+      for (const [i, row] of second.entries()) {
+        expect(row[1]).toBeGreaterThan((first[i] as (string | number)[])[1] as number);
+      }
+      // A run that read the source moves last_checked_at, which is a change.
+      await run('datoms');
+      const third = await stamps();
+      for (const [i, row] of third.entries()) {
+        expect(row[1]).toBeGreaterThan((second[i] as (string | number)[])[1] as number);
+      }
     });
 
     it('leaves the rows of other modules alone', async () => {
@@ -340,22 +399,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(after.get('trips')?.retired_at).toBeNull();
     });
 
-    it('many projects in one run', async () => {
+    it('the design target in one run: 500 projects, 20,000 assets', async () => {
       const PROJECTS = 500;
+      const ASSETS_PER_PROJECT = 40;
       await rig.admin.query(
         `INSERT INTO core.project (name, code, state)
          SELECT 'Freshness bulk ' || lpad(n::text, 4, '0'), 'FRB-' || lpad(n::text, 4, '0'), 'active'
            FROM generate_series(1, $1::int) n`,
         [PROJECTS],
       );
-      // 10 assets per project, 2 of them energy; every reading 20 s old.
+      // 40 assets per project (20,000 in all), 8 of them energy; every reading 20 s old. The insert trigger of
+      // core.asset opens each asset's project period.
       await rig.admin.query(
         `INSERT INTO core.asset (project_id, asset_type_id, kind, name, source_system, external_id)
          SELECT p.id,
-                (SELECT id FROM core.asset_type WHERE code = CASE WHEN n <= 2 THEN 'solar' ELSE 'hoist' END),
+                (SELECT id FROM core.asset_type WHERE code = CASE WHEN n <= 8 THEN 'solar' ELSE 'hoist' END),
                 'physical', 'Bulk asset ' || n, 'datoms', 'frs-bulk-' || p.code || '-' || n
-           FROM core.project p CROSS JOIN generate_series(1, 10) n
+           FROM core.project p CROSS JOIN generate_series(1, $1::int) n
           WHERE p.name LIKE 'Freshness bulk %'`,
+        [ASSETS_PER_PROJECT],
       );
       await rig.admin.query(
         `INSERT INTO telemetry.latest_packet (asset_id, ts, values)
@@ -369,12 +431,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           WHERE p.name LIKE 'Freshness bulk %'`,
       );
       expect(Number(seen.rows[0]?.n)).toBe(0);
+      const placed = await rig.admin.query<{ assets: string; readings: string; periods: string }>(
+        `SELECT count(*) AS assets, count(lp.asset_id) AS readings, count(pp.asset_id) AS periods
+           FROM core.asset a
+           LEFT JOIN telemetry.latest_packet lp ON lp.asset_id = a.id
+           LEFT JOIN core.asset_project_period pp ON pp.asset_id = a.id AND pp.valid_to IS NULL
+          WHERE a.external_id LIKE 'frs-bulk-%'`,
+      );
+      expect(placed.rows[0]).toEqual({ assets: '20000', readings: '20000', periods: '20000' });
+
+      // The plan, as the worker role: each asset's stored reading and open period are found through their unique
+      // indexes, and the packet history (telemetry.packet and its partitions) is not read at all.
+      const explained = await sql<{
+        'QUERY PLAN': string;
+      }>`EXPLAIN (VERBOSE, COSTS OFF) ${moduleFreshnessStatement(60, 'datoms')}`.execute(rig.db);
+      const plan = explained.rows.map((r) => r['QUERY PLAN']).join('\n');
+      console.log(`\nP2-03 plan of the module-freshness statement:\n${plan}`);
+      expect(plan).toMatch(/latest_packet_pkey/);
+      expect(plan).toMatch(/asset_project_period_open_uq/);
+      expect(plan).not.toMatch(/\bpacket/); // "latest_packet" does not match: "_" is a word character
+      expect(plan).not.toMatch(/Seq Scan on telemetry\.latest_packet/);
 
       const started = Date.now();
       const result = await run();
       const elapsed = Date.now() - started;
       expect(result.written).toBeGreaterThanOrEqual(2 * PROJECTS);
-      expect(elapsed).toBeLessThan(15_000);
+      expect(elapsed).toBeLessThan(3_000);
 
       const { rows } = await rig.admin.query<{
         module_key: string;
@@ -397,12 +479,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(r.newest).toBeGreaterThan(15);
         expect(r.oldest).toBeLessThan(120);
       }
-      // The second run writes the same rows again: nothing is added and nothing is retired.
+      // A second run that read the source marks the same rows as checked: nothing is added, nothing is retired.
       const again = await run();
       expect(again.written).toBe(result.written);
       expect(again.retired).toBe(0);
+      // A run over unchanged data that read no source writes nothing at all.
+      const startedIdle = Date.now();
+      const idle = await run(null);
+      const elapsedIdle = Date.now() - startedIdle;
+      expect(idle).toMatchObject({ written: 0, retired: 0 });
+      expect(elapsedIdle).toBeLessThan(3_000);
       console.log(
-        `\nP2-03 module-freshness: ${result.written} rows for ${PROJECTS} projects in ${elapsed} ms`,
+        `\nP2-03 module-freshness: ${result.written} rows for ${PROJECTS} projects and ` +
+          `${PROJECTS * ASSETS_PER_PROJECT} assets in ${elapsed} ms; unchanged run ${elapsedIdle} ms`,
       );
     });
 
@@ -416,7 +505,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         } as never,
         metrics,
       );
-      expect(await broken.runAfter('live_poll', { sourceRead: true })).toBeNull();
+      expect(await broken.runAfter('live_poll', { checkedSource: 'datoms' })).toBeNull();
       expect(metrics.calls).toEqual([
         {
           name: 'nexus.sync.warning',
@@ -426,8 +515,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // After the leader lock is lost no write starts.
       const good = new ModuleFreshnessStep(rig.db, metrics);
       const aborted = AbortSignal.abort();
-      expect(await good.runAfter('live_poll', { sourceRead: true, signal: aborted })).toBeNull();
-      expect(await good.runAfter('live_poll', { sourceRead: true })).toMatchObject({ retired: 0 });
+      expect(
+        await good.runAfter('live_poll', { checkedSource: 'datoms', signal: aborted }),
+      ).toBeNull();
+      expect(await good.runAfter('live_poll', { checkedSource: 'datoms' })).toMatchObject({
+        retired: 0,
+      });
     });
 
     it('the catalogue sync job runs the step after a sync', async () => {

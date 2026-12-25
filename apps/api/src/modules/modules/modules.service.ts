@@ -7,16 +7,25 @@ import type {
   ProjectOverview,
 } from '@nexus/shared';
 import type { AccessContext } from '../../common/auth/access-context.js';
-import { PROJECTS_REPOSITORY, type ProjectsRepository } from '../projects/projects.repository.js';
+import { clipOrNull, clipText } from '../../common/text/clip-text.js';
 import { countsForLive, isStale, liveFields, visibleFeeds, type ModuleFeed } from './freshness.js';
 import { MODULE_NAMES, MODULE_TAB_ORDER } from './module-catalogue.js';
-import { MODULE_SUMMARY_PROVIDERS, type ModuleSummaryProvider } from './module-summaries.js';
-import { MODULES_REPOSITORY, type ModulesRepository } from './modules.repository.js';
+import {
+  MODULE_SUMMARY_PROVIDERS,
+  newSummaryRequest,
+  type ModuleSummaryProvider,
+  type SummaryRequest,
+} from './module-summaries.js';
+import {
+  MODULES_REPOSITORY,
+  type ModuleRules,
+  type ModulesRepository,
+} from './modules.repository.js';
 
-/** The length bound of the header's text fields (`projectOverviewHeaderSchema`): one long stored value cannot fail the answer. */
-const MAX_HEADER_TEXT = 600;
-const clip = (value: string | null): string | null =>
-  value === null ? null : value.slice(0, MAX_HEADER_TEXT);
+/** The bound of a source system code in an answer (`projectModuleSchema.sourceSystem`). */
+const MAX_SOURCE_CODE = 100;
+/** What an error's name may look like to be logged (the same rule as the worker's freshness step). */
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
 
 interface Listing {
   feeds: ModuleFeed[];
@@ -34,7 +43,6 @@ export class ModulesService {
 
   constructor(
     @Inject(MODULES_REPOSITORY) private readonly repository: ModulesRepository,
-    @Inject(PROJECTS_REPOSITORY) private readonly projects: ProjectsRepository,
     @Inject(MODULE_SUMMARY_PROVIDERS) private readonly providers: readonly ModuleSummaryProvider[],
   ) {}
 
@@ -42,12 +50,7 @@ export class ModulesService {
    * The feeds the caller may see, in tab order (then by source name): the row is not retired, the module's flag is
    * on and the caller holds its permission. Null when the project is not found or out of scope.
    */
-  private async listing(access: AccessContext, projectId: string): Promise<Listing | null> {
-    const [rules, feeds] = await Promise.all([
-      this.repository.rules(),
-      this.repository.feeds(access, projectId),
-    ]);
-    if (feeds === null) return null;
+  private listing(access: AccessContext, feeds: ModuleFeed[], rules: ModuleRules): Listing {
     const order = (key: ModuleKey): number => MODULE_TAB_ORDER.indexOf(key);
     const visible = visibleFeeds(feeds, rules.flags, access.permissions).sort(
       (a, b) =>
@@ -62,8 +65,8 @@ export class ModulesService {
     return feeds.map((feed) => ({
       key: feed.moduleKey,
       name: MODULE_NAMES[feed.moduleKey],
-      sourceSystem: feed.sourceSystem,
-      sourceName: feed.sourceName,
+      sourceSystem: clipText(feed.sourceSystem, MAX_SOURCE_CODE),
+      sourceName: clipText(feed.sourceName),
       feedKind: feed.feedKind,
       lastDataAt: feed.lastDataAt,
       stale: isStale(feed, staleAfterSeconds),
@@ -72,8 +75,12 @@ export class ModulesService {
   }
 
   async modules(access: AccessContext, projectId: string): Promise<ProjectModules | null> {
-    const listing = await this.listing(access, projectId);
-    if (listing === null) return null;
+    const [rules, feeds] = await Promise.all([
+      this.repository.rules(),
+      this.repository.feeds(access, projectId),
+    ]);
+    if (feeds === null) return null;
+    const listing = this.listing(access, feeds, rules);
     const live = liveFields(listing.feeds, listing.staleAfterSeconds);
     return {
       projectId: projectId.toLowerCase(),
@@ -85,35 +92,42 @@ export class ModulesService {
   }
 
   async overview(access: AccessContext, projectId: string): Promise<ProjectOverview | null> {
-    const [project, listing] = await Promise.all([
-      this.projects.find(access, projectId),
-      this.listing(access, projectId),
+    // The statements of one overview: the rules (flags, settings) once, the header with the module rows, and what
+    // the listed summaries need (equipment and energy share one). `modules-db.test.ts` counts them.
+    const [rules, read] = await Promise.all([
+      this.repository.rules(),
+      this.repository.overview(access, projectId),
     ]);
-    if (project === null || listing === null) return null;
+    if (read === null) return null;
+    const project = read.header;
+    const listing = this.listing(access, read.feeds, rules);
 
     const keys = [...new Set(listing.feeds.map((f) => f.moduleKey))];
+    const request = newSummaryRequest();
     const entries = await Promise.all(
       keys.map(async (key): Promise<[ModuleKey, ModuleSummary]> => {
         const feeds = listing.feeds.filter((f) => f.moduleKey === key);
-        return [key, await this.summary(access, project.id, key, feeds)];
+        return [key, await this.summary(access, project.id, key, feeds, request)];
       }),
     );
+    const liveNow = liveFields(listing.feeds, listing.staleAfterSeconds);
     return {
       project: {
         id: project.id,
         name: project.name,
-        code: project.code,
+        code: clipOrNull(project.code),
         state: project.state,
-        district: project.district,
-        emirate: project.emirate,
-        clientName: clip(project.clientName),
-        consultantName: clip(project.consultantName),
-        managerName: clip(project.managerName),
+        district: clipOrNull(project.district),
+        emirate: clipOrNull(project.emirate),
+        clientName: clipOrNull(project.clientName),
+        consultantName: clipOrNull(project.consultantName),
+        managerName: clipOrNull(project.managerName),
         latitude: project.latitude,
         longitude: project.longitude,
         equipmentCount: project.equipmentCount,
         // From the same rows as `modules` below, so one answer never disagrees with itself.
-        ...liveFields(listing.feeds, listing.staleAfterSeconds),
+        ...liveNow,
+        liveSources: liveNow.liveSources.map((name) => clipText(name)),
       },
       modules: this.toModules(listing),
       summaries: Object.fromEntries(entries),
@@ -126,6 +140,7 @@ export class ModulesService {
     projectId: string,
     key: ModuleKey,
     feeds: readonly ModuleFeed[],
+    request: SummaryRequest,
   ): Promise<ModuleSummary> {
     const provider = this.providers.find((p) => p.key === key);
     if (provider === undefined) {
@@ -138,14 +153,15 @@ export class ModulesService {
       return { state: 'error' };
     }
     try {
-      return await provider.summary(access, projectId, feeds);
+      return await provider.summary(access, projectId, feeds, request);
     } catch (error) {
       this.logger.warn(
         JSON.stringify({
           event: 'nexus.modules.summary_failed',
           module: key,
-          // The error's name only: a database error's message can carry connection details.
-          error: error instanceof Error ? error.name : 'Error',
+          // The error's name only, and only a plain one: a message can carry connection details, and a name is
+          // text a provider's own error class chose.
+          error: error instanceof Error && SAFE_ERROR_NAME.test(error.name) ? error.name : 'Error',
         }),
       );
       return { state: 'error' };

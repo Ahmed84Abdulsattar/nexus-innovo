@@ -15,7 +15,7 @@ import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
 
 /** P2-03: the live poll job runs the module-freshness step after each tick. No database. */
 describe('the live poll job and the module-freshness step', () => {
-  function rig(status: PollOutcome) {
+  function rig(status: PollOutcome, options: { paused?: boolean; throws?: Error } = {}) {
     const calls: { job: string; options: ModuleFreshnessOptions }[] = [];
     const order: string[] = [];
     const freshness = {
@@ -38,7 +38,7 @@ describe('the live poll job and the module-freshness step', () => {
       { appEnv: 'local' } as WorkerConfig,
       {} as ApiCallLog,
       'fixtures',
-      undefined,
+      options.paused ? ({ paused: true, remainingMs: 1000 } as never) : undefined,
       freshness,
     );
     const details = {
@@ -54,6 +54,7 @@ describe('the live poll job and the module-freshness step', () => {
     (job as unknown as { poller: unknown }).poller = {
       run: () => {
         order.push('poll');
+        if (options.throws) return Promise.reject(options.throws);
         return Promise.resolve({ status, details });
       },
     };
@@ -67,7 +68,7 @@ describe('the live poll job and the module-freshness step', () => {
     expect(order).toEqual(['poll', 'freshness']);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.job).toBe('live_poll');
-    expect(calls[0]?.options.sourceRead).toBe(true);
+    expect(calls[0]?.options.checkedSource).toBe('datoms');
     expect(calls[0]?.options.signal).toBe(signal);
   });
 
@@ -77,7 +78,22 @@ describe('the live poll job and the module-freshness step', () => {
       const { job, calls } = rig(status);
       await job.run(new AbortController().signal);
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.options.sourceRead).toBe(false);
+      expect(calls[0]?.options.checkedSource).toBeNull();
     },
   );
+
+  it('a paused tick calls no poll, and the step still runs', async () => {
+    const { job, calls, order } = rig('ok', { paused: true });
+    await job.run(new AbortController().signal);
+    expect(order).toEqual(['freshness']);
+    expect(calls[0]?.options.checkedSource).toBeNull();
+  });
+
+  it('a tick whose poll throws still runs the step, and the error still reaches the scheduler', async () => {
+    const { job, calls, order } = rig('ok', { throws: new Error('poll broke') });
+    await expect(job.run(new AbortController().signal)).rejects.toThrow('poll broke');
+    expect(order).toEqual(['poll', 'freshness']);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options.checkedSource).toBeNull();
+  });
 });
