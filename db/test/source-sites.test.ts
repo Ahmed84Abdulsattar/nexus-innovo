@@ -294,7 +294,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
       ]);
     });
 
-    it('gives the API SELECT only', async () => {
+    it('gives the API SELECT, and UPDATE of retired_at only (migration 0023)', async () => {
       const t = await admin.query(`
         SELECT has_table_privilege('nexus_api', 'core.source_site', 'SELECT') AS s,
                has_table_privilege('nexus_api', 'core.source_site', 'INSERT') AS i,
@@ -302,7 +302,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
                has_table_privilege('nexus_api', 'core.source_site', 'DELETE') AS d`);
       expect(t.rows[0]).toEqual({ s: true, i: false, u: false, d: false });
       expect(await columnsWith(admin, 'nexus_api', 'core.source_site', 'INSERT')).toEqual([]);
-      expect(await columnsWith(admin, 'nexus_api', 'core.source_site', 'UPDATE')).toEqual([]);
+      expect(await columnsWith(admin, 'nexus_api', 'core.source_site', 'UPDATE')).toEqual(['retired_at']);
     });
 
     it.each(['nexus_worker', 'entra'])('lets %s insert a site, update what the source reports, retire it and bring it back', async (who) => {
@@ -356,7 +356,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
       expect((await admin.query(`SELECT count(*)::int AS n FROM core.source_site WHERE external_id = $1`, [id])).rows[0].n).toBe(1);
     });
 
-    it.each(['nexus_api', 'entra'])('lets %s read sites and refuses every write (42501)', async (who) => {
+    it.each(['nexus_api', 'entra'])('lets %s read sites and refuses every write but the retire of 0023 (42501)', async (who) => {
       const id = `a-${randomBytes(4).toString('hex')}`;
       await admin.query(
         `INSERT INTO core.source_site (source_system, external_id, first_seen_at, last_seen_at) VALUES ('datoms', $1, now(), now())`,
@@ -370,7 +370,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0020_source_sites (PostgreS
           ),
         ).toBe('42501');
         expect(await sqlState(c.query(`UPDATE core.source_site SET name = 'x' WHERE external_id = $1`, [id]))).toBe('42501');
-        expect(await sqlState(c.query(`UPDATE core.source_site SET retired_at = now() WHERE external_id = $1`, [id]))).toBe('42501');
         expect(await sqlState(c.query(`DELETE FROM core.source_site WHERE external_id = $1`, [id]))).toBe('42501');
       });
     });

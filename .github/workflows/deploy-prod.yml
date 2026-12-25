@@ -1,0 +1,85 @@
+# Promote a release that ran in dev to prod (S0-03, S7-05). How to use it: docs/runbooks/release.md.
+# The api, worker and migrate images are not built again: prod gets the same digests that ran in dev.
+# Not usable before S7-05: the templates cannot create prod yet (security review M2).
+name: deploy-prod
+run-name: prod from dev run ${{ inputs.dev_run_id }}${{ inputs.skip_migrations && ' (WAY BACK, no migrations)' || '' }}${{ inputs.push_only && ' (images only)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dev_run_id:
+        description: The number in the address of the successful deploy-dev run to promote
+        type: string
+        required: true
+      push_only:
+        description: First deploy only. Copy the images and stop (release.md section 3)
+        type: boolean
+        default: false
+      skip_migrations:
+        description: Way back. Always tick it for an older release, never for a newer one (release.md section 4)
+        type: boolean
+        default: false
+      confirm_database:
+        description: Normally empty. Database name, only for an existing database without a marker (docs/12 section 6)
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.run.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The GitHub environment is protected and asks for an approval
+        run: node infra/scripts/release-checks.mjs environment prod
+      # Also writes the summary the approver reads: commit, dev run and the unusual choices.
+      - name: The release really ran in dev
+        id: run
+        env:
+          DEV_RUN_ID: ${{ inputs.dev_run_id }}
+          SKIP_MIGRATIONS: ${{ inputs.skip_migrations }}
+          CONFIRM_DATABASE: ${{ inputs.confirm_database }}
+          PUSH_ONLY: ${{ inputs.push_only }}
+        run: node infra/scripts/release-checks.mjs prod-run
+
+  # The web app holds the addresses of its environment, so it is built again, from the same commit.
+  web:
+    needs: verify
+    if: ${{ !inputs.push_only }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-web.yml
+    with:
+      environment: prod
+      sha: ${{ needs.verify.outputs.sha }}
+
+  release:
+    needs: [verify, web]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.web.result == 'success' || inputs.push_only) }}
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      environment: prod
+      sha: ${{ needs.verify.outputs.sha }}
+      dev_run_id: ${{ inputs.dev_run_id }}
+      push_only: ${{ inputs.push_only }}
+      skip_migrations: ${{ inputs.skip_migrations }}
+      confirm_database: ${{ inputs.confirm_database }}

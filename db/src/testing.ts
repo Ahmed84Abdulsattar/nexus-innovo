@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
 import { migrate } from './admin/migrate.js';
 import { MIGRATIONS_DIR, ROLES_FILE, SEEDS_DIR } from './admin/paths.js';
+import { assertNoServerWide } from './admin/server-wide.js';
 import { SERVER_ROLE_LOCK } from './locks.js';
 import { seed } from './admin/seed.js';
 import { withDatabaseName } from './urls.js';
@@ -71,8 +72,12 @@ async function createFromTemplate(admin: pg.Client, name: string, template: stri
   }
 }
 
-/** Builds the template if it does not exist yet. Call with SERVER_ROLE_LOCK held. The seeded one starts from the bare one. */
+/**
+ * Builds the template if it does not exist yet. Call with SERVER_ROLE_LOCK held. The seeded one starts from the bare
+ * one. Every test of every package gets its database here, so server-wide statements are refused here too (Q73).
+ */
 async function ensureTemplate(admin: pg.Client, url: string, withSeed: boolean, hash: string): Promise<string> {
+  assertNoServerWide();
   const template = `nexus_tpl_${withSeed ? 'seeded' : 'bare'}_${hash}`;
   const exists = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [template]);
   if (exists.rowCount !== 0) return template;

@@ -312,7 +312,8 @@ export const explorerHandlers = () => [
         ].join(','),
       ),
     );
-    return new HttpResponse([MOCK_CSV_HEADER, ...rows].join('\r\n') + '\r\n', {
+    // As the API: the UTF-8 byte order mark first (docs/10, POST /explorer/export).
+    return new HttpResponse('\uFEFF' + [MOCK_CSV_HEADER, ...rows].join('\r\n') + '\r\n', {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="nexus-explorer-2026-11-30.csv"',

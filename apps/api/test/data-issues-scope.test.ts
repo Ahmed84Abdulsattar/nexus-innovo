@@ -42,7 +42,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let noProjects: AuthPrincipal;
 
     beforeAll(async () => {
-      f = await createFixture();
+      f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
       service = f.app.get(DataIssueRecipientsService);
       reporter = await f.addUser('Reporter of the matrix');
       const assetA = await f.addAsset(A, 'DG A');

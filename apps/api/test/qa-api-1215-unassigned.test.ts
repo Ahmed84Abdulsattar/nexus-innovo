@@ -79,7 +79,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: an asset with no p
     ).rows;
 
   beforeAll(async () => {
-    f = await createFixture();
+    f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
   }, 180_000);
   afterAll(async () => {
     await f?.close();
@@ -108,8 +108,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: an asset with no p
       const res = await send('/v1/explorer/export', 'admin', body);
       expect(res.statusCode, res.body).toBe(200);
       const start = `"${id}","'=SUM(A1), ""west""","kw","DG Set kw","kW","selected"`;
+      expect([...res.rawPayload.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
       expect(res.body).toBe(
-        'asset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,' +
+        '\uFEFFasset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,' +
           'resolution,min,avg,max,last,count,packets,expected_packets\r\n' +
           `${start},2026-11-29T20:00:00.000Z,"2026-11-30 00:00:00",1d,-1.5,0.25,3,0,7,9,1440\r\n` +
           `${start},2026-11-30T20:00:00.000Z,"2026-12-01 00:00:00",1d,4,5,6,5,1,1,1440\r\n`,

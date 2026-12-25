@@ -66,11 +66,13 @@ describe('token hardening', () => {
   });
 });
 
+// With roles limited to their projects (the mechanism ADR 0024 keeps; open visibility is in auth.test.ts).
 describe('project scope applies to every :projectId route without opting in', () => {
   let t: TestApp;
   const oid = 'aaaaaaaa-0000-4000-8000-0000000000b1';
   beforeAll(async () => {
     t = await createTestApp({ withTestRoutes: true });
+    t.directory.usePerProjectAccess();
     t.directory.assignUserRole(oid, 'site_user');
     t.directory.grantProjectToUser(oid, PROJECT_A);
   });

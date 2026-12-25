@@ -359,7 +359,14 @@ const brokenLabels = (page: Page) =>
       probe.style.font = s.font;
       probe.style.letterSpacing = s.letterSpacing;
       probe.style.textTransform = s.textTransform;
-      const room = dt.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+      // An inline label ("Client: " in a sentence-like row) has no box of its own (clientWidth is 0): its
+      // words wrap in the nearest ancestor that is not inline, so that box is the room they have.
+      let box: HTMLElement = dt;
+      while (getComputedStyle(box).display === 'inline' && box.parentElement) {
+        box = box.parentElement;
+      }
+      const b = getComputedStyle(box);
+      const room = box.clientWidth - parseFloat(b.paddingLeft) - parseFloat(b.paddingRight);
       for (const word of (dt.textContent ?? '').split(/\s+/)) {
         if (word === '' || word.length > 24) continue;
         probe.textContent = word;

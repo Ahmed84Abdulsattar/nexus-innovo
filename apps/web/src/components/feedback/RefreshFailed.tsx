@@ -1,14 +1,7 @@
-import { describeError } from '../../api/errors';
+import { isAccessError } from '../../api/errors';
 import { formatDubai } from '../../lib/format-dubai';
 import { cn } from '../ui/cn';
 import { Button } from '../ui';
-
-/** True for a 403 or 404: access ended (or the item left the caller's scope), so data must go. */
-export function isAccessError(error: unknown): boolean {
-  if (!error) return false;
-  const kind = describeError(error).kind;
-  return kind === 'forbidden' || kind === 'not-found';
-}
 
 /** What the refresh rules read from a TanStack Query result. */
 export interface RefreshableQuery {
@@ -19,8 +12,8 @@ export interface RefreshableQuery {
 
 /**
  * A failed background refresh of data already on screen (ADR 0017): any error but 403/404 while the
- * query still holds data. The screen keeps the data, with its own "as of" times, and shows
- * `RefreshFailedNote`; the next good refresh clears it.
+ * query still holds data (a 403/404 drops it for good, `app/queryClient.ts`). The screen keeps the
+ * data, with its own "as of" times, and shows `RefreshFailedNote`; the next good refresh clears it.
  */
 export function isRefreshFailure(query: RefreshableQuery): boolean {
   return query.isError && query.data !== undefined && !isAccessError(query.error);

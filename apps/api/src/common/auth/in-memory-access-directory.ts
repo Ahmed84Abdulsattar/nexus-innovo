@@ -41,7 +41,14 @@ const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionKey[]> = {
   viewer: ['portfolio.read', 'project.read', 'asset.read', 'data_issue.report'],
 };
 
-const ALL_PROJECT_ROLES: ReadonlySet<RoleCode> = new Set<RoleCode>(['admin', 'leadership']);
+/**
+ * Roles with access.role.all_projects. Open visibility (ADR 0024, migration 0027): every role, as in the seed.
+ * Before 0027 it was admin and leadership only; `setAllProjectRoles` puts a test back there.
+ */
+const SEEDED_ALL_PROJECT_ROLES: readonly RoleCode[] = Object.keys(ROLE_PERMISSIONS) as RoleCode[];
+
+/** The role with access.role.is_default: what a signed-in user without a role gets (ADR 0024, migration 0027). */
+const SEEDED_DEFAULT_ROLE: RoleCode | null = 'viewer';
 
 interface UserRow {
   id: string;
@@ -49,9 +56,9 @@ interface UserRow {
 }
 
 /**
- * In-memory stand-in for the access schema, for tests. Nobody has any role until one is assigned,
- * so with this bound the API denies everything that needs a permission. Tests seed it through the
- * methods below.
+ * In-memory stand-in for the access schema, for tests. As in the seed (ADR 0024), a user without a role gets the
+ * default role (viewer) and every role sees all projects; `setDefaultRole(null)` and `setAllProjectRoles` give a
+ * test the per-project access of before. Tests seed it through the methods below.
  */
 @Injectable()
 export class InMemoryAccessDirectory implements AccessDirectory {
@@ -60,6 +67,8 @@ export class InMemoryAccessDirectory implements AccessDirectory {
   private readonly userRoles = new Map<string, Set<RoleCode>>(); // by user id
   private readonly userProjects = new Map<string, Set<string>>(); // by user id
   private readonly groupProjects = new Map<string, Set<string>>(); // by group id
+  private allProjectRoles: ReadonlySet<RoleCode> = new Set(SEEDED_ALL_PROJECT_ROLES);
+  private defaultRole: RoleCode | null = SEEDED_DEFAULT_ROLE;
 
   upsertUser(identity: SignedInIdentity): Promise<{ userId: string; isActive: boolean }> {
     const row = this.ensureUser(identity.oid);
@@ -80,9 +89,11 @@ export class InMemoryAccessDirectory implements AccessDirectory {
       for (const r of this.groupRoles.get(g) ?? []) roles.add(r);
       for (const p of this.groupProjects.get(g) ?? []) projectIds.add(p);
     }
+    // As access.user_roles(): the default role only when the user has no other role.
+    if (roles.size === 0 && this.defaultRole) roles.add(this.defaultRole);
     const permissions = new Set<PermissionKey>();
     for (const r of roles) for (const k of ROLE_PERMISSIONS[r]) permissions.add(k);
-    const allProjects = [...roles].some((r) => ALL_PROJECT_ROLES.has(r));
+    const allProjects = [...roles].some((r) => this.allProjectRoles.has(r));
     return Promise.resolve({
       userId,
       roles: [...roles],
@@ -93,6 +104,31 @@ export class InMemoryAccessDirectory implements AccessDirectory {
   }
 
   // --- seeding helpers (tests, local experiments) ---
+
+  /** access.role.is_default: the role of a user without one; null means such a user has no permission. */
+  setDefaultRole(role: RoleCode | null): void {
+    this.defaultRole = role;
+  }
+
+  /** access.role.all_projects: the roles that see every project; the others see only granted projects. */
+  setAllProjectRoles(roles: readonly RoleCode[]): void {
+    this.allProjectRoles = new Set(roles);
+  }
+
+  /**
+   * Per-project access as before migration 0027 (ADR 0024 "How to reverse"): only admin and leadership see all
+   * projects, and a user without a role has no permission. For the tests of the scope mechanism.
+   */
+  usePerProjectAccess(): void {
+    this.setAllProjectRoles(['admin', 'leadership']);
+    this.setDefaultRole(null);
+  }
+
+  /** Back to the seed: every role sees all projects, and a user without a role is a viewer (ADR 0024). */
+  useOpenVisibility(): void {
+    this.setAllProjectRoles(SEEDED_ALL_PROJECT_ROLES);
+    this.setDefaultRole(SEEDED_DEFAULT_ROLE);
+  }
 
   /** Creates the user row if needed and returns its id. */
   ensureUser(oid: string): UserRow {

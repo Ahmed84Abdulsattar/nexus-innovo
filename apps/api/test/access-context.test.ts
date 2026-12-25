@@ -46,8 +46,36 @@ function setup() {
 }
 
 describe('AccessContextService', () => {
-  it('builds roles, permissions and scope from the directory', async () => {
+  it('open visibility (ADR 0024): every role sees all projects, and no role means viewer', async () => {
     const { directory, service } = setup();
+    directory.assignGroupRole(GROUP, 'project_manager');
+    directory.grantProjectToGroup(GROUP, 'p1');
+    const manager = await service.resolve(who([GROUP]));
+    expect(manager.roles).toEqual(['project_manager']);
+    expect(manager.allProjects).toBe(true);
+    expect(manager.projectIds.size).toBe(0);
+    expect(manager.permissions.has('admin.settings')).toBe(false);
+
+    const nobody = await service.resolve(who([], 'aaaaaaaa-0000-4000-8000-0000000000f9'));
+    expect(nobody.roles).toEqual(['viewer']);
+    expect(nobody.allProjects).toBe(true);
+    expect([...nobody.permissions].sort()).toEqual([
+      'asset.read',
+      'data_issue.report',
+      'portfolio.read',
+      'project.read',
+    ]);
+  });
+
+  it('the default role is only for a user without a role: it adds nothing to another role', async () => {
+    const { directory, service } = setup();
+    directory.assignUserRole(OID, 'admin');
+    expect((await service.resolve(who())).roles).toEqual(['admin']);
+  });
+
+  it('builds roles, permissions and scope from the directory (roles limited to their projects)', async () => {
+    const { directory, service } = setup();
+    directory.usePerProjectAccess();
     directory.assignGroupRole(GROUP, 'project_manager');
     directory.grantProjectToGroup(GROUP, 'p1');
     const ctx = await service.resolve(who([GROUP]));
@@ -93,7 +121,8 @@ describe('AccessContextService', () => {
     const { directory, service } = setup();
     const before = await service.resolve(who());
     directory.assignUserRole(OID, 'admin');
-    expect((await service.resolve(who())).roles).toEqual([]);
+    // Still the cached context: the default role of a user without a role (ADR 0024).
+    expect((await service.resolve(who())).roles).toEqual(['viewer']);
     service.invalidateUser(before.userId);
     expect((await service.resolve(who())).roles).toEqual(['admin']);
   });

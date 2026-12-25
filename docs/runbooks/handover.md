@@ -31,7 +31,7 @@ docs/                    the source of truth
                          DATOMS parameter list, backlog.md (copy of the sprint spreadsheet)
   proposals/             proposals with or without a decision (energy parameters, live push)
   runbooks/              runbook.md (operations), handover.md (this file), arcgis-key.md,
-                         azure-environment.md
+                         azure-environment.md, release.md, alerts.md
   guide/                 user-guide.md (for Innovo staff)
 apps/
   web/                   React 19 + Vite SPA. features/ per screen, components/map/ wraps ArcGIS
@@ -50,7 +50,7 @@ packages/
   config/                shared tsconfig, ESLint and Vitest presets; import-boundary rules
 db/
   schema.sql             the target schema (kept equal to the migrations by pnpm db:check)
-  migrations/            0001_init.sql (frozen) … 0022_admin_wide_roles (Q115); one new file per change
+  migrations/            0001_init.sql (frozen) … 0026_project_module (phase 2); one new file per change
   roles.sql              database roles and grants
   seeds/                 dev seeds (local/dev only) and the DATOMS parameter seed (every env)
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks
@@ -58,14 +58,15 @@ scripts/                 dev-local.mjs (pnpm dev:local), pg-local.ps1 (Windows P
                          gen-backlog.py, check-api-dist.mjs
 tests/                   load tests (k6)
 infra/                   Bicep for Azure dev and prod (runbooks/azure-environment.md); not deployed yet
-.github/workflows/ci.yml lint, format, typecheck, test, db:check, build, OpenAPI drift
+.github/workflows/ci.yml lint, format, typecheck, db:check, build, OpenAPI drift; the tests run in
+                         four parallel jobs (web, db, api, rest)
 .claude/agents/          the agent roles: architect, backend-api, database, datoms-integration,
                          devops, frontend, qa, security-reviewer
 ```
 
 `docs/05-file-structure.md` says where every new file goes. If something has no place, ask the architect. Do not invent a new top-level folder.
 
-**Not there yet:** the deploy workflows and the Dockerfiles (S0-03, S0-07). The first deploy waits for Azure access (Q25).
+**Written, never run:** the Dockerfiles, the release workflows and the alert rules (S0-03, S0-07, S8-02; `docs/runbooks/release.md`). The first deploy waits for Azure access (Q25).
 
 ## 3. How agents and humans work
 
@@ -178,26 +179,21 @@ These are the main ones on 2026-12-16. The full list and details are in `docs/op
 
 **Waiting inside the team:**
 
-- App questions, decided by the orchestrator: Q56, Q57, Q70, Q73.
+- App questions, decided by the orchestrator: Q56.
 - Hosting and cost, decided by Ahmed: Q103, Q106.
 
 ## 7. What is left in phase 1
 
 **Built:**
 
-- **Web:** the portfolio map with markers, card, list, filters and tiles; the project page with the 2D, satellite and 3D site map, pins, the two boxes, recent events, the asset list and the side panel; the equipment table; the device card with the status timeline; the energy page with ribbon, table and trends; the data explorer with CSV export; Notifications and the bell (D21-04); "Report a data issue", My reports and the recipients' tab (S8-04, DI-05 to DI-07); the 60 s refresh (S4-06, ADR 0017); the admin screens for users and roles, projects (S3-09), linking with the DATOMS sites tab, and integration health.
+- **Web:** the portfolio map with markers, card, list, filters and tiles; the project page with the 2D, satellite and 3D site map, pins, the two boxes, recent events, the asset list, the side panel with the values of every asset and today's timeline (S4-07b), and client, consultant and project manager (Q62); the equipment table; the device card with the status timeline; the energy page with ribbon, table and trends; the data explorer with CSV export, where a date-time (`unix_seconds`) parameter is charted by its last value (Q91); the header search box; Notifications and the bell (D21-04); "Report a data issue", My reports and the recipients' tab (S8-04, DI-05 to DI-07); the 60 s refresh, also on the device card and the equipment table (S4-06, S4-06b, ADR 0017); the `/admin` landing page and the admin screens for users and roles, projects (S3-09), linking with the DATOMS sites tab, and integration health.
 - **API:** all of the above, plus the audit log API (no screen) and the pre-deploy hardening. The permission tests for every role (S7-04).
 - **Worker:** the catalogue sync with DATOMS List Sites and site linking (D21-06), the status and position reader (every 60 s), the live poll, DATOMS Customer Events (`events-sync`, D21-03), rollups and maintenance. The DATOMS client follows the 21 Oct 2026 limits.
-- **Database:** migrations 0001 to 0022, including the location privacy rule ("hide until reviewed"), the status labels, the events, the DATOMS site records, the data issue reports and the admin-wide permission rule.
-- **Infrastructure:** the Bicep for dev and prod (S0-02). It has not been deployed.
+- **Database:** migrations 0001 to 0025, including the location privacy rule ("hide until reviewed"), the status labels, the events, the DATOMS site records, the data issue reports and the admin-wide permission rule.
+- **Infrastructure:** the Bicep for dev and prod (S0-02), and the deploy files: the images of the api, the worker and the migrate job (`apps/api/Dockerfile`, `apps/worker/Dockerfile`, `db/Dockerfile`), the release workflows (`.github/workflows/release.yml`, `build-web.yml`, `deploy-dev.yml`, `deploy-prod.yml`) and the alert rules (`infra/modules/alerts.bicep`). None of it has been deployed yet.
 
 **Next, no outside blocker.** Details are in `docs/source/backlog.md`, "Open gaps found on 2026-12-16":
 
-- the asset side panel: values for every asset and today's timeline (S4-07b);
-- the 60 s refresh of the device card and the equipment table (S4-06b);
-- the header search box and the `/admin` landing page, both placeholders today;
-- the explorer chart of date-time (`unix_seconds`) parameters (Q91);
-- client, consultant and project manager on a user screen (Q62);
 - `/health/ready`;
 - the k6 script brought in line with the API, before S8-01;
 - the MSAL sign-in code with mocks (S0-08).

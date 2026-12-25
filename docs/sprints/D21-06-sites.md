@@ -77,6 +77,7 @@
 | **D21-06g** | API: admin sites list; type and position on link-to-do and source links; owners on admin projects; `sourceSites` on project detail; health `sites` and `siteCalls`; OpenAPI | backend-api | `apps/api/src/modules/admin-link-todos/`, `apps/api/src/modules/admin-projects/`, `apps/api/src/modules/projects/`, `apps/api/src/modules/admin-integrations/`, `packages/shared/src/schemas/{admin-link-todos,admin-projects,projects,admin-integrations}.ts`, `apps/api/openapi.json`, `apps/web/src/api/schema.d.ts`, `apps/api/test/`, `docs/10`, `docs/08` §4 | D21-06d (tests seed rows directly) | `GET /admin/source-sites` all-projects admin only (403 otherwise, as link-todo); `sourceSites` on `GET /projects/{id}` lists only the project's active, non-retired links, never ids or positions; scoped admin sees sources of in-scope projects only; default-deny test; OpenAPI regenerated | R-13, R-20, R-61, R-62, R-63, R-03 |
 | **D21-06h** | Web: linking items (type, position), "DATOMS sites" tab, project page "DATOMS site" line, integration health sites counts and message, admin project field owners (if the screen exists) | frontend | `apps/web/src/features/admin/linking/`, `apps/web/src/features/admin/integrations/`, `apps/web/src/features/project/`, `apps/web/src/features/admin/projects/` (only if present), `apps/web/src/api/queries/`, `apps/web/src/test/`, `apps/web/test/`, `docs/11` | D21-06g (contract; MSW until merged) | Every site field as returned, "—" for null; no position drawn on any map from this task; tab and line hidden without data; sites message words as in §3; axe clean; 44 px targets; no sideways scroll at 390 px | R-13, R-61, R-62, R-63 |
 | **D21-06i** | QA: end-to-end, rule-4 check, budget check; live contract check once Q77 gives a key with the sites permission | qa | `apps/web/e2e-api/linking.spec.ts` (extended), `tests/contract/` (sites shape), `docs/14` (checklist line) | D21-06b to h | §7 QA plan passes; results pasted in the PR | N-04, N-07, R-62 |
+| **D21-06j** | Admin action "retire this site" (Q123): API, migration 0023, then the web action | backend-api, then frontend | `apps/api/src/modules/admin-link-todos/`, `packages/shared/src/schemas/`, `db/migrations/0023_source_site_admin_retire.sql`, `db/src/site-retire.ts`, `apps/web/src/features/admin/linking/` | D21-06f, D21-06g | An all-projects admin retires a missing site, audited; a site that is not missing gives 409; the next complete run is no longer blocked; a site listed again comes back; the project follows the 24-hour rule | R-61, R-62 |
 
 **Estimate:**
 
@@ -436,6 +437,30 @@
 ### D21-06i · QA (qa, S)
 See §7.
 
+### D21-06j · Admin action "retire this site" (Q123; backend-api S, then frontend)
+Added 2026-12-16. Rule and effect: `docs/07` §6; endpoint: `docs/10`; grants: `docs/06` §3 item 19.
+
+**Built, server part (2026-12-16):**
+- `POST /v1/admin/source-sites/{id}/retire` and `retirable` on the items of `GET /v1/admin/source-sites`.
+- Migration `0023_source_site_admin_retire`: `UPDATE (retired_at)` on two tables and the guard trigger.
+- The miss rule moved to `db/src/site-retire.ts`, used by the worker and the API.
+- Tests: `apps/api/test/admin-source-site-retire-db.test.ts`, `db/test/source-site-admin-retire.test.ts`, the D21-06j block of `apps/worker/test/d21-06f-site-linking-db.test.ts`, and cases in the busy-data, guard, OpenAPI and permission matrix tests.
+- Decisions: Q240 to Q242.
+
+**Built, web part (2026-12-17):**
+- "Retire this site" in the `SiteState` block of `SourceSitesTab.tsx` (table and card), only where `retirable` is true and only for a person the API would accept (`admin.integrations` and a role with all projects). Such a site is tagged "Missing from the list" instead of "Listed".
+- The confirm, its optional reason and the message afterwards: `linking/RetireSite.tsx`. Words for every refusal, 409 `source_site_not_missing` included: `reasons.ts`. The details of a blocked run on integration health point to the action (not for an empty list).
+- The confirm says, as corrected by Q260 and with the sentence of Q261:
+  - which site (name and id), that DATOMS no longer lists it, and when it last did;
+  - that its link retires now; that the project does not change now, and when Nexus retires it (a project created from this site, at least 24 hours later, unless another site or other equipment keeps it) or that it does not because of this site (a link an admin or the name match made);
+  - that no history is deleted;
+  - if DATOMS lists the site again, the site comes back by itself, and its link too, but only while the project has not retired: for a retired project the way back is to unlink the site, restore the project and link the site again;
+  - for a site with a link: "If DATOMS gave this site a new id, link the new id to the project afterwards.";
+  - clearing one stuck site can let the next catalogue run retire other missing sites by itself, and their projects can follow at least 24 hours later.
+- Finding a missing site (Q300): `status=missing` on `GET /v1/admin/source-sites`, by the same SQL expression as `retirable`; the filter choice "Missing from the list"; a link to it from the `site_retire_blocked` warning.
+- After QA (2026-12-17): sentences that were not always true corrected; `expectedProjectId` on the POST and 409 `source_site_project_changed` (Q330); the shared `ConfirmDialog` opens at its top and keeps the focus while it waits (Q331).
+- Tests: `apps/web/test/retire-site.test.tsx`, `apps/web/test/confirm-dialog-focus.test.tsx`, `apps/web/e2e-api/retire-site.spec.ts`; QA: `qa-d21-06j-web` (web and e2e-api), `apps/api/test/qa-d21-06j-sentences-db.test.ts`. MSW fake: `apps/web/src/test/sourceSites.ts`.
+
 ## 4. Order of work
 
 ```
@@ -443,6 +468,7 @@ D21-06a (docs, first)
 D21-06b ── D21-06c ──┐
 D21-06d ─────────────┼── D21-06e ── D21-06f ──┐
 D21-06d ── D21-06g ── D21-06h ────────────────┴── D21-06i
+D21-06f, D21-06g ── D21-06j (added later, Q123)
 ```
 
 - **Backend:** D21-06d and D21-06b in parallel. Then c, then e, then f. D21-06g can start as soon as D21-06d is merged.

@@ -1,0 +1,189 @@
+# Release the newest commit of main to dev (S0-03, S0-07). How to use it: docs/runbooks/release.md.
+# Started by hand for now. "On every merge to main" is one more trigger here, once Azure exists (Q290).
+name: deploy-dev
+
+on:
+  workflow_dispatch:
+    inputs:
+      push_only:
+        description: First deploy only. Push the images and stop (release.md section 3)
+        type: boolean
+        default: false
+      confirm_database:
+        description: Normally empty. Database name, only for an existing database without a marker (docs/12 section 6)
+        type: string
+        default: ''
+
+permissions: {}
+
+# One release of dev at a time. A running release is never cancelled: it may be in the middle of a migration.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Only main, and only a commit that passed CI
+        run: node infra/scripts/release-checks.mjs dev-commit
+      - name: The GitHub environment is protected
+        run: node infra/scripts/release-checks.mjs environment dev
+
+  # Build and scan. This job runs code of the repository and its packages, so it has no Azure rights.
+  images:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    # Every app writes only its own line; the release job compares the files with these checksums (M3).
+    outputs:
+      api: ${{ steps.save.outputs.api }}
+      worker: ${{ steps.save.outputs.worker }}
+      migrate: ${{ steps.save.outputs.migrate }}
+    strategy:
+      matrix:
+        include:
+          - app: api
+            dockerfile: apps/api/Dockerfile
+          - app: worker
+            dockerfile: apps/worker/Dockerfile
+          - app: migrate
+            dockerfile: db/Dockerfile
+    env:
+      APP: ${{ matrix.app }}
+      DOCKERFILE: ${{ matrix.dockerfile }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --file "$DOCKERFILE" --tag "nexus-$APP:$GITHUB_SHA" .
+      - name: The image does not run as root
+        run: test "$(docker image inspect --format '{{.Config.User}}' "nexus-$APP:$GITHUB_SHA")" = '65532:65532'
+      # The migrate image as the release runs it (no argument: migrate, then seed; APP_ENV=dev; TLS with the
+      # certificate checked; the password from PGPASSWORD), once, against an empty PostgreSQL 16 that lives for this
+      # step only. So an image that cannot do its job (a file missing from it, a seed that fails, the guard of
+      # server-wide statements) stops here, before anything is pushed. Nothing here is a real secret: the password
+      # and the certificate are made in this step and go away with the runner. The database is a container on its
+      # own network and not a `services:` entry, because it needs the certificate, and so that the api and worker
+      # builds do not start one.
+      - name: The migrate image migrates and seeds an empty database
+        if: matrix.app == 'migrate'
+        env:
+          POSTGRES_IMAGE: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        run: |
+          set -euo pipefail
+          tls="$RUNNER_TEMP/smoke-tls"
+          mkdir "$tls"
+          cleanup() {
+            status=$?
+            # A run that failed: the last lines of the database's own log, before the container goes.
+            if [ "$status" -ne 0 ]; then docker logs --tail 50 smoke-db || true; fi
+            docker rm --force --volumes smoke-migrate smoke-db > /dev/null 2>&1 || true
+            docker network rm nexus-smoke > /dev/null 2>&1 || true
+            sudo rm -rf "$tls"
+            rm -f "$RUNNER_TEMP/smoke-migrate.log"
+          }
+          trap cleanup EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=smoke-db' \
+            -addext 'subjectAltName=DNS:smoke-db' -keyout "$tls/server.key" -out "$tls/server.crt"
+          chmod 644 "$tls/server.crt"
+          # PostgreSQL wants its key owned by its own user (999 in the Debian image) and closed to others.
+          sudo chown 999:999 "$tls/server.key"
+          sudo chmod 600 "$tls/server.key"
+          # Read by name from the environment below, so it is on no command line and in no log.
+          POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export POSTGRES_PASSWORD
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          docker network create nexus-smoke > /dev/null
+          docker run --detach --name smoke-db --network nexus-smoke \
+            --env POSTGRES_PASSWORD --env POSTGRES_DB=nexus_smoke \
+            --volume "$tls/server.crt:/tls/server.crt:ro" --volume "$tls/server.key:/tls/server.key:ro" \
+            "$POSTGRES_IMAGE" \
+            -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key > /dev/null
+          # The server of the set-up phase does not listen on TCP, so this is true only for the real one.
+          ready=false
+          for _ in $(seq 1 60); do
+            if docker exec smoke-db pg_isready --quiet --host 127.0.0.1 --dbname nexus_smoke; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            docker logs smoke-db
+            echo 'The throw-away PostgreSQL did not start.' >&2
+            exit 1
+          fi
+          # The variables of infra/modules/migrateJob.bicep. NODE_EXTRA_CA_CERTS makes the certificate of this step
+          # a trusted one, so sslmode=verify-full is checked for real.
+          docker run --name smoke-migrate --network nexus-smoke \
+            --env NODE_ENV=production --env APP_ENV=dev --env PGPASSWORD \
+            --env 'DATABASE_ADMIN_URL=postgresql://postgres@smoke-db:5432/nexus_smoke?sslmode=verify-full' \
+            --env NODE_EXTRA_CA_CERTS=/tls/ca.crt --volume "$tls/server.crt:/tls/ca.crt:ro" \
+            "nexus-$APP:$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/smoke-migrate.log"
+          # The last line of a good run (db/docker/migrate-job.mjs); the alert "migrate job failed" reads the same.
+          tail -n 1 "$RUNNER_TEMP/smoke-migrate.log" | jq --exit-status '.event == "nexus.migrate.done"' > /dev/null
+          # And it did its work: the migrations are recorded and the database is marked as dev.
+          test "$(docker exec smoke-db psql --username postgres --dbname nexus_smoke --tuples-only --no-align \
+            --command "SELECT environment FROM public.nexus_environment")" = dev
+          test "$(docker exec smoke-db psql --username postgres --dbname nexus_smoke --tuples-only --no-align \
+            --command "SELECT count(*) > 0 FROM public.pgmigrations")" = t
+      - name: Save
+        id: save
+        run: |
+          set -euo pipefail
+          mkdir out
+          docker save "nexus-$APP:$GITHUB_SHA" --output "out/$APP.tar"
+          sum=$(sha256sum "out/$APP.tar" | cut -d ' ' -f 1)
+          echo "$APP=$sum" >> "$GITHUB_OUTPUT"
+      # Fails on a known high or critical problem that has a fix, and on any secret in a layer or setting.
+      - name: Scan
+        run: >-
+          docker run --rm --volume "$PWD/out:/in:ro"
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --input "/in/$APP.tar" --scanners vuln,secret --image-config-scanners secret
+          --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-${{ matrix.app }}
+          path: out/${{ matrix.app }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  web:
+    needs: verify
+    if: ${{ !inputs.push_only }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-web.yml
+    with:
+      environment: dev
+      sha: ${{ github.sha }}
+
+  release:
+    needs: [images, web]
+    # `web` is skipped on a push-only run; every other skip or failure stops the release.
+    if: ${{ !cancelled() && needs.images.result == 'success' && (needs.web.result == 'success' || inputs.push_only) }}
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      environment: dev
+      sha: ${{ github.sha }}
+      image_sums: ${{ toJSON(needs.images.outputs) }}
+      push_only: ${{ inputs.push_only }}
+      confirm_database: ${{ inputs.confirm_database }}

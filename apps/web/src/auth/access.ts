@@ -45,6 +45,11 @@ export function hasPermission(access: Access, key: PermissionKey): boolean {
   return access.status === 'signed-in' && access.permissions.includes(key);
 }
 
+/** May open the linking screen, with the DATOMS sites tab and "Retire this site": the API needs both (docs/08). */
+export function canManageLinking(access: Access): boolean {
+  return access.allProjects && hasPermission(access, 'admin.integrations');
+}
+
 export function hasAnyPermission(access: Access, keys: readonly PermissionKey[]): boolean {
   return keys.some((key) => hasPermission(access, key));
 }

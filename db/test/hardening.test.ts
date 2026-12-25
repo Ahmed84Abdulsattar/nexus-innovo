@@ -350,7 +350,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       }
       await api.query(`UPDATE core.project_source SET feeds_fields = false, unlinked_at = now(), unlink_reason = 'r' WHERE id = $1`, [link.rows[0]!.id]);
       expect(await sqlState(api.query(`DELETE FROM core.project_source WHERE id = $1`, [link.rows[0]!.id]))).toBe('42501');
-      await api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]);
+      // Buildings are synced from the model by the worker; the API only reads them (migration 0028, ADR 0026).
+      expect(await sqlState(api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET external_id = 'q' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET project_id = project_id WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       // Admin-created rows can still be inserted.
@@ -436,6 +437,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
       ['core.source_site', ['SELECT']], // INSERT and UPDATE are column-level, checked in source-sites.test.ts (0020)
+      ['core.project_module', rw], // the worker writes every module (0026, phase 2); no DELETE; project-module.test.ts
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['SELECT'] : rw]), // parameter: INSERT and UPDATE are column-level, checked below (0017 review M1)
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below

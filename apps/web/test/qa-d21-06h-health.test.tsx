@@ -18,6 +18,7 @@ import {
   type IntegrationRun,
   type JobHealth,
 } from '@nexus/shared';
+import { AccessProvider, type Access } from '../src/auth';
 import { IntegrationsPage } from '../src/features/admin/integrations/IntegrationsPage';
 import { server } from '../src/test/server';
 
@@ -122,9 +123,19 @@ const NO_BUDGET: BudgetUsage = {
   latestRateLimit: null,
 };
 
+const ADMIN: Access = {
+  status: 'signed-in',
+  permissions: ['admin.integrations'],
+  allProjects: true,
+};
+
 function show(
   lastRun: IntegrationRun | null,
-  { codes24h = [], budget = NO_BUDGET }: { codes24h?: string[]; budget?: BudgetUsage } = {},
+  {
+    codes24h = [],
+    budget = NO_BUDGET,
+    access = ADMIN,
+  }: { codes24h?: string[]; budget?: BudgetUsage; access?: Access } = {},
 ) {
   const jobs = SYNC_RUN_JOBS.map((job): JobHealth => ({
     job,
@@ -159,9 +170,11 @@ function show(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <MemoryRouter>
-        <IntegrationsPage />
-      </MemoryRouter>
+      <AccessProvider access={access}>
+        <MemoryRouter>
+          <IntegrationsPage />
+        </MemoryRouter>
+      </AccessProvider>
     </QueryClientProvider>,
   );
 }
@@ -329,7 +342,7 @@ describe('the sites step, every state', () => {
   });
 
   it.each([...SITE_RETIRE_BLOCKED_REASONS, undefined])(
-    'retirement stopped (%s): nothing retired, and the advice names only DATOMS or a setting',
+    'retirement stopped (%s): nothing retired, and the advice names DATOMS, a setting or the action',
     async (reason) => {
       for (const wouldRetire of [1, 2]) {
         const warning: CatalogueWarning = {
@@ -343,10 +356,29 @@ describe('the sites step, every state', () => {
         expect(text).toHaveTextContent('nothing was retired');
         expect(text).toHaveTextContent(wouldRetire === 1 ? /\b1 site\b/ : /\b2 sites\b/);
         expect(text).not.toHaveTextContent(/screen|Admin,/);
+        // D21-06j: the admin action, except for an empty list, which makes no site retirable (Q131).
+        const byHand = reason !== undefined && reason !== 'empty_walk';
+        expect(text.textContent.includes('retire it by hand under Linking, DATOMS sites')).toBe(
+          byHand,
+        );
+        // Q300: the way to those sites; an empty list makes none missing.
+        const link = within(text).queryByRole('link', { name: 'See the missing sites' });
+        if (reason === 'empty_walk') expect(link).toBeNull();
+        else expect(link).toHaveAttribute('href', '/admin/linking?tab=sites&status=missing');
         unmount();
       }
     },
   );
+});
+
+it.each([
+  ['no role with all projects', { ...ADMIN, allProjects: false }],
+  ['no admin.integrations', { ...ADMIN, permissions: [] }],
+] as [string, Access][])('%s: no link to the missing sites', async (_, access) => {
+  show(run({ details: details([WARNINGS.site_retire_blocked]) }), { access });
+  const text = valueOf(await card(), 'Warnings, last run');
+  expect(text).toHaveTextContent('nothing was retired');
+  expect(within(text).queryByRole('link')).toBeNull();
 });
 
 describe('budget: the parts add up to the calls', () => {

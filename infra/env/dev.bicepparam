@@ -25,6 +25,19 @@ param containerAppsZoneRedundant = false
 param logRetentionDays = 30
 param logDailyCapGb = 1
 
+// Alerts (S8-02, docs/runbooks/alerts.md). Receivers come from the shell that deploys, as
+// name=address pairs with commas between them, so no address is ever in this file.
+param alertsEnabled = false
+var alertEmailList = readEnvironmentVariable('NEXUS_ALERT_EMAILS', '')
+param alertEmailReceivers = [
+  for pair in (empty(alertEmailList) ? [] : split(alertEmailList, ',')): {
+    name: split(pair, '=')[0]
+    emailAddress: split(pair, '=')[1]
+  }
+]
+// About 80 % of max_connections of this PostgreSQL size (Standard_B2s: 429); check it on the first deploy.
+param alertDatabaseConnections = 340
+
 // PostgreSQL 16: Burstable 2 vCores / 4 GiB, 32 GB with autogrow, 7 days of PITR, no HA.
 param postgresSkuName = 'Standard_B2s'
 param postgresSkuTier = 'Burstable'

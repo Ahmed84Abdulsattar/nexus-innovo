@@ -12,6 +12,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 05 | `05-file-structure.md` | Where every file goes, routes, naming, ownership |
 | 06 | `06-database.md` + `../db/schema.sql` | Schema, partitions, rollups, queries, sizing |
 | 07 | `07-datoms-integration.md` | DATOMS endpoints, limits, credit math, client behaviour, worker jobs |
+| 07b | `07b-other-sources.md` | Phase 2 sources other than DATOMS: the connector interfaces, counts-only rule, request budget, job isolation, the test-only kit, how to add a connector |
 | 08 | `08-auth-and-access.md` | Entra ID, roles, permissions, project scope, security |
 | 09 | `09-map-arcgis.md` | ArcGIS map: portfolio and project maps, 2D/satellite/3D, wrapper |
 | 10 | `10-api-design.md` | REST endpoints, conventions, live push messages |
@@ -49,6 +50,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0015 | DATOMS Customer Events are the source of Notifications (worker-only, 60 s poll + hourly 24 h sweep, stored as reported, scoped by period; supersedes ADR 0014 for Notifications) |
 | 0016 | Report a data issue: in-app reports by users, stored apart from DATOMS events, recipients by permission and scope (Q64) |
 | 0017 | Phase 1 live updates: a 60 s refresh from Nexus's database; Web PubSub push deferred (amends ADR 0008 item 5) |
+| 0024 | Open visibility: every signed-in user sees every project, read-only; done by data (`all_projects` on every role, a default viewer role), the scope code stays (amends R-03) |
 
 ## Which docs each agent must read
 | Agent | Must read |

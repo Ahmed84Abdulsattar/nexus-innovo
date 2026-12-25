@@ -7,7 +7,6 @@ import { ApiError } from '../src/api/client';
 import { createQueryClient } from '../src/app/queryClient';
 import { createTestRouter } from '../src/app/router';
 import {
-  ComingSoon,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -127,14 +126,8 @@ it('Value renders "—" and never 0 for missing data, and keeps a real 0', () =>
   expect(container).toHaveTextContent('0 kW');
 });
 
-it('ComingSoon and EmptyState render', () => {
-  render(
-    <>
-      <ComingSoon title="Weather" />
-      <EmptyState message="Nothing here" />
-    </>,
-  );
-  expect(screen.getByText('Coming later.')).toBeInTheDocument();
+it('EmptyState renders', () => {
+  render(<EmptyState message="Nothing here" />);
   expect(screen.getByText('No data yet')).toBeInTheDocument();
 });
 

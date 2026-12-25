@@ -577,11 +577,31 @@ export interface paths {
         };
         /**
          * List the source sites (DATOMS List Sites)
-         * @description Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, retired, all; default active), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. 403 "Needs a role with all projects." for a role that does not cover all projects.
+         * @description Every site as the source last listed it, sorted by name (sites without a name last), then id. Filters: status (active, missing, retired, all; default active; missing = the active sites with retirable true, none while no complete site list is known), linked (true, false), q (name or site id). Each field the source did not give is null. assetCount counts physical, non-retired assets that report the site. retirable is true when the site can be retired by hand now (POST /admin/source-sites/{id}/retire). 403 "Needs a role with all projects." for a role that does not cover all projects.
          */
         get: operations["AdminSourceSitesController_list"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/source-sites/{id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retire a source site that the source no longer lists
+         * @description For a site the catalogue sync cannot retire by itself (the warning site_retire_blocked), for example because the source replaced its id. Only for a site that was missing from the last complete site lists (catalogue.retire_after_misses of them, the newest read in the last 24 hours); otherwise 409 source_site_not_missing. The record and its link in force are marked retired; nothing is deleted. The project is not changed: the catalogue sync retires it later by its usual rule (docs/07 section 6). If the source lists the site again, the next sync brings the record back, and the link too, but only while its project has not retired. A project that has already retired never comes back by itself: for that an admin unlinks the site, restores the project and links the site again. Clearing one stuck site can let the next sync retire other missing sites by itself, and their projects can follow after 24 hours. expectedProjectId (optional) is the project of the link the caller was shown, null for none: when the link in force is another one by now (a retired link that still holds the site id counts), the answer is 409 source_site_project_changed and nothing is changed. Retiring a retired site changes nothing.
+         */
+        post: operations["AdminSourceSitesController_retire"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1942,8 +1962,40 @@ export interface components {
                     retiredAt: string | null;
                 } | null;
                 assetCount: number;
+                retirable?: boolean;
             }[];
             nextCursor: string | null;
+        };
+        AdminSourceSiteRetireDto: {
+            reason?: string;
+            expectedProjectId?: string | null;
+        };
+        AdminSourceSiteDto_Output: {
+            /** Format: uuid */
+            id: string;
+            sourceSystem: string;
+            externalId: string;
+            name: string | null;
+            siteTypeId: string | null;
+            siteTypeName: string | null;
+            latitude: number | null;
+            longitude: number | null;
+            /** Format: date-time */
+            firstSeenAt: string;
+            /** Format: date-time */
+            lastSeenAt: string;
+            retiredAt: string | null;
+            link: {
+                /** Format: uuid */
+                projectId: string;
+                projectName: string | null;
+                /** @enum {string} */
+                linkMethod: "created" | "auto_name" | "admin";
+                feedsFields: boolean;
+                retiredAt: string | null;
+            } | null;
+            assetCount: number;
+            retirable?: boolean;
         };
         TrendResponseDto_Output: {
             /** Format: uuid */
@@ -4811,7 +4863,7 @@ export interface operations {
                 limit?: number;
                 /** @description Opaque; copy `nextCursor` from the last page. */
                 cursor?: string;
-                status?: "active" | "retired" | "all";
+                status?: "active" | "missing" | "retired" | "all";
                 linked?: "true" | "false";
                 q?: string;
             };
@@ -4846,6 +4898,83 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    AdminSourceSitesController_retire: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSourceSiteRetireDto"];
+            };
+        };
+        responses: {
+            /** @description The site after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSourceSiteDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The source still lists the site, it is not missing for long enough, or no complete site list was read in the last 24 hours; or the site is no longer linked as `expectedProjectId` says. Nothing was changed. `data_busy`: another change held the data; nothing was changed, retry. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "source_site_not_missing" | "source_site_project_changed" | "data_busy";
+                    };
                 };
             };
             /** @description Validation failed; see `errors`. */
@@ -5046,7 +5175,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description CSV, one row per bucket (a header row first). Text cells are guarded against formula injection. */
+            /** @description CSV in UTF-8, one row per bucket (a header row first). The file starts with a UTF-8 byte order mark (the bytes EF BB BF), so Excel shows non-ASCII names correctly; a reader that does not strip it finds it before the first header name. Text cells are guarded against formula injection. */
             200: {
                 headers: {
                     [name: string]: unknown;

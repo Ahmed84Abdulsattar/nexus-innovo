@@ -57,7 +57,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
   const name = (id: string): string => Object.keys(ev).find((k) => ev[k]?.id === id) ?? id;
 
   beforeAll(async () => {
-    f = await createEventsFixture();
+    f = await createEventsFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     const now = f.now.getTime();
     const XA = await f.addAsset({ project: A, name: 'DG A' });
     const XB = await f.addAsset({ project: B, name: 'DG B' });

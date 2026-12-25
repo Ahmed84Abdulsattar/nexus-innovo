@@ -103,7 +103,7 @@ export interface MapViewProps {
   - `script-src 'self' 'wasm-unsafe-eval'`: no CDN once the assets are self-hosted. No `unsafe-eval`; verify with report-only first.
   - `worker-src 'self' blob:`
   - `img-src 'self' data: blob: https://*.arcgis.com`
-  - `connect-src` with `https://*.arcgis.com`: basemapstyles-api, ibasemaps-api, elevation3d, basemaps3d, static.
+  - `connect-src` with `https://*.arcgis.com`: basemapstyles-api, ibasemaps-api, elevation3d, basemaps3d, static. Also `data:`: the SDK fetches the marker icons as `data:` addresses, and without it every marker is missing (found on 2026-12-17 with the production build).
   - `font-src 'self'`
   - Check the Calcite and SDK style needs (`style-src`).
   - `Referrer-Policy: strict-origin-when-cross-origin`, never `no-referrer` (the key's referrer restriction needs the origin).

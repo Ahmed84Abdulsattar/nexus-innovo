@@ -13,6 +13,10 @@
     "build": "turbo run build",
     "openapi:generate": "pnpm --filter @nexus/shared build && pnpm --filter @nexus/db build && pnpm --filter @nexus/api build && pnpm --filter @nexus/web api:generate",
     "dev:local": "node scripts/dev-local.mjs",
+    "mock:api": "node scripts/mock-api/start.mjs",
+    "mock:api:lint": "node scripts/mock-api/lint.mjs",
+    "mock:api:smoke": "node scripts/mock-api/smoke.mjs",
+    "mock:api:test": "node --test scripts/mock-api/lib.test.mjs",
     "db:migrate": "pnpm --filter @nexus/db migrate",
     "db:check": "pnpm --filter @nexus/db check",
     "db:seed": "pnpm --filter @nexus/db seed",
@@ -35,6 +39,10 @@
     "@commitlint/cli": "catalog:",
     "@commitlint/config-conventional": "catalog:",
     "@eslint/js": "catalog:",
+    "@redocly/cli": "catalog:",
+    "@stoplight/prism-cli": "catalog:",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:",
     "eslint": "catalog:",
     "eslint-config-prettier": "catalog:",
     "eslint-plugin-import-x": "catalog:",
@@ -44,6 +52,7 @@
     "prettier": "catalog:",
     "turbo": "catalog:",
     "typescript": "catalog:",
-    "typescript-eslint": "catalog:"
+    "typescript-eslint": "catalog:",
+    "yaml": "catalog:"
   }
 }

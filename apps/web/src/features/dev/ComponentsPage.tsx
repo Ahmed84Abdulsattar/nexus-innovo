@@ -129,7 +129,7 @@ export function ComponentsPage() {
         <CardTitle id="hd">Header (sample user)</CardTitle>
         <Header
           session={{ user: { name: 'Sample User' }, signOut: () => undefined }}
-          searchLabel="Global search (sample)"
+          searchLabel="Project search in the header (sample)"
         />
       </Card>
 

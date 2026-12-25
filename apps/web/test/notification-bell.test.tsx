@@ -1,10 +1,11 @@
 import type { PermissionKey } from '@nexus/shared';
-import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { eventsKey } from '../src/api/queries';
 import { Header } from '../src/app/layout';
 import { bellLabel, type BellCount } from '../src/app/layout/NotificationBell';
@@ -45,7 +46,7 @@ function unread(body: Record<string, unknown>, status = 200) {
 }
 
 function renderHeader(access: Access) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const tree = (current: Access) => (
     <AccessProvider access={current}>
       <QueryClientProvider client={client}>

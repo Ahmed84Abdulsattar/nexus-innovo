@@ -21,7 +21,8 @@ const isRefused = (error: unknown) =>
  * Nexus holds a site (no empty placeholder, ADR 0014), when it was opened by a link, or when that could not be read.
  */
 export function LinkingPage() {
-  const sections = visible(useAccess(), ADMIN_DESTINATIONS);
+  const access = useAccess();
+  const sections = visible(access, ADMIN_DESTINATIONS);
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') === 'sites' ? 'sites' : 'todo';
   const todoFilters = useMemo(() => todoFiltersFromParams(params), [params]);
@@ -74,7 +75,17 @@ export function LinkingPage() {
         </TabsContent>
         {showSites ? (
           <TabsContent value="sites">
-            <SourceSitesTab filters={siteFilters} query={sites} />
+            <SourceSitesTab
+              // Another person or scope starts afresh: the old dialog, notice and late answer do not pass on.
+              key={JSON.stringify([
+                access.userId,
+                access.scopeKey,
+                access.signOuts,
+                access.allProjects,
+              ])}
+              filters={siteFilters}
+              query={sites}
+            />
           </TabsContent>
         ) : null}
       </Tabs>

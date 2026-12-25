@@ -168,8 +168,7 @@ function Box({
 
 /**
  * Box 3 (R-25): energy assets and the values DATOMS reported for them, from GET .../energy/summary.
- * Refreshed every 60 s while the tab is visible (ADR 0017); the asset panel's latest values read the
- * same query, so they update with it.
+ * Refreshed every 60 s while the tab is visible (ADR 0017).
  */
 export function EnergyBox({ project }: { project: ProjectRef }) {
   const query = useEnergySummary(project.id, { refresh: true });

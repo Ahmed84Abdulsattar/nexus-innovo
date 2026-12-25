@@ -16,7 +16,7 @@ Each requirement has an ID (R-xx), the sprint tasks that build it (S#-##, from `
 |---|---|---|---|---|
 | R-01 | Sign in with a Microsoft work account (Entra ID, single tenant). No Nexus passwords. | Entra ID | S0-04, S0-08 | An employee signs in. A non-tenant account is refused. |
 | R-02 | Roles come from Entra security groups, mapped to Nexus roles in the database by an admin. | Entra ID | S1-02, S2-06 | Adding a user to a group gives them the role at their next sign-in. |
-| R-03 | Project scope: each user sees only the projects assigned to them (directly or through a group). Leadership and admins can be given "all projects". | Nexus DB | S1-02, S2-06 | A user with no access to project X gets 404 on every X endpoint (404, not 403, so the project's existence is not revealed), and X never appears in lists, search, live push or map. |
+| R-03 | Project scope: each user sees only the projects assigned to them (directly or through a group). Leadership and admins can be given "all projects". | Nexus DB | S1-02, S2-06 | A user with no access to project X gets 404 on every X endpoint (404, not 403, so the project's existence is not revealed), and X never appears in lists, search, live push or map. **Changed by ADR 0024 (Ahmed, 2026-12-23): every signed-in user currently sees every project, read-only. The scope mechanism is kept and tested, and is switched back on by data (`access.role.all_projects`).** |
 | R-04 | Navigation shows only what the role allows. | Nexus | S1-08 | A viewer sees no Admin menu. |
 | R-05 | Audit log of sign-ins, admin changes and data exports. | Nexus DB | S1-04 | Each action creates a row with user, time, action and target. |
 
@@ -26,6 +26,8 @@ Roles in phase 1 (see `08-auth-and-access.md`):
 - `project_manager`: assigned projects, read.
 - `site_user`: assigned projects, read.
 - `viewer`: assigned projects, limited read.
+
+**Open visibility (ADR 0024, 2026-12-23):** for now every role sees **all** projects, and a signed-in user with no role is a `viewer`. "Assigned projects" above is the design that comes back when `all_projects` is set to false again. Permissions per role are unchanged; admin screens and changes stay with `admin`.
 
 ## B. Portfolio map (top level)
 | ID | Requirement | Source | Sprint | Acceptance check |

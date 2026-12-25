@@ -15,6 +15,7 @@
 --   events       alerts / notifications as reported by the source, read state
 --   integration  sync runs, API call log, linking to-do, cursors
 --   audit        audit log
+--   bim          model registry: models, versions, served files, element links (phase 2)
 --
 -- Conventions
 --   * snake_case, singular table names, uuid primary keys (app may send uuid v7)
@@ -33,6 +34,7 @@ CREATE SCHEMA IF NOT EXISTS telemetry;
 CREATE SCHEMA IF NOT EXISTS events;
 CREATE SCHEMA IF NOT EXISTS integration;
 CREATE SCHEMA IF NOT EXISTS audit;
+CREATE SCHEMA IF NOT EXISTS bim;
 
 -- ---------------------------------------------------------------------
 -- Helpers
@@ -452,6 +454,11 @@ CREATE TRIGGER project_field_owner BEFORE INSERT OR UPDATE ON core.project
 -- ---- Spatial hierarchy (BIM-ready). Nullable links on assets/events. ----
 -- source_system + external_id: set when a source (BIM, another platform) feeds the row; NULL when
 -- an admin created it. retired_at: never delete (CLAUDE.md rule 8).
+-- Phase 2 (migration 0028; ADR 0026): the worker fills buildings, levels and zones from the model (source_system
+-- 'bim'); nobody draws or types them, and the API only reads zones and the shape columns. Names are unique among LIVE rows that are
+-- not from the model (the partial unique indexes below): a retired row never blocks its name, and a row of the model
+-- is identified by its source key, so a model's own names never fail a sync. A zone name is unique per level; NULLS NOT DISTINCT makes the
+-- site-wide zones (level_id NULL) one group.
 CREATE TABLE core.building (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id    uuid NOT NULL REFERENCES core.project(id),
@@ -462,10 +469,38 @@ CREATE TABLE core.building (
   external_id   text,
   retired_at    timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (project_id, name),
+  -- The shape of the building, for the light 3D blocks on the map (migrations 0028 and 0029): an outline plus a height,
+  -- with the floors stacked. The worker reads it from the model (ADR 0026); the API only reads. Every column is NULL
+  -- when it is not known; nothing is guessed (a building with no height is a flat outline). The worker checks the
+  -- geometry; the database only the type and the size (64 KB as text).
+  footprint         jsonb          -- GeoJSON Polygon or MultiPolygon, WGS 84 (longitude, latitude)
+                    CONSTRAINT building_footprint_chk CHECK (
+                      footprint IS NULL
+                      OR (jsonb_typeof(footprint) = 'object'
+                          AND coalesce(footprint ->> 'type' IN ('Polygon', 'MultiPolygon'), false)   -- no type at all is refused too
+                          AND octet_length(footprint::text) <= 65536)
+                    ),
+  footprint_source  text CONSTRAINT building_footprint_source_chk CHECK (footprint_source IN ('model')),
+  footprint_kind    text CONSTRAINT building_footprint_kind_chk CHECK (footprint_kind IN ('outline', 'bounding_box')),
+  footprint_missing_reason text    -- why there is no outline; NULL when there is one
+                    CONSTRAINT building_footprint_missing_reason_chk CHECK (
+                      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project')
+                    ),
+  base_elevation_m  numeric(8,2)   -- the ground level, metres
+                    CONSTRAINT building_base_elevation_chk CHECK (base_elevation_m BETWEEN -1000 AND 10000),
+  -- The building's physical height: a size above its ground level, not an elevation.
+  height_m          numeric(7,2) CONSTRAINT building_height_chk CHECK (height_m > 0 AND height_m <= 1000),
+  shape_updated_at  timestamptz,
+  shape_source_version_id uuid,    -- the bim.model_version the shape was read from (the foreign key is added with that table)
   UNIQUE (source_system, external_id),
-  UNIQUE (id, project_id)         -- target of core.asset's (building_id, project_id) foreign key
+  UNIQUE (id, project_id),        -- target of core.asset's (building_id, project_id) foreign key
+  -- The source and the kind are NULL exactly when the footprint is NULL.
+  CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL)),
+  CONSTRAINT building_footprint_kind_pair_chk CHECK ((footprint IS NULL) = (footprint_kind IS NULL)),
+  CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL)
 );
+CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name)
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 CREATE TABLE core.level (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   building_id   uuid NOT NULL REFERENCES core.building(id),
@@ -476,10 +511,18 @@ CREATE TABLE core.level (
   source_system text REFERENCES core.source_system(code),
   external_id   text,
   retired_at    timestamptz,
-  UNIQUE (building_id, name),
+  -- A floor's slice runs from its elevation_m to the next level's elevation_m, or to its own height_m for the top
+  -- level (migration 0028). NULL when not known.
+  height_m      numeric(6,2) CONSTRAINT level_height_chk CHECK (height_m > 0 AND height_m <= 100),
+  -- Where elevation_m came from: 'model' (read from the model) or 'legacy' (stored before migration 0028). NULL
+  -- exactly when elevation_m is.
+  elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'legacy')),
   UNIQUE (source_system, external_id),
-  UNIQUE (id, building_id)        -- target of core.asset's (level_id, building_id) foreign key
+  UNIQUE (id, building_id),       -- target of core.asset's (level_id, building_id) foreign key
+  CONSTRAINT level_elevation_source_pair_chk CHECK ((elevation_m IS NULL) = (elevation_source IS NULL))
 );
+CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name)
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
 CREATE TABLE core.zone (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id    uuid NOT NULL REFERENCES core.project(id),
@@ -491,10 +534,117 @@ CREATE TABLE core.zone (
   source_system text REFERENCES core.source_system(code),
   external_id   text,
   retired_at    timestamptz,
-  UNIQUE (project_id, name),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
   UNIQUE (source_system, external_id),
   UNIQUE (id, project_id)         -- target of core.asset's (zone_id, project_id) foreign key
 );
+CREATE UNIQUE INDEX zone_live_name_uq ON core.zone (project_id, level_id, name) NULLS NOT DISTINCT
+  WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
+CREATE TRIGGER zone_touch BEFORE UPDATE ON core.zone
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- Plain indexes for the reads of a site layout (the unique name indexes leave out the rows of the model; migration 0028).
+CREATE INDEX building_live_project_idx ON core.building (project_id) WHERE retired_at IS NULL;
+CREATE INDEX level_live_building_idx ON core.level (building_id) WHERE retired_at IS NULL;
+CREATE INDEX zone_live_project_level_idx ON core.zone (project_id, level_id) WHERE retired_at IS NULL;
+CREATE INDEX zone_live_level_idx ON core.zone (level_id) WHERE retired_at IS NULL;
+
+-- Who may write which spatial row (migration 0028; service sessions only, like the other guards): a worker session
+-- writes only rows of the model (source_system 'bim') and places them only in a building of the model; an API session
+-- never writes one. For every session: a zone on a level is in the project of that level's building.
+CREATE FUNCTION core.spatial_source_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_api boolean;
+  is_worker boolean;
+  placed boolean := false;       -- this write places the row under a parent building
+  has_parent boolean := false;   -- that building was found
+  parent_source text;
+  parent_project uuid;
+BEGIN
+  -- The parent building: of a level when it is placed (INSERT, or building_id changes), of a zone when it is placed on
+  -- a level (INSERT, or level_id or project_id changes).
+  IF TG_TABLE_NAME = 'level' THEN
+    IF TG_OP = 'INSERT' OR NEW.building_id IS DISTINCT FROM OLD.building_id THEN
+      placed := true;
+      SELECT b.source_system INTO parent_source FROM core.building b WHERE b.id = NEW.building_id;
+      has_parent := FOUND;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'zone' THEN
+    IF NEW.level_id IS NOT NULL
+       AND (TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id) THEN
+      placed := true;
+      SELECT b.source_system, b.project_id INTO parent_source, parent_project
+        FROM core.level l JOIN core.building b ON b.id = l.building_id WHERE l.id = NEW.level_id;
+      has_parent := FOUND;
+      -- For EVERY session, an administrator too: a zone and its level are in one project (Q456).
+      IF has_parent AND parent_project IS DISTINCT FROM NEW.project_id THEN
+        RAISE EXCEPTION 'zone: the level of a zone is in a building of the zone''s own project (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+  END IF;
+
+  is_api := to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  is_worker := to_regrole('nexus_worker') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  IF NOT is_api AND NOT is_worker THEN
+    RETURN NEW;
+  END IF;
+
+  -- A login in both roles is treated as the API.
+  IF is_api THEN
+    IF NEW.source_system IS NOT DISTINCT FROM 'bim'
+       OR (TG_OP = 'UPDATE' AND OLD.source_system IS NOT DISTINCT FROM 'bim') THEN
+      RAISE EXCEPTION '%: a row of the model (source system bim) is written by the worker only (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- A parent that is not found is refused too: the rule is never skipped.
+    IF placed AND (NOT has_parent OR parent_source IS NOT DISTINCT FROM 'bim') THEN
+      RAISE EXCEPTION '%: a building of the model takes only rows of the model, written by the worker (docs/06 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.source_system IS DISTINCT FROM 'bim'
+     OR (TG_OP = 'UPDATE' AND OLD.source_system IS DISTINCT FROM 'bim') THEN
+    RAISE EXCEPTION '%: the worker writes only rows of the model (source system bim; docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF placed AND (NOT has_parent OR parent_source IS DISTINCT FROM 'bim') THEN
+    RAISE EXCEPTION '%: the worker places a row only in a building of the model (docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_TABLE_NAME = 'level' THEN
+    -- 'legacy' marks an elevation stored before migration 0028. Nothing writes it afterwards.
+    IF NEW.elevation_source IS NOT DISTINCT FROM 'legacy'
+       AND (TG_OP = 'INSERT' OR OLD.elevation_source IS DISTINCT FROM 'legacy') THEN
+      RAISE EXCEPTION 'level: the worker writes an elevation with the source model, never legacy (docs/06 section 3)'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER building_source_guard BEFORE INSERT OR UPDATE ON core.building
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+CREATE TRIGGER level_source_guard BEFORE INSERT OR UPDATE ON core.level
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+CREATE TRIGGER zone_source_guard BEFORE INSERT OR UPDATE ON core.zone
+  FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
 
 -- ---- Asset types. Maps source type names to an icon/category. ----
 -- New source types are inserted automatically as 'generic' until an admin maps them.
@@ -790,7 +940,7 @@ CREATE TRIGGER project_source_worker_insert BEFORE INSERT ON core.project_source
 -- Site records (migration 0020, D21-06; ADR 0012 as amended): one row per source site (DATOMS List Sites), exactly as
 -- last reported, including sites with no link and no assets. The record behind the links, not a replacement for them:
 -- identity and links stay in core.project_source, and this table holds no project link. Never deleted: retired_at is
--- set by the safe-retire rule of the catalogue sync and cleared when the site comes back. A position is both
+-- set by the safe-retire rule of the catalogue sync (or by an admin, migration 0023) and cleared when the site comes back. A position is both
 -- coordinates or neither. No index beyond the unique one (design target 500 sites, docs/06 section 7).
 CREATE TABLE core.source_site (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -818,13 +968,148 @@ CREATE TABLE core.source_site (
 CREATE TRIGGER source_site_touch BEFORE UPDATE ON core.source_site
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
+-- Admin action "retire this site" (migration 0023, D21-06j, Q123): an API session (role membership, the 0011 pattern)
+-- may only set retired_at, never clear or move it (the catalogue sync brings a site back), and on a link only while it is
+-- in force and its site record is retired. The value is stamped now(). SQLSTATE 42501 otherwise.
+-- A login must not be a member of both app roles: it would count as the API, so a catalogue sync running as it could
+-- never bring a site back.
+CREATE FUNCTION core.api_site_retire_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.retired_at IS NOT NULL THEN
+    RAISE EXCEPTION '%.% %: the API never clears or moves retired_at; the catalogue sync brings a site back (docs/07 section 6)',
+      TG_TABLE_SCHEMA, TG_TABLE_NAME, OLD.id
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Nested IF: unlinked_at exists only on core.project_source.
+  IF TG_TABLE_NAME = 'project_source' THEN
+    IF OLD.unlinked_at IS NOT NULL
+       OR NOT EXISTS (SELECT 1 FROM core.source_site r
+                       WHERE r.source_system = OLD.source_system AND r.external_id = OLD.external_id
+                         AND r.retired_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'core.project_source %: the API retires only the link in force of a retired site record (docs/07 section 6)', OLD.id
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+  NEW.retired_at := now();
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER source_site_api_retire BEFORE UPDATE ON core.source_site
+  FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+  EXECUTE FUNCTION core.api_site_retire_guard();
+CREATE TRIGGER project_source_api_retire BEFORE UPDATE ON core.project_source
+  FOR EACH ROW WHEN (NEW.retired_at IS DISTINCT FROM OLD.retired_at)
+  EXECUTE FUNCTION core.api_site_retire_guard();
+
+-- Modules of a project (migration 0026, phase 2; docs/06 section 3 item 20): one row per project, module and source.
+-- The read model behind the blinking pin and the tab list: the worker stores when each feed last delivered data, the
+-- API decides stale and live when it reads (ADR 0013). A module with no row is not connected: no tab, no box.
+--   * module_key: a short technical list owned by Nexus, like core.asset.kind; it mirrors MODULE_KEYS
+--     (packages/shared/src/schemas/modules.ts). Display names and source names come from data, never from this list.
+--   * feed_kind: only 'live' can make a pin blink. poll_interval_seconds: the feed's current interval, written by the
+--     worker (the "twice the interval" floor of the stale rule); a static feed has none.
+--   * last_data_at: NULL = connected, no data yet. It only moves forward: writers write GREATEST(old, new), one
+--     set-based INSERT ... ON CONFLICT per run. last_checked_at: the last complete run that looked at the project.
+--   * retired_at: the project no longer has data of this kind from this source (for equipment and energy: no asset left that is not retired, Q375); for a static module, the API retired it.
+--     A row is never deleted.
+-- No index besides the key (at most 500 projects x 7 modules). fillfactor, as on telemetry.latest_packet: the live rows
+-- are updated after every poll and no updated column is indexed, so an update can stay on its page (HOT) whenever the
+-- page has room; the free 30% makes that likely, it does not promise it.
+CREATE TABLE core.project_module (
+  project_id            uuid NOT NULL REFERENCES core.project(id),
+  module_key            text NOT NULL
+                        CONSTRAINT project_module_key_chk
+                        CHECK (module_key IN ('equipment', 'energy', 'site_layout', 'manpower', 'trips', 'materials', 'cctv')),
+  source_system         text NOT NULL REFERENCES core.source_system(code),
+  feed_kind             text NOT NULL
+                        CONSTRAINT project_module_feed_kind_chk CHECK (feed_kind IN ('live', 'catalogue', 'static')),
+  poll_interval_seconds int
+                        CONSTRAINT project_module_poll_interval_chk
+                        CHECK (poll_interval_seconds IS NULL OR (poll_interval_seconds > 0 AND feed_kind <> 'static')),
+  connected_at          timestamptz NOT NULL DEFAULT now(),
+  last_data_at          timestamptz,
+  last_checked_at       timestamptz,
+  retired_at            timestamptz,
+  updated_at            timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT project_module_pkey PRIMARY KEY (project_id, module_key, source_system)
+) WITH (fillfactor = 70);
+CREATE TRIGGER project_module_touch BEFORE UPDATE ON core.project_module
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+-- The API feeds two modules itself: 'materials' (an applied import) and 'site_layout' (a published model version).
+-- Its column grants (db/roles.sql) cannot say "only these rows" and there is no row-level security, so for an API
+-- session (role membership, the 0011 pattern) this trigger refuses any other module, any feed kind but 'static' (an API
+-- session can never make a pin blink), and a last_data_at that is cleared, moved back or set more than 5 minutes in the
+-- future. SQLSTATE 42501.
+-- Worker, migrator and superuser sessions pass. A login must not be a member of both app roles: it would count as the API.
+CREATE FUNCTION core.project_module_api_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  IF to_regrole('nexus_api') IS NULL
+     OR NOT (
+       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+       OR
+       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
+     ) THEN
+    RETURN NEW;
+  END IF;
+  -- The OLD test is defence in depth: the API's column grants do not let it change module_key or feed_kind, so OLD
+  -- equals NEW there today. It keeps a row of another module closed even if a later grant widens the columns.
+  IF NEW.module_key NOT IN ('materials', 'site_layout') OR NEW.feed_kind <> 'static'
+     OR (TG_OP = 'UPDATE' AND (OLD.module_key NOT IN ('materials', 'site_layout') OR OLD.feed_kind <> 'static')) THEN
+    RAISE EXCEPTION 'core.project_module: the API writes only the static rows of materials and site_layout; every other module is the worker''s (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.last_data_at IS NOT NULL
+     AND (NEW.last_data_at IS NULL OR NEW.last_data_at < OLD.last_data_at) THEN
+    RAISE EXCEPTION 'core.project_module: last_data_at only moves forward (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The API stamps the time itself (an import applied, a version published), so it is never ahead of the clock. A time
+  -- in the future could not be corrected by the API afterwards (forward only). 5 minutes allow for clock differences.
+  -- clock_timestamp(), not now(): now() is the start of the transaction, so a long one would refuse a correct time.
+  IF NEW.last_data_at > clock_timestamp() + interval '5 minutes'
+     AND (TG_OP = 'INSERT' OR NEW.last_data_at IS DISTINCT FROM OLD.last_data_at) THEN
+    RAISE EXCEPTION 'core.project_module: last_data_at is more than 5 minutes in the future (docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER project_module_api_guard BEFORE INSERT OR UPDATE ON core.project_module
+  FOR EACH ROW EXECUTE FUNCTION core.project_module_api_guard();
+
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
   name             text NOT NULL,
   description      text,
   all_projects     boolean NOT NULL DEFAULT false,  -- true: sees every project without assignment
-  created_at       timestamptz NOT NULL DEFAULT now()
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  -- true: the role of a signed-in user who has no role (ADR 0024, migration 0027). At most one role.
+  is_default       boolean NOT NULL DEFAULT false
 );
+CREATE UNIQUE INDEX role_default_uq ON access.role (is_default) WHERE is_default;
 
 CREATE TABLE access.permission (
   key          text PRIMARY KEY,          -- 'project.read', 'admin.users.manage', … (packages/shared/permissions.ts)
@@ -870,12 +1155,18 @@ CREATE UNIQUE INDEX project_access_group_uq ON access.project_access (project_id
 CREATE INDEX project_access_user_idx  ON access.project_access (user_id);
 CREATE INDEX project_access_group_idx ON access.project_access (entra_group_id);
 
--- Effective roles for a user given the group ids from their token
+-- Effective roles for a user given the group ids from their token. A user with no role gets the default
+-- role (access.role.is_default, ADR 0024, migration 0027), so every signed-in user can read.
 CREATE OR REPLACE FUNCTION access.user_roles(p_user_id uuid, p_group_ids uuid[])
 RETURNS SETOF text LANGUAGE sql STABLE AS $$
-  SELECT role_code FROM access.user_role WHERE user_id = p_user_id
-  UNION
-  SELECT role_code FROM access.group_role WHERE entra_group_id = ANY (p_group_ids)
+  WITH own AS (
+    SELECT role_code FROM access.user_role WHERE user_id = p_user_id
+    UNION
+    SELECT role_code FROM access.group_role WHERE entra_group_id = ANY (p_group_ids)
+  )
+  SELECT role_code FROM own
+  UNION ALL
+  SELECT code FROM access.role WHERE is_default AND NOT EXISTS (SELECT 1 FROM own)
 $$;
 
 -- Effective project ids. Returns NULL row set + all_projects flag handled in app:
@@ -972,6 +1263,8 @@ CREATE TRIGGER app_user_truncate_notify        AFTER TRUNCATE ON access.app_user
 -- A rename away from a listed key is refused. A new admin-wide key, or a rename of one, replaces
 -- access.admin_wide_permission_keys() in a migration and then calls access.assert_admin_wide_roles().
 -- No service role may write access.role, access.permission or access.role_permission, or run these functions.
+-- Open visibility (ADR 0024, migration 0027): every role has all_projects = true today, so the rule binds again only
+-- when a role is limited to its projects. The same check also refuses an admin-wide key, and any admin.* key, on the default role.
 CREATE FUNCTION access.admin_wide_permission_keys() RETURNS text[]
 LANGUAGE sql STABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
@@ -1005,6 +1298,20 @@ BEGIN
                    'one transaction: SET CONSTRAINTS access.role_permission_admin_wide_chk, '
                    'access.role_admin_wide_chk DEFERRED.';
   END IF;
+  -- The default role is given to every signed-in user without a role (ADR 0024, migration 0027).
+  -- It may hold no admin right at all: no admin-wide key and no other admin.* key (admin.projects.manage).
+  SELECT min(rp.role_code COLLATE "C"), min(rp.permission_key COLLATE "C") INTO v_role, v_key
+    FROM access.role_permission rp
+    JOIN access.role r ON r.code = rp.role_code
+   WHERE (rp.permission_key = ANY (v_keys) OR starts_with(rp.permission_key, 'admin.')) AND r.is_default;
+  IF v_role IS NOT NULL THEN
+    RAISE EXCEPTION 'Q115: the default role "%" may not hold the admin permission "%"', v_role, v_key
+      USING ERRCODE = 'check_violation',
+            DETAIL = 'Every signed-in user without a role gets the role with access.role.is_default = true, so an '
+                     'admin.* key or an admin-wide key on it would give every user that admin right '
+                     '(ADR 0024, migration 0027).',
+            HINT = 'Set is_default = false on the role before the grant, or remove the grant first.';
+  END IF;
 END $$;
 
 CREATE FUNCTION access.admin_wide_role_guard() RETURNS trigger
@@ -1030,7 +1337,9 @@ BEGIN
                      '(docs/08 section 3, open question Q115, migration 0022).';
     END IF;
   ELSIF TG_TABLE_NAME = 'role_permission' THEN
-    IF NEW.permission_key = ANY (v_keys) THEN
+    -- The role row is locked for every key the checks read: an admin-wide key (all_projects) and any admin.* key
+    -- (is_default, ADR 0024). A concurrent change of the role then waits, and is checked after this grant commits.
+    IF NEW.permission_key = ANY (v_keys) OR starts_with(NEW.permission_key, 'admin.') THEN
       PERFORM 1 FROM access.role r WHERE r.code = NEW.role_code FOR SHARE;
     END IF;
   END IF;
@@ -1097,11 +1406,13 @@ CREATE TABLE telemetry.parameter (
 -- Which parameters each asset reports (filled automatically, used by explorer pickers).
 -- parameter_id points at the dictionary row for the asset's own source type (docs/adr/0011).
 -- Write rule (docs/06 section 4): INSERT only new (asset, parameter) pairs (the worker keeps the known
--- pairs in memory); refresh last_seen_at at most once a day. Never update it on every poll.
+-- pairs in memory); refresh last_seen_at at most once a day. Never update it on every poll. Both times are device
+-- times (DATOMS data.time) and only widen: a project sees a name only when the two reach into its time (Q70, docs/08).
 CREATE TABLE telemetry.asset_parameter (
   asset_id      uuid NOT NULL REFERENCES core.asset(id) ON DELETE CASCADE,
   parameter_id  int  NOT NULL REFERENCES telemetry.parameter(id),
   last_seen_at  timestamptz NOT NULL DEFAULT now(),
+  first_seen_at timestamptz NOT NULL DEFAULT now(),  -- earliest reading with this key (migration 0024)
   PRIMARY KEY (asset_id, parameter_id)
 );
 
@@ -1131,6 +1442,9 @@ ALTER TABLE telemetry.packet ALTER COLUMN values SET COMPRESSION lz4;
 -- For the closed-bucket rollup scans by time (docs/adr/0007). Candidate for BRIN instead of B-tree:
 -- switch only with EXPLAIN ANALYZE evidence from the S2/S3 re-benchmark with real fixtures (docs/06 section 7).
 CREATE INDEX packet_ts_idx ON telemetry.packet (ts);
+-- Packets stored more than 2 minutes after their own time, by when they arrived: the rollup job's hourly repair
+-- (Q57, migration 0025). Packets that are on time are not in it.
+CREATE INDEX packet_late_idx ON telemetry.packet (received_at) WHERE received_at - ts > interval '2 minutes';
 
 -- Rollups. stats = {"<param key>": {"min":..,"max":..,"avg":..,"last":..,"n":..}, ...}
 -- Only numeric parameters are rolled up. Computed by functions below (worker calls them once per
@@ -1721,9 +2035,190 @@ WHERE a.retired_at IS NULL
   AND a.project_id IS NOT NULL;
 
 -- =====================================================================
+-- BIM: the model registry (phase 2, migration 0029; docs/06 section 3 item 22)
+-- =====================================================================
+-- A read copy that the worker fills from Autodesk (ADR 0026): a model is one model file of the source, a version is
+-- one version of it that the worker synced. The API only reads. Nexus converts nothing and stores no model bytes.
+-- Rows are retired, never deleted.
+-- status: syncing -> ready | failed | retired;  failed -> syncing | retired;  ready -> superseded | retired;
+-- superseded -> ready | retired. 'ready' is the current version of its model (at most one).
+-- delivery: 'arcgis_scene_layer', 'blob_glb' or 'none' until the Autodesk route ('aps_viewable', ADR 0025) is added by
+-- a later migration, which replaces model_version_delivery_chk and model_version_provider_ref_chk.
+-- provider_ref holds a credential NAME and never a token or a secret: only its four keys are accepted.
+-- The current version of a model is its one 'ready' version (model_version_current_uq); bim.model has no pointer.
+-- The guards apply to service sessions only (members of nexus_api or nexus_worker that are not members of
+-- nexus_migrator; current_user or session_user): only the worker writes a model or a version, a version only by the
+-- steps above, and a failure_reason only on a failed version or one retired from failed. For every session, a
+-- model's building is a building of the model (source system bim).
+
+CREATE TABLE bim.model (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id          uuid NOT NULL REFERENCES core.project(id),
+  building_id         uuid,
+  kind                text NOT NULL CONSTRAINT model_kind_chk CHECK (kind IN ('building', 'site')),
+  name                text NOT NULL CONSTRAINT model_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 300),
+  source_system       text NOT NULL REFERENCES core.source_system(code),
+  external_id         text NOT NULL CONSTRAINT model_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
+  retired_at          timestamptz,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT model_id_project_key UNIQUE (id, project_id),
+  CONSTRAINT model_source_key UNIQUE (source_system, external_id),
+  CONSTRAINT model_site_no_building_chk CHECK (kind <> 'site' OR building_id IS NULL),
+  CONSTRAINT model_building_project_fk FOREIGN KEY (building_id, project_id) REFERENCES core.building (id, project_id)
+);
+CREATE INDEX model_live_project_idx ON bim.model (project_id) WHERE retired_at IS NULL;
+CREATE UNIQUE INDEX model_building_uq ON bim.model (building_id) WHERE building_id IS NOT NULL;
+CREATE TRIGGER model_touch BEFORE UPDATE ON bim.model
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE bim.model_version (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  model_id           uuid NOT NULL,
+  project_id         uuid NOT NULL,
+  version_no         int NOT NULL CONSTRAINT model_version_no_chk CHECK (version_no > 0),
+  source_version_id  text NOT NULL
+                     CONSTRAINT model_version_source_version_len_chk CHECK (char_length(source_version_id) BETWEEN 1 AND 500),
+  status             text NOT NULL DEFAULT 'syncing'
+                     CONSTRAINT model_version_status_chk
+                     CHECK (status IN ('syncing', 'ready', 'failed', 'superseded', 'retired')),
+  delivery           text NOT NULL
+                     CONSTRAINT model_version_delivery_chk CHECK (delivery IN ('arcgis_scene_layer', 'blob_glb', 'none')),
+  provider_ref       jsonb,
+  failure_reason     text CONSTRAINT model_version_failure_reason_chk CHECK (failure_reason ~ '^[a-z0-9_]{1,64}$'),
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  ready_at           timestamptz,
+  retired_at         timestamptz,
+  CONSTRAINT model_version_model_no_key UNIQUE (model_id, version_no),
+  CONSTRAINT model_version_model_source_key UNIQUE (model_id, source_version_id),
+  CONSTRAINT model_version_id_project_key UNIQUE (id, project_id),   -- target of core.building.shape_source_version_id
+  CONSTRAINT model_version_model_project_fk FOREIGN KEY (model_id, project_id) REFERENCES bim.model (id, project_id),
+  -- A scene layer version names where the layer is hosted, with these keys only; every other version has none.
+  CONSTRAINT model_version_provider_ref_chk CHECK (
+    CASE
+      WHEN delivery <> 'arcgis_scene_layer' THEN provider_ref IS NULL
+      WHEN provider_ref IS NULL OR jsonb_typeof(provider_ref) <> 'object' THEN false
+      ELSE provider_ref - ARRAY['host', 'itemId', 'serviceUrl', 'credentialRef'] = '{}'::jsonb
+    END
+  ),
+  CONSTRAINT model_version_ready_chk CHECK (status NOT IN ('ready', 'superseded') OR ready_at IS NOT NULL),
+  CONSTRAINT model_version_retired_chk CHECK ((status = 'retired') = (retired_at IS NOT NULL)),
+  -- Only a failed version has a reason, or one that was retired from failed (the guard checks the "from failed").
+  CONSTRAINT model_version_failure_status_chk CHECK (failure_reason IS NULL OR status IN ('failed', 'retired'))
+);
+CREATE UNIQUE INDEX model_version_current_uq ON bim.model_version (model_id) WHERE status = 'ready';
+CREATE INDEX model_version_syncing_idx ON bim.model_version (created_at) WHERE status = 'syncing';   -- the sync's open work
+CREATE INDEX model_version_project_model_idx ON bim.model_version (project_id, model_id, version_no DESC);
+
+ALTER TABLE core.building
+  ADD CONSTRAINT building_shape_source_version_fk FOREIGN KEY (shape_source_version_id, project_id)
+    REFERENCES bim.model_version (id, project_id);
+
+CREATE FUNCTION bim.model_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_api boolean;
+BEGIN
+  -- For EVERY session: the building of a model is a building of the model (the composite foreign key already says
+  -- it is in the model's project).
+  IF NEW.building_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.building_id IS DISTINCT FROM OLD.building_id) THEN
+    IF NOT EXISTS (SELECT 1 FROM core.building b WHERE b.id = NEW.building_id AND b.source_system = 'bim') THEN
+      RAISE EXCEPTION 'bim.model: the building of a model is a building of the model (source system bim; docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  -- Defence in depth: the API has no write grant. A login in both roles is treated as the API.
+  is_api := to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  IF is_api THEN
+    RAISE EXCEPTION 'bim.model: only the worker writes a model (ADR 0026; docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER model_guard BEFORE INSERT OR UPDATE ON bim.model
+  FOR EACH ROW EXECUTE FUNCTION bim.model_guard();
+
+CREATE FUNCTION bim.model_version_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  is_api boolean;
+  is_worker boolean;
+BEGIN
+  is_api := to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  is_worker := to_regrole('nexus_worker') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_worker', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER'))));
+  IF NOT is_api AND NOT is_worker THEN
+    RETURN NEW;
+  END IF;
+
+  -- Defence in depth: the API has no write grant. A login in both roles is treated as the API.
+  IF is_api THEN
+    RAISE EXCEPTION 'bim.model_version: only the worker writes a version (ADR 0026; docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'syncing' THEN
+      RAISE EXCEPTION 'bim.model_version: a new version is syncing (docs/06 section 3)'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- A reason belongs to a failed version, and stays on one that was retired from failed. Nothing else carries one.
+  IF NEW.failure_reason IS NOT NULL AND NEW.status <> 'failed'
+     AND NOT (NEW.status = 'retired' AND OLD.status IN ('failed', 'retired')
+              AND NEW.failure_reason IS NOT DISTINCT FROM OLD.failure_reason) THEN
+    RAISE EXCEPTION 'bim.model_version: only a failed version has a failure reason (status "%"; docs/06 section 3)', NEW.status
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF NEW.status = OLD.status THEN
+    RETURN NEW;
+  END IF;
+  IF (OLD.status, NEW.status) NOT IN (
+       ('syncing', 'ready'), ('syncing', 'failed'), ('syncing', 'retired'),
+       ('failed', 'syncing'), ('failed', 'retired'),
+       ('ready', 'superseded'), ('ready', 'retired'),
+       ('superseded', 'ready'), ('superseded', 'retired')) THEN
+    RAISE EXCEPTION 'bim.model_version: status "%" to "%" is not a step of the sync (docs/06 section 3)', OLD.status, NEW.status
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
+  FOR EACH ROW EXECUTE FUNCTION bim.model_version_guard();
+
+-- =====================================================================
 -- SEED DATA (reference values; environment-specific seeds live in db/seeds)
 -- =====================================================================
 INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platform');
+-- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
+-- the site_layout row of core.project_module (migration 0028). A source inside Nexus: no connector polls it.
+INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
@@ -1785,9 +2280,11 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),
   ('project.manpower',    false, 'Info box 1 manpower / HSE (phase 2)'),
   ('project.materials',   false, 'Info box 4 tracked materials (phase 2)'),
-  ('project.gallery',     false, 'Gallery, drone library, CCTV overlay (phase 2)'),
-  ('project.bim',         false, 'BIM digital twin (phase 3)'),
-  ('explorer.csv_export', true,  'CSV export in data explorer');
+  ('project.gallery',     false, 'Gallery, drone library (phase 2)'),
+  ('project.bim',         false, 'Site layout: model, floor plans, zones (phase 2)'),
+  ('explorer.csv_export', true,  'CSV export in data explorer'),
+  ('project.trips',       false, 'Trips: vehicle movement (phase 2)'),
+  ('project.cctv',        false, 'CCTV: camera list and live view (phase 2)');
 
 INSERT INTO telemetry.parameter (source_system, source_type_name, key, display_name, unit, category) VALUES
   ('datoms', 'DG Set', 'watt',              'Generator Total Active Power',  'kW',   'energy'),
@@ -1871,12 +2368,14 @@ INSERT INTO core.asset_type (code, display_name, category, icon) VALUES
   ('truck',            'Truck',            'vehicle',   'truck'),
   ('generic',          'Equipment',        'other',     'generic');
 
-INSERT INTO access.role (code, name, description, all_projects) VALUES
-  ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true),
-  ('leadership',      'Leadership',      'All projects, read; receives and resolves data issue reports',                 true),
-  ('project_manager', 'Project manager', 'Assigned projects, read + explorer; receives and resolves data issue reports', false),
-  ('site_user',       'Site user',       'Assigned projects, read',                                                     false),
-  ('viewer',          'Viewer',          'Assigned projects, limited read',                                             false);
+-- Open visibility (ADR 0024, migration 0027): every role sees all projects, and viewer is the default role of a
+-- signed-in user without a role. Per-project access comes back by setting all_projects to false again.
+INSERT INTO access.role (code, name, description, all_projects, is_default) VALUES
+  ('admin',           'Administrator',   'Innovo Labs: full access incl. admin',                                        true, false),
+  ('leadership',      'Leadership',      'All projects, read; receives and resolves data issue reports',                 true, false),
+  ('project_manager', 'Project manager', 'All projects, read + explorer; receives and resolves data issue reports',      true, false),
+  ('site_user',       'Site user',       'All projects, read',                                                          true, false),
+  ('viewer',          'Viewer',          'All projects, limited read; also the role of a user without a role',          true, true);
 
 INSERT INTO access.permission (key, description) VALUES
   ('portfolio.read',        'See the portfolio map and project list'),
@@ -1935,5 +2434,5 @@ SELECT core.create_range_partitions('audit.log',                        'month',
 --     order_date, required_on_site_date, source_state, last_update_at, source_system, external_id)
 -- manpower.daily_count (project_id, day, direct, subcontractor, manhours, safe_manhours, ltifr, source_system)
 -- media.item (id, project_id, kind photo|video|drone|cctv, blob_path, captured_at, uploaded_by)
--- bim.model (id, project_id, building_id, provider arcgis_i3s|aps|ifc, ref, version, uploaded_at)
--- bim.element_link (model_id, element_guid, zone_id, asset_id)
+-- (bim.model and bim.model_version exist since migration 0029. The Autodesk source catalogue, bim.source_* and
+--  bim.floor_plan, comes with later phase 2 migrations.)

@@ -172,6 +172,22 @@ async function linkTodo(ctx: MatrixContext, suggested: boolean): Promise<string>
   return (row as { id: string }).id;
 }
 
+/** A fresh source site that its source stopped listing: missing from the last two complete site lists (D21-06j). */
+async function missingSite(ctx: MatrixContext): Promise<string> {
+  // Two complete runs an hour ago; the scheduled jobs do not run in these tests, so they stay the last ones.
+  await ctx.q(
+    `INSERT INTO integration.sync_run (source_system, job, started_at, finished_at, status, details)
+       SELECT 'datoms', 'catalogue_sync', now() - interval '1 hour', now(), 'ok',
+              '{"sites":{"complete":true,"listed":1}}'::jsonb FROM generate_series(1, 2)`,
+  );
+  const [row] = await ctx.q<{ id: string }>(
+    `INSERT INTO core.source_site (source_system, external_id, first_seen_at, last_seen_at)
+       VALUES ('datoms', $1, now() - interval '2 days', now() - interval '2 days') RETURNING id`,
+    `s7-04-site-${ctx.next()}`,
+  );
+  return (row as { id: string }).id;
+}
+
 const ADMIN_WIDE_ACCESS =
   'docs/10 "Admin changes": admin-wide and not project-scoped (access.* data has no project scope)';
 const ADMIN_WIDE_AUDIT = 'docs/10 GET /admin/audit: admin-wide, audit.log has no project column';
@@ -448,6 +464,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     allProjectsOnly: 403,
     request: () => get('/v1/admin/source-sites'),
   },
+  'POST /admin/source-sites/:id/retire': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
+    ok: 200,
+    allProjectsOnly: 403,
+    request: async (_d, c) => post(`/v1/admin/source-sites/${await missingSite(c)}/retire`, {}),
+  },
   'GET /admin/link-todo': {
     adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
@@ -626,6 +648,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /admin/integrations/health': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/integrations/runs': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/source-sites': p('admin.integrations', ADMIN_ONLY),
+  'POST /admin/source-sites/:id/retire': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/link-todo': p('admin.integrations', ADMIN_ONLY),
   'POST /admin/link-todo/:id/confirm': p('admin.integrations', ADMIN_ONLY),
   'POST /admin/link-todo/:id/dismiss': p('admin.integrations', ADMIN_ONLY),
@@ -1108,6 +1131,17 @@ export const SCOPE_CASES: ScopeCase[] = [
       post(`/v1/admin/projects/${c.scratchProjectId}/assets`, {
         assetIds: [t.ownAsset],
         expectedProjects: [{ assetId: t.ownAsset, projectId: t.project }],
+      }),
+  },
+  {
+    // Admin-wide: every caller limited to its projects is refused before the comparison (allProjectsOnly 403).
+    name: 'retire a source site: a foreign project as the expected one',
+    route: 'POST /admin/source-sites/:id/retire',
+    probes: ['body:expectedProjectId'],
+    status: 409,
+    request: async (t, c) =>
+      post(`/v1/admin/source-sites/${await missingSite(c)}/retire`, {
+        expectedProjectId: t.project,
       }),
   },
   {

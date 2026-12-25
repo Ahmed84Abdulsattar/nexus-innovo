@@ -13,6 +13,9 @@ describe('project live summary routes (no database)', () => {
   let t: TestApp;
   beforeAll(async () => {
     t = await createTestApp();
+    // The guards with roles limited to their projects and no default role, the mechanism ADR 0024 keeps.
+    // Open visibility (every signed-in user reads every project) is asserted against the database.
+    t.directory.usePerProjectAccess();
     t.directory.ensureUser(NOBODY);
     t.directory.assignUserRole(SITE, 'site_user');
     t.directory.grantProjectToUser(SITE, P1);

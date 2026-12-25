@@ -3,6 +3,20 @@ import { cursorPageQuerySchema, pageSchema } from '../paging.js';
 import { safeText } from '../safe-text.js';
 
 /**
+ * The audit actions phase 2 adds (05-architecture.md section 8.10 and the `x-audit` of openapi-phase2.yaml). ADR
+ * 0026: the actions of the admin changes to project data went with their routes; what the worker did is in the
+ * sync-run log. Each is
+ * written in the same transaction as the change it records. Details hold ids and counts only: never a file's
+ * content, a ticket, a token or free text a person typed.
+ */
+export const PHASE2_AUDIT_ACTIONS = [
+  /** A stream ticket was issued (ADR 0019, ADR 0022): who, which camera, which project, live or playback. */
+  'cctv.stream_started',
+  /** An admin changed an app setting of a camera: `enabled` or `displayOrder` (ADR 0026). */
+  'cctv.camera_changed',
+] as const;
+
+/**
  * Audit events the API writes (S1-04, docs/08 section 2 step 6). `audit.log.action` is free text, so
  * rows written by other parts of the system (for example `maintenance.partition_dropped`) are
  * listed too; this list is what the API itself records and what a UI can offer as a filter.
@@ -29,8 +43,15 @@ export const AUDIT_ACTIONS = [
   'data_issue.status_changed',
   /** Written only in local development (AUTH_MODE=dev) when the dev sign-in route issues a token. */
   'dev.token_issued',
+  ...PHASE2_AUDIT_ACTIONS,
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+/** An action the API itself records: the writer refuses any other. */
+export const auditActionSchema = z.enum(AUDIT_ACTIONS);
+
+export const phase2AuditActionSchema = z.enum(PHASE2_AUDIT_ACTIONS);
+export type Phase2AuditAction = z.infer<typeof phase2AuditActionSchema>;
 
 /** Longest time range one request may read (days). The default range is the last 7 days. */
 export const AUDIT_MAX_RANGE_DAYS = 400;

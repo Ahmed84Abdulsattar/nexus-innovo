@@ -3,6 +3,7 @@ import pg from 'pg';
 import { assertMayMigrate, markEnvironment, parseAppEnv } from './environment.js';
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
+import { assertNoServerWide } from './server-wide.js';
 
 /**
  * Serialises role bootstrap between sessions connected to the SAME database (two deploys, a retry). Advisory locks
@@ -44,7 +45,8 @@ export interface MigrateResult {
 
 /**
  * Applies or reverts migrations as nexus_migrator, then (after `up`) re-applies db/roles.sql so every
- * table and function has its grants. Safe to run again.
+ * table and function has its grants. Safe to run again. `up` refuses to start, before it connects, when the SQL in
+ * `db/` has a server-wide statement that is not on the allow-list (Q73, server-wide.ts).
  *
  * The administrator connection needs to be able to create roles (locally the superuser `nexus`; in
  * Azure a member of azure_pg_admin). Everything after that runs as nexus_migrator, so the objects are
@@ -64,6 +66,7 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     options.direction === 'up'
       ? parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV'])
       : undefined;
+  if (options.direction === 'up') assertNoServerWide();
   const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-migrate' });
   await client.connect();
   try {

@@ -33,7 +33,11 @@ import {
   type VisibleAsset,
 } from '../trends/history-reader.js';
 import { openableAssets } from '../device-card/device-card.repository.js';
-import { csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
+import {
+  openPeriodOwnsSql,
+  parameterInPeriodSql,
+} from '../project-summary/project-summary.repository.js';
+import { CSV_BOM, csvNumber, csvRow, csvText, dubaiLocal } from './csv.js';
 
 /**
  * An export may run longer than the pool's 5 s default: it has an overall deadline, and before each
@@ -363,6 +367,8 @@ export class ExplorerService {
       );
 
       const out: string[] = [
+        // The byte order mark first, so Excel reads the file as UTF-8 (csv.ts).
+        CSV_BOM,
         csvRow([
           'asset_id',
           'asset_name',
@@ -457,17 +463,13 @@ export class ExplorerService {
    * (ADR 0011). Hidden parameters and, for a withheld category, position keys are left out. Null when
    * the asset is unknown or out of the caller's scope. An asset with no project: an all-projects admin only (Q112).
    *
-   * `lastSeenAt` is computed per row in SQL over the caller's in-scope (and, unless they may see retired
-   * projects, non-retired) periods (S5-03 L-3, docs/08 section 4). A period is `[valid_from, valid_to)`. Only
-   * periods that are not empty (`valid_to > valid_from`; an empty one holds no time at all) and that started at or
-   * before the key's last sighting count. A period gives the stored `last_seen_at` only when that time lies inside
-   * it (`last_seen_at < valid_to`, or the period is open); otherwise it gives nothing (L1): the end of a period is
-   * never returned as a sighting, because the key was not necessarily seen then. So `lastSeenAt` is the stored time
-   * when it lies in one of the caller's periods, else null (the key was reported while the asset was in the
-   * caller's project, but its newest sighting is outside the caller's periods). A key last seen before the caller's
-   * first period is not listed. An all-projects admin (who sees every period, retired ones too) gets the stored
-   * time unclamped. A key first seen after a move can still be listed for the old project (Q70: needs
-   * `first_seen_at`).
+   * A key is listed only when the asset reported it during one of the caller's in-scope (and, unless they may see
+   * retired projects, non-retired) periods: `parameterInPeriodSql` (Q70, docs/08 section 4), so neither a key first
+   * seen after the asset left nor one last seen before it came is named. `lastSeenAt` is computed per row over those
+   * periods (S5-03 L-3). A period is `[valid_from, valid_to)` and gives the stored `last_seen_at` only when it owns
+   * that time; otherwise it gives nothing (L1): the end of a period is never returned as a sighting, because the key
+   * was not necessarily seen then. So `lastSeenAt` is the stored time when it lies in one of the caller's periods,
+   * else null. An all-projects admin (who sees every period, retired ones too) gets every key, the time unclamped.
    */
   async parameters(
     access: AccessContext,
@@ -479,7 +481,9 @@ export class ExplorerService {
     const unclamped = seesRetiredProjects(access);
     const lastSeen = unclamped
       ? sql<Date | null>`max(ap.last_seen_at)`
-      : sql<Date | null>`max(CASE WHEN pp.valid_to IS NULL OR ap.last_seen_at < pp.valid_to
+      : sql<Date | null>`max(CASE WHEN CASE WHEN pp.valid_to IS NULL
+                                         THEN ${openPeriodOwnsSql('pp', sql`ap.last_seen_at`)}
+                                         ELSE ap.last_seen_at < pp.valid_to END
                                   THEN ap.last_seen_at END)`;
     const rows = await withProjectScope(
       this.db
@@ -487,12 +491,7 @@ export class ExplorerService {
         .innerJoin('telemetry.parameter as p', 'p.id', 'ap.parameter_id')
         .innerJoin('core.asset_project_period as pp', 'pp.asset_id', 'ap.asset_id')
         .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
-        .$if(!unclamped, (q) =>
-          q
-            .where('pr.retired_at', 'is', null)
-            .where(sql<boolean>`(pp.valid_to IS NULL OR pp.valid_to > pp.valid_from)`)
-            .where(sql<boolean>`pp.valid_from <= ap.last_seen_at`),
-        )
+        .$if(!unclamped, (q) => q.where('pr.retired_at', 'is', null).where(parameterInPeriodSql()))
         .select([
           'p.key',
           'p.display_name',

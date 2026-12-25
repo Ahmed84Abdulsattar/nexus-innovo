@@ -8,16 +8,26 @@ import { MemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestRouter } from '../src/app/router';
 import { Header } from '../src/app/layout';
-import { useCurrentUser, type CurrentSession } from '../src/auth';
+import { AccessProvider, useCurrentUser, type CurrentSession } from '../src/auth';
 
 // Test data only.
 const sample: CurrentSession = { user: { name: 'Sample User' }, signOut: vi.fn() };
 
 function renderHeader(session: CurrentSession) {
   return render(
-    <MemoryRouter>
-      <Header session={session} />
-    </MemoryRouter>,
+    <QueryClientProvider client={createQueryClient({ retry: false })}>
+      <MemoryRouter>
+        <AccessProvider
+          access={
+            session.user
+              ? { status: 'signed-in', permissions: ['portfolio.read'], allProjects: true }
+              : { status: 'signed-out', permissions: [], allProjects: false }
+          }
+        >
+          <Header session={session} />
+        </AccessProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -35,13 +45,12 @@ describe('S1-05 QA: no invented data', () => {
     expect(useCurrentUser()).toEqual({ user: null, signOut: null });
   });
 
-  it('with no user: no initials, no digits anywhere in the header, no bell', () => {
+  it('with no user: no initials, no digits anywhere in the header, no bell, no search', () => {
     renderHeader({ user: null, signOut: null });
     const header = screen.getByRole('banner');
     expect(header.textContent).not.toMatch(/\d/);
     expect(within(header).queryByRole('button', { name: 'Notifications' })).toBeNull();
-    expect(within(header).getByRole('searchbox')).toBeDisabled();
-    expect(within(header).getByRole('button', { name: /Search/ })).toBeDisabled();
+    expect(within(header).queryByRole('searchbox')).toBeNull();
   });
 
   it('every button and link in the header has an accessible name', () => {

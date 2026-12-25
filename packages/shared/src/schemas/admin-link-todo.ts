@@ -129,6 +129,13 @@ export const adminSourceSiteSchema = z.object({
   link: orNull(adminSourceSiteLinkSchema),
   /** Assets that report this site and are not retired, `kind = physical` only (ADR 0009). A count of records. */
   assetCount: z.number().int().min(0),
+  /**
+   * `POST /admin/source-sites/{id}/retire` would be accepted now: the record is not retired and the site was missing from
+   * the last `catalogue.retire_after_misses` complete site lists, the worker's own rule, the newest read in the last 24 hours
+   * (docs/07 section 6, D21-06j).
+   * Always sent; optional only for older clients (additive).
+   */
+  retirable: z.boolean().optional(),
 });
 export type AdminSourceSite = z.infer<typeof adminSourceSiteSchema>;
 
@@ -138,11 +145,28 @@ export type AdminSourceSitePage = z.infer<typeof adminSourceSitePageSchema>;
 /** Query of GET /v1/admin/source-sites, sorted by name (sites without a name last), then id. */
 export const adminSourceSiteListQuerySchema = cursorPageQuerySchema.extend({
   cursor: sourceNameCursorSchema,
-  /** `active` (default): not retired; `retired`: only retired; `all`. */
-  status: z.enum(['active', 'retired', 'all']).default('active'),
+  /**
+   * `active` (default): not retired; `missing`: the active ones the source no longer lists, exactly those with
+   * `retirable: true` (Q300); `retired`: only retired; `all`.
+   */
+  status: z.enum(['active', 'missing', 'retired', 'all']).default('active'),
   /** `true`: only sites with a link in force; `false`: only those without. */
   linked: z.enum(['true', 'false']).optional(),
   /** Name or site id, case-insensitive, anywhere in the text (`%` and `_` are literal). */
   q: safeLabel(100).optional(),
 });
 export type AdminSourceSiteListQuery = z.infer<typeof adminSourceSiteListQuerySchema>;
+
+export const adminSourceSiteParamsSchema = z.object({ id: lowerUuid });
+
+/**
+ * POST /v1/admin/source-sites/{id}/retire. `reason` is kept in the audit log only. `expectedProjectId` is optional, like
+ * `expectedProjects` of the asset move: the project of the link the caller was shown (`link.projectId` of the list item,
+ * also when that link is retired; null: no link). When the link in force is another one by now, the call is a 409
+ * `source_site_project_changed` and nothing changes. Strict, so a misspelt name is a 422 and not a call without the check.
+ */
+export const adminSourceSiteRetireSchema = z.strictObject({
+  reason: safeLabel(500).optional(),
+  expectedProjectId: orNull(lowerUuid).optional(),
+});
+export type AdminSourceSiteRetire = z.infer<typeof adminSourceSiteRetireSchema>;

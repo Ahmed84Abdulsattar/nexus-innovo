@@ -459,6 +459,11 @@ export const rollupDetailsSchema = z.object({
   /** Closed buckets refreshed again because they got a late packet, and the rows they wrote. */
   lateBuckets: z.number().int().min(0),
   lateRows: z.number().int().min(0),
+  /**
+   * Closed buckets the hourly repair found with packets missing from their rollup rows and queued as late ones (Q57);
+   * they are counted in `lateBuckets` when refreshed. Optional: older rows do not have it.
+   */
+  repairBuckets: z.number().int().min(0).optional(),
   /** Closed hours and Dubai days combined (first time or after a late packet), and the rows written. */
   hours: z.number().int().min(0),
   hourRows: z.number().int().min(0),

@@ -1,9 +1,10 @@
 import type { PermissionKey } from '@nexus/shared';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { vi } from 'vitest';
+import { createQueryClient } from '../src/app/queryClient';
 import { AccessProvider, type Access } from '../src/auth';
 import { DataIssueProvider } from '../src/features/data-issues';
 
@@ -45,7 +46,7 @@ export function renderWithDialog(
   children: ReactNode,
   { path = '/', access = signedIn(VIEWER) }: { path?: string; access?: Access } = {},
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient({ retry: false });
   const tree = (current: Access, content: ReactNode) => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>

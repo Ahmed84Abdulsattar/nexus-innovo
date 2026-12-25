@@ -68,6 +68,7 @@ export interface AccessRole {
   code: string;
   created_at: Generated<Timestamp>;
   description: string | null;
+  is_default: Generated<boolean>;
   name: string;
 }
 
@@ -93,6 +94,34 @@ export interface AuditLog {
   target_type: string | null;
   user_agent: string | null;
   user_id: string | null;
+}
+
+export interface BimModel {
+  building_id: string | null;
+  created_at: Generated<Timestamp>;
+  external_id: string;
+  id: Generated<string>;
+  kind: string;
+  name: string;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_system: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface BimModelVersion {
+  created_at: Generated<Timestamp>;
+  delivery: string;
+  failure_reason: string | null;
+  id: Generated<string>;
+  model_id: string;
+  project_id: string;
+  provider_ref: Json | null;
+  ready_at: Timestamp | null;
+  retired_at: Timestamp | null;
+  source_version_id: string;
+  status: Generated<string>;
+  version_no: number;
 }
 
 export interface CoreAsset {
@@ -149,14 +178,22 @@ export interface CoreAssetType {
 }
 
 export interface CoreBuilding {
+  base_elevation_m: Numeric | null;
   bim_ref: Json | null;
   code: string | null;
   created_at: Generated<Timestamp>;
   external_id: string | null;
+  footprint: Json | null;
+  footprint_kind: string | null;
+  footprint_missing_reason: string | null;
+  footprint_source: string | null;
+  height_m: Numeric | null;
   id: Generated<string>;
   name: string;
   project_id: string;
   retired_at: Timestamp | null;
+  shape_source_version_id: string | null;
+  shape_updated_at: Timestamp | null;
   source_system: string | null;
 }
 
@@ -177,7 +214,9 @@ export interface CoreLevel {
   bim_ref: Json | null;
   building_id: string;
   elevation_m: Numeric | null;
+  elevation_source: string | null;
   external_id: string | null;
+  height_m: Numeric | null;
   id: Generated<string>;
   name: string;
   retired_at: Timestamp | null;
@@ -215,6 +254,19 @@ export interface CoreProject {
   state_origin: Generated<string>;
   timezone: Generated<string>;
   type_origin: Generated<string>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface CoreProjectModule {
+  connected_at: Generated<Timestamp>;
+  feed_kind: string;
+  last_checked_at: Timestamp | null;
+  last_data_at: Timestamp | null;
+  module_key: string;
+  poll_interval_seconds: number | null;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_system: string;
   updated_at: Generated<Timestamp>;
 }
 
@@ -321,6 +373,7 @@ export interface CoreZone {
   project_id: string;
   retired_at: Timestamp | null;
   source_system: string | null;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface EventsDataIssue {
@@ -447,6 +500,7 @@ export interface TelemetryAssetLocationHistory {
 
 export interface TelemetryAssetParameter {
   asset_id: string;
+  first_seen_at: Generated<Timestamp>;
   last_seen_at: Generated<Timestamp>;
   parameter_id: number;
 }
@@ -536,6 +590,8 @@ export interface DB {
   "access.role_permission": AccessRolePermission;
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
+  "bim.model": BimModel;
+  "bim.model_version": BimModelVersion;
   "core.asset": CoreAsset;
   "core.asset_project_period": CoreAssetProjectPeriod;
   "core.asset_type": CoreAssetType;
@@ -545,6 +601,7 @@ export interface DB {
   "core.level": CoreLevel;
   "core.nameplate_field": CoreNameplateField;
   "core.project": CoreProject;
+  "core.project_module": CoreProjectModule;
   "core.project_source": CoreProjectSource;
   "core.setting": CoreSetting;
   "core.source_site": CoreSourceSite;

@@ -13,6 +13,7 @@ import {
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp } from './helpers/db-app.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * DI-03 (plan docs/sprints/Q64-data-issue.md section 3; ADR 0016): POST /v1/data-issues and GET /v1/data-issues/mine
@@ -102,6 +103,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       db = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(db.adminUrl);
       admin = new pg.Client({ connectionString: db.adminUrl });
       await admin.connect();
       ({ app, tokens } = await createDbApp(db.adminUrl));
@@ -183,7 +186,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const reports = async (assetId: string | undefined, ids: number[]): Promise<void> => {
         for (const id of ids) {
           await admin.query(
-            'INSERT INTO telemetry.asset_parameter (asset_id, parameter_id) VALUES ($1, $2)',
+            `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, first_seen_at)
+         VALUES ($1, $2, now() - interval '400 days')`,
             [assetId, id],
           );
         }
@@ -198,9 +202,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await reports(asset['A_withheld'], [carHz, carLat]);
       await reports(asset['A_site'], [dgHz]);
       await reports(asset['moved'], [dgHz]);
+      // First seen before A's period and last seen after it: A's own history shows that it was reported there (Q70).
+      await admin.query(
+        `INSERT INTO telemetry.rollup_1d (asset_id, bucket, stats, packets)
+         VALUES ($1, date_trunc('day', $2::timestamptz AT TIME ZONE 'Asia/Dubai') AT TIME ZONE 'Asia/Dubai',
+                 '{"di_hz": {"min": 50, "max": 50, "avg": 50, "last": 50, "n": 1}}', 1)`,
+        [asset['moved'], new Date(moveAt.getTime() - 3 * DAY).toISOString()],
+      );
       const dgOld = await param('DG Set', 'di_old');
       await admin.query(
-        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at) VALUES ($1, $2, $3)`,
+        `INSERT INTO telemetry.asset_parameter (asset_id, parameter_id, last_seen_at, first_seen_at)
+         VALUES ($1, $2, $3, $3)`,
         [asset['moved'], dgOld, new Date(moveAt.getTime() - 20 * DAY).toISOString()],
       );
 
@@ -461,7 +473,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             context: 'explorer',
             description: text('Past key'),
           });
-        created(await send('di_hz')); // seen since (last_seen_at is recent)
+        created(await send('di_hz')); // in the daily rollups of A's period
         const old = await send('di_old'); // last seen 20 days before the move, before A's period began
         expect(old.statusCode).toBe(422);
         expect(old.json()).toMatchObject({

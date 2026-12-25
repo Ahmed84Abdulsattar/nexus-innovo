@@ -15,8 +15,8 @@ export const ROLLUP_JOB_NAME = 'rollup';
  * The rollup job (S4-01, ADR 0007): once at start-up (catch-up after a restart), then every poll interval,
  * leader only and never overlapping (the scheduler guarantees both). Each tick refreshes the CLOSED 5-minute
  * buckets that are due, the closed hours and Dubai days built from them, and the closed buckets that got a
- * late packet. It only wires things; the rules are in `rollup/rollup-runner.ts`. A tick that did nothing
- * writes no `sync_run` row.
+ * late packet. About once an hour it also looks for late packets no poll listed (Q57). It only wires things; the
+ * rules are in `rollup/rollup-runner.ts`. A tick that did nothing writes no `sync_run` row.
  */
 @Injectable()
 export class RollupJob implements OnModuleInit {
@@ -69,7 +69,8 @@ export class RollupJob implements OnModuleInit {
       });
       this.logger.log(
         `rollup ${details.warnings.length > 0 ? 'partial' : 'ok'}: buckets ${details.buckets} ` +
-          `(+${details.lateBuckets} late), hours ${details.hours}, days ${details.days}, ` +
+          `(+${details.lateBuckets} late, ${details.repairBuckets ?? 0} found by the repair), ` +
+          `hours ${details.hours}, days ${details.days}, ` +
           `rows ${result.itemsWritten}, pending late ${details.pendingLate}, ` +
           `${details.budgetReached ? 'budget reached, ' : ''}${details.durationMs} ms`,
       );

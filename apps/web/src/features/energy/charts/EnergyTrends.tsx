@@ -11,7 +11,8 @@ import { hasPermission, useAccess } from '../../../auth';
 import { EmptyState, ErrorState, LoadingState } from '../../../components/feedback';
 import { ReportedValue } from '../../../components/data/ReportedValue';
 import { Button } from '../../../components/ui';
-import { formatReportedNumber, unitForHint } from '../../../lib/format-reported';
+import { drawsLast, notDrawnText, seriesFormat } from '../../../lib/bucket-line';
+import { formatReportedNumber, unitForHint, type SeriesFormat } from '../../../lib/format-reported';
 import { cn } from '../../../components/ui/cn';
 import { formatCount } from '../format';
 import {
@@ -135,7 +136,15 @@ function DataTable({ series }: { series: readonly ChartSeries[] }) {
                 <th scope="col" className="px-3 py-1">
                   Bucket start (Dubai)
                 </th>
-                {['Min', 'Avg', 'Max', 'Last', 'Readings', 'Samples'].map((name) => (
+                {/* No average of times: nobody reported it (Q91). */}
+                {[
+                  'Min',
+                  ...(drawsLast(entry.displayFormat) ? [] : ['Avg']),
+                  'Max',
+                  'Last',
+                  'Readings',
+                  'Samples',
+                ].map((name) => (
                   <th key={name} scope="col" className="px-3 py-1 text-right">
                     {name}
                   </th>
@@ -148,7 +157,12 @@ function DataTable({ series }: { series: readonly ChartSeries[] }) {
                   <td className="px-3 py-1">
                     {bucketLabel(entry.trend.bucketSeconds, Date.parse(point.t))}
                   </td>
-                  {[point.min, point.avg, point.max, point.last].map((value, i) => (
+                  {[
+                    point.min,
+                    ...(drawsLast(entry.displayFormat) ? [] : [point.avg]),
+                    point.max,
+                    point.last,
+                  ].map((value, i) => (
                     <td key={i} className="px-3 py-1 text-right tabular-nums">
                       <ReportedValue value={value} displayFormat={entry.displayFormat} />
                     </td>
@@ -207,11 +221,17 @@ function TrendCard({
   // Name and unit per series: the trend response's (the asset's own source type, ADR 0011), else the
   // ones its latest values carried, else the raw key.
   const series = useMemo<ChartSeries[]>(
-    () =>
-      trends.data?.map((trend, i) => {
+    () => {
+      const read = (trends.data ?? []).map((trend, i) => {
         const asset = assets[i]!;
         const meta = seriesMeta(asset, trend.parameter);
-        const displayFormat = trend.displayFormat ?? meta.displayFormat;
+        const hint: SeriesFormat | null = trend.displayFormat ?? meta.displayFormat;
+        return { trend, asset, meta, hint };
+      });
+      // The assets share one axis, so one time after the year 9999 makes every time a plain number (Q320).
+      const plain = read.some((r) => seriesFormat(r.trend.points, r.hint) === 'unix_number');
+      return read.map(({ trend, asset, meta, hint }) => {
+        const displayFormat = plain && hint === 'unix_seconds' ? 'unix_number' : hint;
         return {
           name: asset.name,
           parameterName: trend.displayName ?? meta.name,
@@ -220,7 +240,8 @@ function TrendCard({
           displayFormat,
           trend,
         };
-      }) ?? [],
+      });
+    },
     // `assets` follows `trends.data`: both come from the same selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [trends.data],
@@ -243,7 +264,11 @@ function TrendCard({
   const withData = series.filter((entry) => entry.trend.points.length > 0);
   const label = `${chart.title} trend over ${RANGE_TEXT[range]}: ${series
     .map((entry) => `${entry.name} ${entry.parameterName}`)
-    .join(', ')}. Average with the minimum to maximum band; gaps where no data was stored.`;
+    .join(', ')}. ${
+    series.some((entry) => drawsLast(entry.displayFormat))
+      ? 'Last value per bucket'
+      : 'Average with the minimum to maximum band'
+  }; gaps where no data was stored.`;
 
   return (
     <section
@@ -343,6 +368,7 @@ function TrendCard({
               <ul aria-label={`${chart.title} series`} className="mt-2 flex flex-col gap-1 text-sm">
                 {series.map((entry, i) => {
                   const expected = bucketCount(entry.trend);
+                  const notDrawn = notDrawnText(entry.trend.points, entry.displayFormat);
                   const covered = entry.trend.points.filter((p) => {
                     const share = coverage(p);
                     return share !== null && share < 1;
@@ -364,7 +390,7 @@ function TrendCard({
                               expected === null ? '' : ` of ${formatCount(expected)}`
                             } buckets with data${
                               covered > 0 ? ` · ${formatCount(covered)} with partial coverage` : ''
-                            }`}
+                            }${notDrawn ? ` · ${notDrawn}` : ''}`}
                       </span>
                     </li>
                   );

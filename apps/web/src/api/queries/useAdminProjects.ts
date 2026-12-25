@@ -273,6 +273,32 @@ export function useUnlinkSource() {
 }
 
 /**
+ * "Retire this site" (D21-06j): the site record and its link in force get `retired_at`; nothing is deleted. The answer is
+ * not kept, so one that comes after a change of user or scope leaves nothing behind: the lists are read again instead.
+ * `expectedProjectId` is the project of the link the person was shown (null: none); the API refuses
+ * (`source_site_project_changed`) when the link is another one by now.
+ */
+export function useRetireSourceSite() {
+  const { onSettled } = useAfterWrite();
+  return useMutation({
+    mutationFn: async (v: {
+      siteId: string;
+      expectedProjectId: string | null;
+      reason?: string;
+    }) => {
+      await api.POST('/v1/admin/source-sites/{id}/retire', {
+        params: { path: { id: v.siteId } },
+        body: {
+          expectedProjectId: v.expectedProjectId,
+          ...(v.reason ? { reason: v.reason } : {}),
+        },
+      });
+    },
+    onSettled,
+  });
+}
+
+/**
  * All or nothing: one refused asset changes none. The API compares where the person was shown each asset with where it
  * is now, and refuses (`asset_project_changed`) when one differs.
  */
