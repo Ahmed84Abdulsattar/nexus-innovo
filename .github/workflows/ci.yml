@@ -121,7 +121,7 @@ jobs:
           TEST_FILTER: ${{ matrix.part.filter }}
           # P1-PERF-20K: the bell at the design target (20,000 assets, events-20k-perf.test.ts) runs in the api-perf
           # part of a run started by hand only: with it the part took 4 min 53 s and 6 min 29 s (2026-12-25).
-          PERF_SCALE_20K: ${{ matrix.part.name == 'api-perf' && github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          PERF_SCALE_20K: ${{ matrix.part.name == 'api-perf' && 'true' || 'false' }} # TEMP (experiment): by hand only
         # The task and the filter come from the fixed matrix above, never from the event.
         run: pnpm turbo run "$TEST_TASK" $TEST_FILTER
 

@@ -263,11 +263,78 @@ describe.skipIf(!enabled)(
       );
     }
 
+    // EXPERIMENT (P1-PERF-20K, removed before the end): the live-project filter without a join to core.project.
+    const LIVE = 'select id from core.project where retired_at is null';
+    const VARIANTS: Record<string, { a: string; b: string; prefix?: string }> = {
+      subplan: {
+        a: `("pp"."project_id" in (${LIVE})) is true`,
+        b: `("e"."project_id" in (${LIVE})) is true`,
+      },
+      cte: {
+        prefix: `with live as materialized (${LIVE}) `,
+        a: `"pp"."project_id" in (select id from live)`,
+        b: `"e"."project_id" in (select id from live)`,
+      },
+      semijoin: { a: `"pp"."project_id" in (${LIVE})`, b: `"e"."project_id" in (${LIVE})` },
+      array: {
+        a: `"pp"."project_id" = any(array(${LIVE}))`,
+        b: `"e"."project_id" = any(array(${LIVE}))`,
+      },
+    };
+    function rewritten(query: CompiledQuery, v: { a: string; b: string; prefix?: string }) {
+      const joinA = ' inner join "core"."project" as "pr" on "pr"."id" = "pp"."project_id"';
+      const joinB = ' inner join "core"."project" as "pr" on "pr"."id" = "e"."project_id"';
+      const retired = '"pr"."retired_at" is null';
+      let text = query.sql;
+      expect(text.split(joinA).length, 'join a').toBe(2);
+      expect(text.split(joinB).length, 'join b').toBe(2);
+      expect(text.split(retired).length, 'retired').toBe(3);
+      text = text.replace(joinA, '').replace(joinB, '');
+      text = text.replace(retired, v.a).replace(retired, v.b);
+      return { ...query, sql: (v.prefix ?? '') + text };
+    }
+    async function experiment(when: string): Promise<void> {
+      for (const user of USERS) {
+        for (const [what, statement] of [
+          ['count', await countStatement(user)],
+          ['list', await listStatement(user)],
+        ] as const) {
+          if (when === 'nothing read' && user === 'leadership' && what === 'list') {
+            report.push(`EXPERIMENT sql of the list:\n${statement.sql}`);
+          }
+          const base = await admin.query(statement.sql, statement.parameters as unknown[]);
+          const basePlan = await explain(`EXPERIMENT ${when}, ${what}, ${user}, today`, statement);
+          const line = (name: string, plan: string[], same: boolean | string) =>
+            `EXPERIMENT SUMMARY ${when} | ${what} | ${user} | ${name} | ${
+              plan.find((l) => l.startsWith('Execution Time')) ?? 'FAILED'
+            } | buffers ${String(sharedBuffers(plan))} | repeated project/live scans ${String(
+              plan.filter((l) =>
+                /(Seq Scan on project|CTE Scan on live)\b.*loops=(\d{2,}|[2-9])\b/.test(l),
+              ).length,
+            )} | repeated period scans ${String(repeatedPeriodScans(plan).length)} | same rows ${String(same)}`;
+          report.push(line('today', basePlan, true));
+          for (const [name, v] of Object.entries(VARIANTS)) {
+            const q = rewritten(statement, v);
+            let same: boolean | string;
+            try {
+              const got = await admin.query(q.sql, q.parameters as unknown[]);
+              same = JSON.stringify(got.rows) === JSON.stringify(base.rows);
+            } catch (error) {
+              same = `ERROR ${error instanceof Error ? error.message : String(error)}`;
+            }
+            const plan = await explain(`EXPERIMENT ${when}, ${what}, ${user}, ${name}`, q);
+            report.push(line(name, plan, same));
+          }
+        }
+      }
+    }
+
     it('nothing read: both stop early', async () => {
       await bell('nothing read', {
         leadership: { count: 100, capped: true, list: 50 },
         project_manager: { count: 100, capped: true, list: 50 },
       });
+      await experiment('nothing read');
     }, 600_000);
 
     it('every bell event of the window read one by one, no marker', async () => {
@@ -329,6 +396,7 @@ describe.skipIf(!enabled)(
         leadership: { count: 60, capped: false, list: 50 },
         project_manager: { count: 60, capped: false, list: 50 },
       });
+      await experiment('all read, retired, late');
     }, 600_000);
 
     /**
