@@ -1,0 +1,231 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  AUTODESK_SHAPED_IDS as IDS,
+  MODEL_SOURCE_METHODS,
+  drain,
+  writeLikeMethods,
+} from '@nexus/connectors-core/testing';
+import { describe, expect, it } from 'vitest';
+import { AUTODESK_TOKEN_URL, autodeskUrls } from '../src/endpoints.js';
+import { fakeAutodesk, makeConnector } from './fake-autodesk.js';
+import { SYNTHETIC_LEVEL_DATA, SYNTHETIC_MANIFEST } from './fixtures.js';
+
+/**
+ * P2-29, ADR 0025 decision 2: NO CALL OF THIS PACKAGE CAN WRITE TO AUTODESK OR START A CONVERSION THERE.
+ *
+ * Three guards:
+ * 1. a scan of the package's source: the only HTTP methods are GET and the one POST of the token exchange, and no
+ *    address or scope that writes or starts a job is named anywhere, not even in a comment;
+ * 2. every address the package can build is on a list of known read addresses;
+ * 3. every method of the connector is run against a fake Autodesk, and what was sent is checked.
+ *
+ * A new file, a new address or a new method is covered the day it is added.
+ */
+
+const src = fileURLToPath(new URL('../src/', import.meta.url));
+const sources = (readdirSync(src, { recursive: true }) as string[])
+  .filter((name) => name.endsWith('.ts'))
+  .map((name) => ({ name: name.replaceAll('\\', '/'), text: readFileSync(src + name, 'utf8') }));
+
+/** Addresses, scopes and words that write to Autodesk or start work there. */
+const FORBIDDEN: [what: string, pattern: RegExp][] = [
+  ['a Model Derivative job address', /designdata\/job|\/job\b|\/jobs\b/i],
+  ['a Model Derivative references address', /\/references\b/i],
+  ['a Model Derivative properties query or object tree', /:query|:fetch|\/metadata\b/i],
+  ['a Data Management write address', /\/commands\b|\/storage\b|\/downloads\b|\/relationships\//i],
+  ['an upload address', /signeds3upload|batchsigneds3|\/resumable\b/i],
+  ['a bucket address that writes', /\/buckets['"`]|\/copyto\//i],
+  ['a webhook address', /webhooks/i],
+  ['a Model Properties index or diff (a job)', /\/indexes|\/diffs|index\/v2/i],
+  ['GraphQL', /graphql/i],
+  [
+    'a write scope',
+    /data:(write|create|search)|bucket:(create|update|delete)|code:all|account:write|viewables:write/i,
+  ],
+  ['an HTTP method that writes', /['"`](PUT|PATCH|DELETE)['"`]/],
+  ['a job option', /generateMasterViews|x-ads-force|x-ads-derivative-format/i],
+];
+
+describe('the source of the package', () => {
+  it('has source files to scan', () => {
+    expect(sources.map((s) => s.name).sort()).toEqual([
+      'connector.ts',
+      'endpoints.ts',
+      'errors.ts',
+      'factory.ts',
+      'http.ts',
+      'index.ts',
+      'mapping.ts',
+      'sign-in.ts',
+    ]);
+  });
+
+  it('names no address, scope or method that writes or starts a job, anywhere', () => {
+    const found: string[] = [];
+    for (const { name, text } of sources) {
+      for (const [what, pattern] of FORBIDDEN) {
+        const match = pattern.exec(text);
+        if (match) found.push(`${name}: ${what} (${match[0]})`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
+
+  it('sends GET everywhere, and POST once: the token exchange', () => {
+    const methods = sources.flatMap(({ name, text }) =>
+      [...text.matchAll(/\bmethod\s*:\s*([^,\n]+)/g)].map((m) => `${name}: ${m[1]!.trim()}`),
+    );
+    expect(methods.sort()).toEqual(["http.ts: 'GET'", "sign-in.ts: 'POST'"]);
+    // The POST goes to the token address, a constant, and nowhere else.
+    const signIn = sources.find((s) => s.name === 'sign-in.ts')!.text;
+    expect(signIn).toMatch(/this\.#fetch\(AUTODESK_TOKEN_URL,\s*\{[^}]*method: 'POST'/s);
+    expect(AUTODESK_TOKEN_URL).toBe('https://developer.api.autodesk.com/authentication/v2/token');
+  });
+
+  it('makes requests in two places only: the GET transport and the sign-in client', () => {
+    const callers = sources
+      .filter(({ text }) =>
+        /\bfetch\w*\s*\(|\.#fetch\(|\.request\(|XMLHttpRequest|node:https?|undici/.test(text),
+      )
+      .map((s) => s.name);
+    expect(callers.sort()).toEqual(['http.ts', 'sign-in.ts']);
+  });
+
+  it('depends on no Autodesk SDK and on no HTTP client: nothing brings a write call with it', () => {
+    const pkg = JSON.parse(readFileSync(src + '../package.json', 'utf8')) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(Object.keys(pkg.dependencies ?? {})).toEqual(['@nexus/connectors-core']);
+    const imports = sources.flatMap(({ text }) =>
+      [...text.matchAll(/from '([^'.][^']*)'/g)].map((m) => m[1]!),
+    );
+    expect([...new Set(imports)].sort()).toEqual([
+      '@nexus/connectors-core',
+      'node:crypto',
+      'node:stream',
+      'node:stream/web',
+      'node:util',
+    ]);
+  });
+});
+
+describe('every address the package can build is a known read address', () => {
+  const READ_ADDRESSES = [
+    /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs\/[^/]+\/projects\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/project\/v1\/hubs\/[^/]+\/projects\/[^/]+\/topFolders$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/folders\/[^/]+\/contents\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/items\/[^/]+\/versions\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/versions\/[^/]+$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\/[^/]+\/signeds3download$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest\/[^/]+\/signedcookies$/,
+  ];
+
+  it('each builder gives one of them, also for an id that tries to leave its place', () => {
+    const hostile = 'x/job?x=1#/y';
+    const built: Record<keyof typeof autodeskUrls, string> = {
+      hubs: autodeskUrls.hubs(),
+      hubProjects: autodeskUrls.hubProjects(hostile, 0, 200),
+      topFolders: autodeskUrls.topFolders(hostile, hostile),
+      folderContents: autodeskUrls.folderContents(hostile, hostile, 3, 200),
+      itemVersions: autodeskUrls.itemVersions(hostile, hostile, 0, 200),
+      version: autodeskUrls.version(hostile, hostile),
+      storedFileAddress: autodeskUrls.storedFileAddress(hostile, hostile),
+      manifest: autodeskUrls.manifest(hostile),
+      derivativeAddress: autodeskUrls.derivativeAddress(hostile, hostile),
+    };
+    // A builder that is added without a line here fails the type of `built`; one with no read address fails below.
+    expect(Object.keys(built).sort()).toEqual(Object.keys(autodeskUrls).sort());
+    for (const [name, url] of Object.entries(built)) {
+      expect(
+        READ_ADDRESSES.some((pattern) => pattern.test(url)),
+        `${name}: ${url}`,
+      ).toBe(true);
+      // The id stays one path segment: it cannot become `/job`.
+      expect(new URL(url).pathname, name).not.toMatch(/\/job\b/);
+    }
+    // A dot segment, or no id at all, is refused before an address exists.
+    for (const bad of ['', '..', '../../job', 'a/./b']) {
+      expect(() => autodeskUrls.manifest(bad), bad).toThrow(RangeError);
+      expect(() => autodeskUrls.version('p', bad), bad).toThrow(RangeError);
+    }
+  });
+});
+
+describe('what the connector really sends', () => {
+  const project = { externalId: IDS.project1, hubExternalId: IDS.hub, region: 'EMEA' };
+  const version = { externalId: IDS.rvtVersion3, project };
+  const LEVEL_DATA_URN = 'urn:adsk.viewing:fs.file:c3ludGhldGlj/output/Resource/AECModelData.json';
+
+  it('has only read methods', () => {
+    const connector = makeConnector(fakeAutodesk());
+    expect(writeLikeMethods(connector)).toEqual([]);
+    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(connector)).filter(
+      (name) => name !== 'constructor',
+    );
+    // Every method, the private helpers included. A new one must be added here, by someone who read this file.
+    expect(methods.sort()).toEqual(
+      [
+        ...MODEL_SOURCE_METHODS,
+        'readManifest',
+        'readLevelData',
+        'readGeoreference',
+        'readOutline',
+        'readRooms',
+        'nothingOf',
+        'call',
+      ].sort(),
+    );
+  });
+
+  it('runs every method and sends only GETs, plus the token exchange with data:read', async () => {
+    const fake = fakeAutodesk({
+      manifests: { [IDS.rvtVersion3]: SYNTHETIC_MANIFEST },
+      levelData: { [LEVEL_DATA_URN]: SYNTHETIC_LEVEL_DATA },
+    });
+    const connector = makeConnector(fake);
+    await connector.health();
+    await drain(connector.listProjects());
+    await drain(connector.walkFolders(project));
+    await drain(
+      connector.walkFolders(project, {
+        folderExternalId: IDS.modelsFolder,
+        path: 'Project Files/Models',
+      }),
+    );
+    await connector.listVersions({ externalId: IDS.rvtItem, project });
+    await drain(
+      (await connector.downloadVersion(
+        { externalId: IDS.pdfVersion2, project },
+        { maxBytes: 1000 },
+      )) as AsyncIterable<unknown>,
+    );
+    await connector.readManifest(version);
+    await connector.readLevelData(version);
+    await connector.readGeoreference(version);
+    await connector.readOutline(version);
+    await connector.readRooms(version);
+    // A version with no manifest: the place where a careless client would start a conversion.
+    const unconverted = { externalId: IDS.pdfVersion2, project };
+    await connector.readManifest(unconverted);
+    await connector.readLevelData(unconverted);
+    await connector.readOutline(unconverted);
+
+    expect(fake.calls.length).toBeGreaterThan(20);
+    const notGet = fake.calls.filter((c) => c.method !== 'GET');
+    expect(notGet.map((c) => [c.method, c.url])).toEqual([['POST', AUTODESK_TOKEN_URL]]);
+    const form = new URLSearchParams(notGet[0]!.body);
+    expect(form.get('scope')).toBe('data:read');
+    const claims = JSON.parse(
+      Buffer.from(form.get('assertion')!.split('.')[1]!, 'base64url').toString('utf8'),
+    ) as { scope: string[] };
+    expect(claims.scope).toEqual(['data:read']);
+    // No GET carries a body, and none goes to a job address.
+    for (const call of fake.calls) {
+      if (call.method === 'GET') expect(call.body, call.path).toBeUndefined();
+      expect(call.path, call.path).not.toMatch(/\/job\b|\/references\b|\/commands\b|\/storage\b/);
+    }
+  });
+});

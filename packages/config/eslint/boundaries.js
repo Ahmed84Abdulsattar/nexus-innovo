@@ -3,7 +3,8 @@
 //  - `@arcgis/*` only inside apps/web/src/components/map/arcgis/.
 //  - `@nexus/datoms-client` only inside packages/connectors/datoms.
 //  - `@nexus/connectors-*` only inside apps/worker (the connectors may use each other's core,
-//    and packages/testing may use the core interface for its fake connector).
+//    and packages/testing may use the core interface for its fake connector). This covers
+//    `@nexus/connectors-autodesk-forma` and its `/sign-in` entry: never in apps/web.
 //
 //  - The connector test kit (`@nexus/connectors-core/testing`, packages/connectors/core/testing/) only in
 //    test files (`**/test/**`, `*.test.ts`) and the kit itself: banned in every other file of the
@@ -127,6 +128,14 @@ export const boundaries = [
   // Core interface and test helpers may use the core package, nothing DATOMS-specific.
   {
     files: ['packages/connectors/core/**', 'packages/testing/**'],
+    rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms) },
+  },
+  // The Autodesk connector (P2-29, ADR 0025) implements the core interface. It may use the core package and
+  // nothing else of the connectors, and nothing of DATOMS. Only apps/worker may import it (the default ban above);
+  // apps/web never may. The narrow import of its sign-in client by apps/api/src/modules/bim/autodesk/ is added
+  // with that folder, in P2-38.
+  {
+    files: ['packages/connectors/autodesk-forma/**'],
     rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms) },
   },
   ...testKit,

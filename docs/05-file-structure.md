@@ -289,10 +289,20 @@ nexus/
 │   │   │   │   └── fixtures/         # synthetic answers: trips, manpower, cameras, Autodesk-shaped model source
 │   │   │   └── test/                 # incl. daily-fact-page.guard.test.ts (the type-level guard) and contract-synthetic.test.ts
 │   │   ├── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
-│   │   └── autodesk-forma/           # phase 2 (planned, P2-29): ALL Autodesk knowledge lives here. ModelSourceConnector for the worker
-│   │                                 #   (hubs, projects, folders, versions, a version's manifest, sheets and views, AECModelData levels).
-│   │                                 #   Also exports the Autodesk sign-in client (signed assertion, token address, scopes) that
-│   │                                 #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025). No call can start a conversion
+│   │   └── autodesk-forma/           # phase 2 (P2-29, docs/07b section 8): ALL Autodesk knowledge lives here. Read-only: every
+│   │       │                         #   request is a GET except the token exchange; no call can start a conversion.
+│   │       ├── src/
+│   │       │   ├── endpoints.ts      # every Autodesk address, header name, scope and limit, each with its Autodesk page
+│   │       │   ├── sign-in.ts        # AutodeskSignInClient: Secure Service Account, signed assertion, tokens in memory.
+│   │       │   │                     #   Also the entry `@nexus/connectors-autodesk-forma/sign-in`, which
+│   │       │   │                     #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025, P2-38)
+│   │       │   ├── http.ts           # the one GET transport: request budget, region header, 429 Retry-After, retries
+│   │       │   ├── mapping.ts        # Autodesk's answers -> Source* types, the manifest, AECModelData. Drops every person field
+│   │       │   ├── connector.ts      # AutodeskFormaConnector implements ModelSourceConnector; readManifest, readLevelData,
+│   │       │   │                     #   readGeoreference, readOutline, readRooms
+│   │       │   ├── factory.ts        # createAutodeskFormaConnector(env): start-up fails when no service account is configured
+│   │       │   └── errors.ts         # fixed messages and codes, never Autodesk's text
+│   │       └── test/                 # contract tests on synthetic fixtures (no network), no-write.test.ts (the read-only guard)
 │   ├── config/                       # shared eslint/tsconfig/vitest presets; eslint/boundaries.js holds the import bans
 │   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests)
 │   └── testing/                      # fixture loaders, fake connector, data generators
