@@ -58,7 +58,7 @@ catalog:
   typescript-eslint: ^8.71.1
   unplugin-swc: ^2.0.0
   vite: ^7.3.8
-  vitest: ^3.2.7
+  vitest: ^4.1.12
   zod: ^4.6.6
   '@radix-ui/react-dialog': ^1.2.0
   '@radix-ui/react-slot': ^1.4.0
@@ -92,8 +92,14 @@ overrides:
   'fast-uri@>=3.0.0 <3.1.9': 3.1.9
   'fast-uri@>=4.0.0 <4.2.3': 4.2.3
   # @fastify/static and node-pg-migrate use glob 13; 13.0.7 fixes GHSA-3g3m-2fjr-6pw4.
-  # GHSA-qxr8-q827-836c is fixed only in glob 14 (major), so it stays open for now. The same goes for glob's
-  # minimatch 10: GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 are fixed only in minimatch 11 (DEPS-1225).
+  # Still open on purpose (DEPS-1225b, 2026-12-25), 3 moderate advisories that need a major jump:
+  #   glob 13 → 14: GHSA-qxr8-q827-836c (`ignore` patterns have no brace-expansion limit).
+  #   minimatch 10 → 11: GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4 (slow patterns, `escape()`).
+  # Their parents ask for the old major (@fastify/static and node-pg-migrate: glob ^13; glob 13, typescript-eslint
+  # and eslint-plugin-import-x: minimatch ^10), so an override would force a major
+  # under packages that never tested it. Where they run: lint, the migration runner (file names of db/migrations)
+  # and @fastify/static in the api, which lists its own folder at start-up. Every pattern comes from the repo,
+  # never from a request, so no user input reaches them. Close when the parents move to glob 14 / minimatch 11.
   'glob@>=13.0.0 <13.0.7': 13.0.7
   # eslint-plugin-react-hooks and kysely-codegen allow the fixed zod; keep one zod copy (GHSA-mrhx-c7xc-m3w5).
   'zod@>=4.0.0 <4.6.6': 4.6.6
@@ -113,6 +119,6 @@ overrides:
   # DEPS-1225. From @esri/calcite-components (under @arcgis/core, which is pinned) and commitlint
   # (GHSA-mc5p-3gj7-h877, `compat` template injection).
   'es-toolkit@>=1.26.0 <1.53.1': 1.53.2
-  # DEPS-1225. The catalog bump moves the direct vite, but vitest 3 brings its own vite (^5 || ^6 || ^7) and
+  # DEPS-1225. The catalog bump moves the direct vite, but vitest brings its own vite range and
   # the lockfile kept 7.3.7 for it (GHSA-p4f5-76q4-ffq7 critical, dev server remote code execution).
   'vite@>=7.0.0 <7.3.8': 7.3.8
