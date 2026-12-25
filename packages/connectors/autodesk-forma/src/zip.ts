@@ -7,8 +7,10 @@
  *   so a name such as `../x` can do nothing (path traversal);
  * - the number of entries, the size of the archive and the size of the entry taken out are capped, and the
  *   inflater stops at the cap whatever the archive claims (zip bomb);
- * - what the archive says about an entry must agree in both places (central directory and local header), with the
- *   size that really comes out, and with the CRC-32;
+ * - the compression method and the name of the entry must be the same in the central directory and in the local
+ *   header. The sizes and the CRC-32 are taken from the central directory only (the local header's copies are not
+ *   read) and are verified on the bytes that really come out;
+ * - the end record's comment must end exactly where the archive ends: no bytes after it;
  * - encrypted entries, ZIP64, multi-disk archives and methods other than "stored" and "deflate" are refused.
  *
  * Format: PKWARE APPNOTE.TXT (the end of central directory record, central file headers, local file headers).
@@ -86,6 +88,11 @@ function readEntry(archive: Buffer, name: string, options: ReadZipEntryOptions):
     }
   }
   if (eocd < 0) throw new ZipReadError('not_a_zip');
+  // The comment is the last thing in an archive: a length that does not reach the end exactly means bytes were
+  // added after it, or the signature that was found sits inside something else.
+  if (eocd + EOCD_MIN + archive.readUInt16LE(eocd + 20) !== archive.length) {
+    throw new ZipReadError('corrupt');
+  }
   const disk = archive.readUInt16LE(eocd + 4);
   const startDisk = archive.readUInt16LE(eocd + 6);
   const entriesHere = archive.readUInt16LE(eocd + 8);

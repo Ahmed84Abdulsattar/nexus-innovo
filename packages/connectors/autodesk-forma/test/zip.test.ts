@@ -78,6 +78,20 @@ describe('an archive that tries something', () => {
     ).toBe('corrupt');
   });
 
+  it('bytes after the end record, or a comment length that does not reach the end', () => {
+    const good = makeZip([{ name: 'a', data: 'abc' }], { comment: 'synthetic' });
+    expect(readZipEntry(good, 'a', cap).toString()).toBe('abc');
+    expect(
+      reasonOf(() => readZipEntry(Buffer.concat([good, Buffer.from('extra')]), 'a', cap)),
+    ).toBe('corrupt');
+    const longer = Buffer.from(good);
+    longer.writeUInt16LE(500, good.length - 'synthetic'.length - 2);
+    expect(reasonOf(() => readZipEntry(longer, 'a', cap))).toBe('corrupt');
+    expect(reasonOf(() => readZipEntry(good.subarray(0, good.length - 1), 'a', cap))).toBe(
+      'corrupt',
+    );
+  });
+
   it('too many entries', () => {
     const many = makeZip(Array.from({ length: 30 }, (_, i) => ({ name: `f${i}`, data: 'x' })));
     expect(reasonOf(() => readZipEntry(many, 'f1', { ...cap, maxEntries: 29 }))).toBe(

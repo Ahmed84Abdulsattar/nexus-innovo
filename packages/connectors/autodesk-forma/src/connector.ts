@@ -126,6 +126,8 @@ export type AutodeskNothingReason =
    * bounding box cannot be read by a documented read. Q493 and Q505.
    */
   | 'svf2_not_downloadable'
+  /** The manifest lists an SVF conversion, and its 3D viewable names no `.svf` graphics file (urn or mime). */
+  | 'no_graphics_pack'
   /** The SVF pack was read and holds no usable bounding box (or is not the pack that was expected). */
   | 'no_bounding_box'
   /** No data that can be read without starting a job exposes it. */
@@ -688,13 +690,15 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     const threeD = manifest.viewables.filter((viewable) => viewable.role === '3d');
     if (threeD.length === 0) return { found: false, reason: 'no_3d_viewable', attempts };
     // Only the pack of an SVF conversion can be downloaded. The first 3D viewable that has one is read.
-    const viewable = threeD.find(
+    const svf = threeD.filter((candidate) => candidate.outputType === 'svf');
+    if (svf.length === 0) return { found: false, reason: 'svf2_not_downloadable', attempts };
+    const viewable = svf.find(
       (candidate) =>
-        candidate.outputType === 'svf' &&
         candidate.graphicsUrn !== undefined &&
         candidate.graphicsMime === 'application/autodesk-svf',
     );
-    if (!viewable?.graphicsUrn) return { found: false, reason: 'svf2_not_downloadable', attempts };
+    // An SVF conversion is there, and it does not say where its pack is: a different finding for the spike.
+    if (!viewable?.graphicsUrn) return { found: false, reason: 'no_graphics_pack', attempts };
     const file = await this.readDerivativeFile(
       version,
       manifest,

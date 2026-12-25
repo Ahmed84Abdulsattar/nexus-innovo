@@ -831,10 +831,10 @@ describe('the level data, the georeference, the outline and the rooms', () => {
     const svf = makeConnector(
       fakeAutodesk({ manifests: { [IDS.rvtVersion3]: SYNTHETIC_MANIFEST_SVF } }),
     );
-    // An SVF conversion whose manifest names no pack to read: the same answer, and still one request.
+    // An SVF conversion whose manifest names no pack to read: its own reason, and still one request.
     expect(await svf.readOutline(rvt3)).toMatchObject({
       found: false,
-      reason: 'svf2_not_downloadable',
+      reason: 'no_graphics_pack',
       attempts: 1,
     });
     const no3d = makeConnector(
