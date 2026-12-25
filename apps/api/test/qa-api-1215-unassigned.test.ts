@@ -79,7 +79,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: an asset with no p
     ).rows;
 
   beforeAll(async () => {
-    f = await createFixture();
+    f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
   }, 180_000);
   afterAll(async () => {
     await f?.close();

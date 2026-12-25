@@ -17,6 +17,7 @@ import { DB } from '../src/common/db/database.module.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../src/config/env.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 const NOBODY = '99999999-0000-4000-8000-000000000001';
 const NON_ADMINS = ['leadership', 'project_manager', 'site_user', 'viewer'] as const;
@@ -97,6 +98,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       testDb = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(testDb.adminUrl);
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       apiDb = createDatabase({

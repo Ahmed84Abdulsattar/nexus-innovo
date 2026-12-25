@@ -31,7 +31,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
   let otherProject: string;
 
   beforeAll(async () => {
-    fx = await createHistoryFixture();
+    fx = await createHistoryFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     ({ app, admin, get, post, addAsset, rollup1d, dubaiMidnight } = fx);
     ({ dg, dgLoc, moved, unassigned, otherProject } = fx.ids);
   }, 180_000);

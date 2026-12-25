@@ -57,7 +57,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let seq = 0;
 
     beforeAll(async () => {
-      fx = await createHistoryFixture();
+      fx = await createHistoryFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
       db = createDatabase({
         url: `postgres://${fx.admin.user}@${fx.admin.host}:${fx.admin.port}/${fx.admin.database}`,
         applicationName: 'test-worker',

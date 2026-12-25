@@ -915,8 +915,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(res.json<{ items: unknown[] }>().items).toEqual([]);
       });
 
-      it('is 404 outside the scope', async () => {
-        expect((await get(`/v1/projects/${P7}/energy/assets`, 'site_user')).statusCode).toBe(404);
+      it('answers for a project the user was never granted (ADR 0024)', async () => {
+        const res = await get(`/v1/projects/${P7}/energy/assets`, 'site_user');
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toBe((await get(`/v1/projects/${P7}/energy/assets`, 'admin')).body);
       });
     });
 
@@ -1000,12 +1002,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(res.statusCode).toBe(401);
       });
 
-      it.each(urls(P1))('%s: 404 for a user whose scope excludes the project', async (url) => {
-        for (const user of ['site_user', 'viewer']) {
-          const res = await get(url, user);
-          expect(res.statusCode, `${user} ${url}`).toBe(404);
-        }
-      });
+      it.each(urls(P1))(
+        '%s: 200 for a user who was never granted the project (ADR 0024)',
+        async (url) => {
+          for (const user of ['site_user', 'viewer']) {
+            const res = await get(url, user);
+            expect(res.statusCode, `${user} ${url}`).toBe(200);
+          }
+        },
+      );
 
       it.each(urls(NO_SUCH))('%s: 404 for a project that does not exist', async (url) => {
         expect((await get(url)).statusCode).toBe(404);
@@ -1015,19 +1020,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect((await get(url)).statusCode).toBe(404);
       });
 
-      it.each(urls(P1))('%s: 200 for a user whose scope includes it', async (url) => {
+      it.each(urls(P1))('%s: 200 for the roles the seed grants it or all projects', async (url) => {
         for (const user of ['admin', 'leadership', 'project_manager']) {
           expect((await get(url, user)).statusCode, `${user} ${url}`).toBe(200);
         }
       });
 
-      it('a scoped user sees only their own projects (site user sees P5 but not P1)', async () => {
-        expect((await get(`/v1/projects/${P5}/equipment/summary`, 'site_user')).statusCode).toBe(
-          200,
-        );
-        expect(
-          (await get(`/v1/projects/${P5}/equipment/summary`, 'project_manager')).statusCode,
-        ).toBe(404);
+      it('a project granted to one role only is open to the others too (P5: the site user; ADR 0024)', async () => {
+        for (const user of ['site_user', 'project_manager', 'viewer']) {
+          expect((await get(`/v1/projects/${P5}/equipment/summary`, user)).statusCode, user).toBe(
+            200,
+          );
+        }
       });
 
       it('a retired project is 404 for everyone', async () => {

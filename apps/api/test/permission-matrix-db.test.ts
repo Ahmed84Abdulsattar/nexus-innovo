@@ -26,6 +26,7 @@ import {
   type ScopeTarget,
 } from './helpers/route-matrix.js';
 import { scanHandlers, unprotected, type RegisteredHandler } from './helpers/routes.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * S7-04: every role's allowed and denied paths (docs/14 "Permission matrix").
@@ -200,6 +201,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
 
   beforeAll(async () => {
     testDb = await createTestDatabase({ seed: true });
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
     await q(`SELECT core.create_range_partitions('events.event', 'month', current_date - 40, 4)`);

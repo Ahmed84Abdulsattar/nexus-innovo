@@ -18,6 +18,8 @@ describe('GET /v1/me', () => {
   let t: TestApp;
   beforeAll(async () => {
     t = await createTestApp();
+    // Roles limited to their projects, the mechanism ADR 0024 keeps; open visibility is the last test.
+    t.directory.usePerProjectAccess();
     t.directory.assignUserRole(ALICE, 'site_user');
     t.directory.grantProjectToUser(ALICE, P1);
     t.directory.assignUserRole(BOB, 'admin');
@@ -105,6 +107,37 @@ describe('GET /v1/me', () => {
   it('has no project route to scope: a project id in the query string changes nothing', async () => {
     const res = await t.get(`/v1/me?projectId=${P2}`, await t.token({ claims: { oid: ALICE } }));
     expect(meResponseSchema.parse(res.json()).projectScope.projectIds).toEqual([P1]);
+  });
+
+  it('open visibility (ADR 0024): a non-admin role has all projects, and a user with no role is a viewer', async () => {
+    t.directory.useOpenVisibility();
+    try {
+      const alice = meResponseSchema.parse(
+        (await t.get('/v1/me', await t.token({ claims: { oid: ALICE } }))).json(),
+      );
+      expect(alice.roles).toEqual(['site_user']);
+      expect(alice.projectScope).toEqual({ all: true, projectIds: [] });
+      expect(alice.permissions).not.toContain('admin.projects.manage');
+
+      const nobody = meResponseSchema.parse(
+        (
+          await t.get(
+            '/v1/me',
+            await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-0000000000c9' } }),
+          )
+        ).json(),
+      );
+      expect(nobody.roles).toEqual(['viewer']);
+      expect(nobody.permissions).toEqual([
+        'asset.read',
+        'data_issue.report',
+        'portfolio.read',
+        'project.read',
+      ]);
+      expect(nobody.projectScope).toEqual({ all: true, projectIds: [] });
+    } finally {
+      t.directory.usePerProjectAccess();
+    }
   });
 });
 

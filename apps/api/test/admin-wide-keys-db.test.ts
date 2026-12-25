@@ -3,6 +3,7 @@ import { ADMIN_WIDE_PERMISSION_KEYS } from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * Q115 (migration 0022, docs/08 section 3): the admin-wide keys need all projects. The database refuses a grant to
@@ -18,6 +19,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       testDb = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(testDb.adminUrl);
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
     });

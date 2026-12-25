@@ -13,6 +13,7 @@ import {
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp } from './helpers/db-app.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * DI-03 (plan docs/sprints/Q64-data-issue.md section 3; ADR 0016): POST /v1/data-issues and GET /v1/data-issues/mine
@@ -102,6 +103,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       db = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(db.adminUrl);
       admin = new pg.Client({ connectionString: db.adminUrl });
       await admin.connect();
       ({ app, tokens } = await createDbApp(db.adminUrl));

@@ -9,6 +9,7 @@ import {
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * QA of D21-06g: a site that moves between projects through the real admin routes (link, unlink, link elsewhere, link
@@ -83,6 +84,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA D21-06g: a site that mov
 
   beforeAll(async () => {
     testDb = await createTestDatabase({ seed: true });
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
     api = await createDbApp(testDb.adminUrl, {
