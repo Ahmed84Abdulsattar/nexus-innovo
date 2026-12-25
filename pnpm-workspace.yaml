@@ -57,8 +57,8 @@ catalog:
   typescript: ~5.9.3
   typescript-eslint: ^8.71.1
   unplugin-swc: ^2.0.0
-  vite: ^7.3.7
-  vitest: ^3.2.7
+  vite: ^7.3.8
+  vitest: ^4.1.12
   zod: ^4.6.6
   '@radix-ui/react-dialog': ^1.2.0
   '@radix-ui/react-slot': ^1.4.0
@@ -73,6 +73,10 @@ catalog:
   msw: ^3.0.3
   echarts: 6.1.0
 
+# Supply-chain guard: a version must be on npm for 7 days (10,080 minutes) before pnpm may resolve it.
+# A security fix that is newer waits, or gets a dated `minimumReleaseAgeExclude` entry with the advisory.
+minimumReleaseAge: 10080
+
 # Dependencies allowed to run install scripts (everything else is blocked).
 allowBuilds:
   '@scarf/scarf': false # swagger-ui-dist telemetry; not needed
@@ -82,8 +86,11 @@ allowBuilds:
   unrs-resolver: true
 
 # Security overrides. Each one exists because no parent bump forces the fixed version.
-# The transitive ones only match the vulnerable range, so they never hold a package back;
-# drop an entry once `pnpm why <pkg>` shows every path already on the fixed version.
+# The transitive ones match only the vulnerable range, so a normal dependency above that range is left alone.
+# They are still pins: pnpm also rewrites a matching peer request to the exact target version, and a newer
+# fix needs the entry retargeted. Drop an entry once `pnpm why <pkg>` shows every path on a fixed version
+# without it (remove it, run `pnpm install`, then `pnpm audit`). There is no `vite` entry: with vitest 4
+# the catalog version is the only vite (checked 2026-12-25, DEPS-1225b).
 overrides:
   # @nestjs/platform-fastify pins an older fastify. 5.12.6 fixes GHSA-389g-gv7q-r4x8 (header validation bypass).
   fastify: ^5.12.6
@@ -92,10 +99,31 @@ overrides:
   'fast-uri@>=3.0.0 <3.1.9': 3.1.9
   'fast-uri@>=4.0.0 <4.2.3': 4.2.3
   # @fastify/static and node-pg-migrate use glob 13; 13.0.7 fixes GHSA-3g3m-2fjr-6pw4.
-  # GHSA-qxr8-q827-836c is fixed only in glob 14 (major), so it stays open for now.
+  # Still open on purpose (DEPS-1225b, 2026-12-25), 3 moderate advisories that need a major jump:
+  #   glob 13 → 14: GHSA-qxr8-q827-836c (`ignore` patterns have no brace-expansion limit).
+  #   minimatch 10 → 11: GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4 (slow patterns, `escape()`).
+  # Their parents ask for the old major (@fastify/static and node-pg-migrate: glob ^13; glob 13, typescript-eslint
+  # and eslint-plugin-import-x: minimatch ^10), so an override would force a major
+  # under packages that never tested it. Where they are installed: lint, the migration runner (node-pg-migrate)
+  # and @fastify/static in the api. @fastify/static calls glob only with `wildcard: false`; Nexus keeps the
+  # default (`true`), and it is registered only for the Swagger UI, which runs for APP_ENV local and dev.
+  # No pattern comes from a request. Close when the parents move to glob 14 / minimatch 11.
   'glob@>=13.0.0 <13.0.7': 13.0.7
   # eslint-plugin-react-hooks and kysely-codegen allow the fixed zod; keep one zod copy (GHSA-mrhx-c7xc-m3w5).
   'zod@>=4.0.0 <4.6.6': 4.6.6
   # Dev only (jsdom for web tests). jsdom 30.x allows the fixed undici but no jsdom 30 release requires it
   # (GHSA-xjj6-f33q-929c, GHSA-4w7w-5xrc-9h26, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm and four moderates).
   'undici@>=8.0.0 <8.12.2': 8.12.2
+  # DEPS-1225. Dev tooling only (eslint, lint-staged, commitlint, turbo and others spawn through it). 7.0.6 is
+  # 2 years old and every parent allows ^7.0.x, so nothing pulls the fix in (GHSA-ghv9-86vm-4v8m critical,
+  # GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f: command and argument injection on Windows).
+  'cross-spawn@>=7.0.0 <7.1.1': 7.1.2
+  # DEPS-1225. Parents allow the fixed semver but the lockfile kept the old one (GHSA-rfgr-cjwv-66j6, ReDoS).
+  # semver 6 comes only from @babel/core under @vitejs/plugin-react.
+  'semver@>=7.0.0 <7.8.6': 7.8.6
+  'semver@>=6.0.0 <6.3.2': 6.3.2
+  # DEPS-1225. Dev only (jsdom for web tests); jsdom allows the fixed parse5 (GHSA-wp8c-jm64-5g84).
+  'parse5@>=8.0.0 <8.1.1': 8.1.1
+  # DEPS-1225. From @esri/calcite-components (under @arcgis/core, which is pinned) and commitlint
+  # (GHSA-mc5p-3gj7-h877, `compat` template injection).
+  'es-toolkit@>=1.26.0 <1.53.1': 1.53.2
