@@ -155,7 +155,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
     expect(await sqlState(insert(admin, p, 'equipment', 'live'))).toBe('23505');
   });
 
-  it('grants the API a few columns and the worker the table; nobody may delete', async () => {
+  it('grants the worker the table and the API only SELECT (P2-52); nobody may delete', async () => {
     const { rows } = await admin.query(
       `SELECT r AS role,
               has_table_privilege(r, 'core.project_module', 'SELECT') AS sel,
@@ -191,136 +191,54 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         table_update: false,
         del: false,
         trunc: false,
-        insert_cols: ['feed_kind', 'last_data_at', 'module_key', 'project_id', 'source_system'],
-        update_cols: ['last_data_at', 'retired_at'],
+        insert_cols: null,
+        update_cols: null,
       },
       { role: 'nexus_worker', sel: true, table_insert: true, table_update: true, del: false, trunc: false, insert_cols: all, update_cols: all },
     ]);
   });
 
-  it.each(['nexus_api', 'entra'])('%s reads every row and writes its own two modules, as static feeds', async (who) => {
+  it.each(['nexus_api', 'entra'])('%s reads every row and writes none: no insert, no update, no delete (P2-52, 42501)', async (who) => {
     const p = await project();
-    await insert(admin, p, 'equipment', 'live');
-    await connect(who, async (c) => {
-      expect((await c.query(`SELECT module_key FROM core.project_module WHERE project_id = $1`, [p])).rows).toEqual([
-        { module_key: 'equipment' },
-      ]);
-      await insert(c, p, 'materials', 'static');
-      await insert(c, p, 'site_layout', 'static', ', last_data_at', `, '${T_OLD}'`);
-      // The upsert the API will use: the time only moves forward.
-      const upsert = (at: string) =>
-        c.query(
-          `INSERT INTO core.project_module (project_id, module_key, source_system, feed_kind, last_data_at)
-           VALUES ($1, 'materials', 'datoms', 'static', $2)
-           ON CONFLICT (project_id, module_key, source_system) DO UPDATE
-             SET last_data_at = GREATEST(core.project_module.last_data_at, EXCLUDED.last_data_at), retired_at = NULL`,
-          [p, at],
-        );
-      await upsert(T_MID);
-      await upsert(T_OLD);
-      await c.query(`UPDATE core.project_module SET retired_at = now() WHERE project_id = $1 AND module_key = 'site_layout'`, [p]);
-    });
-    const materials = await row(p, 'materials');
-    expect(materials!.last_data_at!.toISOString()).toBe(T_MID);
-    expect(materials!.updated_at.getTime()).toBeGreaterThanOrEqual(materials!.connected_at.getTime());
-    expect((await row(p, 'site_layout'))!.retired_at).not.toBeNull();
-  });
-
-  it.each(['nexus_api', 'entra'])('%s cannot write a row of another module, or any row as a live feed (42501)', async (who) => {
-    const p = await project();
+    const q = await project();
     for (const key of ['equipment', 'energy']) await insert(admin, p, key, 'live', ', last_data_at', `, '${T_OLD}'`);
     await insert(admin, p, 'materials', 'static', ', last_data_at', `, '${T_MID}'`);
-    const q = await project();
     await connect(who, async (c) => {
+      expect((await c.query(`SELECT module_key FROM core.project_module WHERE project_id = $1 ORDER BY 1`, [p])).rows).toEqual([
+        { module_key: 'energy' },
+        { module_key: 'equipment' },
+        { module_key: 'materials' },
+      ]);
+      // The two modules the API once fed itself are refused like every other one.
       for (const [key, kind] of [
+        ['materials', 'static'],
+        ['site_layout', 'static'],
         ['equipment', 'live'],
-        ['energy', 'live'],
-        ['manpower', 'live'],
-        ['trips', 'live'],
         ['cctv', 'catalogue'],
-        ['equipment', 'static'],
-        ['materials', 'live'],
-        ['site_layout', 'catalogue'],
       ] as const) {
         expect(await sqlState(insert(c, q, key, kind)), `${key} as ${kind}`).toBe('42501');
       }
+      expect(await sqlState(insert(c, q, 'materials', 'static', ', last_data_at', ', now()'))).toBe('42501');
       const update = (set: string, key: string) =>
         sqlState(c.query(`UPDATE core.project_module SET ${set} WHERE project_id = $1 AND module_key = $2`, [p, key]));
-      for (const key of ['equipment', 'energy']) {
-        expect(await update(`last_data_at = '${T_NEW}'`, key), key).toBe('42501');
-        expect(await update('retired_at = now()', key), key).toBe('42501');
+      for (const key of ['equipment', 'materials']) {
+        for (const set of [`last_data_at = '${T_NEW}'`, 'retired_at = now()', `feed_kind = 'live'`, 'poll_interval_seconds = 60', 'updated_at = now()']) {
+          expect(await update(set, key), `${key}: ${set}`).toBe('42501');
+        }
       }
-      // Its own rows: the time is never cleared or moved back, and the other columns are not its to change.
-      expect(await update('last_data_at = NULL', 'materials')).toBe('42501');
-      expect(await update(`last_data_at = '${T_OLD}'`, 'materials')).toBe('42501');
-      for (const set of [
-        `feed_kind = 'live'`,
-        `module_key = 'equipment'`,
-        `connected_at = '${T_OLD}'`,
-        'poll_interval_seconds = 60',
-        'last_checked_at = now()',
-        `source_system = 'datoms'`,
-        'project_id = project_id',
-        'updated_at = now()',
-      ]) {
-        expect(await update(set, 'materials'), set).toBe('42501');
-      }
-      // No backdated connection on insert either, and never a delete.
-      expect(await sqlState(insert(c, q, 'materials', 'static', ', connected_at', `, '${T_OLD}'`))).toBe('42501');
       expect(await sqlState(c.query(`DELETE FROM core.project_module WHERE project_id = $1`, [p]))).toBe('42501');
       expect(await sqlState(c.query(`TRUNCATE core.project_module`))).toBe('42501');
     });
     expect((await admin.query(`SELECT 1 FROM core.project_module WHERE project_id = $1`, [q])).rowCount).toBe(0);
-    expect((await row(p, 'equipment'))!.last_data_at!.toISOString()).toBe(T_OLD);
-    expect((await row(p, 'equipment'))!.retired_at).toBeNull();
     expect((await row(p, 'materials'))!.last_data_at!.toISOString()).toBe(T_MID);
-    expect((await row(p, 'materials'))!.feed_kind).toBe('static');
+    expect((await row(p, 'equipment'))!.retired_at).toBeNull();
   });
 
-  it.each(['nexus_api', 'entra'])('%s cannot set a last_data_at more than 5 minutes in the future (42501)', async (who) => {
-    const p = await project();
-    const q = await project();
-    await insert(admin, p, 'materials', 'static');
-    await connect(who, async (c) => {
-      const update = (at: string) =>
-        sqlState(c.query(`UPDATE core.project_module SET last_data_at = ${at} WHERE project_id = $1 AND module_key = 'materials'`, [p]));
-      expect(await update(`now() + interval '6 minutes'`)).toBe('42501');
-      expect(await update(`'2099-01-01T00:00:00Z'`)).toBe('42501');
-      expect(await sqlState(insert(c, q, 'site_layout', 'static', ', last_data_at', `, now() + interval '1 day'`))).toBe('42501');
-      // A small clock difference passes, and so does now.
-      expect(await update(`now() + interval '4 minutes'`)).toBeUndefined();
-      await insert(c, q, 'materials', 'static', ', last_data_at', ', now()');
-    });
-    expect((await admin.query(`SELECT 1 FROM core.project_module WHERE project_id = $1 AND module_key = 'site_layout'`, [q])).rowCount).toBe(0);
-    expect((await row(p, 'materials'))!.last_data_at!.getTime()).toBeLessThan(Date.now() + 5 * 60_000);
-    // A future time a worker or an administrator wrote does not lock the API out of the row's other column.
-    await admin.query(`UPDATE core.project_module SET last_data_at = '2099-01-01T00:00:00Z' WHERE project_id = $1`, [p]);
-    await connect(who, (c) => c.query(`UPDATE core.project_module SET retired_at = now() WHERE project_id = $1 AND module_key = 'materials'`, [p]));
-    expect((await row(p, 'materials'))!.retired_at).not.toBeNull();
-  });
-
-  it('refuses an API session behind a SECURITY DEFINER function owned by nexus_migrator (session_user is checked)', async () => {
-    const p = await project();
-    const fn = `core.test_pm_definer_${randomBytes(4).toString('hex')}`;
-    await admin.query(
-      `CREATE FUNCTION ${fn}(p uuid, m text, k text) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-       AS $$ INSERT INTO core.project_module (project_id, module_key, source_system, feed_kind) VALUES (p, m, 'datoms', k) $$`,
-    );
-    try {
-      await admin.query(`ALTER FUNCTION ${fn}(uuid, text, text) OWNER TO nexus_migrator`);
-      await admin.query(`GRANT EXECUTE ON FUNCTION ${fn}(uuid, text, text) TO nexus_api, nexus_worker`);
-      // Inside the function current_user is nexus_migrator, who may write any row. The login is still the API's.
-      await connect('entra', async (c) => {
-        expect(await sqlState(c.query(`SELECT ${fn}($1, 'equipment', 'live')`, [p]))).toBe('42501');
-        expect(await sqlState(c.query(`SELECT ${fn}($1, 'materials', 'live')`, [p]))).toBe('42501');
-        await c.query(`SELECT ${fn}($1, 'materials', 'static')`, [p]);
-      });
-      expect((await admin.query(`SELECT module_key FROM core.project_module WHERE project_id = $1`, [p])).rows).toEqual([
-        { module_key: 'materials' },
-      ]);
-    } finally {
-      await admin.query(`DROP FUNCTION ${fn}(uuid, text, text)`);
-    }
+  it('has no API guard any more: the trigger and its function are gone (P2-52)', async () => {
+    expect((await admin.query(`SELECT to_regprocedure('core.project_module_api_guard()') AS f`)).rows).toEqual([{ f: null }]);
+    expect(
+      (await admin.query(`SELECT tgname::text FROM pg_trigger WHERE tgrelid = 'core.project_module'::regclass AND NOT tgisinternal ORDER BY 1`)).rows,
+    ).toEqual([{ tgname: 'project_module_touch' }]);
   });
 
   it('lets the worker read and write every module, in one set-based upsert; it cannot delete', async () => {
@@ -566,14 +484,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         expect(rows.rows.some((r) => r.project_id === id)).toBe(false);
       }
 
-      // The grants are back with the table (db/roles.sql runs after every up): the API cannot touch a backfilled row,
+      // The grants are back with the table (db/roles.sql runs after every up): the API cannot write a row,
       // the worker moves it forward.
       await connectTo(fresh.adminUrl, 'nexus_api', async (api) => {
         expect(
           await sqlState(api.query(`UPDATE core.project_module SET last_data_at = now() WHERE project_id = $1 AND module_key = 'equipment'`, [p1])),
         ).toBe('42501');
         expect(await sqlState(insert(api, noSource, 'equipment', 'live'))).toBe('42501');
-        await insert(api, noSource, 'materials', 'static');
+        expect(await sqlState(insert(api, noSource, 'materials', 'static'))).toBe('42501');
       });
       await connectTo(fresh.adminUrl, 'nexus_worker', async (worker) => {
         await worker.query(
