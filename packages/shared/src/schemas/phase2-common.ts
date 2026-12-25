@@ -57,14 +57,12 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
  * - the host as typed is the host `URL` reads, apart from case. That refuses the other spellings of an address
  *   (`127.1`, `0x7f.0.0.1`, `2130706433`).
  *
- * `local`: `http` is taken for `localhost` and `127.0.0.1`, and `https` for any host. Without it: `https` only, and
- * never `localhost`, a name under `.localhost`, or an IPv4 address (so no loopback, `0.0.0.0`, private or
- * link-local address such as `10.0.0.5` or `169.254.169.254`).
+ * `http` is taken for `localhost` and `127.0.0.1` only, and `https` for any host.
  *
- * The two schemas below are `z.string()` with this check, not `z.url()`: `z.url()` trims the text before any later
- * check sees it, so white space around an address would pass.
+ * The schema below is `z.string()` with this check, not `z.url()`: `z.url()` trims the text before any later check
+ * sees it, so white space around an address would pass.
  */
-function isPlainWebUrl(value: string, local: boolean): boolean {
+function isPlainWebUrl(value: string): boolean {
   if (!/^[\x21-\x7e]+$/.test(value) || value.includes('\\')) return false;
   const scheme = /^https?:\/\//i.exec(value);
   if (scheme === null) return false;
@@ -82,17 +80,12 @@ function isPlainWebUrl(value: string, local: boolean): boolean {
   }
   if (url.username !== '' || url.password !== '') return false;
   if (url.hostname !== typedHost) return false;
-  if (local) {
-    return url.protocol === 'https:' || LOOPBACK_HOSTS.has(typedHost);
-  }
-  // `URL` reads a host whose last label is a number as an IPv4 address, so this is every IPv4 literal.
-  const isIpv4 = /^\d+$/.test(labels.at(-1) ?? '');
-  return url.protocol === 'https:' && labels.at(-1) !== 'localhost' && !isIpv4;
+  return url.protocol === 'https:' || LOOPBACK_HOSTS.has(typedHost);
 }
 
 // `.meta()` belongs to the one schema instance it is called on. A copy made afterwards (`.optional()`,
 // `orNull(...)`, another `.refine()`) wraps it and still shows `format: uri`, but a helper built from the same
-// parts needs its own `.meta()`, as the two below each have.
+// parts needs its own `.meta()`, as the one below has.
 
 /**
  * An address in an answer that a browser will call with a token or a ticket: `https` only, or `http` for
@@ -102,20 +95,7 @@ function isPlainWebUrl(value: string, local: boolean): boolean {
 export const webUrl = z
   .string()
   .max(WEB_URL_MAX)
-  .refine((value) => isPlainWebUrl(value, true), {
+  .refine((value) => isPlainWebUrl(value), {
     message: 'Must be a plain https address with no user name or password.',
-  })
-  .meta({ format: 'uri' });
-
-/**
- * An address an admin stores and the API later sends a credential to: `https` only, with no exception for this
- * machine, and the host is a name: never `localhost`, a name under `.localhost`, or an IP address (IPv4 or IPv6).
- * The same rules otherwise. The allow-list of hosts is the API's check (P2-21).
- */
-export const httpsUrl = z
-  .string()
-  .max(WEB_URL_MAX)
-  .refine((value) => isPlainWebUrl(value, false), {
-    message: 'Must be a plain https address of a named host, with no user name or password.',
   })
   .meta({ format: 'uri' });

@@ -5,40 +5,10 @@ import { z } from 'zod';
  * in the order of the contract. Phase 2 routes also answer with the phase 1 codes `data_busy` and `project_retired`.
  */
 export const PHASE2_PROBLEM_CODES = [
-  // bim: models and versions
-  'model_name_taken',
-  'model_retired',
-  'model_has_no_3d', // access to a version with `delivery: none`
-  'model_host_unavailable', // 503: the scene layer host gave no token within the timeout
-  'model_delivery_not_allowed', // 422
-  'model_manifest_invalid', // 422
-  'model_version_not_draft',
-  'model_version_not_ready',
-  'model_version_changed', // another version went live meanwhile
-  'model_version_already_retired',
-  // bim: the source catalogue and floor plans
-  'bim_source_already_linked',
-  'bim_source_not_linked',
-  'bim_source_item_not_file',
-  'plan_item_not_pdf', // 422
-  'plan_already_assigned',
-  // spatial: zones
-  'zone_retired',
-  'zone_boundary_invalid', // 422
-  // materials
-  'materials_column_map_invalid', // 422
-  // bim: file upload and publish
-  'model_files_missing',
-  'model_file_incomplete',
-  'model_file_hash_mismatch',
-  'zone_name_taken',
-  'building_name_taken',
+  // bim: model access
+  'model_host_unavailable', // 503: Autodesk gave no token within the timeout
   // manpower: measure=headcount with a bucket other than day
   'headcount_not_summable', // 422
-  // materials: the upload
-  'materials_file_type', // 415
-  'materials_file_rejected', // 422, with `rowErrors`
-  'materials_retire_confirmation_required', // 409, with `counts`
   // cctv
   'camera_retired',
   'cctv_playback_disabled', // 422
