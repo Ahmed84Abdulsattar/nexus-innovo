@@ -10,8 +10,6 @@ import { FUTURE_TOLERANCE_MS } from '../poll/poll-rules.js';
 import { DEFAULT_POLL_SECONDS } from '../poll/poll-settings.js';
 
 export const MODULE_FRESHNESS_STEP_NAME = 'module-freshness';
-/** The advisory-lock name of one run of the step (a transaction lock, in the worker's own database). */
-const MODULE_FRESHNESS_LOCK_NAME = 'nexus-module-freshness';
 
 /** The two modules this step keeps: the ones whose data is the stored DATOMS telemetry (05 section 7.1). */
 const EQUIPMENT = 'equipment' satisfies ModuleKey;
@@ -74,13 +72,8 @@ export async function runModuleFreshness(
   const pollIntervalSeconds = parsed.success ? parsed.data : DEFAULT_POLL_SECONDS;
   const toleranceSeconds = FUTURE_TOLERANCE_MS / 1000;
 
-  const result = await shortTx(db, options.signal, async (trx) => {
-    // The step runs after the poll and after the catalogue sync, which are two jobs and may overlap. One at a time:
-    // two runs would lock the same rows in different orders. The lock ends with the transaction.
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${MODULE_FRESHNESS_LOCK_NAME}, 0))`.execute(
-      trx,
-    );
-    return sql<{ written: number; retired: number }>`
+  const result = await shortTx(db, options.signal, (trx) =>
+    sql<{ written: number; retired: number }>`
       WITH placed AS (
         SELECT a.project_id, a.source_system,
                coalesce(t.category = 'energy', false) AS is_energy,
@@ -115,6 +108,8 @@ export async function runModuleFreshness(
         SELECT w.project_id, w.module_key, w.source_system, 'live', w.poll_interval_seconds, w.last_data_at,
                CASE WHEN ${options.sourceRead}::boolean THEN now() END
           FROM wanted w
+         -- One fixed order, so two runs that ever met would lock the rows in the same order.
+         ORDER BY w.project_id, w.module_key, w.source_system
         ON CONFLICT (project_id, module_key, source_system) DO UPDATE
            SET last_data_at = GREATEST(core.project_module.last_data_at, EXCLUDED.last_data_at),
                poll_interval_seconds = EXCLUDED.poll_interval_seconds,
@@ -133,8 +128,8 @@ export async function runModuleFreshness(
         RETURNING 1
       )
       SELECT (SELECT count(*)::int FROM written) AS written, (SELECT count(*)::int FROM retired) AS retired
-    `.execute(trx);
-  });
+    `.execute(trx),
+  );
   const row = result.rows[0];
   return { written: row?.written ?? 0, retired: row?.retired ?? 0, pollIntervalSeconds };
 }
@@ -146,13 +141,27 @@ export async function runModuleFreshness(
 @Injectable()
 export class ModuleFreshnessStep {
   private readonly logger = new Logger('ModuleFreshness');
+  /**
+   * The poll and the catalogue sync are two jobs of this one process and may overlap: their runs of the step go
+   * one after the other. (No database lock: only the leader runs jobs, and the leader holds the one advisory lock.)
+   */
+  private tail: Promise<unknown> = Promise.resolve();
 
   constructor(
     @Inject(DB) private readonly db: Database,
     private readonly metrics: Metrics,
   ) {}
 
-  async runAfter(
+  runAfter(
+    job: 'live_poll' | 'catalogue_sync',
+    options: ModuleFreshnessOptions,
+  ): Promise<ModuleFreshnessResult | null> {
+    const next = this.tail.then(() => this.runOne(job, options));
+    this.tail = next; // runOne never rejects
+    return next;
+  }
+
+  private async runOne(
     job: 'live_poll' | 'catalogue_sync',
     options: ModuleFreshnessOptions,
   ): Promise<ModuleFreshnessResult | null> {
