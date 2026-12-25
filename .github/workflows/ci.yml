@@ -116,6 +116,8 @@ jobs:
         env:
           TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
+          # P1-PERF-20K: the bell at the design target (20,000 assets) runs in the api-perf part only.
+          PERF_SCALE_20K: ${{ matrix.part.name == 'api-perf' && 'true' || 'false' }}
         # The task and the filter come from the fixed matrix above, never from the event.
         run: pnpm turbo run "$TEST_TASK" $TEST_FILTER
 
