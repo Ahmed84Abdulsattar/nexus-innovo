@@ -63,10 +63,13 @@ jobs:
           pnpm openapi:generate
           git diff --exit-code -- apps/api/openapi.json apps/web/src/api/schema.d.ts
 
-  # The tests, split over four parallel runners: all of them together on one runner passed the
-  # 25-minute limit. Measured: web 6 min, db 36 s, api about 10 min, rest about 6 min. db is
-  # short and still stays a part of its own. Each part builds what it needs (turbo `^build`).
-  # fail-fast is off so one red part does not hide the others.
+  # The tests, split over five parallel runners: all of them together on one runner passed the
+  # 25-minute limit. Measured on 2026-12-25, whole job: web, api, api-perf and rest about 3.5 min
+  # each, db 1 min. db is short and still stays a part of its own. Each part builds what it needs
+  # (turbo `^build`). fail-fast is off so one red part does not hide the others.
+  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, six files), one file
+  # at a time on a runner and a PostgreSQL of their own. In the api part they shared both with a hundred other test
+  # files, and their p95 figures doubled (docs/14). The api part leaves them out (apps/api/vitest.config.ts).
   test:
     name: test (${{ matrix.part.name }})
     runs-on: ubuntu-latest
@@ -75,10 +78,15 @@ jobs:
       fail-fast: false
       matrix:
         part:
-          - { name: web, filter: '--filter=@nexus/web' }
-          - { name: db, filter: '--filter=@nexus/db' }
-          - { name: api, filter: '--filter=@nexus/api' }
-          - { name: rest, filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api' }
+          - { name: web, task: test, filter: '--filter=@nexus/web' }
+          - { name: db, task: test, filter: '--filter=@nexus/db' }
+          - { name: api, task: test, filter: '--filter=@nexus/api' }
+          - { name: api-perf, task: 'test:perf', filter: '--filter=@nexus/api' }
+          - {
+              name: rest,
+              task: test,
+              filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api',
+            }
     # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
     services:
       postgres:
@@ -106,9 +114,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Tests (${{ matrix.part.name }})
         env:
+          TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
-        # The filter comes from the fixed matrix above, never from the event.
-        run: pnpm turbo run test $TEST_FILTER
+        # The task and the filter come from the fixed matrix above, never from the event.
+        run: pnpm turbo run "$TEST_TASK" $TEST_FILTER
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to

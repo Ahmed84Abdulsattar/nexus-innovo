@@ -790,7 +790,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
         'Yard',
         'Retired record',
         'Reported for retired',
-        'fb-',
+        // No source id, each one whole: the body has random UUIDs, and a UUID can contain "fb-".
+        'fb-rec',
+        'fb-noname',
+        'fb-norec',
+        'fb-empty',
+        'fb-nothing',
+        'fb-retired',
       ]) {
         expect(res.body).not.toContain(leak);
       }
