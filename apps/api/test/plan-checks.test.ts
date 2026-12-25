@@ -35,13 +35,26 @@ describe('plan checks', () => {
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(/^-> {2}Seq Scan on project pr .* loops=60\)$/);
     expect(repeatedProjectScans(good)).toEqual([]);
-    // One scan inside a hashed SubPlan (today's statements) or a Hash is fine.
+    // The scan that fills a hashed SubPlan runs once per scan node that uses it (here two partitions): not counted.
+    const scan = (loops: number) =>
+      `      ->  Seq Scan on project lp_1  (cost=0.00..15.10 rows=510 width=16) (actual time=0.005..0.071 rows=510 loops=${String(loops)})`;
     expect(
       repeatedProjectScans([
-        '  SubPlan 1',
-        '    ->  Seq Scan on project lp  (cost=0.00..15.10 rows=510 width=16) (actual time=0.003..0.055 rows=510 loops=1)',
+        '  ->  Bitmap Heap Scan on event_p202611 e_6  (actual time=0.610..3.144 rows=2400 loops=1)',
+        '        Filter: ((project_id IS NOT NULL) AND ((hashed SubPlan 2) IS TRUE))',
+        '        SubPlan 2',
+        scan(2),
       ]),
     ).toEqual([]);
+    // A SubPlan that is not hashed runs once per row: counted.
+    expect(
+      repeatedProjectScans([
+        '  ->  Seq Scan on asset_project_period pp  (actual time=0.1..9.0 rows=20000 loops=1)',
+        '        Filter: ((SubPlan 2) IS TRUE)',
+        '        SubPlan 2',
+        scan(20040),
+      ]),
+    ).toHaveLength(1);
   });
 
   it('reads the shared buffers of the whole statement: hit, read, or both', () => {

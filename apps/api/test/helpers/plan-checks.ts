@@ -63,14 +63,22 @@ export function repeatedPeriodScans(plan: readonly string[]): string[] {
 }
 
 /**
- * The plan lines that read all of `core.project` more than once: a `Seq Scan on project` with `loops` > 1. It means
- * the planner joined the projects last, by a nested loop without the primary key: one scan for every event that was
- * left, also for events the caller never sees (P1-PERF-20K: 0.085 ms a scan on 510 projects, 172 ms for 2,060 unread
- * events of a retired project). The event statements no longer join `core.project` to filter (event-scope.ts,
- * `inLiveProject`), so an empty list is expected.
+ * The plan lines that read all of `core.project` once per row of something else: a `Seq Scan on project` with
+ * `loops` > 1. It means the planner joined the projects last, by a nested loop without the primary key: one scan for
+ * every event that was left, also for events the caller never sees (P1-PERF-20K: 0.085 ms a scan on 510 projects,
+ * 172 ms for 2,060 unread events of a retired project). The event statements no longer join `core.project` to filter
+ * (event-scope.ts, `inLiveProject`), so an empty list is expected.
+ *
+ * Not counted: the scan that fills a hashed SubPlan (`inLiveProject` itself). Every scan node that uses the filter
+ * builds its own hash, so on the partitioned `events.event` the scan runs once per partition read (`loops=2` for two
+ * months), never once per row. A SubPlan that is not hashed runs once per row and is counted.
  */
 export function repeatedProjectScans(plan: readonly string[]): string[] {
   return plan
-    .filter((line) => /Seq Scan on project\b/.test(line) && loopsOf(line) > 1)
+    .filter((line, i) => {
+      if (!/Seq Scan on project\b/.test(line) || loopsOf(line) <= 1) return false;
+      const subPlan = /^\s*(SubPlan \d+)\s*$/.exec(plan[i - 1] ?? '')?.[1];
+      return subPlan === undefined || !plan.some((l) => l.includes(`(hashed ${subPlan})`));
+    })
     .map((line) => line.trim());
 }
