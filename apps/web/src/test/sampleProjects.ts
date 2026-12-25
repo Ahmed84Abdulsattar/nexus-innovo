@@ -1,7 +1,9 @@
+import type { ProjectItem } from '@nexus/shared';
 import type { components } from '../api/schema';
 import rows from './sampleProjects.data.json' with { type: 'json' };
 
-export type SampleProject = components['schemas']['ProjectPageDto_Output']['items'][number];
+/** The phase 1 item. The phase 2 live fields (P2-03) are added to the mock with F-1. */
+export type SampleProject = ProjectItem;
 export type SampleSummary = components['schemas']['ProjectSummaryDto_Output'];
 
 /**

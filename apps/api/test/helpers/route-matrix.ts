@@ -212,6 +212,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     scoped: true,
     request: (d) => get(`/v1/projects/${d.project}`),
   },
+  'GET /projects/:projectId/modules': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/modules`),
+  },
+  'GET /projects/:projectId/overview': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/overview`),
+  },
   'GET /projects/:projectId/equipment': {
     ok: 200,
     scoped: true,
@@ -603,6 +613,8 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /projects': p('portfolio.read', EVERY_ROLE),
   'GET /projects/summary': p('portfolio.read', EVERY_ROLE),
   'GET /projects/:projectId': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/modules': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/overview': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/equipment': p('asset.read', EVERY_ROLE),
   'GET /projects/:projectId/equipment/summary': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/energy/summary': p('project.read', EVERY_ROLE),
@@ -759,6 +771,20 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['path:projectId'],
     status: 404,
     request: (t) => g(`/v1/projects/${t.project.toUpperCase()}`),
+  },
+  {
+    name: 'modules',
+    route: 'GET /projects/:projectId/modules',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/modules`),
+  },
+  {
+    name: 'overview',
+    route: 'GET /projects/:projectId/overview',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/overview`),
   },
   {
     name: 'equipment',

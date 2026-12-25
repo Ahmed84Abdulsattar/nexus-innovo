@@ -698,6 +698,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
 
     it.each([
       'GET /projects/:projectId',
+      'GET /projects/:projectId/modules',
+      'GET /projects/:projectId/overview',
       'GET /projects/:projectId/equipment',
       'GET /projects/:projectId/equipment/summary',
       'GET /projects/:projectId/energy/summary',

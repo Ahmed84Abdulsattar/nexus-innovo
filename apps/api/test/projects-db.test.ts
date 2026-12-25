@@ -390,10 +390,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('projects API on PostgreSQL'
     });
 
     it('does not select any source column (ADR 0012)', async () => {
-      // `sourceSites` (D21-06g) and its `sourceName` (Q180) are the only keys with the word: only names and types,
-      // never an id or a position (its own scope and key tests are in source-sites-db.test.ts).
+      // `sourceSites` (D21-06g), its `sourceName` (Q180) and `liveSources` (P2-03: the names of the sources that
+      // are reporting now) are the only keys with the word: only names and types, never an id or a position (the
+      // scope and key tests of the source sites are in source-sites-db.test.ts).
       const body = (await get(`/v1/projects/${sample(1)}`, 'admin')).body
         .replace('"sourceSites":', '')
+        .replace('"liveSources":', '')
         .replaceAll('"sourceName":', '');
       for (const word of ['source', 'externalId', 'external_id', 'payload', 'seen']) {
         expect(body.toLowerCase()).not.toContain(word.toLowerCase());

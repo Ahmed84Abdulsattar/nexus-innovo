@@ -132,8 +132,8 @@ export const projectModuleSchema = z.object({
   /** Display name of the module. */
   name: z.string(),
   sourceSystem: sourceSystemText,
-  /** `core.source_system.name`. Show it; never type a source name. */
-  sourceName: z.string(),
+  /** `core.source_system.name`. Show it; never type a source name. Bounded like the other text of an answer. */
+  sourceName: boundedText,
   feedKind: feedKindSchema,
   /** Null means connected, no data yet. */
   lastDataAt: orNull(z.iso.datetime()),
@@ -197,9 +197,13 @@ export const projectOverviewHeaderSchema = projectDetailSchema
     state: true,
     district: true,
     emirate: true,
-    clientName: true,
-    consultantName: true,
-    managerName: true,
+  })
+  // The same three fields as the project detail. Written as a union with a length bound because they sit below
+  // the top level of the answer here: that renders as `anyOf` in OpenAPI (see apps/api common/http/dto.ts).
+  .extend({
+    clientName: orNull(boundedText),
+    consultantName: orNull(boundedText),
+    managerName: orNull(boundedText),
   })
   .extend(
     projectItemSchema.pick({ latitude: true, longitude: true, equipmentCount: true }).partial()

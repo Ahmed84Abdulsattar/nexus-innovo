@@ -164,6 +164,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/modules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ModulesController_modules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ModulesController_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{projectId}/equipment": {
         parameters: {
             query?: never;
@@ -884,6 +916,9 @@ export interface components {
                 latitude: number | null;
                 longitude: number | null;
                 equipmentCount: number;
+                live: boolean;
+                lastDataAt: string | null;
+                liveSources: string[];
             }[];
             nextCursor: string | null;
         };
@@ -937,6 +972,9 @@ export interface components {
                 siteTypeName: string | null;
                 sourceName?: string | null;
             }[];
+            live: boolean;
+            lastDataAt: string | null;
+            liveSources: string[];
         };
         EquipmentSummaryDto_Output: {
             /** Format: uuid */
@@ -1123,6 +1161,75 @@ export interface components {
                 locationAt: string | null;
             }[];
             nextCursor: string | null;
+        };
+        ProjectModulesDto_Output: {
+            /** Format: uuid */
+            projectId: string;
+            /** Format: date-time */
+            generatedAt: string;
+            live: boolean;
+            lastDataAt: string | null;
+            modules: {
+                /** @enum {string} */
+                key: "site_layout" | "equipment" | "energy" | "manpower" | "trips" | "materials" | "cctv";
+                name: string;
+                sourceSystem: string;
+                sourceName: string;
+                /** @enum {string} */
+                feedKind: "live" | "catalogue" | "static";
+                lastDataAt: string | null;
+                stale: boolean;
+                countsForLive: boolean;
+            }[];
+        };
+        ProjectOverviewDto_Output: {
+            project: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                code: string | null;
+                state: string;
+                district: string | null;
+                emirate: string | null;
+                clientName: string | null;
+                consultantName: string | null;
+                managerName: string | null;
+                latitude?: number | null;
+                longitude?: number | null;
+                equipmentCount?: number;
+                live: boolean;
+                lastDataAt: string | null;
+                liveSources: string[];
+            };
+            modules: {
+                /** @enum {string} */
+                key: "site_layout" | "equipment" | "energy" | "manpower" | "trips" | "materials" | "cctv";
+                name: string;
+                sourceSystem: string;
+                sourceName: string;
+                /** @enum {string} */
+                feedKind: "live" | "catalogue" | "static";
+                lastDataAt: string | null;
+                stale: boolean;
+                countsForLive: boolean;
+            }[];
+            summaries: {
+                [key: string]: {
+                    /** @enum {string} */
+                    state: "ok" | "no_data" | "error";
+                    headline?: {
+                        value: number | null;
+                        label: string;
+                    };
+                    /** @enum {string} */
+                    valueOrigin?: "source" | "counted";
+                    asOf?: string | null;
+                    lines?: {
+                        label: string;
+                        value: number | null;
+                    }[];
+                };
+            };
         };
         EquipmentPageDto_Output: {
             items: {
@@ -2860,6 +2967,104 @@ export interface operations {
             };
             /** @description Validation failed; see `errors`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ModulesController_modules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The modules, in tab order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectModulesDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    ModulesController_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Header, modules and summaries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOverviewDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

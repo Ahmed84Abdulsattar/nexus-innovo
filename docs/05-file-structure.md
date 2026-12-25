@@ -158,6 +158,7 @@ nexus/
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
+│   │   │   │   ├── text/             # clip-text.ts (P2-03): cut stored text to an answer's bound, never half a surrogate pair
 │   │   │   │   └── logging/
 │   │   │   └── modules/
 │   │   │       ├── access/           # me, users, roles, group mappings, project access
@@ -166,6 +167,8 @@ nexus/
 │   │   │       ├── admin-link-todos/ # /v1/admin/link-todo: list, confirm a suggestion, dismiss (S3-02, ADR 0012), and /admin/source-sites (D21-06g; retire a site, D21-06j)
 │   │   │       ├── audit/
 │   │   │       ├── project-summary/  # live project state (S4-03): equipment and energy summaries, project asset list, freshness and location-privacy settings
+│   │   │       ├── modules/          # phase 2 (P2-03): GET /projects/{id}/modules and /overview; freshness.ts is the one copy of the
+│   │   │       │                     #   stale and live rule; module-summaries.ts is the provider interface each feature module fills
 │   │   │       ├── equipment/        # equipment table of a project (S6-01)
 │   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
@@ -225,6 +228,8 @@ nexus/
 │           │   ├── live-poll.job.ts        # 60 s default, per asset type: BULK endpoint only (ADR 0010) →
 │           │   │                           #   packets, latest values, parameters (events: events-sync)
 │           │   ├── asset-state.job.ts      # 60 s + after each catalogue sync: status and location from the Asset List
+│           │   ├── module-freshness.step.ts # P2-03: after each poll and catalogue sync, ONE statement keeps the equipment and
+│           │   │                           #   energy rows of core.project_module (no DATOMS call)
 │           │   ├── events-sync.job.ts      # 60 s x the events slow-down: Customer Events (ADR 0015), own 403 switch-off
 │           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401, or a 403 of the Asset List / bulk
 │           │   │                           #   (an events 403 stops only events-sync)
